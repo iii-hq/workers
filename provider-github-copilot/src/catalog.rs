@@ -82,6 +82,7 @@ pub fn model_from_row(row: &Value) -> Option<Model> {
         // Subscription metering (premium requests), not per-token pricing.
         pricing: None,
         speeds: None,
+        inputs: None,
         speech: None,
     })
 }

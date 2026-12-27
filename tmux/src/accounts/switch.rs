@@ -178,10 +178,10 @@ pub enum SwitchError {
 
 /// What waits for a swap left half-way (G7) that could not be settled yet.
 pub const SWAP_UNSETTLED: &str =
-    "A switch of the global account left half-way is being settled; try again in a moment.";
+    "A switch of the default account left half-way is being settled; try again in a moment.";
 
 pub const RULES_STALE: &str =
-    "The global account changed while the rules decided; nothing was switched.";
+    "The default account changed while the rules decided; nothing was switched.";
 
 impl SwitchError {
     /// `not_signed_in`, `busy`, `blocked`, `owner_check_on`, `stale`,
@@ -743,6 +743,7 @@ pub async fn after_login(
             tmux,
             &pane.pane_id,
             super::GLOBAL,
+            None,
             pane.info.skip_permissions,
             None,
         )
@@ -1181,7 +1182,16 @@ pub async fn switch_locked(
     let mut waiting = Vec::new();
     for pane in after_turn {
         let id = pane.pane_id.clone();
-        match moves::set_marks(tmux, &id, &from, pane.info.skip_permissions, Some(&from)).await {
+        match moves::set_marks(
+            tmux,
+            &id,
+            &from,
+            None,
+            pane.info.skip_permissions,
+            Some(&from),
+        )
+        .await
+        {
             Ok(()) => {
                 accounts.note_waiting(&id, pane.claude_pid);
                 waiting.push(id);
@@ -1193,9 +1203,19 @@ pub async fn switch_locked(
     for (pane, why) in stay_on_slot {
         let id = pane.pane_id.clone();
         let note = format!(
+            // The apps look for these words: they stay as released.
             "{from_name} is no longer global and this Claude Code could not be moved to its folder ({why}); it follows the global account ({to_name}) now."
         );
-        match moves::set_marks(tmux, &id, super::GLOBAL, pane.info.skip_permissions, None).await {
+        match moves::set_marks(
+            tmux,
+            &id,
+            super::GLOBAL,
+            None,
+            pane.info.skip_permissions,
+            None,
+        )
+        .await
+        {
             Ok(()) => {
                 accounts.forget_waiting(&id);
                 accounts.note_move_error(&id, &note);
@@ -1254,7 +1274,7 @@ async fn restart(
             return false;
         }
     };
-    match stopped.start(tmux, &command, Some(account)).await {
+    match stopped.start(tmux, &command, Some(account), None).await {
         Ok(()) => {
             match shared {
                 Ok(_) => accounts.clear_move_error(&id),
@@ -1549,7 +1569,16 @@ pub async fn migrate_tmux(tmux: &Tmux, accounts: &Accounts, panes: &HashMap<Stri
         if pane.marks_shared {
             continue;
         }
-        match moves::set_marks(tmux, &pane.pane_id, id, pane.info.skip_permissions, None).await {
+        match moves::set_marks(
+            tmux,
+            &pane.pane_id,
+            id,
+            None,
+            pane.info.skip_permissions,
+            None,
+        )
+        .await
+        {
             Ok(()) => {
                 tracing::info!(pane = %pane.pane_id, account = %id, "pinned where 0.3.0 left it")
             }
@@ -2048,6 +2077,8 @@ mod tests {
                 account: Some("personal".into()),
                 config_dir: None,
                 follow: Follow::Manual,
+                pinned_by: None,
+                project_id: None,
                 pending: None,
                 skip_permissions: false,
                 session_id: Some("s1".into()),
@@ -2414,6 +2445,52 @@ mod tests {
             accounts.registry().last_switch.unwrap().sessions_error,
             None
         );
+    }
+
+    /// The incident of 2026-12-21: a Chat conversation on Personal's folder,
+    /// its turn over for 47 minutes, with a command and a scheduled prompt
+    /// left in the background. `claude agents` lists it `busy`, `working`,
+    /// and the switch waited for it for ever (harness-hub D392).
+    #[tokio::test]
+    async fn a_session_with_only_a_command_left_does_not_hold_a_switch() {
+        let (home, accounts) = managed("bg-shell");
+        let fake = fake_agents(&home, &accounts);
+        with_jobs(&home);
+        write(&fake.join("answer"), &session("busy", "working"));
+        let folder = home.paths.account_dir("personal");
+        let record = |status: &str| {
+            std::fs::create_dir_all(folder.join("sessions")).unwrap();
+            let pid = super::super::background::tests::claude_pid();
+            write(
+                &folder.join("sessions").join(format!("{pid}.json")),
+                &json!({"pid": pid, "sessionId": "ab12cd34-0000", "kind": "bg", "status": status}),
+            );
+        };
+        write(
+            &folder.join("jobs/ab12cd34/state.json"),
+            &json!({"state": "working", "tempo": "idle",
+                "inFlight": {"tasks": 2, "queued": 0, "kinds": ["local_bash", "session_cron"]}}),
+        );
+        // In its turn, with the command already in the background.
+        record("busy");
+        let outcome = switch_locked(
+            &no_tmux(),
+            &accounts,
+            &HashMap::new(),
+            "personal",
+            By::Person,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(outcome.waiting);
+        assert!(!finish_pending(&no_tmux(), &accounts, &HashMap::new(), None).await);
+        assert_eq!(accounts.registry().global, "default");
+        // Its turn ends, the command goes on: the switch that waits is made.
+        record("shell");
+        assert!(finish_pending(&no_tmux(), &accounts, &HashMap::new(), None).await);
+        assert_eq!(accounts.registry().global, "personal");
+        assert!(accounts.registry().pending_global.is_none());
     }
 
     /// A busy row whose process is gone (a Claude Code killed before it

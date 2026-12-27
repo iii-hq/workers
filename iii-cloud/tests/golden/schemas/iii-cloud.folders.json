@@ -1,5 +1,5 @@
 {
-  "description": "The page's own: the folders of one folder under the home folder (default: the one that holds the project in use, else ~/workspaces), each with its GitHub repository and branch when it is a git repository. Add a project lists them to pick a folder from.",
+  "description": "The page's own: the folders of one folder under the home folder (default: the one that holds the project in use, else ~/workspaces), each with its GitHub repository and branch when it is a git repository. Add a project lists them to pick a folder from. Agents never call it.",
   "function_id": "iii-cloud::folders",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

@@ -9,13 +9,16 @@
 //! - a creation or a state change is delivered at once, and takes the place
 //!   of the occurrence gathered for its group.
 //!
-//! Connect-or-skip, like `e2e_ingest`: `III_URL` names the engine (default
-//! `ws://127.0.0.1:49134`), and `III_E2E_REQUIRE=1` turns a missing engine
-//! into a failure.
+//! Skipped without an engine, like `e2e_ingest`: `III_URL` names it, with no
+//! default (an engine in use has a sentinel of its own), and
+//! `III_E2E_REQUIRE=1` turns a missing one into a failure.
 //!
 //! ```text
-//! III_URL=ws://127.0.0.1:49134 III_E2E_REQUIRE=1 cargo test --test event_functions
+//! III_URL=ws://127.0.0.1:49500 III_E2E_REQUIRE=1 cargo test --test event_functions
 //! ```
+
+#[path = "support/engine.rs"]
+mod engine;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -33,7 +36,7 @@ use sentinel::{
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-const DEFAULT_URL: &str = "ws://127.0.0.1:49134";
+const THIS: &str = "events reach who observes them";
 const GROUP_RECORDER: &str = "sentinel-events-test::on-group";
 const INVESTIGATION_RECORDER: &str = "sentinel-events-test::on-investigation";
 /// Where in the emitter's one-second window a step emits: well before the
@@ -44,14 +47,17 @@ const EMIT_AT: Duration = Duration::from_millis(200);
 /// the whole next window, so a second (unexpected) delivery would show.
 const LISTEN: Duration = Duration::from_millis(2500);
 
-fn url() -> String {
-    std::env::var("III_URL").unwrap_or_else(|_| DEFAULT_URL.into())
-}
-
 /// Connect, or say why the test is being skipped.
 async fn connect(name: &str) -> Option<Arc<IIIClient>> {
+    let url = match engine::named() {
+        Ok(url) => url,
+        Err(why) => {
+            engine::skip_or_fail(THIS, &why);
+            return None;
+        }
+    };
     let iii = Arc::new(register_worker(
-        &url(),
+        &url,
         InitOptions {
             metadata: Some(WorkerMetadata {
                 runtime: "rust".into(),
@@ -63,29 +69,49 @@ async fn connect(name: &str) -> Option<Arc<IIIClient>> {
             ..InitOptions::default()
         },
     ));
-    for _ in 0..20 {
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        let probe = iii
-            .call(CallRequest {
-                function_id: "engine::workers::list".into(),
-                payload: json!({}),
-                action: None,
-                timeout_ms: Some(5_000),
-            })
-            .await;
-        if probe.is_ok() {
-            return Some(iii);
-        }
+    let there = || async {
+        let probe = CallRequest {
+            function_id: "engine::workers::list".into(),
+            payload: json!({}),
+            action: None,
+            timeout_ms: Some(5_000),
+        };
+        iii.call(probe).await.is_ok()
+    };
+    if engine::answers(there).await {
+        return Some(iii);
     }
     iii.shutdown_async().await;
-    if std::env::var("III_E2E_REQUIRE").is_ok() {
-        panic!("no engine at {} and III_E2E_REQUIRE is set", url());
-    }
-    eprintln!(
-        "[skip] no iii engine at {} — set III_E2E_REQUIRE=1 to fail instead",
-        url()
-    );
+    engine::skip_or_fail(THIS, &format!("no iii engine at {url}"));
     None
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_engine_that_never_answers_is_given_up_on_in_time() {
+    let began = tokio::time::Instant::now();
+    assert!(!engine::answers(std::future::pending).await);
+    assert!(!engine::answers(async || false).await);
+    assert_eq!(began.elapsed(), engine::ANSWERS_WITHIN * 2);
+    assert!(engine::answers(async || true).await);
+}
+
+#[test]
+fn the_engine_is_named_and_is_not_the_default_one() {
+    for none in [None, Some(""), Some("  ")] {
+        engine::engine_url(none, true).expect_err("no engine is named");
+    }
+    for own in [
+        "ws://127.0.0.1:49134",
+        "ws://localhost:49134/",
+        "ws://[::1]:49134/?a=b",
+        "127.0.0.1:49134",
+    ] {
+        engine::engine_url(Some(own), false).expect_err(own);
+        assert_eq!(engine::engine_url(Some(own), true).as_deref(), Ok(own));
+    }
+    for test in ["ws://127.0.0.1:49500", "ws://49134.example:49500/49134"] {
+        assert_eq!(engine::engine_url(Some(test), false).as_deref(), Ok(test));
+    }
 }
 
 type Received = mpsc::UnboundedReceiver<(Instant, Value)>;

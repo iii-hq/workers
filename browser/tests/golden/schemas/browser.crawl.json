@@ -66,7 +66,25 @@
       },
       "same_domain": {
         "type": "boolean",
-        "description": "follow only same-host links (default true)"
+        "description": "follow only links on the sites of the start URLs (default true); false follows links to any host"
+      },
+      "include_subdomains": {
+        "type": "boolean",
+        "description": "also follow subdomains of those sites and of allowed_domains (default true); false keeps only the same host, www. ignored"
+      },
+      "include_paths": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "regexes searched in each link's URL path (percent-encoded, no query); when not empty, only matching links are followed. ^/docs(/|$) keeps a crawl under /docs. Start URLs are always fetched"
+      },
+      "exclude_paths": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "regexes searched in each link's URL path; a matching link is never followed, even if include_paths matches"
       },
       "max_pages": {
         "type": "integer"
@@ -80,6 +98,10 @@
       "download_delay": {
         "type": "number",
         "description": "seconds to wait between crawl rounds"
+      },
+      "ignore_robots": {
+        "type": "boolean",
+        "description": "do not read robots.txt (default false: obey its User-agent * rules and Crawl-delay; skipped URLs come back in robots_skipped)"
       },
       "format": {
         "type": "string",
@@ -99,6 +121,14 @@
       },
       "include_html": {
         "type": "boolean"
+      },
+      "include_metadata": {
+        "type": "boolean",
+        "description": "add `metadata`: title, description, language, canonical_url and og:* tags of the page"
+      },
+      "include_links": {
+        "type": "boolean",
+        "description": "add `links`: the page's <a href> targets as absolute http(s) URLs, no fragment, no duplicates"
       },
       "impersonate": {
         "type": "string"
@@ -177,12 +207,19 @@
           }
         }
       },
+      "robots_skipped": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "URLs skipped because of robots.txt, never fetched (the first 100, each cut to 500 bytes); present when any was skipped"
+      },
       "warnings": {
         "type": "array",
         "items": {
           "type": "string"
         },
-        "description": "present when the request used deprecated input such as stream_name"
+        "description": "present when the request used deprecated input such as stream_name, or when robots.txt skipped an origin, set a Crawl-delay or skipped more URLs than robots_skipped lists, or when a page's links could not be read because its HTML was not parsed"
       }
     }
   }

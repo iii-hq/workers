@@ -3,6 +3,7 @@
 import { NativeUiStill } from '@iii-dev/native-ui-web'
 import type { NodeView } from '@iii-dev/native-ui-web/host'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { calls } from '@/lib/fixtures'
 
 /** The width a page thumbnail is laid out at (a phone, or a wide window) before it is scaled into its pane. */
 const PAGE_WIDTH = { compact: 390, wide: 760 }
@@ -62,7 +63,7 @@ export function Thumb({ tree, place, clock, wide }: ThumbProps) {
       </div>
     )
   }
-  return <div className="thumb">{shifted ? <NativeUiStill tree={shifted} /> : null}</div>
+  return <div className="thumb">{shifted ? <NativeUiStill tree={shifted} calls={calls} ns="docs" /> : null}</div>
 }
 
 /** The tree with every Timestamp moved by `shift` ms, so "5 minutes ago" stays five minutes ago. */

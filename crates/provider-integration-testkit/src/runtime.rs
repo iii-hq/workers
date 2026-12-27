@@ -126,6 +126,7 @@ impl Engine {
                 )),
             )),
             callers: secrets::access::CallerDirectory::new(iii.clone()),
+            manager: Default::default(),
             detector: secrets::detect::Detector {
                 process_env: false,
                 dotenv: None,

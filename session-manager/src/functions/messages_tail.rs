@@ -17,7 +17,7 @@ use crate::types::{AgentMessage, CustomPayload};
 pub struct MessagesTailRequest {
     pub session_id: String,
     /// Page size in *blocks* (an entry, or one whole activity run), not
-    /// entries: a page is "N conversational steps", and a tool run of 300
+    /// entries: a page is "N conversational steps", and a run of 300
     /// calls counts once. Default 50, clamped to the configured maximum.
     pub limit: Option<usize>,
     /// Exclusive upper bound: return the page ending just before the block
@@ -33,7 +33,7 @@ pub struct MessagesTailRequest {
     pub until_entry_id: Option<String>,
     /// Interleave `kind: "custom"` entries at their path position.
     /// Default TRUE here (unlike `session::messages`): a transcript reader
-    /// wants compaction markers and wake records in place.
+    /// wants compaction markers and observer notification records in place.
     pub include_custom: Option<bool>,
     /// Default true. When false, `image` blocks that carry an
     /// `attachment_id` come back with `data: ""` (as `session::messages`).

@@ -317,7 +317,7 @@
             ]
           },
           "detail": {
-            "description": "`allowed`, `denied`, `answered_in_terminal`, or the worker's words.",
+            "description": "`allowed`, `denied`, `answered_in_terminal`, `delivered` or `declined` for a held message, or the worker's words.",
             "type": [
               "string",
               "null"
@@ -384,6 +384,13 @@
             "type": "string"
           },
           {
+            "description": "Nobody answered before the agent's own deadline, and it went on without an answer (a held message it dropped).",
+            "enum": [
+              "expired"
+            ],
+            "type": "string"
+          },
+          {
             "description": "A reason this harness does not know, kept so the card still closes.",
             "enum": [
               "other"
@@ -396,7 +403,7 @@
         "description": "What a withdrawn entry keeps of its withdrawal.",
         "properties": {
           "detail": {
-            "description": "`allowed` or `denied` for `answered_in_terminal`, when known.",
+            "description": "`allowed` or `denied` for `answered_in_terminal` (`delivered` or `declined` for a held message), when known.",
             "type": [
               "string",
               "null"
@@ -416,7 +423,7 @@
         "type": "object"
       }
     },
-    "description": "The v2 objects of a harness worker's card (permission-requests D9, D10): what a permission request wants to do, a folder-trust request, or a dialog the agent waits on in its terminal. The harness carries them as given, at most one per card and each at most [`MAX_CARD_OBJECT_BYTES`], into the entry `harness::ask::list` and the ask events return; it reads only what the Needs-you index shows (`plain`, `risk.level`, `choices`, `subagent`; `display`, `path`). Only `harness::ask::open` takes them: a model's `harness::ask` has no such fields, so it cannot pose as one.",
+    "description": "The v2 objects of a harness worker's card (permission-requests D9, D10): what a permission request wants to do, a folder-trust request, a dialog the agent waits on in its terminal, or a message another session sent that waits for the person's review. The harness carries them as given, at most one per card and each at most [`MAX_CARD_OBJECT_BYTES`], into the entry `harness::ask::list` and the ask events return; it reads only what the Needs-you index shows (`plain`, `risk.level`, `choices`, `subagent`; `display`, `path`; `sender.name`). Only `harness::ask::open` takes them: a model's `harness::ask` has no such fields, so it cannot pose as one.",
     "properties": {
       "about": {
         "$ref": "#/definitions/AskAbout"
@@ -476,6 +483,14 @@
         "minimum": 0.0,
         "type": [
           "integer",
+          "null"
+        ]
+      },
+      "held_message": {
+        "additionalProperties": true,
+        "description": "Held message card: `{v: 1, sender, body, complete, lines_total, chars_total, reason, reason_text, expires_ms, choices, asked_ms, truncated?}`, for a message another session sent that the agent holds until the person delivers or declines it. The question's option labels are its choices' labels.",
+        "type": [
+          "object",
           "null"
         ]
       },

@@ -8,9 +8,11 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{OK, ValueResponse, argv, expect_ok, push_opt};
+use crate::argv::{Part, Takes, of_api, parts};
 use crate::configuration::ConfigCell;
 use crate::events::{self, CalledEmitter};
 use crate::gh;
+use crate::titles;
 
 pub const EXEC_ID: &str = "github::exec";
 pub const EXEC_DESC: &str = "Run any gh command; `args` is the argv without the leading `gh`. A non-zero exit or a timeout is returned as data, not an error. The escape hatch for everything without a typed github::* function.";
@@ -69,6 +71,100 @@ pub fn api_args(r: &ApiRequest) -> Vec<String> {
     a
 }
 
+/// gh's own groups, where the same verbs change nothing on GitHub. Another
+/// first word is somebody's own command.
+const GROUPS: &[&str] = &[
+    "pr",
+    "issue",
+    "repo",
+    "run",
+    "workflow",
+    "release",
+    "label",
+    "cache",
+    "project",
+    "gist",
+    "org",
+    "ruleset",
+    "secret",
+    "variable",
+    "extension",
+    "alias",
+    "config",
+];
+const READS: &[&str] = &[
+    "list", "view", "status", "diff", "checks", "watch", "download", "checkout",
+];
+
+/// Whether a gh command can change something on GitHub: every one that is not
+/// known to only read. An agent that looks around costs the screens nothing.
+fn writes(args: &[String]) -> bool {
+    if args.first().is_some_and(|w| w == "api") {
+        return api_writes(args);
+    }
+    let mut words: Vec<&str> = Vec::new();
+    // Before the verb, gh takes the word after a flag for its value.
+    for part in parts(args, |_| Takes::Value) {
+        match part {
+            Part::Word(w) => words.push(w),
+            Part::Flag { .. } if words.len() >= 2 => break,
+            Part::Flag { .. } => {}
+        }
+    }
+    match words.as_slice() {
+        [] => false,
+        [
+            "search" | "status" | "browse" | "auth" | "help" | "version" | "completion",
+            ..,
+        ] => false,
+        ["repo", "clone", ..] => false,
+        [group, verb, ..] => !(GROUPS.contains(group) && READS.contains(verb)),
+        _ => true,
+    }
+}
+
+/// `gh api` posts as soon as it has a field or a body, unless it is told the
+/// method: anything but a GET may write. GraphQL is always a POST: there it is
+/// a read only when its words are here and none of them is `mutation`.
+fn api_writes(args: &[String]) -> bool {
+    let mut method = None;
+    let mut sends = false;
+    let mut graphql = false;
+    let mut queries = Vec::new();
+    for part in parts(args, of_api) {
+        let (name, value) = match part {
+            Part::Word(w) => {
+                graphql |= w.trim_start_matches('/') == "graphql";
+                continue;
+            }
+            Part::Flag { name, value, .. } => (name, value.unwrap_or_default()),
+        };
+        match name.as_str() {
+            "-X" | "--method" => method = Some(value),
+            "--input" => {
+                sends = true;
+                queries.push("mutation");
+            }
+            "-f" | "--raw-field" | "-F" | "--field" => {
+                sends = true;
+                if let Some(query) = value.strip_prefix("query=") {
+                    // `@` names a file.
+                    let away = query.starts_with('@');
+                    queries.push(if away { "mutation" } else { query });
+                }
+            }
+            _ => {}
+        }
+    }
+    if graphql {
+        return queries.is_empty() || queries.iter().any(|q| q.contains("mutation"));
+    }
+    match method {
+        Some(method) => !method.eq_ignore_ascii_case("GET"),
+        None => sends,
+    }
+}
+
 pub(crate) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
     let c = cell.clone();
     let em = emitter.clone();
@@ -80,16 +176,20 @@ pub(crate) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
             async move {
                 let args_summary = events::summarize_args(&req.args);
                 let repo = events::repo_from_args(&req.args);
-                events::run_and_emit(&emitter, EXEC_ID, args_summary, repo, async move {
+                let wrote = writes(&req.args);
+                events::run_and_emit(&emitter, EXEC_ID, args_summary, repo, wrote, async move {
                     let cfg = cell.read().await.clone();
-                    gh::run(&cfg, &req.args, req.stdin, req.timeout_ms)
-                        .await
-                        .map_err(Error::from)
+                    let out = gh::run(&cfg, &req.args, req.stdin, req.timeout_ms).await;
+                    if wrote {
+                        crate::reads::forget();
+                    }
+                    out.map_err(Error::from)
                 })
                 .await
             }
         })
-        .description(EXEC_DESC),
+        .description(EXEC_DESC)
+        .metadata(titles::metadata(EXEC_ID)),
     );
 
     let c = cell.clone();
@@ -103,7 +203,8 @@ pub(crate) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
                 let args = api_args(&req);
                 let args_summary = events::summarize_args(&args);
                 let repo = events::repo_from_args(&args);
-                events::run_and_emit(&emitter, API_ID, args_summary, repo, async move {
+                let wrote = writes(&args);
+                events::run_and_emit(&emitter, API_ID, args_summary, repo, wrote, async move {
                     let cfg = cell.read().await.clone();
                     let stdin = match &req.body {
                         Some(v) => Some(serde_json::to_string(v).map_err(|e| {
@@ -114,6 +215,9 @@ pub(crate) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
                     let out = gh::run(&cfg, &args, stdin, req.timeout_ms)
                         .await
                         .map_err(Error::from)?;
+                    if wrote {
+                        crate::reads::forget();
+                    }
                     let out = expect_ok(API_ID, out, OK)?;
                     if out.stdout_truncated {
                         return Err(Error::Handler(
@@ -129,7 +233,8 @@ pub(crate) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
                 .await
             }
         })
-        .description(API_DESC),
+        .description(API_DESC)
+        .metadata(titles::metadata(API_ID)),
     );
 }
 
@@ -174,6 +279,74 @@ mod tests {
                 "--paginate",
             ]
         );
+    }
+
+    #[test]
+    fn a_command_that_only_reads_is_told_from_one_that_writes() {
+        let told = |line: &str| writes(&line.split(' ').map(str::to_string).collect::<Vec<_>>());
+        for line in [
+            "pr list -R o/r",
+            "pr -R o/r view 7 --comments",
+            "pr checks 7 --watch",
+            "issue status",
+            "run view 9 --log-failed",
+            "search prs cart",
+            "auth status",
+            "api user",
+            "api repos/o/r/pulls --paginate",
+            "api repos/o/r/issues -X GET -f state=all",
+            "api -XGET repos/o/r/issues -f state=all",
+            "api repos/o/r/issues --method=GET -f state=all",
+            "api graphql -f query={viewer{login}}",
+            "api graphql -fquery={viewer{login}} -F n=@number.txt",
+            "api -iXGET repos/o/r/issues -fstate=all",
+            "api repos/o/r/issues -ftitle=x --method get",
+            "api repos/o/r -q -f",
+            "pr -Ro/r list",
+            "repo clone o/r",
+            "--version",
+        ] {
+            assert!(!told(line), "{line}");
+        }
+        for line in [
+            "pr merge 7",
+            "pr edit 7 --add-label x",
+            "issue close 7",
+            "run rerun 9",
+            "label create x",
+            "label clone o/r",
+            "pr comment 7 --body --help",
+            "secret set X",
+            "pr-artifact publish 7 a.md",
+            "co 7",
+            "api repos/o/r/issues -f title=x",
+            "api -X DELETE repos/o/r/labels/x",
+            "api -XPATCH repos/o/r",
+            "api repos/o/r/pulls/7/reviews --input -",
+            "api graphql -f query=mutation{x}",
+            "api graphql --input -",
+            "api graphql -F query=@write.graphql",
+            "api graphql -f=query=mutation{x}",
+            "api graphql -f owner=o",
+            "api repos/o/r/issues -ftitle=x",
+            "api repos/o/r/issues -Ftitle=x",
+            "api repos/o/r/issues -f=title=x",
+            "api repos/o/r/issues -if title=x",
+            "api repos/o/r/issues --field=title=x",
+            "api repos/o/r/issues --raw-field title=x",
+            "api repos/o/r/issues --input=body.json",
+            "api -iXPOST repos/o/r/issues",
+            "api -X=POST repos/o/r/issues",
+            // Whatever is not a GET, known here or not.
+            "api -X LOCK repos/o/r/issues/7",
+            "api repos/o/r/issues -t -XGET -f title=x",
+            // gh takes the word after a flag it doesn't know yet for its value.
+            "pr --title list edit 7",
+            // Somebody's own command.
+            "deploy list",
+        ] {
+            assert!(told(line), "{line}");
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@ name: telegram-bot
 description: >-
   Bridge a harness agent onto Telegram — turn inbound chat messages into
   `harness::send` turns and stream assistant output, model pickers, and inline
-  tool-call approvals back into the chat.
+  function-call approvals back into the chat.
 ---
 
 # telegram-bot
@@ -20,7 +20,7 @@ Reach for it to put an existing harness agent in front of Telegram users.
 Prerequisites: the sibling stack installed (`harness session-manager llm-router
 context-manager approval-gate`) and a `telegram-bot` configuration entry with
 a `bot_token`. A model is chosen per chat through the `/start` picker or fixed
-with `default_model`; the agent only gets the tools you grant via
+with `default_model`; the agent only gets the functions you grant via
 `functions_allow`. Update ingress is either long-polling (default, no public
 URL) or an HTTPS webhook, and every config field hot-reloads.
 
@@ -28,7 +28,7 @@ URL) or an HTTPS webhook, and every config field hot-reloads.
 
 - Expose a harness agent to Telegram users with streaming replies and live edits.
 - Let a chat user pick or switch models and steer or cancel a running turn from chat.
-- Approve or reject held tool calls inline from Telegram (Approve / Reject / Approve always).
+- Approve or reject held function calls inline from Telegram (Approve / Reject / Approve always).
 - Mirror a session's transcript into a chat at a configurable verbosity.
 
 ## Boundaries
@@ -39,7 +39,7 @@ URL) or an HTTPS webhook, and every config field hot-reloads.
   messages on its own — see Message flow for how a reminder is actually delivered.
 - Renders output only for sessions it holds a `chat_id ↔ session_id` mapping for;
   a turn on an unrelated session produces nothing in Telegram.
-- Turn execution, tool-calling, and approval policy live in `harness` and
+- Turn execution, function calls, and approval policy live in `harness` and
   `approval-gate`; this worker is only the Telegram surface. Deploying it without
   the sibling stack is unsupported.
 

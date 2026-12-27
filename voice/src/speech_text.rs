@@ -1,10 +1,16 @@
 //! Prepare speech text without interpreting formatting as spoken punctuation.
 //! A Markdown parser, rather than deleting every `*`/`_`, preserves literal
 //! symbols, escaped characters and inline code. Nothing is rendered or fetched.
+//! A bare link and a path are said by their names (`spoken_names`).
+
+use std::ops::Range;
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use schemars::JsonSchema;
 use serde::Deserialize;
+
+use crate::call::sentences::reference;
+use crate::spoken_names::{Letter, may_change, shorten};
 
 /// Input syntax, independent of the voice/language/backend selected for TTS.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -45,11 +51,243 @@ pub fn streaming_text(text: &str, complete: bool) -> String {
             }
         }
     }
-    let mut prose = markdown_text(&text[..end]);
-    if !prose.is_empty() && text[..end].ends_with(char::is_whitespace) {
+    let text = &text[..end];
+    let ends = text.ends_with(char::is_whitespace);
+    let mut letters = letters(text, |_| true);
+    hold_back(&mut letters, text);
+    let mut prose = spoken(shorten(letters, |_| false));
+    if !prose.is_empty() && ends {
         prose.push(' ');
     }
     prose
+}
+
+/// Take the last word of `text` away while it is half a link or a path: what is
+/// said of it is not known yet. What comes behind it without a sound, such as a
+/// block of code, shows that it is whole.
+fn hold_back(letters: &mut Vec<Letter>, text: &str) {
+    let last = letters.last().map_or(0, |(_, at, _)| *at);
+    if text[last..].contains(char::is_whitespace) {
+        return;
+    }
+    let from = letters.iter().rposition(|(c, ..)| c.is_whitespace());
+    let from = from.map_or(0, |at| at + 1);
+    let word: String = letters[from..].iter().map(|(c, ..)| *c).collect();
+    if may_change(&word) {
+        letters.truncate(from);
+    }
+}
+
+fn spoken(prose: Prose) -> String {
+    prose.into_iter().map(|(c, _)| c).collect()
+}
+
+/// Prose, each character with the byte of the message it stands at.
+pub type Prose = Vec<(char, usize)>;
+
+/// What of a message that still grows can be read, for a reader that says each
+/// sentence once. [`streaming_text`] waits while a mark may become Markdown,
+/// and a bare `[` may until the message ends; this one waits only while the
+/// mark can change the sentence it is in. Markup that nobody closed by then is
+/// left out: it closes later, and has no sound either way. A place in the code,
+/// `src/sync.ts:42`, stays whole: who reads it shows it.
+pub fn growing(text: &str, complete: bool) -> Prose {
+    let text = if complete {
+        text
+    } else {
+        &text[..first_unsure(text)]
+    };
+    let labels = labels(text);
+    let mut letters = letters(text, |at| {
+        !stray(text, at) && !labels.iter().any(|label| label.contains(&at))
+    });
+    if !complete {
+        hold_back(&mut letters, text);
+    }
+    let mut prose = shorten(letters, |word| reference(word).is_some());
+    if let Some((at, c)) = text.char_indices().next_back()
+        && !complete
+        && c.is_whitespace()
+        && !prose.is_empty()
+    {
+        prose.push((' ', at));
+    }
+    prose
+}
+
+/// Letters after a mark that cannot matter to it any more.
+const UNSURE: usize = 80;
+
+/// The first mark of `text` that what comes next may still make Markdown of,
+/// in the sentence that is being written.
+fn first_unsure(text: &str) -> usize {
+    let mut block = 0usize;
+    for (event, range) in Parser::new_ext(text, markdown_options()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock) => block += 1,
+            Event::End(TagEnd::CodeBlock | TagEnd::HtmlBlock) => block -= 1,
+            Event::Text(value) if block == 0 && text[range.clone()] == *value => {
+                let mut marks = text[range.clone()]
+                    .char_indices()
+                    .map(|(at, mark)| (range.start + at, mark));
+                if let Some((at, _)) = marks.find(|(at, mark)| unsure(text, *at, *mark)) {
+                    return at;
+                }
+            }
+            _ => {}
+        }
+    }
+    text.len()
+}
+
+/// Whether the literal `mark` at `at` may still become something else. What the
+/// parser could settle it has: this is what it had too little text for.
+fn unsure(text: &str, at: usize, mark: char) -> bool {
+    let after = &text[at + mark.len_utf8()..];
+    match mark {
+        '*' | '_' | '~' | '`' => {
+            let after = after.trim_start_matches(mark);
+            after.is_empty() || (opens(text, at, mark) && in_sentence(after))
+        }
+        '[' => {
+            let Some(next) = closed(after, '[', ']') else {
+                return in_sentence(after);
+            };
+            match next.chars().next() {
+                None => true,
+                // Half an address is never read, however long it is.
+                Some('(') if closed(&next[1..], '(', ')').is_none() => next
+                    .find(char::is_whitespace)
+                    .is_none_or(|title| in_sentence(&next[title..])),
+                Some('[' | ':') => in_sentence(next),
+                _ => false,
+            }
+        }
+        '<' => {
+            let tag = |c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?');
+            after.is_empty()
+                || (after.starts_with(tag) && !after.contains('>') && in_sentence(after))
+        }
+        '&' => after.len() < 32 && after.chars().all(|c| c.is_ascii_alphanumeric() || c == '#'),
+        // The line below makes a table of this one.
+        '|' => match after.split_once('\n') {
+            None => in_sentence(after),
+            Some((_, below)) => {
+                !below.contains('\n') && below.chars().all(|c| matches!(c, '|' | ':' | '-' | ' '))
+            }
+        },
+        _ => false,
+    }
+}
+
+/// What follows the bracket that closes the one `after` stands behind.
+fn closed(after: &str, open: char, close: char) -> Option<&str> {
+    let mut depth = 1;
+    after.char_indices().find_map(|(at, c)| {
+        depth += i32::from(c == open) - i32::from(c == close);
+        (depth == 0).then(|| &after[at + c.len_utf8()..])
+    })
+}
+
+/// Whether `after` goes on with the sentence of the mark before it, and has not
+/// gone on for long.
+fn in_sentence(after: &str) -> bool {
+    let mut letters = after.chars().take(UNSURE).peekable();
+    let mut count = 0;
+    while let Some(c) = letters.next() {
+        count += 1;
+        let gap = letters.peek().is_some_and(|next| next.is_whitespace());
+        if gap && (ends_sentence(c) || c == '\n') {
+            return false;
+        }
+    }
+    count < UNSURE
+}
+
+/// Whether a sentence ends with `c`, when a space follows.
+pub fn ends_sentence(c: char) -> bool {
+    matches!(c, '.' | '!' | '?' | '。' | '！' | '？' | '…')
+}
+
+/// Whether the run of `mark` around `at` stands where emphasis or code begins:
+/// not in `2 * 3`, `5*3` or `snake_case`.
+fn opens(text: &str, at: usize, mark: char) -> bool {
+    let before = text[..at].trim_end_matches(mark).chars().next_back();
+    let after = text[at..].trim_start_matches(mark).chars().next();
+    mark == '`'
+        || (before.is_none_or(|c| !c.is_alphanumeric())
+            && after.is_some_and(|c| !c.is_whitespace()))
+}
+
+/// Whether the character at `at` is markup that stayed open, or the mark of a
+/// footnote: they have no sound.
+fn stray(text: &str, at: usize) -> bool {
+    let mark = text[at..].chars().next().unwrap_or(' ');
+    let run = |mark| {
+        let before = text[..at].len() - text[..at].trim_end_matches(mark).len();
+        before + text[at..].len() - text[at..].trim_start_matches(mark).len()
+    };
+    let note = || {
+        const LONGEST: usize = 40;
+        let near = text.floor_char_boundary(at.saturating_sub(LONGEST));
+        let open = near + text[near..].get(..at - near + 2)?.rfind("[^")?;
+        let label = text[open..].split_once(']')?.0;
+        let short = label.len() < LONGEST && !label.contains(char::is_whitespace);
+        (short && at <= open + label.len()).then_some(())
+    };
+    match mark {
+        '`' => true,
+        '*' | '_' => opens(text, at, mark),
+        '~' => run('~') > 1 && opens(text, at, mark),
+        _ => note().is_some(),
+    }
+}
+
+/// The characters of inline code, each with its place in `range` of `text`. A
+/// line that is broken there is a space, and the marks of the list or quote it
+/// is in come before what follows.
+fn code(value: &str, text: &str, range: Range<usize>) -> Vec<Letter> {
+    let raw = &text[range.clone()];
+    let mut from = raw.len() - raw.trim_start_matches('`').len();
+    let place = |c: char| {
+        let is_it = |raw: char| raw == c || (c == ' ' && matches!(raw, '\n' | '\r'));
+        let start = from + raw[from..].find(is_it).unwrap_or(0);
+        let found = raw[start..].chars().next().filter(|raw| is_it(*raw));
+        from = start + found.map_or(0, char::len_utf8);
+        (c, range.start + start, true)
+    };
+    value.chars().map(place).collect()
+}
+
+/// What has no sound in the links whose address the message gives at its end,
+/// `[text][label]`: the brackets and the label. Not in `m[0][1]`, nor when two
+/// places in the code or two notes, `[1][2]`, stand together.
+fn labels(text: &str) -> Vec<Range<usize>> {
+    let mut silent = Vec::new();
+    for (close, _) in text.match_indices("][") {
+        let label = &text[close + 2..];
+        let Some(len) = label.find([']', '[', ':', '\n']) else {
+            continue;
+        };
+        let mut depth = 1;
+        let open = text[..close].char_indices().rev().find(|(_, c)| {
+            depth += i32::from(*c == ']') - i32::from(*c == '[');
+            depth == 0
+        });
+        let numbered = |open: usize| {
+            let text = &text[open + 1..close];
+            !text.is_empty() && text.chars().all(|c| c.is_ascii_digit())
+        };
+        if let Some((open, _)) = open
+            && label[len..].starts_with(']')
+            && !numbered(open)
+            && !text[..open].ends_with(|c: char| c.is_alphanumeric() || c == ']')
+        {
+            silent.push(open..open + 1);
+            silent.push(close..close + 2 + len + 1);
+        }
+    }
+    silent
 }
 
 fn markdown_options() -> Options {
@@ -59,19 +297,18 @@ fn markdown_options() -> Options {
         | Options::ENABLE_FOOTNOTES
 }
 
-fn boundary(text: &mut String) {
-    if !text.is_empty() && !text.ends_with(char::is_whitespace) {
-        text.push(' ');
-    }
-}
-
 /// Extract visible prose. Keep link labels, image alt text and inline-code
 /// content; omit destinations, block code, raw HTML blocks and footnote bodies.
 fn markdown_text(text: &str) -> String {
+    spoken(shorten(letters(text, |_| true), |_| false))
+}
+
+/// The visible prose of `text`, without the literal characters `keeps` refuses.
+fn letters(text: &str, keeps: impl Fn(usize) -> bool) -> Vec<Letter> {
     let options = markdown_options();
-    let mut output = String::new();
+    let mut output: Vec<Letter> = Vec::new();
     let mut suppressed = 0usize;
-    for event in Parser::new_ext(text, options) {
+    for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
         if suppressed > 0 {
             match event {
                 Event::Start(_) => suppressed += 1,
@@ -82,11 +319,20 @@ fn markdown_text(text: &str) -> String {
         }
         match event {
             Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock | Tag::FootnoteDefinition(_)) => {
-                boundary(&mut output);
+                output.push((' ', range.start, false));
                 suppressed = 1;
             }
-            Event::Text(value) | Event::Code(value) => output.push_str(&value),
-            Event::SoftBreak | Event::HardBreak | Event::Rule => boundary(&mut output),
+            Event::Text(value) if text[range.clone()] == *value => {
+                let literal = value
+                    .char_indices()
+                    .map(|(at, c)| (c, range.start + at, false));
+                output.extend(literal.filter(|(_, at, _)| keeps(*at)));
+            }
+            Event::Text(value) => output.extend(value.chars().map(|c| (c, range.start, false))),
+            Event::Code(value) => output.extend(code(&value, text, range)),
+            Event::SoftBreak | Event::HardBreak | Event::Rule => {
+                output.push((' ', range.start, false))
+            }
             Event::End(
                 TagEnd::Paragraph
                 | TagEnd::Heading(_)
@@ -97,19 +343,29 @@ fn markdown_text(text: &str) -> String {
                 | TagEnd::TableHead
                 | TagEnd::TableRow
                 | TagEnd::Table,
-            ) => boundary(&mut output),
+            ) => output.push((' ', range.end, false)),
             Event::InlineHtml(tag)
                 if matches!(
                     tag.to_ascii_lowercase().as_str(),
                     "<br>" | "<br/>" | "<br />" | "<hr>" | "<hr/>" | "<hr />"
                 ) =>
             {
-                boundary(&mut output)
+                output.push((' ', range.start, false))
             }
             _ => {}
         }
     }
-    output.split_whitespace().collect::<Vec<_>>().join(" ")
+    // One space for each stretch of them, and none at the ends.
+    let mut prose: Vec<Letter> = Vec::with_capacity(output.len());
+    for (c, at, code) in output {
+        if !c.is_whitespace() {
+            prose.push((c, at, code));
+        } else if prose.last().is_some_and(|(last, ..)| *last != ' ') {
+            prose.push((' ', at, code));
+        }
+    }
+    prose.pop_if(|(last, ..)| *last == ' ');
+    prose
 }
 
 #[cfg(test)]
@@ -124,6 +380,11 @@ mod tests {
             "Olá. Texto pronto. Depois"
         );
         assert_eq!(streaming_text("Veja [o link](https://exam", false), "Veja ");
+        assert_eq!(streaming_text("Veja https://github.com/ac", false), "Veja ");
+        assert_eq!(
+            streaming_text("Abri src/sync/retry.ts ", false),
+            "Abri retry.ts "
+        );
         assert_eq!(
             streaming_text("Veja [o link](https://example.test). Fim", false),
             "Veja o link. Fim"
@@ -159,6 +420,92 @@ mod tests {
         );
         assert_eq!(streaming_text("A &amp", false), "A ");
         assert_eq!(streaming_text("A &amp; B. ", false), "A & B. ");
+    }
+
+    /// The reader has queued it, and stops when it goes.
+    #[test]
+    fn a_word_that_ended_stays_when_something_without_a_sound_comes_behind_it() {
+        for whole in ["Abri src/a.rs.", "Veja https://github.com/acme/shop."] {
+            let said = markdown_text(whole);
+            for behind in ["\n\n```rs\nlet x = 1", "\n\n```", " <!-- a", "\n\n- **b"] {
+                let text = format!("{whole}{behind}");
+                let text = |at: usize| &text[..at];
+                for at in whole.len() + 1..=whole.len() + behind.len() {
+                    let (streamed, grown) = (
+                        streaming_text(text(at), false),
+                        super::spoken(growing(text(at), false)),
+                    );
+                    assert!(streamed.starts_with(&said), "{:?}: {streamed:?}", text(at));
+                    assert!(grown.starts_with(&said), "{:?}: {grown:?}", text(at));
+                }
+            }
+            // It may go on.
+            let half = &whole[..whole.len() - 1];
+            assert!(!streaming_text(half, false).contains('.'), "{half}");
+        }
+    }
+
+    #[test]
+    fn a_growing_text_waits_for_a_mark_no_longer_than_its_sentence() {
+        let read = |text: &str| -> String {
+            let prose = growing(text, false);
+            assert!(prose.is_sorted_by_key(|(_, at)| *at), "{prose:?}");
+            prose.into_iter().map(|(c, _)| c).collect()
+        };
+        for (text, prose) in [
+            // What may still close, in the sentence that is being written.
+            ("Olá. **Texto", "Olá. "),
+            ("Veja [o link](https://exam", "Veja "),
+            ("Veja [[1]](https://exam.test/a_(b)?c", "Veja "),
+            ("Leia [aqui][re", "Leia "),
+            ("Leia [aqui]", "Leia "),
+            ("Use `cargo te", "Use "),
+            ("A &amp", "A "),
+            ("Um <b", "Um "),
+            // Half an address: what is said of it is not known yet.
+            ("Veja https://github.com/ac", "Veja "),
+            ("Abri src/sync/re", "Abri "),
+            ("O PR está em https:", "O PR está em "),
+            ("Veja https://github.com/acme/shop e", "Veja github.com e"),
+            ("| Modelo | Voz |", ""),
+            ("| Modelo | Voz |\n| --", ""),
+            // The sentence ended: a mark closes later or never, without a sound.
+            ("**Olá. Texto", "Olá. Texto"),
+            ("Use `cargo test. Then", "Use cargo test. Then"),
+            ("Leia [aqui. Depois", "Leia [aqui. Depois"),
+            ("Um | dois. Depois", "Um | dois. Depois"),
+            // The next letter settles it.
+            (
+                "Ele espera [src/sync.ts:42-48]. ",
+                "Ele espera [src/sync.ts:42-48]. ",
+            ),
+            (
+                "Ele espera [src/sync.ts:42]. A",
+                "Ele espera [src/sync.ts:42]. A",
+            ),
+            ("| x | y\nDepois", "| x | y Depois"),
+            ("A nota[^1] diz", "A nota diz"),
+            // A link whose address comes at the end of the message.
+            ("Leia [o guia][r1]. Depois", "Leia o guia. Depois"),
+            ("Leia [**o** guia][]. Depois", "Leia o guia. Depois"),
+            ("É m[0][1]. Depois", "É m[0][1]. Depois"),
+            ("São cinco [1][2]. Depois", "São cinco [1][2]. Depois"),
+            ("É [a.ts:1][b.ts:2]. Depois", "É [a.ts:1][b.ts:2]. Depois"),
+            // Never the start of anything.
+            (
+                "2 * 3, snake_case, 5*3 = 15, a < b & c",
+                "2 * 3, snake_case, 5*3 = 15, a < b & c",
+            ),
+            // Code that is not read holds nothing back.
+            (
+                "Antes.\n\n```ts\nconst a = b[0] * 2\n```\n\nDepois. E",
+                "Antes. Depois. E",
+            ),
+        ] {
+            assert_eq!(read(text), prose, "{text}");
+        }
+        let long = format!("Um [{} fim", "a ".repeat(UNSURE));
+        assert!(read(&long).ends_with(" fim"), "{}", read(&long));
     }
 
     #[test]

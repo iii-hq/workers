@@ -718,7 +718,7 @@ interface ObserverActivityRenderer {
 the normalized model also carries the observed `functionId`, its opaque
 `args` and `filters`, optional `label` and `action`, delivery, lifecycle, and
 optional payload/outcome fields. Match the observed `functionId`, not
-`harness::observe`, because many sources share that tool. Parse opaque args
+`harness::observe`, because many sources share that function. Parse opaque args
 without throwing and return `null` per slot to reach the next renderer or
 host fallback.
 

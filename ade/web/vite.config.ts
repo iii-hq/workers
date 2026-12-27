@@ -5,6 +5,8 @@ import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import type { Plugin } from 'vite'
 import { configDefaults, defineConfig } from 'vitest/config'
+import { directPageOrNoOrigin } from './dev-origin'
+import { notice } from './notice'
 
 // Engine WebSocket URL, same knob as the `ade` binary's `--url`
 // (DEFAULT_ENGINE_URL in src/config.rs).
@@ -65,7 +67,7 @@ export default defineConfig({
   // Relative asset paths so the embedded SPA works behind a reverse
   // proxy that mounts the console at an arbitrary subpath.
   base: './',
-  plugins: [react(), tailwindcss(), workerUiOverrides()],
+  plugins: [react(), tailwindcss(), workerUiOverrides(), notice()],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
@@ -100,6 +102,20 @@ export default defineConfig({
         ws: true,
         changeOrigin: false,
         rewrite: (path) => path.replace(/^\/ws/, ''),
+        // Only a direct page of this dev server may open the socket (see
+        // directPageOrNoOrigin); `false` answers 404. The engine refuses a
+        // browser Origin on a listener without rbac, so the header is then
+        // dropped, as the binary's proxy dials without one.
+        bypass: (req) =>
+          directPageOrNoOrigin(
+            req.headers.origin,
+            typeof req.headers.host === 'string' ? req.headers.host : undefined,
+          )
+            ? undefined
+            : false,
+        configure: (proxy) => {
+          proxy.on('proxyReqWs', (proxyReq) => proxyReq.removeHeader('origin'))
+        },
       },
       // Injected UI assets are registered with (and served by) the ADE
       // WORKER, not this dev server — proxy the asset routes to it so the
@@ -108,10 +124,27 @@ export default defineConfig({
       '/ui': {
         target: process.env.III_CONSOLE_URL ?? 'http://127.0.0.1:3113',
         changeOrigin: true,
+        // The ADE lets a browser keep these for good. Not here: an override
+        // added later answers under the same `?v=`, and must be asked for.
+        configure: (proxy) => {
+          proxy.on('proxyRes', (response, request) => {
+            // This entry also serves `/ui-files/`, which no override answers.
+            if (request.url?.startsWith('/ui/'))
+              response.headers['cache-control'] = 'no-cache'
+          })
+        },
       },
       '/runtime': {
         target: process.env.III_CONSOLE_URL ?? 'http://127.0.0.1:3113',
         changeOrigin: true,
+      },
+      // iii Cloud (sign-in, computers, a computer's relayed engine socket)
+      // lives on the ADE worker, which holds the session. Its routes check
+      // that Origin matches Host, so the Host stays the page's own.
+      '/cloud': {
+        target: process.env.III_CONSOLE_URL ?? 'http://127.0.0.1:3113',
+        ws: true,
+        changeOrigin: false,
       },
     },
   },

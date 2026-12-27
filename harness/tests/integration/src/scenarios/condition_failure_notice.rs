@@ -1,7 +1,7 @@
-//! INT-019 — a binding whose condition FAILS to evaluate must wake its owner
+//! INT-019 — a binding whose condition FAILS to evaluate must notify its owner
 //! with the news, not starve silently.
 //!
-//! The bug class this pins: an agent arms a wake for a rendezvous and gates
+//! The bug class this pins: an agent observes a rendezvous and gates
 //! it with a condition whose call errors on every fire (a barrier pointed at
 //! a pointer the event does not carry, a non-condition function wired as a
 //! condition). Each fire is skipped with a `condition-error` record — but the
@@ -13,7 +13,7 @@
 //! suite's controlled function, whose fixed reply is not a decision shape, so
 //! every evaluation is `undecipherable condition result` → gate
 //! `condition-error`. The probe inserts one row; the fire is skipped; the
-//! owner must be WOKEN by the `[notification] … NOT delivered …` notice and
+//! owner must be NOTIFIED by the `[notification] … NOT delivered …` notice and
 //! the binding must survive (skips never consume the lifecycle).
 //!
 //! Same standing + `max_fires: 1` shape as INT-014, for the same reason: the
@@ -32,7 +32,7 @@ const TABLE: &str = "courier_done";
 
 pub(super) fn scenario() -> ScenarioFixture {
     const ID: &str = "INT-019";
-    const MESSAGE: &str = "Arm the courier_done watch with a completion checker.";
+    const MESSAGE: &str = "Observe courier_done with a completion checker.";
 
     let model = Model::scripted("fixture-model");
     // The "checker" an agent might plausibly wire as a condition: an ordinary
@@ -56,8 +56,8 @@ pub(super) fn scenario() -> ScenarioFixture {
     Scenario::new(
         ID,
         "condition-failure-notice",
-        "A binding whose condition errors on a fire wakes its owner with an actionable notice \
-         instead of starving silently; the binding stays armed.",
+        "A binding whose condition errors on a fire notifies its owner with an actionable \
+         notice instead of starving silently; the observer stays active.",
         ScenarioDriver::Direct,
         model.clone(),
     )
@@ -75,7 +75,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     .terminal_turn_statuses(["completed", "completed"])
     // One transaction: DDL + the INSERT. Only the INSERT emits a row event;
     // it reaches the binding, the condition call fails, and the notice — not
-    // a delivery — is what wakes the idle session.
+    // a delivery — is what notifies the idle session.
     .probe_after(
         1,
         "database::executeBatch",
@@ -98,7 +98,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .tools_exact_after_controls([OBSERVE, TODO], [checker.tool()]),
             )
             .respond(Response::function_call_raw(
-                "call-arm",
+                "call-observe",
                 OBSERVE,
                 register_args,
                 8,
@@ -114,16 +114,16 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .messages_subset([
                         json!({ "role": "user" }),
                         json!({ "role": "assistant", "content": [
-                            { "type": "function_call", "id": "call-arm", "function_id": OBSERVE }
+                            { "type": "function_call", "id": "call-observe", "function_id": OBSERVE }
                         ] }),
-                        json!({ "role": "function_result", "function_call_id": "call-arm",
+                        json!({ "role": "function_result", "function_call_id": "call-observe",
                                 "is_error": false }),
                     ])
                     .tools_exact_after_controls([OBSERVE, TODO], [checker.tool()]),
             )
-            .respond(Response::text("armed: watching courier_done", 10, 2)),
+            .respond(Response::text("observing courier_done", 10, 2)),
     )
-    // The woken turn. Without the notice this generation is never requested
+    // The notified turn. Without the notice this generation is never requested
     // and the run times out awaiting its second terminal — the bite of this
     // fixture.
     .generation(
@@ -139,7 +139,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     )
     .verify(|run| {
         run.expect_assistant_texts([
-            "armed: watching courier_done",
+            "observing courier_done",
             "condition failure acknowledged",
         ])?;
         // The condition was genuinely evaluated (the controlled target saw
@@ -168,8 +168,8 @@ pub(super) fn scenario() -> ScenarioFixture {
         for needle in [
             "NOT delivered",
             "undecipherable condition result",
-            "stays armed",
-            "read the watched state once",
+            "stays active",
+            "read the observed state once",
         ] {
             anyhow::ensure!(
                 notification.contains(needle),
@@ -195,7 +195,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                 .pointer("/data/retired")
                 .and_then(Value::as_bool)
                 == Some(false),
-            "a condition failure must leave the binding armed: {skip_record}"
+            "a condition failure must leave the observer active: {skip_record}"
         );
         run.expect_no_duplicate_messages()
     })
@@ -207,7 +207,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fixture_gates_the_wake_on_the_notice_not_a_delivery() {
+    fn fixture_gates_the_notification_on_the_notice_not_a_delivery() {
         let fixture = scenario();
         fixture.validate().unwrap();
         assert_eq!(fixture.expected_terminal_turns, 2);

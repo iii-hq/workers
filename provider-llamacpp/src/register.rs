@@ -13,7 +13,7 @@ use llm_router::provider_scaffold::cache::ScaffoldCache;
 use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
 use llm_router::provider_scaffold::router_client::observe_router_ready;
 use llm_router::types::router::{
-    ProviderDeclaration, ProviderDefaults, ProviderReadyAck, RouterReadyEvent,
+    ProviderDeclaration, ProviderDefaults, ProviderLocality, ProviderReadyAck, RouterReadyEvent,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -54,6 +54,7 @@ fn declaration_with(default_models: Option<Vec<String>>) -> ProviderDeclaration 
         // refresh-on-config-change call, which must fire so the catalog
         // appears the moment an operator points api_url at a running server.
         supports_model_listing: Some(true),
+        supports_voice_listing: None,
         // Local, user-supplied models: nothing to recommend at boot. After
         // each discovery the provider re-declares with the served models
         // ranked, loaded first then largest (redeclare_with_defaults).
@@ -65,6 +66,8 @@ fn declaration_with(default_models: Option<Vec<String>>) -> ProviderDeclaration 
         // llama-server asks for a key only when started with --api-key, so
         // the router reports llama.cpp configured without one.
         credential_optional: Some(true),
+        // Without an api_url it only looks for a server on this machine.
+        locality: Some(ProviderLocality::Local),
         // No static slice: refresh_models discovers the catalog live from
         // the resolved server's `/v1/models` + `/props` right after
         // registration (see declare_and_refresh) — no credential required.
@@ -192,7 +195,7 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     let cache = ScaffoldCache::new();
     // Streaming uses no total timeout (the router owns stream budgets);
     // connect failures surface fast.
-    let http = reqwest::Client::builder()
+    let http = llm_router::provider_scaffold::http::client_builder()
         .connect_timeout(Duration::from_secs(10))
         .build()
         .expect("reqwest client");
@@ -203,9 +206,11 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
 
     iii.register_function(
         surface::STREAM_ID,
-        typed_async_with_bad_request(
+        llm_router::provider_scaffold::registration::typed_async_with_inputs(
             make_stream(iii.clone(), http.clone(), cache.clone(), aborts.clone()),
             invalid_request_from_serde,
+            invalid_request_from_serde,
+            &[],
         )
         .description(surface::STREAM_DESC),
     );
@@ -226,10 +231,19 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     let cache_count = cache.clone();
     iii.register_function(
         surface::COUNT_TOKENS_ID,
-        RegisterFunction::new_async(move |req: crate::count_tokens::CountTokensRequest| {
-            let (iii, http, cache) = (iii_count.clone(), http_count.clone(), cache_count.clone());
-            async move { crate::count_tokens::handle(&iii, &http, &cache, req).await }
-        })
+        llm_router::provider_scaffold::registration::typed_async_with_inputs(
+            move |req: crate::count_tokens::CountTokensRequest| {
+                let (iii, http, cache) =
+                    (iii_count.clone(), http_count.clone(), cache_count.clone());
+                async move { crate::count_tokens::handle(&iii, &http, &cache, req).await }
+            },
+            llm_router::provider_scaffold::registration::sdk_decode_error,
+            |e| crate::errors::invalid_request(format!("bad CountTokensRequest: {e}")),
+            &[],
+        )
+        .response_format(llm_router::provider_scaffold::registration::schema_of::<
+            crate::count_tokens::CountTokensResponse,
+        >())
         .description(surface::COUNT_TOKENS_DESC)
         .metadata(json!({ "internal": true })),
     );

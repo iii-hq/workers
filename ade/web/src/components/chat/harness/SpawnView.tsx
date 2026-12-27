@@ -12,6 +12,7 @@ import {
 } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useState } from 'react'
 import { SUBAGENT_ICON_COMPONENTS } from '@/components/chat/ActiveSubagentChips'
+import { subagentName } from '@/components/chat/active-subagents'
 import {
   ActionLine,
   Chip,
@@ -120,7 +121,7 @@ interface SpawnActivityDisplayProps {
 
 /** Compact live surface for a spawned child. The session directory supplies
  * coarse lifecycle updates for every child; a scoped transcript subscription
- * refines a working child into thinking, tool work, or message streaming. */
+ * refines a working child into thinking, function calls, or message streaming. */
 export function SpawnActivityDisplay({
   input,
   output,
@@ -159,8 +160,7 @@ export function SpawnActivityDisplay({
   const task = taskText(req.task) ?? 'Waiting for the assigned task.'
   const display = child?.subagentAppearance ?? req.display ?? undefined
   const childTitle =
-    display?.name?.trim() ||
-    (child?.title && child.title !== child.id ? child.title : task)
+    (child && subagentName(child)) || display?.name?.trim() || task
   const open =
     ctx && childSessionId
       ? () => {
@@ -211,7 +211,7 @@ function useLiveSubagentActivity(
     }
 
     // Only the newest activity is wanted, so one tail page is the whole
-    // read: a child that has run three hundred tools costs the same to seed
+    // read: a child that has made three hundred calls costs the same to seed
     // as one that has run three. An elided item still names its kind. A
     // session-manager without the paging reader falls back to the full read.
     void fetchTranscriptTail(sessionId, { limit: TRANSCRIPT_TAIL_PAGE_LIMIT })

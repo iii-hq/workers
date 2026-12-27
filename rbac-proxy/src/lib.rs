@@ -13,11 +13,13 @@
 //! its boundaries allow.
 
 pub mod channels;
+pub mod claim;
 pub mod config;
 pub mod configuration;
 pub mod endpoints;
 pub mod engine_overrides;
 pub mod functions;
+pub mod instance;
 pub mod interceptor;
 pub mod manifest;
 pub mod proxy;

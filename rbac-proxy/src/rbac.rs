@@ -90,9 +90,51 @@ pub struct RbacConfig {
     /// `filters` and `metadata`; anything else denies (`FORBIDDEN`).
     #[serde(default)]
     pub on_observer_registration_function_id: Option<String>,
+    /// The longest a worker (`/`) or telemetry (`/otel`) session stays open,
+    /// in milliseconds from its authentication. Past it the proxy closes the
+    /// session (close code 4001, reason `session expired`) and its engine
+    /// connection, and the client reconnects and is authenticated again, so
+    /// a revoked credential or a narrowed grant reaches every session within
+    /// this bound. Unset or `0`: no bound, a session lasts until it
+    /// disconnects. At least 1000 when set. A change applies to sessions
+    /// opened after it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_session_max_age"
+    )]
+    pub session_max_age_ms: Option<u64>,
+}
+
+/// The smallest `rbac.session_max_age_ms` other than `0`.
+pub const MIN_SESSION_MAX_AGE_MS: u64 = 1000;
+
+/// `rbac.session_max_age_ms`, refused between 1 and 999: a bound shorter than
+/// a reconnect is a configuration error, not a session that never opens.
+fn deserialize_session_max_age<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let ms = Option::<u64>::deserialize(deserializer)?;
+    if let Some(ms) = ms
+        && ms != 0
+        && ms < MIN_SESSION_MAX_AGE_MS
+    {
+        return Err(serde::de::Error::custom(format!(
+            "rbac.session_max_age_ms must be 0 (no bound) or at least {MIN_SESSION_MAX_AGE_MS}, not {ms}"
+        )));
+    }
+    Ok(ms)
 }
 
 impl RbacConfig {
+    /// The bound on a session's age in force: `None` when unset or `0`.
+    pub fn session_max_age(&self) -> Option<std::time::Duration> {
+        self.session_max_age_ms
+            .filter(|ms| *ms != 0)
+            .map(std::time::Duration::from_millis)
+    }
+
     /// The authentication in force for new connections.
     pub fn auth_mode(&self) -> AuthMode {
         match (&self.auth_function_id, &self.loopback_auth) {
@@ -1117,12 +1159,17 @@ pub struct AuthRejection {
 ///
 /// The auth function receives the upgrade's headers (bearer tokens
 /// included), so operators register it with `observable: false`.
+///
+/// `ip_address` is the peer's address without its port (what the loopback
+/// check and the auth function have always seen); `peer_address` is the same
+/// peer with its port ([`peer_address`]), passed to the auth function only.
 pub async fn resolve_session(
     iii: &IIIClient,
     rbac: Option<&RbacConfig>,
     headers: &HeaderMap,
     query_params: HashMap<String, Vec<String>>,
     ip_address: String,
+    peer_address: String,
     endpoint: &str,
 ) -> Result<ProxySession, AuthRejection> {
     let Some(auth_fn) = rbac.and_then(|c| c.auth_function_id.as_deref()) else {
@@ -1141,18 +1188,7 @@ pub async fn resolve_session(
         });
     };
 
-    // `endpoint` ("/" or "/otel") lets the auth function grant an endpoint
-    // per credential, for example /otel to trusted tokens only.
-    let input = json!({
-        "headers": crate::proxy::headers_to_map(headers),
-        "query_params": query_params,
-        "ip_address": ip_address,
-        "endpoint": endpoint,
-        // Tells the auth function this proxy enforces a
-        // `registration_namespace`; a function that needs the pin refuses a
-        // proxy that does not say so.
-        "registration_namespace": true,
-    });
+    let input = auth_input(headers, query_params, &ip_address, &peer_address, endpoint);
 
     let result = iii.call(CallRequest::new(auth_fn, input)).await;
 
@@ -1184,6 +1220,39 @@ pub async fn resolve_session(
             }
         }
     }
+}
+
+/// The peer `addr` as the auth function's `peer_address`: `ip:port`, an IPv6
+/// address in brackets (`[::1]:5555`), the IP written as in `ip_address`: a
+/// link-local peer's scope id (`%2`) is in neither.
+pub fn peer_address(addr: &std::net::SocketAddr) -> String {
+    std::net::SocketAddr::new(addr.ip(), addr.port()).to_string()
+}
+
+/// What the auth function receives for an upgrade.
+fn auth_input(
+    headers: &HeaderMap,
+    query_params: HashMap<String, Vec<String>>,
+    ip_address: &str,
+    peer_address: &str,
+    endpoint: &str,
+) -> Value {
+    json!({
+        "headers": crate::proxy::headers_to_map(headers),
+        "query_params": query_params,
+        "ip_address": ip_address,
+        // The same peer with its port: what a local forwarder (one that
+        // connects from a loopback address on behalf of its clients) needs to
+        // look up the client it forwarded.
+        "peer_address": peer_address,
+        // `endpoint` ("/" or "/otel") lets the auth function grant an
+        // endpoint per credential, for example /otel to trusted tokens only.
+        "endpoint": endpoint,
+        // Tells the auth function this proxy enforces a
+        // `registration_namespace`; a function that needs the pin refuses a
+        // proxy that does not say so.
+        "registration_namespace": true,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1232,6 +1301,40 @@ pub fn forbidden_message(function_id: &str, remediation: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_peer_address_carries_the_port_and_brackets_ipv6() {
+        let v4: std::net::SocketAddr = "127.0.0.1:5555".parse().unwrap();
+        assert_eq!(peer_address(&v4), "127.0.0.1:5555");
+        let v6: std::net::SocketAddr = "[::1]:5555".parse().unwrap();
+        assert_eq!(peer_address(&v6), "[::1]:5555");
+        // A dual-stack listener's IPv4 peer: written as `ip_address` writes it.
+        let mapped: std::net::SocketAddr = "[::ffff:127.0.0.1]:7".parse().unwrap();
+        assert_eq!(peer_address(&mapped), "[::ffff:127.0.0.1]:7");
+        assert_eq!(mapped.ip().to_string(), "::ffff:127.0.0.1");
+        let scoped: std::net::SocketAddr = "[fe80::1%2]:7".parse().unwrap();
+        assert_eq!(peer_address(&scoped), "[fe80::1]:7");
+        assert_eq!(scoped.ip().to_string(), "fe80::1");
+    }
+
+    #[test]
+    fn the_auth_input_adds_the_peer_address_and_keeps_every_other_field() {
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer t".parse().unwrap());
+        let query = HashMap::from([("a".to_string(), vec!["1".to_string()])]);
+        let input = auth_input(&headers, query, "::1", "[::1]:40000", "/otel");
+        assert_eq!(
+            input,
+            json!({
+                "headers": { "authorization": "Bearer t" },
+                "query_params": { "a": ["1"] },
+                "ip_address": "::1",
+                "peer_address": "[::1]:40000",
+                "endpoint": "/otel",
+                "registration_namespace": true,
+            })
+        );
+    }
 
     #[test]
     fn an_auth_result_carries_the_registration_namespace_into_the_session() {
@@ -1618,6 +1721,7 @@ mod tests {
                 &HeaderMap::new(),
                 HashMap::new(),
                 "ip".into(),
+                "ip:1".into(),
                 "/",
             )
             .await
@@ -1999,6 +2103,7 @@ mod tests {
             &HeaderMap::new(),
             HashMap::new(),
             ip.to_string(),
+            format!("{ip}:1"),
             "/",
         )
         .await
@@ -2071,7 +2176,16 @@ mod tests {
                 axum::http::HeaderValue::from_str(v).unwrap(),
             );
         }
-        resolve_session(&iii, Some(rbac), &map, HashMap::new(), ip.to_string(), "/").await
+        resolve_session(
+            &iii,
+            Some(rbac),
+            &map,
+            HashMap::new(),
+            ip.to_string(),
+            format!("{ip}:1"),
+            "/",
+        )
+        .await
     }
 
     /// What a non-loopback peer gets, for comparison.

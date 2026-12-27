@@ -62,6 +62,17 @@ fn catalog_lists_all_functions_in_registration_order() {
             "tailscale::update",
             "tailscale::bugreport",
             "tailscale::metrics",
+            "tailscale::devices::list",
+            "tailscale::devices::get",
+            "tailscale::devices::routes::list",
+            "tailscale::devices::authorize",
+            "tailscale::devices::delete",
+            "tailscale::devices::expire",
+            "tailscale::devices::rename",
+            "tailscale::devices::tags::set",
+            "tailscale::devices::routes::set",
+            "tailscale::devices::key-expiry::set",
+            "tailscale::devices::ip::set",
         ]
     );
 }

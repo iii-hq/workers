@@ -331,6 +331,7 @@ describe('git parsing', () => {
       removed: 1,
       repo: 'o/r',
       root: '/repo',
+      worktreeOf: null,
       files: [
         { path: 'a.ts', status: 'modified', added: 5, removed: 1 },
         { path: 'b.ts', status: 'created', added: null, removed: null },
@@ -721,7 +722,7 @@ describe('pull requests through gh in the folder', () => {
 })
 
 describe('collectChatImages', () => {
-  it('lists attached and tool images, newest first', () => {
+  it('lists attached images and images calls returned, newest first', () => {
     const attached: Message = {
       id: 'u1',
       role: 'user',

@@ -56,6 +56,8 @@ pub struct HtmlParseOptions {
     pub no_implied: bool,
     /// If true, suppress warning diagnostics.
     pub no_warnings: bool,
+    /// Parsing fails once the document holds more nodes plus attributes than this.
+    pub max_nodes: usize,
 }
 
 impl Default for HtmlParseOptions {
@@ -65,6 +67,7 @@ impl Default for HtmlParseOptions {
             no_blanks: false,
             no_implied: false,
             no_warnings: false,
+            max_nodes: usize::MAX,
         }
     }
 }
@@ -118,6 +121,13 @@ impl HtmlParseOptions {
     #[must_use]
     pub fn no_warnings(mut self, yes: bool) -> Self {
         self.no_warnings = yes;
+        self
+    }
+
+    /// Sets the most nodes plus attributes a document may hold; past it parsing fails.
+    #[must_use]
+    pub fn max_nodes(mut self, max: usize) -> Self {
+        self.max_nodes = max;
         self
     }
 }
@@ -354,6 +364,8 @@ struct HtmlParser<'a> {
     open_elements: Vec<(NodeId, String)>,
     /// Set when a fatal error (e.g. depth limit) occurs; stops parsing.
     fatal_error: Option<ParseError>,
+    /// Attributes kept so far, counted against `max_nodes`.
+    attributes: usize,
 }
 
 impl<'a> HtmlParser<'a> {
@@ -367,7 +379,19 @@ impl<'a> HtmlParser<'a> {
             options: options.clone(),
             open_elements: Vec::new(),
             fatal_error: None,
+            attributes: 0,
         }
+    }
+
+    /// Records a fatal error once nodes plus attributes pass `max_nodes`.
+    fn over_limit(&mut self) -> bool {
+        if self.fatal_error.is_none()
+            && self.doc.node_count() + self.attributes > self.options.max_nodes
+        {
+            let message = format!("more than {} nodes and attributes", self.options.max_nodes);
+            self.fatal_error = Some(self.input.fatal(message));
+        }
+        self.fatal_error.is_some()
     }
 
     /// Main parse entry point. Parses the entire HTML document.
@@ -497,7 +521,7 @@ impl<'a> HtmlParser<'a> {
 
     /// Parses the HTML content: elements, text, comments, etc.
     fn parse_content(&mut self) {
-        while !self.input.at_end() && self.fatal_error.is_none() {
+        while !self.over_limit() && !self.input.at_end() {
             if self.input.looking_at(b"<!--") {
                 self.parse_comment();
             } else if self.input.looking_at_ci(b"<!doctype") {
@@ -900,7 +924,8 @@ impl<'a> HtmlParser<'a> {
             self.input.skip_whitespace();
 
             // Check for end of tag
-            if self.input.at_end()
+            if self.over_limit()
+                || self.input.at_end()
                 || self.input.peek() == Some(b'>')
                 || self.input.peek() == Some(b'/')
                 || self.input.looking_at(b"/>")
@@ -944,6 +969,7 @@ impl<'a> HtmlParser<'a> {
                 .iter()
                 .any(|attr: &Attribute| attr.name == lower_name)
             {
+                self.attributes += 1;
                 attributes.push(Attribute {
                     name: lower_name,
                     value,
@@ -957,6 +983,8 @@ impl<'a> HtmlParser<'a> {
             }
         }
 
+        // The first push reserves four attributes: 480 bytes on an element that has one.
+        attributes.shrink_to_fit();
         attributes
     }
 
@@ -1769,5 +1797,27 @@ mod tests {
         let root = doc.root();
         let a = doc.first_child(root).unwrap();
         assert_eq!(doc.attribute(a, "href"), Some("page?a=1&b=2"));
+    }
+
+    // --- Node limit ---
+
+    #[test]
+    fn test_max_nodes_counts_nodes_and_attributes() {
+        let opts = |max| HtmlParseOptions::default().no_implied(true).max_nodes(max);
+        // Document node, <p>, the text: 3 nodes, plus 2 attributes. The text at the very end counts too.
+        let html = "<p a=1 b=2>x";
+        assert!(parse_html_with_options(html, &opts(5)).is_ok());
+        let err = parse_html_with_options(html, &opts(4)).unwrap_err();
+        assert_eq!(err.message, "more than 4 nodes and attributes");
+        // A tag with more attributes than the limit stops inside the tag.
+        let wide = format!(
+            "<p {}>",
+            (0..10_000)
+                .map(|i| format!("a{i}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        let err = parse_html_with_options(&wide, &opts(100)).unwrap_err();
+        assert!(err.location.byte_offset < 1_000, "{}", err.location);
     }
 }

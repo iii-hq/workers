@@ -22,11 +22,14 @@ pub mod proxies;
 pub mod record;
 pub mod source;
 
+use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
+use crate::asker::{AGENTS_AT_ONCE, AGENTS_PER_HOUR, Agent};
 use crate::ingest::CheckoutVersions;
 use crate::store::investigations::InvestigationWrite;
 use crate::store::{Db, Store, integer, number};
@@ -34,9 +37,10 @@ use crate::{
     ConfigCell, DoorbellResponseV1, GroupStateResponseV1, GroupStatusV1, InvestigateRequestV1,
     InvestigateResponseV1, InvestigationCancelRequestV1, InvestigationChangedEventV1,
     InvestigationChangedOpV1, InvestigationGetRequestV1, InvestigationGetResponseV1,
-    InvestigationModeV1, InvestigationStatusV1, InvestigationSummaryV1,
-    InvestigationsListRequestV1, InvestigationsListResponseV1, NamedRow, SentinelError, Statement,
-    TurnCompletedEventV1, ids, lifecycle,
+    InvestigationModeV1, InvestigationModelV1, InvestigationModelsResponseV1,
+    InvestigationStatusV1, InvestigationSummaryV1, InvestigationsListRequestV1,
+    InvestigationsListResponseV1, NamedRow, SentinelError, Statement, TurnCompletedEventV1, ids,
+    lifecycle,
 };
 
 use message::{MessageContext, PreviousOccurrence};
@@ -47,21 +51,32 @@ use message::{MessageContext, PreviousOccurrence};
 const RECONCILE_BATCH: usize = 25;
 const DEFAULT_LIMIT: u32 = 50;
 const MAX_LIMIT: u32 = 200;
+/// How long Stop waits for a pass that is still being opened: the harness has
+/// no turn to stop before it answered `send`.
+const STARTS_WITHIN: Duration = Duration::from_secs(5);
+/// Tries to stop a pass that was cancelled before the harness had it.
+const STOP_TRIES: u32 = 3;
+const HOUR_MS: i64 = 3_600_000;
+/// What a person may add to an investigation, one group or several.
+const MAX_HYPOTHESIS_BYTES: usize = 2000;
+/// Of the problem's title in its conversation's: what a list of chats shows.
+const CHAT_TITLE_CHARS: usize = 60;
 
 /// What a turn looked like when the harness was last asked.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TurnStatus {
     pub turn_id: Option<String>,
     pub status: String,
-    /// The harness is waiting on something and will wake itself.
-    pub expects_wake: bool,
+    /// The session is observing: an observer will notify it and start
+    /// another turn, so the run is not over.
+    pub observing: bool,
     pub error: Option<String>,
 }
 
 impl TurnStatus {
     /// Whether the harness still owes this turn an answer.
     pub fn in_flight(&self) -> bool {
-        self.expects_wake || matches!(self.status.as_str(), "running" | "awaiting_functions")
+        self.observing || matches!(self.status.as_str(), "running" | "awaiting_functions")
     }
 }
 
@@ -89,6 +104,15 @@ pub trait Harness: Send + Sync {
             "installed profile catalog unavailable",
         ))
     }
+    /// What `router::models::list` answers for the models that take tools.
+    async fn models(&self) -> Result<Value, SentinelError> {
+        Err(SentinelError::dependency("no model catalog"))
+    }
+    /// Whether the harness can hold a session to its own folder and to the
+    /// functions it was opened with, whatever its configuration is and with
+    /// or without approval-gate. Without that an investigation gets no code to
+    /// read: `coder::*` would reach every folder the machine has open to it.
+    async fn holds_to_a_folder(&self) -> bool;
     /// Open the filesystem jail on one checkout. Best effort: a refused grant
     /// costs the agent its source, not the investigation.
     async fn grant_filesystem(&self, session_id: &str, root: &str);
@@ -97,6 +121,11 @@ pub trait Harness: Send + Sync {
     async fn status(&self, session_id: &str) -> Result<Option<TurnStatus>, SentinelError>;
     async fn stop(&self, session_id: &str) -> Result<(), SentinelError>;
     async fn metrics(&self, root_session_id: &str) -> TurnMetrics;
+    /// The sessions in which approval-gate holds a call for somebody to
+    /// answer. Nothing without it.
+    async fn waiting_for_somebody(&self) -> HashSet<String> {
+        HashSet::new()
+    }
     /// Create the session without running anything.
     async fn ensure_session(
         &self,
@@ -143,6 +172,9 @@ pub struct Investigations<D: Db> {
     harness: Arc<dyn Harness>,
     checkouts: Arc<dyn CheckoutVersions>,
     config: ConfigCell,
+    /// Held while an agent's investigation is let in and written: two at once
+    /// would each count without the other.
+    admitting: tokio::sync::Mutex<()>,
 }
 
 impl<D: Db> Investigations<D> {
@@ -157,6 +189,7 @@ impl<D: Db> Investigations<D> {
             harness,
             checkouts,
             config,
+            admitting: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -164,12 +197,61 @@ impl<D: Db> Investigations<D> {
         &self.store
     }
 
-    /// Open an investigation, or hand back the one already running.
+    /// Lets an agent open one more, or says why not. A person has no limit:
+    /// they watch what they start, and an agent may be talked into starting
+    /// one for each error there is.
+    async fn admit(
+        &self,
+        asker: Option<&Agent>,
+    ) -> Result<Option<tokio::sync::MutexGuard<'_, ()>>, SentinelError> {
+        if asker.is_none() {
+            return Ok(None);
+        }
+        let admitting = self.admitting.lock().await;
+        let (running, lately) = self
+            .store
+            .agents_investigations(ids::now_ms() - HOUR_MS)
+            .await?;
+        if running >= AGENTS_AT_ONCE {
+            return Err(SentinelError::TooMany(format!(
+                "{running} investigations opened by agents are running, and {AGENTS_AT_ONCE} is \
+                 the most at once. Wait for one to end, or ask the person to open this one in \
+                 Sentinel"
+            )));
+        }
+        if lately >= AGENTS_PER_HOUR {
+            return Err(SentinelError::TooMany(format!(
+                "agents opened {lately} investigations in the last hour, and {AGENTS_PER_HOUR} is \
+                 the most. Try later, or ask the person to open this one in Sentinel"
+            )));
+        }
+        Ok(Some(admitting))
+    }
+
+    /// [`Self::investigate_for`] a person.
     pub async fn investigate(
         &self,
         request: InvestigateRequestV1,
     ) -> Result<Outcome<InvestigateResponseV1>, SentinelError> {
+        self.investigate_for(request, None).await
+    }
+
+    /// Open an investigation, or hand back the one already running. `asker` is
+    /// the agent that asks, `None` for a person.
+    pub async fn investigate_for(
+        &self,
+        request: InvestigateRequestV1,
+        asker: Option<Agent>,
+    ) -> Result<Outcome<InvestigateResponseV1>, SentinelError> {
         let config = self.config.read().await.clone();
+        let hypothesis = request
+            .hypothesis
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
+        if hypothesis.is_some_and(|text| text.len() > MAX_HYPOTHESIS_BYTES) {
+            return Err(SentinelError::invalid("hypothesis <= 2000 UTF-8 bytes"));
+        }
         let group = self.group_row(&request.group_id).await?;
 
         let mode = request.mode.unwrap_or_default();
@@ -212,9 +294,13 @@ impl<D: Db> Investigations<D> {
         let session_id = ids::investigation_session_id(&investigation_id);
         let service_name = text(&group, "service_name").unwrap_or_default();
         let repository = config.repository_for_worker(&service_name).cloned();
-        let checkout_ref = match &repository {
-            Some(_) => self.checkouts.version_for(&service_name).await,
-            None => None,
+        // A conversation runs under the policy of the person who has it.
+        let held = mode == InvestigationModeV1::Assisted && self.harness.holds_to_a_folder().await;
+        let reads_code = repository.is_some() && (held || mode == InvestigationModeV1::Chat);
+        // The checkout it read: the page says "evidence only" without one.
+        let checkout_ref = match reads_code {
+            true => self.checkouts.version_for(&service_name).await,
+            false => None,
         };
         let worker_version = text(&occurrence, "worker_version");
 
@@ -228,17 +314,24 @@ impl<D: Db> Investigations<D> {
             provider: provider.clone(),
             repository_id: repository.as_ref().map(|repo| repo.id.clone()),
             checkout_ref: checkout_ref.clone(),
+            reads_code,
             investigated_version: worker_version.clone(),
             status: match mode {
                 InvestigationModeV1::Assisted => InvestigationStatusV1::Running,
                 InvestigationModeV1::Chat => InvestigationStatusV1::Open,
             },
-            requested_by: request._caller_worker_id.clone(),
+            requested_by: match &asker {
+                Some(agent) => Some(agent.mark()),
+                None => request._caller_worker_id.clone(),
+            },
             created_ms: ids::now_ms(),
         };
         // The row goes in before the harness hears anything: a doorbell or a
         // `record` can beat the send's own answer back to us.
-        if !self.store.insert_investigation(&write).await? {
+        let admitted = self.admit(asker.as_ref()).await?;
+        let is_new = self.store.insert_investigation(&write).await?;
+        drop(admitted);
+        if !is_new {
             let existing = self
                 .open_investigation(&request.group_id, mode)
                 .await?
@@ -253,15 +346,23 @@ impl<D: Db> Investigations<D> {
             }));
         }
 
+        let root = repository
+            .as_ref()
+            .filter(|_| reads_code)
+            .map(|repo| repo.path.as_str());
         let context = self
             .message_context(
                 &group,
                 &occurrence,
                 repository.clone(),
                 checkout_ref.clone(),
+                hypothesis.map(str::to_string),
+                reads_code,
             )
             .await?;
-        let title = format!("Sentinel: {}", context.title);
+        let title = message::inline(&crate::normalize::readable(&context.title));
+        let title = crate::normalize::shorten(&title, CHAT_TITLE_CHARS);
+        let title = format!("Sentinel: {title}");
         let metadata = json!({
             "sentinel": true,
             "sentinel_group_id": request.group_id,
@@ -309,10 +410,8 @@ impl<D: Db> Investigations<D> {
                 None
             }
             InvestigationModeV1::Assisted => {
-                if let Some(repository) = &repository {
-                    self.harness
-                        .grant_filesystem(&session_id, &repository.path)
-                        .await;
+                if let Some(root) = root {
+                    self.harness.grant_filesystem(&session_id, root).await;
                 }
                 let body =
                     message::first_pass(&context, config.evidence.message_max_bytes as usize);
@@ -324,7 +423,8 @@ impl<D: Db> Investigations<D> {
                     &format!("{investigation_id}:analysis"),
                     &title,
                     metadata,
-                    repository.as_ref().map(|repo| repo.path.as_str()),
+                    held,
+                    root,
                 );
                 match self.harness.send(payload).await {
                     Ok(outcome) => {
@@ -338,10 +438,25 @@ impl<D: Db> Investigations<D> {
                         if let Some(moved) = self.mark_investigating(&request.group_id).await? {
                             events.push(Announcement::Group(moved));
                         }
+                        // Marked first: a stop that comes from here on finds a
+                        // turn to stop and a group to give back.
+                        if self.ended_meanwhile(&investigation_id, &session_id).await?
+                            && let Some(moved) =
+                                self.release_group(&request.group_id, false).await?
+                        {
+                            events.push(Announcement::Group(moved));
+                        }
                         Some(outcome.turn_id)
                     }
                     Err(error) => {
                         let detail = error.to_string();
+                        // An answer that did not come in time may still start
+                        // the turn: nobody would be watching it.
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(3),
+                            self.harness.stop(&session_id),
+                        )
+                        .await;
                         self.fail(&investigation_id, &detail).await?;
                         return Err(SentinelError::HarnessUnavailable(detail));
                     }
@@ -383,6 +498,39 @@ impl<D: Db> Investigations<D> {
             }))
     }
 
+    /// Whether the pass was cancelled while the harness was being asked to
+    /// start it. The stop that came then had no turn to stop, so it is done here.
+    async fn ended_meanwhile(
+        &self,
+        investigation_id: &str,
+        session_id: &str,
+    ) -> Result<bool, SentinelError> {
+        let ended = self
+            .store
+            .investigation_by_id(investigation_id)
+            .await?
+            .is_some_and(|investigation| !investigation.status.is_running());
+        if !ended {
+            return Ok(false);
+        }
+        for tried in 1..=STOP_TRIES {
+            let Err(error) = self.harness.stop(session_id).await else {
+                return Ok(true);
+            };
+            tracing::warn!(investigation_id, tried, %error, "could not stop a cancelled investigation");
+            if tried < STOP_TRIES {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            } else {
+                self.fail(
+                    investigation_id,
+                    &format!("cancelled, and it may still be running: {error}"),
+                )
+                .await?;
+            }
+        }
+        Ok(true)
+    }
+
     /// Close a record that never started, naming why.
     async fn fail(&self, investigation_id: &str, detail: &str) -> Result<(), SentinelError> {
         self.store
@@ -409,20 +557,24 @@ impl<D: Db> Investigations<D> {
         &self,
         request: InvestigationGetRequestV1,
     ) -> Result<InvestigationGetResponseV1, SentinelError> {
-        let investigation = self
+        let mut investigation = self
             .store
             .investigation_by_id(&request.investigation_id)
             .await?
             .ok_or_else(|| {
                 SentinelError::NotFound(format!("investigation {}", request.investigation_id))
             })?;
+        self.mark_waiting(std::slice::from_mut(&mut investigation))
+            .await;
         let diagnoses = self
             .store
             .diagnoses_for_investigation(&request.investigation_id)
             .await?;
+        let notes = self.store.notes(&request.investigation_id).await?;
         Ok(InvestigationGetResponseV1 {
             investigation,
             diagnoses,
+            notes,
         })
     }
 
@@ -430,7 +582,7 @@ impl<D: Db> Investigations<D> {
         &self,
         request: InvestigationsListRequestV1,
     ) -> Result<InvestigationsListResponseV1, SentinelError> {
-        let (investigations, total) = self
+        let (mut investigations, total) = self
             .store
             .list_investigations(
                 request.group_id.as_deref(),
@@ -439,10 +591,40 @@ impl<D: Db> Investigations<D> {
                 request.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT),
             )
             .await?;
+        self.mark_waiting(&mut investigations).await;
         Ok(InvestigationsListResponseV1 {
             investigations,
             total,
         })
+    }
+
+    /// Says which of the running ones stand still until somebody answers.
+    async fn mark_waiting(&self, investigations: &mut [InvestigationSummaryV1]) {
+        if !investigations.iter().any(|one| one.status.is_running()) {
+            return;
+        }
+        let waiting = self.harness.waiting_for_somebody().await;
+        for one in investigations {
+            one.awaits_person = one.status.is_running() && waiting.contains(&one.session_id);
+        }
+    }
+
+    /// The models a person can start one with when none is configured: the
+    /// router's that take tools, the one the latest investigation ran on first.
+    pub async fn models(&self) -> Result<InvestigationModelsResponseV1, SentinelError> {
+        let mut models = offered_models(&self.harness.models().await?);
+        let (latest, _) = self.store.list_investigations(None, &[], 0, 1).await?;
+        if let Some(latest) = latest.first() {
+            // A stable sort: the rest stays by name.
+            models.sort_by_key(|offer| {
+                offer.model != latest.model
+                    || latest
+                        .provider
+                        .as_ref()
+                        .is_some_and(|provider| *provider != offer.provider)
+            });
+        }
+        Ok(InvestigationModelsResponseV1 { models })
     }
 
     /// Stop the first pass. The group goes back where it came from unless
@@ -458,19 +640,24 @@ impl<D: Db> Investigations<D> {
             .ok_or_else(|| {
                 SentinelError::NotFound(format!("investigation {}", request.investigation_id))
             })?;
+        let investigation = self.once_started(investigation).await?;
         if !investigation.status.is_running() {
             return Ok(Outcome::quiet(investigation));
         }
         // The session's current turn, not the first one: a reseeded turn is
         // still the pass, and a stop naming a finished turn stops nothing.
-        if investigation.first_pass_turn_id.is_some()
-            && let Err(error) = self.harness.stop(&investigation.session_id).await
-        {
-            tracing::warn!(
-                investigation_id = investigation.id,
-                %error,
-                "could not stop the investigation turn; closing the record anyway"
-            );
+        if let Err(error) = self.harness.stop(&investigation.session_id).await {
+            // Unless it is over anyway, it runs on: the record stays running,
+            // with its group held, so that asking again stops it.
+            let is_over = match self.harness.status(&investigation.session_id).await {
+                Ok(turn) => !turn.is_some_and(|turn| turn.in_flight()),
+                Err(_) => false,
+            };
+            if !is_over {
+                return Err(SentinelError::HarnessUnavailable(format!(
+                    "the agent could not be stopped and may still be running: {error}"
+                )));
+            }
         }
         let events = self
             .close(&investigation, InvestigationStatusV1::Cancelled, None)
@@ -484,6 +671,26 @@ impl<D: Db> Investigations<D> {
             value: updated,
             events,
         })
+    }
+
+    /// The pass once the harness has its turn, or as it is after a short wait.
+    async fn once_started(
+        &self,
+        investigation: InvestigationSummaryV1,
+    ) -> Result<InvestigationSummaryV1, SentinelError> {
+        let mut now = investigation;
+        let until = tokio::time::Instant::now() + STARTS_WITHIN;
+        while now.first_pass_turn_id.is_none()
+            && now.status.is_running()
+            && tokio::time::Instant::now() < until
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            match self.store.investigation_by_id(&now.id).await? {
+                Some(read) => now = read,
+                None => break,
+            }
+        }
+        Ok(now)
     }
 
     /// The doorbell. It says only "look again"; everything decided below is
@@ -521,7 +728,7 @@ impl<D: Db> Investigations<D> {
                 return Vec::new();
             }
         };
-        let mut events = Vec::new();
+        let mut events = self.give_back_the_left().await;
         for investigation in running {
             match self.finish_first_pass(&investigation).await {
                 Ok(mut produced) => events.append(&mut produced),
@@ -530,6 +737,26 @@ impl<D: Db> Investigations<D> {
                     %error,
                     "could not reconcile an investigation"
                 ),
+            }
+        }
+        events
+    }
+
+    /// Gives back the groups that say somebody looks at them when nobody does:
+    /// such a group can be neither closed nor investigated.
+    async fn give_back_the_left(&self) -> Vec<Announcement> {
+        let left = match self.store.groups_left_investigating(RECONCILE_BATCH).await {
+            Ok(left) => left,
+            Err(error) => {
+                tracing::warn!(%error, "could not look for groups left investigating");
+                return Vec::new();
+            }
+        };
+        let mut events = Vec::new();
+        for group_id in left {
+            match self.release_group(&group_id, false).await {
+                Ok(moved) => events.extend(moved.map(Announcement::Group)),
+                Err(error) => tracing::warn!(group_id, %error, "could not give a group back"),
             }
         }
         events
@@ -625,6 +852,10 @@ impl<D: Db> Investigations<D> {
         investigation: &InvestigationSummaryV1,
     ) -> Result<Vec<Announcement>, SentinelError> {
         let config = self.config.read().await.clone();
+        let held = self.harness.holds_to_a_folder().await;
+        let root = config
+            .repository_for_worker_id(investigation.repository_id.as_deref())
+            .map(|repository| repository.path.as_str());
         let payload = send_request(
             &investigation.session_id,
             &format!(
@@ -638,9 +869,8 @@ impl<D: Db> Investigations<D> {
             &format!("{}:nudge", investigation.id),
             "Sentinel",
             json!({ "sentinel": true, "sentinel_investigation_id": investigation.id }),
-            config
-                .repository_for_worker_id(investigation.repository_id.as_deref())
-                .map(|repo| repo.path.as_str()),
+            held,
+            root,
         );
         match self.harness.send(payload).await {
             Ok(outcome) => {
@@ -836,35 +1066,25 @@ impl<D: Db> Investigations<D> {
             "status = ?, updated_ms = ?"
         };
         let now = ids::now_ms();
+        let held = crate::store::Held {
+            group_id,
+            updated_ms: seen_updated_ms,
+        };
+        let mut moved = vec![json!(transition.status.as_str()), json!(held.next_ms(now))];
+        moved.extend(held.params());
         let results = self
             .store
             .db()
             .transaction(&[
+                held.take(),
+                held.transition(from, transition, crate::store::Actor::Investigation, now),
                 Statement::new(
-                    format!(
-                        "UPDATE sentinel_groups SET {set_sql} WHERE id = ? AND updated_ms = ? \
-                         RETURNING id"
-                    ),
-                    vec![
-                        json!(transition.status.as_str()),
-                        json!(now),
-                        json!(group_id),
-                        json!(seen_updated_ms),
-                    ],
-                ),
-                crate::store::transition_statement(
-                    group_id,
-                    Some(from),
-                    transition.status,
-                    transition.reason,
-                    crate::store::Actor::Investigation,
-                    now,
+                    format!("UPDATE sentinel_groups SET {set_sql} WHERE id = ? AND updated_ms = ?"),
+                    moved,
                 ),
             ])
             .await?;
-        Ok(results
-            .first()
-            .is_some_and(|step| step.affected_rows > 0 || !step.rows.is_empty()))
+        Ok(crate::store::Held::is_held(&results))
     }
 
     async fn group_row(&self, group_id: &str) -> Result<NamedRow, SentinelError> {
@@ -934,6 +1154,8 @@ impl<D: Db> Investigations<D> {
         occurrence: &NamedRow,
         repository: Option<crate::RepositoryConfigV1>,
         checkout_ref: Option<String>,
+        hypothesis: Option<String>,
+        reads_code: bool,
     ) -> Result<MessageContext, SentinelError> {
         let group_id = text(group, "id").unwrap_or_default();
         let occurrence_id = text(occurrence, "id").unwrap_or_default();
@@ -984,9 +1206,11 @@ impl<D: Db> Investigations<D> {
             occurrence_id,
             checkout_ref,
             repository,
+            reads_code,
             evidence: text(occurrence, "evidence")
                 .and_then(|json| serde_json::from_str(&json).ok()),
             previous,
+            hypothesis,
         })
     }
 }
@@ -1014,6 +1238,16 @@ async fn investigation_was_nudged<D: Db>(
 /// There is deliberately no `options.output`: a structured-output turn makes
 /// *every* assistant message JSON, so the person watching would get JSON back
 /// when they typed. The structure lives in the function the agent calls.
+///
+/// `checkout` is the one folder the agent may read. The session is `held` to
+/// it, and to these functions, by `fs_scope.boundary`: on its own, `root` is
+/// only where relative paths start, and a message typed in the session would
+/// bring back every function. That holds with no checkout too. Without either
+/// there are no `coder::*` functions at all.
+///
+/// `held_to_reads` is how the ADE knows to say, beside the composer, that the
+/// chat only reads. It names the session: a fork copies the metadata, and is
+/// a new chat that nothing holds.
 #[allow(clippy::too_many_arguments)]
 fn send_request(
     session_id: &str,
@@ -1022,9 +1256,19 @@ fn send_request(
     provider: Option<&str>,
     idempotency_key: &str,
     title: &str,
-    metadata: Value,
-    filesystem_root: Option<&str>,
+    mut metadata: Value,
+    held: bool,
+    checkout: Option<&str>,
 ) -> Value {
+    let checkout = checkout.filter(|_| held);
+    let mut options = json!({});
+    if held {
+        metadata["held_to_reads"] = json!(session_id);
+        options["fs_scope"] = json!({ "boundary": "workspace" });
+    }
+    if let Some(root) = checkout {
+        options["fs_scope"]["root"] = json!(root);
+    }
     json!({
         "session_id": session_id,
         "message": message,
@@ -1040,16 +1284,34 @@ fn send_request(
             "system_prompt": message::SYSTEM_PROMPT,
             "system_prompt_strategy": "override",
             "functions": {
-                "allow": crate::functions::INVESTIGATION_ALLOW,
+                "allow": crate::functions::investigation_allow(checkout.is_some()),
                 "deny": crate::functions::INVESTIGATION_DENY,
                 "expose": "agent_call",
             },
-            "metadata": match filesystem_root {
-                Some(root) => json!({ "fs_scope": { "root": root } }),
-                None => json!({}),
-            },
+            "metadata": options,
         },
     })
+}
+
+/// The rows of a `router::models::list` answer that can be addressed, by name.
+fn offered_models(listing: &Value) -> Vec<InvestigationModelV1> {
+    let word = |row: &Value, key: &str| {
+        let word = row[key].as_str()?.trim();
+        (!word.is_empty()).then(|| word.to_string())
+    };
+    let rows = listing["models"].as_array().into_iter().flatten();
+    let mut models: Vec<_> = rows
+        .filter_map(|row| {
+            let model = word(row, "id")?;
+            Some(InvestigationModelV1 {
+                provider: word(row, "provider")?,
+                name: word(row, "display_name").unwrap_or_else(|| model.clone()),
+                model,
+            })
+        })
+        .collect();
+    models.sort_by(|a, b| (&a.name, &a.provider).cmp(&(&b.name, &b.provider)));
+    models
 }
 
 fn text(row: &NamedRow, column: &str) -> Option<String> {
@@ -1073,6 +1335,7 @@ mod tests {
             "inv:analysis",
             "Sentinel: boom",
             json!({}),
+            true,
             Some("/repo"),
         );
         assert!(
@@ -1081,23 +1344,54 @@ mod tests {
              watching: {payload}"
         );
         assert_eq!(payload["session"]["kind"], "automation");
-        assert_eq!(payload["options"]["metadata"]["fs_scope"]["root"], "/repo");
+        assert_eq!(
+            payload["options"]["metadata"]["fs_scope"],
+            json!({ "root": "/repo", "boundary": "workspace" }),
+            "the root alone is where relative paths start, not a limit"
+        );
+        assert!(allowed(&payload).contains(&"coder::read-file"));
         assert_eq!(payload["options"]["functions"]["expose"], "agent_call");
     }
 
     #[test]
-    fn a_turn_without_a_checkout_grants_no_filesystem_scope() {
-        let payload = send_request(
-            "sentinel-inv-x",
-            "body",
-            "m",
-            None,
-            "inv:analysis",
-            "Sentinel",
-            json!({}),
-            None,
-        );
-        assert_eq!(payload["options"]["metadata"], json!({}));
+    fn a_turn_without_a_checkout_or_a_hold_reads_no_code() {
+        let turn = |held, checkout| {
+            send_request(
+                "sentinel-inv-x",
+                "body",
+                "m",
+                None,
+                "inv:analysis",
+                "Sentinel",
+                json!({}),
+                held,
+                checkout,
+            )
+        };
+        for (payload, scope) in [
+            (
+                turn(true, None),
+                json!({ "fs_scope": { "boundary": "workspace" } }),
+            ),
+            (turn(false, Some("/repo")), json!({})),
+            (turn(false, None), json!({})),
+        ] {
+            assert_eq!(payload["options"]["metadata"], scope);
+            assert!(
+                allowed(&payload)
+                    .iter()
+                    .all(|id| !id.starts_with("coder::"))
+            );
+        }
+    }
+
+    fn allowed(payload: &Value) -> Vec<&str> {
+        payload["options"]["functions"]["allow"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect()
     }
 
     #[test]
@@ -1114,7 +1408,7 @@ mod tests {
         assert!(
             TurnStatus {
                 status: "completed".into(),
-                expects_wake: true,
+                observing: true,
                 ..TurnStatus::default()
             }
             .in_flight()

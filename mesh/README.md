@@ -1,5 +1,7 @@
 # mesh
 
+> **Deprecated:** this worker is no longer maintained. Its code stays here, but it has no CI checks of its own and gets no new releases. Published versions remain installable.
+
 Mesh joins iii engines. One project runs the hub. Other projects run the same
 worker in client mode: they join the hub with its URL and a join code or token,
 need no root, and share chosen local workers. A shared function keeps its id
@@ -802,7 +804,9 @@ named after it. `mesh`, `mesh-mirror`, `secrets`, `configuration` and
 `mesh-node::`, `secrets::`, `configuration::`, `rbac-proxy::` and `approval::`
 are never published or mirrored. The approval gate keeps agents away only from
 ids that start with `approval::`, so a mirrored `approval::resolve` would let
-an agent on one machine approve another machine's agent calls.
+an agent on one machine approve another machine's agent calls. `queue::replace`
+stays too, also where `queue` is shared: it runs a stored call again with other
+values.
 Inbound tailnet connections to the client are refused, except TCP port 9136
 while `client.peer_to_peer` is on, from the hub and from the machines the hub
 shows this one because both turned it on. The caller is named by its tunnel address and may
@@ -939,7 +943,7 @@ make -C mesh ui
 ```
 
 The UI uses the shared Console build driver, workspace catalog and lockfile.
-Mesh E2E CI rebuilds the frontend and checks that committed bundles match.
+The Mesh E2E workflow, run by hand, rebuilds the frontend and checks that committed bundles match.
 Release builds use the embedded bundles without installing frontend packages.
 For browser checks, install the Console SPA's dependencies too, then run
 `pnpm --dir mesh/ui test` from the repository root (it builds the page first). The check starts an

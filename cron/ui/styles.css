@@ -275,7 +275,7 @@
   white-space: nowrap;
 }
 
-/* What a schedule wakes: Inter like the rest of the row. The badge keeps
+/* What a schedule notifies or calls: Inter like the rest of the row. The badge keeps
    its padding; the text inside is what truncates, so a long name ends in
    an ellipsis instead of being clipped through the left edge. */
 [data-iii-ui='cron'] .cron-ui-target {

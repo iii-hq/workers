@@ -6,8 +6,15 @@ iii_engine_version: ">=0.26.0"
 manifest: Cargo.toml
 license: Apache-2.0
 bin: canvas
-tags: [diagram, mermaid, flowchart, whiteboard, drawing, svg]
-description: Create, edit and render diagrams in the console — stored as editable source, drawn live in chat and on a canvas page.
+tags: [canvas, design, prototype, screens, agents]
+description: Screens an agent draws, kept in folders — a person plays them in the iii app, writes notes on them, and gets the next round.
 dependencies:
-  state: "latest"
   configuration: "latest"
+  # It draws the pages, for their pictures and for what looks wrong in them.
+  browser: "latest"
+  # It runs this worker's screens (src/native_ui.rs) for an iPhone or iPad,
+  # which run no script themselves.
+  ui-runtime: "latest"
+# harness and session-manager bring the person's notes to an agent. They aren't
+# dependencies: without them a canvas is drawn, played and noted all the same,
+# and it says that no agent hears.

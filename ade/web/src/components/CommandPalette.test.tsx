@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { PaletteEntry } from '@/lib/palette/sources'
 import { CommandPalette } from './CommandPalette'
+import { RegistrySearch } from './RegistrySearch'
 
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -44,6 +45,58 @@ describe('CommandPalette row tags', () => {
   afterEach(() => {
     act(() => root.unmount())
     host.remove()
+  })
+
+  it('keeps All selected and returns focus after a keyboard registry search', async () => {
+    let clicked = false
+    await act(async () => {
+      root.render(
+        <CommandPalette
+          open
+          onClose={() => {}}
+          localEntries={entries}
+          onOpenWorker={() => {}}
+          onOpenFunction={() => {}}
+          readInventory={readInventory}
+          registryNotice={
+            <RegistrySearch
+              reason="missing"
+              failed={false}
+              searchOnce={() => {
+                clicked = true
+              }}
+            />
+          }
+        />,
+      )
+    })
+    const input = document.querySelector<HTMLInputElement>(
+      '[aria-label="Search the ADE"]',
+    )
+    if (!input) throw new Error('missing palette input')
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Tab',
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+    })
+    const button = document.activeElement as HTMLButtonElement
+    expect(clicked).toBe(false)
+    expect(document.body.textContent).not.toContain(
+      'Start or update III Directory',
+    )
+    expect(button.textContent).toBe('Search registry once')
+    act(() => button.click())
+    expect(clicked).toBe(true)
+    expect(document.activeElement).toBe(input)
+    expect(
+      document.querySelector('[role="radio"][aria-checked="true"]')
+        ?.textContent,
+    ).toContain('All')
   })
 
   // QA 2026-11-16 F11: the right-hand tag read "C…", "B…", "F." The tag's

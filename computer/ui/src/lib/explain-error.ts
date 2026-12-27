@@ -45,6 +45,13 @@ export function explainError(message: string): ExplainedError {
         'Nothing answered at that address. Check that the guest executor is running and that the host and port are right.',
     }
   }
+  if (/a person has the wheel of this computer/i.test(message)) {
+    return {
+      headline: 'The wheel of this computer is taken',
+      detail:
+        'Something took it, the iii app or another program, so nothing was done. It works here again once it is given back; only the iii app and `iii call` can take it over.',
+    }
+  }
   // A long log line: lead with its first sentence, keep the rest as detail.
   const sentence = /^(.{20,160}?[.!?])\s+(.+)$/s.exec(message.trim())
   if (sentence) return { headline: sentence[1], detail: sentence[2] }

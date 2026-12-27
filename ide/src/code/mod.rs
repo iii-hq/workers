@@ -15,6 +15,7 @@
 //! tokio runtime that also dispatches `shell::exec`/jobs/config-reload.
 
 pub mod change_journal;
+pub mod compose_check;
 pub mod config;
 pub mod error;
 pub mod functions;

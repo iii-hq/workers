@@ -64,9 +64,9 @@ describe('Home: an agent hand-off', () => {
       cloudAnswers(boards.home.cloud),
     )
     await settle()
-    // Not a question for the person, but said: the agent got no message, and the page offers it again.
-    expect(text()).toContain("The chat didn't start")
-    expect(btn('Hand off again')).toBeTruthy()
+    // Home never creates or revives a chat. The project page owns that action.
+    expect(text()).not.toContain("The chat didn't start")
+    expect(btn('Hand off again')).toBeNull()
     expect(text()).not.toContain('asks you one thing')
   })
 

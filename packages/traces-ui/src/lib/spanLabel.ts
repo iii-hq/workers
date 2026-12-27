@@ -184,7 +184,7 @@ export function tagRootKind(
  * workers/ade/docs/timeline-span-tags.md: baggage copies `iii.tag.*`
  * onto every span started inside the scope, so a sub-agent turn's
  * `Sub-agent · <task>` name smears across all its LLM calls, session
- * writes, and tool spans. A span whose ancestry already carries the SAME
+ * writes, and function-call spans. A span whose ancestry already carries the SAME
  * display name (`inheritedDisplayName`, see [`inheritedTags`]) is an echo
  * and keeps its own (verb-stripped) name; only the scope's first span —
  * where the name first appears — renders it. Without ancestry (no parent,

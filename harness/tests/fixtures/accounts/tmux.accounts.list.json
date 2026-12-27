@@ -1,0 +1,143 @@
+{
+  "available": true,
+  "managed": true,
+  "global": "default",
+  "runs_as_root": false,
+  "accounts": [
+    {
+      "id": "default",
+      "name": "Studio",
+      "color": "blue",
+      "dir": "/home/ana/.claude",
+      "dir_display": "~/.claude",
+      "is_default": true,
+      "email": "ana@studio.example",
+      "organization": "Acme Studio",
+      "plan": "max",
+      "tier": "max_20x",
+      "signed_in": true,
+      "token_expired": false,
+      "shared": [],
+      "panes": 2,
+      "usage": {
+        "five_hour": {
+          "used_percent": 38.0,
+          "resets_at_ms": 4102444800000,
+          "reset_since_read": false
+        },
+        "week": {
+          "used_percent": 61.5,
+          "resets_at_ms": 4102444800000,
+          "reset_since_read": false
+        },
+        "week_opus": {
+          "used_percent": 12.0,
+          "resets_at_ms": 4102444800000,
+          "reset_since_read": false
+        },
+        "week_sonnet": null,
+        "week_models": [
+          {
+            "name": "Opus",
+            "limit": {
+              "used_percent": 12.0,
+              "resets_at_ms": 4102444800000,
+              "reset_since_read": false
+            }
+          }
+        ],
+        "extra": {
+          "enabled": true,
+          "used_percent": 4.0
+        },
+        "as_of_ms": 1766300000000,
+        "error": null
+      }
+    },
+    {
+      "id": "personal",
+      "name": "Personal",
+      "color": "green",
+      "dir": "/home/ana/.local/share/iii/claude-accounts/personal",
+      "dir_display": "~/.local/share/iii/claude-accounts/personal",
+      "is_default": false,
+      "email": "ana@personal.example",
+      "organization": null,
+      "plan": "pro",
+      "tier": null,
+      "signed_in": true,
+      "token_expired": true,
+      "shared": [
+        "settings",
+        "extensions"
+      ],
+      "panes": 1,
+      "usage": {
+        "five_hour": {
+          "used_percent": 100.0,
+          "resets_at_ms": 4102444800000,
+          "reset_since_read": false
+        },
+        "week": {
+          "used_percent": 80.0,
+          "resets_at_ms": 4102444800000,
+          "reset_since_read": false
+        },
+        "week_opus": null,
+        "week_sonnet": null,
+        "week_models": [],
+        "extra": null,
+        "as_of_ms": 1766300000000,
+        "error": "rate_limited"
+      }
+    },
+    {
+      "id": "client",
+      "name": "Client",
+      "color": "violet",
+      "dir": "/home/ana/.local/share/iii/claude-accounts/client",
+      "dir_display": "~/.local/share/iii/claude-accounts/client",
+      "is_default": false,
+      "email": null,
+      "organization": null,
+      "plan": null,
+      "tier": null,
+      "signed_in": false,
+      "token_expired": false,
+      "shared": [
+        "settings"
+      ],
+      "panes": 0,
+      "usage": null
+    }
+  ],
+  "rules": {
+    "mode": "suggest",
+    "at": "week_90",
+    "five_hour": false,
+    "back_after_reset": false,
+    "order": [
+      "personal"
+    ]
+  },
+  "suggestion": null,
+  "last_switch": null,
+  "global_history": [
+    {
+      "account": "default",
+      "at_ms": 1766200000000
+    }
+  ],
+  "pending_global": null,
+  "switch_delay_s": 0,
+  "logins": [
+    {
+      "login_id": "login-client",
+      "account": "client",
+      "state": "waiting_code",
+      "url": "https://claude.example/oauth?state=secret-link",
+      "expires_at_ms": 4102444800000,
+      "browser": "none"
+    }
+  ]
+}

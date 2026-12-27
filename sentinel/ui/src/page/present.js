@@ -147,6 +147,7 @@ export function transitionSentence(row) {
     ignored: 'ignored',
     diagnosed: 'a diagnosis was recorded',
     reopened: 'reopened',
+    undone: 'the last decision was undone',
     investigating: 'an investigation started',
   }[row.reason ?? '']
   if (reason) return reason
@@ -299,6 +300,30 @@ export function spaced(count) {
   return Math.round(count).toLocaleString('en-US').replace(/,/g, ' ')
 }
 
+/** So many wait that the page is behind, as in the iii app (`FAR`). */
+const FAR = 25
+
+/**
+ * Why what failed lately may not be on the page yet, in the words of the iii
+ * app; null while nothing is late.
+ * @param {{ enabled: boolean, ingest: Record<string, number | undefined>, stored?: { failures_wait?: boolean } } | null} status
+ */
+export function behindNotice(status) {
+  if (!status?.enabled) return null
+  if (status.stored?.failures_wait) {
+    return {
+      headline: 'Cleaning up what is stored',
+      detail: 'New errors wait for it, ten minutes at most.',
+    }
+  }
+  const waiting = (status.ingest.queued ?? 0) + (status.ingest.tick_backlog ?? 0)
+  if (waiting < FAR) return null
+  return {
+    headline: `${spaced(waiting)} still to read`,
+    detail: 'Errors came faster than it reads them. The newest are not here yet.',
+  }
+}
+
 /**
  * How long ago: the console's own relative time, read as a phrase.
  * @param {number} at_ms
@@ -393,8 +418,21 @@ export function ignoreNote(group) {
 }
 
 /**
+ * Where the patch of a proposed fix is made. It doesn't say what the session
+ * may do: a chat isn't held to reading, and an older harness holds nothing.
+ * @param {string | undefined} mode how the investigation was opened
+ * @param {boolean} running whether its first pass still runs
+ */
+export function patchHint(mode, running) {
+  // Until then Open in chat opens the investigation that runs.
+  if (running) return 'Want the patch? Wait for the first pass to end. Then Open in chat starts a session where the agent can change things.'
+  if (mode === 'chat') return 'Want the patch? Ask for it in the session.'
+  return 'Want the patch? Open in chat starts a new session with the same evidence, where the agent can change things.'
+}
+
+/**
  * One row of the history: the state it moved to, in a word, and why.
- * @param {{ from_status?: GroupStatus, to_status: GroupStatus, reason?: string, actor: string }} row
+ * @param {{ from_status?: GroupStatus, to_status: GroupStatus, reason?: string, actor: string, approved_by_person?: boolean }} row
  */
 export function transitionLook(row) {
   if (!row.from_status) return { what: 'First seen', note: '', dot: 'ghost' }
@@ -403,7 +441,9 @@ export function transitionLook(row) {
       ? 'Reopened'
       : { new: 'Back to new', investigating: 'Investigating', diagnosed: 'Diagnosed', resolved: 'Resolved', regressed: 'Regressed', ignored: 'Ignored' }[row.to_status] ?? row.to_status
   const why = transitionSentence(row)
-  const who = { console: 'by a person', agent: 'by the agent', investigation: 'by the investigation' }[row.actor]
+  const who = row.approved_by_person
+    ? 'by an agent, approved by a person'
+    : { console: 'by a person', agent: 'by the agent', investigation: 'by the investigation' }[row.actor]
   // The sentence for a plain pair of states repeats the word on the left.
   const note = [why.includes('→') ? null : why, who].filter(Boolean).join(' · ')
   return { what, note, dot: statusLook(row.to_status).dot }

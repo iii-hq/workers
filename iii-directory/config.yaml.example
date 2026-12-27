@@ -13,7 +13,7 @@
 #
 # Tunable fields hot-reload on change (registry_url, download_timeout_ms,
 # registry_cache_ttl_ms, filter_unregistered, claude_skills_folder,
-# function_search_mode and all function_search_judge_* options). Topology fields require a
+# kit_agents_skills_folder, function_search_mode and all function_search_judge_* options). Topology fields require a
 # worker restart (skills_folder, local_skills_folder, agents_folder,
 # global_agents_folder, agents_skills_folder, global_agents_skills_folder,
 # auto_download, function_search_model_path, function_search_model_download).
@@ -50,14 +50,25 @@ agents_folder: ./agents
 # ~/.agents/skills convention, shared by every project on the machine. Same
 # scan and read-only contract as agents_skills_folder; namespaces present in
 # the managed roots or the project agents root shadow the same namespace here.
+# Skill folders a kit copied there (kit_agents_skills_folder) are left out.
 # global_agents_skills_folder: ~/.agents/skills
 
-# Where a kit's Claude Code skills go (hot-reloadable). A kit that ships
+# Where a kit's skills for coding agents go (hot-reloadable). A kit that ships
 # `skills/claude-code/<name>/SKILL.md` gets each such folder copied to
-# `<this>/<name>/` as well as to its iii skills, so Claude Code sessions on
-# this machine load it. `~` is the worker process's home. `null` (or "")
-# turns the copy off; `.claude/skills` would make them project-scoped.
+# `<this>/<name>/` as well as to its iii skills, so the agents' sessions on this
+# machine load it: Claude Code from the first folder, Codex, OpenCode, Gemini
+# CLI, GitHub Copilot CLI and pi from the second. A default folder is used only
+# when an agent that reads it is on the machine; one set here always is. `~` is
+# the worker process's home. `null` (or "") turns the copy off;
+# `.claude/skills` would make it project-scoped.
 # claude_skills_folder: ~/.claude/skills
+# kit_agents_skills_folder: ~/.agents/skills
+
+# At boot, and whenever a worker connects, download the skills and profiles of
+# the installed workers. In a project Compose runs, also install the base kit
+# (iii/base: the `default` profile and its skills) if the project does not have
+# it and did not remove it. Changing it requires a restart.
+# auto_download: true
 
 # Workers registry base URL — used by `directory::skills::download` and
 # the `directory::registry::*` proxies when a `worker=` source is

@@ -59,7 +59,7 @@ pub async fn start(iii: Arc<IIIClient>, config: StateConfig) -> anyhow::Result<B
         on_changed,
         private,
     });
-    // Re-arm namespaces claimed by earlier runs BEFORE the public state::*
+    // Restore namespaces claimed by earlier runs BEFORE the public state::*
     // functions exist: after a restart no call can reach a persisted private
     // scope while its reservation is still missing. An unreadable claims
     // ledger fails the boot instead of silently serving private scopes.
@@ -71,6 +71,10 @@ pub async fn start(iii: Arc<IIIClient>, config: StateConfig) -> anyhow::Result<B
     // hosts the function; the content function is registered first so it
     // exists whenever the console calls it.
     crate::ui::register(&iii);
+
+    // The native app for the iii app: one function serving its bundle, with
+    // the descriptor the app lists workers by.
+    crate::native_ui::register(&iii);
 
     Ok(BootHandle {
         ctx,

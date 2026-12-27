@@ -126,8 +126,14 @@ export interface RowLabelConfig {
 export interface ResolvedRowLabel {
   /** Faint uppercase prefix (the `enqueue:` treatment). */
   prefix?: string
+  /** The prefix is the same on every row (the SDK's `execute` verb): a
+   *  narrow row drops it so the name that tells rows apart keeps the room. */
+  prefixOptional?: boolean
   text: string
 }
+
+/** A root span named `execute <function>`, the SDK's invocation span. */
+const EXECUTE_SPAN = /^execute\s+(\S.*)$/
 
 /**
  * Resolve the row's display label for the configured mode.
@@ -153,7 +159,17 @@ export function resolveRowLabel(
   if (item.topic) {
     return { prefix: 'enqueue:', text: item.topic }
   }
-  return { text: item.functionId ?? item.rootOperation }
+  if (item.functionId) return { text: item.functionId }
+  // Rows without a `function_id` fall back to the root span's name, which
+  // for an SDK invocation is `execute shop::checkout`. Every such row shares
+  // the verb, and on a phone it pushed the function name — the part that
+  // tells rows apart — into the ellipsis ("execute shop::checko…"). The
+  // verb becomes the quiet prefix instead, which a narrow row drops.
+  const executed = EXECUTE_SPAN.exec(item.rootOperation)
+  if (executed) {
+    return { prefix: 'execute', prefixOptional: true, text: executed[1] }
+  }
+  return { text: item.rootOperation }
 }
 
 /**

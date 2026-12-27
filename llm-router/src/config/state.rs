@@ -4,17 +4,35 @@
 //! Request handlers clone the inner `Arc` under a short read lock, so they
 //! never hold the lock while doing async work. Configuration changes replace
 //! the whole snapshot after re-fetching the authoritative stored value.
+use std::collections::BTreeSet;
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use crate::provider_scaffold::cache::RESOLVE_TTL;
+use crate::provider_scaffold::router_client::CALL_TIMEOUT;
 use crate::settings::{RouterSettings, parse_settings};
+
+/// How long a provider may keep calling the `api_url` it had before an edit:
+/// a resolve in flight at the edit can arrive as late as its timeout, and is
+/// cached from then on.
+const REPLACED_URL_TTL: Duration = RESOLVE_TTL.saturating_add(CALL_TIMEOUT);
+
+/// An `api_url` a provider's slice held before an edit; `None` for none.
+#[derive(Debug, Clone, PartialEq)]
+struct ReplacedUrl {
+    provider: String,
+    api_url: Option<String>,
+    at: Instant,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConfigSnapshot {
     revision: u64,
     value: Value,
     settings: RouterSettings,
+    replaced_urls: Vec<ReplacedUrl>,
 }
 
 impl ConfigSnapshot {
@@ -24,6 +42,7 @@ impl ConfigSnapshot {
             revision: 0,
             value,
             settings,
+            replaced_urls: Vec::new(),
         }
     }
 
@@ -45,6 +64,24 @@ impl ConfigSnapshot {
             .and_then(Value::as_object)
             .and_then(|providers| providers.get(provider))
             .filter(|slice| slice.is_object())
+    }
+
+    /// The `api_url` stored for `provider`.
+    pub fn api_url(&self, provider: &str) -> Option<&str> {
+        self.provider_slice(provider)?.get("api_url")?.as_str()
+    }
+
+    /// The stored `api_url`s `provider` may still be calling after an edit.
+    pub fn replaced_api_urls(&self, provider: &str) -> impl Iterator<Item = Option<&str>> {
+        self.replaced_urls
+            .iter()
+            .filter(move |old| old.provider == provider && old.at.elapsed() < REPLACED_URL_TTL)
+            .map(|old| old.api_url.as_deref())
+    }
+
+    fn provider_ids(&self) -> impl Iterator<Item = &String> {
+        let providers = self.value.get("providers").and_then(Value::as_object);
+        providers.into_iter().flat_map(|providers| providers.keys())
     }
 }
 
@@ -72,6 +109,23 @@ pub fn apply_config(cell: &ConfigCell, value: Value) {
     }
     let mut next = ConfigSnapshot::from_value(value);
     next.revision = current.revision.wrapping_add(1);
+    let at = Instant::now();
+    let ids: BTreeSet<&String> = current.provider_ids().chain(next.provider_ids()).collect();
+    let edited = ids
+        .into_iter()
+        .filter(|id| current.api_url(id) != next.api_url(id))
+        .map(|id| ReplacedUrl {
+            provider: id.clone(),
+            api_url: current.api_url(id).map(String::from),
+            at,
+        });
+    next.replaced_urls = current
+        .replaced_urls
+        .iter()
+        .filter(|old| old.at.elapsed() < REPLACED_URL_TTL)
+        .cloned()
+        .chain(edited)
+        .collect();
     *current = Arc::new(next);
 }
 

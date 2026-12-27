@@ -18,6 +18,12 @@ use crate::cli::worker::Worker;
 
 /// The last bytes read, compared before each read to notice a rewrite.
 const TAIL_CHECK: u64 = 64;
+/// How much of a transcript's end is looked at, at first.
+const STRETCH: u64 = 256 * 1024;
+
+/// Claude Code's answer to a `/` with no name after it, all of the entry and
+/// with no tag: a person who sends these very words looks the same.
+const USAGE: &str = "Commands are in the form `/command [args]`";
 
 /// Reads `length` bytes of `file` at `position`.
 pub(crate) fn read_at(file: &Path, position: u64, length: u64) -> std::io::Result<Vec<u8>> {
@@ -37,26 +43,43 @@ impl Worker {
         }
     }
 
+    /// Where the last whole line of a transcript ends: one Claude Code still
+    /// writes is read once it is whole.
+    pub fn transcript_end(&self, id: &str) -> Option<u64> {
+        let file = self.jsonl_path(id)?;
+        let size = std::fs::metadata(&file).ok()?.len();
+        let mut span = STRETCH;
+        loop {
+            let from = size.saturating_sub(span);
+            let bytes = read_at(&file, from, size - from).ok()?;
+            match bytes.iter().rposition(|b| *b == b'\n') {
+                Some(at) => return Some(from + at as u64 + 1),
+                None if from == 0 => return Some(0),
+                None => span *= 8,
+            }
+        }
+    }
+
     /// Starts following a transcript at its end, knowing the last entry it holds.
-    pub async fn skip_to_end(&self, id: &str) {
+    pub fn skip_to_end(&self, id: &str) {
+        if let Some(end) = self.transcript_end(id) {
+            self.skip_to(id, end);
+        }
+    }
+
+    /// Starts following a transcript at `end`, a line's, knowing the last
+    /// entry before it.
+    pub fn skip_to(&self, id: &str, end: u64) {
         let Some(file) = self.jsonl_path(id) else {
             return;
         };
-        let Ok(meta) = std::fs::metadata(&file) else {
-            return;
-        };
-        let size = meta.len();
-        let tail = if size > 0 {
-            read_at(&file, size.saturating_sub(TAIL_CHECK), size.min(TAIL_CHECK)).ok()
-        } else {
-            None
-        };
+        let last = |most: u64| read_at(&file, end.saturating_sub(most), end.min(most));
+        let tail = (end > 0).then(|| last(TAIL_CHECK).ok()).flatten();
         // The newest timestamp in the last stretch of the file: a later reread skips what is older.
-        let stretch = read_at(&file, size.saturating_sub(256 * 1024), size.min(256 * 1024))
-            .unwrap_or_default();
+        let stretch = last(STRETCH).unwrap_or_default();
         let newest = newest_timestamp(&String::from_utf8_lossy(&stretch));
         self.with(id, |s| {
-            s.offset = size;
+            s.offset = end;
             s.partial.clear();
             s.tail_bytes = tail;
             if let Some(ts) = newest
@@ -216,6 +239,7 @@ impl Worker {
         if entry["isSidechain"] == true {
             return;
         }
+        self.with(id, |s| crate::cli::message::prompt_read(s, entry));
         // Sub-agents Claude Code says stopped without finishing.
         self.on_main_entry_for_children(id, entry).await;
         match entry["type"].as_str() {
@@ -223,7 +247,13 @@ impl Worker {
             Some("user") => self.on_user(id, entry).await,
             Some("system") => self.on_system(id, entry).await,
             // A message sent into the turn, taken by the model at its next step.
+            Some("attachment") if crate::cli::peer::origin(entry).is_some() => {
+                self.on_peer(id, entry, true).await
+            }
             Some("attachment") => self.on_queued_command(id, &entry["attachment"]),
+            // Claude Code's name for the session, written again now and then.
+            Some("last-prompt") => self.note_prompt(id, entry["lastPrompt"].as_str()),
+            Some("ai-title") => self.queue_name(id, entry["aiTitle"].as_str()),
             _ => {}
         }
     }
@@ -241,15 +271,33 @@ impl Worker {
             let failure = crate::cli::accounts::Failure::Api {
                 message: message.clone(),
             };
-            // Noted as Claude Code said it: a "Not logged in" that a switch
-            // of the global account caused gets its words where the turn
-            // ends on it (`Worker::turn_failure`), not while it is read.
-            self.with(id, |s| {
-                if s.turn.is_some() && s.failure.as_ref().is_none_or(|old| old.yields_to(&failure))
-                {
-                    s.failure = Some(failure);
-                }
-            });
+            // Noted as Claude Code said it: a sign-in error ("Not logged
+            // in", a refused token) has the turn run again, or gets words
+            // that say where to sign the account in, where the turn ends on
+            // it (`Worker::run_again_after_sign_in`), not while it is read.
+            let sign_in = crate::cli::accounts::sign_in_error(&message).is_some();
+            let wake = self
+                .with(id, |s| {
+                    if s.turn.is_none() {
+                        // A wake's turn still on its way (D396): its
+                        // failure waits for it.
+                        if s.waking && sign_in {
+                            s.early_failure = Some(failure);
+                        }
+                        return None;
+                    }
+                    if s.failure.as_ref().is_none_or(|old| old.yields_to(&failure)) {
+                        s.failure = Some(failure);
+                    }
+                    s.turn.as_ref().filter(|t| t.wake).map(|t| t.id.clone())
+                })
+                .flatten();
+            // A turn Claude Code started by itself ends with no word of its
+            // own after a sign-in error (no `turn_duration`, 2.1.348 and
+            // 2.1.353): it ends now, and runs again where the sign-in is.
+            if let Some(turn_id) = wake.filter(|_| sign_in) {
+                self.end_failed_wake_soon(id, &turn_id);
+            }
             return;
         }
         // Claude Code's own filler (`model: "<synthetic>"`, such as "No response requested." on --resume): not a reply.
@@ -261,13 +309,24 @@ impl Worker {
         if blocks.is_empty() {
             return;
         }
+        for b in m["content"].as_array().into_iter().flatten() {
+            if let ("tool_use", Some(call), Some(tool)) = (
+                b["type"].as_str().unwrap_or_default(),
+                b["id"].as_str(),
+                b["name"].as_str(),
+            ) {
+                self.call_began(id, call, tool, &b["input"]);
+            }
+        }
         let msg_id = m["id"]
             .as_str()
             .or(entry["uuid"].as_str())
             .unwrap_or_default()
             .to_string();
+        // During a "Switch now", output the stop caused (the answer it
+        // ended, the sub-agents it told of) opens no turn (`wake_on_output`).
         if self.needs_wake(id) {
-            self.wake(id, "Claude Code went on by itself in the terminal.")
+            self.wake_on_output(id, "Claude Code went on by itself in the terminal.")
                 .await;
         }
         let stop = stop_reason(m["stop_reason"].as_str());
@@ -352,10 +411,25 @@ impl Worker {
                 continue;
             }
             let call = b["tool_use_id"].as_str().unwrap_or_default().to_string();
+            self.call_ended(id, &call);
             let function = self
                 .with(id, |s| s.calls.get(&call).cloned())
                 .flatten()
                 .unwrap_or_else(|| "claude-code::tool".to_string());
+            // A sub-agent of Claude Code's that met its sign-in error: each
+            // line of Claude Code's own sign-in errors in its text says,
+            // for a failed one (`is_error`, as Claude Code writes a
+            // sub-agent's end on an API error), that its sign-in was
+            // refused, else that it was left out; every other line stays
+            // (what it did before, a line about a "/login" page). Claude
+            // Code's words reach no one (`accounts.rs`).
+            let content = if SUBAGENT_TOOLS.contains(&function.as_str()) {
+                let mut raw = b["content"].clone();
+                without_sign_in_texts(&mut raw, b["is_error"] == true);
+                map_result_content(&raw)
+            } else {
+                map_result_content(&b["content"])
+            };
             self.append(
                 id,
                 format!("cc_r_{call}"),
@@ -363,7 +437,7 @@ impl Worker {
                     "role": "function_result",
                     "function_call_id": call,
                     "function_id": function,
-                    "content": map_result_content(&b["content"]),
+                    "content": content,
                     "is_error": b["is_error"] == true,
                     "timestamp": now_ms(),
                 }),
@@ -373,6 +447,9 @@ impl Worker {
     }
 
     pub(crate) async fn on_user(self: &Arc<Self>, id: &str, entry: &Value) {
+        if crate::cli::peer::origin(entry).is_some() {
+            return self.on_peer(id, entry, true).await;
+        }
         if entry["isMeta"] == true
             || entry["isCompactSummary"] == true
             || entry["isVisibleInTranscriptOnly"] == true
@@ -392,13 +469,22 @@ impl Worker {
         }
         if text.starts_with("[Request interrupted by user") {
             // What Claude Code had queued runs right after this, or never.
-            self.with(id, crate::cli::steer::turn_ended);
+            let before = self.with(id, |s| {
+                s.stop_owed = None;
+                crate::cli::steer::turn_ended(s);
+                s.turn.as_ref().is_some_and(|t| t.untyped && !t.stopping)
+            });
+            // The work before a message not typed yet: its turn goes on.
+            if before == Some(true) {
+                return;
+            }
             return self.end_turn(id, "cancelled", json!({}), false).await;
         }
         // Messages the Chat sent into the turn, which Claude Code runs as its
         // next prompt: the Chat has them already. Matched before the notes
         // below, which a message may look like; what is left was typed in the
         // terminal.
+        let usage = text == USAGE;
         let Some(text) = self.on_steered_prompt(id, &text).await else {
             return;
         };
@@ -410,11 +496,24 @@ impl Worker {
         if COMMAND.is_match(&text) {
             return self.on_command(id, &text).await;
         }
-        if OUTPUT.is_match(&text) {
+        if OUTPUT.is_match(&text) || (usage && !self.awaits_words(id)) {
             return self.on_command_output(id, &text).await;
         }
         // A background task ended: Claude Code goes on by itself, as a turn of its own in the Chat.
         if text.starts_with("<task-notification") {
+            // What the last process left unfinished, said as Claude Code
+            // resumes: no turn of its own (D402).
+            if crate::cli::background::left_by_a_restart(&text) {
+                tracing::info!(session = %id, "Claude Code says what its last process left unfinished; no turn starts for it");
+                return;
+            }
+            // The end of what a stop for a switch stopped: no turn either.
+            // Any other task's end during the switch wakes the conversation
+            // once the switch ends (`wake`).
+            if self.stop_caused(id, &text) {
+                tracing::info!(session = %id, "Claude Code says a task the switch stopped ended; no turn starts for it");
+                return;
+            }
             let summary = self
                 .bg_chat_summary(id, &text)
                 .unwrap_or_else(|| task_summary(&text));
@@ -504,6 +603,17 @@ impl Worker {
         }
     }
 
+    /// The next prompt in the transcript is words the Chat sent, not a command.
+    fn awaits_words(&self, id: &str) -> bool {
+        self.with(id, |s| {
+            s.turn.as_ref().is_some_and(|t| !t.prompt_seen && !t.slash)
+                || s.prompt_owed.is_some_and(|at| {
+                    now_ms().saturating_sub(at) < crate::cli::sess::PROMPT_OWED_MS
+                })
+        })
+        .unwrap_or(false)
+    }
+
     /// A slash command Claude Code ran: the Chat's own (its prompt), or one typed in the terminal.
     async fn on_command(self: &Arc<Self>, id: &str, text: &str) {
         let handled = self.with(id, |s| {
@@ -573,6 +683,18 @@ impl Worker {
     async fn on_system(self: &Arc<Self>, id: &str, entry: &Value) {
         let subtype = entry["subtype"].as_str().unwrap_or_default();
         if subtype == "turn_duration" {
+            // What a Stop was owed for ended (`Worker::gate`).
+            let stopped = self.with(id, |s| {
+                let stopped =
+                    s.stop_owed.take().is_some() && s.turn.as_ref().is_some_and(|t| t.stopping);
+                if stopped {
+                    crate::cli::steer::turn_ended(s);
+                }
+                stopped
+            });
+            if stopped == Some(true) {
+                return self.end_turn(id, "cancelled", json!({}), false).await;
+            }
             // No Chat turn: the one for this (a typed prompt, a wake) has not
             // started yet, and ends as soon as it does.
             match self
@@ -580,6 +702,9 @@ impl Worker {
                 .unwrap_or(crate::cli::steer::Idle::NoTurn)
             {
                 crate::cli::steer::Idle::NoTurn => {}
+                crate::cli::steer::Idle::Before => {
+                    tracing::info!(session = %id, "Claude Code ended the work before the turn's message, not typed yet; the turn goes on")
+                }
                 crate::cli::steer::Idle::End => {
                     self.end_turn(id, "completed", json!({}), false).await
                 }
@@ -592,6 +717,10 @@ impl Worker {
                     self.end_turn(id, "completed", json!({}), false).await;
                 }
             }
+            return;
+        }
+        // What became of a message from another session.
+        if self.on_told(id, entry) {
             return;
         }
         let text = entry["content"]
@@ -622,7 +751,7 @@ impl Worker {
             };
             self.notice(id, &line).await;
             if let (Some(turn), Some(post)) = (turn, post) {
-                let model = model.unwrap_or_else(|| "claude-opus-5-5".into());
+                let model = model.unwrap_or_else(|| "claude-opus-5-6".into());
                 let size =
                     crate::cli::catalog::context_window(&self.claude_config(id).config_dir, &model);
                 self.call_void(
@@ -679,6 +808,40 @@ impl Worker {
     }
 }
 
+/// The tools that run Claude Code's own sub-agents, as the Chat names them.
+const SUBAGENT_TOOLS: [&str; 2] = ["claude-code::Agent", "claude-code::Task"];
+
+/// A sub-agent's result `content` without Claude Code's own sign-in words:
+/// each line of its sign-in errors ("Agent terminated early due to an API
+/// error: Failed to authenticate. API Error: 401 …", as Claude Code 2.1.348
+/// ends a sub-agent its sign-in failed) replaced, every other line kept
+/// (what the sub-agent did before): for one that `failed`, by words that
+/// say the sign-in was refused and where sign-ins are managed; else by a
+/// line that says it was left out.
+fn without_sign_in_texts(content: &mut Value, failed: bool) {
+    let blocks: Box<dyn Iterator<Item = &mut Value>> = match content {
+        Value::Array(blocks) => Box::new(blocks.iter_mut()),
+        other => Box::new(std::iter::once(other)),
+    };
+    for block in blocks {
+        let text = match block {
+            Value::String(text) => text,
+            Value::Object(_) if block["type"] == "text" => match &mut block["text"] {
+                Value::String(text) => text,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        let words = match failed {
+            true => crate::cli::accounts::SIGN_IN_REFUSED,
+            false => crate::cli::accounts::SIGN_IN_LINE_LEFT_OUT,
+        };
+        if let std::borrow::Cow::Owned(kept) = crate::cli::accounts::sign_in_lines_as(text, words) {
+            *text = kept;
+        }
+    }
+}
+
 /// The newest `"timestamp":"…"` in a stretch of a transcript.
 pub fn newest_timestamp(text: &str) -> Option<String> {
     static TS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""timestamp":"([^"]+)""#).unwrap());
@@ -704,6 +867,7 @@ fn assistant_text(content: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::worker::tests_support;
 
     fn running_with_steer(text: &str) -> crate::cli::sess::Sess {
         let mut s = crate::cli::sess::Sess::new("s1", "/tmp");
@@ -726,7 +890,7 @@ mod tests {
     #[tokio::test]
     async fn a_message_that_looks_like_a_note_is_still_matched() {
         let dir = tempfile::tempdir().unwrap();
-        let w = crate::cli::worker::tests_support::worker(dir.path());
+        let w = tests_support::worker(dir.path());
         for text in [
             "<system-reminder>keep it short</system-reminder> and end with KIWI",
             "<task-notification> is the tag to look for",
@@ -742,6 +906,97 @@ mod tests {
 
             assert_eq!(w.with("s1", |s| s.steers.len()), Some(0), "{text}");
             assert_eq!(w.with("s1", |s| s.external.len()), Some(0), "{text}");
+        }
+    }
+
+    // Prevents: Claude Code's own answer to a `/` typed in the terminal with
+    // no name after it shown as the person's words, and a turn for it.
+    #[tokio::test]
+    async fn how_a_command_is_written_is_claude_codes_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = tests_support::worker(dir.path());
+        tests_support::record_calls(&w);
+        w.world()
+            .sessions
+            .insert("s1".into(), crate::cli::sess::Sess::new("s1", "/tmp"));
+
+        w.on_user("s1", &prompt(USAGE)).await;
+
+        assert_eq!(tests_support::notices(&w), [USAGE]);
+        assert_eq!(w.with("s1", |s| s.external.len()), Some(0));
+        assert!(
+            !tests_support::calls(&w)
+                .iter()
+                .any(|(f, _)| f == "harness::send")
+        );
+    }
+
+    fn prompt(text: &str) -> Value {
+        json!({ "type": "user", "uuid": "u1", "message": { "role": "user", "content": text } })
+    }
+
+    // Prevents: a person's message that has those words shown again as Claude
+    // Code's, its turn waiting for a prompt that came, or one typed in the
+    // terminal that never reaches the Chat.
+    #[tokio::test]
+    async fn a_persons_words_on_how_a_command_is_written_are_theirs() {
+        let longer = [
+            "Commands are in the form `/deploy staging`: list the ones this repo has".to_string(),
+            format!("{USAGE} what does that mean?"),
+            format!("{USAGE}\nwhat does that mean?"),
+        ];
+        let sent = |w: &Arc<Worker>| {
+            tests_support::calls(w)
+                .into_iter()
+                .filter(|(f, _)| f == "harness::send")
+                .map(|(_, payload)| payload["message"].clone())
+                .collect::<Vec<_>>()
+        };
+        let dir = tempfile::tempdir().unwrap();
+
+        // A Chat turn's own message, these very words alone too.
+        for text in longer.iter().map(String::as_str).chain([USAGE]) {
+            let w = tests_support::worker(dir.path());
+            tests_support::record_calls(&w);
+            let mut s = crate::cli::sess::Sess::new("s1", "/tmp");
+            s.turn = Some(crate::cli::sess::Turn::new("t1", 1));
+            w.world().sessions.insert("s1".into(), s);
+            w.on_user("s1", &prompt(text)).await;
+            let seen = w.with("s1", |s| s.turn.as_ref().map(|t| t.prompt_seen));
+            assert_eq!(seen, Some(Some(true)), "{text:?}");
+            assert!(tests_support::calls(&w).is_empty(), "{text:?}");
+        }
+
+        // The message of a turn that a card ended first.
+        let w = tests_support::worker(dir.path());
+        tests_support::record_calls(&w);
+        let mut s = crate::cli::sess::Sess::new("s1", "/tmp");
+        s.prompt_owed = Some(now_ms());
+        w.world().sessions.insert("s1".into(), s);
+        w.on_user("s1", &prompt(USAGE)).await;
+        assert_eq!(w.with("s1", |s| s.prompt_owed), Some(None));
+        assert!(tests_support::calls(&w).is_empty());
+
+        // Typed in the terminal beside a message sent into the turn.
+        let w = tests_support::worker(dir.path());
+        tests_support::record_calls(&w);
+        w.world()
+            .sessions
+            .insert("s1".into(), running_with_steer("end with KIWI"));
+        w.on_user("s1", &prompt(&format!("end with KIWI\n{USAGE}")))
+            .await;
+        assert_eq!(sent(&w), [json!(USAGE)]);
+        assert!(tests_support::notices(&w).is_empty());
+
+        // Typed in the terminal.
+        for text in &longer {
+            let w = tests_support::worker(dir.path());
+            tests_support::record_calls(&w);
+            let s = crate::cli::sess::Sess::new("s1", "/tmp");
+            w.world().sessions.insert("s1".into(), s);
+            w.on_user("s1", &prompt(text)).await;
+            assert_eq!(sent(&w), [json!(text)]);
+            assert!(tests_support::notices(&w).is_empty(), "{text:?}");
         }
     }
 

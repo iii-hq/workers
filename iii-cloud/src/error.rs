@@ -121,3 +121,55 @@ pub fn cut(text: &str, max: usize) -> String {
     }
     format!("{}...", &text[..end])
 }
+
+/// Up to `max` diagnostic lines, oldest first. Input is newest first.
+///
+/// Keep the oldest and newest error-shaped line from each source before filling
+/// the remaining budget with the newest lines. A worker whose useful exception
+/// precedes another worker's noise therefore still reaches the failure brief.
+pub fn diagnostic_lines(lines: &[(Option<String>, String)], max: usize) -> Vec<String> {
+    let says_failure = |line: &str| {
+        let lower = line.to_ascii_lowercase();
+        lower
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|word| {
+                word.ends_with("error")
+                    || word.ends_with("exception")
+                    || matches!(word, "fatal" | "panic" | "failed" | "cannot" | "traceback")
+            })
+            || ["could not", "not found", "does not exist"]
+                .iter()
+                .any(|s| lower.contains(s))
+    };
+    // (source, newest match, oldest match), in source discovery order.
+    let mut matches: Vec<(Option<&str>, usize, usize)> = vec![];
+    for (index, (source, line)) in lines.iter().enumerate() {
+        if !says_failure(line) {
+            continue;
+        }
+        let source = source.as_deref();
+        match matches.iter_mut().find(|(seen, _, _)| *seen == source) {
+            Some((_, _, oldest)) => *oldest = index,
+            None => matches.push((source, index, index)),
+        }
+    }
+    let mut selected = vec![];
+    for index in matches
+        .iter()
+        .map(|(_, _, oldest)| *oldest)
+        .chain(matches.iter().map(|(_, newest, _)| *newest))
+        .chain(0..lines.len())
+    {
+        if selected.len() == max {
+            break;
+        }
+        if !selected.contains(&index) {
+            selected.push(index);
+        }
+    }
+    selected.sort_unstable_by(|a, b| b.cmp(a));
+    selected
+        .into_iter()
+        .map(|index| lines[index].1.clone())
+        .collect()
+}

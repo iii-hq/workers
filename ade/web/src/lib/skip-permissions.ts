@@ -19,9 +19,6 @@
 /** The harness the setting applies to: its row in `harness::harnesses::list`. */
 export const CLAUDE_CODE_HARNESS_ID = 'claude-code'
 
-/** The flag Claude Code runs with when prompts are skipped (§4). */
-export const SKIP_FLAG = '--dangerously-skip-permissions'
-
 /* ── the global setting (§1) ────────────────────────────────────────── */
 
 /** `claude_code` in the chat settings. */
@@ -84,7 +81,8 @@ export function parseProjectSkipPermissions(
 
 /** The global switch, beside the Claude Code account settings. */
 export const SKIP_TITLE = 'Skip permission prompts'
-export const SKIP_SUBTITLE = `Claude Code runs with ${SKIP_FLAG}: it edits files, runs commands and uses tools without asking. Projects can override this. An agent's Claude Code sub-agents still ask.`
+export const SKIP_SUBTITLE =
+  'Claude Code edits files and runs commands without asking.'
 
 /** The confirmation that turning it on (or choosing Skip) asks for. */
 export const CONFIRM_TITLE = 'Skip permission prompts?'
@@ -102,7 +100,6 @@ export function confirmBody(scope: 'global' | 'project'): string {
 
 /** The project dialog's section. */
 export const SECTION_TITLE = 'Permission prompts'
-export const SECTION_HELP = `Skip runs Claude Code with ${SKIP_FLAG} in this project's conversations.`
 
 /** A choice's label; `inherit` names the current global value. */
 export function choiceLabel(

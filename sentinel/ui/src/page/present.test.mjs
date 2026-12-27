@@ -3,11 +3,13 @@ import { test } from 'node:test'
 import {
   ALL_WORKERS,
   availableActions,
+  behindNotice,
   bulkActions,
   bulkOutcome,
   transitionSentence,
   codeLocation,
   ignoreSummary,
+  patchHint,
   sessionAffordance,
   sinceMs,
   serviceOf,
@@ -230,6 +232,12 @@ test('a history row names the state and who moved it', () => {
   const resolved = transitionLook({ from_status: 'new', to_status: 'resolved', reason: 'resolved', actor: 'console' })
   assert.equal(resolved.what, 'Resolved')
   assert.equal(resolved.note, 'marked resolved · by a person')
+  const asked = { from_status: 'new', to_status: 'resolved', reason: 'resolved', actor: 'agent' }
+  assert.equal(transitionLook(asked).note, 'marked resolved · by the agent')
+  assert.equal(
+    transitionLook({ ...asked, approved_by_person: true }).note,
+    'marked resolved · by an agent, approved by a person',
+  )
 })
 
 test('a triage says what the group is and who said so', () => {
@@ -267,4 +275,25 @@ test('"All workers" is a real, chosen option, so the trigger and the list show i
   assert.equal(workerFilter('iii', ['iii']).value, 'iii')
   assert.equal(serviceOf(ALL_WORKERS), '')
   assert.equal(serviceOf('iii'), 'iii')
+})
+
+test('the card of a fix sends nobody to a session that can not make it, nor away from one that can', () => {
+  for (const mode of ['assisted', 'chat', undefined]) {
+    assert.match(patchHint(mode, true), /^Want the patch\? Wait for the first pass to end\./)
+    // No page knows whether the harness held a session.
+    for (const running of [true, false]) assert.doesNotMatch(patchHint(mode, running), /only reads/)
+  }
+  assert.equal(patchHint('chat', false), 'Want the patch? Ask for it in the session.')
+  assert.match(patchHint('assisted', false), /Open in chat starts a new session/)
+})
+
+test('the page says that what failed lately may not be here yet, and why', () => {
+  const status = (ingest, stored, enabled = true) => ({ enabled, ingest, stored })
+  for (const none of [null, status({}), status({ queued: 20, tick_backlog: 4 }, { failures_wait: false })]) {
+    assert.equal(behindNotice(none), null)
+  }
+  assert.equal(behindNotice(status({ queued: 1_280, tick_backlog: 4 })).headline, '1 284 still to read')
+  const cleaning = { failures_wait: true }
+  assert.match(behindNotice(status({ queued: 40 }, cleaning)).headline, /^Cleaning up/)
+  assert.equal(behindNotice(status({ queued: 40 }, cleaning, false)), null, 'another notice says it is off')
 })

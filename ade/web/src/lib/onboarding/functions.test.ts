@@ -108,7 +108,7 @@ describe('awaitFunctions', () => {
     const report = vi.fn()
     const done = awaitFunctions(['compose::add'], { report })
     await settle()
-    // Observers were armed before the first read: a registration between
+    // Observers were created before the first read: a registration between
     // the two is seen.
     expect(observers.map((observer) => observer.function_id)).toEqual([
       'engine::on-functions-changed',

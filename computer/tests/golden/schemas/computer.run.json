@@ -4,6 +4,14 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "answers": {
+        "default": null,
+        "description": "The run of this session that stopped to ask (`needs_text`), to go on with its goal, its app and its inputs, and the ones given here. A person answers any, a conversation its own. It is a new run: it starts from what the screen shows now.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "app_name": {
         "default": null,
         "description": "Exact, case-sensitive app name as the OS reports it (as in computer::find). One of app_name or app_pid is required.",
@@ -22,8 +30,13 @@
           "null"
         ]
       },
+      "background": {
+        "default": false,
+        "description": "Answer as soon as the run began (status `running`, with its `run` id) and go on without the caller: follow it with computer::on-session-changed and read it with computer::run::status.",
+        "type": "boolean"
+      },
       "goal": {
-        "description": "The end state to reach, as the app would show it (\"the contact Ana is saved and listed\"), not the clicks to make. Name every value the outcome needs.",
+        "description": "The end state to reach, as the app would show it (\"the contact Ana is saved and listed\"), not the clicks to make. Name every value the outcome needs. With `answers`, empty: it is the goal of that run.",
         "type": "string"
       },
       "inputs": {
@@ -70,6 +83,13 @@
     "definitions": {
       "NeedsText": {
         "properties": {
+          "field": {
+            "description": "The field's name alone, when the app gives it one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "input_keys": {
             "description": "The `inputs` keys the run was given, none of which matched this field.",
             "items": {
@@ -98,6 +118,13 @@
             "enum": [
               "max_steps",
               "deadline"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It goes on without the caller (`background`).",
+            "enum": [
+              "running"
             ],
             "type": "string"
           },
@@ -216,6 +243,10 @@
           "null"
         ]
       },
+      "run": {
+        "description": "This run's id: `run` of its acts in computer::journal::list.",
+        "type": "string"
+      },
       "status": {
         "$ref": "#/definitions/RunStatus"
       },
@@ -234,6 +265,7 @@
     "required": [
       "elapsed_ms",
       "judge_requests",
+      "run",
       "status",
       "steps",
       "tree"

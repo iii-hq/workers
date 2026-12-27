@@ -88,8 +88,8 @@ export function ReadAloudSection({ host, report }: { host: Host; report: DoctorR
               detail={
                 tts.problem ??
                 (tts.backend === 'off'
-                  ? 'Set tts.backend to host or openai in the voice configuration.'
-                  : 'Install the selected speech engine on the worker and download its voice in Models.')
+                  ? 'Choose who reads aloud on Setup.'
+                  : 'Setup says what the chosen voice still needs.')
               }
             />
           ) : null}

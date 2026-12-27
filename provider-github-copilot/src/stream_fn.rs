@@ -18,6 +18,7 @@ use iii_sdk::errors::Error;
 use llm_router::channels::open_sink;
 use llm_router::chat::relay::FrameSink;
 use llm_router::provider_scaffold::aborts::{AbortGuard, StreamAborts};
+use llm_router::provider_scaffold::http::refuse_local_only;
 use llm_router::provider_scaffold::pump::pump_abortable;
 use llm_router::types::events::{AssistantMessageEvent, ErrorKind};
 use llm_router::types::router::{ProviderStreamInput, ProviderStreamOutput};
@@ -70,6 +71,13 @@ async fn run_stream_call(
     sink: &dyn FrameSink,
 ) {
     let model = input.model.clone();
+    if let Err(refused) = refuse_local_only(input.local_only) {
+        let _ = send_event(
+            sink,
+            &synthetic_error_event(&refused, &model, ErrorKind::Permanent),
+        );
+        return;
+    }
     let mut warnings = Vec::new();
 
     let token = state::load_token(iii).await;
@@ -341,6 +349,37 @@ mod tests {
         assert_eq!(frames.len(), 2);
         let last: Value = serde_json::from_str(&frames[1]).unwrap();
         assert_eq!(last["type"], "done");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_local_only_call_is_refused_before_the_sign_in_is_read() {
+        let iii = iii_sdk::register_worker("ws://127.0.0.1:1", iii_sdk::InitOptions::default());
+        let input: ProviderStreamInput = serde_json::from_value(serde_json::json!({
+            "writer_ref": { "channel_id": "c", "access_key": "k", "direction": "write" },
+            "model": "copilot/gpt-test", "messages": [], "local_only": true,
+        }))
+        .unwrap();
+        let ch = FakeChannel::new();
+        let cache = BearerCache::new();
+        let refused = run_stream_call(
+            &iii,
+            reqwest::Client::new(),
+            &cache,
+            None,
+            input,
+            &ch.writer,
+        );
+        tokio::time::timeout(Duration::from_secs(5), refused)
+            .await
+            .expect("no engine is asked");
+        ch.writer.close();
+        let mut reader = ch.reader;
+        let llm_router::chat::relay::ReadEvent::Msg(raw) =
+            reader.next(Duration::from_secs(1)).await
+        else {
+            panic!("missing refusal frame");
+        };
+        assert!(raw.contains("provider/not_local"), "{raw}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

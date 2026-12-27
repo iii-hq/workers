@@ -3,8 +3,8 @@
 An agent reacts to an event by observing the function that emits it. It calls
 `harness::observe`; the harness intercepts the call in the turn loop, records
 a durable binding for the calling session, and creates one iii observer for
-it. Each call of the observed function then either wakes the session or calls
-one plain function. Outside a turn, a direct call names the session in
+it. Each call of the observed function then either notifies the session or
+calls one plain function. Outside a turn, a direct call names the session in
 `session_id` and gets the same binding (README § Agent observers).
 
 - **How to use it** — [The payload](#the-payload) is the reference.
@@ -23,7 +23,7 @@ one plain function. Outside a turn, a direct call names the session in
   "action": "new Explorer message received",// optional user-facing text for each delivery
   "once": true,                             // shorthand for lifecycle.once
 
-  //   omit `target`                         → wake me
+  //   omit `target`                         → notify me
   //   target: { function_id, payload?, event_into? }  → call a function
 
   "conditions": [ ],
@@ -33,8 +33,8 @@ one plain function. Outside a turn, a direct call names the session in
 
 Response: `{ observer_id, once, note? }`. `once` is the **effective** value
 after the per-function default — trust the echo. `note` is advisory: the
-observer was created, and the note says what applied by default (a wake's
-10-minute deadline) or what looks suspicious in its wiring (a key someone
+observer was created, and the note says what applied by default (the 10-minute
+deadline of an observer that notifies) or what looks suspicious in its wiring (a key someone
 already wrote, an unbounded cron, a function no connected worker hosts yet).
 
 `label` and `action` differ on purpose. The label is a short stable name that
@@ -78,15 +78,15 @@ function's worker rejecting the args (`INVALID_CRON_EXPRESSION`,
 
 Two refusals of its own. **Harness functions are not agent-observable**, apart
 from `harness::on-timer` and the session's own post-turn validator: a session
-notified of its own turn ending would wake itself forever, and a child's end
+notified of its own turn ending would notify itself forever, and a child's end
 reaches its parent through the harness's own child report, so observe what the
 work *writes*.
-And **a call target is never `harness::*`**: an observer wakes its owner or
+And **a call target is never `harness::*`**: an observer notifies its owner or
 calls a plain function, and never starts an agent.
 
 ### The two shapes
 
-**Wake me** — omit `target`. Each delivered call arrives as a `[notification]`
+**Notify me** — omit `target`. Each delivered call arrives as a `[notification]`
 message in the OBSERVING session and starts a turn. This is the only shape that
 can reach you. The notification carries the observed call's output (for an
 event source, the event).
@@ -108,10 +108,10 @@ short-circuiting on the first skip. Each receives
 `{ event, condition_config, binding, context }` and returns
 `{ decision: "allow" | "skip", payload?, reason? }`; a bare boolean also works.
 A returned `payload` **replaces the event** downstream — that is how a barrier
-hands its aggregate to the wake. A condition that errors **skips and records
+hands its aggregate to the notification. A condition that errors **skips and records
 why**, and the owner gets one actionable notice per binding.
 
-Conditions and filters are different tools. Filters select calls by their
+Conditions and filters are different mechanisms. Filters select calls by their
 fields and cost nothing; conditions run code, carry per-observer configuration,
 and can aggregate across calls.
 
@@ -125,13 +125,13 @@ and can aggregate across calls.
 skipped call does not consume it. `max_fires` is a lifetime delivery budget.
 `expires_in_ms` is relative to the observe, resolved to an absolute instant
 server-side (an absolute `expires_at` is refused by name). Each removes the
-observer and records `retired: true`. A one-shot wake without `expires_in_ms`
+observer and records `retired: true`. A one-shot observer that notifies, without `expires_in_ms`,
 gets a 10-minute deadline, unless it observes `harness::on-timer` or
 `cron::on-tick`, which fire by themselves. Standing observers and call targets
 get no default.
 
-The default `once` is **by shape**: a WAKE (no target) is once — it parks the
-session; a CALL observer is **standing** — per-event work until removed or its
+The default `once` is **by shape**: an observer that NOTIFIES (no target) is once — it
+parks the session; a CALL observer is **standing** — per-event work until removed or its
 lifecycle ends; `cron::on-tick` is recurring; `harness::on-timer` is once.
 Explicit `once` always wins, and a standing call observer is told so in the
 response note.
@@ -147,26 +147,31 @@ to an absolute `at` when you observe, because observer args replay unchanged
 after a restart and a replayed countdown must not restart from zero. An `at`
 in the past or more than 7 days out is refused. A deadline that passes while
 the harness is down is delivered as soon as it is back. `once: false` is refused;
-recurrence is `cron::on-tick`'s job. "Wake me when X happens, or tell me at T
-that it did not" is a wake on X plus one timer observer.
+recurrence is `cron::on-tick`'s job. "Notify me when X happens, or tell me at T
+that it did not" is an observer of X plus one timer observer.
 
-A deadline on a **wake** is a real deadline, not only a stop: the binding's own
-timer removes it at that instant, and when the wake never delivered it
-**injects a `[notification]` into the parked session** naming the watch, the
+A deadline on an **observer that notifies** is a real deadline, not only a
+stop: the binding's own timer removes it at that instant, and when the
+observer never delivered it **injects a `[notification] observer expired
+without firing: …` into the parked session** naming what was observed, the
 deadline, and that nothing else will deliver it — so the session un-parks and
-runs its own fallback. The same notice is delivered when the console removes
-someone's armed wake. `harness::status` lists each armed wake behind
-`expects_wake` (function, args, filters, `created_at`, `expires_at`).
+runs its own fallback. A `[notification] observer removed: …` notice is
+delivered when the console removes someone's active observer (transcripts from
+before the rename carry `wake expired unfired:` and `wake removed:`).
+`harness::status` reports `observing` and lists each active observer under
+`observers` (function, args, filters, `created_at`, `expires_at`); it also
+sends both under their pre-rename names, `expects_wake` and `armed_wakes`, as
+deprecated mirrors.
 
 A stop silences that notice, because it would start the turn the stop asked not to
-have: a turn cancelled with a wake armed, or a parked session stopped with
+have: a turn cancelled while observing, or a parked session stopped with
 `harness::stop { quiet_deadlines: true }`, which ADE, Telegram and the cancels of eval,
 security-scan, sentinel and workflow send. The deadline or removal then only records the
 retirement, and the last one ends the session as cancelled with `terminal: true`,
-because no later turn will. A delivery still wakes a session stopped while parked,
+because no later turn will. A delivery still notifies a session stopped while parked,
 including the one from a job the stop itself killed, and a timer's tick. Without the
-flag, a stopped parked session still ends on its next wake, the deadline notice
-included; agents rely on that to run their fallback.
+flag, a stopped parked session still ends on its next notification, the deadline
+notice included; agents rely on that to run their fallback.
 
 ### What you do not control
 
@@ -178,8 +183,8 @@ a twin. You receive your own session's and your sub-agents' calls of what you
 observe, and other workers' calls; another session's own calls never reach you
 (a `publish` excepted), though a worker relaying them is that worker's call.
 Cap: 64 live observers per session, child reports included. Removal is
-`harness::unobserve { id }`, owner-scoped. A sub-agent (a leaf) may arm wakes
-for itself but may not create call observers, and every leaf wake carries a
+`harness::unobserve { id }`, owner-scoped. A sub-agent (a leaf) may observe for
+itself but may not create call observers, and every leaf observer carries a
 deadline.
 
 ### Post-turn validators
@@ -201,7 +206,7 @@ or children under its `<session>-` prefix. The response's `observer_id` is what
 
 ## Why the call is intercepted
 
-`harness::observe` is a harness tool, not a wrapper over `iii.observe`. The
+`harness::observe` is a harness function, not a wrapper over `iii.observe`. The
 interception is what gives `target`, `conditions` and `lifecycle` their meaning.
 
 **A delivery needs an owner.** An observer holds what it observes, its target
@@ -220,7 +225,7 @@ approval gate's verdict (side-effect-free) when the agent observes.
 **Shaping, ownership and cleanup live here.** An event's shape is never the
 target's, so something projects it into the target's payload. Owner-scoped
 removal, the per-session cap, the session-deleted sweep, delivered-fire
-counting, wake deadlines with owner notices, and the durable record that
+counting, observer deadlines with owner notices, and the durable record that
 re-creates observers after a restart are harness concepts.
 
 Workers observe directly, and should: a worker that wrote its own handler calls
@@ -238,19 +243,19 @@ write or replace. The shipped one is `state::barrier`:
 
 It records each arrival idempotently, answers `skip` while incomplete, and
 answers `allow` **exactly once** — on the arrival that completes the set —
-carrying every arrival's payload. A coordinator watching N producers wakes once,
-not N times. `expect` as a named list (rather than a count) tells you *which*
+carrying every arrival's payload. A coordinator observing N producers is notified
+once, not N times. `expect` as a named list (rather than a count) tells you *which*
 producer never arrived.
 
 ## What bounds a runaway
 
 Nothing throttles an observer. A standing observer delivers per matching call;
 a cycle routed through a state write re-enters, and every lap is a paid
-delivery (measured live: a self-re-arming reaction ran **22 paid turns in 70
+delivery (measured live: a reaction that kept observing itself again ran **22 paid turns in 70
 seconds** and would not have stopped on its own). The engine's loop guard bounds
-call-observer cycles at its observe depth, but a wake starts a new turn whose
-calls begin at depth 0. The tools are structural: keep observers acyclic, give
-standing observers a `lifecycle`, put deadlines on wakes, and unobserve what you
+call-observer cycles at its observe depth, but a notification starts a new turn
+whose calls begin at depth 0. The remedies are structural: keep observers acyclic, give
+standing observers a `lifecycle`, put deadlines on observers that notify, and unobserve what you
 are done with.
 
 ## Bindings that target `harness::spawn`
@@ -258,5 +263,5 @@ are done with.
 `harness::spawn` is never a target. A stored binding that still targets it is
 retired **loudly** at startup or on its first delivery: the observer is
 disposed, the record deleted, and the owner notified with the move — observe
-the same function as a wake (omit `target`) and call `harness::spawn` from the
-woken turn.
+the same function without a target (omit `target`) and call `harness::spawn`
+from the turn its notification starts.

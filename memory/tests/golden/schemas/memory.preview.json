@@ -12,6 +12,16 @@
           "null"
         ]
       },
+      "by_words": {
+        "default": false,
+        "description": "Look for the question by its words alone, on this engine: it is sent to no embedding model, and what only its meaning would bring is missing. Default false: by meaning too, as a turn does.",
+        "type": "boolean"
+      },
+      "explain": {
+        "default": false,
+        "description": "Also why: the words each recalled memory was matched by, and the memories that came close and are not told.",
+        "type": "boolean"
+      },
       "query": {
         "description": "The hypothetical user message (what someone would type in chat).",
         "type": "string"
@@ -30,7 +40,7 @@
         "description": "How a memory entered the store.",
         "oneOf": [
           {
-            "description": "Stated directly in the source conversation.",
+            "description": "Stated directly in the source conversation, or an agent's note that the person confirmed or reworded since ([`Memory::make_theirs`]).",
             "enum": [
               "extracted"
             ],
@@ -51,6 +61,77 @@
             "type": "string"
           }
         ]
+      },
+      "LeftOut": {
+        "description": "Why a memory close to the question is not told.",
+        "oneOf": [
+          {
+            "description": "It holds one of the question's words, and needs two.",
+            "enum": [
+              "one_word"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Too far from the question.",
+            "enum": [
+              "weak"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Its work item ended, or was last stated over 7 days ago.",
+            "enum": [
+              "ended"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A told memory states the newer value.",
+            "enum": [
+              "newer"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A told memory says the same.",
+            "enum": [
+              "same"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It counts, but `recall_limit` better ones are told.",
+            "enum": [
+              "limit"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It counts, but `recall_budget_tokens` ran out.",
+            "enum": [
+              "budget"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Matched": {
+        "description": "A word of the question a memory was matched by.",
+        "properties": {
+          "near": {
+            "description": "The text does not hold the word: one of its labels, or an earlier wording of it, does.",
+            "type": "boolean"
+          },
+          "word": {
+            "description": "As the memory's text writes it, or as the question does with `near`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "word"
+        ],
+        "type": "object"
       },
       "Memory": {
         "description": "One memory item. Serialized whole as a `memories.jsonl` line; replay is last-wins by `id`, so an update appends a full record with a bumped `revision` and a delete appends a tombstoned record (`invalid_at` set) — history is never destroyed, only superseded.",
@@ -156,12 +237,52 @@
         ],
         "type": "object"
       },
+      "PreviewLeftOut": {
+        "properties": {
+          "bank": {
+            "description": "The bank holding it, when not `bank`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "by": {
+            "description": "The question's words it does hold.",
+            "items": {
+              "$ref": "#/definitions/Matched"
+            },
+            "type": "array"
+          },
+          "memory": {
+            "$ref": "#/definitions/Memory"
+          },
+          "reason": {
+            "$ref": "#/definitions/LeftOut"
+          }
+        },
+        "required": [
+          "by",
+          "memory",
+          "reason"
+        ],
+        "type": "object"
+      },
       "PreviewMemory": {
         "properties": {
           "bank": {
             "description": "The bank holding it, when not `bank`: the default bank, read under a bank the session's directory chose, or its agent profile's bank.",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "by": {
+            "description": "With `explain`: the question's words it was matched by. Empty: it is close in meaning alone. Absent on a pinned one.",
+            "items": {
+              "$ref": "#/definitions/Matched"
+            },
+            "type": [
+              "array",
               "null"
             ]
           },
@@ -231,6 +352,20 @@
       "bank": {
         "type": "string"
       },
+      "injects_memories": {
+        "description": "Whether sessions here are given memories at all (`inject_memories`); false for a deleted bank too.",
+        "type": "boolean"
+      },
+      "left_out": {
+        "description": "With `explain`: the closest memories the turn is not given, best first, 20 at most.",
+        "items": {
+          "$ref": "#/definitions/PreviewLeftOut"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
       "memories": {
         "description": "Memories the turn would be handed, in injection order: the pinned ones first (`pinned_limit`, `pinned_max_chars`), then the recalled ones past the relevance cut and token budget.",
         "items": {
@@ -253,7 +388,7 @@
         "type": "array"
       },
       "retrieval": {
-        "description": "Retrieval mode that ran (`bm25-entity` or `bm25-entity-semantic`; `none` when memories are not injected).",
+        "description": "Retrieval mode that ran (`bm25-entity` or `bm25-entity-semantic`; `none` when none did: no question, a bank with nothing yet, or memories that are not injected).",
         "type": "string"
       },
       "rules": {
@@ -272,6 +407,7 @@
     },
     "required": [
       "bank",
+      "injects_memories",
       "memories",
       "pinned_skipped",
       "retrieval",

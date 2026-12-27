@@ -26,6 +26,8 @@ pub mod obscura;
 pub mod pdf;
 pub mod pick;
 pub mod recording;
+pub mod render_html;
+pub mod render_pdf_page;
 pub mod resize;
 pub mod run;
 pub mod screenshot;
@@ -66,7 +68,8 @@ pub const SESSIONS_START_ID: &str = "browser::sessions::start";
 pub const SESSIONS_START_DESC: &str = "Open a browser tab (a session) and return its session_id. Tabs share one browser \
      profile (cookies, logins) and stay open until stopped or until an optional ttl_ms; an \
      unused tab sleeps and wakes on the next call. incognito=true opens a PRIVATE tab: nothing \
-     it does is saved, and inactivity closes it for good.";
+     it does is saved, and inactivity closes it for good; with `proxy` (one the operator \
+     allowed) that tab's traffic leaves through that proxy while other tabs are unaffected.";
 pub const SESSIONS_LIST_ID: &str = "browser::sessions::list";
 pub const SESSIONS_LIST_DESC: &str =
     "List every browser tab, live or asleep, with its current URL, title, and activity.";
@@ -195,12 +198,12 @@ pub const OBSCURA_INSTALL_DESC: &str = "Download the pinned Obscura release (abo
      `obscura` on PATH or a configured `executable` still takes precedence. Does nothing when \
      the pinned version is already installed, unless force=true.";
 pub const HANDOFF_ID: &str = "browser::handoff";
-pub const HANDOFF_DESC: &str = "Pause a session for a step only a human can do (CAPTCHA, 2FA, payment): show an in-page \
-     continue banner and block until the human clicks it, a browser::handoff::confirm call \
-     resolves it, or the timeout elapses. Human acknowledgment is not proof — verify the \
+pub const HANDOFF_DESC: &str = "Pause a session for a step only a human can do (CAPTCHA, 2FA, payment, sign-in): ask \
+     for it beside the tab's live view and block until the human presses the button there, a \
+     browser::handoff::confirm call resolves it, or the timeout elapses. Human acknowledgment is not proof — verify the \
      expected page state after it returns.";
 pub const HANDOFF_CONFIRM_ID: &str = "browser::handoff::confirm";
-pub const HANDOFF_CONFIRM_DESC: &str = "Resolve a paused browser::handoff by handoff_id, or the one pending handoff for a \
+pub const HANDOFF_CONFIRM_DESC: &str = "Resolve a paused browser::handoff by handoff_id, or the oldest pending handoff of a \
      session_id. The console calls this when the human confirms outside the page.";
 pub const CONSOLE_READ_ID: &str = "browser::console::read";
 pub const CONSOLE_READ_DESC: &str = "Read the session's captured console: console.* calls, uncaught exceptions, and \
@@ -277,13 +280,29 @@ pub const ZOOM_DESC: &str = "Zoom the page in, out, to a level (50-200 %) or bac
 pub const PDF_ID: &str = "browser::pdf";
 pub const PDF_DESC: &str = "Print the page to a PDF (the browser's Print -> Save as PDF). Returns it base64 with a \
      file name from the title.";
+pub const RENDER_PDF_PAGE_ID: &str = "browser::render-pdf-page";
+pub const RENDER_PDF_PAGE_DESC: &str = "Draw one page of a PDF given as base64 bytes and return it as an image, like \
+     browser::screenshot. Uses a separate Chromium context without a session or file URL. \
+     Page numbers start at 1. A page past the end draws the last page again. SDK traces may \
+     include the PDF and image unless III_DISABLE_TRACE_PAYLOADS=1 is set.";
+pub const RENDER_HTML_ID: &str = "browser::render-html";
+pub const RENDER_HTML_DESC: &str = "Draw an HTML document given as text and return the picture as base64. The page is alone in \
+     a browser of its own: its scripts run, and nothing in it reaches the network, a file or \
+     another page, so what it shows must be inside it: pictures and fonts as data: addresses, \
+     styles in <style>. measure runs a script beside the page's and returns what it found; \
+     errors tells what the page's script threw and the addresses it didn't get, or only their \
+     scheme where Chromium tells no more. An error starts with a code: bad_request, too_big, \
+     timeout, too_much_memory, no_memory, crashed, left, measure_failed, busy, stopping, \
+     chromium_missing or failed. The function is not observable; SDK traces may include the document and the picture unless \
+     III_DISABLE_TRACE_PAYLOADS=1 is set.";
 pub const HISTORY_LIST_ID: &str = "browser::history::list";
 pub const HISTORY_LIST_DESC: &str = "List the pages this session visited, newest first, for a history panel or address-bar \
      suggestions. Filter with query. browser::history moves back / forward / reloads instead.";
 pub const CLEAR_DATA_ID: &str = "browser::clear-data";
 pub const CLEAR_DATA_DESC: &str = "Clear the browsing data of the site the tab is on: its cookies, its storage, and the \
      shared cache — like a browser's per-site 'Clear cookies and site data'. Other sites keep \
-     their logins; browser::clear-browser-data wipes everything.";
+     their logins, except on Obscura, where the whole profile's cookies go. \
+     browser::clear-browser-data wipes everything.";
 pub const CLEAR_BROWSER_DATA_ID: &str = "browser::clear-browser-data";
 pub const CLEAR_BROWSER_DATA_DESC: &str = "Clear ALL browser data: closes every tab's page, quits Chromium, and deletes the profile \
      (every site's cookies, logins, storage, cache) and the downloads on disk. Tabs stay and \
@@ -306,15 +325,17 @@ pub const RESIZE_DESC: &str = "Set the session's live viewport size (CSS pixels)
      1:1; the device toolbar calls it with a preset. Clamped 200..4000. mobile=true emulates a \
      phone (touch input, an Android Chrome user agent); reload once when mode_changed.";
 pub const COOKIES_LIST_ID: &str = "browser::cookies::list";
-pub const COOKIES_LIST_DESC: &str = "List the cookies on the session's current page (name, value, domain, path, flags). Cookie \
-     values are credentials (logged-in sessions), so the function is not observable.";
+pub const COOKIES_LIST_DESC: &str = "List the cookies the current page and its frames would send, or with urls those a request to \
+     each URL would send. On Obscura it always lists the whole profile. Cookie values are \
+     credentials, so this function is not observable.";
 pub const COOKIES_SET_ID: &str = "browser::cookies::set";
 pub const COOKIES_SET_DESC: &str = "Set cookies on the session, like importing a cookie file. A cookie without a domain is \
      scoped to the current page's URL. same_site is Strict, Lax, or None. Cookie values are \
      credentials (logged-in sessions), so the function is not observable.";
 pub const COOKIES_CLEAR_ID: &str = "browser::cookies::clear";
-pub const COOKIES_CLEAR_DESC: &str = "Delete the cookies the tab's current page can see (its site's cookies). Other sites keep \
-     theirs; browser::clear-browser-data removes everything.";
+pub const COOKIES_CLEAR_DESC: &str = "Delete the cookies the current page and its frames would send, or with urls those a request to \
+     each URL would send. On Obscura it always deletes the whole profile's. \
+     browser::clear-browser-data removes everything.";
 
 /// One wire-surface entry: everything the golden schema test pins.
 pub struct FunctionSpec {
@@ -430,6 +451,14 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<zoom::ZoomInput, zoom::ZoomOutput>(ZOOM_ID, ZOOM_DESC),
         spec::<pdf::PdfInput, pdf::PdfOutput>(PDF_ID, PDF_DESC),
+        spec::<render_pdf_page::RenderPdfPageInput, render_pdf_page::RenderPdfPageOutput>(
+            RENDER_PDF_PAGE_ID,
+            RENDER_PDF_PAGE_DESC,
+        ),
+        spec::<render_html::RenderHtmlInput, render_html::RenderHtmlOutput>(
+            RENDER_HTML_ID,
+            RENDER_HTML_DESC,
+        ),
         spec::<history_list::HistoryListInput, history_list::HistoryListOutput>(
             HISTORY_LIST_ID,
             HISTORY_LIST_DESC,
@@ -507,6 +536,8 @@ pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     register_find_in_page(iii, sessions);
     register_zoom(iii, sessions);
     register_pdf(iii, sessions);
+    register_render_pdf_page(iii, sessions);
+    register_render_html(iii, sessions);
     register_history_list(iii, sessions);
     register_clear_data(iii, sessions);
     register_clear_browser_data(iii, sessions);
@@ -645,18 +676,29 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: sessions::StartInput| {
             let sx = sx.clone();
             async move {
-                if let Some(url) = &req.url {
+                let incognito = req.incognito.unwrap_or(false);
+                let proxy = {
                     let config = sx.config.load();
-                    sessions::check_scheme(&config, url).map_err(handler_err)?;
-                    ensure_origin_permission(&config, url, OriginPermission::Access)?;
-                }
+                    if let Some(url) = &req.url {
+                        sessions::check_scheme(&config, url).map_err(handler_err)?;
+                        ensure_origin_permission(&config, url, OriginPermission::Access)?;
+                    }
+                    sessions::check_proxy(
+                        &config,
+                        incognito,
+                        req.proxy.as_deref(),
+                        req.proxy_bypass.as_deref(),
+                    )
+                    .map_err(handler_err)?
+                };
                 let (session, error, timed_out) = sx
                     .open(OpenRequest {
                         url: req.url,
                         headful: req.headful,
                         read_only: req.read_only.unwrap_or(false),
-                        incognito: req.incognito.unwrap_or(false),
+                        incognito,
                         ttl_ms: req.ttl_ms,
+                        proxy,
                     })
                     .await
                     .map_err(handler_err)?;
@@ -709,7 +751,8 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 // fresh title is written back so the record (and the tab
                 // strip after the tab sleeps) keeps what the page last said.
                 let headless_default = sx.config.load().headless;
-                let out = futures::future::join_all(sx.list_tabs().into_iter().map(|tab| {
+                let sx = &sx;
+                let mut out = futures::future::join_all(sx.list_tabs().into_iter().map(|tab| {
                     let live = sx.get(&tab.id);
                     async move {
                         let (headless, console_entries) = match &live {
@@ -751,10 +794,16 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             created_ms: tab.created_ms,
                             last_used_ms: tab.last_used_ms(),
                             console_entries,
+                            handoffs: Vec::new(),
                         }
                     }
                 }))
                 .await;
+                // Read last: a slow tab holds the answer up, and what waits
+                // for a human must be as of the answer.
+                for tab in &mut out {
+                    tab.handoffs = sx.waiting_handoffs(&tab.session_id);
+                }
                 Ok::<_, Error>(sessions::ListOutput { sessions: out })
             }
         })
@@ -890,7 +939,6 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let outcome = navigation.map_err(handler_err)?;
                 let (error, timed_out) = (outcome.error, outcome.timed_out);
 
-                let url = session.page.url().await.ok().flatten().unwrap_or(req.url);
                 // A url that was a file left the tab on its page: nothing to
                 // commit, and no title to read (the page is reloading, see
                 // `release_after_download`).
@@ -902,6 +950,9 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 } else {
                     session.page.get_title().await.ok().flatten()
                 };
+                // After the title: a page busy past its load answers it only
+                // once done, and may have left (pushState) by then.
+                let url = session.page.url().await.ok().flatten().unwrap_or(req.url);
                 if !downloaded {
                     session.tab.commit_location(&url, title.as_deref());
                     if session.tab.persists() {
@@ -1537,8 +1588,6 @@ async fn press_key(session: &Session, name: &str) -> Result<(), Error> {
 }
 
 async fn perform_in(session: &Session, req: &act::ActInput, group: &str) -> Result<String, Error> {
-    // The agent's cursor marks an agent's action; a person's own tap from a
-    // viewer asks for none.
     let detail = match req.action.as_str() {
         "click" => {
             let (x, y) = action_point(session, req, group).await?;
@@ -2101,6 +2150,42 @@ fn register_execute(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     );
 }
 
+/// Mounts the banner in a tab that has its own window and returns once its
+/// button is clicked. Never returns otherwise: a headless tab gets no banner
+/// (its viewer shows the request beside the page, where it covers nothing),
+/// and a page that rejects the binding or the injection leaves the confirm
+/// call to resolve the handoff.
+async fn in_page_confirm(session: &Session, waiting: &handoff::WaitingHandoff) {
+    if !session.headless {
+        // Listen first, then expose the binding, then mount the banner, so
+        // no click can land before the listener.
+        let clicks = session
+            .page
+            .event_listener::<cdp_rt::EventBindingCalled>()
+            .await;
+        let _ = session
+            .page
+            .execute(cdp_rt::AddBindingParams::new(handoff::BINDING))
+            .await;
+        let _ = session
+            .page
+            .evaluate(handoff::banner_script(
+                &waiting.handoff_id,
+                &waiting.instructions,
+                &waiting.confirm_label,
+            ))
+            .await;
+        if let Ok(mut clicks) = clicks {
+            while let Some(event) = futures::StreamExt::next(&mut clicks).await {
+                if handoff::is_in_page_confirm(&event.name, &event.payload, &waiting.handoff_id) {
+                    return;
+                }
+            }
+        }
+    }
+    std::future::pending().await
+}
+
 fn register_handoff(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
@@ -2113,27 +2198,15 @@ fn register_handoff(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let cfg = sx.config.load_full();
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));
 
-                let (handoff_id, mut confirm_rx) = sx.register_handoff(&req.session_id);
-                // The continue control reports its click through a CDP
-                // binding: listen first, then expose the binding, then mount
-                // the banner, so no click can land before the listener.
-                // Best-effort: on a page that rejects the binding or the
-                // injection the confirm-call path still resolves the same
-                // handoff.
-                let mut clicks = session
-                    .page
-                    .event_listener::<cdp_rt::EventBindingCalled>()
-                    .await
-                    .ok();
-                let _ = session
-                    .page
-                    .execute(cdp_rt::AddBindingParams::new(handoff::BINDING))
-                    .await;
-                let _ = session
-                    .page
-                    .evaluate(handoff::banner_script(&handoff_id, &req.instructions))
-                    .await;
-
+                let (waiting, mut confirm_rx) = sx.register_handoff(
+                    &req.session_id,
+                    &req.instructions,
+                    handoff::confirm_label(req.confirm_label.as_deref()),
+                );
+                let handoff_id = waiting.handoff_id.clone();
+                // Told before anything is asked of the page: a page that is
+                // loading, or that never answers, must not keep the request
+                // from the human.
                 sx.emitter
                     .emit(
                         EventKind::HandoffRequested,
@@ -2141,44 +2214,29 @@ fn register_handoff(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         &HandoffRequestedEvent {
                             session_id: req.session_id.clone(),
                             handoff_id: handoff_id.clone(),
-                            instructions: req.instructions.clone(),
-                            timestamp: now_ms(),
+                            instructions: waiting.instructions.clone(),
+                            confirm_label: waiting.confirm_label.clone(),
+                            timestamp: waiting.timestamp,
                         },
                     )
                     .await;
 
                 // Park until: a confirm call fires the oneshot, the human
-                // clicks the in-page control (the binding event), or the
+                // clicks the in-page button (the binding event), or the
                 // timeout fires. Nothing re-reads the page meanwhile.
-                let deadline = tokio::time::Instant::now() + wait;
-                let via = loop {
-                    let click = async {
-                        match clicks.as_mut() {
-                            Some(events) => futures::StreamExt::next(events).await,
-                            None => std::future::pending().await,
-                        }
-                    };
-                    tokio::select! {
-                        // Ok = a confirm call fired the sender; Err = the
-                        // sender was dropped (session stopped mid-handoff).
-                        res = &mut confirm_rx => break if res.is_ok() { "confirm_call" } else { "cancelled" },
-                        _ = tokio::time::sleep_until(deadline) => break "timeout",
-                        // A closed stream (page gone) disables this branch;
-                        // the confirm channel or the timeout ends the wait.
-                        Some(event) = click => {
-                            if handoff::is_in_page_confirm(&event.name, &event.payload, &handoff_id) {
-                                break "in_page";
-                            }
-                        }
-                    }
+                let mut via = tokio::select! {
+                    // Ok = a confirm call fired the sender; Err = the
+                    // sender was dropped (session stopped mid-handoff).
+                    res = &mut confirm_rx => if res.is_ok() { "confirm_call" } else { "cancelled" },
+                    _ = tokio::time::sleep(wait) => "timeout",
+                    _ = in_page_confirm(&session, &waiting) => "in_page",
                 };
-                drop(clicks);
 
                 sx.drop_handoff(&handoff_id);
-                let _ = session
-                    .page
-                    .evaluate(handoff::remove_script(&handoff_id))
-                    .await;
+                // A confirm that came as the wait ended was told it counts.
+                if via != "confirm_call" && confirm_rx.try_recv().is_ok() {
+                    via = "confirm_call";
+                }
                 sx.emitter
                     .emit(
                         EventKind::HandoffResolved,
@@ -2191,6 +2249,14 @@ fn register_handoff(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         },
                     )
                     .await;
+                if !session.headless {
+                    // Best-effort and short: the answer is already in.
+                    let _ = timeout(
+                        Duration::from_secs(2),
+                        session.page.evaluate(handoff::remove_script(&handoff_id)),
+                    )
+                    .await;
+                }
                 session.touch();
                 let url = session.page.url().await.ok().flatten().unwrap_or_default();
                 Ok::<_, Error>(handoff::HandoffOutput {
@@ -2421,6 +2487,7 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     allow_history_access: cfg.allow_history_access,
                     allow_cookie_import: cfg.allow_cookie_import,
                     attach_enabled: cfg.allow_attach,
+                    allowed_proxy_count: cfg.allowed_proxies.len() as u64,
                     recording_available,
                     issues,
                 })
@@ -2714,6 +2781,102 @@ fn register_zoom(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     );
 }
 
+fn register_render_pdf_page(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    let sx = sessions.clone();
+    iii.register_function(
+        RENDER_PDF_PAGE_ID,
+        RegisterFunction::new_async(move |req: render_pdf_page::RenderPdfPageInput| {
+            let sx = sx.clone();
+            async move {
+                let cfg = sx.config.load_full();
+                let page = render_pdf_page::check_page(req.page).map_err(handler_err)?;
+                let png = matches!(
+                    req.format.as_deref().map(str::trim),
+                    Some("png") | Some("PNG")
+                );
+                let settle = req
+                    .settle_ms
+                    .unwrap_or(render_pdf_page::DEFAULT_SETTLE_MS)
+                    .min(cfg.max_timeout_ms);
+                let (rendered, pdf_bytes) =
+                    crate::pdf_render::render(&sx, cfg.render_pdf_timeout_ms, || {
+                        Ok(crate::pdf_render::Job {
+                            pdf: render_pdf_page::decode_pdf(&req.pdf, cfg.render_pdf_max_bytes)?,
+                            page,
+                            png,
+                            quality: cfg.screenshot_quality,
+                            width: cfg.viewport_width,
+                            height: cfg.viewport_height,
+                            settle: Duration::from_millis(settle),
+                            load_timeout: Duration::from_millis(cfg.clamp_timeout(req.timeout_ms)),
+                        })
+                    })
+                    .await
+                    .map_err(|e| handler_err(format!("rendering page {page} failed: {e}")))?;
+                let size = rendered.image.len();
+                Ok::<_, Error>(render_pdf_page::RenderPdfPageOutput {
+                    content: vec![
+                        screenshot::ContentBlock {
+                            r#type: "image".to_string(),
+                            mime: Some(if png { "image/png" } else { "image/jpeg" }.to_string()),
+                            data: Some(STANDARD.encode(&rendered.image)),
+                            text: None,
+                        },
+                        screenshot::ContentBlock {
+                            r#type: "text".to_string(),
+                            mime: None,
+                            data: None,
+                            text: Some(format!("Page {page} of the PDF ({size} bytes)")),
+                        },
+                    ],
+                    details: render_pdf_page::RenderPdfPageDetails {
+                        page,
+                        pdf_bytes,
+                        width: cfg.viewport_width,
+                        height: cfg.viewport_height,
+                        requests_fulfilled: rendered.fulfilled,
+                        requests_blocked: rendered.blocked,
+                    },
+                })
+            }
+        })
+        .description(RENDER_PDF_PAGE_DESC),
+    );
+}
+
+fn register_render_html(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    let sx = sessions.clone();
+    iii.register_function(
+        RENDER_HTML_ID,
+        RegisterFunction::new_async(move |req: render_html::RenderHtmlInput| {
+            let sx = sx.clone();
+            async move {
+                let job = render_html::Job::check(req).map_err(handler_err)?;
+                let config = sx.config.load_full();
+                let drawn = sx
+                    .html_renderer
+                    .render(&config, &job)
+                    .await
+                    .map_err(handler_err)?;
+                Ok::<_, Error>(render_html::RenderHtmlOutput {
+                    data: drawn.data,
+                    mime: job.format.mime().to_string(),
+                    width: drawn.width,
+                    height: drawn.height,
+                    page: drawn.page,
+                    measured: drawn.measured,
+                    errors: drawn.errors,
+                })
+            }
+        })
+        .description(RENDER_HTML_DESC)
+        // The document and its picture are somebody's work in progress.
+        .observable(false)
+        // What the iii app and the registry show a person.
+        .metadata(json!({ "title": "Draw a page as a picture" })),
+    );
+}
+
 fn register_pdf(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
     iii.register_function(
@@ -2787,15 +2950,10 @@ fn register_cookies_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: cookies::CookiesListInput| {
             let sx = sx.clone();
             async move {
+                let urls = cookies::check_urls(&sx.config.load(), req.urls).map_err(handler_err)?;
                 let session = get_session(&sx, &req.session_id).await?;
-                let result = session
-                    .page
-                    .execute(cdp_network::GetCookiesParams::default())
-                    .await
-                    .map_err(|e| handler_err(format!("get cookies failed: {e}")))?;
-                let cookies = result
-                    .result
-                    .cookies
+                let cookies = get_cookies(&session, urls)
+                    .await?
                     .iter()
                     .map(|c| cookies::CookieSpec {
                         name: c.name.clone(),
@@ -2870,20 +3028,42 @@ fn register_cookies_set(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     );
 }
 
-/// Delete the cookies the tab's current page can see, one by one: the
-/// profile is shared by every regular tab, so the browser-wide
-/// `Network.clearBrowserCookies` would sign every other site out too.
-async fn delete_site_cookies(session: &Session) -> Result<usize, Error> {
+/// The cookies a request to `urls` would send, or the engine's default set.
+/// `urls` must have passed [`cookies::check_urls`], which holds them to the
+/// session's navigation policy.
+async fn get_cookies(
+    session: &Session,
+    urls: Option<Vec<String>>,
+) -> Result<Vec<cdp_network::Cookie>, Error> {
+    cookies::check_engine(session.engine(), urls.as_deref()).map_err(handler_err)?;
     let result = session
         .page
-        .execute(cdp_network::GetCookiesParams::default())
+        .execute(cdp_network::GetCookiesParams { urls: urls.clone() })
         .await
         .map_err(|e| handler_err(format!("get cookies failed: {e}")))?;
-    let cookies = &result.result.cookies;
-    for cookie in cookies {
+    let found = result.result.cookies;
+    if let Some(urls) = urls
+        && !found
+            .iter()
+            .all(|c| cookies::covered(&urls, &c.domain, &c.path))
+    {
+        return Err(handler_err(
+            "this browser answered with cookies the urls would not send, so it does not \
+             support urls; nothing was listed or deleted",
+        ));
+    }
+    Ok(found)
+}
+
+/// Delete only the cookies returned by `get_cookies`. Regular tabs share a
+/// profile, so `Network.clearBrowserCookies` would sign every site out.
+async fn delete_site_cookies(session: &Session, urls: Option<Vec<String>>) -> Result<usize, Error> {
+    let cookies = get_cookies(session, urls).await?;
+    for cookie in &cookies {
         let mut params = cdp_network::DeleteCookiesParams::new(cookie.name.clone());
         params.domain = Some(cookie.domain.clone());
         params.path = Some(cookie.path.clone());
+        params.partition_key = cookie.partition_key.clone();
         session
             .page
             .execute(params)
@@ -2900,10 +3080,11 @@ fn register_cookies_clear(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: cookies::CookiesClearInput| {
             let sx = sx.clone();
             async move {
+                let urls = cookies::check_urls(&sx.config.load(), req.urls).map_err(handler_err)?;
                 let session = get_session(&sx, &req.session_id).await?;
                 ensure_writable(&session, "browser::cookies::clear")?;
                 session.touch();
-                delete_site_cookies(&session).await?;
+                delete_site_cookies(&session, urls).await?;
                 Ok::<_, Error>(cookies::CookiesClearOutput { ok: true })
             }
         })
@@ -3013,7 +3194,7 @@ fn register_clear_data(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 session.touch();
                 let mut cleared = Vec::new();
                 if req.cookies.unwrap_or(true) {
-                    delete_site_cookies(&session).await?;
+                    delete_site_cookies(&session, None).await?;
                     cleared.push("cookies".to_string());
                 }
                 if req.cache.unwrap_or(true) {
@@ -3448,9 +3629,14 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     }
                     (false, _) => {}
                 }
+                // The url after the title, as in `browser::navigate`.
+                let title = if moved {
+                    session.page.get_title().await.ok().flatten()
+                } else {
+                    None
+                };
                 let url = session.page.url().await.ok().flatten().unwrap_or_default();
                 if moved {
-                    let title = session.page.get_title().await.ok().flatten();
                     session.tab.commit_location(&url, title.as_deref());
                     if session.tab.persists() {
                         sx.persist();

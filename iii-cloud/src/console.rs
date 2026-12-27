@@ -89,7 +89,7 @@ struct Entry {
 }
 
 /// `value`'s leaves as dotted keys; lists stay whole, nulls (unset) are left out.
-fn flatten(prefix: &str, value: &Value, out: &mut Vec<(String, Value)>) {
+pub fn flatten(prefix: &str, value: &Value, out: &mut Vec<(String, Value)>) {
     match value {
         Value::Object(map) => {
             for (k, child) in map {
@@ -106,7 +106,7 @@ fn flatten(prefix: &str, value: &Value, out: &mut Vec<(String, Value)>) {
     }
 }
 
-fn secret_key(key: &str) -> bool {
+pub fn secret_key(key: &str) -> bool {
     let last = key.rsplit('.').next().unwrap_or(key).to_uppercase();
     SECRET_WORDS.iter().any(|w| last.contains(w))
 }
@@ -129,13 +129,11 @@ pub fn secret_values(view: &Value) -> Vec<String> {
 }
 
 /// `${NAME}`: a reference to the vault, the form iii cloud wants for a secret.
-fn reference(value: &Value) -> bool {
-    value
-        .as_str()
-        .and_then(|s| s.strip_prefix("${")?.strip_suffix('}'))
-        .is_some_and(|name| {
-            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        })
+pub fn reference(text: &str) -> bool {
+    let name = text.strip_prefix("${").and_then(|t| t.strip_suffix('}'));
+    name.is_some_and(|name| {
+        !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
 }
 
 /// A value that reads like a credential: a URL with a password, a known token
@@ -258,9 +256,10 @@ pub fn preview(root: &Path, m: &Manifest, view: &Value) -> Res<ConfigImported> {
             skip(ConfigSkipReason::TooLarge);
             continue;
         }
-        let entry = std::fs::read_to_string(&path)
+        let entry = crate::bounded::plain(&path, MAX_FILE)
             .ok()
-            .and_then(|text| serde_yaml_ng::from_str::<Entry>(&text).ok());
+            .filter(|bytes| crate::yaml::read(bytes).is_ok())
+            .and_then(|bytes| serde_yaml_ng::from_slice::<Entry>(&bytes).ok());
         let Some(entry) = entry else {
             skip(ConfigSkipReason::Unreadable);
             continue;
@@ -296,7 +295,9 @@ pub fn preview(root: &Path, m: &Manifest, view: &Value) -> Res<ConfigImported> {
                 .any(|f| *f == key || nested(f, &key) || nested(&key, f))
             {
                 block.set_elsewhere.push(key);
-            } else if (secret_key(&key) && !reference(&value)) || credential_like(&value) {
+            } else if (secret_key(&key) && !value.as_str().is_some_and(reference))
+                || credential_like(&value)
+            {
                 block.left_out.push(key);
             } else {
                 block.fields.push(ConfigImportField { key, value });
@@ -357,10 +358,9 @@ pub async fn import(ctx: &Arc<Ctx>, request: ConfigImport) -> Res<ConfigImported
     let root = PathBuf::from(&project.path);
     let manifest = crate::values::manifest_of(ctx, &sel, None)?;
     let m = Manifest::load(&root, Some(&manifest)).ok_or_else(|| {
-        CloudError::new(
-            "MANIFEST_UNREADABLE",
-            format!("{manifest} can't be read in your folder."),
-        )
+        let why = Manifest::left_out(&root, &manifest)
+            .unwrap_or_else(|| format!("{manifest} can't be read in your folder."));
+        CloudError::new("MANIFEST_UNREADABLE", why)
     })?;
     let base = format!("/teams/{}/environments/{}/config", sel.team_id, sel.env.id);
     let view = ctx.call(&Req::get(base.clone())).await?;

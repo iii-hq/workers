@@ -10,7 +10,7 @@
 //!
 //! The proxy is intentionally dumb — no buffering, no auth. A stream
 //! socket's frames are the stream's own data and pass untouched. The worker
-//! socket has THREE exceptions on the browser→engine leg:
+//! socket has FOUR exceptions on the browser→engine leg:
 //!
 //! 1. The browser worker registration gets the ADE worker's namespace
 //!    stamped on (see [`enforce_worker_namespace`]). This is authoritative at
@@ -31,16 +31,21 @@
 //!    `ade::ui::asset` first would receive every worker's UI asset
 //!    observer. The SPA never registers these ids, so dropping breaks
 //!    nothing.
+//! 4. A call that changes a secret (`secrets::set`, `access`, `import`,
+//!    `delete`) gets the secrets worker's manager token (see
+//!    [`present_manager_token`]): the page acts for the person, and a page
+//!    cannot read the file the token is in.
 
 use std::sync::Arc;
 
 use axum::extract::ws::{CloseFrame as AxumCloseFrame, Message as AxumMessage, WebSocket};
 use axum::extract::{Path, Query, State, WebSocketUpgrade};
-use axum::http::{HeaderMap, StatusCode, header, uri::Authority};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::sink::SinkExt;
 use futures_util::stream::StreamExt;
 use iii_sdk::protocol::ChannelDirection;
+use iii_sdk::{CallRequest, IIIClient};
 use tokio_tungstenite::tungstenite::Message as TungMessage;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame as TungCloseFrame, WebSocketConfig};
@@ -50,6 +55,9 @@ use tokio_tungstenite::tungstenite::protocol::{CloseFrame as TungCloseFrame, Web
 pub struct ProxyConfig {
     pub engine_url: Arc<String>,
     pub namespace: Option<String>,
+    /// Asks the secrets worker where its manager token is. `None` forwards
+    /// every call as it came.
+    pub iii: Option<Arc<IIIClient>>,
 }
 
 /// Axum handler. Splits the upgraded socket into a sender + receiver
@@ -67,8 +75,8 @@ pub async fn ws_proxy(
     ws: WebSocketUpgrade,
     State(config): State<ProxyConfig>,
 ) -> Response {
-    if !browser_origin_allowed(&headers) {
-        tracing::warn!("rejected cross-origin browser WebSocket upgrade");
+    if !crate::origin::socket_admitted(&headers) {
+        tracing::warn!(origin = ?headers.get(header::ORIGIN), host = ?headers.get(header::HOST), "rejected a browser WebSocket upgrade from an origin that is not this ADE's own page or a listed origin");
         return (StatusCode::FORBIDDEN, "cross-origin WebSocket denied").into_response();
     }
     ws.max_message_size(usize::MAX)
@@ -95,8 +103,8 @@ pub async fn channel_proxy(
     ws: WebSocketUpgrade,
     State(config): State<ProxyConfig>,
 ) -> Response {
-    if !browser_origin_allowed(&headers) {
-        tracing::warn!("rejected cross-origin browser stream WebSocket upgrade");
+    if !crate::origin::socket_admitted(&headers) {
+        tracing::warn!(origin = ?headers.get(header::ORIGIN), host = ?headers.get(header::HOST), "rejected a browser stream WebSocket upgrade from an origin that is not this ADE's own page or a listed origin");
         return (StatusCode::FORBIDDEN, "cross-origin WebSocket denied").into_response();
     }
     let Some(url) = channel_url(&config.engine_url, &channel_id, &query.key, query.dir) else {
@@ -106,7 +114,7 @@ pub async fn channel_proxy(
         )
             .into_response();
     };
-    ws.on_upgrade(move |socket| handle_ws(socket, Upstream::Channel(url)))
+    ws.on_upgrade(move |socket| handle_ws(socket, Upstream::Channel { url, token: None }))
 }
 
 /// `<engine_url>/ws/channels/<channel_id>?<engine query>&key=…&dir=…`, the
@@ -114,7 +122,7 @@ pub async fn channel_proxy(
 /// forwarded and the id is one encoded segment, so nothing but a channel
 /// endpoint can be reached. `None` when `engine_url` cannot take a path or
 /// the id would not stay one segment.
-fn channel_url(
+pub(crate) fn channel_url(
     engine_url: &str,
     channel_id: &str,
     key: &str,
@@ -140,53 +148,38 @@ fn channel_url(
     Some(url.into())
 }
 
-/// Browsers always send `Origin` on a WebSocket handshake. Require its
-/// authority to match the request `Host`, preventing an unrelated page from
-/// using this unauthenticated proxy as an engine client. Non-browser clients
-/// that omit `Origin` remain compatible.
-fn browser_origin_allowed(headers: &HeaderMap) -> bool {
-    let Some(origin) = headers.get(header::ORIGIN) else {
-        return true;
-    };
-    let Some(host) = headers.get(header::HOST) else {
-        return false;
-    };
-    let (Ok(origin), Ok(host)) = (origin.to_str(), host.to_str()) else {
-        return false;
-    };
-    origin_matches_host(origin, host)
-}
-
-fn origin_matches_host(origin: &str, host: &str) -> bool {
-    let Ok(origin) = url::Url::parse(origin) else {
-        return false;
-    };
-    if !matches!(origin.scheme(), "http" | "https") {
-        return false;
-    }
-    let Some(origin_host) = origin.host_str() else {
-        return false;
-    };
-    let Ok(authority) = host.parse::<Authority>() else {
-        return false;
-    };
-    let origin_host = origin_host.trim_matches(['[', ']']);
-    let request_host = authority.host().trim_matches(['[', ']']);
-    let origin_port = origin.port_or_known_default();
-    let request_port = authority.port_u16().or_else(|| match origin.scheme() {
-        "http" => Some(80),
-        "https" => Some(443),
-        _ => None,
-    });
-    origin_host.eq_ignore_ascii_case(request_host) && origin_port == request_port
-}
-
 /// What a browser socket is relayed to.
 enum Upstream {
     /// The engine's worker socket: no size limits, text frames rewritten.
     Worker(ProxyConfig),
     /// One end of an engine pipe at this URL: default limits, frames 1:1.
-    Channel(String),
+    /// `token` is an iii Cloud computer's session, sent as `Authorization:
+    /// Bearer` like [`Upstream::Cloud`]'s.
+    Channel { url: String, token: Option<String> },
+    /// An iii Cloud computer's engine at this URL, dialled with the app
+    /// session as `Authorization: Bearer` (a browser socket can't carry the
+    /// header). No size limits; registrations are stamped as on `/ws`, but
+    /// the namespace is the page's own: the computer is another engine.
+    Cloud { url: String, token: String },
+}
+
+/// Relay a browser socket to an iii Cloud computer's engine (see
+/// [`crate::cloud`]). The caller has checked the Origin and found the
+/// computer's engine address with the signed-in session.
+pub(crate) async fn relay_cloud(client: WebSocket, url: String, token: String) {
+    handle_ws(client, Upstream::Cloud { url, token }).await;
+}
+
+/// One end of an iii Cloud computer's engine pipe, dialled with the session.
+pub(crate) async fn relay_cloud_channel(client: WebSocket, url: String, token: String) {
+    handle_ws(
+        client,
+        Upstream::Channel {
+            url,
+            token: Some(token),
+        },
+    )
+    .await;
 }
 
 /// The reason of the error close a channel leg gets when the other leg ended
@@ -194,54 +187,69 @@ enum Upstream {
 const STREAM_LOST: &str = "stream socket lost";
 
 async fn handle_ws(client: WebSocket, upstream: Upstream) {
+    let unlimited = || {
+        WebSocketConfig::default()
+            .max_message_size(None)
+            .max_frame_size(None)
+    };
     let (url, engine_ws_config, dial_failed) = match &upstream {
         Upstream::Worker(config) => (
             config.engine_url.as_str(),
-            WebSocketConfig::default()
-                .max_message_size(None)
-                .max_frame_size(None),
+            unlimited(),
             "engine WS dial failed",
         ),
-        Upstream::Channel(url) => (
+        Upstream::Channel { url, .. } => (
             url.as_str(),
             WebSocketConfig::default(),
             "engine channel dial failed",
         ),
+        Upstream::Cloud { url, .. } => (url.as_str(), unlimited(), "cloud engine dial failed"),
     };
-    let (engine, _resp) = match tokio_tungstenite::connect_async_with_config(
-        url,
-        Some(engine_ws_config),
-        false,
-    )
-    .await
-    {
-        Ok(pair) => pair,
+    let request = match engine_request(url, &upstream) {
+        Ok(request) => request,
         Err(e) => {
-            tracing::warn!(
-                error = %e,
-                // A channel URL's query carries the pipe's access key.
-                engine_url = %url.split_once('?').map_or(url, |(base, _)| base),
-                "failed to dial iii engine WebSocket; closing browser WS"
-            );
-            // Best-effort close; ignore the result. axum will drop the
-            // socket once `client` goes out of scope anyway.
+            tracing::warn!(error = %e, "cannot build the engine WebSocket request");
             let mut client = client;
             let _ = client
                 .send(AxumMessage::Close(Some(AxumCloseFrame {
-                    code: 1011, // 1011 = "internal error"
+                    code: 1011,
                     reason: dial_failed.into(),
                 })))
                 .await;
             return;
         }
     };
+    let (engine, _resp) =
+        match tokio_tungstenite::connect_async_with_config(request, Some(engine_ws_config), false)
+            .await
+        {
+            Ok(pair) => pair,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    // A channel URL's query carries the pipe's access key.
+                    engine_url = %url.split_once('?').map_or(url, |(base, _)| base),
+                    "failed to dial iii engine WebSocket; closing browser WS"
+                );
+                // Best-effort close; ignore the result. axum will drop the
+                // socket once `client` goes out of scope anyway.
+                let mut client = client;
+                let _ = client
+                    .send(AxumMessage::Close(Some(AxumCloseFrame {
+                        code: 1011, // 1011 = "internal error"
+                        reason: dial_failed.into(),
+                    })))
+                    .await;
+                return;
+            }
+        };
 
     let (mut client_tx, mut client_rx) = client.split();
     let (mut engine_tx, mut engine_rx) = engine.split();
     // On a channel the close frame is the end of the data, so a leg that ends
     // without its peer's close (read error, EOF, failed send) must abort the
     // other leg: a bare close would pass a cut-off stream as whole.
-    let channel = matches!(upstream, Upstream::Channel(_));
+    let channel = matches!(upstream, Upstream::Channel { .. });
 
     let client_to_engine = async {
         let mut closed = false;
@@ -255,6 +263,15 @@ async fn handle_ws(client: WebSocket, upstream: Upstream) {
             };
             let is_close = matches!(msg, AxumMessage::Close(_));
             let msg = match (msg, &upstream) {
+                (AxumMessage::Text(t), Upstream::Cloud { .. }) => {
+                    if is_provider_registration(&t) {
+                        continue;
+                    }
+                    match stamp_internal_registration(&t) {
+                        Some(stamped) => AxumMessage::Text(stamped.into()),
+                        None => AxumMessage::Text(t),
+                    }
+                }
                 (AxumMessage::Text(t), Upstream::Worker(config)) => {
                     if is_provider_registration(&t) {
                         tracing::warn!(
@@ -267,6 +284,13 @@ async fn handle_ws(client: WebSocket, upstream: Upstream) {
                     let t = enforce_worker_namespace(&t, config.namespace.as_deref())
                         .map(Into::into)
                         .unwrap_or(t);
+                    let t = match &config.iii {
+                        Some(iii) => present_manager_token(&t, iii)
+                            .await
+                            .map(Into::into)
+                            .unwrap_or(t),
+                        None => t,
+                    };
                     match stamp_internal_registration(&t) {
                         Some(stamped) => AxumMessage::Text(stamped.into()),
                         None => AxumMessage::Text(t),
@@ -344,6 +368,35 @@ async fn handle_ws(client: WebSocket, upstream: Upstream) {
     .await;
 }
 
+/// The upgrade request for `url`: a cloud computer's carries the session as
+/// `Authorization: Bearer`.
+fn engine_request(
+    url: &str,
+    upstream: &Upstream,
+) -> Result<
+    tokio_tungstenite::tungstenite::handshake::client::Request,
+    tokio_tungstenite::tungstenite::Error,
+> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut request = url.into_client_request()?;
+    let token = match upstream {
+        Upstream::Cloud { token, .. } => Some(token),
+        Upstream::Channel { token, .. } => token.as_ref(),
+        Upstream::Worker(_) => None,
+    };
+    if let Some(token) = token {
+        let value = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
+            tokio_tungstenite::tungstenite::Error::Url(
+                tokio_tungstenite::tungstenite::error::UrlError::UnableToConnect(
+                    "the cloud session is not a header value".into(),
+                ),
+            )
+        })?;
+        request.headers_mut().insert(header::AUTHORIZATION, value);
+    }
+    Ok(request)
+}
+
 /// If `text` is the browser SDK's `engine::workers::register` invocation,
 /// return a copy whose `data.namespace` matches this ADE worker.
 ///
@@ -376,6 +429,54 @@ pub(crate) fn enforce_worker_namespace(text: &str, namespace: Option<&str>) -> O
         }
     }
     serde_json::to_string(&msg).ok()
+}
+
+/// How long a change to a secret waits for `secrets::status`. Past it the
+/// call goes on without the token, and the secrets worker says why it is
+/// refused.
+const SECRETS_STATUS_TIMEOUT_MS: u64 = 3_000;
+
+/// If `text` is a wire `invokefunction` that changes a secret, return a copy
+/// whose `data` carries the secrets worker's manager token.
+///
+/// `None` forwards the original: another message, a secrets worker from
+/// before the token (or none at all), or a token this process cannot read.
+async fn present_manager_token(text: &str, iii: &IIIClient) -> Option<String> {
+    let mut msg = secret_change(text)?;
+    let namespace = msg
+        .get("namespace")
+        .and_then(|value| value.as_str())
+        .unwrap_or("default")
+        .to_owned();
+    let status = iii
+        .call(
+            CallRequest {
+                function_id: iii_secrets_manager::STATUS_FN.to_owned(),
+                payload: serde_json::json!({}),
+                action: None,
+                timeout_ms: Some(SECRETS_STATUS_TIMEOUT_MS),
+            }
+            .namespace(namespace),
+        )
+        .await
+        .ok()?;
+    iii_secrets_manager::attach(msg.get_mut("data")?, &status);
+    serde_json::to_string(&msg).ok()
+}
+
+/// `text` parsed, when it calls a function that takes the manager token.
+fn secret_change(text: &str) -> Option<serde_json::Value> {
+    // Fast path: skip the JSON parse for nearly every frame.
+    if !text.contains("secrets::") {
+        return None;
+    }
+    let msg: serde_json::Value = serde_json::from_str(text).ok()?;
+    let calls = msg.get("type").and_then(|value| value.as_str()) == Some("invokefunction")
+        && msg
+            .get("function_id")
+            .and_then(|value| value.as_str())
+            .is_some_and(iii_secrets_manager::takes_token);
+    calls.then_some(msg)
 }
 
 /// The functions this worker hosts, which a page must not register first.
@@ -495,43 +596,6 @@ mod tests {
         assert!(matches!(&tung, TungMessage::Text(s) if s.as_str() == "hello"));
         let back = tungstenite_to_axum(tung).unwrap();
         assert!(matches!(&back, AxumMessage::Text(s) if s.as_str() == "hello"));
-    }
-
-    #[test]
-    fn browser_websocket_origin_must_match_the_request_host() {
-        assert!(origin_matches_host(
-            "http://127.0.0.1:3113",
-            "127.0.0.1:3113"
-        ));
-        assert!(origin_matches_host(
-            "https://console.example",
-            "console.example"
-        ));
-        assert!(origin_matches_host("http://[::1]:3113", "[::1]:3113"));
-        assert!(!origin_matches_host(
-            "http://127.0.0.1:8766",
-            "127.0.0.1:3113"
-        ));
-        assert!(!origin_matches_host(
-            "https://hostile.invalid",
-            "console.example"
-        ));
-        assert!(!origin_matches_host("null", "127.0.0.1:3113"));
-        assert!(!origin_matches_host(
-            "file:///tmp/attack.html",
-            "127.0.0.1:3113"
-        ));
-    }
-
-    #[test]
-    fn non_browser_clients_may_omit_origin_but_browser_requests_need_host() {
-        assert!(browser_origin_allowed(&HeaderMap::new()));
-
-        let mut headers = HeaderMap::new();
-        headers.insert(header::ORIGIN, "http://127.0.0.1:3113".parse().unwrap());
-        assert!(!browser_origin_allowed(&headers));
-        headers.insert(header::HOST, "127.0.0.1:3113".parse().unwrap());
-        assert!(browser_origin_allowed(&headers));
     }
 
     #[test]
@@ -679,6 +743,25 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["metadata"], "weird");
         assert!(v.get("private").is_none());
+    }
+
+    #[test]
+    fn only_calls_that_change_a_secret_take_the_token() {
+        let frame = |kind: &str, id: &str| {
+            serde_json::json!({"type": kind, "function_id": id, "data": {"name": "A"}}).to_string()
+        };
+        for id in ["set", "access", "import", "delete"] {
+            assert!(secret_change(&frame("invokefunction", &format!("secrets::{id}"))).is_some());
+        }
+        for (kind, id) in [
+            ("invokefunction", "secrets::list"),
+            ("invokefunction", "secrets::resolve"),
+            ("invokefunction", "myapp::secrets::set"),
+            ("registerfunction", "secrets::set"),
+        ] {
+            assert!(secret_change(&frame(kind, id)).is_none(), "{kind} {id}");
+        }
+        assert!(secret_change("secrets::set").is_none());
     }
 
     #[test]

@@ -25,7 +25,7 @@ pub mod research_pipeline;
 pub mod shell_coder_sandbox;
 pub mod subagent_validation;
 pub mod subagent_validation_failure;
-pub mod timer_wake;
+pub mod timer_observer;
 pub mod validation_chain;
 pub mod validation_loop;
 pub mod validation_scope_enforcement;
@@ -200,8 +200,8 @@ pub enum ScenarioId {
     ResearchPipeline,
     #[value(name = "mechanical_reaction")]
     MechanicalReaction,
-    #[value(name = "timer_wake")]
-    TimerWake,
+    #[value(name = "timer_observer")]
+    TimerObserver,
     #[value(name = "receiving_operation")]
     ReceivingOperation,
     #[value(name = "validation_loop")]
@@ -230,7 +230,7 @@ impl ScenarioId {
         Self::ShellCoderSandbox,
         Self::ResearchPipeline,
         Self::MechanicalReaction,
-        Self::TimerWake,
+        Self::TimerObserver,
         Self::ReceivingOperation,
         Self::ValidationLoop,
         Self::SubagentValidation,
@@ -250,7 +250,7 @@ impl ScenarioId {
             Self::ShellCoderSandbox => shell_coder_sandbox::ID,
             Self::ResearchPipeline => research_pipeline::ID,
             Self::MechanicalReaction => mechanical_reaction::ID,
-            Self::TimerWake => timer_wake::ID,
+            Self::TimerObserver => timer_observer::ID,
             Self::ReceivingOperation => receiving_operation::ID,
             Self::ValidationLoop => validation_loop::ID,
             Self::SubagentValidation => subagent_validation::ID,
@@ -271,7 +271,7 @@ impl ScenarioId {
             Self::ShellCoderSandbox => shell_coder_sandbox::scenario(run_id),
             Self::ResearchPipeline => research_pipeline::scenario(run_id),
             Self::MechanicalReaction => mechanical_reaction::scenario(run_id),
-            Self::TimerWake => timer_wake::scenario(run_id),
+            Self::TimerObserver => timer_observer::scenario(run_id),
             Self::ReceivingOperation => receiving_operation::scenario(run_id),
             Self::ValidationLoop => validation_loop::scenario(run_id),
             Self::SubagentValidation => subagent_validation::scenario(run_id),

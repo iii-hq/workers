@@ -11,19 +11,18 @@ use crate::{PROVIDER_ID, router_client, state};
 use futures::future::BoxFuture;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
-use llm_router::types::model::Model;
+use llm_router::provider_scaffold::endpoint_count::sibling_url;
+use llm_router::types::model::{Model, ReasoningEffort};
 use llm_router::types::router::{RefreshModelsRequest, RefreshModelsResponse};
 use serde_json::Value;
 
 /// Derive the models endpoint from the configured messages endpoint
 /// (`…/v1/messages` → `…/v1/models`). The page size covers Anthropic's
 /// full model list in one request.
-pub fn models_url(api_url: &str) -> String {
-    let base = match api_url.strip_suffix("/messages") {
-        Some(base) => base.to_string(),
-        None => "https://api.anthropic.com/v1".to_string(),
-    };
-    format!("{base}/models?limit=1000")
+/// `None` for any other shape: guessing a host would send the operator's key
+/// somewhere they did not configure.
+pub fn models_url(api_url: &str) -> Option<String> {
+    sibling_url(api_url, &["/messages"], "models").map(|url| format!("{url}?limit=1000"))
 }
 
 /// `capabilities.<path...>.supported` from a live row; absent stays None so
@@ -36,19 +35,39 @@ fn cap_supported(row: &Value, path: &[&str]) -> Option<bool> {
     node.get("supported").and_then(Value::as_bool)
 }
 
-/// One live row → catalog Model. Tolerant of missing fields: an API that
-/// stops sending limits or capabilities degrades to the same conservative
-/// defaults the old unknown-model path used, never to a parse failure.
-///
-/// Generation filter: this provider only implements adaptive thinking, so a
-/// model the API marks as thinking-capable but NOT adaptive-capable (the
-/// pre-4.6 generation: Sonnet 4.5, Opus 4.5 and older) would 400 the moment
-/// a thinking_level arrives — those rows are excluded from the slice
-/// entirely. Exception: Haiku 4.5, the legacy-only cheap tier, stays with
-/// thinking gated off (a thinking_level on it degrades with a warning
-/// instead of erroring); Haiku 5.5 reports adaptive, so it thinks.
-/// Rows with no capability data stay (permissive for future shapes); rows
-/// that cannot think at all stay with thinking gated off.
+/// The efforts a live row reports, least first: every level under
+/// `capabilities.effort` marked supported, by the API's own names, so a level
+/// it adds later needs no release. `None` when the row does not say (the
+/// router's model file may), empty when it says there are none.
+fn reported_efforts(row: &Value) -> Option<Vec<ReasoningEffort>> {
+    let effort = row.pointer("/capabilities/effort")?.as_object()?;
+    if effort.get("supported").and_then(Value::as_bool) == Some(false) {
+        return Some(Vec::new());
+    }
+    let mut levels: Vec<&String> = effort
+        .iter()
+        .filter(|(_, level)| level.get("supported").and_then(Value::as_bool) == Some(true))
+        .map(|(name, _)| name)
+        .collect();
+    levels.sort_by_key(|name| crate::thinking::effort_rank(name));
+    (!levels.is_empty()).then(|| {
+        levels
+            .into_iter()
+            .map(|name| ReasoningEffort {
+                effort: name.clone(),
+                description: None,
+            })
+            .collect()
+    })
+}
+
+/// Whether the row takes the `thinking` value this worker would send to turn
+/// thinking off on it; `None` when it does not say.
+fn reported_off(row: &Value, id: &str) -> Option<bool> {
+    let switch = crate::thinking::off_switch(id).mode;
+    cap_supported(row, &["thinking", "types", switch])
+}
+
 /// A row's model id: a non-empty string, or the row is not a model.
 fn row_id(row: &Value) -> Option<&str> {
     row.get("id")
@@ -56,14 +75,25 @@ fn row_id(row: &Value) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
+/// One live row → catalog Model. Tolerant of missing fields: an API that
+/// stops sending limits or capabilities degrades to the same conservative
+/// defaults the old unknown-model path used, never to a parse failure.
+///
+/// This provider only asks for adaptive thinking, so a model that thinks
+/// another way (Opus 4.5, Sonnet 4.5 and older take a token budget) is listed
+/// as one that does not think. It still answers, and takes an effort if its
+/// row or the router's model file has any.
 fn model_from_live(row: &Value) -> Option<Model> {
     let id = row_id(row)?;
     let thinking = cap_supported(row, &["thinking"]);
     let adaptive = cap_supported(row, &["thinking", "types", "adaptive"]);
-    let legacy_thinking_only = thinking == Some(true) && adaptive == Some(false);
-    if legacy_thinking_only && !crate::curated::base_id(id).starts_with("claude-haiku-") {
-        return None; // legacy-thinking-only generation
-    }
+    // Adaptive support is the operative flag for this provider; plain
+    // thinking-supported only matters when it is an explicit `false`.
+    let supports_thinking = if thinking == Some(false) {
+        Some(false)
+    } else {
+        adaptive.or(thinking)
+    };
     Some(Model {
         id: id.to_string(),
         provider: PROVIDER_ID.into(),
@@ -80,29 +110,24 @@ fn model_from_live(row: &Value) -> Option<Model> {
             .and_then(Value::as_u64)
             .unwrap_or(8192),
         input_limit: None,
-        // Adaptive support is the operative flag for this provider; plain
-        // thinking-supported only matters when it is an explicit `false`.
-        supports_thinking: if thinking == Some(false) {
-            Some(false)
-        } else {
-            adaptive.or(thinking)
-        },
+        supports_thinking,
         supports_xhigh: cap_supported(row, &["effort", "xhigh"]),
-        supports_thinking_off: if thinking == Some(false) {
+        supports_thinking_off: if supports_thinking == Some(false) {
             None
         } else {
-            crate::thinking::supports_off(id)
+            reported_off(row, id)
         },
-        reasoning_efforts: None,
+        reasoning_efforts: reported_efforts(row),
         supports_tools: Some(true), // uniform across the Messages API
         supports_vision: cap_supported(row, &["image_input"]),
         supports_cache: Some(true),
-        // The provider has no response_format implementation, regardless of
-        // what the model itself supports.
-        supports_structured_output: Some(false),
+        // response_format goes out as `output_config.format` (wire::format),
+        // so the model's own structured-outputs support is the provider's.
+        supports_structured_output: cap_supported(row, &["structured_outputs"]),
         thinking_budgets: None,
         pricing: pricing_for(id),
         speeds: crate::curated::speed_tiers(id),
+        inputs: None,
         speech: None,
     })
 }
@@ -190,7 +215,17 @@ pub async fn refresh_models(iii: &IIIClient, http: &reqwest::Client) -> Result<u
     };
     let (credential_value, auth_mode) = credential_parts(&credential);
 
-    let url = models_url(resolved.api_url.as_deref().unwrap_or(DEFAULT_API_URL));
+    let api_url = resolved
+        .api_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_API_URL);
+    let Some(url) = models_url(api_url) else {
+        return Err(upstream_unavailable(
+            "no models endpoint for the configured api_url: it must end in /messages",
+        ));
+    };
     match fetch_live_models(http, &url, credential_value, auth_mode).await {
         FetchOutcome::Ok(models) => {
             let count = models.len();
@@ -231,17 +266,30 @@ mod tests {
     fn models_url_derives_from_messages_endpoint() {
         assert_eq!(
             models_url("https://api.anthropic.com/v1/messages"),
-            "https://api.anthropic.com/v1/models?limit=1000"
+            Some("https://api.anthropic.com/v1/models?limit=1000".into())
         );
         assert_eq!(
             models_url("http://127.0.0.1:9999/v1/messages"),
-            "http://127.0.0.1:9999/v1/models?limit=1000"
+            Some("http://127.0.0.1:9999/v1/models?limit=1000".into())
         );
-        // unrecognized shape falls back to the public endpoint
         assert_eq!(
-            models_url("https://proxy.example/custom"),
-            "https://api.anthropic.com/v1/models?limit=1000"
+            models_url("https://proxy.example/v1/messages/"),
+            Some("https://proxy.example/v1/models?limit=1000".into())
         );
+        assert_eq!(
+            models_url("https://proxy.example/v1/messages?beta=true"),
+            Some("https://proxy.example/v1/models?limit=1000".into())
+        );
+        // Never another host: the request carries the operator's key.
+        for api_url in [
+            "https://proxy.example/custom",
+            "https://proxy.example/custom#/messages",
+            "https://proxy.example/v1",
+            "https://messages",
+            "",
+        ] {
+            assert_eq!(models_url(api_url), None, "{api_url}");
+        }
     }
 
     #[test]
@@ -304,29 +352,44 @@ mod tests {
     }
 
     #[test]
-    fn legacy_thinking_only_rows_are_filtered_except_haiku() {
-        let legacy_caps = serde_json::json!({
-            "thinking": { "supported": true, "types": { "adaptive": { "supported": false } } }
+    fn models_without_adaptive_thinking_stay_with_thinking_off() {
+        let yes = serde_json::json!({ "supported": true });
+        let budget_only = serde_json::json!({
+            "supported": true, "types": { "adaptive": { "supported": false }, "disabled": yes }
         });
         let json = serde_json::json!({
             "data": [
-                { "id": "claude-opus-4-1-20250805", "capabilities": legacy_caps },
-                { "id": "claude-haiku-4-5-20251001", "capabilities": legacy_caps },
-                {
-                    "id": "claude-image-x",
-                    "capabilities": { "thinking": { "supported": false } }
-                },
+                { "id": "claude-opus-4-5-20251101", "capabilities": {
+                    "thinking": budget_only,
+                    "effort": { "supported": true, "low": yes, "medium": yes, "high": yes }
+                } },
+                { "id": "claude-sonnet-4-5-20250929", "capabilities": {
+                    "thinking": budget_only, "effort": { "supported": false }
+                } },
+                { "id": "claude-haiku-4-5-20251001", "capabilities": { "thinking": budget_only } },
+                { "id": "claude-image-x", "capabilities": { "thinking": { "supported": false } } },
             ]
         });
         let models = parse_live_models(&json);
-        // non-adaptive thinker dropped; the haiku family (cheap tier, no
-        // adaptive release yet) and a can't-think-at-all model both stay
-        // with thinking gated off
         let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids, ["claude-haiku-4-5-20251001", "claude-image-x"]);
-        assert_eq!(models[0].supports_thinking, Some(false));
-        assert_eq!(models[1].supports_thinking, Some(false));
-        assert_eq!(models[0].pricing.as_ref().unwrap().input, Some(1.0));
+        assert_eq!(
+            ids,
+            [
+                "claude-opus-4-5-20251101",
+                "claude-sonnet-4-5-20250929",
+                "claude-haiku-4-5-20251001",
+                "claude-image-x"
+            ]
+        );
+        assert!(models.iter().all(|m| m.supports_thinking == Some(false)));
+        // Nothing to turn off: this provider never turns it on.
+        assert!(models.iter().all(|m| m.supports_thinking_off.is_none()));
+        let counts: Vec<Option<usize>> = models
+            .iter()
+            .map(|m| m.reasoning_efforts.as_ref().map(Vec::len))
+            .collect();
+        assert_eq!(counts, [Some(3), Some(0), None, None]);
+        assert_eq!(models[2].pricing.as_ref().unwrap().input, Some(1.0));
     }
 
     #[test]
@@ -349,19 +412,9 @@ mod tests {
                     },
                     "structured_outputs": { "supported": true }
                 }
-            },
-            {
-                "id": "claude-sonnet-4-5-20250929",
-                "capabilities": {
-                    "thinking": {
-                        "supported": true,
-                        "types": { "adaptive": { "supported": false } }
-                    }
-                }
             }]
         });
         let models = parse_live_models(&json);
-        // the legacy (non-adaptive) sonnet 4.5 row is filtered out
         assert_eq!(models.len(), 1);
         let m = &models[0];
         assert_eq!(m.id, "claude-opus-4-8");
@@ -372,9 +425,104 @@ mod tests {
         assert_eq!(m.supports_thinking, Some(true));
         assert_eq!(m.supports_xhigh, Some(true));
         assert_eq!(m.supports_vision, Some(true));
-        // provider-local truth, not the model's: no response_format support
-        assert_eq!(m.supports_structured_output, Some(false));
+        assert_eq!(m.supports_structured_output, Some(true));
         assert_eq!(m.pricing.as_ref().unwrap().input, Some(5.0));
+    }
+
+    #[test]
+    fn efforts_and_the_off_switch_come_from_the_row() {
+        let yes = serde_json::json!({ "supported": true });
+        let no = serde_json::json!({ "supported": false });
+        let row = |id: &str, effort: Value, types: Value| {
+            serde_json::json!({ "data": [{ "id": id, "capabilities": {
+                "effort": effort, "thinking": { "supported": true, "types": types }
+            } }] })
+        };
+        let read = |json: Value| parse_live_models(&json).remove(0);
+        let names = |m: &Model| -> Option<Vec<String>> {
+            let efforts = m.reasoning_efforts.as_ref()?;
+            Some(efforts.iter().map(|e| e.effort.clone()).collect())
+        };
+
+        // All levels, least first, one this worker has never heard of included.
+        let m = read(row(
+            "claude-sonnet-5-5",
+            serde_json::json!({ "supported": true, "max": yes, "low": yes, "xhigh": no,
+                "high": yes, "medium": yes, "zenith": yes }),
+            serde_json::json!({ "adaptive": yes, "disabled": no, "between_tools": yes }),
+        ));
+        assert_eq!(
+            names(&m).unwrap(),
+            ["low", "medium", "high", "max", "zenith"]
+        );
+        assert_eq!(m.supports_thinking_off, Some(true));
+
+        // `between_tools` is not what this worker sends here, so it is no switch.
+        let m = read(row(
+            "claude-x",
+            serde_json::json!({ "supported": false, "low": no }),
+            serde_json::json!({ "adaptive": yes, "disabled": no, "between_tools": yes }),
+        ));
+        assert_eq!(names(&m), Some(vec![]));
+        assert_eq!(m.supports_thinking_off, Some(false));
+
+        // A row that does not say leaves both open, for the router's model file.
+        let m = read(serde_json::json!({ "data": [{ "id": "claude-opus-5-6" }] }));
+        assert_eq!(names(&m), None);
+        assert_eq!(m.supports_thinking_off, None);
+    }
+
+    /// As a gateway may send them: every level, `xhigh` refused or left null, and
+    /// nothing known. The picker shows exactly what the row says.
+    #[test]
+    fn a_row_without_xhigh_does_not_offer_it() {
+        let yes = serde_json::json!({ "supported": true });
+        let no = serde_json::json!({ "supported": false });
+        let thinking = serde_json::json!({ "supported": true, "types": { "adaptive": yes } });
+        let row = |id: &str, xhigh: &Value| {
+            serde_json::json!({ "id": id, "capabilities": { "thinking": thinking, "effort": {
+                "supported": true, "low": yes, "medium": yes, "high": yes, "xhigh": xhigh, "max": yes
+            } } })
+        };
+        let models = parse_live_models(&serde_json::json!({ "data": [
+            row("claude-opus-5-6", &yes),
+            row("claude-sonnet-4-6", &no),
+            row("claude-opus-4-6", &Value::Null),
+            { "id": "claude-opus-4-5-20251101" },
+        ] }));
+        let efforts: Vec<Option<Vec<&str>>> = models
+            .iter()
+            .map(|m| {
+                let efforts = m.reasoning_efforts.as_ref()?;
+                Some(efforts.iter().map(|e| e.effort.as_str()).collect())
+            })
+            .collect();
+        assert_eq!(
+            efforts,
+            [
+                Some(vec!["low", "medium", "high", "xhigh", "max"]),
+                Some(vec!["low", "medium", "high", "max"]),
+                Some(vec!["low", "medium", "high", "max"]),
+                None,
+            ]
+        );
+    }
+
+    #[test]
+    fn structured_output_follows_the_live_capability() {
+        let json = serde_json::json!({
+            "data": [
+                { "id": "claude-a", "capabilities": { "structured_outputs": { "supported": true } } },
+                { "id": "claude-b", "capabilities": { "structured_outputs": { "supported": false } } },
+                { "id": "claude-c", "capabilities": {} },
+            ]
+        });
+        let flags: Vec<Option<bool>> = parse_live_models(&json)
+            .iter()
+            .map(|m| m.supports_structured_output)
+            .collect();
+        // absent stays unknown, which the router's gate treats as unsupported
+        assert_eq!(flags, [Some(true), Some(false), None]);
     }
 
     #[test]

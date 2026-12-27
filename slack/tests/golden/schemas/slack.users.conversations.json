@@ -1,0 +1,74 @@
+{
+  "description": "List a user's conversations.",
+  "function_id": "slack::users::conversations",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": true,
+    "properties": {
+      "cursor": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "exclude_archived": {
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "limit": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "types": {
+        "description": "Comma-separated types: `public_channel,private_channel,mpim,im` (default `public_channel`).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "use_user_token": {
+        "default": false,
+        "description": "Send with the configured user token (`xoxp-`) and act as that person instead of the bot. Default false. With no `bot_token` configured, every call uses the user token. (Slack's own `as_user` parameter, where a method has one, passes through to Slack unchanged.)",
+        "type": "boolean"
+      },
+      "user": {
+        "description": "Whose conversations to list; default the token's own user (with a user token, the person; with a bot token, the bot).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "workspace": {
+        "default": null,
+        "description": "The configured Slack workspace to call (a name from `workspaces`, or `default`). Absent means the default workspace.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "ConversationsReq",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": true,
+    "properties": {
+      "ok": {
+        "description": "Slack's success flag (always true here; failures surface as errors).",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "ok"
+    ],
+    "title": "SlackResponse",
+    "type": "object"
+  }
+}

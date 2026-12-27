@@ -1,0 +1,51 @@
+{
+  "function_id": "browser::map",
+  "description": "List a site's URLs from its start page, robots.txt and sitemaps (index and .xml.gz) without fetching each page.",
+  "request_schema": {
+    "type": "object",
+    "properties": {
+      "url": {
+        "type": "string",
+        "description": "start page; the site it lands on after redirects is mapped"
+      },
+      "search": {
+        "type": "string",
+        "description": "keep only URLs containing this text, case-insensitive"
+      },
+      "limit": {
+        "type": "integer",
+        "description": "most URLs returned, 1-5000 (default 1000)"
+      },
+      "include_subdomains": {
+        "type": "boolean",
+        "description": "default true: also subdomains and parent domains of the start host; false: the start host only (www. folded)"
+      }
+    },
+    "required": [
+      "url"
+    ]
+  },
+  "response_schema": {
+    "type": "object",
+    "properties": {
+      "urls": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "the start page and its links, then sitemap URLs; on the start site, no fragments, no duplicates"
+      },
+      "sitemaps": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "sitemap files read"
+      },
+      "stopped": {
+        "type": "string",
+        "description": "done, limit, budget (safe-mode 64 KiB result cap), max_sitemaps (20 files), max_bytes (no new file after 50 MiB read) or max_time (120 s)"
+      }
+    }
+  }
+}

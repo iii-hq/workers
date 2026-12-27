@@ -65,6 +65,11 @@ fn issues_become_problems_with_the_iii_code_and_the_owner_table() {
     // Ids are stable across checks.
     assert_eq!(first.id, plan_problems(&plan_fixture()["plan"])[0].id);
     assert_eq!(first.id.len(), 40);
+    let mut moved = plan_fixture()["plan"].clone();
+    moved["issues"][0]["location"]["line"] = json!(36);
+    assert_eq!(first.id, plan_problems(&moved)[0].id);
+    moved["issues"][0]["location"]["path"] = json!("containers.jobs.worker");
+    assert_ne!(first.id, plan_problems(&moved)[0].id);
 }
 
 #[test]
@@ -276,6 +281,7 @@ fn remote_urls_parse_in_every_github_form() {
         "https://www.github.com/ada/hello-iii",
         "ssh://git@github.com:22/ada/hello-iii.git",
         "git+ssh://git@github.com/ada/hello-iii.git",
+        "ssh://git@ssh.github.com:443/ada/hello-iii.git",
         "https://GitHub.com/ada/hello-iii",
         "git@GitHub.com:ada/hello-iii.git",
         "  https://github.com:443/ada/hello-iii\n",
@@ -290,6 +296,7 @@ fn remote_urls_parse_in_every_github_form() {
         "https://github.company.com/ada/x",
         // An SSH alias is SSH's: in a URL another host is another host.
         "https://github-work.com/ada/x",
+        "https://ssh.github.com/ada/x",
         "https://github.com-evil.io/ada/x",
         "git@github.company.com:ada/x.git",
         "https://notgithub.com/ada/x",
@@ -670,6 +677,20 @@ fn api_refuses_secret_values_and_temporary_credentials() {
         "/teams/t/environments/e/resources/r/temporary-credential",
         Some(&json!({}))
     ));
+    // Whoever reads the path undoes its escapes and its `.`.
+    for written in [
+        "%74emporary-credential",
+        "./temporary-credential/",
+        "Temporary-Credential",
+    ] {
+        let path = format!("/teams/t/environments/e/resources/r/{written}");
+        assert!(refuses_secret(Post, &path, None), "{path}");
+    }
+    assert!(refuses_secret(
+        Put,
+        "/teams/t/environments/e/%76ariables/NAME",
+        Some(&secret)
+    ));
     assert!(valid_path("/teams/t/projects"));
     for bad in [
         "teams",
@@ -679,6 +700,9 @@ fn api_refuses_secret_values_and_temporary_credentials() {
         "/a//b",
         "/a?x=1",
         "/a\\b",
+        // Read as an address, without its tabs and line breaks, each is `/a/../b`.
+        "/a/.\t./b",
+        "/a/.\n./b",
     ] {
         assert!(!valid_path(bad), "{bad}");
     }
@@ -746,6 +770,7 @@ fn a_worker_with_its_own_lock_needs_none_at_the_root() {
             workspace: dir,
             manifest: Some(&manifest),
             filled: &[],
+            unread: None,
             cloud_set: &[],
             settings: &settings,
             matrix: None,
@@ -793,6 +818,7 @@ fn the_checks_here_find_what_the_cloud_would_trip_on() {
         workspace: dir,
         manifest: Some(&manifest),
         filled: &[],
+        unread: None,
         cloud_set: &[],
         settings: &settings,
         matrix: Some(&matrix),
@@ -869,6 +895,7 @@ fn the_checks_here_find_what_the_cloud_would_trip_on() {
         workspace: dir,
         manifest: Some(&manifest),
         filled: &[],
+        unread: None,
         cloud_set: &[],
         settings: &settings,
         matrix: Some(&matrix),
@@ -1076,6 +1103,7 @@ fn problems_of_one_code_without_a_file_have_their_own_ids() {
         workspace: dir,
         manifest: Some(&manifest),
         filled: &[],
+        unread: None,
         cloud_set: &[],
         settings: &settings,
         matrix: None,
@@ -1181,6 +1209,25 @@ fn a_real_plan_gives_readable_problems_with_a_fix_each() {
     }
 }
 
+/// A `|` inside a cell splits the row: the worker read only the text after the last one as the fix.
+#[test]
+fn no_table_row_of_the_codes_has_a_pipe_inside_a_cell() {
+    let text = include_str!("../skills/plan-codes.md");
+    for line in text.lines().filter(|l| l.starts_with("| `")) {
+        let cells = line.trim().trim_matches('|').split('|').count();
+        assert!(cells == 3 || cells == 5, "{cells} cells: {line}");
+    }
+    let fix = iii_cloud::problems::fix_for("LITERAL_CREDENTIAL", false).unwrap();
+    assert!(
+        fix.starts_with("Edit the file at the issue's line"),
+        "{fix}"
+    );
+    assert!(
+        fix.contains("Never put the value in a call's input"),
+        "{fix}"
+    );
+}
+
 #[test]
 fn every_code_the_worker_can_emit_has_a_title_and_a_one_line_fix() {
     let known = iii_cloud::problems::known_codes();
@@ -1230,6 +1277,7 @@ fn every_code_the_worker_can_emit_has_a_title_and_a_one_line_fix() {
         workspace: ws.path(),
         manifest: Some(&manifest),
         filled: &[],
+        unread: None,
         cloud_set: &[],
         settings: &settings,
         matrix: Some(&matrix),
@@ -1258,6 +1306,7 @@ fn local(dir: &Path, compose: &str, env: Option<&str>) -> Vec<Problem> {
         workspace: dir,
         manifest: Some(&manifest),
         filled: &[],
+        unread: None,
         cloud_set: &[],
         settings: &settings,
         matrix: None,
@@ -1413,6 +1462,7 @@ fn only_package_http_is_the_http_worker_and_a_path_one_named_http_is_a_problem()
         workspace: dir,
         manifest: Some(&manifest),
         filled: &[],
+        unread: None,
         cloud_set: &[],
         settings: &json!({}),
         matrix: None,
@@ -1559,6 +1609,30 @@ fn a_failed_command_that_printed_no_error_is_silent() {
         Some("worker")
     );
     assert_eq!(failure_source("X", "validation"), None);
+}
+
+#[test]
+fn diagnostic_lines_keep_each_workers_early_cause_in_the_same_budget() {
+    use iii_cloud::error::diagnostic_lines;
+    let mut lines: Vec<(Option<String>, String)> = (1..=391)
+        .map(|n| (Some(format!("worker-{}", n % 24)), format!("line {n}")))
+        .collect();
+    lines[54] = (
+        Some("auth".into()),
+        "[auth] SQLSTATE 42P01: relation accounts does not exist".into(),
+    );
+    lines[205] = (
+        Some("web".into()),
+        "[web] RuntimeError: EXAMPLE_SESSION_SECRET must contain at least 32 characters".into(),
+    );
+    let selected = diagnostic_lines(&lines, 40);
+    assert_eq!(selected.len(), 40);
+    assert!(
+        selected[0].contains("EXAMPLE_SESSION_SECRET"),
+        "{selected:?}"
+    );
+    assert!(selected[1].contains("42P01"), "{selected:?}");
+    assert_eq!(selected.last().map(String::as_str), Some("line 1"));
 }
 
 #[test]
@@ -1793,6 +1867,7 @@ fn an_empty_default_the_cloud_has_a_value_for_needs_one_here() {
             workspace: dir,
             manifest: Some(&manifest),
             filled,
+            unread: None,
             cloud_set,
             settings: &json!({}),
             matrix: None,
@@ -2144,6 +2219,7 @@ fn a_name_iii_cloud_binds_for_a_managed_state_queue_or_storage_is_never_unset_he
             workspace: dir,
             manifest: Some(&manifest),
             filled: &[],
+            unread: None,
             cloud_set: &[],
             settings: &settings,
             matrix: None,
@@ -2210,6 +2286,7 @@ fn a_database_url_the_person_gave_iii_cloud_is_an_ordinary_value_not_a_block() {
         workspace: ws.path(),
         manifest: Some(&manifest),
         filled: &[],
+        unread: None,
         cloud_set: &cloud_set,
         settings: &settings,
         matrix: None,

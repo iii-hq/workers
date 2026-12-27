@@ -1,0 +1,170 @@
+{
+  "description": "One call each time something of a canvas changes. Observe it and filter on input.canvas_id or input.what; canvas::get says how the canvas is now. Private: only the canvas worker calls it.",
+  "function_id": "canvas::on-change",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "What": {
+        "description": "What changed in a canvas.",
+        "oneOf": [
+          {
+            "enum": [
+              "notes",
+              "agreed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It was made, renamed, tagged, put away or deleted.",
+            "enum": [
+              "canvas"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A screen was drawn, changed or taken off.",
+            "enum": [
+              "boards"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Places, sizes, sections, titles, or screens to come.",
+            "enum": [
+              "places"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A round began or ended.",
+            "enum": [
+              "round"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Another conversation draws it.",
+            "enum": [
+              "agent"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Pictures can be made since now, or an install of what makes them ended.",
+            "enum": [
+              "pictures"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "Something of a canvas changed.",
+    "properties": {
+      "canvas_id": {
+        "type": "string"
+      },
+      "round": {
+        "description": "The round being drawn, if one is.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "what": {
+        "$ref": "#/definitions/What"
+      }
+    },
+    "required": [
+      "canvas_id",
+      "what"
+    ],
+    "title": "ChangeEvent",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "What": {
+        "description": "What changed in a canvas.",
+        "oneOf": [
+          {
+            "enum": [
+              "notes",
+              "agreed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It was made, renamed, tagged, put away or deleted.",
+            "enum": [
+              "canvas"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A screen was drawn, changed or taken off.",
+            "enum": [
+              "boards"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Places, sizes, sections, titles, or screens to come.",
+            "enum": [
+              "places"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A round began or ended.",
+            "enum": [
+              "round"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Another conversation draws it.",
+            "enum": [
+              "agent"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Pictures can be made since now, or an install of what makes them ended.",
+            "enum": [
+              "pictures"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "Something of a canvas changed.",
+    "properties": {
+      "canvas_id": {
+        "type": "string"
+      },
+      "round": {
+        "description": "The round being drawn, if one is.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "what": {
+        "$ref": "#/definitions/What"
+      }
+    },
+    "required": [
+      "canvas_id",
+      "what"
+    ],
+    "title": "ChangeEvent",
+    "type": "object"
+  }
+}

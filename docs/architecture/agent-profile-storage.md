@@ -159,9 +159,13 @@ catalog to extend).
 ## Bundled profiles `default`, `iii`, and `iii-minimal`
 
 The worker binary embeds three agent profiles. `default` (display name
-"Default") is the minimal directory-first identity; its body is the bundled
-`iii-minimal` system prompt's body, and a unit test pins the two copies to
-each other. `iii` is the harness default identity verbatim (also pinned by a
+"Default") is the minimal directory-first identity plus how it runs sub-agents
+in other harnesses. Its text is `kits/base/agents/default.md`, the `iii/base`
+kit's profile and the only copy of it; it opens with the bundled `iii-minimal`
+system prompt's body, which a unit test pins. iii-directory installs that kit
+by itself in a project Compose runs, and the installed file shadows the
+embedded one, which serves before that, without a registry, and once the kit
+is removed. `iii` is the harness default identity verbatim (also pinned by a
 test) and carries `hidden: true`: it is out of the new-session gallery but
 remains a valid parent and runs by id. `iii-minimal` is the previous id of
 `default`, kept as a hidden alias with `extends: default` and no body of its
@@ -172,7 +176,7 @@ All three follow the bundled system-prompt contract: always present in
 `list`/`get` with `builtin: true` and an empty `modified_at`, shadowed by a
 local `<agents_folder>/<id>.md`, `update` copy-on-writes that local file,
 `create` of the id writes the same shadow, `delete` of the local file falls
-back to the bundled copy, and nothing is ever seeded on disk. `extends:
+back to the bundled copy, and nothing is ever written to disk from the binary. `extends:
 default` builds on the compact identity; `extends: iii` on the full iii
 doctrine.
 

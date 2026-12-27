@@ -129,6 +129,23 @@ pub async fn read_verified(
     Verified::Ok(incoming, writer)
 }
 
+/// The signing secret to verify with, resolved now when it is a `secret://`
+/// reference. A reference that does not resolve is logged (with the reason,
+/// never a value) and treated as missing, so the request is refused.
+pub async fn signing_secret(deps: &crate::deps::Deps) -> Option<String> {
+    let cfg = deps.cfg().await;
+    match deps
+        .secret("signing_secret", cfg.signing_secret.as_deref())
+        .await
+    {
+        Ok(secret) => secret,
+        Err(reason) => {
+            tracing::warn!(reason = %reason, "slack: signing secret unavailable; refusing request");
+            None
+        }
+    }
+}
+
 /// Current unix time in seconds.
 pub fn now_unix() -> i64 {
     std::time::SystemTime::now()

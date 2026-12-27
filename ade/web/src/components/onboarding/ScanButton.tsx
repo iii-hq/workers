@@ -13,10 +13,13 @@ export function ScanButton({
   scanning,
   disabled,
   onScan,
+  variant = 'ghost',
 }: {
   scanning: boolean
   disabled?: boolean
   onScan: () => void
+  /** `outline` where it must line up with a box edge beside it. */
+  variant?: 'ghost' | 'outline'
 }) {
   const [turning, setTurning] = useState(false)
   const scanningRef = useRef(scanning)
@@ -29,7 +32,7 @@ export function ScanButton({
 
   return (
     <Button
-      variant="ghost"
+      variant={variant}
       size="sm"
       onClick={() => {
         setTurning(true)

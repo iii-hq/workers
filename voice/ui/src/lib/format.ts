@@ -5,6 +5,15 @@
  * `@iii-dev/console-ui/format`.
  */
 
+import { errorMessage } from '@iii-dev/console-ui/format'
+
+/** A failure as a person reads it, apart from the code that programs read. */
+export function problemOf(err: unknown): { code?: string; message: string } {
+  const text = errorMessage(err)
+  const coded = /^([a-z_]+)(?: \(([a-z_]+)\))?: /.exec(text)
+  return coded ? { code: coded[2] ?? coded[1], message: text.slice(coded[0].length) } : { message: text }
+}
+
 export function formatSeconds(value: number | undefined): string {
   return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : '—'
 }

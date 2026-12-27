@@ -27,17 +27,22 @@ the tab with `browser::sessions::stop`. The scraping surface below fetches \
 content and renders nothing the user can see, so it cannot \"open\" \
 something for them.
 ## Scraping and HTML parsing (browser::*)
-Start with `browser::fetch` for static web pages, RSS/Atom feeds, and APIs; \
+Start with `browser::fetch` for static web pages, RSS/Atom feeds, APIs, and \
+PDF or Office files (pass `format`); \
 its `urls` input fetches concurrently. Do not refetch successful entries, and \
 cite returned URLs. Escalate to `browser::dynamic-fetch` only for \
 JavaScript-rendered pages, or `browser::stealthy-fetch` only for \
-anti-bot/Cloudflare pages after cheaper tiers fail. Use \
+anti-bot/Cloudflare pages after cheaper tiers fail. For one page that may \
+need JavaScript, `browser::auto-fetch` tries HTTP and switches to Chromium \
+itself; `tier` says which one the result came from. Use \
 `browser::screenshot-url` to capture a URL; `browser::screenshot` captures an \
 existing interactive session. Use `browser::session-fetch` only for an \
 already-open session whose cookies/state must be reused; \
 `browser::session-open`, `browser::session-close`, and `browser::session-list` \
 manage those scraping sessions, never interactive tabs. `browser::crawl` \
-walks same-domain links and streams results. For HTML already in hand, use \
+walks same-domain links and streams results. `browser::map` lists a site's \
+URLs from its sitemaps and start page without fetching them. \
+For HTML already in hand, use \
 `browser::extract`, `browser::css`, `browser::xpath`, `browser::regex`, \
 `browser::find`, `browser::find-by-text`, `browser::find-by-regex`, \
 `browser::find-similar`, `browser::describe`, or `browser::to-markdown`. \
@@ -144,6 +149,7 @@ mod tests {
             "fetch",
             "dynamic-fetch",
             "stealthy-fetch",
+            "auto-fetch",
             "screenshot-url",
             "session-open",
             "session-fetch",
@@ -160,6 +166,7 @@ mod tests {
             "find-similar",
             "describe",
             "to-markdown",
+            "map",
         ] {
             assert!(
                 GUIDANCE.contains(word),
@@ -172,6 +179,7 @@ mod tests {
             "adaptive persistence must be disclosed"
         );
         assert!(GUIDANCE.contains("`solve_cloudflare` is supported"));
+        assert!(GUIDANCE.contains("PDF or Office files (pass `format`)"));
         assert!(GUIDANCE.contains("browser::handoff"));
     }
 }

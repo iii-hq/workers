@@ -102,6 +102,7 @@ pub fn enrich(id: &str) -> Model {
                     cache_write: None, // automatic caching, no write surcharge
                     tiers: None,
                 }),
+                inputs: None,
                 speech: None,
                 ..base(id)
             }
@@ -135,6 +136,7 @@ fn base(id: &str) -> Model {
         thinking_budgets: None, // toggle + effort enum, not token budgets
         pricing: None,
         speeds: None,
+        inputs: None,
         speech: None,
     }
 }

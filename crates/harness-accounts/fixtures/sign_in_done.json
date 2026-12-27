@@ -1,0 +1,21 @@
+{
+  "login_id": "0d0c5a4e-6d0f-4c57-9a53-2f1f6f0f7a11",
+  "harness": "codex",
+  "account": "client",
+  "new": true,
+  "shape": "device_code",
+  "state": "done",
+  "version": 3,
+  "expires_at_ms": 1790000900000,
+  "url": "https://auth.openai.com/codex/device",
+  "user_code": "WXYZ-1234",
+  "interval_s": 5,
+  "result": {
+    "account": "client",
+    "created": true,
+    "default": false,
+    "name": "Client",
+    "email": "ana@client.example",
+    "plan": "team"
+  }
+}

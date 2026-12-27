@@ -36,12 +36,15 @@ export interface TraceSource {
    * Live updates: `onTraceIds` gets the ids of the traces whose spans
    * changed, and the page reads them again; `onResync` runs when the feed
    * may have missed changes (a reconnect), and the page reads everything
-   * again. Returns the unsubscribe. Absent: the page shows what it read
-   * and reads again when the tab becomes visible.
+   * again. `onConnection` hears when the feed's connection drops (`false`)
+   * and comes back (`true`), so the page can say it is offline. Returns the
+   * unsubscribe. Absent: the page shows what it read and reads again when
+   * the tab becomes visible.
    */
   watch?(
     onTraceIds: (traceIds: string[]) => void,
     onResync?: () => void,
+    onConnection?: (connected: boolean) => void,
   ): () => void
 }
 

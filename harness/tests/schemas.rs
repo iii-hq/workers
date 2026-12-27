@@ -64,7 +64,7 @@ fn ask_event_schemas_match_goldens() {
 }
 
 #[test]
-fn ask_relay_and_needs_you_event_schemas_match_goldens() {
+fn ask_relay_needs_you_and_accounts_event_schemas_match_goldens() {
     for (function_id, format) in [
         (
             harness::events::ON_ASK_RELAY_FN,
@@ -73,6 +73,10 @@ fn ask_relay_and_needs_you_event_schemas_match_goldens() {
         (
             harness::events::ON_NEEDS_YOU_FN,
             harness::surface::schema_value::<harness::events::NeedsYouEvent>(),
+        ),
+        (
+            harness::accounts_facade::ON_CHANGED_ID,
+            harness::surface::schema_value::<harness::accounts_facade::wire::ChangedEvent>(),
         ),
     ] {
         let actual = serde_json::json!({
@@ -139,6 +143,13 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::side-chat::close",
             "harness::side-chat::keep",
             "harness::side-chat::summarize",
+            "harness::side-chat::source::search",
+            "harness::side-chat::source::read",
+            "harness::side-chat::consult",
+            "harness::side-chat::digest",
+            "harness::side-chat::said",
+            "harness::side-chat::settle",
+            "harness::side-chat::take-back",
             "harness::retry",
             "harness::metrics::account-split",
             "harness::metrics::usage",
@@ -152,8 +163,24 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::harnesses::commands",
             "harness::turn::report",
             "harness::ask::open",
+            "harness::agent-named",
             "harness::handoff::render",
             "harness::switch",
+            "harness::accounts::list",
+            "harness::accounts::usage::read",
+            "harness::accounts::pins",
+            "harness::accounts::sign_in::start",
+            "harness::accounts::sign_in::status",
+            "harness::accounts::sign_in::input",
+            "harness::accounts::sign_in::cancel",
+            "harness::accounts::set_default",
+            "harness::accounts::switch_now",
+            "harness::accounts::pin",
+            "harness::accounts::update",
+            "harness::accounts::remove",
+            "harness::accounts::rules",
+            "harness::accounts::dismiss",
+            "harness::accounts::resolve",
         ]
     );
 }

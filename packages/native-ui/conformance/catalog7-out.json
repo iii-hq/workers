@@ -1,0 +1,151 @@
+{
+  "name": "catalog7-out",
+  "description": "Catalogue 7, files that go out. clipboardWrite (30) with {file, as} instead of {text}: the host reads the file from the worker and answers when it is on the clipboard; one that isn't there fails with the worker's code. Two in one tap: the first is cancelled and the second wins. share (32) and saveFile (33) with {file, filename} instead of the bytes: the host reads the file itself, and the answers are the ones they always had.",
+  "catalog": 7,
+  "encoding": "json-v0",
+  "app": "conformance/apps/catalog7-out.tsx",
+  "ns": "demo",
+  "toVm": [
+    "[[1,{\"catalog\":7,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:demo\",\"ns\":\"demo\"},\"env\":{\"windowClass\":\"compact\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true,\"timeZone\":\"UTC\"}}],[6,1,\"root\",{}]]",
+    "[[2,3,1,[]]]",
+    "[[8,1,1,null]]",
+    "[[2,4,1,[]]]",
+    "[[8,2,1,null]]",
+    "[[2,5,1,[]]]",
+    "[[8,3,0,{\"code\":\"not_found\",\"message\":\"There is no gone.png\"}]]",
+    "[[2,6,1,[]]]",
+    "[[8,4,0,{\"code\":\"cancelled\",\"message\":\"something else was copied\"}],[8,5,1,null]]",
+    "[[2,7,1,[]]]",
+    "[[8,6,1,null]]",
+    "[[2,8,1,[]]]",
+    "[[8,7,1,{\"path\":\"Downloads/iii/Payment.html\"}]]"
+  ],
+  "fromVm": [
+    "[[23,{\"sdk\":\"0.1.0\",\"catalog\":7,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false}]}]]",
+    "[[1,1,40],[2,1,16,\"Payment\"],[1,2,1],[1,3,20],[2,3,16,\"image\"],[2,3,2,2],[2,3,3,\"image\"],[3,2,0,0,3],[1,4,20],[2,4,16,\"html\"],[2,4,2,2],[2,4,3,\"html\"],[3,2,0,1,4],[1,5,20],[2,5,16,\"gone\"],[2,5,2,2],[2,5,3,\"gone\"],[3,2,0,2,5],[1,6,20],[2,6,16,\"twice\"],[2,6,2,2],[2,6,3,\"twice\"],[3,2,0,3,6],[1,7,20],[2,7,16,\"share\"],[2,7,2,2],[2,7,3,\"share\"],[3,2,0,4,7],[1,8,20],[2,8,16,\"save\"],[2,8,2,2],[2,8,3,\"save\"],[3,2,0,5,8],[1,9,10],[2,9,3,\"said\"],[3,2,0,6,9],[3,1,0,0,2],[7,1,1]]",
+    "[[20,1,30,{\"file\":{\"fn\":\"demo::file\",\"payload\":{\"path\":\"pay.png\"},\"key\":\"p4\"},\"as\":\"image\"}]]",
+    "[[2,9,16,\"image null\"]]",
+    "[[20,2,30,{\"file\":{\"fn\":\"demo::file\",\"payload\":{\"path\":\"pay.html\"}},\"as\":\"text\"}]]",
+    "[[2,9,16,\"html null\"]]",
+    "[[20,3,30,{\"file\":{\"fn\":\"demo::file\",\"payload\":{\"path\":\"gone.png\"}},\"as\":\"image\"}]]",
+    "[[2,9,16,\"gone not_found\"]]",
+    "[[20,4,30,{\"file\":{\"fn\":\"demo::file\",\"payload\":{\"path\":\"pay.png\"}},\"as\":\"image\"}],[20,5,30,{\"text\":\"Payment\"}]]",
+    "[[2,9,16,\"first cancelled\"],[2,9,16,\"twice null\"]]",
+    "[[20,6,32,{\"file\":{\"fn\":\"demo::file\",\"payload\":{\"path\":\"pay.png\"},\"key\":\"p4\"},\"filename\":\"Payment.png\"}]]",
+    "[[2,9,16,\"share null\"]]",
+    "[[20,7,33,{\"file\":{\"fn\":\"demo::file\",\"payload\":{\"path\":\"pay.html\"}},\"mime\":\"text/html\",\"filename\":\"Payment.html\"}]]",
+    "[[2,9,16,\"save {\\\"path\\\":\\\"Downloads/iii/Payment.html\\\"}\"]]"
+  ],
+  "order": [
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm"
+  ],
+  "tree": {
+    "1": {
+      "type": "Page",
+      "id": 1,
+      "props": {
+        "title": "Payment"
+      },
+      "slots": {
+        "body": [
+          {
+            "type": "Column",
+            "id": 2,
+            "slots": {
+              "children": [
+                {
+                  "type": "Button",
+                  "id": 3,
+                  "props": {
+                    "events": ["press"],
+                    "testTag": "image",
+                    "text": "image"
+                  }
+                },
+                {
+                  "type": "Button",
+                  "id": 4,
+                  "props": {
+                    "events": ["press"],
+                    "testTag": "html",
+                    "text": "html"
+                  }
+                },
+                {
+                  "type": "Button",
+                  "id": 5,
+                  "props": {
+                    "events": ["press"],
+                    "testTag": "gone",
+                    "text": "gone"
+                  }
+                },
+                {
+                  "type": "Button",
+                  "id": 6,
+                  "props": {
+                    "events": ["press"],
+                    "testTag": "twice",
+                    "text": "twice"
+                  }
+                },
+                {
+                  "type": "Button",
+                  "id": 7,
+                  "props": {
+                    "events": ["press"],
+                    "testTag": "share",
+                    "text": "share"
+                  }
+                },
+                {
+                  "type": "Button",
+                  "id": 8,
+                  "props": {
+                    "events": ["press"],
+                    "testTag": "save",
+                    "text": "save"
+                  }
+                },
+                {
+                  "type": "Text",
+                  "id": 9,
+                  "props": {
+                    "testTag": "said",
+                    "text": "save {\"path\":\"Downloads/iii/Payment.html\"}"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}

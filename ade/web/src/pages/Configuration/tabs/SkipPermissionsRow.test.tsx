@@ -168,12 +168,9 @@ describe('Settings › Chat › Skip permission prompts: who sees it (D8)', () =
     engineWith()
     await render()
     expect(row()?.textContent).toContain('Skip permission prompts')
-    // The contract's subtitle, word for word, the flag in mono.
+    // The contract's subtitle, word for word.
     expect(row()?.textContent).toContain(
-      "Claude Code runs with --dangerously-skip-permissions: it edits files, runs commands and uses tools without asking. Projects can override this. An agent's Claude Code sub-agents still ask.",
-    )
-    expect(row()?.querySelector('code')?.textContent).toBe(
-      '--dangerously-skip-permissions',
+      'Claude Code edits files and runs commands without asking.',
     )
     expect(toggle()?.getAttribute('aria-label')).toBe('Skip permission prompts')
     expect(isOn()).toBe(false)
@@ -286,7 +283,9 @@ describe('Settings › Chat › Skip permission prompts: turning it on and off',
     await flush()
     expect(isOn()).toBe(false)
     expect(row()?.textContent).not.toContain('Not saved')
-    expect(row()?.textContent).toContain('Projects can override this.')
+    expect(row()?.textContent).toContain(
+      'Claude Code edits files and runs commands without asking.',
+    )
   })
 
   it('clears the refusal once another device changes the value', async () => {

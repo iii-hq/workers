@@ -12,6 +12,10 @@
           "null"
         ]
       },
+      "expected_memory": {
+        "default": null,
+        "description": "The memory as the caller saw it, as in `memory::update`: refused when it changed since, one deleted meanwhile included. Omitted: deletes what is there, and one deleted before is answered as it is."
+      },
       "id": {
         "type": "string"
       }
@@ -29,7 +33,7 @@
         "description": "How a memory entered the store.",
         "oneOf": [
           {
-            "description": "Stated directly in the source conversation.",
+            "description": "Stated directly in the source conversation, or an agent's note that the person confirmed or reworded since ([`Memory::make_theirs`]).",
             "enum": [
               "extracted"
             ],

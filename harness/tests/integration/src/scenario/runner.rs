@@ -256,9 +256,9 @@ impl<'a> ScenarioRunner<'a> {
         })
     }
 
-    /// Arm a booted stack (shared by Direct and Playground drivers).
-    pub(super) async fn arm_booted(&mut self, booted: &mut BootedRun) -> Result<(), RunError> {
-        self.arm(&mut booted.stack, &booted.services, &booted.prepared)
+    /// Run the Observe phase on a booted stack (shared by Direct and Playground drivers).
+    pub(super) async fn observe_booted(&mut self, booted: &mut BootedRun) -> Result<(), RunError> {
+        self.observe(&mut booted.stack, &booted.services, &booted.prepared)
             .await
     }
 
@@ -273,8 +273,8 @@ impl<'a> ScenarioRunner<'a> {
         };
 
         let outcome = async {
-            self.arm_booted(&mut booted).await?;
-            self.run_phases_after_arm(&mut booted.stack, &booted.services, &booted.prepared)
+            self.observe_booted(&mut booted).await?;
+            self.run_phases_after_observe(&mut booted.stack, &booted.services, &booted.prepared)
                 .await
         }
         .await;
@@ -287,7 +287,7 @@ impl<'a> ScenarioRunner<'a> {
         .await
     }
 
-    async fn run_phases_after_arm(
+    async fn run_phases_after_observe(
         &mut self,
         stack: &mut Stack,
         services: &RunServices,

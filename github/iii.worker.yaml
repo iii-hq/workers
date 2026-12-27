@@ -16,6 +16,9 @@ dependencies:
   http: "latest"
   queue: "latest"
   cron: "latest"
+  # It runs this worker's native UI (src/native_ui.rs) for an iPhone or iPad,
+  # which run no script themselves.
+  ui-runtime: "latest"
 config:
   webhooks:
     enabled: false
@@ -33,7 +36,11 @@ config:
       max_wait_ms: 120000
       max_items: 30
       max_comment_chars: 2000
+  media:
+    path: ./data/github-media
+    max_mb: 200
   gh_executable: ""
+  allowed_hosts: []
   default_timeout_ms: 30000
   max_timeout_ms: 120000
   max_output_bytes: 1048576

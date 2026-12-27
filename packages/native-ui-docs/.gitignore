@@ -1,5 +1,6 @@
 # Written by scripts/build-examples.mjs (the build and typecheck run it)
 public/bundles/
+public/shots/
 src/generated/
 next-env.d.ts
 .next/

@@ -1,9 +1,15 @@
 import { formatRelative } from '@iii-dev/console-ui/format'
 import {
+  Check,
   CircleAlert,
   ExternalLink,
   KeyRound,
   LoaderCircle,
+  Lock,
+  Play,
+  SquarePen,
+  Trash2,
+  X,
 } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
@@ -244,22 +250,32 @@ export function SecretKeyField({
   const shownChip = hasKey || status?.checking ? chip : null
   const locked = disabled || busy !== null
 
+  // The actions band at the card's foot, the same in every provider's
+  // account card: change the key on the left, take it away on the right.
   const actions = (
-    <span className="flex shrink-0 items-center gap-2">
-      <Button variant="secondary" onClick={choose} disabled={locked}>
+    <footer className="-mx-4 -mb-4 mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-edge px-4 py-2.5">
+      <Button size="sm" variant="secondary" onClick={choose} disabled={locked}>
+        <SquarePen aria-hidden />
         Replace
       </Button>
       <Button
+        size="sm"
         variant="destructive"
         onClick={() => void remove()}
         disabled={locked}
       >
+        {busy === 'remove' ? (
+          <LoaderCircle className="iii-ui-spin" aria-hidden />
+        ) : (
+          <Trash2 aria-hidden />
+        )}
         {busy === 'remove' ? 'Removing…' : 'Remove'}
       </Button>
-    </span>
+    </footer>
   )
 
   let body: ReactNode
+  let footer: ReactNode = null
   if (secretsUp === undefined) {
     body = <Skeleton className="h-9 w-full" />
   } else if (!secretsUp) {
@@ -277,7 +293,9 @@ export function SecretKeyField({
           >
             {busy === 'install' ? (
               <LoaderCircle className="iii-ui-spin" aria-hidden />
-            ) : null}
+            ) : (
+              <Play aria-hidden />
+            )}
             {busy === 'install'
               ? 'Starting the secrets worker…'
               : 'Start the secrets worker'}
@@ -331,6 +349,7 @@ export function SecretKeyField({
               disabled={locked}
               className="shrink-0"
             >
+              <X aria-hidden />
               Cancel
             </Button>
           ) : null}
@@ -340,6 +359,11 @@ export function SecretKeyField({
             disabled={locked || !keyInputReady(pending)}
             className="shrink-0"
           >
+            {busy === 'store' ? (
+              <LoaderCircle className="iii-ui-spin" aria-hidden />
+            ) : (
+              <Check aria-hidden />
+            )}
             {busy === 'store' ? 'Saving…' : 'Save key'}
           </Button>
         </div>
@@ -385,6 +409,7 @@ export function SecretKeyField({
               onClick={() => setEditing(false)}
               disabled={locked}
             >
+              <X aria-hidden />
               Cancel
             </Button>
           ) : null}
@@ -392,6 +417,11 @@ export function SecretKeyField({
             onClick={() => void store(pending)}
             disabled={locked || !keyInputReady(pending)}
           >
+            {busy === 'store' ? (
+              <LoaderCircle className="iii-ui-spin" aria-hidden />
+            ) : (
+              <Check aria-hidden />
+            )}
             {busy === 'store'
               ? 'Saving…'
               : pending.mode === 'env'
@@ -405,48 +435,44 @@ export function SecretKeyField({
     )
   } else if (refName) {
     body = (
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
-        <span className="flex min-w-0 flex-col gap-0.5">
-          <span data-keep-mono className="truncate font-mono text-sm text-ink">
-            {value?.trim()}
-          </span>
-          <span className="text-body text-ink-faint">
-            {meta === undefined
-              ? 'Reading the secrets store…'
-              : meta
-                ? [
-                    'Encrypted',
-                    meta.hint,
-                    meta.updated_at ? updatedLabel(meta.updated_at) : null,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')
-                : `Not in the secrets store`}
-          </span>
+      <span className="flex min-w-0 flex-col gap-0.5">
+        <span data-keep-mono className="truncate font-mono text-sm text-ink">
+          {value?.trim()}
         </span>
-        {actions}
-      </div>
+        <span className="text-body text-ink-faint">
+          {meta === undefined
+            ? 'Reading the secrets store…'
+            : meta
+              ? [
+                  'Encrypted',
+                  meta.hint,
+                  meta.updated_at ? updatedLabel(meta.updated_at) : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              : `Not in the secrets store`}
+        </span>
+      </span>
     )
+    footer = actions
   } else if (envName) {
     body = (
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
-        <span className="flex min-w-0 flex-col gap-0.5">
-          <span data-keep-mono className="truncate font-mono text-sm text-ink">
-            {value?.trim()}
-          </span>
-          <span className="text-body text-ink-faint">
-            {meta === undefined
-              ? 'Reading the secrets worker…'
-              : meta === null
-                ? `Not shared with ${consumers.join(', ')} yet`
-                : meta.hint
-                  ? `Environment variable · ${meta.hint} · from ${envLocationLabel(meta.location)}`
-                  : `Not set in this project's ${envFile} or the secrets worker's environment`}
-          </span>
+      <span className="flex min-w-0 flex-col gap-0.5">
+        <span data-keep-mono className="truncate font-mono text-sm text-ink">
+          {value?.trim()}
         </span>
-        {actions}
-      </div>
+        <span className="text-body text-ink-faint">
+          {meta === undefined
+            ? 'Reading the secrets worker…'
+            : meta === null
+              ? `Not shared with ${consumers.join(', ')} yet`
+              : meta.hint
+                ? `Environment variable · ${meta.hint} · from ${envLocationLabel(meta.location)}`
+                : `Not set in this project's ${envFile} or the secrets worker's environment`}
+        </span>
+      </span>
     )
+    footer = actions
   } else {
     // A plain-text key or an engine variable: what it is, and the move.
     body = (
@@ -473,6 +499,11 @@ export function SecretKeyField({
           }
           disabled={locked}
         >
+          {busy === 'store' ? (
+            <LoaderCircle className="iii-ui-spin" aria-hidden />
+          ) : (
+            <Lock aria-hidden />
+          )}
           {busy === 'store'
             ? 'Moving…'
             : literal
@@ -487,7 +518,7 @@ export function SecretKeyField({
     <section
       aria-label={label}
       className={cn(
-        'flex flex-col gap-3 rounded-xl bg-surface p-4 font-inter text-sm text-ink ring-1 ring-inset ring-edge',
+        'flex flex-col gap-3 overflow-hidden rounded-xl bg-surface p-4 font-inter text-sm text-ink ring-1 ring-inset ring-edge',
         className,
       )}
     >
@@ -510,6 +541,7 @@ export function SecretKeyField({
           {error}
         </p>
       ) : null}
+      {footer}
     </section>
   )
 }

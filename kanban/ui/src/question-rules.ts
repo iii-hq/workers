@@ -3,6 +3,8 @@ export type AskQuestion = {
   question: string
   multi_select: boolean
   options: { label: string; description?: string; recommended?: boolean }[]
+  /** `false` on a harness worker's question that takes only its options. */
+  free_text?: boolean
 }
 
 export type Question = {

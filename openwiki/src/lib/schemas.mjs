@@ -481,7 +481,7 @@ export const MCP_STRUCTURE_RES = {
   },
 };
 
-// ---------- scoped source-read functions (the harness's exploration tools) ----------
+// ---------- scoped source-read functions (the harness's exploration functions) ----------
 export const SRC_READ_REQ = {
   type: 'object',
   additionalProperties: false,

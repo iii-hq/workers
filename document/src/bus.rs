@@ -64,6 +64,29 @@ impl Bus for EngineBus {
     }
 }
 
+/// Only a top-level lookup failure naming the requested function permits
+/// a compatibility fallback. A handler may itself have failed a lookup.
+pub fn is_function_missing(function_id: &str, err: &str) -> bool {
+    let Some((code, message)) = err
+        .trim()
+        .strip_prefix("remote error (")
+        .and_then(|rest| rest.split_once("): "))
+    else {
+        return false;
+    };
+    if !code.eq_ignore_ascii_case("function_not_found") && !code.eq_ignore_ascii_case("not_found") {
+        return false;
+    }
+    let message = message.trim_end_matches('.');
+    let message = message.strip_prefix("Function ").unwrap_or(message);
+    let Some((id, reason)) = message.split_once(' ') else {
+        return false;
+    };
+    id.trim_matches(['\'', '"', '`']) == function_id
+        && (matches!(reason, "not registered" | "is not registered" | "not found")
+            || reason.starts_with("not found in namespace "))
+}
+
 /// The worker a failed call was trying to reach, for the message a caller acts
 /// on.
 ///
@@ -73,10 +96,7 @@ impl Bus for EngineBus {
 /// dependencies are not shipped with it.
 pub fn describe_bus_failure(function_id: &str, err: &str) -> String {
     let worker = function_id.split("::").next().unwrap_or(function_id);
-    let missing = err.to_ascii_uppercase().contains("NOT_FOUND")
-        || err.contains("not registered")
-        || err.contains("not found");
-    if !missing {
+    if !is_function_missing(function_id, err) {
         return format!("{function_id} failed: {err}");
     }
     match worker {

@@ -46,7 +46,7 @@ type Story = StoryObj<typeof meta>
 /** Every SGR code the parser maps, one line each. */
 export const ColorMapping: Story = { args: { text: COLOR_MAP } }
 
-/** What real tool output looks like through the mapping. */
+/** What real command output looks like through the mapping. */
 export const TestRun: Story = { args: { text: TEST_RUN } }
 
 /** Escapes outside the subset are stripped, never leaked. */

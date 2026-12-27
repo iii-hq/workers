@@ -77,6 +77,8 @@ pub struct State {
     pub worker_deploys: Vec<String>,
     /// Hand-offs to the agent, one per environment.
     pub handoffs: Vec<Handoff>,
+    /// The ones another took the place of, newest first (`history`).
+    pub past_handoffs: Vec<crate::history::HandoffRow>,
     /// When each fresh worktree was made (key: `<path>\n<branch>`): pull
     /// requests created before are an earlier try's, not this one's.
     pub worktree_started: std::collections::BTreeMap<String, String>,
@@ -108,6 +110,13 @@ pub struct State {
     /// save of the name by the person drops the mark.
     pub auto_filled:
         std::collections::BTreeMap<String, std::collections::BTreeMap<String, AutoHow>>,
+    /// When a value last reached iii cloud from here (`values::save`, `secret::provide`,
+    /// `auto::fill`), per environment id. iii cloud's plan says which names are set, so a check
+    /// made before it is not the plan a deploy would get (`values_changed_since`).
+    pub values_saved_at: std::collections::BTreeMap<String, String>,
+    /// The compose file of each environment, as iii cloud said it last (empty: none), by environment id. The `.env`
+    /// of what runs here is next to it, so two projects of one repository may each have their own.
+    pub compose_files: std::collections::BTreeMap<String, String>,
     /// The warning codes the person skipped for now (`problem::skip`), per
     /// environment id.
     pub skipped_problems: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
@@ -220,6 +229,18 @@ impl State {
             map.remove(k);
         }
         serde_json::from_value(serde_json::Value::Object(map)).map(|s| (s, bad))
+    }
+
+    /// A value reached iii cloud for the check's environment after the check: its plan read
+    /// another set of names than iii cloud's plan now (`VALUES_CHANGED`). The times are to the
+    /// millisecond: a value saved in the check's own millisecond may be missing from its plan, so
+    /// it counts as after.
+    pub fn values_changed_since(&self, check_id: &str) -> bool {
+        self.find_check(check_id).is_some_and(|c| {
+            self.values_saved_at
+                .get(&c.environment_id)
+                .is_some_and(|at| at.as_str() >= c.checked_at.as_str())
+        })
     }
 
     pub fn find_check(&self, id: &str) -> Option<&Check> {
@@ -353,6 +374,30 @@ impl State {
         self.recent_projects.truncate(MAX_RECENT_PROJECTS);
     }
 
+    /// Every folder the records name.
+    pub fn folders(&self) -> std::collections::HashSet<String> {
+        let started = self.worktree_started.keys();
+        let started = started.map(|k| k.split('\n').next().unwrap_or_default());
+        let own = self.project.iter().map(|p| p.path.as_str());
+        own.chain(self.recent_projects.iter().map(|r| r.path.as_str()))
+            .chain(self.handoffs.iter().map(|h| h.workspace_path.as_str()))
+            .chain(self.deploy_origins.values().map(|o| o.path.as_str()))
+            .chain(started)
+            .chain(self.worktree_base.keys().map(String::as_str))
+            .chain(self.worktree_from_head.keys().map(String::as_str))
+            .chain(self.worktree_source.keys().map(String::as_str))
+            .chain(self.worktree_source_sha.keys().map(String::as_str))
+            .chain(self.run_wrote.keys().map(String::as_str))
+            .chain(self.run_unrecorded.iter().map(String::as_str))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    pub fn note_compose_file(&mut self, environment: &str, manifest: Option<&str>) {
+        let manifest = manifest.unwrap_or_default().to_string();
+        self.compose_files.insert(environment.to_string(), manifest);
+    }
+
     /// A deployment made in the console: a manual one this worker did not make
     /// or adopt (a teammate's push deployment is not).
     pub fn from_console(&self, deploy: &Deploy) -> bool {
@@ -470,6 +515,21 @@ impl Store {
             tracing::warn!(error = %e, "could not write state.json");
         }
         out
+    }
+
+    /// Change the state only when that reaches the disk: `Err` leaves it as it was, in memory too.
+    pub fn save<T, E>(
+        &self,
+        f: impl FnOnce(&mut State) -> Result<T, E>,
+    ) -> std::io::Result<Result<T, E>> {
+        let mut state = self.state.lock().unwrap();
+        let mut next = state.clone();
+        let out = f(&mut next);
+        if out.is_ok() {
+            self.persist(&next)?;
+            *state = next;
+        }
+        Ok(out)
     }
 
     fn persist(&self, state: &State) -> std::io::Result<()> {

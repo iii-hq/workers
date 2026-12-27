@@ -1214,7 +1214,11 @@ async fn embed_golden(model: &str, dims: usize, provider: &str, file: &str) {
         std::fs::write(&path, serde_json::to_string(&vectors).unwrap() + "\n").unwrap();
         return;
     }
-    let url = std::env::var("III_URL").unwrap_or_else(|_| "ws://127.0.0.1:49134".into());
+    // No default: the usual port is somebody's own engine.
+    let Some(url) = std::env::var("III_URL").ok().filter(|url| !url.is_empty()) else {
+        eprintln!("skipping: III_URL names no engine to embed with");
+        return;
+    };
     let iii = iii_sdk::register_worker(&url, iii_sdk::InitOptions::default());
     let texts: Vec<String> = items.iter().map(|(_, t)| t.clone()).collect();
     let reply = iii

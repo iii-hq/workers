@@ -345,7 +345,7 @@ async fn merge_then_confirm_creates_one_pinned_deployment_and_follows_it_to_read
     assert_eq!(
         terminal_events(&s.h, NEW_ID).await,
         1,
-        "one wake-up when it ends"
+        "one notification when it ends"
     );
     let stored =
         s.h.ctx
@@ -1124,7 +1124,86 @@ async fn a_failed_deploy_brings_the_stage_the_code_and_the_last_lines() {
 }
 
 #[tokio::test]
-async fn a_replaced_deployment_is_not_a_terminal_wake_up_and_needs_action_is() {
+async fn a_failed_deploy_keeps_early_causes_from_more_than_one_worker() {
+    let s = setup(plan(false)).await;
+    s.server.reset().await;
+    let mut failed = deployment(DEP_ID, "abc1234", "failed", "manual");
+    failed["error"] = json!({"stage": "workers", "worker": "web", "code": "WORKER_EXITED", "hint": "Worker stopped.", "action": null});
+    Mock::given(method("GET"))
+        .and(path(format!("{}/{DEP_ID}", dep_base())))
+        .respond_with(ResponseTemplate::new(200).set_body_json(failed))
+        .mount(&s.server)
+        .await;
+    // Newest first, as the cloud sends them. The causes are on separate pages.
+    let mut newer: Vec<Value> = (392..=1391)
+        .rev()
+        .map(|n| json!({"source": "worker", "worker": format!("worker-{}", n % 24), "message": format!("line {n}")}))
+        .collect();
+    newer[205] = json!({"source": "worker", "worker": "web", "message": "RuntimeError: EXAMPLE_SESSION_SECRET must contain at least 32 characters"});
+    let mut older: Vec<Value> = (1..=391)
+        .rev()
+        .map(|n| json!({"source": "worker", "worker": format!("worker-{}", n % 24), "message": format!("line {n}")}))
+        .collect();
+    older[54] = json!({"source": "worker", "worker": "auth", "message": "SQLSTATE 42P01: relation accounts does not exist"});
+    Mock::given(method("GET"))
+        .and(path_regex(r"/logs$"))
+        .and(wiremock::matchers::query_param("source", "worker"))
+        .and(wiremock::matchers::query_param("cursor", "older"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"lines": older, "next_cursor": null})),
+        )
+        .with_priority(1)
+        .expect(1)
+        .mount(&s.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"/logs$"))
+        .and(wiremock::matchers::query_param("source", "worker"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"lines": newer, "next_cursor": "older"})),
+        )
+        .expect(1)
+        .mount(&s.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"/health$"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"status": "down", "engine": "ready", "workers": []})),
+        )
+        .mount(&s.server)
+        .await;
+    let failure = watch(
+        &s.h.ctx,
+        WatchRequest {
+            handoff_id: None,
+            deployment_id: Some(DEP_ID.into()),
+        },
+    )
+    .await
+    .unwrap()
+    .failure
+    .unwrap();
+    assert_eq!(failure.log_tail.len(), 40);
+    assert!(
+        failure.log_tail[0].contains("[auth] SQLSTATE 42P01"),
+        "{:?}",
+        failure.log_tail
+    );
+    assert!(
+        failure.log_tail[1].contains("[web] RuntimeError: EXAMPLE_SESSION_SECRET"),
+        "{:?}",
+        failure.log_tail
+    );
+    assert_eq!(
+        failure.log_tail.last().map(String::as_str),
+        Some("[worker-23] line 1391")
+    );
+}
+
+#[tokio::test]
+async fn a_replaced_deployment_is_not_a_terminal_notification_and_needs_action_is() {
     let s = setup(plan(false)).await;
     s.server.reset().await;
     let waiting = deployment(DEP_ID, "abc1234", "needs_action", "push");
@@ -1174,7 +1253,7 @@ async fn a_replaced_deployment_is_not_a_terminal_wake_up_and_needs_action_is() {
     );
     assert!(
         events.iter().skip(1).all(|(_, t)| !t),
-        "replaced wakes nobody: {events:?}"
+        "replaced notifies nobody: {events:?}"
     );
     assert_eq!(
         s.h.ctx.store.read(|st| st.deploys[0].outcome),
@@ -2256,6 +2335,7 @@ async fn a_database_url_is_never_asked_from_the_person_unless_it_is_outside_the_
         state: SecretState::Waiting,
         cloud: None,
         local: None,
+        local_skipped: None,
         asked_at: "t".into(),
         resolved_at: None,
         error: None,
@@ -2379,7 +2459,7 @@ async fn the_secrets_tab_lists_every_variable_the_plan_or_the_manifest_reference
     let s = setup(plan(false)).await;
     std::fs::write(
         s.ws.join("worker-compose.yaml"),
-        "containers:\n  api:\n    worker: path://./workers/api\n    environment:\n      OPENAI_API_KEY: ${OPENAI_API_KEY:-}\n      SUPABASE_URL: ${SUPABASE_URL:-}\n      DB_PASS: ${DB_PASS}\n      REGION: ${REGION:-eu}\n",
+        "containers:\n  api:\n    worker: path://./workers/api\n    environment:\n      OPENAI_API_KEY: ${OPENAI_API_KEY:-}\n      SUPABASE_URL: ${SUPABASE_URL:-}\n      DB_PASS: ${DB_PASS}\n      REGION: ${REGION:-eu}\n      MAYBE_TOKEN: ${TOKEN:-}\n      MUST_TOKEN: ${TOKEN}\n",
     )
     .unwrap();
     // The plan flags one with an empty default; the cloud's own list has another.
@@ -2414,6 +2494,11 @@ async fn the_secrets_tab_lists_every_variable_the_plan_or_the_manifest_reference
         "from the manifest"
     );
     assert_eq!(row("DB_PASS").map(|v| v.status), Some("missing".into()));
+    assert_eq!(
+        row("TOKEN").map(|v| v.status),
+        Some("missing".into()),
+        "an optional use first does not make a required name optional"
+    );
     assert!(row("REGION").is_none(), "a real default is a value already");
     assert!(
         row("SESSION_SECRET").is_some(),
@@ -2468,6 +2553,199 @@ async fn failed_release(s: &Setup, lines: &[&str], settings_release: Option<&str
         )
         .mount(&s.server)
         .await;
+}
+
+/// The lines of a deployment that failed are of the same log: without what `.env` holds, and an agent gets none when that
+/// can't be read. The person's page has them, and says so.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_lines_of_a_deployment_hide_what_the_env_file_holds() {
+    use support::live::{as_agent, as_caller, as_person};
+    use support::pipe::*;
+    let ask = || WatchRequest {
+        handoff_id: None,
+        deployment_id: Some(DEP_ID.into()),
+    };
+    let lines = ["using copper-lantern-river", "ELIFECYCLE Command exited 1"];
+    for gives in [true, false] {
+        let s = setup(plan(false)).await;
+        let ctx = &s.h.ctx;
+        let file = s.ws.join(".env.local");
+        let pipe = gives.then(|| Pipe::giving(&file, "PAY_KEY=copper-lantern-river\n"));
+        if !gives {
+            make(&file);
+        }
+        let command = "PGPASSWORD=tide-lamp-9431 pnpm migrate";
+        failed_release(&s, &lines, Some(command)).await;
+        // This worker reads the deployment by itself: it doesn't open it.
+        let page = as_person(watch(ctx, ask())).await.unwrap();
+        assert_eq!(pipe.as_ref().map_or(0, Pipe::asked), 0);
+        let shown = page.failure.unwrap();
+        assert!(json!(shown).to_string().contains("copper-lantern-river"));
+        assert!(page.unhidden.unwrap().ends_with("may be shown here."));
+        // Whoever listens to the events may be an agent.
+        let events = json!(*s.h.fake.events.lock().unwrap()).to_string();
+        assert!(events.contains(DEP_ID) && !events.contains("copper-lantern-river"));
+        let agents = as_agent("a-chat", watch(ctx, ask())).await.unwrap();
+        let all = json!(agents).to_string();
+        assert!(!all.contains("copper-lantern-river"), "{all}");
+        let failure = agents.failure.unwrap();
+        let command = "PGPASSWORD=[redacted] pnpm migrate";
+        assert_eq!(failure.release_command.as_deref(), Some(command));
+        let title = format!("The release command failed: `{command}`");
+        assert_eq!(failure.title, title);
+        let status = iii_cloud::status::status(ctx, StatusRequest::default());
+        let status = json!(as_agent("a-chat", status).await.unwrap()).to_string();
+        assert!(status.contains(DEP_ID) && !status.contains("copper-lantern-river"));
+        for relay in ["code-runner", "queue"] {
+            let told = as_caller(relay, watch(ctx, ask())).await.unwrap();
+            assert!(!json!(told).to_string().contains("copper-lantern-river"));
+        }
+        match gives {
+            true => {
+                assert_eq!(failure.log_tail, ["using [redacted]", lines[1]]);
+                assert_eq!(agents.unhidden, None);
+                assert_eq!(pipe.as_ref().map(Pipe::asked), Some(1));
+            }
+            false => {
+                assert!(failure.log_tail.is_empty());
+                let why = agents.unhidden.unwrap();
+                assert!(
+                    why.contains("the words of the log are left out here"),
+                    "{why}"
+                );
+            }
+        }
+    }
+}
+
+/// Anybody hears the events, and an agent reads a deployment: its last lines hide there what the log hides. The person's
+/// page has them as they are.
+#[tokio::test]
+async fn the_lines_of_a_deployment_hide_from_an_agent_what_the_log_hides() {
+    use support::keys::{BODY, TAIL, shown};
+    use support::live::{as_agent, as_person};
+    const VALUE: &str = "q8Z/7tR+x2Lm9Kd3v==";
+    let s = setup(plan(false)).await;
+    let ctx = &s.h.ctx;
+    std::fs::write(s.ws.join(".env.local"), format!("PAY_KEY={VALUE}\n")).unwrap();
+    let key = [
+        format!("shop: {BODY}"),
+        format!("shop: {TAIL}"),
+        "shop: -----END PRIVATE KEY-----".into(),
+    ];
+    let mut lines = vec![
+        "migrating 12 tables",
+        "password=tide-lamp-9431",
+        "asked with sk-proj-aB3xK9mQ2vL7aB3xK9mQ2vL7",
+        r"paid with q8Z\/7tR+x2Lm9Kd3v\u003d\u003d",
+        "shop: -----BEGIN PRIVATE KEY-----",
+    ];
+    lines.extend(key.iter().map(String::as_str));
+    lines.push("error: ELIFECYCLE Command exited 1");
+    failed_release(&s, &lines, Some("pnpm migrate")).await;
+    let ask = || WatchRequest {
+        handoff_id: None,
+        deployment_id: Some(DEP_ID.into()),
+    };
+    let page = as_person(watch(ctx, ask())).await.unwrap();
+    let whole = json!(page).to_string();
+    for said in ["tide-lamp-9431", "sk-proj-aB3x", BODY] {
+        assert!(whole.contains(said), "{said}: {whole}");
+    }
+    let agents = json!(as_agent("a-chat", watch(ctx, ask())).await.unwrap()).to_string();
+    let status = iii_cloud::status::status(ctx, StatusRequest::default());
+    let status = json!(as_agent("a-chat", status).await.unwrap()).to_string();
+    let events = json!(*s.h.fake.events.lock().unwrap()).to_string();
+    for (to, told) in [("watch", agents), ("status", status), ("events", events)] {
+        assert!(told.contains("migrating 12 tables"), "{to}: {told}");
+        assert!(told.contains("Command exited 1"), "{to}: {told}");
+        for hidden in ["tide-lamp", "sk-proj-aB3x", "7tR", "Lm9Kd3v"] {
+            assert!(!told.contains(hidden), "{to} {hidden}: {told}");
+        }
+        assert_eq!(shown(&told), None, "{to}: {told}");
+    }
+}
+
+/// The release command is the project's own words, in a deployment and in the brief of who fixes it. What is secret in it
+/// is for the person, also when the deployment has no line of a log.
+#[tokio::test]
+async fn an_agent_reads_no_password_in_the_release_command() {
+    use support::live::{as_agent, as_person};
+    const SHOWN: &str = "PGPASSWORD=[redacted] pnpm migrate --key [redacted]";
+    for lines in [&["ELIFECYCLE Command exited 1"][..], &[]] {
+        let s = setup(plan(false)).await;
+        let ctx = &s.h.ctx;
+        std::fs::write(s.ws.join(".env.local"), "PAY_KEY=q8Z/7tR+x2Lm\n").unwrap();
+        let command = "PGPASSWORD=tide-lamp-9431 pnpm migrate --key q8Z/7tR+x2Lm";
+        failed_release(&s, lines, Some(command)).await;
+        if lines.is_empty() {
+            let none = json!({"lines": [], "next_cursor": null});
+            Mock::given(method("GET"))
+                .and(path_regex(r"/logs$"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(none))
+                .with_priority(1)
+                .mount(&s.server)
+                .await;
+            // Whose lines would be among them.
+            Mock::given(method("GET"))
+                .and(path_regex(r"/health$"))
+                .respond_with(ResponseTemplate::new(503))
+                .with_priority(1)
+                .mount(&s.server)
+                .await;
+        }
+        let ask = || WatchRequest {
+            handoff_id: None,
+            deployment_id: Some(DEP_ID.into()),
+        };
+        let title = |command: &str| format!("The release command failed: `{command}`");
+        let page = as_person(watch(ctx, ask())).await.unwrap();
+        assert_eq!(page.log_tail.is_empty(), lines.is_empty());
+        let page = page.failure.unwrap();
+        assert_eq!(page.release_command.as_deref(), Some(command));
+        assert_eq!(page.title, title(command));
+        assert_eq!(page.log_tail, lines);
+        let agents = as_agent("a-chat", watch(ctx, ask())).await.unwrap();
+        assert_eq!(agents.unhidden, None);
+        let failure = agents.failure.unwrap();
+        assert_eq!(failure.release_command.as_deref(), Some(SHOWN));
+        assert_eq!(failure.title, title(SHOWN));
+        let fix = HandoffRequest {
+            check_id: Some("chk".into()),
+            kind: HandoffKind::DeployFix,
+            deployment_id: Some(DEP_ID.into()),
+            text: None,
+            candidate: None,
+            problem_ids: None,
+            draft: None,
+            mode: None,
+            intent: None,
+            context: None,
+            environment_id: None,
+            moment: None,
+            reach: None,
+            device: Default::default(),
+        };
+        as_person(iii_cloud::handoff::create(ctx, fix))
+            .await
+            .unwrap();
+        let status = iii_cloud::status::status(ctx, StatusRequest::default());
+        let status = as_agent("a-chat", status).await.unwrap();
+        let brief = status.handoff_brief.clone().unwrap().deploy.unwrap();
+        assert_eq!(brief.release_command.as_deref(), Some(SHOWN));
+        assert_eq!(brief.title, Some(title(SHOWN)));
+        let events = json!(*s.h.fake.events.lock().unwrap()).to_string();
+        let sent = json!(*s.h.fake.calls.lock().unwrap()).to_string();
+        for (to, told) in [
+            ("status", json!(status).to_string()),
+            ("events", events),
+            ("the agent's chat", sent),
+        ] {
+            assert!(!told.contains("tide-lamp"), "{to}: {told}");
+            assert!(!told.contains("7tR"), "{to}: {told}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -2586,6 +2864,12 @@ async fn the_deploy_fix_brief_carries_the_failure_the_log_and_the_release_comman
             problem_ids: None,
             draft: None,
             mode: None,
+            intent: None,
+            context: None,
+            environment_id: None,
+            moment: None,
+            reach: None,
+            device: Default::default(),
         },
     )
     .await
@@ -2727,6 +3011,12 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
             problem_ids: None,
             draft: None,
             mode: None,
+            intent: None,
+            context: None,
+            environment_id: None,
+            moment: None,
+            reach: None,
+            device: Default::default(),
         },
     )
     .await
@@ -2774,6 +3064,12 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
             problem_ids: None,
             draft: None,
             mode: None,
+            intent: None,
+            context: None,
+            environment_id: None,
+            moment: None,
+            reach: None,
+            device: Default::default(),
         },
     )
     .await
@@ -3816,6 +4112,54 @@ async fn deploy_refuses_a_check_whose_source_or_compose_file_was_replaced() {
         deploy_chk(&s).await.err().map(|e| e.code),
         Some("SOURCE_CHANGED".to_string())
     );
+}
+
+/// A value saved for the environment after the check changes iii cloud's plan (it reads which names are set):
+/// Deploy refuses that check before anything is pushed or made, and the status says so, so the page locks
+/// Deploy. easy-ponto's second deployment was made from such a check and cancelled at validation.
+#[tokio::test]
+async fn deploy_refuses_a_check_older_than_a_saved_value_and_the_status_says_so() {
+    let s = setup(plan(false)).await;
+    assert_ne!(deploy_chk(&s).await.unwrap_err().code, "VALUES_CHANGED");
+    let (env, checked_at) = s.h.ctx.store.read(|st| {
+        let c = st.check.clone().unwrap();
+        (c.environment_id, c.checked_at)
+    });
+    let after = format!("{checked_at}9");
+    s.h.ctx.store.update(|st| {
+        st.values_saved_at.insert(env.clone(), after.clone());
+    });
+    let status = iii_cloud::status::status(&s.h.ctx, StatusRequest::default())
+        .await
+        .unwrap();
+    assert!(status.check_values_changed);
+    let writes = |rs: Vec<wiremock::Request>| {
+        rs.into_iter()
+            .filter(|r| r.method.as_str() != "GET")
+            .count()
+    };
+    let sent_before = writes(s.server.received_requests().await.unwrap());
+    let err = deploy_chk(&s).await.unwrap_err();
+    assert_eq!(err.code, "VALUES_CHANGED");
+    assert_eq!(
+        err.message,
+        "Values were saved for production after this check, and iii cloud's plan reads them. Check again, then deploy."
+    );
+    assert_eq!(
+        writes(s.server.received_requests().await.unwrap()),
+        sent_before,
+        "refused before anything is made in iii cloud"
+    );
+    // A value saved before the check is part of its plan.
+    s.h.ctx.store.update(|st| {
+        st.values_saved_at
+            .insert(env.clone(), "2000-01-01T00:00:00.000Z".into());
+    });
+    assert_ne!(deploy_chk(&s).await.unwrap_err().code, "VALUES_CHANGED");
+    let status = iii_cloud::status::status(&s.h.ctx, StatusRequest::default())
+        .await
+        .unwrap();
+    assert!(!status.check_values_changed);
 }
 
 #[tokio::test]
@@ -4971,6 +5315,12 @@ async fn handoff_of(s: &Setup, kind: HandoffKind, mode: Option<AutoMode>) -> Str
             problem_ids: None,
             draft: None,
             mode,
+            intent: None,
+            context: None,
+            environment_id: None,
+            moment: None,
+            reach: None,
+            device: Default::default(),
         },
     )
     .await
@@ -4981,6 +5331,8 @@ async fn handoff_of(s: &Setup, kind: HandoffKind, mode: Option<AutoMode>) -> Str
 fn auto_deploy(id: &str) -> AutoDeployRequest {
     AutoDeployRequest {
         handoff_id: id.into(),
+        why: None,
+        expected_serving: None,
     }
 }
 
@@ -5432,6 +5784,100 @@ async fn a_value_the_person_has_in_a_dot_env_here_is_never_filled() {
     assert!(puts(&s).await.is_empty());
 }
 
+/// A name the compose file takes from an uncommitted env file it names (its committed example lists it): a value the
+/// person has in that file, in the worktree or their own folder, is theirs, never replaced by a generated one.
+#[tokio::test]
+async fn a_value_the_person_has_in_a_declared_env_file_is_never_filled() {
+    let s = setup(plan(false)).await;
+    variables_in_cloud(&s, &[]).await;
+    direct(&s).await;
+    let auto = handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
+    std::fs::write(
+        s.ws.join("worker-compose.yaml"),
+        "containers:\n  api:\n    worker: path://./workers/api\n    env_file: ./custom.env\n",
+    )
+    .unwrap();
+    std::fs::write(
+        s.ws.join("custom.env.example"),
+        "APP_KEY=\nWS_KEY=\nNEW_KEY=\n",
+    )
+    .unwrap();
+    git(&s.ws, &["add", "custom.env.example"]);
+    std::fs::write(s.ws.join("custom.env"), "WS_KEY=mine\n").unwrap();
+    std::fs::write(s.repo.checkout.join("custom.env"), "APP_KEY=mine-too\n").unwrap();
+    for name in ["APP_KEY", "WS_KEY"] {
+        let err = iii_cloud::auto::fill(&s.h.ctx, fill_of(&auto, &[(name, AutoHow::Generate)]))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "ALREADY_SET", "{name}");
+    }
+    assert!(puts(&s).await.is_empty());
+    // A name the files lack is still filled.
+    iii_cloud::auto::fill(&s.h.ctx, fill_of(&auto, &[("NEW_KEY", AutoHow::Generate)]))
+        .await
+        .unwrap();
+    let put: Vec<String> = puts(&s).await.into_iter().map(|(n, _)| n).collect();
+    assert_eq!(put, ["NEW_KEY"]);
+}
+
+/// Answers a variable PUT, and stops the hand-off with the first one: the person pressed Stop while the fill ran.
+struct StopsTheHandoff {
+    ctx: std::sync::Arc<iii_cloud::ctx::Ctx>,
+}
+
+impl Respond for StopsTheHandoff {
+    fn respond(&self, _: &Request) -> ResponseTemplate {
+        self.ctx.store.update(|st| {
+            st.handoffs
+                .iter_mut()
+                .for_each(|h| h.agent.state = AgentPhase::Stopped)
+        });
+        ResponseTemplate::new(200).set_body_json(json!({}))
+    }
+}
+
+#[tokio::test]
+async fn a_hand_off_stopped_while_the_fill_runs_writes_nothing_more() {
+    let s = setup(plan(false)).await;
+    direct(&s).await;
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/api/v1/teams/{TEAM}/environments/{ENV}/variables"
+        )))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "variables": [] })))
+        .mount(&s.server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path_regex(r"/variables/[A-Z_]+$"))
+        .respond_with(StopsTheHandoff {
+            ctx: s.h.ctx.clone(),
+        })
+        .mount(&s.server)
+        .await;
+    let auto = handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
+    let err = iii_cloud::auto::fill(
+        &s.h.ctx,
+        fill_of(
+            &auto,
+            &[
+                ("SESSION_SECRET", AutoHow::Generate),
+                ("TOKEN", AutoHow::Placeholder),
+            ],
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "NOT_FILLED");
+    assert!(
+        err.message.contains("has ended")
+            && err.message.contains("Filled before it: SESSION_SECRET"),
+        "{}",
+        err.message
+    );
+    let sent: Vec<String> = puts(&s).await.into_iter().map(|(n, _)| n).collect();
+    assert_eq!(sent, ["SESSION_SECRET"]);
+}
+
 /// Answers the variables list: `set` after `after` reads.
 struct BecomesSet {
     reads: std::sync::atomic::AtomicUsize,
@@ -5502,6 +5948,59 @@ async fn a_name_the_person_sets_while_the_fill_runs_stops_it_and_only_written_na
     assert_eq!(marks.keys().collect::<Vec<_>>(), vec!["SESSION_SECRET"]);
 }
 
+/// The person gives the value after the fill looked and before it writes: theirs is the one that stays.
+#[tokio::test]
+async fn a_value_the_person_gives_while_the_fill_writes_is_the_one_that_stays() {
+    let s = setup(plan(false)).await;
+    direct(&s).await;
+    let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = reads.clone();
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/api/v1/teams/{TEAM}/environments/{ENV}/variables"
+        )))
+        .respond_with(move |_: &wiremock::Request| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"variables": []}))
+                .set_delay(std::time::Duration::from_millis(200))
+        })
+        .mount(&s.server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path_regex(r"/variables/[A-Z_]+$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&s.server)
+        .await;
+    let auto = handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
+    let before = reads.load(std::sync::atomic::Ordering::SeqCst);
+    let fill = fill_of(&auto, &[("TOKEN", AutoHow::Placeholder)]);
+    let given = async {
+        // The fill's second read is the one right before its write.
+        while reads.load(std::sync::atomic::Ordering::SeqCst) < before + 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let request = ProvideRequest {
+            name: Some("TOKEN".into()),
+            value: Some("the-persons-own".into()),
+            ..Default::default()
+        };
+        iii_cloud::secret::provide(&s.h.ctx, request).await
+    };
+    let (filled, given) = tokio::join!(iii_cloud::auto::fill(&s.h.ctx, fill), given);
+    filled.unwrap();
+    given.unwrap();
+    let sent: Vec<_> = puts(&s)
+        .await
+        .into_iter()
+        .map(|(_, b)| b["value"].clone())
+        .collect();
+    assert_eq!(
+        sent,
+        ["iii-placeholder-not-a-real-value", "the-persons-own"]
+    );
+}
+
 #[tokio::test]
 async fn auto_starts_only_from_an_imported_environment_with_a_check_and_the_persons_mode() {
     let s = setup(plan(false)).await;
@@ -5515,6 +6014,12 @@ async fn auto_starts_only_from_an_imported_environment_with_a_check_and_the_pers
         problem_ids: None,
         draft: None,
         mode,
+        intent: None,
+        context: None,
+        environment_id: None,
+        moment: None,
+        reach: None,
+        device: Default::default(),
     };
     let code = |r: Result<HandoffResponse, iii_cloud::error::CloudError>| r.unwrap_err().code;
     let ctx = &s.h.ctx;

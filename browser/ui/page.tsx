@@ -62,7 +62,8 @@ export default function setup(host: Host) {
   // (the `overlays` slot) instead of pulling the browser page into the
   // workspace, which flipped the user's tab under them on every test run.
   // Expanding the preview is the one thing that opens the page; the page's
-  // own new tabs and an explicit "Open in browser" never get one. A console
+  // own new tabs and an explicit "Open in browser" get one only while they
+  // wait for a person and no page is on screen. A console
   // without the slot shows nothing automatic — the chat card's link still
   // opens the page.
   host.overlays?.register({

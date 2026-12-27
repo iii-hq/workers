@@ -1,0 +1,135 @@
+name: Worker binaries
+description: >-
+  Puts worker binaries, the harness stack's by default, in a directory: each one from the
+  CI cache when a build of the same content exists, compiled otherwise.
+  Expects the repository checked out at the workspace root.
+
+inputs:
+  binaries:
+    description: Space-separated workers to have (default, the harness stack)
+    required: false
+    default: ''
+  profile:
+    description: "`ci` (no LTO, fast to compile) or `release` (what ships)"
+    required: true
+  bin-dir:
+    description: Where the binaries go
+    required: true
+  rustflags:
+    description: RUSTFLAGS of the build; part of the cache key
+    required: false
+    default: ''
+  components:
+    description: Extra components of the pinned toolchain
+    required: false
+    default: ''
+  compile-cache:
+    description: "`false` compiles without sccache, on any backend"
+    required: false
+    default: 'true'
+  endpoint:
+    description: S3 endpoint of the cache bucket; empty builds everything
+    required: false
+    default: ''
+  bucket:
+    description: Cache bucket name
+    required: false
+    default: ''
+  access-key-id:
+    description: Access key of the cache bucket
+    required: false
+    default: ''
+  secret-access-key:
+    description: Its secret
+    required: false
+    default: ''
+
+outputs:
+  built:
+    description: The binaries this run compiled, space separated
+    value: ${{ steps.prebuilt.outputs.missing }}
+
+runs:
+  using: composite
+  steps:
+    - name: Fetch prebuilt binaries
+      id: prebuilt
+      shell: bash
+      env:
+        BIN_DIR: ${{ inputs.bin-dir }}
+        BINARIES: ${{ inputs.binaries }}
+        PROFILE: ${{ inputs.profile }}
+        RUSTFLAGS: ${{ inputs.rustflags }}
+        CI_CACHE_ENDPOINT: ${{ inputs.endpoint }}
+        CI_CACHE_BUCKET: ${{ inputs.bucket }}
+        CI_CACHE_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
+        CI_CACHE_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
+      run: |
+        set -euo pipefail
+        stack=${BINARIES:-$(.github/scripts/harness_stack_bundle.sh list)}
+        missing=$(python3 .github/scripts/ci_cache.py fetch --profile "$PROFILE" --bin-dir "$BIN_DIR" $stack | xargs)
+        echo "missing=$missing" >> "$GITHUB_OUTPUT"
+        {
+          echo "### Worker binaries ($PROFILE)"
+          echo
+          echo "| Binary | Source |"
+          echo "| --- | --- |"
+          for binary in $stack; do
+            [[ " $missing " == *" $binary "* ]] && from='compiled in this run' || from='prebuilt, same content'
+            echo "| $binary | $from |"
+          done
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # 1.97.1
+      if: steps.prebuilt.outputs.missing != ''
+      with:
+        toolchain: 1.97.1
+        components: ${{ inputs.components }}
+
+    - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+      if: steps.prebuilt.outputs.missing != ''
+      with:
+        version: 11.13.1
+
+    - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      if: steps.prebuilt.outputs.missing != ''
+      with:
+        node-version: 22
+
+    - uses: ./.github/actions/sccache
+      if: steps.prebuilt.outputs.missing != '' && inputs.compile-cache == 'true'
+      with:
+        endpoint: ${{ inputs.endpoint }}
+        bucket: ${{ inputs.bucket }}
+        access-key-id: ${{ inputs.access-key-id }}
+        secret-access-key: ${{ inputs.secret-access-key }}
+
+    - name: Build what the cache did not have
+      if: steps.prebuilt.outputs.missing != ''
+      shell: bash
+      env:
+        BIN_DIR: ${{ inputs.bin-dir }}
+        PROFILE: ${{ inputs.profile }}
+        RUSTFLAGS: ${{ inputs.rustflags }}
+        MISSING: ${{ steps.prebuilt.outputs.missing }}
+      # With sccache most jobs wait for a download, not for a core.
+      run: |
+        [[ "${RUSTC_WRAPPER:-}" != sccache ]] || export BUILD_JOBS=$(($(nproc) * 2))
+        .github/scripts/harness_stack_build.sh --profile "$PROFILE" --bin-dir "$BIN_DIR" $MISSING
+
+    # Also after a failed build: what did compile is not compiled again.
+    - name: Publish the new binaries
+      if: "!cancelled() && steps.prebuilt.outputs.missing != ''"
+      shell: bash
+      env:
+        BIN_DIR: ${{ inputs.bin-dir }}
+        PROFILE: ${{ inputs.profile }}
+        RUSTFLAGS: ${{ inputs.rustflags }}
+        MISSING: ${{ steps.prebuilt.outputs.missing }}
+        CI_CACHE_ENDPOINT: ${{ inputs.endpoint }}
+        CI_CACHE_BUCKET: ${{ inputs.bucket }}
+        CI_CACHE_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
+        CI_CACHE_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
+      run: >-
+        python3 .github/scripts/ci_cache.py store --profile "$PROFILE" --bin-dir "$BIN_DIR"
+        --target-dir target/integration-build $MISSING

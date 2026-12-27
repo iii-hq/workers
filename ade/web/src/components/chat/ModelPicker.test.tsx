@@ -63,10 +63,10 @@ describe('ModelPickerPanel', () => {
     expect(html).toContain('aria-label="Anthropic"')
     expect(html).toContain('aria-label="OpenAI"')
     expect(html).toContain('aria-label="Add a provider"')
-    // The declared mark paints as a mask; the provider without one gets its initial.
-    expect(html).toContain('data-provider-icon="mark"')
-    expect(html).toContain('--provider-icon-mask:url(&quot;data:image/svg+xml')
-    expect(html).toMatch(/data-provider-icon="initial"[^>]*>O</)
+    // The console's own logos, whatever the workers declared.
+    expect(html).toContain('data-logo="anthropic"')
+    expect(html).toContain('data-logo="openai"')
+    expect(html).not.toContain('data-logo="own"')
     expect(html).toContain('data-provider-group="anthropic"')
     expect(html).toContain('data-provider-group="openai"')
   })
@@ -356,5 +356,41 @@ describe('inEffortOrder', () => {
         (option) => option.effort,
       ),
     ).toEqual(['medium', 'turbo'])
+  })
+})
+
+describe('ModelPicker trigger identity', () => {
+  it('marks the provider’s connection on the trigger and spells it in the title', () => {
+    const html = render(
+      <ModelPicker
+        value="openai::gpt-5"
+        options={OPTIONS}
+        providers={PROVIDERS}
+        thinkingLevel="default"
+        onChange={() => {}}
+        onThinkingLevelChange={() => {}}
+        showRefresh={false}
+      />,
+    )
+    expect(html).toContain('data-connection-kind="api"')
+    expect(html).toContain('title="GPT-5 · OpenAI · API key"')
+  })
+
+  it('keeps naming a model whose provider is missing instead of asking for one', () => {
+    const html = render(
+      <ModelPicker
+        value="openai-codex::gpt-5.5"
+        options={OPTIONS}
+        providers={PROVIDERS}
+        thinkingLevel="default"
+        onChange={() => {}}
+        onThinkingLevelChange={() => {}}
+        showRefresh={false}
+      />,
+    )
+    expect(html).toContain('GPT-5.5')
+    expect(html).toContain('data-model-unavailable')
+    expect(html).toContain('data-connection-kind="subscription"')
+    expect(html).not.toContain('Choose model')
   })
 })

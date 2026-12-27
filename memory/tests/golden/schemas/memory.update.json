@@ -1,9 +1,14 @@
 {
-  "description": "Revise a memory's text, entities, or pin flag in place (same id, bumped revision; the prior revision stays in the on-disk log). A retired memory is refused with `memory_retired`, naming the memory that replaced it. From a turn: only a note saved from a turn, in the turn's own bank, never a pinned one, never the pin flag.",
+  "description": "Revise a memory's text, entities, or pin flag in place (same id, bumped revision; the prior revision stays in the on-disk log). A retired memory is refused with `memory_retired`, naming the memory that replaced it. From a turn: only a note saved from a turn, in the turn's own bank, never a pinned one, never the pin flag. `again` is a person saying it once more: the count goes up, and a forgotten one is told again.",
   "function_id": "memory::update",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "again": {
+        "default": false,
+        "description": "A person says it again: it counts as said once more, now, and a forgotten one is told again. Refused from inside a turn.",
+        "type": "boolean"
+      },
       "bank": {
         "default": null,
         "description": "Bank; omitted: the calling session's bank, else the configured default.",
@@ -61,6 +66,14 @@
           "string",
           "null"
         ]
+      },
+      "week": {
+        "default": null,
+        "description": "True: told for a week from now, then no more (the `transient` tag, stated now). False: told until a person says otherwise, unless its text names a ticket, a pull request or a commit, which ends with it.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       }
     },
     "required": [
@@ -76,7 +89,7 @@
         "description": "How a memory entered the store.",
         "oneOf": [
           {
-            "description": "Stated directly in the source conversation.",
+            "description": "Stated directly in the source conversation, or an agent's note that the person confirmed or reworded since ([`Memory::make_theirs`]).",
             "enum": [
               "extracted"
             ],

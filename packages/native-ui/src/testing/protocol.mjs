@@ -45,7 +45,7 @@ export function eventNames(mask) {
   return names
 }
 
-/** A prop value in readable form: enum indexes as names, the events mask as event names. */
+/** A prop value in readable form: enum indexes as names, the events mask as event names (a `value` prop stays in its box, [v]). */
 export function readableValue(prop, value) {
   if (!prop || value === null || value === undefined) return value
   if (prop.type === 'enum' && Number.isInteger(value)) return catalog.enums[prop.enum][value] ?? value
@@ -174,6 +174,8 @@ export function checkValue(prop, value) {
       return Array.isArray(value) && value.length === 2 && typeof value[0] === 'string' && isInt(value[1])
         ? null
         : 'not [text, count]'
+    case 'value':
+      return Array.isArray(value) && value.length === 1 ? null : 'not a boxed value ([v])'
     default:
       return null
   }

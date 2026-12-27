@@ -106,6 +106,10 @@
       "os": {
         "type": "string"
       },
+      "resizable": {
+        "description": "computer::resize works here: the desktop takes the shape of the screen of whoever has the wheel.",
+        "type": "boolean"
+      },
       "screen": {
         "allOf": [
           {
@@ -131,6 +135,7 @@
       "coordinates",
       "endpoint",
       "os",
+      "resizable",
       "screen",
       "semantic",
       "session_id"

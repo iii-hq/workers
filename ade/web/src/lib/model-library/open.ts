@@ -5,8 +5,10 @@
  * `ModelLibraryHost` answers.
  */
 
+import type { RegistryWorker } from '@/lib/workers-registry'
+
 export type ModelLibraryRequest =
-  | { view: 'library'; query?: string }
+  | { view: 'library'; query?: string; registryWorkers?: RegistryWorker[] }
   | { view: 'provider'; providerId: string }
   | { view: 'add-provider' }
 

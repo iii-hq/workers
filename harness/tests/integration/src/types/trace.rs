@@ -47,7 +47,7 @@ impl TraceEvidenceV1 {
     /// Stable when every expected completion has arrived: `total_turns`
     /// distinct turn ids in the traces (parked completions included), of
     /// which exactly `terminal_turns` carry a `terminal: true` lifecycle
-    /// payload. The split matters for park-then-wake runs — the parked turn
+    /// payload. The split matters for park-then-notify runs — the parked turn
     /// is real trace evidence but never terminal.
     pub fn is_stable_for(
         &self,

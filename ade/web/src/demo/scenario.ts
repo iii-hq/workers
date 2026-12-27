@@ -429,7 +429,7 @@ async function* spawnFanOut(
       kind: 'demo-session-open',
       session: { id: child.sessionId, title: child.title, task: child.task },
     }
-    /* Whatever the child has to say the moment it wakes up. */
+    /* Whatever the child has to say the moment it starts. */
     for (const beat of child.work) {
       if (beat.at === 0) yield* childBeat(child, beat.entry)
     }
@@ -466,7 +466,7 @@ async function* spawnFanOut(
     }
   }
 
-  /* Every card at once — a parallel tool-call batch is one assistant turn. */
+  /* Every card at once — a parallel function-call batch is one assistant turn. */
   for (const child of CHILDREN) {
     yield {
       kind: 'fcall-start',
@@ -1136,7 +1136,7 @@ would have resumed from the last completed step, into the same trace.`
 
 /* ── the script ───────────────────────────────────────────────────────── */
 
-/** Streamed on a 1.1s budget: the reader is waiting on the first tool call. */
+/** Streamed on a 1.1s budget: the reader is waiting on the first function call. */
 const OPENING_THOUGHT =
   'The user wants a payments ledger with durable storage. Before I write a line of it I should look at what is already connected to this engine. iii keeps a live catalog of every running worker, so a durable database may already be here. If it is, there is nothing to scaffold and nothing to deploy alongside.'
 

@@ -1,0 +1,262 @@
+{
+  "function_id": "browser::render-html",
+  "description": "Draw an HTML document given as text and return the picture as base64. The page is alone in a browser of its own: its scripts run, and nothing in it reaches the network, a file or another page, so what it shows must be inside it: pictures and fonts as data: addresses, styles in <style>. measure runs a script beside the page's and returns what it found; errors tells what the page's script threw and the addresses it didn't get, or only their scheme where Chromium tells no more. An error starts with a code: bad_request, too_big, timeout, too_much_memory, no_memory, crashed, left, measure_failed, busy, stopping, chromium_missing or failed. The function is not observable; SDK traces may include the document and the picture unless III_DISABLE_TRACE_PAYLOADS=1 is set.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "RenderHtmlInput",
+    "type": "object",
+    "required": [
+      "height",
+      "html",
+      "width"
+    ],
+    "properties": {
+      "clip": {
+        "description": "Draw only this piece of the page, which may be below the window. What goes past the page is cut. It wins over `full_page`.",
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ClipInput"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "dark": {
+        "description": "Draw the page as in a dark theme (`prefers-color-scheme: dark`).",
+        "default": null,
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "format": {
+        "description": "`png` (default, lossless), `jpeg` or `webp`.",
+        "anyOf": [
+          {
+            "$ref": "#/definitions/PictureFormat"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "full_page": {
+        "description": "Draw the document's whole height, not only the window's. A document too tall for one picture (40 megapixels) is cut at the bottom; `page` says how tall it is. With `clip`, that piece is drawn and this does nothing.",
+        "default": null,
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "height": {
+        "description": "Height of that window, in CSS pixels.",
+        "type": "integer",
+        "format": "uint32",
+        "maximum": 3840.0,
+        "minimum": 200.0
+      },
+      "html": {
+        "description": "The whole document. Nothing is fetched for it: its pictures and fonts are inside it as `data:` addresses, its styles in `<style>` or `style` attributes and its scripts in `<script>`. At most 16 MiB; one that takes over 2 GiB to lay out, such as a single word that long, ends in `too_much_memory`.",
+        "type": "string"
+      },
+      "measure": {
+        "description": "A script run right before the picture, away from the page's own: they share the document and nothing else. The JSON of its last value (a promise is awaited) comes back in `measured`, at most 1 MiB.",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "scale": {
+        "description": "Picture pixels per CSS pixel. Default 1.",
+        "default": null,
+        "type": [
+          "number",
+          "null"
+        ],
+        "format": "double",
+        "maximum": 3.0,
+        "minimum": 0.25
+      },
+      "timeout_ms": {
+        "description": "Most time for the page, in milliseconds, from when its turn comes. Default and most: 30000.",
+        "default": null,
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint64",
+        "minimum": 0.0
+      },
+      "wait_ms": {
+        "description": "Milliseconds more to wait once the page is ready, for one that draws itself with a script. It counts in `timeout_ms`.",
+        "default": null,
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint64",
+        "minimum": 0.0
+      },
+      "width": {
+        "description": "Width of the window the page is laid out in, in CSS pixels.",
+        "type": "integer",
+        "format": "uint32",
+        "maximum": 3840.0,
+        "minimum": 200.0
+      }
+    },
+    "definitions": {
+      "ClipInput": {
+        "description": "A piece of the page, in CSS pixels from its top left.",
+        "type": "object",
+        "required": [
+          "h",
+          "w",
+          "x",
+          "y"
+        ],
+        "properties": {
+          "h": {
+            "type": "number",
+            "format": "double"
+          },
+          "w": {
+            "type": "number",
+            "format": "double"
+          },
+          "x": {
+            "type": "number",
+            "format": "double"
+          },
+          "y": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "PictureFormat": {
+        "type": "string",
+        "enum": [
+          "png",
+          "jpeg",
+          "webp"
+        ]
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "RenderHtmlOutput",
+    "type": "object",
+    "required": [
+      "data",
+      "errors",
+      "height",
+      "mime",
+      "page",
+      "width"
+    ],
+    "properties": {
+      "data": {
+        "description": "The picture, base64.",
+        "type": "string"
+      },
+      "errors": {
+        "description": "Each once, in the order they came; at most 50.",
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/PageError"
+        }
+      },
+      "height": {
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0.0
+      },
+      "measured": {
+        "description": "What `measure` answered. Absent when none was given."
+      },
+      "mime": {
+        "description": "`image/png`, `image/jpeg` or `image/webp`.",
+        "type": "string"
+      },
+      "page": {
+        "$ref": "#/definitions/PageSize"
+      },
+      "width": {
+        "description": "The picture's size, in pixels.",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0.0
+      }
+    },
+    "definitions": {
+      "PageError": {
+        "description": "Something that went wrong in the page. The words are the page's own.",
+        "type": "object",
+        "required": [
+          "kind",
+          "text"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/definitions/PageErrorKind"
+          },
+          "line": {
+            "description": "Where a script's error is in the document, when it is known. The first line is 1.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "text": {
+            "description": "The error's first line, or the address as the page wrote it: only its scheme (`file`, `data`) where Chromium tells no more. At most 300 characters.",
+            "type": "string"
+          }
+        }
+      },
+      "PageErrorKind": {
+        "oneOf": [
+          {
+            "description": "An error of the page's script, or of its workers', that nothing caught.",
+            "type": "string",
+            "enum": [
+              "script"
+            ]
+          },
+          {
+            "description": "An address the page or its workers asked for, or tried to go to, and didn't get.",
+            "type": "string",
+            "enum": [
+              "refused"
+            ]
+          }
+        ]
+      },
+      "PageSize": {
+        "description": "The document's size, in CSS pixels: never less than the window's.",
+        "type": "object",
+        "required": [
+          "height",
+          "width"
+        ],
+        "properties": {
+          "height": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "width": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          }
+        }
+      }
+    }
+  }
+}

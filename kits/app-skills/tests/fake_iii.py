@@ -3,6 +3,7 @@
 
 It answers the calls the skills make, the way iii 0.26 prints them: `iii --no-update-check ps --json` and
 `iii --no-update-check trigger <function> [--json <payload>] --engine ws://127.0.0.1:<port> --timeout-ms <ms>`
+and `iii --no-update-check call --engine <address> --timeout-ms <ms> <function> [--json <payload>] [key=value ...]`
 (the result as JSON on stdout, or `Error: {...}` on stderr and exit 1; a timeout is `Error: <text>`).
 
 The scenario is the JSON file named by FAKE_III:
@@ -16,7 +17,10 @@ The scenario is the JSON file named by FAKE_III:
                                         # default; "functions":
                                         # what engine::functions::list returns (every engine answers it), and
                                         # "serve": {"<ns>": {"content": "..."}} what <ns>::native-ui serves
-                                        # (its hash and size computed, unless the entry gives them)
+                                        # (its hash and size computed, unless the entry gives them); "cloud":
+                                        # {"<iii-cloud fn>": <result>, or a list of results given in turn (the
+                                        # last one again after the list), or {"error": {<body>}}} for the
+                                        # iii-cloud worker, through `trigger` and `call`
      "store": "/tmp/x",                 # where objects live: <store>/<bucket>/<key>
      "size_delta": 0,                   # added to every headObject size (to fake a short upload)
      "style": "0.26",                   # "0.27": errors on one compact line, as iii 0.27 prints them
@@ -48,6 +52,22 @@ def handler_error(**body) -> None:
           "stacktrace": "   0: fake::frame\n             at /build/fake.rs:1:1"})
 
 
+def cloud(scenario_path: pathlib.Path, workers: dict, function: str) -> bool:
+    """Answers an iii-cloud function the scenario gives; False when it gives none."""
+    answers = workers.get("cloud", {})
+    if function not in answers:
+        return False
+    answer = answers[function]
+    if isinstance(answer, list):
+        calls = pathlib.Path(str(scenario_path) + ".calls").read_text().splitlines()
+        made = sum(1 for line in calls if function in json.loads(line))
+        answer = answer[min(made, len(answer)) - 1]
+    if isinstance(answer, dict) and set(answer) == {"error"}:
+        fail(answer["error"])
+    print(json.dumps(answer, indent=2))
+    return True
+
+
 def main() -> None:
     scenario_path = pathlib.Path(os.environ["FAKE_III"])
     scenario = json.loads(scenario_path.read_text())
@@ -68,6 +88,27 @@ def main() -> None:
             print(scenario["ps_raw"])
             return
         print(json.dumps(scenario.get("ps", []), indent=2))
+        return
+    if args[:1] == ["call"]:
+        rest = args[1:]
+        opts, function = {}, None
+        while rest:
+            token = rest.pop(0)
+            if token in ("--engine", "--timeout-ms", "--json"):
+                opts[token] = rest.pop(0)
+            elif function is None and "=" not in token:
+                function = token
+        if scenario.get("warn"):
+            print(f"warning: the request schema of {function} did not arrive in time; the call binds no stream",
+                  file=sys.stderr)
+        port = opts.get("--engine", "").rsplit(":", 1)[-1]
+        if port not in scenario.get("engines", {}):
+            print("Error: Timed out waiting for the engine (no response within the timeout). "
+                  "Is the engine running at the given address and port?", file=sys.stderr)
+            sys.exit(1)
+        if not cloud(scenario_path, scenario["engines"][port], function):
+            fail({"code": "function_not_found", "message": f"Function {function} not found in namespace default.",
+                  "stacktrace": None})
         return
     if args[:1] != ["trigger"]:
         sys.exit(f"fake iii: unsupported command {args}")
@@ -98,6 +139,8 @@ def main() -> None:
         print(json.dumps({"content": content,
                           "hash": served.get("hash", hashlib.sha256(content.encode()).hexdigest()),
                           "size": served.get("size", len(content.encode()))}, indent=2))
+        return
+    if cloud(scenario_path, workers, function):
         return
     not_found = {"code": "function_not_found", "message": f"Function {function} not found in namespace default.",
                  "stacktrace": None}

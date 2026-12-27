@@ -1,3 +1,4 @@
+import { embeddingProviderChoices } from '../memory-providers'
 import { judgeProvider, model, number, object, password, select, stringList, text, toggle } from '../spec-helpers'
 import { choice, type WorkerConfigurationSpec } from '../types'
 import { sandboxCatalogChoices } from './sandbox-catalog'
@@ -71,23 +72,6 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'max_session_bytes',
       'forward_actions',
     ],
-  },
-  {
-    id: 'canvas',
-    title: 'Canvas',
-    description: 'Canvas size limits.',
-    sections: [
-      {
-        title: 'Limits',
-        fields: [
-          number('max_source_bytes', 'Maximum source bytes', 'Largest Excalidraw or Mermaid source accepted.', {
-            min: 1,
-          }),
-          number('max_list', 'Maximum list size', 'Most canvases returned per list.', { min: 1 }),
-        ],
-      },
-    ],
-    expectedFields: ['max_source_bytes', 'max_list'],
   },
   {
     id: 'computer',
@@ -475,6 +459,55 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
     description: 'What agents remember and recall.',
     sections: [
       {
+        title: 'Privacy',
+        fields: [
+          toggle(
+            'local_only',
+            'Local only',
+            'Blocks every model call Memory would make outside this machine. Memory consolidation has its own model setting.',
+          ),
+        ],
+      },
+      {
+        title: 'Extraction',
+        fields: [
+          toggle('extraction_enabled', 'Extract memories', undefined, { defaultValue: true }),
+          model(
+            'extraction_model',
+            'Extraction model',
+            "Automatic uses your first available provider's default model.",
+            {
+              automatic: true,
+              localOnlyKey: 'local_only',
+            },
+          ),
+          number('extraction_window', 'Message window', undefined, { min: 1 }),
+          number('extraction_timeout_ms', 'Extraction timeout (ms)', undefined, { min: 1 }),
+          number('max_memories_per_turn', 'Memories per turn', undefined, { min: 1 }),
+        ],
+      },
+      {
+        title: 'Embeddings',
+        description:
+          'A new provider or model embeds every memory again, which a remote provider may charge for. No memory is lost, and recall matches words until it finishes.',
+        fields: [
+          toggle('embeddings_enabled', 'Use embeddings', undefined, { defaultValue: true }),
+          select(
+            'embedding_provider',
+            'Embedding provider',
+            [],
+            'Lists the running providers that can embed. Automatic takes the first one.',
+            {
+              optional: true,
+              placeholder: 'Automatic',
+              emptyLabel: 'Automatic',
+              optionsFrom: { functionId: 'router::embed::providers', choices: embeddingProviderChoices },
+            },
+          ),
+          text('embedding_model', 'Embedding model', 'Empty uses the provider default.'),
+        ],
+      },
+      {
         title: 'Storage and recall',
         fields: [
           text('data_dir', 'Data directory'),
@@ -505,34 +538,16 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
         ],
       },
       {
-        title: 'Extraction',
-        fields: [
-          toggle('extraction_enabled', 'Extract memories', undefined, { defaultValue: true }),
-          model(
-            'extraction_model',
-            'Extraction model',
-            "Automatic uses your first available provider's default model.",
-            {
-              automatic: true,
-            },
-          ),
-          number('extraction_window', 'Message window', undefined, { min: 1 }),
-          number('extraction_timeout_ms', 'Extraction timeout (ms)', undefined, { min: 1 }),
-          number('max_memories_per_turn', 'Memories per turn', undefined, { min: 1 }),
-        ],
-      },
-      {
-        title: 'Learning and embeddings',
+        title: 'Learned rules',
         fields: [
           toggle('rule_learning_enabled', 'Learn standing rules', undefined, { defaultValue: true }),
           number('max_rule_chars', 'Rule character budget', undefined, { min: 1 }),
           number('learned_max_chars', 'Learned rule size cap', '0 turns the cap off.', { min: 0 }),
-          toggle('embeddings_enabled', 'Use embeddings', undefined, { defaultValue: true }),
-          text('embedding_model', 'Embedding model', 'Empty uses the provider default.'),
         ],
       },
     ],
     expectedFields: [
+      'local_only',
       'data_dir',
       'default_bank',
       'inject_rules',
@@ -554,6 +569,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'decay_half_life_days',
       'retire_expired_after_days',
       'embeddings_enabled',
+      'embedding_provider',
       'embedding_model',
     ],
   },
@@ -704,6 +720,18 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
             defaultValue: true,
           }),
           toggle('inject_guidance', 'Inject guidance', guidanceDescription, { defaultValue: true }),
+          text(
+            'page_reader',
+            'Page reader',
+            'Leave blank or name a trusted worker other than web. It receives page URLs and caller context. Verify that it checks its own connections and redirects.',
+            { optional: true },
+          ),
+          toggle(
+            'page_reader_allow_query',
+            'Send query strings to the page reader',
+            'Allow the reader to receive URLs with query strings, including signed links and access tokens.',
+            { defaultValue: false },
+          ),
         ],
       },
     ],
@@ -717,6 +745,8 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'user_agent',
       'allow_loopback',
       'inject_guidance',
+      'page_reader',
+      'page_reader_allow_query',
     ],
   },
   {

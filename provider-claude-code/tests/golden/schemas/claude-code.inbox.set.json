@@ -1,0 +1,70 @@
+{
+  "description": "Internal: turns claude-code::inbox::get's always on (writes accept in each of those files, or in none when one cannot be written; Claude Code delivers what it holds at once) or off (removes the key where it is accept; a hold or refuse the person wrote stays). Every other byte of a file stays, and a link is written at its target. Answers the state read back. Errors: locked, and invocation_failed when a file could not be read or written (after off, that one may still accept).",
+  "function_id": "claude-code::inbox::set",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`claude-code::inbox::set`'s request.",
+    "properties": {
+      "always": {
+        "description": "Messages from other conversations reach Claude without the person's review.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "always"
+    ],
+    "title": "InboxSetRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Locked": {
+        "properties": {
+          "text": {
+            "description": "Why it cannot change, for the person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "always": {
+        "type": "boolean"
+      },
+      "locked": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Locked"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "v": {
+        "description": "1",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "value": {
+        "description": "accept | hold | refuse",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "always",
+      "v"
+    ],
+    "title": "InboxAnswer",
+    "type": "object"
+  }
+}

@@ -51,10 +51,8 @@ describe('asynchronous model selection', () => {
             </TooltipProvider>,
           ),
         )
-        // The row leads with the provider mark (an initial when there is
-        // no logo), so match on how the label ends.
-        const choice = [...container.querySelectorAll('button')].find(
-          (button) => button.textContent?.toLowerCase().endsWith('small model'),
+        const choice = container.querySelector<HTMLButtonElement>(
+          '[data-model-option="openai::small"]',
         )
         if (!choice) throw new Error('Model option missing')
         await act(async () => choice.click())

@@ -534,19 +534,22 @@ fn seed_one_listener(s: &Service) {
             let w2 = d.watches.get_mut("w2").unwrap();
             w2.status = WatchState::Stopped;
             w2.lease_id = None;
-            listen(d, "wake", "w1");
+            listen(d, "observer", "w1");
             Ok(())
         })
         .unwrap();
 }
 
 #[tokio::test]
-async fn one_shot_wake_leaving_only_marks_and_a_rearm_keeps_the_watch() {
+async fn one_shot_observer_leaving_only_marks_and_observing_again_keeps_the_watch() {
     let dir = tempfile::tempdir().unwrap();
     let s = service(dir.path()).await;
     seed_one_listener(&s);
-    // Default grace: the fired one-shot wake leaves, nothing is released.
-    assert_eq!(s.drop_subscribers(&["wake".into()]).await.unwrap(), ["w1"]);
+    // Default grace: the fired one-shot observer leaves, nothing is released.
+    assert_eq!(
+        s.drop_subscribers(&["observer".into()]).await.unwrap(),
+        ["w1"]
+    );
     let data = s.store().unwrap().read().unwrap();
     assert!(data.watches["w1"].live());
     assert!(data.watches["w1"].orphaned_at.is_some());
@@ -555,7 +558,7 @@ async fn one_shot_wake_leaving_only_marks_and_a_rearm_keeps_the_watch() {
     s.store()
         .unwrap()
         .change(|d| {
-            listen(d, "wake-2", "w1");
+            listen(d, "observer-2", "w1");
             Ok(())
         })
         .unwrap();
@@ -571,7 +574,7 @@ async fn watch_without_listeners_past_grace_is_stopped_and_released() {
     let dir = tempfile::tempdir().unwrap();
     let s = service(dir.path()).await;
     seed_one_listener(&s);
-    s.drop_subscribers(&["wake".into()]).await.unwrap();
+    s.drop_subscribers(&["observer".into()]).await.unwrap();
     s.store()
         .unwrap()
         .change(|d| {

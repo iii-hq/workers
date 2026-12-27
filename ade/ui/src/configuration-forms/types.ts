@@ -53,6 +53,14 @@ export interface SelectFieldSpec extends FieldBase {
   /** More choices from a running worker; the stored value stays selectable when it lists none. */
   optionsFrom?: RemoteChoices
   placeholder?: string
+  /** The choices' values are JSON texts and the field stores the parsed value (`'true'` stores `true`). */
+  json?: boolean
+  /** With `json`: the choice shown while the key is absent. */
+  defaultValue?: string
+  /** The choice offered in place of a stored value that is none of them: what the worker reads such a value as. The first choice without it. */
+  rawFallback?: string
+  /** With `optional`: the row that clears the field. Defaults to `Not set`. */
+  emptyLabel?: string
 }
 
 /**
@@ -74,6 +82,8 @@ export interface ModelFieldSpec extends FieldBase {
    * choosing it removes the key; it never stores `null`.
    */
   automatic?: boolean
+  /** With `automatic`: the sibling switch that limits the pick to providers on this machine. */
+  localOnlyKey?: string
 }
 
 /**

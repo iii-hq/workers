@@ -51,8 +51,9 @@ pays for it. Reach for it when one appears.
 - `document::ocr` is the only function here that spends money, and the only one
   that needs other workers: `browser` to render a PDF's pages, and a vision
   model through llm-router. Both are optional installs; a call that needs one
-  it cannot reach says which. Rendering a PDF needs `path`, not
-  `bytes_base64`.
+  it cannot reach says which. A PDF renders from `path` or `bytes_base64`;
+  with a `browser` worker older than `browser::render-pdf-page` it needs
+  `path`.
 - Nothing here writes documents. Conversion is one-way, to markdown.
 - Responses are capped. `truncated: true` with a much larger `total_chars`
   means you hold a fragment and must not answer from it. `max_chars: 0` lifts

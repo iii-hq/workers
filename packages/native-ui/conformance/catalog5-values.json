@@ -1,0 +1,452 @@
+{
+  "name": "catalog5-values",
+  "description": "Catalogue 5, ValueView (84) and Diff (85), whose value, base, before and after travel in a box of one element ([v], the value type \"value\"): {\"$item\": \"not a binding\"} and the JSON null are data in it, an absent prop is not set. The value nested 40 levels deep has its 33rd level on as one string (limits.maxValueDepth 32). The person edits a choice, a number, a time, a null whose hint says text, an item of a list and a key with a dot (edit 19, [path, value], the path an array): the script puts each in the draft, and the Diffs follow. \"stubborn\" takes no edit, so the SDK sends its value again. Reset puts the old document back.",
+  "catalog": 5,
+  "encoding": "json-v0",
+  "app": "conformance/apps/catalog5-values.tsx",
+  "ns": "demo",
+  "toVm": [
+    "[[1,{\"catalog\":7,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:demo\",\"ns\":\"demo\"},\"env\":{\"windowClass\":\"compact\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true,\"timeZone\":\"UTC\"}}],[6,1,\"root\",{}]]",
+    "[[2,4,19,[[\"status\"],\"packed\"]]]",
+    "[[2,4,19,[[\"total\"],175.5]]]",
+    "[[2,4,19,[[\"updated_at\"],1797607206000]]]",
+    "[[2,4,19,[[\"note\"],\"Leave it at the door\"]]]",
+    "[[2,4,19,[[\"items\",1,\"gift\"],false]]]",
+    "[[2,4,19,[[\"tax.rate\"],0.18]]]",
+    "[[2,5,19,[[\"on\"],true]]]",
+    "[[2,13,1,[]]]"
+  ],
+  "fromVm": [
+    "[[23,{\"sdk\":\"0.1.0\",\"catalog\":5,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false}]}]]",
+    "[[1,1,40],[2,1,16,\"Values\"],[1,2,4],[2,2,5,1],[1,3,1],[2,3,16,16],[2,3,8,16],[1,4,84],[2,4,16,[{\"status\":\"shipped\",\"total\":189.9,\"paid\":true,\"updated_at\":1797603606000,\"note\":null,\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":2,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":true}],\"tax.rate\":0.17}]],[2,4,17,[{\"status\":\"packed\",\"total\":189.9,\"paid\":true,\"updated_at\":1797603606000,\"note\":null,\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":1,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":true}],\"tax.rate\":0.17}]],[2,4,18,true],[2,4,19,[{\"path\":[\"status\"],\"options\":[\"packed\",{\"value\":\"shipped\",\"label\":\"Shipped\",\"hue\":\"green\"}],\"note\":\"one of 2\"},{\"path\":[\"updated_at\"],\"kind\":\"time\"},{\"path\":[\"note\"],\"kind\":\"text\"},{\"path\":[\"items\",null,\"qty\"],\"decimals\":0}]],[2,4,20,[[\"customer\"],[\"items\"],[\"items\",0]]],[2,4,2,524288],[2,4,3,\"editor\"],[3,3,0,0,4],[1,5,84],[2,5,16,[{\"on\":false}]],[2,5,18,true],[2,5,2,524288],[2,5,3,\"stubborn\"],[3,3,0,1,5],[1,6,84],[2,6,16,[null]],[2,6,3,\"null\"],[3,3,0,2,6],[1,7,84],[2,7,16,[{\"$item\":\"not a binding\"}]],[2,7,21,true],[2,7,3,\"binding\"],[3,3,0,3,7],[1,8,84],[2,8,16,[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[\"[[[[[[[[\\\"the end\\\"]]]]]]]]\"]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],[2,8,3,\"deep\"],[3,3,0,4,8],[1,9,85],[2,9,16,[{\"status\":\"packed\",\"total\":189.9,\"paid\":true,\"updated_at\":1797603606000,\"note\":null,\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":1,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":true}],\"tax.rate\":0.17}]],[2,9,17,[{\"status\":\"shipped\",\"total\":189.9,\"paid\":true,\"updated_at\":1797603606000,\"note\":null,\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":2,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":true}],\"tax.rate\":0.17}]],[2,9,3,\"inline\"],[3,3,0,5,9],[1,10,85],[2,10,16,[{\"status\":\"packed\",\"total\":189.9,\"paid\":true,\"updated_at\":1797603606000,\"note\":null,\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":1,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":true}],\"tax.rate\":0.17}]],[2,10,17,[{\"status\":\"shipped\",\"total\":189.9,\"paid\":true,\"updated_at\":1797603606000,\"note\":null,\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":2,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":true}],\"tax.rate\":0.17}]],[2,10,18,1],[2,10,19,[\"items\"]],[2,10,20,0],[2,10,3,\"block\"],[3,3,0,6,10],[1,11,85],[2,11,17,[null]],[2,11,3,\"created\"],[3,3,0,7,11],[1,12,85],[2,12,16,[{\"id\":\"sess_84f2\"}]],[2,12,3,\"deleted\"],[3,3,0,8,12],[1,13,20],[2,13,16,\"Reset\"],[2,13,2,2],[2,13,3,\"reset\"],[3,3,0,9,13],[1,14,10],[2,14,3,\"last\"],[3,3,0,10,14],[1,15,10],[2,15,16,\"{\\\"status\\\":\\\"shipped\\\",\\\"total\\\":189.9,\\\"paid\\\":true,\\\"updated_at\\\":1797603606000,\\\"note\\\":null,\\\"customer\\\":{\\\"name\\\":\\\"Ana Lima\\\",\\\"city\\\":\\\"Recife\\\"},\\\"items\\\":[{\\\"sku\\\":\\\"MUG-01\\\",\\\"qty\\\":2,\\\"gift\\\":false},{\\\"sku\\\":\\\"TEE-07\\\",\\\"qty\\\":1,\\\"gift\\\":true}],\\\"tax.rate\\\":0.17}\"],[2,15,17,10],[2,15,3,\"saved\"],[3,3,0,11,15],[3,2,0,0,3],[3,1,0,0,2],[7,1,1]]",
+    "[[2,4,16,[{\"status\":\"packed\",\"total\":189.9,\"paid\":true,\"updated_at\":1797603606000,\"note\":null,\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":2,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":true}],\"tax.rate\":0.17}]],[2,9,17,[{\"status\":\"packed\",\"total\":189.9,\"paid\":true,\"updated_at\":1797603606000,\"note\":null,\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":2,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":true}],\"tax.rate\":0.17}]],[2,10,17,[{\"status\":\"packed\",\"total\":189.9,\"paid\":true,\"updated_at\":1797603606000,\"note\":null,\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":2,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":true}],\"tax.rate\":0.17}]],[2,15,16,\"{\\\"status\\\":\\\"packed\\\",\\\"total\\\":189.9,\\\"paid\\\":true,\\\"updated_at\\\":1797603606000,\\\"note\\\":null,\\\"customer\\\":{\\\"name\\\":\\\"Ana Lima\\\",\\\"city\\\":\\\"Recife\\\"},\\\"items\\\":[{\\\"sku\\\":\\\"MUG-01\\\",\\\"qty\\\":2,\\\"gift\\\":false},{\\\"sku\\\":\\\"TEE-07\\\",\\\"qty\\\":1,\\\"gift\\\":true}],\\\"tax.rate\\\":0.17}\"],[2,14,16,\"[\\\"status\\\"] \\\"packed\\\"\"]]",
+    "[[2,10,17,[{\"status\":\"packed\",\"total\":175.5,\"paid\":true,\"updated_at\":1797603606000,\"note\":null,\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":2,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":true}],\"tax.rate\":0.17}]],[2,4,16,[{\"status\":\"packed\",\"total\":175.5,\"paid\":true,\"updated_at\":1797603606000,\"note\":null,\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":2,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":true}],\"tax.rate\":0.17}]],[2,9,17,[{\"status\":\"packed\",\"total\":175.5,\"paid\":true,\"updated_at\":1797603606000,\"note\":null,\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":2,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":true}],\"tax.rate\":0.17}]],[2,15,16,\"{\\\"status\\\":\\\"packed\\\",\\\"total\\\":175.5,\\\"paid\\\":true,\\\"updated_at\\\":1797603606000,\\\"note\\\":null,\\\"customer\\\":{\\\"name\\\":\\\"Ana Lima\\\",\\\"city\\\":\\\"Recife\\\"},\\\"items\\\":[{\\\"sku\\\":\\\"MUG-01\\\",\\\"qty\\\":2,\\\"gift\\\":false},{\\\"sku\\\":\\\"TEE-07\\\",\\\"qty\\\":1,\\\"gift\\\":true}],\\\"tax.rate\\\":0.17}\"],[2,14,16,\"[\\\"total\\\"] 175.5\"]]",
+    "[[2,9,17,[{\"status\":\"packed\",\"total\":175.5,\"paid\":true,\"updated_at\":1797607206000,\"note\":null,\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":2,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":true}],\"tax.rate\":0.17}]],[2,10,17,[{\"status\":\"packed\",\"total\":175.5,\"paid\":true,\"updated_at\":1797607206000,\"note\":null,\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":2,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":true}],\"tax.rate\":0.17}]],[2,4,16,[{\"status\":\"packed\",\"total\":175.5,\"paid\":true,\"updated_at\":1797607206000,\"note\":null,\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":2,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":true}],\"tax.rate\":0.17}]],[2,15,16,\"{\\\"status\\\":\\\"packed\\\",\\\"total\\\":175.5,\\\"paid\\\":true,\\\"updated_at\\\":1797607206000,\\\"note\\\":null,\\\"customer\\\":{\\\"name\\\":\\\"Ana Lima\\\",\\\"city\\\":\\\"Recife\\\"},\\\"items\\\":[{\\\"sku\\\":\\\"MUG-01\\\",\\\"qty\\\":2,\\\"gift\\\":false},{\\\"sku\\\":\\\"TEE-07\\\",\\\"qty\\\":1,\\\"gift\\\":true}],\\\"tax.rate\\\":0.17}\"],[2,14,16,\"[\\\"updated_at\\\"] 1797607206000\"]]",
+    "[[2,4,16,[{\"status\":\"packed\",\"total\":175.5,\"paid\":true,\"updated_at\":1797607206000,\"note\":\"Leave it at the door\",\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":2,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":true}],\"tax.rate\":0.17}]],[2,9,17,[{\"status\":\"packed\",\"total\":175.5,\"paid\":true,\"updated_at\":1797607206000,\"note\":\"Leave it at the door\",\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":2,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":true}],\"tax.rate\":0.17}]],[2,10,17,[{\"status\":\"packed\",\"total\":175.5,\"paid\":true,\"updated_at\":1797607206000,\"note\":\"Leave it at the door\",\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":2,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":true}],\"tax.rate\":0.17}]],[2,15,16,\"{\\\"status\\\":\\\"packed\\\",\\\"total\\\":175.5,\\\"paid\\\":true,\\\"updated_at\\\":1797607206000,\\\"note\\\":\\\"Leave it at the door\\\",\\\"customer\\\":{\\\"name\\\":\\\"Ana Lima\\\",\\\"city\\\":\\\"Recife\\\"},\\\"items\\\":[{\\\"sku\\\":\\\"MUG-01\\\",\\\"qty\\\":2,\\\"gift\\\":false},{\\\"sku\\\":\\\"TEE-07\\\",\\\"qty\\\":1,\\\"gift\\\":true}],\\\"tax.rate\\\":0.17}\"],[2,14,16,\"[\\\"note\\\"] \\\"Leave it at the door\\\"\"]]",
+    "[[2,10,17,[{\"status\":\"packed\",\"total\":175.5,\"paid\":true,\"updated_at\":1797607206000,\"note\":\"Leave it at the door\",\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":2,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":false}],\"tax.rate\":0.17}]],[2,4,16,[{\"status\":\"packed\",\"total\":175.5,\"paid\":true,\"updated_at\":1797607206000,\"note\":\"Leave it at the door\",\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":2,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":false}],\"tax.rate\":0.17}]],[2,9,17,[{\"status\":\"packed\",\"total\":175.5,\"paid\":true,\"updated_at\":1797607206000,\"note\":\"Leave it at the door\",\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":2,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":false}],\"tax.rate\":0.17}]],[2,15,16,\"{\\\"status\\\":\\\"packed\\\",\\\"total\\\":175.5,\\\"paid\\\":true,\\\"updated_at\\\":1797607206000,\\\"note\\\":\\\"Leave it at the door\\\",\\\"customer\\\":{\\\"name\\\":\\\"Ana Lima\\\",\\\"city\\\":\\\"Recife\\\"},\\\"items\\\":[{\\\"sku\\\":\\\"MUG-01\\\",\\\"qty\\\":2,\\\"gift\\\":false},{\\\"sku\\\":\\\"TEE-07\\\",\\\"qty\\\":1,\\\"gift\\\":false}],\\\"tax.rate\\\":0.17}\"],[2,14,16,\"[\\\"items\\\",1,\\\"gift\\\"] false\"]]",
+    "[[2,9,17,[{\"status\":\"packed\",\"total\":175.5,\"paid\":true,\"updated_at\":1797607206000,\"note\":\"Leave it at the door\",\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":2,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":false}],\"tax.rate\":0.18}]],[2,10,17,[{\"status\":\"packed\",\"total\":175.5,\"paid\":true,\"updated_at\":1797607206000,\"note\":\"Leave it at the door\",\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":2,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":false}],\"tax.rate\":0.18}]],[2,4,16,[{\"status\":\"packed\",\"total\":175.5,\"paid\":true,\"updated_at\":1797607206000,\"note\":\"Leave it at the door\",\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":2,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":false}],\"tax.rate\":0.18}]],[2,15,16,\"{\\\"status\\\":\\\"packed\\\",\\\"total\\\":175.5,\\\"paid\\\":true,\\\"updated_at\\\":1797607206000,\\\"note\\\":\\\"Leave it at the door\\\",\\\"customer\\\":{\\\"name\\\":\\\"Ana Lima\\\",\\\"city\\\":\\\"Recife\\\"},\\\"items\\\":[{\\\"sku\\\":\\\"MUG-01\\\",\\\"qty\\\":2,\\\"gift\\\":false},{\\\"sku\\\":\\\"TEE-07\\\",\\\"qty\\\":1,\\\"gift\\\":false}],\\\"tax.rate\\\":0.18}\"],[2,14,16,\"[\\\"tax.rate\\\"] 0.18\"]]",
+    "[[2,5,16,[{\"on\":false}]]]",
+    "[[2,4,16,[{\"status\":\"packed\",\"total\":189.9,\"paid\":true,\"updated_at\":1797603606000,\"note\":null,\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":1,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":true}],\"tax.rate\":0.17}]],[2,9,17,[{\"status\":\"packed\",\"total\":189.9,\"paid\":true,\"updated_at\":1797603606000,\"note\":null,\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":1,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":true}],\"tax.rate\":0.17}]],[2,10,17,[{\"status\":\"packed\",\"total\":189.9,\"paid\":true,\"updated_at\":1797603606000,\"note\":null,\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":1,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":true}],\"tax.rate\":0.17}]],[2,15,16,\"{\\\"status\\\":\\\"packed\\\",\\\"total\\\":189.9,\\\"paid\\\":true,\\\"updated_at\\\":1797603606000,\\\"note\\\":null,\\\"customer\\\":{\\\"name\\\":\\\"Ana Lima\\\",\\\"city\\\":\\\"Recife\\\"},\\\"items\\\":[{\\\"sku\\\":\\\"MUG-01\\\",\\\"qty\\\":1,\\\"gift\\\":false},{\\\"sku\\\":\\\"TEE-07\\\",\\\"qty\\\":1,\\\"gift\\\":true}],\\\"tax.rate\\\":0.17}\"]]"
+  ],
+  "order": [
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm"
+  ],
+  "tree": {
+    "1": {
+      "type": "Page",
+      "id": 1,
+      "props": {
+        "title": "Values"
+      },
+      "slots": {
+        "body": [
+          {
+            "type": "Scroll",
+            "id": 2,
+            "props": {
+              "weight": 1
+            },
+            "slots": {
+              "children": [
+                {
+                  "type": "Column",
+                  "id": 3,
+                  "props": {
+                    "padding": 16,
+                    "gap": 16
+                  },
+                  "slots": {
+                    "children": [
+                      {
+                        "type": "ValueView",
+                        "id": 4,
+                        "props": {
+                          "events": ["edit"],
+                          "testTag": "editor",
+                          "value": [
+                            {
+                              "status": "packed",
+                              "total": 189.9,
+                              "paid": true,
+                              "updated_at": 1797603606000,
+                              "note": null,
+                              "customer": {
+                                "name": "Ana Lima",
+                                "city": "Recife"
+                              },
+                              "items": [
+                                {
+                                  "sku": "MUG-01",
+                                  "qty": 1,
+                                  "gift": false
+                                },
+                                {
+                                  "sku": "TEE-07",
+                                  "qty": 1,
+                                  "gift": true
+                                }
+                              ],
+                              "tax.rate": 0.17
+                            }
+                          ],
+                          "base": [
+                            {
+                              "status": "packed",
+                              "total": 189.9,
+                              "paid": true,
+                              "updated_at": 1797603606000,
+                              "note": null,
+                              "customer": {
+                                "name": "Ana Lima",
+                                "city": "Recife"
+                              },
+                              "items": [
+                                {
+                                  "sku": "MUG-01",
+                                  "qty": 1,
+                                  "gift": false
+                                },
+                                {
+                                  "sku": "TEE-07",
+                                  "qty": 1,
+                                  "gift": true
+                                }
+                              ],
+                              "tax.rate": 0.17
+                            }
+                          ],
+                          "editable": true,
+                          "hints": [
+                            {
+                              "path": ["status"],
+                              "options": [
+                                "packed",
+                                {
+                                  "value": "shipped",
+                                  "label": "Shipped",
+                                  "hue": "green"
+                                }
+                              ],
+                              "note": "one of 2"
+                            },
+                            {
+                              "path": ["updated_at"],
+                              "kind": "time"
+                            },
+                            {
+                              "path": ["note"],
+                              "kind": "text"
+                            },
+                            {
+                              "path": ["items", null, "qty"],
+                              "decimals": 0
+                            }
+                          ],
+                          "expanded": [["customer"], ["items"], ["items", 0]]
+                        }
+                      },
+                      {
+                        "type": "ValueView",
+                        "id": 5,
+                        "props": {
+                          "events": ["edit"],
+                          "testTag": "stubborn",
+                          "value": [
+                            {
+                              "on": false
+                            }
+                          ],
+                          "editable": true
+                        }
+                      },
+                      {
+                        "type": "ValueView",
+                        "id": 6,
+                        "props": {
+                          "testTag": "null",
+                          "value": [null]
+                        }
+                      },
+                      {
+                        "type": "ValueView",
+                        "id": 7,
+                        "props": {
+                          "testTag": "binding",
+                          "value": [
+                            {
+                              "$item": "not a binding"
+                            }
+                          ],
+                          "dense": true
+                        }
+                      },
+                      {
+                        "type": "ValueView",
+                        "id": 8,
+                        "props": {
+                          "testTag": "deep",
+                          "value": [
+                            [
+                              [
+                                [
+                                  [
+                                    [
+                                      [
+                                        [
+                                          [
+                                            [
+                                              [
+                                                [
+                                                  [
+                                                    [
+                                                      [
+                                                        [
+                                                          [
+                                                            [
+                                                              [
+                                                                [
+                                                                  [
+                                                                    [
+                                                                      [
+                                                                        [
+                                                                          [
+                                                                            [
+                                                                              [
+                                                                                [
+                                                                                  [
+                                                                                    [
+                                                                                      [
+                                                                                        [
+                                                                                          [
+                                                                                            "[[[[[[[[\"the end\"]]]]]]]]"
+                                                                                          ]
+                                                                                        ]
+                                                                                      ]
+                                                                                    ]
+                                                                                  ]
+                                                                                ]
+                                                                              ]
+                                                                            ]
+                                                                          ]
+                                                                        ]
+                                                                      ]
+                                                                    ]
+                                                                  ]
+                                                                ]
+                                                              ]
+                                                            ]
+                                                          ]
+                                                        ]
+                                                      ]
+                                                    ]
+                                                  ]
+                                                ]
+                                              ]
+                                            ]
+                                          ]
+                                        ]
+                                      ]
+                                    ]
+                                  ]
+                                ]
+                              ]
+                            ]
+                          ]
+                        }
+                      },
+                      {
+                        "type": "Diff",
+                        "id": 9,
+                        "props": {
+                          "testTag": "inline",
+                          "before": [
+                            {
+                              "status": "packed",
+                              "total": 189.9,
+                              "paid": true,
+                              "updated_at": 1797603606000,
+                              "note": null,
+                              "customer": {
+                                "name": "Ana Lima",
+                                "city": "Recife"
+                              },
+                              "items": [
+                                {
+                                  "sku": "MUG-01",
+                                  "qty": 1,
+                                  "gift": false
+                                },
+                                {
+                                  "sku": "TEE-07",
+                                  "qty": 1,
+                                  "gift": true
+                                }
+                              ],
+                              "tax.rate": 0.17
+                            }
+                          ],
+                          "after": [
+                            {
+                              "status": "packed",
+                              "total": 189.9,
+                              "paid": true,
+                              "updated_at": 1797603606000,
+                              "note": null,
+                              "customer": {
+                                "name": "Ana Lima",
+                                "city": "Recife"
+                              },
+                              "items": [
+                                {
+                                  "sku": "MUG-01",
+                                  "qty": 1,
+                                  "gift": false
+                                },
+                                {
+                                  "sku": "TEE-07",
+                                  "qty": 1,
+                                  "gift": true
+                                }
+                              ],
+                              "tax.rate": 0.17
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "type": "Diff",
+                        "id": 10,
+                        "props": {
+                          "testTag": "block",
+                          "before": [
+                            {
+                              "status": "packed",
+                              "total": 189.9,
+                              "paid": true,
+                              "updated_at": 1797603606000,
+                              "note": null,
+                              "customer": {
+                                "name": "Ana Lima",
+                                "city": "Recife"
+                              },
+                              "items": [
+                                {
+                                  "sku": "MUG-01",
+                                  "qty": 1,
+                                  "gift": false
+                                },
+                                {
+                                  "sku": "TEE-07",
+                                  "qty": 1,
+                                  "gift": true
+                                }
+                              ],
+                              "tax.rate": 0.17
+                            }
+                          ],
+                          "after": [
+                            {
+                              "status": "packed",
+                              "total": 189.9,
+                              "paid": true,
+                              "updated_at": 1797603606000,
+                              "note": null,
+                              "customer": {
+                                "name": "Ana Lima",
+                                "city": "Recife"
+                              },
+                              "items": [
+                                {
+                                  "sku": "MUG-01",
+                                  "qty": 1,
+                                  "gift": false
+                                },
+                                {
+                                  "sku": "TEE-07",
+                                  "qty": 1,
+                                  "gift": true
+                                }
+                              ],
+                              "tax.rate": 0.17
+                            }
+                          ],
+                          "kind": "block",
+                          "path": ["items"],
+                          "max": 0
+                        }
+                      },
+                      {
+                        "type": "Diff",
+                        "id": 11,
+                        "props": {
+                          "testTag": "created",
+                          "after": [null]
+                        }
+                      },
+                      {
+                        "type": "Diff",
+                        "id": 12,
+                        "props": {
+                          "testTag": "deleted",
+                          "before": [
+                            {
+                              "id": "sess_84f2"
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "type": "Button",
+                        "id": 13,
+                        "props": {
+                          "events": ["press"],
+                          "testTag": "reset",
+                          "text": "Reset"
+                        }
+                      },
+                      {
+                        "type": "Text",
+                        "id": 14,
+                        "props": {
+                          "testTag": "last",
+                          "text": "[\"tax.rate\"] 0.18"
+                        }
+                      },
+                      {
+                        "type": "Text",
+                        "id": 15,
+                        "props": {
+                          "testTag": "saved",
+                          "text": "{\"status\":\"packed\",\"total\":189.9,\"paid\":true,\"updated_at\":1797603606000,\"note\":null,\"customer\":{\"name\":\"Ana Lima\",\"city\":\"Recife\"},\"items\":[{\"sku\":\"MUG-01\",\"qty\":1,\"gift\":false},{\"sku\":\"TEE-07\",\"qty\":1,\"gift\":true}],\"tax.rate\":0.17}",
+                          "role": "codeSmall"
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}

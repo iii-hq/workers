@@ -2,30 +2,78 @@
   "function_id": "harness::side-chat::summarize",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "description": "`close`, `keep` and `summarize` name the side chat.",
     "properties": {
+      "items": {
+        "description": "Wait for the reply and return it line by line, each conclusion with the message it was said in.",
+        "type": "boolean"
+      },
       "session_id": {
-        "description": "The side chat's session id.",
+        "description": "The side chat.",
         "type": "string"
       }
     },
     "required": [
       "session_id"
     ],
-    "title": "SideChatRequest",
+    "title": "SideChatSummarizeRequest",
     "type": "object"
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "properties": {
-      "turn_id": {
-        "description": "The summary turn.",
-        "type": "string"
+    "definitions": {
+      "SideChatSummaryItem": {
+        "description": "One conclusion of a side chat.",
+        "properties": {
+          "entry_id": {
+            "description": "The message of the side chat it was said in, the person's or the agent's. Absent when the agent did not say which.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
       }
     },
-    "required": [
-      "turn_id"
-    ],
+    "properties": {
+      "entry_id": {
+        "description": "With `items`: the reply in the side chat. Absent when it took longer than a minute; `side_chat_summary_items` in the side chat's metadata has the rest once it completes.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "items": {
+        "description": "With `items`: the conclusions, `[]` when nothing was concluded.",
+        "items": {
+          "$ref": "#/definitions/SideChatSummaryItem"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "summary": {
+        "description": "With `items`: the text for the conversation, a line a conclusion.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "turn_id": {
+        "description": "The summary turn. Absent only with `items`, when the person sent nothing in the side chat: no model is asked, and `items` is `[]`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
     "title": "SideChatSummarizeResponse",
     "type": "object"
   }

@@ -26,7 +26,7 @@ pub fn op(payload: &Value) -> Result<Value, String> {
     } else {
         query.to_lowercase()
     };
-    let doc = dom::parse(html);
+    let doc = dom::parse(html)?;
     let mut matches = Vec::new();
     for el in dom::descendant_elements(doc.root()) {
         if !dom::first_text_run_nonblank(el) {

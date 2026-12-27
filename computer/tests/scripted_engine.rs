@@ -1,7 +1,8 @@
 //! computer's observable surface against a scripted engine, through the hooks
 //! the SDK runs: `computer::on-frame-changed` (its added, removed, match and
-//! deliver hooks, and the `is_observed_for` gate of the screencast pump) and
-//! the registration of `computer::run`, which cannot be observed.
+//! deliver hooks, and the `is_observed_for` gate of the screencast pump),
+//! `computer::on-frame-event` (the same hooks, and the picture they add), and
+//! the registration of what cannot be observed.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -10,10 +11,12 @@ use std::time::Duration;
 use computer::config::WorkerConfig;
 use computer::events::{Emitter, IiiEventSink};
 use computer::frames::{
-    self, FrameChange, FrameChangeKind, MAX_FRAME_OBSERVERS, ON_FRAME_CHANGED_FN,
+    self, FrameChange, FrameChangeKind, FrameEvent, FrameNotifier, MAX_FRAME_OBSERVERS,
+    ON_FRAME_CHANGED_FN, ON_FRAME_EVENT_FN,
 };
 use computer::functions::{self, catalog};
-use computer::session::Sessions;
+use computer::journal::Journal;
+use computer::session::{LatestFrame, Sessions};
 use futures_util::{SinkExt, StreamExt};
 use iii_sdk::{IIIClient, InitOptions, register_worker};
 use serde_json::{Value, json};
@@ -236,7 +239,11 @@ async fn ack(rx: &mut mpsc::UnboundedReceiver<Value>, id: &str) -> Value {
 async fn frame_changes_reach_the_matching_observers_of_their_session() {
     let (address, wire, mut captured) = engine().await;
     let iii = register_worker(&address, InitOptions::default());
-    let notifier = frames::register(&iii);
+    let notifier = FrameNotifier::new(iii.clone());
+    for open in ["c1", "c2", "c3"] {
+        notifier.session_opened(open);
+    }
+    frames::register(&iii, &notifier);
 
     let registration = next_matching(&mut captured, |v| {
         v["type"] == "registerfunction" && v["id"] == ON_FRAME_CHANGED_FN
@@ -287,14 +294,14 @@ async fn frame_changes_reach_the_matching_observers_of_their_session() {
     // Up to 64 observers; the 65th is refused by the added hook.
     let fillers = MAX_FRAME_OBSERVERS - 3;
     for n in 0..fillers {
-        script.add(&format!("f{n}"), "c9", json!({}));
+        script.add(&format!("f{n}"), "c3", json!({}));
     }
     for n in 0..fillers {
         let ack = ack(&mut captured, &format!("f{n}")).await;
         assert!(ack["error"].is_null(), "{ack}");
     }
     assert_eq!(notifier.observer_count(), MAX_FRAME_OBSERVERS);
-    script.add("one-too-many", "c9", json!({}));
+    script.add("one-too-many", "c3", json!({}));
     let refused = ack(&mut captured, "one-too-many").await;
     assert_eq!(refused["error"]["code"], "OBSERVER_LIMIT", "{refused}");
     assert_eq!(notifier.observer_count(), MAX_FRAME_OBSERVERS);
@@ -407,18 +414,113 @@ async fn frame_changes_reach_the_matching_observers_of_their_session() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn computer_run_cannot_be_observed() {
+async fn a_frame_goes_only_to_those_who_asked_for_that_computer() {
+    let (address, wire, mut rx) = engine().await;
+    let iii = register_worker(&address, InitOptions::default());
+    let notifier = FrameNotifier::new(iii.clone());
+    for open in ["c1", "c2"] {
+        notifier.session_opened(open);
+    }
+    frames::register(&iii, &notifier);
+    next_matching(&mut rx, |v| {
+        v["type"] == "registerfunction" && v["id"] == ON_FRAME_EVENT_FN
+    })
+    .await;
+    let frame = |frame_seq| {
+        Arc::new(LatestFrame {
+            data_b64: "/9j/".to_string(),
+            mime: "image/jpeg".to_string(),
+            width: 1280,
+            height: 800,
+            frame_seq,
+            bytes: 3,
+            digest: frame_seq,
+            timestamp: 5,
+        })
+    };
+    let observe_for = |id: &str, revision: u64, args: Value, target: &str| {
+        wire.send(json!({
+            "type": "observeradded",
+            "function_id": ON_FRAME_EVENT_FN,
+            "revision": revision,
+            "observer": { "id": id, "args": args, "filters": {}, "target": target },
+        }))
+        .unwrap();
+    };
+    let observe = |id: &str, revision: u64, args: Value| {
+        observe_for(id, revision, args, &format!("viewer::{id}"));
+    };
+    observe("phone", 1, json!({ "session_id": "c1" }));
+    let taken = ack(&mut rx, "phone").await;
+    assert!(taken["error"].is_null(), "{taken}");
+    // One that names no computer sees none.
+    observe("curious", 2, json!({}));
+    let refused = ack(&mut rx, "curious").await;
+    assert_eq!(refused["error"]["code"], "INVALID_ARGS", "{refused}");
+    // Nor one that names a computer nobody opened.
+    observe("early", 3, json!({ "session_id": "c9" }));
+    let refused = ack(&mut rx, "early").await;
+    assert_eq!(refused["error"]["code"], "UNKNOWN_SESSION", "{refused}");
+    // Nor does an agent: it would see what a person does at the wheel.
+    let agents = "harness::observer::deliver";
+    observe_for("agent", 4, json!({ "session_id": "c2" }), agents);
+    let refused = ack(&mut rx, "agent").await;
+    assert_eq!(refused["error"]["code"], "NOT_FOR_AGENTS", "{refused}");
+    assert!(notifier.watching("c1") && !notifier.watching("c2"));
+
+    // The call says only that there is a frame, and nobody waits for it.
+    notifier.show("c2", 7, frame(9));
+    notifier.show("c1", 7, frame(3));
+    let call = next_matching(&mut rx, |v| v["function_id"] == ON_FRAME_EVENT_FN).await;
+    assert_eq!(call["type"], "invokefunction", "{call}");
+    assert!(call["invocation_id"].is_null(), "{call}");
+    let news = json!({ "session_id": "c1", "epoch": 7, "frame_seq": 3 });
+    assert_eq!(call["data"], news);
+
+    // The engine routes it back to its hooks: the phone gets the picture.
+    let invocation_id = "00000000-0000-4000-8000-000000000001";
+    wire.send(json!({
+        "type": "invokefunction",
+        "invocation_id": invocation_id,
+        "function_id": ON_FRAME_EVENT_FN,
+        "data": news,
+    }))
+    .unwrap();
+    let to_phone = |f: &Value| f["function_id"] == "viewer::phone";
+    let seen = frames_until(&mut rx, |f| {
+        answer(f, invocation_id).is_some() && f.iter().any(to_phone)
+    })
+    .await;
+    let given: Vec<&Value> = seen.iter().filter(|f| to_phone(f)).collect();
+    assert_eq!(given.len(), 1, "{seen:#?}");
+    assert_eq!(given[0]["activation"]["observer_id"], "phone");
+    assert!(given[0]["invocation_id"].is_string(), "one at a time");
+    let event = FrameEvent {
+        session_id: "c1".to_string(),
+        epoch: 7,
+        frame_seq: 3,
+        frame: "/9j/".to_string(),
+        mime: "image/jpeg".to_string(),
+        width: 1280,
+        height: 800,
+        timestamp: 5,
+    };
+    assert_eq!(given[0]["data"], serde_json::to_value(event).unwrap());
+
+    iii.shutdown_async().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_carries_typed_text_cannot_be_observed() {
     let (address, _wire, mut captured) = engine().await;
     let iii: Arc<IIIClient> = Arc::new(register_worker(&address, InitOptions::default()));
     let emitter = Arc::new(Emitter::new(Arc::new(IiiEventSink::new(iii.clone()))));
-    let notifier = frames::register(&iii);
-    let sessions = Sessions::new(
-        WorkerConfig::default().into_shared(),
-        emitter,
-        notifier,
-        iii.clone(),
-    );
-    functions::register_all(&iii, &sessions);
+    let notifier = FrameNotifier::new((*iii).clone());
+    frames::register(&iii, &notifier);
+    let config = WorkerConfig::default().into_shared();
+    let journal = Journal::new(config.clone(), emitter.clone(), None);
+    let sessions = Sessions::new(config.clone(), emitter, notifier, journal, iii.clone());
+    functions::register_all(&iii, &sessions, &config);
 
     let ids: Vec<&str> = catalog().iter().map(|spec| spec.function_id).collect();
     let mut registrations = BTreeMap::new();
@@ -435,7 +537,16 @@ async fn computer_run_cannot_be_observed() {
 
     for id in ids {
         let registration = &registrations[id];
-        if id == functions::RUN_ID {
+        // What is typed, a goal, and a picture of somebody's screen.
+        let private = [
+            functions::ACT_ID,
+            functions::RUN_ID,
+            functions::RUN_STATUS_ID,
+            functions::JOURNAL_PICTURE_ID,
+            functions::FRAME_ID,
+            functions::LOOK_ID,
+        ];
+        if private.contains(&id) {
             assert_eq!(registration["observable"], false, "{registration}");
         } else {
             assert!(registration.get("observable").is_none(), "{registration}");

@@ -2,7 +2,7 @@ use std::pin::pin;
 use std::sync::Arc;
 
 use acp_client::agent_path::PathSources;
-use acp_client::host::EngineHost;
+use acp_client::host::{EngineHost, claim_private_scope};
 use acp_client::manager::{Manager, ManagerOptions};
 use acp_client::{configuration, functions};
 use clap::Parser;
@@ -59,7 +59,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     if engine_url.is_none() {
         // The URL itself stays out of the log: its secret part is why.
         tracing::warn!(
-            "the engine URL has a user name, a password or a query string, or is not a URL; agents get no III_URL and no note on calling iii functions"
+            "the engine URL has a user name, a password, a path, a query string or a fragment, or is not a URL; agents get no III_URL and no note on calling iii functions"
         );
     }
     let options = ManagerOptions {
@@ -68,9 +68,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         builtins: acp_client::builtin::BUILTINS,
         ..ManagerOptions::default()
     };
-    let manager = Manager::new(EngineHost::new(iii.clone()), options);
+    let host = EngineHost::new(iii.clone());
+    let manager = Manager::new(host.clone(), options);
     let booted = tokio::select! {
-        () = boot(&iii, &manager) => true,
+        () = boot(&iii, &host, &manager) => true,
         () = &mut shutdown => false,
     };
     if booted {
@@ -82,20 +83,22 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The engine URL agents get as `III_URL`. `None` for a URL with userinfo or
-/// a query, which may hold the worker's credential, and for one with no
+/// The engine URL agents get as `III_URL`. `None` for a URL with userinfo, a
+/// path, a query or a fragment, which may hold the worker's credential (and
+/// `iii call` refuses a path or a fragment), and for one with no
 /// `scheme://host`: then agents get no `III_URL` and no note.
 fn agent_engine_url(url: &str) -> Option<String> {
     let (scheme, rest) = url.split_once("://")?;
-    let authority = rest.split('/').next().unwrap_or_default();
-    let plain = !scheme.is_empty()
-        && !authority.is_empty()
-        && !authority.contains('@')
-        && !rest.contains('?');
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    let plain =
+        !scheme.is_empty() && !authority.is_empty() && !authority.contains(['/', '@', '?', '#']);
     plain.then(|| url.to_string())
 }
 
-async fn boot(iii: &Arc<IIIClient>, manager: &Arc<Manager>) {
+async fn boot(iii: &Arc<IIIClient>, host: &Arc<EngineHost>, manager: &Arc<Manager>) {
+    if let Err(error) = claim_private_scope(host.as_ref()).await {
+        tracing::warn!(%error, "could not claim the chats' options yet; their first use claims them");
+    }
     // Interface capture boots with no configuration worker: go on with no agents.
     if let Err(error) = configuration::register_config(iii).await {
         tracing::warn!(%error, "could not register the configuration entry");
@@ -139,18 +142,26 @@ mod tests {
 
     #[test]
     fn a_plain_engine_url_is_given_to_agents() {
-        for url in ["ws://127.0.0.1:49134", "wss://engine.example/path"] {
+        for url in [
+            "ws://127.0.0.1:49134",
+            "ws://127.0.0.1:49134/",
+            "wss://engine.example",
+        ] {
             assert_eq!(agent_engine_url(url).as_deref(), Some(url));
         }
     }
 
     #[test]
-    fn an_engine_url_with_a_credential_or_no_host_is_not() {
+    fn an_engine_url_with_more_than_a_host_or_with_none_is_not() {
         for url in [
             "ws://user:secret@host:49134",
             "ws://token@host:49134/",
             "ws://host:49134?token=secret",
             "ws://host:49134/path?token=secret",
+            "wss://engine.example/path",
+            "ws://host:49134/secret/",
+            "ws://host:49134//",
+            "ws://host:49134#secret",
             "",
             "host:49134",
             "ws://",

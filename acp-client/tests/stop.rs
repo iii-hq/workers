@@ -81,6 +81,26 @@ async fn cancel_sends_session_cancel_and_the_turn_ends_cancelled() {
     );
 }
 
+// Prevents: a turn the agent ended itself (after a declined question, say)
+// reading as stopped by the person, who stopped nothing.
+#[tokio::test]
+async fn a_turn_the_agent_stops_itself_does_not_say_the_person_stopped_it() {
+    let step = json!({"updates": [msg("partial")], "then": "end", "stop_reason": "cancelled"});
+    let s = boot(json!({"prompts": [step]}), json!({}), fast_run()).await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+
+    assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
+    assert!(logged(&s, "session/cancel").is_empty());
+    // Under the id the harness writes "stopped by user." at for every
+    // cancelled turn: an entry already there stays, so that line never shows.
+    let notice = entry(&s, "e_t1_stopped").expect("the notice");
+    assert_eq!(
+        notice["custom"]["data"],
+        json!({"reason": "cancelled", "message": "The agent stopped the turn itself.", "tone": "warn"})
+    );
+    assert!(entry(&s, "e_t1_stopped_early").is_none());
+}
+
 #[tokio::test]
 async fn an_agent_that_ignores_cancel_is_killed_after_the_grace() {
     let script = json!({"ignore_cancel": true, "prompts": [{"then": "stall"}]});

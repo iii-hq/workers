@@ -94,6 +94,23 @@ fn nothing_started(stack: &Stack) {
     assert!(stack.calls("cc::harness::turn").is_empty());
 }
 
+/// Another harness runs its own tools under the person's permissions: a
+/// session held to its folder starts no sub-agent there, approved or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_held_to_its_folder_delegates_to_no_other_harness() {
+    let stack = stack().await;
+    let mut parent = parent("/work");
+    parent.options.metadata =
+        Some(json!({ "fs_scope": { "root": "/work", "boundary": "workspace" } }));
+    let args = task(json!({}));
+    let result =
+        crate::subagent::spawn_from_turn(&stack.deps, &parent, "call-1", &args, true).await;
+    let text = refusal(result);
+    assert!(text.contains("held to its folder"), "{text}");
+    assert!(text.contains("open a new chat"), "{text}");
+    nothing_started(&stack);
+}
+
 fn task(extra: Value) -> Value {
     let mut args = json!({
         "task": "fix the failing test", "harness": "cc", "model": "haiku",
@@ -138,6 +155,7 @@ async fn end(stack: &Stack, child: &ChildIds, status: ReportStatus, error: Optio
             context: None,
             failure: None,
             undelivered: false,
+            account: None,
         },
     )
     .await
@@ -158,7 +176,7 @@ async fn report_binding(stack: &Stack) -> Option<crate::bindings::Binding> {
 async fn binding(stack: &Stack) -> crate::bindings::Binding {
     report_binding(stack)
         .await
-        .expect("the spawn armed the parent's report")
+        .expect("the spawn added the parent's report")
 }
 
 // Prevents: a spawn naming Claude Code refused as a send to another harness
@@ -510,7 +528,7 @@ async fn the_childs_end_reports_its_final_reply() {
 
 // Prevents: a failure the harness holds for the person's retry (its task
 // never handed over) read as the child's ending by the report's gate or its
-// catch-up, which would wake the parent before the retry ran.
+// catch-up, which would notify the parent before the retry ran.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failure_held_for_its_retry_is_not_the_childs_ending() {
     let stack = stack().await;
@@ -612,6 +630,143 @@ async fn a_failed_child_reports_its_error() {
              error=Claude Code hit its usage limit. Coder did not finish its task.",
             child.turn_id
         )),
+        "{text}"
+    );
+}
+
+// Prevents: an agent reading Claude Code's "Please run /login" in its
+// sub-agent's report (from a worker that still reports it, or quoted in
+// its reply) and sending the person into a Claude Code session to sign in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_code_childs_report_never_carries_its_sign_in_words() {
+    let stack = stack().await;
+    let child = started(spawn(&stack, task(json!({}))).await);
+    write_reply(
+        &stack,
+        &child.session_id,
+        "Checking the page.\nClaude Code said: Not logged in · Please run /login\nStopped.",
+    );
+    end(
+        &stack,
+        &child,
+        ReportStatus::Failed,
+        Some("Not logged in · Please run /login"),
+    )
+    .await;
+    let record = stack.record(&child.session_id).await;
+    let event = crate::child_report::foreign_ended(&record, true).unwrap();
+    let report = binding(&stack).await;
+    let text = crate::child_report::gate(&stack.deps, &report, json!(event))
+        .await
+        .expect("a failure reports");
+    let text = text.as_str().unwrap();
+    assert!(!text.contains("/login"), "{text}");
+    assert!(!text.to_lowercase().contains("not logged in"), "{text}");
+    assert!(
+        text.starts_with(&format!(
+            "[notification] child ended: session s-new (turn {}) status=failed error={}",
+            child.turn_id,
+            &crate::child_report::CLAUDE_CODE_SIGN_IN[..100]
+        )),
+        "{text}"
+    );
+    // Its reply is the child's: the line of Claude Code's error is left
+    // out, the error above says why it failed.
+    assert!(
+        text.contains(&format!(
+            "<sub_agent_reply>\nChecking the page.\n{}\nStopped.\n</sub_agent_reply>",
+            crate::child_report::CLAUDE_CODE_SIGN_IN_LEFT_OUT
+        )),
+        "{text}"
+    );
+    let origin = crate::child_report::read_origin_report(&stack.deps, &report)
+        .await
+        .unwrap();
+    assert!(!origin.to_string().contains("/login"), "{origin}");
+    // Nor what an agent reads of it with harness::status.
+    for verbose in [false, true] {
+        let status = crate::functions::status::handle(
+            &stack.deps,
+            crate::functions::status::StatusRequest {
+                session_id: child.session_id.clone(),
+                verbose,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            status.result_error.as_deref(),
+            Some(crate::child_report::CLAUDE_CODE_SIGN_IN)
+        );
+        let status = serde_json::to_string(&status).unwrap();
+        assert!(!status.contains("/login"), "{status}");
+    }
+
+    // Each of Claude Code's sign-in errors, as it shows them, quoted in a
+    // reply: left out, whether the child failed or not, and only a failed
+    // child's error says its sign-in was refused.
+    let mut completed = record.clone();
+    completed.status = TurnStatus::Completed;
+    for quoted in [
+        "Not logged in · Please run /login",
+        "Invalid API key · Please run /login",
+        "OAuth token revoked · Please run /login",
+        "API Error: 401 OAuth token has been revoked",
+        "API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\"}}",
+        "Agent terminated early (error type authentication_failed)",
+        "Failed to authenticate. API Error: 401 Invalid bearer token",
+        "Login expired · Please run /login",
+    ] {
+        let reply = format!("Checking the page.\n{quoted}");
+        for child in [&record, &completed] {
+            let ending = crate::child_report::Ending::foreign(child, Some(reply.clone()));
+            let text = crate::child_report::text(&report, "s-new", &ending);
+            assert!(
+                text.contains(&format!(
+                    "Checking the page.\n{}\n",
+                    crate::child_report::CLAUDE_CODE_SIGN_IN_LEFT_OUT
+                )),
+                "{quoted}: {text}"
+            );
+            assert!(!text.contains(quoted), "{quoted}: {text}");
+            assert_eq!(
+                text.contains(crate::child_report::CLAUDE_CODE_SIGN_IN),
+                child.status == TurnStatus::Failed,
+                "{quoted}: {text}"
+            );
+        }
+    }
+
+    // A child that did not fail and says "run /login" in words of its own
+    // (a page to sign in to) keeps its reply whole, and nothing tells the
+    // agent a sign-in was refused.
+    let reply = "DONE: Run /login to access the test site.\nThe handler returns authentication_error for a bad key.";
+    let ending = crate::child_report::Ending::foreign(&completed, Some(reply.into()));
+    let text = crate::child_report::text(&report, "s-new", &ending);
+    assert!(text.contains(reply), "{text}");
+    assert!(
+        !text.contains(crate::child_report::CLAUDE_CODE_SIGN_IN),
+        "{text}"
+    );
+    assert!(
+        !text.contains(crate::child_report::CLAUDE_CODE_SIGN_IN_LEFT_OUT),
+        "{text}"
+    );
+
+    // A reply about a page for users who are not logged in stays as it is,
+    // and another harness's words are its own.
+    let page = "DONE: users who are not logged in are sent to /login now.";
+    let ending = crate::child_report::Ending::foreign(&record, Some(page.into()));
+    let text = crate::child_report::text(&report, "s-new", &ending);
+    assert!(text.contains(page), "{text}");
+    let mut other = record.clone();
+    other.harness = "codex".into();
+    other.worker = "codex".into();
+    let ending = crate::child_report::Ending::foreign(&other, None);
+    let text = crate::child_report::text(&report, "s-new", &ending);
+    assert!(
+        text.contains("error=Not logged in · Please run /login"),
         "{text}"
     );
 }
@@ -1026,7 +1181,7 @@ async fn a_re_task_cannot_move_the_child_to_another_folder() {
 }
 
 // Prevents: a sub-agent started by a spawn the person stopped while it was
-// being set up (its session made, its report armed).
+// being set up (its session made, its report added).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_during_the_setup_starts_no_sub_agent() {
     let stack = stack().await;

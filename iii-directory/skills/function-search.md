@@ -93,18 +93,18 @@ An unversioned package resolves the latest matching version; use an explicit ver
 to keep it pinned. Settings changes can restart a running worker.
 
 Before installation, choose a fresh operation ID that starts with your session id (ids are
-global to Compose and never reusable) and arm a one-shot wake with
+global to Compose and never reusable) and observe its end once with
 `harness::observe { function_id: "compose::on-operation-progress", filters: {
 "input.operation_id": { "$eq": "<operation-id>" }, "input.terminal": { "$eq": true } }, once: true }`.
 Keep the returned `observer_id` and pass the same `operation_id` to `compose::add`.
 Read `compose::operation { operation_id: "<operation-id>" }` once for race recovery.
-If terminal, dispose the wake with `harness::unobserve { id: "<observer_id>" }` and inspect
-the result; otherwise end the turn with the wake armed. Do not poll. Acceptance is not readiness, and a terminal event can
+If terminal, remove the observer with `harness::unobserve { id: "<observer_id>" }` and inspect
+the result; otherwise end the turn while the session is observing. Do not poll. Acceptance is not readiness, and a terminal event can
 report failure. Search again and fetch function contracts only after terminal success.
 Under the harness, omit `namespace` and `file` from the Compose payload; it supplies the Compose scope.
 
 `directory::pre-generate`, `directory::on-functions-change`, and
-`directory::hint-preview` are internal handlers, not direct tools.
+`directory::hint-preview` are internal handlers, not functions to call directly.
 
 ## Safety and privacy
 

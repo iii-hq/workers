@@ -24,6 +24,7 @@ async fn backend() -> Option<Arc<dyn Backend>> {
         endpoint_url: None,
         notifications: None,
         display: None,
+        read_only: false,
     });
     let material = storage::material::Material::literal(&cfg).expect("literal credentials");
     Some(
@@ -31,6 +32,7 @@ async fn backend() -> Option<Arc<dyn Backend>> {
             "e2e",
             &cfg,
             &ProvidersConfig::default(),
+            None,
             None,
             &material,
             factory::Purpose::Live,
@@ -58,6 +60,7 @@ async fn r2_round_trip() {
             content_type: "application/octet-stream".into(),
             cache_control: None,
             metadata: HashMap::new(),
+            if_none_match: false,
         })
         .await
         .expect("put");
@@ -159,6 +162,7 @@ async fn r2_multipart_contract() {
                 key: key.clone(),
                 upload_id: upload_id.into(),
                 parts,
+                if_none_match: None,
             },
         )
     };

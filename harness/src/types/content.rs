@@ -145,6 +145,19 @@ impl ContentBlock {
         out
     }
 
+    /// Drops the blank `Text` blocks of a message that carries something else.
+    /// A picture sent with no words comes as an empty text block and the
+    /// picture, and Anthropic refuses the whole request over that block. A
+    /// list of nothing but blank text stays as it is: a message is never
+    /// left with no content.
+    pub fn drop_blank_text(blocks: &mut Vec<ContentBlock>) {
+        let blank =
+            |b: &ContentBlock| matches!(b, ContentBlock::Text { text } if text.trim().is_empty());
+        if blocks.iter().any(|b| !blank(b)) {
+            blocks.retain(|b| !blank(b));
+        }
+    }
+
     /// Whether `blocks` carries a `File` reference anywhere, including nested
     /// inside a `FunctionResult`.
     pub fn contains_file(blocks: &[ContentBlock]) -> bool {
@@ -199,7 +212,7 @@ impl ContentBlock {
     /// `FunctionResult.content`. A file whose picture the same message
     /// carries says so. The persisted transcript keeps its references; only
     /// the copy handed to context assembly and the router is rewritten.
-    /// Nothing is dropped, so a non-empty list never becomes empty.
+    /// No block is dropped, so a non-empty list never becomes empty.
     pub fn strip_files(blocks: &[ContentBlock], session_id: Option<&str>) -> Vec<ContentBlock> {
         Self::rewrite_files(blocks, session_id, &Self::image_twins(blocks))
     }

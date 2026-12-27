@@ -451,6 +451,7 @@ mod tests {
             HarnessStatusWire {
                 turn_id: Some("t1".into()),
                 status: "running".into(),
+                observing: false,
                 expects_wake: false,
                 result: None,
                 result_error: None,
@@ -464,6 +465,7 @@ mod tests {
             HarnessStatusWire {
                 turn_id: Some("t1".into()),
                 status: "completed".into(),
+                observing: false,
                 expects_wake: false,
                 result: Some(json!({ "summary": "ok", "findings": [] })),
                 result_error: None,
@@ -496,7 +498,10 @@ mod tests {
         assert_eq!(completed.turn_id, "t1");
         assert_eq!(completed.result, Some(json!({ "summary": "ok", "findings": [] })));
         for open in [
+            json!({ "turn_id": "t2", "status": "completed", "observing": true }),
             json!({ "turn_id": "t2", "status": "completed", "expects_wake": true }),
+            json!({ "turn_id": "t2", "status": "completed",
+                "observing": true, "expects_wake": true }),
             json!({ "turn_id": "t2", "status": "running" }),
         ] {
             assert!(completion_event(status(open), &harness).unwrap().is_none());

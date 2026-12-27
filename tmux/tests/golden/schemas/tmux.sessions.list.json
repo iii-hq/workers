@@ -361,7 +361,7 @@
         "properties": {
           "account": {
             "default": null,
-            "description": "Id of the account the running Claude Code uses: the global account on the slot (`~/.claude`), else the account whose folder its `CLAUDE_CONFIG_DIR` names. Null when that folder is no registered account (see `config_dir`) or Claude Code is not running.",
+            "description": "Id of the account the running Claude Code uses: the global account on the slot (`~/.claude`), else the account whose folder its `CLAUDE_CONFIG_DIR` names. Null when that folder is no registered account (see `config_dir`). While Claude Code is not running: the account the pane is pinned to, null when it isn't.",
             "type": [
               "string",
               "null"
@@ -404,6 +404,24 @@
           "pending": {
             "default": null,
             "description": "The account the pane moves to when its turn ends (`global`: the slot).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pinned_by": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/PinnedBy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With `follow: pinned`: who pinned it, `window` (someone chose the account for this window) or `project` (the project its folder is in was pinned to the account when the window was opened). Changing the project's pin later doesn't move the window."
+          },
+          "project_id": {
+            "description": "With `pinned_by: project`: the project's id.",
             "type": [
               "string",
               "null"
@@ -463,6 +481,25 @@
           "window_index"
         ],
         "type": "object"
+      },
+      "PinnedBy": {
+        "description": "Who pinned a pane to its account.",
+        "oneOf": [
+          {
+            "description": "Someone chose the account for this window.",
+            "enum": [
+              "window"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The project its folder is in was pinned to the account when the window was opened.",
+            "enum": [
+              "project"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "Session": {
         "properties": {

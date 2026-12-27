@@ -24,3 +24,15 @@ rules:
   - storage::multipartCapabilities
   - storage::headObject
   - storage::getObject
+  # Writes are deliberately left unmatched: an agent's write needs approval
+  # (no match → needs_approval), the same rule for every function that puts,
+  # replaces, moves or removes objects, or hands out a URL that does:
+  #   storage::putObject          storage::copyObject
+  #   storage::moveObject         storage::deleteObject
+  #   storage::deleteObjects      storage::presignPost
+  #   storage::presignUrl         (a PUT URL writes; a GET one does not)
+  #   storage::uploadStart        storage::uploadChunk
+  #   storage::uploadFinish       storage::uploadAbort
+  #   storage::createMultipartUpload  storage::presignUploadPart
+  #   storage::listMultipartParts     storage::completeMultipartUpload
+  #   storage::abortMultipartUpload

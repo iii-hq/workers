@@ -281,6 +281,24 @@
           }
         ]
       },
+      "InvestigationNoteV1": {
+        "additionalProperties": false,
+        "description": "One line an investigating agent left for whoever is waiting.",
+        "properties": {
+          "at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at_ms",
+          "text"
+        ],
+        "type": "object"
+      },
       "InvestigationStatusV1": {
         "oneOf": [
           {
@@ -316,6 +334,10 @@
       "InvestigationSummaryV1": {
         "additionalProperties": false,
         "properties": {
+          "awaits_person": {
+            "description": "It is running and stands still: approval-gate holds a call of its agent until somebody answers, in the conversation `session_id` names.",
+            "type": "boolean"
+          },
           "checkout_ref": {
             "description": "The commit the mapped checkout was on when the pass started.",
             "type": [
@@ -385,6 +407,13 @@
           "provider": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "reads_code": {
+            "description": "Whether the agent had a checkout to read. False with `repository_id` set: the harness is too old to hold a session to one folder, and is to be updated. Absent on those from before this was asked.",
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -491,11 +520,19 @@
       },
       "investigation": {
         "$ref": "#/definitions/InvestigationSummaryV1"
+      },
+      "notes": {
+        "description": "What the agent noted while it worked, oldest first. Its own words, and nothing anybody checked.",
+        "items": {
+          "$ref": "#/definitions/InvestigationNoteV1"
+        },
+        "type": "array"
       }
     },
     "required": [
       "diagnoses",
-      "investigation"
+      "investigation",
+      "notes"
     ],
     "title": "InvestigationGetResponseV1",
     "type": "object"

@@ -4,7 +4,10 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import { resetProviderInstalls } from '@/lib/provider-installs'
-import type { RegistryWorker } from '@/lib/workers-registry'
+import {
+  fetchRegistryProviders,
+  type RegistryWorker,
+} from '@/lib/workers-registry'
 import { AddProviderPanel, AUTO_CONFIGURE_TIMEOUT_MS } from './AddProviderPanel'
 
 ;(
@@ -21,6 +24,13 @@ vi.mock('@/lib/conversations-context', () => ({
     backend: { id: 'real' },
     presentProviders: [],
   }),
+}))
+vi.mock('@/lib/registry-search', () => ({
+  readRegistrySearch: async () => 'disabled',
+}))
+vi.mock('@/lib/workers-registry', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/workers-registry')>()),
+  fetchRegistryProviders: vi.fn(async () => REGISTRY),
 }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({ call: composeCall }),
@@ -162,6 +172,50 @@ describe('AddProviderPanel add flow', () => {
     render([ZAI])
     expect(onConfigureProvider).not.toHaveBeenCalled()
     expect(button('Configure Z.ai')).not.toBeNull()
+  })
+
+  it('restores an install and its retry without repeating a one-time search', async () => {
+    const open = async (query?: string) => {
+      await act(async () =>
+        root.render(
+          <AddProviderPanel
+            installedWorkerNames={[]}
+            providers={[]}
+            onConfigureProvider={onConfigureProvider}
+            query={query}
+          />,
+        ),
+      )
+    }
+    let fail: () => void = () => undefined
+    composeCall.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          fail = () => reject(new Error('Install interrupted'))
+        }),
+    )
+    await open()
+    await act(async () => container.querySelector('button')?.click())
+    await clickAdd('Add Z.ai')
+    act(() => root.unmount())
+    root = createRoot(container)
+    await open()
+    expect(container.textContent).toContain('Registry search is off')
+    expect(button('Adding Z.ai')?.getAttribute('aria-busy')).toBe('true')
+    expect(button('Add xAI')).toBeNull()
+    await act(async () => fail())
+    expect(container.querySelector('[role="alert"]')?.textContent).toMatch(
+      /install interrupted/i,
+    )
+    act(() => root.unmount())
+    root = createRoot(container)
+    await open('other')
+    expect(button('Retry adding Z.ai')).toBeNull()
+    await open('zai')
+    await clickAdd('Retry adding Z.ai')
+    expect(button('Starting Z.ai')).not.toBeNull()
+    expect(composeCall).toHaveBeenCalledTimes(2)
+    expect(fetchRegistryProviders).toHaveBeenCalledTimes(1)
   })
 
   it('keeps an install running across a remount, never starting it twice', async () => {

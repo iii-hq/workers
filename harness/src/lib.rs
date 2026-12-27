@@ -8,6 +8,7 @@
 //! so a crash resumes mid-turn.
 
 pub mod accounts;
+pub mod accounts_facade;
 pub mod agent_extend;
 pub mod agents;
 pub mod ask;
@@ -25,6 +26,7 @@ pub mod conditions;
 pub mod config;
 pub mod configuration;
 pub mod context_items;
+pub(crate) mod context_path;
 pub mod context_snapshot;
 pub mod contract;
 pub mod deferred;

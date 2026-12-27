@@ -1,11 +1,19 @@
 // OpenWiki browser UI. Single-page app served inline by the worker.
 // No npm deps; vanilla HTML/CSS/JS. Mermaid loads on demand from a CDN for the
 // diagram view and falls back to rendering the source when blocked.
+//
+// A page's text comes from a repository, so nothing in it may load from another
+// site by itself: the policy in <head> lets through this page's own origin,
+// `data:` pictures, the UI's font and Mermaid. It covers what Mermaid fetches
+// while it draws, too. A picture from elsewhere is a link that names its host.
 
 export const INDEX_HTML = String.raw`<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; img-src 'self' data:; script-src 'unsafe-inline' https://cdn.jsdelivr.net/npm/mermaid@11/dist/; style-src 'unsafe-inline' https://fonts.googleapis.com/css2; font-src https://fonts.gstatic.com; form-action 'none'; base-uri 'none'" />
+<meta name="referrer" content="same-origin" />
+<meta http-equiv="x-dns-prefetch-control" content="off" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>openwiki</title>
 <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -105,6 +113,9 @@ export const INDEX_HTML = String.raw`<!doctype html>
   .mermaid-render{margin:1.2em 0}
   .mermaid-render .mmout{background:var(--panel-2);border:1px solid var(--border);
     padding:16px;overflow-x:auto;text-align:center}
+  /* A diagram stays in its frame, and in the div Mermaid drafts it in: WebKit
+     lets a label's link out over the page. */
+  .mermaid-render .mmout,body>[id^="dmm"]{contain:layout paint}
   .mermaid-render .mmout svg{max-width:100%;height:auto}
   .mermaid-render .mmout pre{text-align:left;white-space:pre-wrap;margin:0;font-size:12px}
 
@@ -195,6 +206,10 @@ export const INDEX_HTML = String.raw`<!doctype html>
     background:rgba(124,156,255,.06);margin:.8em 0;padding:.4em 12px;color:var(--text-dim)}
   .md hr{border:0;border-top:1px solid var(--border);margin:1.5em 0}
   .md img{max-width:100%;border-radius:6px}
+  .md .picture{display:inline-flex;flex-wrap:wrap;gap:0 8px;max-width:100%;padding:2px 8px;
+    border:1px solid var(--border);overflow-wrap:anywhere}
+  .md .picture span{color:var(--text-dim)}
+  .md .picture b{color:var(--text);border-left:1px solid var(--border);padding-left:8px}
   .md a{color:var(--accent)}
   .md .tablewrap{overflow-x:auto;margin:1.1em 0;border:1px solid var(--border)}
   .md table{border-collapse:collapse;width:100%;font-size:12.5px}
@@ -382,7 +397,8 @@ export const INDEX_HTML = String.raw`<!doctype html>
     const mod = await import('https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs');
     _mermaid = mod.default;
     const dark = document.documentElement.getAttribute('data-theme') === 'dark';
-    _mermaid.initialize({ startOnLoad: false, theme: dark ? 'dark' : 'default', securityLevel: 'strict' });
+    _mermaid.initialize({ startOnLoad: false, theme: dark ? 'dark' : 'default', securityLevel: 'strict',
+      suppressErrorRendering: true }); // or a diagram that fails leaves its draft on the page
     return _mermaid;
   }
   function mermaidSourceFallback(box) {
@@ -452,6 +468,14 @@ export const INDEX_HTML = String.raw`<!doctype html>
     bannerTimer = setTimeout(() => b.remove(), 6000);
   }
 
+  // Where a picture's address leads when that is another site, as the browser reads it.
+  function elsewhere(src) {
+    try {
+      const url = new URL(src, location.href);
+      return url.protocol !== 'data:' && url.origin !== location.origin ? url : null;
+    } catch { return null; }
+  }
+
   //--- markdown renderer (self-contained, safe)
   function renderMarkdown(src, opts) {
     const wikiId = opts && opts.wikiId;
@@ -463,19 +487,29 @@ export const INDEX_HTML = String.raw`<!doctype html>
     function inline(text) {
       // Extract code spans first (protect from other rules).
       const spans = [];
-      let t = text.replace(/\`([^\`\n]+)\`/g, (_, code) => {
+      let t = text.replace(/[\u0001\u0002]/g, '').replace(/\`([^\`\n]+)\`/g, (_, code) => {
         spans.push('<code>' + escapeHtml(code) + '</code>');
         return '\u0001' + (spans.length - 1) + '\u0001';
       });
+      // Images: ![alt](src). Taken out before the escaping, so the address is read as written.
+      const pictures = [];
+      t = t.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_, alt, src) => {
+        // \u0001 is a code span: with it back in place, the address would be another.
+        if (/\u0001/.test(src) || !/^(https?:|data:|\/)/i.test(src)) return '';
+        const url = elsewhere(src);
+        if (url) {
+          const name = escapeHtml(alt) || 'picture', href = escapeHtml(url.href);
+          pictures.push({ name, html: '<a class="picture" href="' + href + '" title="' + href + '" target="_blank" rel="noopener noreferrer"><span>'
+            + name + '</span><b>' + escapeHtml(url.host) + '</b>open picture</a>' });
+        } else {
+          pictures.push({ html: '<img alt="' + escapeHtml(alt) + '" src="' + escapeHtml(src) + '" />' });
+        }
+        return '\u0002' + (pictures.length - 1) + '\u0002';
+      });
       // Escape remaining html.
       t = escapeHtml(t);
-      // Images: ![alt](src)
-      t = t.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_, alt, src) => {
-        if (!/^(https?:|data:|\/)/i.test(src)) return '';
-        return '<img alt="' + escapeHtml(alt) + '" src="' + escapeHtml(src) + '" />';
-      });
       // Links: [text](url)
-      t = t.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_, label, url) => {
+      t = t.replace(/\[([^\]]+)\]\(([^)\s\u0002]+)(?:\s+"[^"]*")?\)/g, (_, label, url) => {
         let href = url;
         let target = '';
         if (/^https?:/i.test(url)) {
@@ -489,12 +523,20 @@ export const INDEX_HTML = String.raw`<!doctype html>
           // relative/unknown -> keep as text
           return escapeHtml(label);
         }
-        return '<a href="' + escapeHtml(href) + '"' + target + '>' + label + '</a>';
+        // A link can't hold another: the one to a picture goes after it.
+        let after = '';
+        const inside = label.replace(/\u0002(\d+)\u0002/g, (picture, n) => {
+          if (!pictures[n].name) return picture;
+          after += ' ' + picture;
+          return pictures[n].name;
+        });
+        return '<a href="' + escapeHtml(href) + '"' + target + '>' + inside + '</a>' + after;
       });
       // Bold **x** then italic *x*.
       t = t.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
       t = t.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
-      // Restore code spans.
+      // Restore pictures, then code spans (a picture's name can hold one).
+      t = t.replace(/\u0002(\d+)\u0002/g, (_, n) => pictures[n].html);
       t = t.replace(/\u0001(\d+)\u0001/g, (_, idx) => spans[+idx]);
       return t;
     }

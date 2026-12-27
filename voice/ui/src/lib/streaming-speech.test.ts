@@ -263,7 +263,7 @@ describe('streaming event integration', () => {
     expect(r.onChunk).not.toHaveBeenCalled()
     r.off()
   })
-  it('flushes a completed turn even when the session still owns a future wake', async () => {
+  it('flushes a completed turn even when the session is still observing', async () => {
     const r = subscriptionRig()
     r.started(); r.emit('message-updated', snapshot('Primeira. Segunda'))
     await advance()

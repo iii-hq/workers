@@ -44,7 +44,10 @@ use crate::events::{
     NavigatedEvent, PickedElement, PickedEvent, SessionStoppedEvent, SessionUpdatedEvent,
 };
 use crate::functions::frame::ViewerLease;
+use crate::functions::handoff::WaitingHandoff;
 use crate::functions::{doctor, resize};
+use crate::html_render::Renderer;
+use crate::pdf_render::{RenderGuard, RenderSlots};
 
 /// Truncation caps for values that end up in ring buffers and event
 /// payloads — a page can log megabytes; the model reads a summary.
@@ -242,8 +245,6 @@ pub struct BeganDownload {
 /// What `Session::navigate_like_a_browser` ended with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NavigationOutcome {
-    /// The url that ended up loading (an `http://` fallback, say).
-    pub loaded: String,
     /// Chromium's error text, when the tab shows its error page.
     pub error: Option<String>,
     /// The load did not finish inside the budget.
@@ -535,9 +536,8 @@ pub struct Tab {
     dom_counter: AtomicU64,
     url: Mutex<String>,
     title: Mutex<String>,
-    /// The page's icon for the tab strip: a `data:` URL when the page could
-    /// hand the bytes over, else the icon's own `http(s)` URL; empty when the
-    /// page has none.
+    /// The page's icon for the tab strip, as a `data:` URL; empty when it has
+    /// none or it could not be read.
     favicon: Mutex<String>,
     /// Visited pages, newest last, for the history panel. Capped.
     pub history: Mutex<Vec<HistoryVisit>>,
@@ -550,6 +550,23 @@ pub struct Tab {
     /// shared `data_dir/downloads` for regular tabs, a private temp dir for
     /// incognito ones, None for attached tabs.
     pub downloads_dir: Option<PathBuf>,
+    /// The proxy an incognito tab's browser context sends its traffic
+    /// through; None for every other tab (they use the browser's own
+    /// network path).
+    pub proxy: Option<TabProxy>,
+}
+
+/// A per-tab proxy: set on the tab's own browser context when its page
+/// opens, so it covers that tab (and popups it opens) and nothing else.
+/// `server` is already checked against `allowed_proxies` and holds no
+/// credentials.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabProxy {
+    /// `scheme://host:port`, as `config::normalize_proxy` writes it.
+    pub server: String,
+    /// Chromium's bypass list (hosts and patterns, separated by `;` or
+    /// `,`, that skip the proxy), when the caller gave one.
+    pub bypass: Option<String>,
 }
 
 /// What `tabs.json` holds per regular tab.
@@ -610,9 +627,9 @@ impl Tab {
 
     /// The page reported its icon. False when it is what the tab already
     /// showed, or not something an `<img>` should load (an oversized or
-    /// non-image `data:` URL, a non-http scheme) — that clears the icon.
+    /// non-image `data:` URL, any address) — that clears the icon.
     pub fn set_favicon(&self, icon: &str) -> bool {
-        let icon = if favicon_ok(icon) { icon } else { "" };
+        let icon = shown_icon(icon);
         let mut current = self.favicon.lock().unwrap_or_else(|p| p.into_inner());
         if *current == icon {
             return false;
@@ -658,6 +675,16 @@ impl Tab {
     pub fn commit_location(&self, url: &str, title: Option<&str>) {
         self.set_location(url, title);
         self.record_visit(url, title.unwrap_or_default());
+        self.nav
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .commit(url);
+    }
+
+    /// A top-document navigation arrived: address and back/forward stack move
+    /// together, so a tab saved or put to sleep now reopens where it was.
+    fn arrive(&self, url: &str) {
+        self.set_location(url, None);
         self.nav
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -788,6 +815,7 @@ impl Tab {
 /// lazily by the first tab that needs a page and closed again when the last
 /// live tab sleeps, which also flushes the profile to disk.
 pub struct SharedBrowser {
+    renders: Mutex<RenderActivity>,
     browser: tokio::sync::Mutex<Browser>,
     pub engine: BrowserEngine,
     pub headless: bool,
@@ -816,11 +844,102 @@ pub struct SharedBrowser {
 }
 
 impl SharedBrowser {
+    fn new(
+        browser: Browser,
+        engine: BrowserEngine,
+        headless: bool,
+        frame_density: f64,
+        child: Option<tokio::process::Child>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            renders: Mutex::new(RenderActivity::default()),
+            browser: tokio::sync::Mutex::new(browser),
+            engine,
+            headless,
+            frame_density,
+            user_agent: Mutex::new(String::new()),
+            handler: Mutex::new(None),
+            child: tokio::sync::Mutex::new(child),
+            live_loaded: AtomicBool::new(false),
+            live_host: tokio::sync::Mutex::new(None),
+        })
+    }
+
+    async fn kill_after_loss(&self) {
+        let mut browser = self.browser.lock().await;
+        if let Some(Err(error)) = browser.kill().await {
+            tracing::warn!(%error, "browser kill failed after connection loss");
+        }
+        self.wait_for_exit(&mut browser).await;
+    }
+
+    async fn wait_for_exit(&self, browser: &mut Browser) {
+        match browser.wait().await {
+            Ok(Some(_)) => self
+                .renders
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .exited(),
+            Ok(None) => {} // Connected to an external engine.
+            Err(error) => tracing::warn!(%error, "waiting for browser exit failed"),
+        }
+    }
+
     fn user_agent(&self) -> String {
         self.user_agent
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
+    }
+
+    pub(crate) async fn websocket_address(&self) -> String {
+        self.browser.lock().await.websocket_address().clone()
+    }
+
+    /// A new browser context, for a page that must share nothing with the
+    /// tabs: no profile, no cookies, no cache.
+    pub(crate) async fn create_context(
+        &self,
+        params: cdp_target::CreateBrowserContextParams,
+        guard: RenderGuard,
+    ) -> Result<(cdp_browser::BrowserContextId, RenderGuard), String> {
+        let result = self
+            .browser
+            .lock()
+            .await
+            .create_browser_context(params)
+            .await;
+        self.renders
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .created(guard, result)
+    }
+
+    /// Dispose a context from [`Self::create_context`], closing its pages.
+    pub(crate) async fn dispose_context(
+        &self,
+        context: cdp_browser::BrowserContextId,
+        guard: RenderGuard,
+    ) -> Result<(), String> {
+        let result = self
+            .browser
+            .lock()
+            .await
+            .dispose_browser_context(context)
+            .await
+            .map_err(|e| format!("failed to dispose render context: {e}"));
+        self.renders
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .disposed(guard, result)
+    }
+
+    /// Open a page target in this browser.
+    pub(crate) async fn open_page(
+        &self,
+        params: cdp_target::CreateTargetParams,
+    ) -> Result<Page, String> {
+        open_page(self, params).await.map_err(|e| e.to_string())
     }
 
     async fn close(&self) {
@@ -837,7 +956,7 @@ impl SharedBrowser {
             {
                 tracing::warn!(error = %e, "browser kill failed");
             }
-            let _ = browser.wait().await;
+            self.wait_for_exit(&mut browser).await;
         }
         if let Some(handler) = self
             .handler
@@ -847,6 +966,137 @@ impl SharedBrowser {
         {
             handler.abort();
         }
+    }
+}
+
+/// How long the shared browser outlives the last tab-less render when no
+/// tab is open: long enough for a caller rendering a document page by page
+/// to reuse one launch.
+pub const RENDER_LINGER: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Each idle period has a unique token. A new render invalidates the old
+/// deadline, and a replacement browser never inherits its predecessor's token.
+#[derive(Default)]
+struct RenderActivity {
+    // An unconfirmed creation or disposal may leave a context alive.
+    // A sleeping tab can keep the browser handle long after process exit.
+    undisposed: Vec<RenderGuard>,
+    exited: bool,
+    active: usize,
+    idle: Option<Arc<()>>,
+}
+
+impl RenderActivity {
+    fn created(
+        &mut self,
+        guard: RenderGuard,
+        result: Result<cdp_browser::BrowserContextId, CdpError>,
+    ) -> Result<(cdp_browser::BrowserContextId, RenderGuard), String> {
+        match result {
+            Ok(id) => Ok((id, guard)),
+            Err(error) => {
+                // Only a CDP error response confirms rejection. A timeout
+                // or a lost reply can leave a context whose id we never saw.
+                if !matches!(error, CdpError::Chrome(_)) {
+                    self.retain(guard, &error);
+                }
+                Err(format!("failed to open a render context: {error}"))
+            }
+        }
+    }
+
+    fn disposed(&mut self, guard: RenderGuard, result: Result<(), String>) -> Result<(), String> {
+        if let Err(error) = &result {
+            self.retain(guard, error);
+        }
+        result
+    }
+
+    fn retain(&mut self, guard: RenderGuard, error: &impl std::fmt::Display) {
+        // A command can report failure after the loss handler reaped Chromium.
+        if !self.exited {
+            tracing::warn!(%error, "keeping PDF render reservation until browser exit");
+            self.undisposed.push(guard);
+        }
+    }
+
+    fn exited(&mut self) {
+        self.exited = true;
+        self.undisposed.clear();
+    }
+
+    fn start(&mut self) {
+        self.active += 1;
+        self.idle = None;
+    }
+
+    fn finish(&mut self) -> Option<Arc<()>> {
+        self.active -= 1;
+        if self.active != 0 {
+            return None;
+        }
+        let token = Arc::new(());
+        self.idle = Some(token.clone());
+        Some(token)
+    }
+
+    fn can_close(&self, deadline: Option<&Arc<()>>) -> bool {
+        self.active == 0
+            && deadline.is_none_or(|token| {
+                self.idle
+                    .as_ref()
+                    .is_some_and(|idle| Arc::ptr_eq(idle, token))
+            })
+    }
+}
+
+pub(crate) struct ActiveRender {
+    sessions: Arc<Sessions>,
+    shared: Arc<SharedBrowser>,
+}
+
+impl Drop for ActiveRender {
+    fn drop(&mut self) {
+        let deadline = self
+            .shared
+            .renders
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .finish();
+        let (Some(deadline), Ok(runtime)) = (deadline, tokio::runtime::Handle::try_current())
+        else {
+            return;
+        };
+        let sessions = Arc::downgrade(&self.sessions);
+        runtime.spawn(async move {
+            tokio::time::sleep(RENDER_LINGER).await;
+            if let Some(sessions) = sessions.upgrade() {
+                sessions.shutdown_browser_if_idle(Some(&deadline)).await;
+            }
+        });
+    }
+}
+
+/// A wake owns this lock from before it acquires the browser until the tab
+/// is live. Check the tab list only after that handoff, and hold the lock
+/// through the render check and close.
+async fn lock_if_no_tabs(
+    activate_lock: &tokio::sync::Mutex<()>,
+    has_live_tab: impl FnOnce() -> bool,
+) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+    let guard = activate_lock.lock().await;
+    (!has_live_tab()).then_some(guard)
+}
+
+/// Refuse to render a PDF on an engine without Chromium's PDF viewer.
+fn render_engine_check(engine: BrowserEngine) -> Result<(), String> {
+    match engine {
+        BrowserEngine::Chromium => Ok(()),
+        other => Err(format!(
+            "rendering a PDF needs the chromium engine, which has a PDF viewer; this worker runs \
+             {}",
+            other.as_str()
+        )),
     }
 }
 
@@ -1132,19 +1382,17 @@ impl Session {
         let mut began = self.download_began.subscribe();
         let generation = self.generation();
         let navigation = async {
-            let mut loaded = url.to_string();
             let mut error = self.navigate_page(url).await?;
             if let (true, Some(err)) = (allow_http, error.as_deref())
                 && let Some(plain) = http_fallback_url(url, err)
             {
                 error = self.navigate_page(&plain).await?;
-                loaded = plain;
             }
             // An error page is committed already; only a real load waits.
             if error.is_none() {
                 let _ = self.page.wait_for_navigation().await;
             }
-            Ok((loaded, error))
+            Ok(error)
         };
         let download = async {
             loop {
@@ -1161,14 +1409,12 @@ impl Session {
         };
         tokio::select! {
             result = tokio::time::timeout(budget, navigation) => match result {
-                Ok(Ok((loaded, error))) => Ok(NavigationOutcome {
-                    loaded,
+                Ok(Ok(error)) => Ok(NavigationOutcome {
                     error,
                     timed_out: false,
                     download: None,
                 }),
                 Err(_) | Ok(Err(CdpError::Timeout)) => Ok(NavigationOutcome {
-                    loaded: url.to_string(),
                     error: None,
                     timed_out: true,
                     download: None,
@@ -1178,7 +1424,6 @@ impl Session {
             download = download => {
                 self.release_after_download().await;
                 Ok(NavigationOutcome {
-                    loaded: url.to_string(),
                     error: download
                         .refused
                         .then(|| "downloads from this site are blocked by the origin policy".to_string()),
@@ -1760,10 +2005,26 @@ impl Session {
 
 /// A paused handoff waiting for confirmation: the sender resolves the
 /// `browser::handoff` call that parked on it. `session_id` lets a confirm
-/// addressed to a session find its pending handoff.
+/// addressed to a session find its pending handoff, and `waiting` is what a
+/// viewer shows of it.
 pub struct PendingHandoff {
     pub session_id: String,
+    pub waiting: WaitingHandoff,
+    /// Registration order.
+    seq: u64,
     pub confirm: tokio::sync::oneshot::Sender<()>,
+}
+
+/// A per-tab proxy is set on a CDP browser context, which only Chromium
+/// takes; refuse it on any other engine.
+pub fn proxy_engine_check(engine: BrowserEngine) -> Result<(), String> {
+    if engine != BrowserEngine::Chromium {
+        return Err(format!(
+            "a per-tab proxy needs the chromium engine; this browser runs {}",
+            engine.as_str()
+        ));
+    }
+    Ok(())
 }
 
 /// What `Sessions::open` takes to make a tab.
@@ -1776,11 +2037,16 @@ pub struct OpenRequest {
     pub read_only: bool,
     pub incognito: bool,
     pub ttl_ms: Option<u64>,
+    /// Incognito tabs only; checked by `sessions::check_proxy`.
+    pub proxy: Option<TabProxy>,
 }
 
 /// The browser: the tab list, the live pages, the shared Chromium process,
 /// and everything a pump task needs.
 pub struct Sessions {
+    pub(crate) render_slots: RenderSlots,
+    /// Draws other people's documents, in browsers apart from this one.
+    pub html_renderer: Renderer,
     /// Every tab in strip order, live or asleep.
     tabs: Mutex<Vec<Arc<Tab>>>,
     /// Tabs with a page open, by id.
@@ -1813,6 +2079,8 @@ impl Sessions {
     ) -> Arc<Self> {
         let data_dir = iii_worker_paths::resolve_path(&config.load().data_dir);
         let sessions = Arc::new(Self {
+            render_slots: RenderSlots::new(config.load().render_pdf_max_concurrent),
+            html_renderer: Renderer::default(),
             tabs: Mutex::new(Vec::new()),
             live: Mutex::new(HashMap::new()),
             counter: AtomicU64::new(0),
@@ -1874,6 +2142,8 @@ impl Sessions {
     /// `inactive_after_ms` may have changed: every live tab's idle timer
     /// re-reads its deadline. Called by the configuration-change handler.
     pub fn config_changed(&self) {
+        self.render_slots
+            .resize(self.config.load().render_pdf_max_concurrent);
         for tab in self.list_tabs() {
             tab.rearm_idle();
         }
@@ -1946,11 +2216,14 @@ impl Sessions {
                 dom_counter: AtomicU64::new(0),
                 url: Mutex::new(record.url),
                 title: Mutex::new(record.title),
-                favicon: Mutex::new(record.favicon),
+                // Older versions kept an icon's address when they could not
+                // read the icon itself.
+                favicon: Mutex::new(shown_icon(&record.favicon).to_string()),
                 history: Mutex::new(record.history),
                 nav: Mutex::new(record.nav),
                 downloads: Mutex::new(Vec::new()),
                 downloads_dir: Some(downloads_dir.clone()),
+                proxy: None,
             }));
         }
         self.counter.store(max_slot, Ordering::Relaxed);
@@ -2076,6 +2349,7 @@ impl Sessions {
             nav: Mutex::new(NavStack::default()),
             downloads: Mutex::new(Vec::new()),
             downloads_dir,
+            proxy: request.proxy,
         });
         self.tabs
             .lock()
@@ -2095,6 +2369,8 @@ impl Sessions {
         let mut timed_out = false;
         if let Some(url) = request.url.as_deref() {
             session.clear_navigation_error();
+            // Before the navigation: the page that opens reports its own address.
+            tab.set_location(url, None);
             let cfg = self.config.load_full();
             let allow_http = cfg.allowed_schemes.iter().any(|s| s == "http");
             let budget = std::time::Duration::from_millis(cfg.default_timeout_ms);
@@ -2109,7 +2385,6 @@ impl Sessions {
                 Ok(outcome) => {
                     open_error = outcome.error;
                     timed_out = outcome.timed_out;
-                    tab.set_location(&outcome.loaded, None);
                 }
                 Err(error) => {
                     self.stop(&id, "stopped").await;
@@ -2135,8 +2410,9 @@ impl Sessions {
                 "session '{id}' was attached to an external browser and has closed"
             ));
         }
-        let session = self.wake(&tab, None).await?;
+        // Before `wake`: the blank page it opens reports its own address.
         let url = tab.url();
+        let session = self.wake(&tab, None).await?;
         if url != "about:blank" && !url.is_empty() {
             session.clear_navigation_error();
             let navigation = session.navigate(&url).await;
@@ -2163,15 +2439,33 @@ impl Sessions {
         if let Some(session) = self.get(&tab.id) {
             return Ok(session);
         }
+        // Refuse a proxy the engine cannot honour before making room puts
+        // another tab to sleep (or closes an idle incognito one): the engine
+        // that runs, or the configured one that would launch.
+        if tab.proxy.is_some() {
+            let running = self.browser.lock().await.as_ref().map(|b| b.engine);
+            proxy_engine_check(running.unwrap_or(self.config.load().engine))?;
+        }
         self.make_room(&tab.id).await?;
         let shared = self.ensure_browser(headful).await?;
+        // Again for the browser that actually launched (the config may have
+        // changed in between).
+        if tab.proxy.is_some() {
+            proxy_engine_check(shared.engine)?;
+        }
         let cfg = self.config.load_full();
         let origin_gate_enabled = origin_gate_configured(&cfg);
 
         let context_id = if tab.incognito {
-            let params = cdp_target::CreateBrowserContextParams::builder()
+            // A proxy is a property of the browser context, so it covers
+            // this tab and the popups it opens, and no other tab.
+            let mut params = cdp_target::CreateBrowserContextParams::builder()
                 .dispose_on_detach(true)
                 .build();
+            if let Some(proxy) = &tab.proxy {
+                params.proxy_server = Some(proxy.server.clone());
+                params.proxy_bypass_list = proxy.bypass.clone();
+            }
             Some(
                 shared
                     .browser
@@ -2356,11 +2650,40 @@ impl Sessions {
                 .await
                 .map_err(|e| format!("installing Obscura failed: {e}"))?;
         }
+        // A `chromium_provider` is asked here, outside the browser slot too:
+        // the build it names may need a download first (see
+        // `crate::chromium::provider`). Any failure leaves `provided` empty and
+        // the launch below uses the browser's own Chromium.
+        let asked_headless = headful.map(|headful| !headful).unwrap_or(cfg.headless);
+        let provided = match (&cfg.chromium_provider, cfg.engine) {
+            (Some(provider), BrowserEngine::Chromium) => {
+                let caller = crate::chromium::provider::EngineCaller(self.iii.clone());
+                crate::chromium::provider::prepare(&caller, provider, asked_headless).await
+            }
+            _ => {
+                crate::chromium::provider::clear();
+                None
+            }
+        };
         let mut slot = self.browser.lock().await;
         if let Some(shared) = slot.as_ref() {
             return Ok(shared.clone());
         }
         let cfg = self.config.load_full();
+        // The setting, or the mode the provider answered for, may have changed
+        // while it was asked: this launch is then the browser's own Chromium.
+        let provided = provided.and_then(|prepared| {
+            let still = cfg.engine == BrowserEngine::Chromium
+                && cfg
+                    .chromium_provider
+                    .as_ref()
+                    .is_some_and(|provider| provider.worker == prepared.launch.worker)
+                && headful.map(|headful| !headful).unwrap_or(cfg.headless) == asked_headless;
+            if !still {
+                crate::chromium::provider::note_not_used(&prepared);
+            }
+            still.then_some(prepared)
+        });
         let frame_density = match cfg.engine {
             BrowserEngine::Chromium => cfg.frame_density(),
             BrowserEngine::Lightpanda | BrowserEngine::Obscura => 1.0,
@@ -2387,6 +2710,7 @@ impl Sessions {
                     headless,
                     &self.profile_dir(),
                     live_extension.as_deref(),
+                    provided.as_ref(),
                 )
                 .await?;
                 (browser, handler, None, headless, live_extension)
@@ -2400,18 +2724,7 @@ impl Sessions {
                 (browser, handler, Some(child), true, None)
             }
         };
-        let shared = SharedBrowser {
-            browser: tokio::sync::Mutex::new(browser),
-            engine: cfg.engine,
-            headless,
-            frame_density,
-            user_agent: Mutex::new(String::new()),
-            handler: Mutex::new(None),
-            child: tokio::sync::Mutex::new(child),
-            live_loaded: AtomicBool::new(false),
-            live_host: tokio::sync::Mutex::new(None),
-        };
-        let shared = Arc::new(shared);
+        let shared = SharedBrowser::new(browser, cfg.engine, headless, frame_density, child);
         // The handler pump ends when the CDP connection drops: a clean
         // close (the slot was already emptied) or Chromium dying underneath
         // us, in which case every live tab goes to sleep so the next call
@@ -2432,6 +2745,8 @@ impl Sessions {
                     tracing::debug!(error = %e, "cdp handler event error");
                 }
             }
+            // Wake pending commands before waiting for the browser lock.
+            drop(handler);
             if let (Some(sessions), Some(mine)) = (sessions.upgrade(), mine.upgrade()) {
                 sessions.on_browser_lost(&mine).await;
             }
@@ -2474,11 +2789,11 @@ impl Sessions {
         }
         // The socket can drop while the process lives on (a reset
         // connection): end it, so its profile lock is free for the relaunch.
-        // Bounded: a call stuck holding the browser must not hold this up.
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            lost.browser.lock().await.kill().await
-        })
-        .await;
+        // Bound the wait for tab cleanup, but let the reaper finish even
+        // when a pending command holds the browser lock past that deadline.
+        let browser = lost.clone();
+        let reaper = tokio::spawn(async move { browser.kill_after_loss().await });
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), reaper).await;
         tracing::warn!("browser connection lost; live tabs are asleep until used again");
         for session in self.live_sessions() {
             if session.kind != SessionKind::Launched {
@@ -2498,22 +2813,51 @@ impl Sessions {
         }
     }
 
+    /// The shared browser for a render that belongs to no tab, launching it
+    /// when no tab has. The guard keeps the browser up while the render
+    /// runs; once the last guard drops with no tab live, the browser closes
+    /// after [`RENDER_LINGER`], so pages rendered one after another share
+    /// one launch. Chromium only: the other engines have no PDF viewer.
+    pub(crate) async fn render_browser(
+        self: &Arc<Self>,
+    ) -> Result<(Arc<SharedBrowser>, ActiveRender), String> {
+        let _activation = self.activate_lock.lock().await;
+        let running = self.browser.lock().await.as_ref().map(|b| b.engine);
+        render_engine_check(running.unwrap_or(self.config.load().engine))?;
+        let shared = self.ensure_browser(None).await?;
+        render_engine_check(shared.engine)?;
+        shared
+            .renders
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .start();
+        let guard = ActiveRender {
+            sessions: self.clone(),
+            shared: shared.clone(),
+        };
+        Ok((shared, guard))
+    }
+
     /// Close the shared browser once no launched tab has a page open, which
     /// also flushes the profile (cookies, storage) to disk.
-    async fn shutdown_browser_if_idle(&self) {
-        let still_live = self
-            .live_sessions()
-            .iter()
-            .any(|s| s.kind == SessionKind::Launched);
-        if still_live {
+    async fn shutdown_browser_if_idle(&self, deadline: Option<&Arc<()>>) {
+        let Some(_activation) = lock_if_no_tabs(&self.activate_lock, || {
+            self.live_sessions()
+                .iter()
+                .any(|s| s.kind == SessionKind::Launched)
+        })
+        .await
+        else {
             return;
-        }
-        // The slot stays locked until the process is gone: a tab woken
-        // meanwhile waits in `ensure_browser` instead of launching a second
-        // Chromium on the profile this one still holds (it exits at once,
-        // "profile in use").
+        };
         let mut slot = self.browser.lock().await;
-        if let Some(shared) = slot.take() {
+        if let Some(shared) = slot.take_if(|shared| {
+            shared
+                .renders
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .can_close(deadline)
+        }) {
             shared.close().await;
             tracing::info!("browser closed (no live tabs)");
         }
@@ -2580,7 +2924,7 @@ impl Sessions {
         session.shutdown().await;
         self.emit_updated(&session.tab, false).await;
         if close_browser {
-            self.shutdown_browser_if_idle().await;
+            self.shutdown_browser_if_idle(None).await;
         }
     }
 
@@ -2670,6 +3014,7 @@ impl Sessions {
             nav: Mutex::new(NavStack::default()),
             downloads: Mutex::new(Vec::new()),
             downloads_dir: None,
+            proxy: None,
         });
         let session = Arc::new(Session {
             id: id.clone(),
@@ -2889,34 +3234,58 @@ impl Sessions {
         }
         self.emit_stopped(id, reason).await;
         if close_browser {
-            self.shutdown_browser_if_idle().await;
+            self.shutdown_browser_if_idle(None).await;
         }
         true
     }
 
-    /// Register a paused handoff and return its id plus the receiver the
-    /// caller awaits. A confirm addressed to the same session (or this id)
-    /// fires the sender.
+    /// Register a paused handoff and return what a viewer shows of it plus
+    /// the receiver the caller awaits. A confirm addressed to the same
+    /// session (or its id) fires the sender.
     pub fn register_handoff(
         &self,
         session_id: &str,
-    ) -> (String, tokio::sync::oneshot::Receiver<()>) {
-        let id = format!(
-            "h{}",
-            self.handoff_counter.fetch_add(1, Ordering::Relaxed) + 1
-        );
+        instructions: &str,
+        confirm_label: &str,
+    ) -> (WaitingHandoff, tokio::sync::oneshot::Receiver<()>) {
+        let seq = self.handoff_counter.fetch_add(1, Ordering::Relaxed) + 1;
+        let timestamp = now_ms();
+        let waiting = WaitingHandoff {
+            // The time keeps a restarted worker from giving an id again: an
+            // answer to the earlier request must not count for this one.
+            handoff_id: format!("h{timestamp}-{seq}"),
+            instructions: instructions.to_string(),
+            confirm_label: confirm_label.to_string(),
+            timestamp,
+        };
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.pending_handoffs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(
-                id.clone(),
+                waiting.handoff_id.clone(),
                 PendingHandoff {
                     session_id: session_id.to_string(),
+                    waiting: waiting.clone(),
+                    seq,
                     confirm: tx,
                 },
             );
-        (id, rx)
+        (waiting, rx)
+    }
+
+    /// The handoffs a session waits on, oldest first.
+    pub fn waiting_handoffs(&self, session_id: &str) -> Vec<WaitingHandoff> {
+        let pending = self
+            .pending_handoffs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let mut of_session: Vec<_> = pending
+            .values()
+            .filter(|h| h.session_id == session_id)
+            .collect();
+        of_session.sort_by_key(|h| h.seq);
+        of_session.into_iter().map(|h| h.waiting.clone()).collect()
     }
 
     /// Drop a pending handoff without confirming (timeout or session stop).
@@ -2927,8 +3296,8 @@ impl Sessions {
             .remove(handoff_id);
     }
 
-    /// Confirm a paused handoff: by exact id, or the one pending handoff for
-    /// a session. Returns the resolved handoff id, or None when nothing
+    /// Confirm a paused handoff: by exact id, or the oldest pending handoff
+    /// of a session. Returns the resolved handoff id, or None when nothing
     /// matched (already confirmed, timed out, or wrong session).
     pub fn confirm_handoff(
         &self,
@@ -2943,14 +3312,14 @@ impl Sessions {
             (Some(id), _) => pending.contains_key(id).then(|| id.to_string()),
             (None, Some(sid)) => pending
                 .iter()
-                .find(|(_, h)| h.session_id == sid)
+                .filter(|(_, h)| h.session_id == sid)
+                .min_by_key(|(_, h)| h.seq)
                 .map(|(k, _)| k.clone()),
             (None, None) => None,
         }?;
         let handoff = pending.remove(&key)?;
-        // A closed receiver (parked call already gone) is fine: the confirm
-        // still succeeds in removing the stale entry.
-        let _ = handoff.confirm.send(());
+        // A closed receiver: the parked call is gone, and nobody hears it.
+        handoff.confirm.send(()).ok()?;
         Some(key)
     }
 
@@ -3959,6 +4328,7 @@ impl Sessions {
     /// Worker shutdown: close every page and the browser. Regular tabs stay
     /// in `tabs.json` and come back asleep on the next boot.
     pub async fn stop_all(self: &Arc<Self>) {
+        self.html_renderer.close().await;
         for session in self.live_sessions() {
             self.sleep_inner(&session.id, "stopped", false).await;
         }
@@ -3989,21 +4359,98 @@ async fn discovered_pages(browser: &Browser) -> Result<Vec<Page>, String> {
     Ok(Vec::new())
 }
 
-/// Spawn the resolved Chromium on `profile_dir`, reaping an orphan from a
-/// killed worker once if it still holds the profile lock.
+/// Spawn the interactive Chromium on `profile_dir`: the provider's build when
+/// one is `provided`, else (and when that build does not start) the resolved
+/// Chromium, reaping an orphan from a killed worker once if it still holds
+/// the profile lock.
 async fn launch_chromium(
     cfg: &WorkerConfig,
     headless: bool,
     profile: &std::path::Path,
     live_extension: Option<&std::path::Path>,
+    provided: Option<&crate::chromium::provider::Prepared>,
 ) -> Result<(Browser, chromiumoxide::Handler), String> {
+    let create_profile = || {
+        std::fs::create_dir_all(profile)
+            .map_err(|e| format!("cannot create profile dir {}: {e}", profile.display()))
+    };
+    if let Some(prepared) = provided {
+        create_profile()?;
+        // A download in the worker's own cache, sandboxed as the managed
+        // Chromium download is.
+        let resolved = crate::chromium::Resolved {
+            path: prepared.executable.clone(),
+            source: crate::chromium::Source::Managed,
+        };
+        match launch_resolved(
+            cfg,
+            &resolved,
+            headless,
+            profile,
+            live_extension,
+            Some(&prepared.launch),
+        )
+        .await
+        {
+            Ok(launched) => {
+                crate::chromium::provider::note_launched(prepared);
+                return Ok(launched);
+            }
+            // Only the exit status: the build's stderr may echo what its
+            // provider passed it.
+            Err(failure) => {
+                crate::chromium::provider::note_launch_failed(prepared, failure.exit_code)
+            }
+        }
+    }
     // One resolver for the launcher, browser::doctor and
     // browser::chromium::status, so what they report is what launches. A
     // miss is reported with the `chromium_missing` marker and the way out,
     // never as chromiumoxide's bare "Could not auto detect" string.
     let resolved = crate::chromium::resolve_executable(cfg)
         .ok_or_else(|| crate::chromium::missing_error(cfg))?;
-    let no_sandbox = crate::chromium::needs_no_sandbox(&resolved);
+    create_profile()?;
+    launch_resolved(cfg, &resolved, headless, profile, live_extension, None)
+        .await
+        .map_err(|failure| failure.message)
+}
+
+/// Why a launch failed: chromiumoxide's words (with Chromium's stderr), and
+/// the exit status when the process exited.
+struct LaunchFailure {
+    message: String,
+    exit_code: Option<i32>,
+}
+
+impl LaunchFailure {
+    fn of(error: &CdpError) -> Self {
+        let exit_code = match error {
+            CdpError::LaunchExit(status, _) => status.code(),
+            _ => None,
+        };
+        Self {
+            message: format!("failed to launch Chromium: {error}"),
+            exit_code,
+        }
+    }
+}
+
+/// Launch `resolved` (with a provider's switches and environment when
+/// `provided`), retrying once after reaping an orphan on the profile, or
+/// without the sandbox when a cache copy aborted for want of one.
+async fn launch_resolved(
+    cfg: &WorkerConfig,
+    resolved: &crate::chromium::Resolved,
+    headless: bool,
+    profile: &std::path::Path,
+    live_extension: Option<&std::path::Path>,
+    provided: Option<&crate::chromium::provider::Launch>,
+) -> Result<(Browser, chromiumoxide::Handler), LaunchFailure> {
+    let config_failure = |message: String| LaunchFailure {
+        message,
+        exit_code: None,
+    };
+    let no_sandbox = crate::chromium::needs_no_sandbox(resolved);
     if no_sandbox {
         tracing::warn!(
             path = %resolved.path.display(),
@@ -4012,63 +4459,69 @@ async fn launch_chromium(
         );
     }
     tracing::debug!(path = %resolved.path.display(), source = resolved.source.as_str(), "launching chromium");
-    std::fs::create_dir_all(profile)
-        .map_err(|e| format!("cannot create profile dir {}: {e}", profile.display()))?;
-    let browser_config = build_browser_config(
-        cfg,
-        &resolved.path,
-        no_sandbox,
-        headless,
-        profile,
-        live_extension,
-    )?;
-    match Browser::launch(browser_config).await {
+    let config = |no_sandbox: bool| {
+        build_browser_config(
+            cfg,
+            &resolved.path,
+            no_sandbox,
+            headless,
+            profile,
+            live_extension,
+            provided,
+        )
+        .map_err(config_failure)
+    };
+    match Browser::launch(config(no_sandbox)?).await {
         Ok(launched) => Ok(launched),
         Err(first) if reap_orphan_chromium(profile) => {
-            tracing::warn!(error = %first, "launch failed against an orphaned Chromium; reaped it, retrying");
-            let retry_no_sandbox =
-                no_sandbox || sandbox_abort_on_cache_copy(&resolved, &first.to_string());
-            Browser::launch(build_browser_config(
-                cfg,
-                &resolved.path,
-                retry_no_sandbox,
-                headless,
-                profile,
-                live_extension,
-            )?)
-            .await
-            .map_err(|e| format!("failed to launch Chromium: {e}"))
+            // A provided build's error is not logged whole: its stderr may
+            // echo what its provider passed it.
+            if provided.is_some() {
+                tracing::warn!(
+                    exit_code = LaunchFailure::of(&first).exit_code,
+                    "launch failed against an orphaned Chromium; reaped it, retrying"
+                );
+            } else {
+                tracing::warn!(error = %first, "launch failed against an orphaned Chromium; reaped it, retrying");
+            }
+            let retry_no_sandbox = no_sandbox
+                || sandbox_abort_on_cache_copy(resolved, &first.to_string(), provided.is_none());
+            Browser::launch(config(retry_no_sandbox)?)
+                .await
+                .map_err(|e| LaunchFailure::of(&e))
         }
-        Err(e) if !no_sandbox && sandbox_abort_on_cache_copy(&resolved, &e.to_string()) => {
+        Err(e)
+            if !no_sandbox
+                && sandbox_abort_on_cache_copy(resolved, &e.to_string(), provided.is_none()) =>
+        {
             // The probe and sysctls said the sandbox would work, yet Chromium
             // aborted: remember it (browser::chromium::status then reports
             // `sandboxed: false`) and relaunch once without the sandbox.
             tracing::warn!(
                 path = %resolved.path.display(),
-                error = %e,
+                error = %if provided.is_some() { String::from("<provided build>") } else { e.to_string() },
                 "chromium aborted with \"No usable sandbox\"; relaunching once with --no-sandbox"
             );
-            Browser::launch(build_browser_config(
-                cfg,
-                &resolved.path,
-                true,
-                headless,
-                profile,
-                live_extension,
-            )?)
-            .await
-            .map_err(|e| format!("failed to launch Chromium: {e}"))
+            Browser::launch(config(true)?)
+                .await
+                .map_err(|e| LaunchFailure::of(&e))
         }
-        Err(e) => Err(format!("failed to launch Chromium: {e}")),
+        Err(e) => Err(LaunchFailure::of(&e)),
     }
 }
 
 /// Chromium aborted for want of a sandbox and it is a copy the worker may
-/// launch with `--no-sandbox`; remembers it for status and doctor.
-fn sandbox_abort_on_cache_copy(resolved: &crate::chromium::Resolved, error: &str) -> bool {
+/// launch with `--no-sandbox`; remembers it for status and doctor when
+/// `remember` (the browser's own Chromium: a provider's build that aborts
+/// says nothing about the machine's sandbox).
+pub(crate) fn sandbox_abort_on_cache_copy(
+    resolved: &crate::chromium::Resolved,
+    error: &str,
+    remember: bool,
+) -> bool {
     let hit = crate::chromium::is_no_usable_sandbox(error)
         && crate::chromium::runs_without_sandbox(resolved.source, true);
-    if hit {
+    if hit && remember {
         crate::chromium::mark_sandbox_failed();
     }
     hit
@@ -4253,11 +4706,28 @@ fn build_browser_config(
     headless: bool,
     profile_dir: &std::path::Path,
     live_extension: Option<&std::path::Path>,
+    provided: Option<&crate::chromium::provider::Launch>,
 ) -> Result<BrowserConfig, String> {
+    let mut builder = BrowserConfig::builder();
+    // A provider that leaves default switches out gets chromiumoxide's
+    // defaults without them; otherwise chromiumoxide adds its defaults
+    // itself, exactly as without a provider.
+    if let Some(launch) = provided.filter(|launch| !launch.drop.is_empty()) {
+        builder = builder.disable_default_args();
+        for (name, values) in crate::chromium::provider::DEFAULT_ARGS {
+            if launch.drop.iter().any(|dropped| dropped == name) {
+                continue;
+            }
+            builder = match values {
+                [] => builder.arg(*name),
+                values => builder.arg((*name, *values)),
+            };
+        }
+    }
     // Every page opens with an explicit device scale factor of 1, so
     // screenshots, PDFs, picks and `act` coordinates stay in CSS pixels even
     // when `frame_density` makes the whole browser paint at a higher one.
-    let mut builder = BrowserConfig::builder()
+    builder = builder
         .window_size(cfg.viewport_width, cfg.viewport_height)
         .viewport(chromiumoxide::handler::viewport::Viewport {
             width: cfg.viewport_width,
@@ -4297,6 +4767,23 @@ fn build_browser_config(
     };
     if no_sandbox {
         builder = builder.no_sandbox();
+    }
+    if let Some(launch) = provided {
+        // A switch the browser passes too gets the provider's values after
+        // its own (`--disable-features=TranslateUI,<theirs>`).
+        for switch in &launch.add {
+            builder = match &switch.value {
+                Some(value) => builder.arg((switch.name.as_str(), value.as_str())),
+                None => builder.arg(switch.name.as_str()),
+            };
+        }
+        // In the launched process's environment only: never its arguments.
+        builder = builder.envs(
+            launch
+                .env
+                .iter()
+                .map(|(name, value)| (name.clone(), value.expose().to_string())),
+        );
     }
     builder.chrome_executable(executable).build()
 }
@@ -4391,9 +4878,10 @@ fn origin_access_denial(config: &WorkerConfig, url: &str) -> Option<String> {
     ))
 }
 
-/// A top-document navigation committed: the tab remembers where it is, the
-/// history panel and the back/forward stack learn about it, observers of
-/// `browser::on-navigated` hear it, and regular tabs are saved.
+/// A top-document navigation committed: the tab gets its title, the history
+/// panel learns about it, observers of `browser::on-navigated` hear it, and
+/// regular tabs are saved. The tab already has the address (`Tab::arrive`):
+/// set here, after the awaits, it could land behind a later move.
 async fn note_navigation(sessions: &Arc<Sessions>, session: &Arc<Session>, url: &str) {
     // A wedged renderer must not stall the navigation pump on a title read;
     // after a short wait the visit records untitled.
@@ -4403,7 +4891,8 @@ async fn note_navigation(sessions: &Arc<Sessions>, session: &Arc<Session>, url: 
         .and_then(|r| r.ok())
         .flatten()
         .unwrap_or_default();
-    session.tab.commit_location(url, Some(&title));
+    session.tab.set_location("", Some(&title)); // the title alone
+    session.tab.record_visit(url, &title);
     if session.tab.persists() {
         sessions.persist();
     }
@@ -4452,21 +4941,30 @@ async fn note_favicon(sessions: &Arc<Sessions>, session: &Arc<Session>, icon: &s
 }
 
 /// Largest icon the tab keeps: a `data:` URL past this (a multi-size .ico)
-/// stays out of every `sessions::list` and `tabs.json`; the watcher sends
-/// the icon's URL instead.
+/// stays out of every `sessions::list` and `tabs.json`, and the tab shows no
+/// icon.
 const FAVICON_MAX_LEN: usize = 24 * 1024;
 
+/// What the tab strip gets for a reported or stored icon: it, or nothing.
+fn shown_icon(icon: &str) -> &str {
+    if favicon_ok(icon) { icon } else { "" }
+}
+
 /// Whether a reported icon is safe and small enough for the tab strip's
-/// `<img>`: an image `data:` URL under the cap, or an http(s) URL.
+/// `<img>`: an image `data:` URL under the cap. Never an address: the
+/// console would load it from the viewer's own machine, and the site would
+/// learn who watches the tab.
 fn favicon_ok(icon: &str) -> bool {
     if icon.len() > FAVICON_MAX_LEN {
         return false;
     }
-    let lower = icon.get(..24).unwrap_or(icon).to_ascii_lowercase();
-    lower.starts_with("data:image/")
-        || lower.starts_with("data:application/octet-stream")
-        || lower.starts_with("https://")
-        || lower.starts_with("http://")
+    // The second is what an icon served without a content type reads as.
+    ["data:image/", "data:application/octet-stream"]
+        .iter()
+        .any(|kind| {
+            icon.get(..kind.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(kind))
+        })
 }
 
 /// The tab's inactivity timer: sleeps until `last_used + inactive_after_ms`
@@ -4525,8 +5023,8 @@ const TITLE_WORLD: &str = "iii-title";
 /// changes). The icon is the page's `<link rel=icon>` (an SVG first, else
 /// the size closest to 32px), else `/favicon.ico` on an http(s) page, read
 /// into a `data:` URL so the tab strip needs nothing from the page's host;
-/// an icon the page can't read back (cross-origin, too big) goes as its URL,
-/// a missing one as "".
+/// one the page can't read back (cross-origin, too big) goes as "", like a
+/// missing one.
 const TITLE_WATCH_SCRIPT: &str = r#"(() => {
   if (window.top !== window) return;
   const report = globalThis.__iiiTitle;
@@ -4563,13 +5061,13 @@ const TITLE_WATCH_SCRIPT: &str = r#"(() => {
       .then((blob) => {
         if (!current()) return;
         if (!blob) return reportIcon('');
-        if (blob.size > 16384) return reportIcon(href);
+        if (blob.size > 16384) return reportIcon('');
         const reader = new FileReader();
         reader.onload = () => current() && reportIcon(String(reader.result));
-        reader.onerror = () => current() && reportIcon(href);
+        reader.onerror = () => current() && reportIcon('');
         reader.readAsDataURL(blob);
       })
-      .catch(() => current() && reportIcon(href));
+      .catch(() => current() && reportIcon(''));
   };
   const send = () => {
     sendIcon();
@@ -4951,20 +5449,53 @@ async fn spawn_event_pumps(
         }));
     }
 
-    // committed navigations: emit + drop stale element refs
+    // Committed navigations reach the tab as they arrive: the title read of
+    // `note_navigation` is slow, and a back/forward stack fed after it lets a
+    // later `browser::history` move land first. The slow part runs on its own
+    // task, in arrival order; a page that outruns it by 256 navigations loses
+    // visits and `on-navigated` events, never its place.
+    let (noted, mut to_note) = tokio::sync::mpsc::channel::<String>(256);
+
+    // committed navigations: drop stale element refs
     if let Ok(mut events) = page.event_listener::<cdp_page::EventFrameNavigated>().await {
         let s = session.clone();
-        let sx = sessions.clone();
+        let noted = noted.clone();
+        // One waiting restart is enough, it serves every navigation before it.
+        let (recast, mut to_recast) = tokio::sync::mpsc::channel::<()>(1);
         tasks.push(tokio::spawn(async move {
             while let Some(event) = events.next().await {
                 if event.frame.parent_id.is_some() {
                     continue; // subframes don't invalidate top-document refs
                 }
                 s.clear_refs();
-                // A cross-process navigation kills a running screencast with
-                // the old renderer; restart it so the stream never blanks.
+                // Chromium reports the `#fragment` apart from the url.
+                let fragment = event.frame.url_fragment.as_deref().unwrap_or_default();
+                let url = format!("{}{fragment}", event.frame.url);
+                s.tab.arrive(&url);
+                let _ = recast.try_send(());
+                let _ = noted.try_send(url);
+            }
+        }));
+        let s = session.clone();
+        let sx = sessions.clone();
+        tasks.push(tokio::spawn(async move {
+            // A cross-process navigation kills a running screencast with the
+            // old renderer; restart it so the stream never blanks.
+            while to_recast.recv().await.is_some() {
                 sx.nudge_screencast(&s).await;
-                note_navigation(&sx, &s, &event.frame.url).await;
+                // A commit can drop the view size of the tab's device-metrics
+                // override while the page still lays out at it (Chrome 159
+                // does, under its automation infobar): the cast then streams
+                // the window, and a capped cast drops every such frame as
+                // stale, until the override is sent again. Only a Chromium
+                // of the worker's own has an override to lose. After the
+                // nudge: on a loading page this waits on the renderer, and
+                // the nudge must not.
+                if matches!(s.backing, Backing::Shared(_)) && s.engine() == BrowserEngine::Chromium
+                {
+                    let _emulation = s.emulation.lock().await;
+                    let _ = s.page.execute(s.device_metrics()).await;
+                }
             }
         }));
     }
@@ -4976,14 +5507,24 @@ async fn spawn_event_pumps(
         .await
     {
         let s = session.clone();
-        let sx = sessions.clone();
         tasks.push(tokio::spawn(async move {
             while let Some(event) = events.next().await {
                 let main_frame = s.page.mainframe().await.ok().flatten();
                 if main_frame.is_some_and(|id| id != event.frame_id) {
                     continue;
                 }
-                note_navigation(&sx, &s, &event.url).await;
+                s.tab.arrive(&event.url);
+                let _ = noted.try_send(event.url.clone());
+            }
+        }));
+    }
+
+    {
+        let s = session.clone();
+        let sx = sessions.clone();
+        tasks.push(tokio::spawn(async move {
+            while let Some(url) = to_note.recv().await {
+                note_navigation(&sx, &s, &url).await;
             }
         }));
     }
@@ -5493,6 +6034,181 @@ fn log_level(l: &cdp_log::LogEntryLevel) -> String {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn idle_shutdown_waits_for_a_waking_tab_to_go_live() {
+        let lock = tokio::sync::Mutex::new(());
+        let waking = lock.lock().await;
+        let live = AtomicBool::new(false);
+        let shutdown = lock_if_no_tabs(&lock, || live.load(Ordering::SeqCst));
+        tokio::pin!(shutdown);
+        assert!(futures::poll!(&mut shutdown).is_pending());
+        live.store(true, Ordering::SeqCst);
+        drop(waking);
+        assert!(shutdown.await.is_none());
+    }
+
+    #[tokio::test]
+    async fn failed_disposal_reserves_proxy_and_slot_while_another_tab_is_live() {
+        let slots = RenderSlots::new(1);
+        let guard = RenderGuard::reserve(slots.acquire().await).unwrap();
+        let url = guard.proxy.context_params().unwrap().proxy_server.unwrap();
+        let address = url.strip_prefix("http://").unwrap();
+        let mut renders = RenderActivity::default();
+        renders.start();
+        let error = renders.disposed(guard, Err("rejected".into())).unwrap_err();
+        assert_eq!(error, "rejected");
+        let deadline = renders.finish().unwrap();
+        let lock = tokio::sync::Mutex::new(());
+        let live_tab = AtomicBool::new(true);
+        let has_live_tab = || live_tab.load(Ordering::SeqCst);
+        assert!(lock_if_no_tabs(&lock, has_live_tab).await.is_none());
+        assert_eq!(
+            std::net::TcpListener::bind(address).unwrap_err().kind(),
+            std::io::ErrorKind::AddrInUse
+        );
+        let waiting = slots.acquire();
+        tokio::pin!(waiting);
+        assert!(futures::poll!(&mut waiting).is_pending());
+
+        live_tab.store(false, Ordering::SeqCst);
+        let _activation = lock_if_no_tabs(&lock, has_live_tab).await.unwrap();
+        assert!(renders.can_close(Some(&deadline)));
+    }
+
+    /// Removes the profile of a Chromium that exited. Its helpers outlive the
+    /// main process by some milliseconds and may still write there, so this
+    /// waits until no process names the profile. The removal is tried again
+    /// for one that doesn't name it.
+    async fn remove_profile(profile: PathBuf) {
+        let path = profile.to_string_lossy();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let in_use = std::process::Command::new("ps")
+                .args(["-Awwo", "args="])
+                .output()
+                .is_ok_and(|ps| String::from_utf8_lossy(&ps.stdout).contains(&*path));
+            let left = if in_use {
+                "a process still uses it".to_string()
+            } else {
+                match std::fs::remove_dir_all(&profile) {
+                    Ok(()) => return,
+                    Err(error) => error.to_string(),
+                }
+            };
+            assert!(tokio::time::Instant::now() < deadline, "{path}: {left}");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn render_reservations_release_on_exit_even_with_a_stale_browser_reference() {
+        let cfg = WorkerConfig::default();
+        if crate::chromium::resolve_executable(&cfg).is_none() {
+            assert!(std::env::var_os("BROWSER_TEST_REQUIRE_ENGINE").is_none_or(|v| v.is_empty()));
+            return;
+        }
+        for lost in [false, true] {
+            let profile =
+                create_private_temp_dir("iii-browser-test", "render", temp_nonce()).unwrap();
+            let (browser, mut handler) = launch_chromium(&cfg, true, &profile, None, None)
+                .await
+                .unwrap();
+            let shared = SharedBrowser::new(browser, BrowserEngine::Chromium, true, 1.0, None);
+            let stale = shared.clone();
+            let pump = tokio::spawn(async move { while let Some(Ok(_)) = handler.next().await {} });
+            let slots = RenderSlots::new(1);
+            let guard = RenderGuard::reserve(slots.acquire().await).unwrap();
+            let url = guard.proxy.context_params().unwrap().proxy_server.unwrap();
+            let address = url.strip_prefix("http://").unwrap();
+            assert!(
+                shared
+                    .dispose_context("missing".to_string().into(), guard)
+                    .await
+                    .is_err()
+            );
+            let waiting = slots.acquire();
+            tokio::pin!(waiting);
+            assert!(futures::poll!(&mut waiting).is_pending());
+            if lost {
+                shared.kill_after_loss().await;
+            } else {
+                shared.close().await;
+            }
+            pump.abort();
+            assert!(futures::poll!(&mut waiting).is_ready(), "lost={lost}");
+            assert!(std::net::TcpListener::bind(address).is_ok());
+            assert!(stale.browser.lock().await.try_wait().unwrap().is_some());
+            let late = RenderGuard::reserve(slots.acquire().await).unwrap();
+            let _ = stale
+                .renders
+                .lock()
+                .unwrap()
+                .disposed(late, Err("lost".into()));
+            assert!(futures::poll!(std::pin::pin!(slots.acquire())).is_ready());
+            remove_profile(profile).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn render_creation_releases_only_a_definite_rejection() {
+        let rejection = CdpError::Chrome(chromiumoxide::types::Error {
+            code: -32602,
+            message: "invalid parameters".into(),
+        });
+        for (error, released) in [
+            (rejection, true),
+            (CdpError::Timeout, false),
+            (CdpError::NoResponse, false),
+        ] {
+            let slots = RenderSlots::new(1);
+            let guard = RenderGuard::reserve(slots.acquire().await).unwrap();
+            let mut renders = RenderActivity::default();
+            let expected = error.to_string();
+            let message = renders.created(guard, Err(error)).err().unwrap();
+            assert!(message.contains(&expected));
+            assert_eq!(
+                futures::poll!(std::pin::pin!(slots.acquire())).is_ready(),
+                released,
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn consecutive_renders_restart_the_idle_period() {
+        let mut renders = RenderActivity::default();
+        renders.start();
+        let first = renders.finish().unwrap();
+        renders.start();
+        assert!(!renders.can_close(Some(&first)));
+        let last = renders.finish().unwrap();
+        assert!(!renders.can_close(Some(&first)));
+        assert!(renders.can_close(Some(&last)));
+    }
+
+    #[test]
+    fn overlapping_renders_only_schedule_shutdown_after_the_last_one() {
+        let mut renders = RenderActivity::default();
+        renders.start();
+        renders.start();
+        assert!(renders.finish().is_none());
+        assert!(!renders.can_close(None));
+        let deadline = renders.finish().unwrap();
+        assert!(renders.can_close(Some(&deadline)));
+    }
+
+    #[test]
+    fn a_render_deadline_cannot_close_a_replacement_browser() {
+        let mut old = RenderActivity::default();
+        old.start();
+        let deadline = old.finish().unwrap();
+        let mut replacement = RenderActivity::default();
+        replacement.start();
+        let own = replacement.finish().unwrap();
+        assert!(!replacement.can_close(Some(&deadline)));
+        assert!(replacement.can_close(Some(&own)));
+    }
+
     #[test]
     fn a_capture_waits_longer_for_a_bigger_picture() {
         use std::time::Duration;
@@ -5640,6 +6356,7 @@ mod tests {
             nav: Mutex::new(NavStack::default()),
             downloads: Mutex::new(Vec::new()),
             downloads_dir: None,
+            proxy: None,
         }
     }
 
@@ -5648,11 +6365,23 @@ mod tests {
         let tab = tab("https://a.test/", "A");
         assert!(tab.set_favicon("data:image/png;base64,AAAA"));
         assert!(!tab.set_favicon("data:image/png;base64,AAAA"));
-        assert!(tab.set_favicon("https://cdn.test/icon.svg"));
-        assert_eq!(tab.favicon(), "https://cdn.test/icon.svg");
-        // Anything else clears the icon rather than reaching an <img>.
-        assert!(tab.set_favicon("javascript:alert(1)"));
-        assert_eq!(tab.favicon(), "");
+        // An icon served without a content type.
+        assert!(tab.set_favicon("data:application/octet-stream;base64,AAAA"));
+        assert_eq!(tab.favicon(), "data:application/octet-stream;base64,AAAA");
+        // Anything else clears the icon rather than reaching an <img>, an
+        // address above all: loading it would tell the site who watches.
+        for other in [
+            "https://cdn.test/icon.svg",
+            "HTTP://cdn.test/icon.svg",
+            "//cdn.test/icon.svg",
+            "javascript:alert(1)",
+            "data:text/html,x",
+        ] {
+            assert!(tab.set_favicon(other), "{other}");
+            assert_eq!(tab.favicon(), "", "{other}");
+            assert!(tab.set_favicon("data:image/png;base64,AAAA"));
+        }
+        assert!(tab.set_favicon(""));
         let huge = format!("data:image/png;base64,{}", "A".repeat(FAVICON_MAX_LEN));
         assert!(!tab.set_favicon(&huge));
         assert_eq!(tab.favicon(), "");
@@ -5749,5 +6478,122 @@ mod fallback_tests {
         assert!(
             http_fallback_url("http://localhost:3000/", "net::ERR_SSL_PROTOCOL_ERROR").is_none()
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod provider_launch_tests {
+    use super::*;
+    use crate::chromium::provider::{Launch, parse_reply};
+
+    /// A stand-in Chromium that writes its arguments, one per line, and the
+    /// value of `VENDOR_KEY` next to itself, then exits.
+    fn recorder(dir: &std::path::Path) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("chrome");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\nprintf '%s' \"${VENDOR_KEY-unset}\" > \"$0.env\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    async fn launched_with(
+        script: &std::path::Path,
+        provided: Option<&Launch>,
+    ) -> (std::collections::BTreeSet<String>, String) {
+        let profile = script.with_file_name("profile");
+        let config = build_browser_config(
+            &WorkerConfig::default(),
+            script,
+            false,
+            true,
+            &profile,
+            None,
+            provided,
+        )
+        .unwrap();
+        let mut child = config.launch().unwrap();
+        child.wait().await.unwrap();
+        let args = std::fs::read_to_string(script.with_extension("args")).unwrap();
+        let env = std::fs::read_to_string(script.with_extension("env")).unwrap();
+        (args.lines().map(str::to_string).collect(), env)
+    }
+
+    fn launch(drop: &[&str]) -> Launch {
+        parse_reply(
+            "vendor",
+            &serde_json::json!({
+                "build": {
+                    "id": "vendor-1",
+                    "url": "https://downloads.example.com/1",
+                    "sha256": "a".repeat(64),
+                    "format": "tar.gz",
+                    "executable": "chrome"
+                },
+                "args": {
+                    "add": ["--fingerprint=12345", "--disable-features=Foo", "--start-maximized"],
+                    "drop": drop
+                },
+                "env": { "VENDOR_KEY": "key-value-5678" }
+            }),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_copied_defaults_are_chromiumoxides_own() {
+        let dir = std::env::temp_dir().join(format!(
+            "browser-recorder-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = recorder(&dir);
+        let (stock, stock_env) = launched_with(&script, None).await;
+        assert!(stock.contains("--enable-automation"), "{stock:?}");
+        assert_eq!(stock_env, "unset");
+        // Dropping one default rebuilds the rest from DEFAULT_ARGS: they must
+        // be exactly what chromiumoxide passes by itself.
+        let provided = launch(&["enable-automation"]);
+        let (mine, env) = launched_with(&script, Some(&provided)).await;
+        assert_eq!(env, "key-value-5678");
+        let expected: std::collections::BTreeSet<String> = stock
+            .iter()
+            .filter(|arg| *arg != "--enable-automation")
+            .map(|arg| {
+                if arg.starts_with("--disable-features=") {
+                    format!("{arg},Foo")
+                } else {
+                    arg.clone()
+                }
+            })
+            .chain([
+                "--fingerprint=12345".to_string(),
+                "--start-maximized".to_string(),
+            ])
+            .collect();
+        assert_eq!(mine, expected);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_provider_that_drops_nothing_keeps_chromiumoxides_defaults() {
+        let dir = std::env::temp_dir().join(format!(
+            "browser-recorder-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = recorder(&dir);
+        let (mine, _) = launched_with(&script, Some(&launch(&[]))).await;
+        assert!(mine.contains("--enable-automation"), "{mine:?}");
+        assert!(mine.contains("--fingerprint=12345"), "{mine:?}");
+        // The key never reaches the arguments.
+        assert!(
+            !mine.iter().any(|arg| arg.contains("key-value-5678")),
+            "{mine:?}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

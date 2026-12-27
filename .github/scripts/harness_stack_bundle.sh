@@ -17,6 +17,7 @@ readonly STACK_BINARIES=(
 usage() {
   cat <<'EOF'
 Usage:
+  harness_stack_bundle.sh list
   harness_stack_bundle.sh pack --output FILE --source-sha SHA --engine-version VERSION --engine-bin FILE --bin-dir DIR
   harness_stack_bundle.sh unpack --archive FILE --destination DIR --expected-source-sha SHA
 EOF
@@ -135,6 +136,7 @@ command=${1:-}
 [[ -n "$command" ]] || { usage >&2; exit 2; }
 shift
 case "$command" in
+  list) printf '%s\n' "${STACK_BINARIES[@]}" ;;
   pack) pack "$@" ;;
   unpack) unpack "$@" ;;
   *) usage >&2; exit 2 ;;

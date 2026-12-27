@@ -73,11 +73,11 @@ pub(super) fn scenario() -> ScenarioFixture {
     // generation here is uniquely matchable (step + prompt), so dispatch by
     // match instead of arrival order.
     .match_any_dispatch()
-    // The first turn parks on the child's report, which wakes it once.
+    // The first turn parks on the child's report, which notifies it once.
     .terminal_turn_statuses(["completed", "completed"])
     .parked_completions(1)
     .expect_traces(1)
-    // Hold the child until its parent parked, so the report wakes a parked turn.
+    // Hold the child until its parent parked, so the report notifies a parked turn.
     .release_gate_after_parked(1, "coder-hold")
     .generation(
         Generation::new(1)
@@ -162,7 +162,7 @@ pub(super) fn scenario() -> ScenarioFixture {
         let notifications = run.notifications();
         anyhow::ensure!(
             notifications.len() == 1 && notifications[0].contains("hello from the coder"),
-            "the child's report must wake the parent once with its reply: {notifications:?}"
+            "the child's report must notify the parent once with its reply: {notifications:?}"
         );
         run.expect_no_duplicate_messages()
     })
@@ -182,7 +182,7 @@ mod tests {
         assert_eq!(fixture.expected_turn_statuses, ["completed", "completed"]);
         assert_eq!(fixture.expected_terminal_turns, 1);
         assert_eq!(fixture.expected_traces(), 1);
-        // Four generations: two parent (spawn, final), one child, one woken parent.
+        // Four generations: two parent (spawn, final), one child, one notified parent.
         assert_eq!(fixture.script.generations.len(), 4);
         assert_eq!(fixture.agent_files.len(), 2);
         // The send carries the agent id and NO functions policy — the

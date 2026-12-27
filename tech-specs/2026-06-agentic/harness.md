@@ -437,9 +437,21 @@ shared — see [README § Output contract](README.md#output-contract).
   enforced.
 - `{ type: "json", schema? }` — the result is a JSON value, validated against `schema` when
   supplied. The harness picks a strategy per turn:
-  - **Provider-native** — when `router::models::supports(model, "structured_output")` is true, the
+  - **Provider-native** — when the contract has a `schema` whose every object lists its
+    properties or says `additionalProperties: false` (strict output closes every object, so an open
+    one could only be answered with `{}`), and
+    `router::models::supports(model, "structured_output")` is true, the
     harness passes `response_format: { type: "json", schema }` on
     [`router::chat`](llm-router.md#routerchat) and parses the final assistant text as the result.
+    A provider that refuses the schema before producing anything (a permanent refusal from the
+    provider itself, `router/provider_rejected` or `provider/invalid_request`, before any frame,
+    with no output and no usage, as Anthropic refuses `oneOf` with a 400) gets the step again,
+    once, under the `submit_result` fallback, and the turn stays on the fallback from then on.
+    The refused attempt is not counted against `max_turns`, and its budget reservation is
+    released, since it spent nothing. The router's own permanent errors (a stream past its time
+    limit, which the provider may have run) are not refusals and are charged, and neither is a
+    refusal that follows a retry the router made within the same send (its keepalive counts as a
+    frame): that turn fails as before.
   - **`submit_result` fallback** — otherwise the harness injects a synthetic `submit_result`
     invocation schema (its `parameters` are the output schema) alongside the normal exposure mode.
     The model ends the job by calling it; the harness validates the arguments, records them as the
@@ -1055,7 +1067,8 @@ type StatusResponse = {
   status: TurnStatus;
   step: number;
   turn_count: number;
-  expects_wake: boolean;
+  observing: boolean;                  // the session has an active observer
+  expects_wake: boolean;               // deprecated alias of `observing`, kept for workers built before the rename
   result_error?: string | null;        // null when absent in lean mode; omitted when absent in verbose mode
   children: Array<{                    // spawned children of the current turn; IDs only
     function_call_id: string;
@@ -1073,7 +1086,8 @@ type StatusResponse = {
   partial_result_available?: boolean;
   depth?: number;                      // 0 for top-level turns; >0 for sub-agents
   pending_function_calls?: string[];   // present even when empty
-  armed_wakes?: ArmedWake[];           // omitted when empty
+  observers?: ActiveObserver[];        // omitted when empty
+  armed_wakes?: ActiveObserver[];      // deprecated alias of `observers`, kept for workers built before the rename
   queued?: QueuedMessage[];            // omitted when empty
 } | null;                              // null for unknown sessions
 ```

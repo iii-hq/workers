@@ -145,7 +145,8 @@ describe('the fix the person reads', () => {
   })
 
   const codes = new Set([...planTable.map((r) => r.code), ...samples.map((s) => s.code)])
-  const AGENT = /::|harness|\bthe person\b|\bworktrees?\b|\bverify:|\btool input\b|\btell the person\b/i
+  const AGENT =
+    /::|harness|\bthe person\b|\bworktrees?\b|\bverify:|\btool input\b|\bcall's input\b|\btell the person\b/i
   it('reads the whole table', () => {
     expect(planTable.length).toBeGreaterThan(90)
   })

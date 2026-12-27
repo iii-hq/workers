@@ -533,9 +533,18 @@ pub fn handle_chunk(
                 .unwrap_or("Codex stream reported failure")
                 .to_string();
             state.stop_reason = StopReason::Error;
+            // The top-level `type` is the event name, so only `code` is lifted from that shape.
+            let err = chunk
+                .get("error")
+                .or_else(|| chunk.pointer("/response/error"))
+                .cloned()
+                .unwrap_or_else(
+                    || serde_json::json!({ "code": chunk.get("code"), "message": msg }),
+                );
             state.error_message = Some(msg.clone());
             let mut error = build_final(state, model);
-            error.error_kind = Some(crate::errors::classify(None, &msg));
+            let body = serde_json::json!({ "error": err }).to_string();
+            error.error_kind = Some(crate::errors::classify(None, &body));
             events.push(AssistantMessageEvent::Error { error });
         }
         _ => {}
@@ -922,6 +931,51 @@ mod tests {
             other => panic!("want error, got {other:?}"),
         }
         assert_eq!(events.iter().filter(|e| e.is_terminal()).count(), 1);
+    }
+
+    fn stream_error_kind(chunk: Value) -> (Option<ErrorKind>, Option<String>) {
+        match run(&[chunk]).1.last() {
+            Some(AssistantMessageEvent::Error { error }) => {
+                (error.error_kind, error.error_message.clone())
+            }
+            other => panic!("want error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn orphan_function_output_rejection_in_stream_is_permanent() {
+        // Captured from the Codex backend on an HTTP 200 stream: replaying
+        // the same input can never succeed, so it must not look retryable.
+        let msg = "No tool call found for function call output with call_id call_abc123.";
+        let (kind, message) = stream_error_kind(json!({
+            "type": "error",
+            "error": { "message": msg, "type": "invalid_request_error", "param": "input", "code": "validation_error" }
+        }));
+        assert_eq!(kind, Some(ErrorKind::Permanent));
+        assert_eq!(message.as_deref(), Some(msg));
+    }
+
+    #[test]
+    fn stream_error_events_classify_by_code_and_type() {
+        let (kind, message) = stream_error_kind(json!({
+            "type": "error", "code": "context_length_exceeded", "message": "Your input exceeds the context window of this model."
+        }));
+        assert_eq!(kind, Some(ErrorKind::ContextOverflow));
+        assert_eq!(
+            message.as_deref(),
+            Some("Your input exceeds the context window of this model.")
+        );
+        for error in [
+            json!({ "code": "server_error", "message": "boom" }),
+            json!({ "type": "server_error", "message": "boom" }),
+        ] {
+            let (kind, _) = stream_error_kind(
+                json!({ "type": "response.failed", "response": { "error": error } }),
+            );
+            assert_eq!(kind, Some(ErrorKind::Transient), "{error}");
+        }
+        let (kind, _) = stream_error_kind(json!({ "type": "error", "message": "stream dropped" }));
+        assert_eq!(kind, Some(ErrorKind::Transient));
     }
 
     fn summary_delta(id: &str, delta: &str) -> Value {

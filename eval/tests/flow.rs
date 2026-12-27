@@ -14,7 +14,7 @@ use std::time::Duration;
 use eval::contract::*;
 use eval::error::EvalError;
 use eval::events::{CompletedEventV1, EvalEvents, ON_COMPLETED_FN};
-use eval::functions::{ON_TICK_FN, SWEEP_EXPRESSION, SWEEP_ID, WAKE_ID};
+use eval::functions::{ON_TICK_FN, ON_TURN_COMPLETED_ID, SWEEP_EXPRESSION, SWEEP_ID};
 use eval::runtime::{self, Deps, TURN_COMPLETED_FN};
 use eval::{ids, review, state, surface, validation};
 use harness::functions::metrics::{SessionMetricsResponseV1, SessionUsageTotalsV1};
@@ -437,7 +437,8 @@ impl World {
 fn status_report(session_id: &str, turn_id: &str, status: &str, error: Option<&str>) -> Value {
     json!({
         "session_id": session_id, "turn_id": turn_id, "status": status, "step": 3,
-        "turn_count": 1, "children": [], "expects_wake": false, "pending_function_calls": [],
+        "turn_count": 1, "children": [], "observing": false, "expects_wake": false,
+        "pending_function_calls": [],
         "depth": 0, "result": "ok", "result_error": error,
     })
 }
@@ -725,8 +726,8 @@ impl Harness {
         .await
     }
 
-    async fn end_turn(&self, session_id: &str, turn_id: &str) -> WakeResponseV1 {
-        runtime::wake(
+    async fn end_turn(&self, session_id: &str, turn_id: &str) -> TurnCompletedResponseV1 {
+        runtime::on_turn_completed(
             &self.deps,
             serde_json::from_value(json!({"session_id": session_id, "turn_id": turn_id,
                 "terminal": true, "status": "completed", "timestamp": ids::now_ms()}))
@@ -776,25 +777,25 @@ async fn full_flow_with_pending_children_lost_reply_and_validated_references() {
     // Inactive by default: no configuration, nothing admitted.
     assert_eq!(
         h.end_turn(ROOT, TURN).await.outcome,
-        WakeOutcomeV1::Disabled
+        TurnCompletedOutcomeV1::Disabled
     );
     h.configure(false).await;
     assert_eq!(
         h.end_turn(ROOT, TURN).await.outcome,
-        WakeOutcomeV1::Disabled
+        TurnCompletedOutcomeV1::Disabled
     );
     let config = h.configure(true).await;
 
     // Progress and descendant events never admit an analysis.
-    let progress = runtime::wake(
+    let progress = runtime::on_turn_completed(
         &h.deps,
         serde_json::from_value(json!({"session_id": ROOT, "turn_id": "t_x", "terminal": false}))
             .unwrap(),
     )
     .await
     .unwrap();
-    assert_eq!(progress.outcome, WakeOutcomeV1::Progress);
-    let child = runtime::wake(
+    assert_eq!(progress.outcome, TurnCompletedOutcomeV1::Progress);
+    let child = runtime::on_turn_completed(
         &h.deps,
         serde_json::from_value(
             json!({"session_id": CHILD, "turn_id": "t_child", "terminal": true,
@@ -804,14 +805,14 @@ async fn full_flow_with_pending_children_lost_reply_and_validated_references() {
     )
     .await
     .unwrap();
-    assert_eq!(child.outcome, WakeOutcomeV1::Descendant);
+    assert_eq!(child.outcome, TurnCompletedOutcomeV1::Descendant);
 
     let admitted = h.end_turn(ROOT, TURN).await;
-    assert_eq!(admitted.outcome, WakeOutcomeV1::Admitted);
+    assert_eq!(admitted.outcome, TurnCompletedOutcomeV1::Admitted);
     let evaluation_id = admitted.evaluation_id.unwrap();
     // A redelivered event reuses the analysis.
     let again = h.end_turn(ROOT, TURN).await;
-    assert_eq!(again.outcome, WakeOutcomeV1::Reused);
+    assert_eq!(again.outcome, TurnCompletedOutcomeV1::Reused);
     assert_eq!(again.evaluation_id.as_deref(), Some(evaluation_id.as_str()));
     assert_eq!(h.records(), 1);
 
@@ -837,11 +838,11 @@ async fn full_flow_with_pending_children_lost_reply_and_validated_references() {
     assert_eq!(analyst.session_id, ids::analyst_session(&evaluation_id));
     assert!(analyst.turn_id.is_some());
 
-    // The investigation's own turn-completed wakes it, never observes it.
+    // The investigation's own turn-completed resumes it, never observes it.
     let own = h
         .end_turn(&analyst.session_id, analyst.turn_id.as_deref().unwrap())
         .await;
-    assert_eq!(own.outcome, WakeOutcomeV1::MonitorSession);
+    assert_eq!(own.outcome, TurnCompletedOutcomeV1::MonitorSession);
     h.drain().await;
     assert_eq!(
         h.records(),
@@ -1193,7 +1194,7 @@ async fn recovery_republishes_lost_indexes_and_deadlines_fail_pending_work() {
     assert_eq!(recovered.reconciled, 1);
     assert_eq!(recovered.requeued, 1);
     let again = h.end_turn(ROOT, TURN).await;
-    assert_eq!(again.outcome, WakeOutcomeV1::Reused);
+    assert_eq!(again.outcome, TurnCompletedOutcomeV1::Reused);
     assert_eq!(h.records(), 1);
 
     // Pending past the deadline: the sweep fails it with the stage and reason.
@@ -1231,7 +1232,7 @@ async fn an_investigation_ends_on_the_sessions_settled_turn_after_a_reseed() {
     let sent = analyst.turn_id.clone().unwrap();
     // The sent turn ended, but the Harness is reseeding the session into the
     // next turn: the investigation keeps waiting.
-    h.world().status.get_mut(&analyst.session_id).unwrap()["expects_wake"] = json!(true);
+    h.world().status.get_mut(&analyst.session_id).unwrap()["observing"] = json!(true);
     h.end_turn(&analyst.session_id, &sent).await;
     h.drain().await;
     let EvalResultResponseV1 { record, assets, .. } = h.result(&evaluation_id).await;
@@ -1446,7 +1447,10 @@ async fn manual_analysis_rules() {
     .await
     .unwrap();
     h.configure(true).await;
-    assert_eq!(h.end_turn(ROOT, TURN).await.outcome, WakeOutcomeV1::Reused);
+    assert_eq!(
+        h.end_turn(ROOT, TURN).await.outcome,
+        TurnCompletedOutcomeV1::Reused
+    );
     assert_eq!(h.records(), 0);
 }
 
@@ -1512,7 +1516,7 @@ async fn cancel_interrupts_an_in_flight_jev_call_and_keeps_its_late_usage() {
 }
 
 #[tokio::test]
-async fn window_covers_wake_continuations_but_not_history_from_before_the_monitor() {
+async fn window_covers_observer_continuations_but_not_history_from_before_the_monitor() {
     let h = Harness::start(World::new()).await;
     h.configure(true).await;
     tokio::time::sleep(Duration::from_millis(5)).await;
@@ -1528,9 +1532,10 @@ async fn window_covers_wake_continuations_but_not_history_from_before_the_monito
                 entry
             })
             .collect();
-        // A wake continuation: a non-terminal turn, then the definitive one.
+        // A turn an observer's notification continued: a non-terminal turn,
+        // then the definitive one.
         entries.push(user("e_idem_next", "Wait for the workers, then report."));
-        entries.push(assistant_text("e_t_wake_0_assistant", "Waiting."));
+        entries.push(assistant_text("e_t_observer_0_assistant", "Waiting."));
         entries.push(assistant_text("e_t_final_0_assistant", "All done."));
         world.entries.insert(ROOT.into(), entries);
         world
@@ -1543,7 +1548,7 @@ async fn window_covers_wake_continuations_but_not_history_from_before_the_monito
     h.drain().await;
     let EvalResultResponseV1 { record, assets, .. } = h.result(&evaluation_id).await;
     let snapshot = assets.snapshot.unwrap();
-    assert_eq!(snapshot.window_turn_ids, ["t_final", "t_wake"]);
+    assert_eq!(snapshot.window_turn_ids, ["t_final", "t_observer"]);
     assert!(
         snapshot.diagnostics.is_empty(),
         "history from before the monitor is not reported as new"
@@ -1623,7 +1628,7 @@ async fn capacity_rejections_and_provider_checks_are_reported() {
         }
     }
     let rejected = h.end_turn(ROOT, "t_more").await;
-    assert_eq!(rejected.outcome, WakeOutcomeV1::AtCapacity);
+    assert_eq!(rejected.outcome, TurnCompletedOutcomeV1::AtCapacity);
     let monitor = runtime::monitor_state(
         &h.deps,
         MonitorStateRequestV1 {
@@ -1759,7 +1764,7 @@ async fn the_monitor_observes_finished_turns_and_the_sweep_tick() {
     assert!(frame["source"].get("deliver").is_none(), "{frame}");
     assert!(frame["source"].get("args").is_none(), "{frame}");
     assert!(frame["source"].get("filters").is_none(), "{frame}");
-    assert_eq!(frame["target"]["function_id"], WAKE_ID);
+    assert_eq!(frame["target"]["function_id"], ON_TURN_COMPLETED_ID);
     let frame = h
         .frame(|frame| frame["type"] == "observe" && frame["id"] == sweep.id())
         .await;
@@ -2274,7 +2279,7 @@ async fn the_daily_cost_cap_stops_automatic_admission_and_only_that() {
     // Still under the cap: automatic observation admits another turn.
     assert_eq!(
         h.end_turn(ROOT, "t_before").await.outcome,
-        WakeOutcomeV1::Admitted
+        TurnCompletedOutcomeV1::Admitted
     );
 
     let third = reanalyze(&h).await;
@@ -2297,7 +2302,7 @@ async fn the_daily_cost_cap_stops_automatic_admission_and_only_that() {
     // Capped: a new turn is not admitted, and the reason is recorded.
     let records = h.records();
     let refused = h.end_turn(ROOT, "t_next").await;
-    assert_eq!(refused.outcome, WakeOutcomeV1::CostCap);
+    assert_eq!(refused.outcome, TurnCompletedOutcomeV1::CostCap);
     assert_eq!(refused.evaluation_id, None);
     assert_eq!(h.records(), records);
     let rejection = runtime::monitor_state(&h.deps, MonitorStateRequestV1::default())
@@ -2310,7 +2315,10 @@ async fn the_daily_cost_cap_stops_automatic_admission_and_only_that() {
         ("t_next", RejectionReasonV1::CostCap)
     );
     // A redelivered event of an admitted turn is still reused, not refused.
-    assert_eq!(h.end_turn(ROOT, TURN).await.outcome, WakeOutcomeV1::Reused);
+    assert_eq!(
+        h.end_turn(ROOT, TURN).await.outcome,
+        TurnCompletedOutcomeV1::Reused
+    );
     // A manual analysis is the user's choice: never refused by the cap.
     let manual = reanalyze(&h).await;
     assert!(manual.starts_with("eval_"));
@@ -2320,7 +2328,7 @@ async fn the_daily_cost_cap_stops_automatic_admission_and_only_that() {
     assert!(!cost_block(&h).await.capped);
     assert_eq!(
         h.end_turn(ROOT, "t_next").await.outcome,
-        WakeOutcomeV1::Admitted
+        TurnCompletedOutcomeV1::Admitted
     );
 }
 
@@ -2367,7 +2375,7 @@ async fn the_cap_is_checked_where_the_money_is_spent_and_deleting_gives_nothing_
     assert_eq!((cost.today_usd, cost.capped), (0.12, true));
     assert_eq!(
         h.end_turn(ROOT, "t_after").await.outcome,
-        WakeOutcomeV1::CostCap
+        TurnCompletedOutcomeV1::CostCap
     );
     // A manual analysis is still the user's choice.
     assert!(reanalyze(&h).await.starts_with("eval_"));
@@ -2581,7 +2589,7 @@ async fn the_analyst_is_offered_the_e2e_scenarios_once_per_ten_minutes() {
         {"test_id": "tool_contract_recovery",
          "spec": {"title": "Tool Contract\nRecovery",
                   "summary": "Recover when a contract\n  changes mid-run."}},
-        {"test_id": "timer_wake", "spec": {"title": "Timer Wake", "summary": long}},
+        {"test_id": "timer_observer", "spec": {"title": "Timer Observer", "summary": long}},
         {"spec": {"title": "a row without an id"}},
     ]}));
     let h = Harness::start(world).await;
@@ -2601,7 +2609,7 @@ async fn the_analyst_is_offered_the_e2e_scenarios_once_per_ten_minutes() {
             json!({"total": 59, "scenarios": [
                 {"id": "tool_contract_recovery", "title": "Tool Contract Recovery",
                  "summary": "Recover when a contract changes mid-run."},
-                {"id": "timer_wake", "title": "Timer Wake", "summary": "x".repeat(160)},
+                {"id": "timer_observer", "title": "Timer Observer", "summary": "x".repeat(160)},
             ]})
         );
         let prompt = send["options"]["system_prompt"].as_str().unwrap();
@@ -2623,7 +2631,7 @@ async fn the_analyst_is_offered_the_e2e_scenarios_once_per_ten_minutes() {
         h.world().calls_to("harness::send")[1]["message"]
             .as_str()
             .unwrap()
-            .contains("timer_wake")
+            .contains("timer_observer")
     );
 
     // An E2E that does not answer only leaves the analyst without the list.
@@ -4427,7 +4435,7 @@ async fn only_user_chats_are_analyzed_automatically_and_the_rest_by_hand() {
         let skipped = h.end_turn(ROOT, TURN).await;
         assert_eq!(
             skipped.outcome,
-            WakeOutcomeV1::NotUserChat,
+            TurnCompletedOutcomeV1::NotUserChat,
             "{kind} {metadata}"
         );
         assert!(skipped.evaluation_id.is_none());
@@ -4457,7 +4465,7 @@ async fn only_user_chats_are_analyzed_automatically_and_the_rest_by_hand() {
         h.configure(true).await;
         assert_eq!(
             h.end_turn(ROOT, TURN).await.outcome,
-            WakeOutcomeV1::Admitted,
+            TurnCompletedOutcomeV1::Admitted,
             "{metadata}"
         );
     }
@@ -4500,7 +4508,7 @@ async fn replay_spend_is_reported_but_never_caps_automatic_observation() {
     assert_eq!((cost.cap_usd, cost.capped), (Some(0.002), false));
     assert_eq!(
         h.end_turn(ROOT, "t_after_replay").await.outcome,
-        WakeOutcomeV1::Admitted,
+        TurnCompletedOutcomeV1::Admitted,
         "replays spent more than the cap, and observation went on"
     );
 
@@ -4514,7 +4522,7 @@ async fn replay_spend_is_reported_but_never_caps_automatic_observation() {
     assert!((cost.today_usd - 0.063).abs() < 1e-9, "{cost:?}");
     assert_eq!(
         h.end_turn(ROOT, "t_after_capture").await.outcome,
-        WakeOutcomeV1::CostCap
+        TurnCompletedOutcomeV1::CostCap
     );
 }
 

@@ -412,7 +412,7 @@ export async function settleSessionStatus(
 /**
  * The scope a delegated task's outcome lands in. An orchestrator observes
  * `state::on-changed` with filters on `input.scope` (TASK_SCOPE) and
- * `input.key` (the child session id) and is WOKEN when the task settles — no polling, no blocking call held open for the
+ * `input.key` (the child session id) and is NOTIFIED when the task settles — no polling, no blocking call held open for the
  * length of an agent run. It is the same shape a harness sub-agent uses: the
  * child writes where it was told to write, and the parent reacts to that write.
  */
@@ -433,7 +433,7 @@ export type TaskOutcome = {
 
 /**
  * Publish a delegated task's outcome. Best-effort: a missing `state` worker
- * costs the parent its wake-up, not the work — the run already happened, and
+ * costs the parent its notification, not the work — the run already happened, and
  * its events are on the claude::on-agent-event feed either way.
  */
 export async function recordTaskOutcome(iii: IIIClient, outcome: TaskOutcome): Promise<void> {

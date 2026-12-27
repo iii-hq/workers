@@ -3,6 +3,7 @@ import { traceSpanGroupKey } from '../../lib/traceTimelineFilters'
 import type { VisualizationSpan, WaterfallData } from '../../lib/traceTransform'
 import {
   applyHiddenSpanFilters,
+  coveredSpanGroups,
   deriveSpanGroups,
   reparentThroughHidden,
   workerGroupKey,
@@ -510,5 +511,21 @@ describe('reparentThroughHidden (strip bars)', () => {
     const kept = reparentThroughHidden(cyclic, (b) => b.id === 'b')
     expect(kept.map((b) => b.id)).toEqual(['b'])
     expect(kept[0].parentId).toBeUndefined()
+  })
+})
+
+describe('coveredSpanGroups', () => {
+  it('lists groups whose every span sits on a hidden worker', () => {
+    const spans = [
+      { groupKey: 'durable::publish', workerKey: 'node' },
+      { groupKey: 'shop::checkout', workerKey: 'node' },
+      { groupKey: 'shop::checkout', workerKey: 'py' },
+      { groupKey: 'iii::hidden', workerKey: 'node', internalKey: 'x' },
+    ]
+    expect([...coveredSpanGroups(spans, new Set(['node']))]).toEqual([
+      'durable::publish',
+    ])
+    expect(coveredSpanGroups(spans, new Set()).size).toBe(0)
+    expect(coveredSpanGroups(spans, undefined).size).toBe(0)
   })
 })

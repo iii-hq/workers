@@ -101,6 +101,16 @@ pub enum SpeechModality {
     Tts,
 }
 
+/// What a provider says a speech model is best at, among its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SpeechTrait {
+    /// It sounds, or writes, better.
+    Better,
+    /// It answers sooner.
+    Faster,
+}
+
 /// Facts about a speech model. Present only on models served through
 /// `router::transcribe` / `router::speak`; such models report
 /// `context_window` and `max_output_tokens` as 0.
@@ -114,6 +124,11 @@ pub struct SpeechModel {
     /// Realtime input (stt) or streamed audio output (tts) is available.
     #[serde(default)]
     pub streaming: bool,
+    /// `better` or `faster`, on at most one model of a provider and modality
+    /// each, so that a person picks between two words and not two ids. Absent
+    /// when the provider does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r#trait: Option<SpeechTrait>,
 }
 
 /// Model family selector for `router::models::list`. `chat` is the default
@@ -170,6 +185,16 @@ pub struct Model {
     /// Set on speech models only; see [`SpeechModel`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speech: Option<SpeechModel>,
+    /// What the vendor documents this model takes, per route (README § Input
+    /// kinds). Absent, unreadable, or a route, kind or transport not listed,
+    /// is unknown: never read as support. What iii passes also depends on the
+    /// provider build's declared mappings.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::types::inputs::lenient_route_inputs"
+    )]
+    pub inputs: Option<BTreeMap<String, crate::types::inputs::RouteInputs>>,
 }
 
 impl Model {

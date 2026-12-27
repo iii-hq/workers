@@ -78,3 +78,22 @@ services:
       timeout: 2s
       retries: 30
     profiles: ["cloud"]
+
+  # GCS JSON API emulator for the backend write-control tests
+  # (tests/e2e/writes.rs, STORAGE_E2E_GCS_ENDPOINT=http://127.0.0.1:4443).
+  # Its own profile: run-tests.sh (profile cloud) does not start it.
+  # Objects live in memory; `-external-url` is where resumable-upload
+  # session URLs point.
+  fake-gcs:
+    image: fsouza/fake-gcs-server:1.52.2
+    command:
+      - "-scheme=http"
+      - "-host=0.0.0.0"
+      - "-port=4443"
+      - "-backend=memory"
+      - "-public-host=127.0.0.1:4443"
+      - "-external-url=http://127.0.0.1:4443"
+      - "-log-level=warn"
+    ports:
+      - "4443:4443"
+    profiles: ["gcs"]

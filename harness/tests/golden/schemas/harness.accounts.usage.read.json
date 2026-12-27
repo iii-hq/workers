@@ -1,0 +1,279 @@
+{
+  "function_id": "harness::accounts::usage::read",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "account": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "harness": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "refresh": {
+        "description": "Read now: at most once a minute per account (or as often as this family is read anyway, where that is more), never inside a rate-limit back-off.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      }
+    },
+    "title": "UsageReadRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "AccountUsage": {
+        "description": "One usage shape for every harness.",
+        "properties": {
+          "as_of_ms": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "credits": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Credits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "codex: credits, the balance as Codex writes it."
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/UsageError"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The latest reading failed; the windows are the last good ones."
+          },
+          "extra": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ExtraUsage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "claude-code: usage beyond the plan."
+          },
+          "plan": {
+            "description": "codex: the ChatGPT plan.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "windows": {
+            "items": {
+              "$ref": "#/definitions/UsageWindow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "as_of_ms",
+          "windows"
+        ],
+        "type": "object"
+      },
+      "AccountUsageRow": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AccountUsage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "Credits": {
+        "properties": {
+          "balance": {
+            "type": "string"
+          },
+          "unlimited": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "balance",
+          "unlimited"
+        ],
+        "type": "object"
+      },
+      "ExtraUsage": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "used_percent": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "FamilyUsage": {
+        "properties": {
+          "accounts": {
+            "items": {
+              "$ref": "#/definitions/AccountUsageRow"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "accounts",
+          "id"
+        ],
+        "type": "object"
+      },
+      "UsageError": {
+        "properties": {
+          "code": {
+            "$ref": "#/definitions/UsageErrorCode"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
+      "UsageErrorCode": {
+        "enum": [
+          "rate_limited",
+          "unauthorized",
+          "network",
+          "token_expired",
+          "not_signed_in",
+          "unreadable"
+        ],
+        "type": "string"
+      },
+      "UsageWindow": {
+        "description": "One window. The headline bars are `five_hour` and `week` with no `model`; clients word the labels.",
+        "properties": {
+          "group": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/WindowGroup"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "$ref": "#/definitions/WindowKind"
+          },
+          "model": {
+            "description": "A per-model week, e.g. `Opus`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reset_since_read": {
+            "description": "The reset time passed since this reading.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "resets_at_ms": {
+            "description": "`null`: no window running.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "used_percent": {
+            "description": "0-100.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind",
+          "used_percent"
+        ],
+        "type": "object"
+      },
+      "WindowGroup": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "WindowKind": {
+        "enum": [
+          "five_hour",
+          "week"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "harnesses": {
+        "items": {
+          "$ref": "#/definitions/FamilyUsage"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "harnesses"
+    ],
+    "title": "UsageReadResponse",
+    "type": "object"
+  }
+}

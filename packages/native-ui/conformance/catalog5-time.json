@@ -1,0 +1,409 @@
+{
+  "name": "catalog5-time",
+  "description": "Catalogue 5, time: Countdown (80) of each kind, Slider (27), TimePicker (28), Sentence (29), Timeline (81), Dial (82) and HeatGrid (83). The host clock starts at 1797603960000 and the env says America/Sao_Paulo. 8 s later the bar Countdown gets to zero: end (17, no arguments), once; \"late\" was already past and sends nothing. The person drags the jitter Slider over 15 and 25 and lets go (change, change, commit 18): the script sets value and label. \"stubborn\" only listens to change, and its script ignores it: the SDK subscribes to commit too and sends 0.25 again after it. Then a tap on the Sentence's time slot, 09:30 in the TimePicker, a Timeline mark ([track, mark]) and a lane off its marks ([track, null]), the Dial's hand let go on 570 (only commit), one of its marks, and the HeatGrid cell 1, 3, an empty one.",
+  "catalog": 5,
+  "encoding": "json-v0",
+  "app": "conformance/apps/catalog5-time.tsx",
+  "ns": "demo",
+  "toVm": [
+    "[[1,{\"catalog\":7,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:demo\",\"ns\":\"demo\"},\"env\":{\"windowClass\":\"compact\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true,\"timeZone\":\"America/Sao_Paulo\"}}],[6,1,\"root\",{}]]",
+    "[[2,7,17,[]]]",
+    "[[2,9,3,[15]]]",
+    "[[2,9,3,[25]]]",
+    "[[2,9,18,[25]]]",
+    "[[2,10,3,[0.75]]]",
+    "[[2,10,18,[0.75]]]",
+    "[[2,12,5,[\"time\"]]]",
+    "[[2,13,3,[\"09:30\"]]]",
+    "[[2,16,5,[\"nightly-report\",\"r1\"]]]",
+    "[[2,16,5,[\"sync-orders\",null]]]",
+    "[[2,18,18,[570]]]",
+    "[[2,18,5,[\"backup\"]]]",
+    "[[2,19,5,[1,3]]]"
+  ],
+  "fromVm": [
+    "[[23,{\"sdk\":\"0.1.0\",\"catalog\":5,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false}]}]]",
+    "[[1,1,40],[2,1,16,\"Time\"],[1,2,4],[2,2,5,1],[1,3,1],[2,3,16,16],[2,3,8,16],[1,4,80],[2,4,16,1797604152000],[2,4,17,1797603252000],[2,4,18,1],[2,4,19,1],[2,4,20,160],[2,4,21,8],[2,4,3,\"ring\"],[3,3,0,0,4],[1,5,80],[2,5,16,1797607680000],[2,5,21,6],[2,5,22,6],[2,5,3,\"digits\"],[3,3,0,1,5],[1,6,80],[2,6,16,1797863160000],[2,6,18,2],[2,6,21,3],[2,6,3,\"words\"],[3,3,0,2,6],[1,7,80],[2,7,16,1797603968000],[2,7,17,1797603958000],[2,7,18,3],[2,7,2,131072],[2,7,3,\"bar\"],[3,3,0,3,7],[1,8,80],[2,8,16,1797603900000],[2,8,2,131072],[2,8,3,\"late\"],[3,3,0,4,8],[1,9,27],[2,9,16,10],[2,9,18,60],[2,9,19,5],[2,9,20,[0,30,60]],[2,9,21,\"10 s\"],[2,9,23,3],[2,9,2,262152],[2,9,3,\"jitter\"],[2,9,4,\"Jitter\"],[3,3,0,5,9],[1,10,27],[2,10,16,0.25],[2,10,18,1],[2,10,2,262152],[2,10,3,\"stubborn\"],[3,3,0,6,10],[1,11,27],[2,11,16,40],[2,11,22,false],[2,11,3,\"off\"],[3,3,0,7,11],[1,12,29],[2,12,16,[\"Every\",{\"id\":\"days\",\"text\":\"weekday\",\"label\":\"days\"},\"at\",{\"id\":\"time\",\"text\":\"09:00\",\"label\":\"time\"},\", São Paulo time.\"]],[2,12,2,32],[2,12,3,\"sentence\"],[3,3,0,8,12],[1,13,28],[2,13,16,\"09:00\"],[2,13,18,15],[2,13,2,8],[2,13,3,\"time\"],[3,3,0,9,13],[1,14,28],[2,14,16,\"2026-12-18\"],[2,14,17,1],[2,14,19,\"2026-12-18\"],[2,14,20,\"2027-12-31\"],[2,14,2,8],[2,14,3,\"date\"],[3,3,0,10,14],[1,15,28],[2,15,17,2],[2,15,2,8],[2,15,3,\"moment\"],[3,3,0,11,15],[1,16,81],[2,16,16,1797560760000],[2,16,17,1797647160000],[2,16,18,true],[2,16,19,\"America/Sao_Paulo\"],[2,16,20,[{\"id\":\"nightly-report\",\"label\":\"nightly-report\",\"detail\":\"every day at 02:00\",\"hue\":\"blue\",\"marks\":[{\"id\":\"r1\",\"at\":1797570000000,\"for\":240000},{\"id\":\"r2\",\"at\":1797652800000}]},{\"id\":\"sync-orders\",\"label\":\"sync-orders\",\"detail\":\"every 5 min\",\"hue\":\"teal\",\"band\":{\"every\":300000},\"marks\":[{\"id\":\"f1\",\"at\":1797599760000,\"for\":20000,\"state\":\"failed\"},{\"id\":\"run\",\"at\":1797603920000,\"state\":\"running\"},{\"at\":1797593160000,\"state\":\"missed\"}]},{\"id\":\"invoices\",\"label\":\"invoices\",\"hue\":\"amber\",\"marks\":[],\"note\":\"Next Mon 08:00\"}]],[2,16,21,[{\"at\":1797606000000,\"for\":300000,\"tone\":\"warning\",\"label\":\"two start together\"}]],[2,16,2,32],[2,16,3,\"timeline\"],[3,3,0,12,16],[1,17,81],[2,17,20,[{\"id\":\"a\",\"label\":\"a\",\"marks\":[]}]],[2,17,23,true],[2,17,24,64],[2,17,3,\"dense\"],[3,3,0,13,17],[1,18,82],[2,18,16,540],[2,18,17,true],[2,18,18,\"America/Sao_Paulo\"],[2,18,19,[{\"id\":\"nightly-report\",\"minute\":120,\"hue\":\"blue\",\"label\":\"nightly-report\"},{\"id\":\"backup\",\"minute\":120,\"hue\":\"purple\",\"label\":\"backup\"},{\"id\":\"digest\",\"minute\":1080,\"state\":\"failed\"}]],[2,18,20,240],[2,18,2,262176],[2,18,3,\"dial\"],[3,3,0,14,18],[1,19,83],[2,19,16,[\"Today\",\"Tomorrow\"]],[2,19,17,[\"00\",\"\",\"04\",\"\",\"08\",\"\"]],[2,19,18,[{\"r\":0,\"c\":1,\"dots\":[\"blue\",\"teal\"],\"tone\":\"warning\",\"label\":\"Today 02:00, 2 schedules\"},{\"r\":0,\"c\":4,\"dots\":[\"amber\"],\"dim\":true},{\"r\":1,\"c\":5,\"level\":0.5}]],[2,19,20,[\"18 Dec\",\"19 Dec\"]],[2,19,21,4],[2,19,2,32],[2,19,3,\"week\"],[3,3,0,15,19],[1,20,10],[2,20,3,\"last\"],[3,3,0,16,20],[3,2,0,0,3],[3,1,0,0,2],[7,1,1]]",
+    "[[2,20,16,\"bar ended\"]]",
+    "[[2,9,16,15],[2,9,21,\"15 s\"]]",
+    "[[2,9,16,25],[2,9,21,\"25 s\"]]",
+    "[[2,20,16,\"jitter 25\"]]",
+    "[[2,10,16,0.25]]",
+    "[[2,12,17,\"time\"]]",
+    "[[2,12,16,[\"Every\",{\"id\":\"days\",\"text\":\"weekday\",\"label\":\"days\"},\"at\",{\"id\":\"time\",\"text\":\"09:30\",\"label\":\"time\"},\", São Paulo time.\"]],[2,13,16,\"09:30\"]]",
+    "[[2,16,22,\"nightly-report\"],[2,20,16,\"timeline nightly-report r1\"]]",
+    "[[2,16,22,\"sync-orders\"],[2,20,16,\"timeline sync-orders null\"]]",
+    "[[2,18,16,570]]",
+    "[[2,20,16,\"dial backup\"]]",
+    "[[2,19,19,[1,3]]]"
+  ],
+  "order": [
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm"
+  ],
+  "tree": {
+    "1": {
+      "type": "Page",
+      "id": 1,
+      "props": {
+        "title": "Time"
+      },
+      "slots": {
+        "body": [
+          {
+            "type": "Scroll",
+            "id": 2,
+            "props": {
+              "weight": 1
+            },
+            "slots": {
+              "children": [
+                {
+                  "type": "Column",
+                  "id": 3,
+                  "props": {
+                    "padding": 16,
+                    "gap": 16
+                  },
+                  "slots": {
+                    "children": [
+                      {
+                        "type": "Countdown",
+                        "id": 4,
+                        "props": {
+                          "testTag": "ring",
+                          "until": 1797604152000,
+                          "from": 1797603252000,
+                          "kind": "ring",
+                          "hue": "blue",
+                          "size": 160,
+                          "role": "display"
+                        }
+                      },
+                      {
+                        "type": "Countdown",
+                        "id": 5,
+                        "props": {
+                          "testTag": "digits",
+                          "until": 1797607680000,
+                          "role": "heading",
+                          "tone": "warning"
+                        }
+                      },
+                      {
+                        "type": "Countdown",
+                        "id": 6,
+                        "props": {
+                          "testTag": "words",
+                          "until": 1797863160000,
+                          "kind": "text",
+                          "role": "small"
+                        }
+                      },
+                      {
+                        "type": "Countdown",
+                        "id": 7,
+                        "props": {
+                          "events": ["end"],
+                          "testTag": "bar",
+                          "until": 1797603968000,
+                          "from": 1797603958000,
+                          "kind": "bar"
+                        }
+                      },
+                      {
+                        "type": "Countdown",
+                        "id": 8,
+                        "props": {
+                          "events": ["end"],
+                          "testTag": "late",
+                          "until": 1797603900000
+                        }
+                      },
+                      {
+                        "type": "Slider",
+                        "id": 9,
+                        "props": {
+                          "events": ["change", "commit"],
+                          "testTag": "jitter",
+                          "a11yLabel": "Jitter",
+                          "value": 25,
+                          "max": 60,
+                          "step": 5,
+                          "marks": [0, 30, 60],
+                          "label": "25 s",
+                          "hue": "teal"
+                        }
+                      },
+                      {
+                        "type": "Slider",
+                        "id": 10,
+                        "props": {
+                          "events": ["change", "commit"],
+                          "testTag": "stubborn",
+                          "value": 0.25,
+                          "max": 1
+                        }
+                      },
+                      {
+                        "type": "Slider",
+                        "id": 11,
+                        "props": {
+                          "testTag": "off",
+                          "value": 40,
+                          "enabled": false
+                        }
+                      },
+                      {
+                        "type": "Sentence",
+                        "id": 12,
+                        "props": {
+                          "events": ["select"],
+                          "testTag": "sentence",
+                          "parts": [
+                            "Every",
+                            {
+                              "id": "days",
+                              "text": "weekday",
+                              "label": "days"
+                            },
+                            "at",
+                            {
+                              "id": "time",
+                              "text": "09:30",
+                              "label": "time"
+                            },
+                            ", São Paulo time."
+                          ],
+                          "active": "time"
+                        }
+                      },
+                      {
+                        "type": "TimePicker",
+                        "id": 13,
+                        "props": {
+                          "events": ["change"],
+                          "testTag": "time",
+                          "value": "09:30",
+                          "step": 15
+                        }
+                      },
+                      {
+                        "type": "TimePicker",
+                        "id": 14,
+                        "props": {
+                          "events": ["change"],
+                          "testTag": "date",
+                          "value": "2026-12-18",
+                          "kind": "date",
+                          "min": "2026-12-18",
+                          "max": "2027-12-31"
+                        }
+                      },
+                      {
+                        "type": "TimePicker",
+                        "id": 15,
+                        "props": {
+                          "events": ["change"],
+                          "testTag": "moment",
+                          "kind": "datetime"
+                        }
+                      },
+                      {
+                        "type": "Timeline",
+                        "id": 16,
+                        "props": {
+                          "events": ["select"],
+                          "testTag": "timeline",
+                          "from": 1797560760000,
+                          "to": 1797647160000,
+                          "now": true,
+                          "zone": "America/Sao_Paulo",
+                          "tracks": [
+                            {
+                              "id": "nightly-report",
+                              "label": "nightly-report",
+                              "detail": "every day at 02:00",
+                              "hue": "blue",
+                              "marks": [
+                                {
+                                  "id": "r1",
+                                  "at": 1797570000000,
+                                  "for": 240000
+                                },
+                                {
+                                  "id": "r2",
+                                  "at": 1797652800000
+                                }
+                              ]
+                            },
+                            {
+                              "id": "sync-orders",
+                              "label": "sync-orders",
+                              "detail": "every 5 min",
+                              "hue": "teal",
+                              "band": {
+                                "every": 300000
+                              },
+                              "marks": [
+                                {
+                                  "id": "f1",
+                                  "at": 1797599760000,
+                                  "for": 20000,
+                                  "state": "failed"
+                                },
+                                {
+                                  "id": "run",
+                                  "at": 1797603920000,
+                                  "state": "running"
+                                },
+                                {
+                                  "at": 1797593160000,
+                                  "state": "missed"
+                                }
+                              ]
+                            },
+                            {
+                              "id": "invoices",
+                              "label": "invoices",
+                              "hue": "amber",
+                              "marks": [],
+                              "note": "Next Mon 08:00"
+                            }
+                          ],
+                          "highlights": [
+                            {
+                              "at": 1797606000000,
+                              "for": 300000,
+                              "tone": "warning",
+                              "label": "two start together"
+                            }
+                          ],
+                          "selected": "sync-orders"
+                        }
+                      },
+                      {
+                        "type": "Timeline",
+                        "id": 17,
+                        "props": {
+                          "testTag": "dense",
+                          "tracks": [
+                            {
+                              "id": "a",
+                              "label": "a",
+                              "marks": []
+                            }
+                          ],
+                          "dense": true,
+                          "labelWidth": 64
+                        }
+                      },
+                      {
+                        "type": "Dial",
+                        "id": 18,
+                        "props": {
+                          "events": ["select", "commit"],
+                          "testTag": "dial",
+                          "value": 570,
+                          "now": true,
+                          "zone": "America/Sao_Paulo",
+                          "marks": [
+                            {
+                              "id": "nightly-report",
+                              "minute": 120,
+                              "hue": "blue",
+                              "label": "nightly-report"
+                            },
+                            {
+                              "id": "backup",
+                              "minute": 120,
+                              "hue": "purple",
+                              "label": "backup"
+                            },
+                            {
+                              "id": "digest",
+                              "minute": 1080,
+                              "state": "failed"
+                            }
+                          ],
+                          "size": 240
+                        }
+                      },
+                      {
+                        "type": "HeatGrid",
+                        "id": 19,
+                        "props": {
+                          "events": ["select"],
+                          "testTag": "week",
+                          "rows": ["Today", "Tomorrow"],
+                          "columns": ["00", "", "04", "", "08", ""],
+                          "cells": [
+                            {
+                              "r": 0,
+                              "c": 1,
+                              "dots": ["blue", "teal"],
+                              "tone": "warning",
+                              "label": "Today 02:00, 2 schedules"
+                            },
+                            {
+                              "r": 0,
+                              "c": 4,
+                              "dots": ["amber"],
+                              "dim": true
+                            },
+                            {
+                              "r": 1,
+                              "c": 5,
+                              "level": 0.5
+                            }
+                          ],
+                          "selected": [1, 3],
+                          "details": ["18 Dec", "19 Dec"],
+                          "hue": "green"
+                        }
+                      },
+                      {
+                        "type": "Text",
+                        "id": 20,
+                        "props": {
+                          "testTag": "last",
+                          "text": "dial backup"
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}

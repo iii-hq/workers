@@ -1,0 +1,66 @@
+{
+  "description": "Give the desktop the shape of the screen of the person who has the wheel, so that it fills it: the answer is the size it took, at least 784 on the shorter side. Without width and height it takes its own size again, as it does by itself once they give the wheel back or their hold ends. A desktop that keeps its size answers `resized: false`. For people, not agents.",
+  "function_id": "computer::resize",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "height": {
+        "default": null,
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "holder": {
+        "description": "The word its holder said to computer::sessions::hold.",
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "width": {
+        "default": null,
+        "description": "The room the picture has on the person's screen, in points. Leave both out to give the desktop its own size again.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "holder",
+      "session_id"
+    ],
+    "title": "ResizeInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "height": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "resized": {
+        "description": "False when this desktop keeps its size.",
+        "type": "boolean"
+      },
+      "width": {
+        "description": "The size of the desktop now.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "height",
+      "resized",
+      "width"
+    ],
+    "title": "ResizeOutput",
+    "type": "object"
+  }
+}

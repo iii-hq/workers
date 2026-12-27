@@ -325,9 +325,10 @@ export const ObserverAddedWidget: Story = {
   args: { message: harnessObserveState },
 }
 
-/** The agent describes its observe in its own words ("Arming the wake …");
- *  the row still reads "Observing <function>", and a paged placeholder with
- *  no arguments yet reads the intent out of that description. */
+/** The agent describes its observe in its own words — here legacy model
+ *  prose ("Arming the wake …"), kept as an intentional fixture; the row still
+ *  reads "Observing <function>", and a paged placeholder with no arguments
+ *  yet normalises the intent out of that description. */
 export const ObserverDescribedByAgent: Story = {
   name: 'observer described by the agent',
   render: () => (

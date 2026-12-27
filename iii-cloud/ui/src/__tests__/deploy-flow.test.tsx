@@ -86,7 +86,12 @@ describe('one screen, no step rail', () => {
     await click(btn('Check'))
     expect(lastCall(h.calls)).toEqual({
       id: 'iii-cloud::check',
-      payload: { run: true, from_page: true, manifest: 'api/worker-compose-prod.yaml' },
+      payload: {
+        expected_environment_id: DEV.id,
+        run: true,
+        from_page: true,
+        manifest: 'api/worker-compose-prod.yaml',
+      },
     })
   })
 
@@ -215,6 +220,7 @@ describe('Change', () => {
       from: 'checkout',
     })
     expect(calls[1].payload).toEqual({
+      expected_environment_id: DEV.id,
       run: true,
       from_page: true,
       manifest: 'api/worker-compose.staging.yaml',

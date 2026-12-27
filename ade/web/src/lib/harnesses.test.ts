@@ -277,6 +277,23 @@ describe('the harness catalogue (chat harnesses M2)', () => {
     await refreshHarnessCatalog()
     expect(getHarnessCatalog().harnesses).toHaveLength(5)
   })
+
+  it('shares the read in flight, or with `fresh` reads again after it', async () => {
+    let answer: (value: unknown) => void = () => undefined
+    mocks.call.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+    const first = refreshHarnessCatalog()
+    expect(refreshHarnessCatalog()).toBe(first)
+    mocks.call.mockResolvedValueOnce({ ...LIST, default: 'alpha' })
+    const fresh = refreshHarnessCatalog(true)
+    answer(LIST)
+    expect((await first).default).toBe('iii')
+    expect((await fresh).default).toBe('alpha')
+    expect(mocks.call).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe('switching a started chat', () => {

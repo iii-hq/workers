@@ -1,0 +1,86 @@
+{
+  "description": "The bytes of a screen's picture at a width, of its page whole, or of an export, in parts of at most 786432. The iii app calls it with the payloads the other answers carry; to see a screen there is canvas::look.",
+  "function_id": "canvas::file",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "Exactly what a `payload` of this worker's answers has, and which part.",
+    "properties": {
+      "canvas_id": {
+        "type": "string"
+      },
+      "export": {
+        "default": null,
+        "description": "A file canvas::export made.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "length": {
+        "default": null,
+        "description": "786432 at most.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "offset": {
+        "default": 0,
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "version": {
+        "default": null,
+        "description": "A screen as it was at one moment.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "width": {
+        "default": null,
+        "description": "Pixels: its picture that wide. Missing: the page whole, or the picture a still screen is.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "canvas_id"
+    ],
+    "title": "FileRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "data": {
+        "description": "base64.",
+        "type": "string"
+      },
+      "mime": {
+        "type": "string"
+      },
+      "size": {
+        "description": "Bytes in the whole file.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "data",
+      "mime",
+      "size"
+    ],
+    "title": "FileResponse",
+    "type": "object"
+  }
+}

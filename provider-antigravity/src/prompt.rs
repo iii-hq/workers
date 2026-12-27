@@ -116,6 +116,11 @@ fn render_blocks(blocks: &[ContentBlock], images: &mut Vec<PromptBlock>) -> Vec<
             ContentBlock::File { name, .. } => {
                 parts.push(one_line(format!("[file omitted: {name}]")));
             }
+            // Refused before mapping (`provider_scaffold::inputs::undeclared_media`):
+            // this build declares none of these.
+            ContentBlock::Audio { .. } => parts.push("[audio omitted]".into()),
+            ContentBlock::Video { .. } => parts.push("[video omitted]".into()),
+            ContentBlock::Document { .. } => parts.push("[document omitted]".into()),
             ContentBlock::FunctionCall {
                 id,
                 function_id,

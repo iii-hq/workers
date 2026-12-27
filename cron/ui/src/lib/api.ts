@@ -3,11 +3,11 @@ import type { Host } from '@iii-dev/console-ui'
 /** The function every schedule observes; its args are `{ expression }`. */
 export const ON_TICK_FN = 'cron::on-tick'
 
-/** The harness's own observer target: observers that wake a session. */
+/** The harness's own observer target: observers that notify a session. */
 const HARNESS_DELIVER_FN = 'harness::observer::deliver'
 
 export interface SessionCronTask {
-  /** The session a fire wakes. Every schedule the page creates gets its own,
+  /** The session a fire notifies. Every schedule the page creates gets its own,
       so a routine never lands in whatever chat happened to be open. */
   sessionId: string
   sessionTitle?: string

@@ -171,6 +171,7 @@ pub fn enrich(id: &str) -> Model {
             thinking_budgets: None,
             pricing: Some(meta.pricing),
             speeds: None,
+            inputs: None,
             speech: None,
         },
         None => Model {
@@ -191,6 +192,7 @@ pub fn enrich(id: &str) -> Model {
             thinking_budgets: None,
             pricing: None,
             speeds: None,
+            inputs: None,
             speech: None,
         },
     }

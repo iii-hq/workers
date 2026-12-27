@@ -1,5 +1,5 @@
 {
-  "description": "Take a Claude Code account off the list. Not the default account, the global one, nor one a switch waits to make global. Claude Code panes on its folder keep running. A sign-in of it from the app stops. With delete_files, its folder (sign-in, history of its own) is deleted too, never what its links point at; refused while Claude Code runs on it (a pane, or a sign-in until its Claude Code is gone).",
+  "description": "Take a Claude Code account off the list. Not the built-in account (`default`), the global one, nor one a switch waits to make global. Claude Code panes on its folder keep running. A sign-in of it from the app stops. With delete_files, its folder (sign-in, history of its own) is deleted too, never what its links point at; refused while Claude Code runs on it (a pane, or a sign-in until its Claude Code is gone). With only_if_signed_out (for a caller that cleans up without asking anybody), an account that holds a sign-in stays whatever delete_files says; the error is then one JSON object `{code, message}`: `signed_in`, `signing_in` (a sign-in of it runs, or its Claude Code is still there; or one on ~/.claude, which may be for any account) or `unreadable` (nothing tells whether it holds one). The other refusals stay sentences.",
   "function_id": "tmux::accounts::remove",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -11,6 +11,11 @@
       "delete_files": {
         "default": false,
         "description": "Delete its folder too (default false: the folder stays where it was).",
+        "type": "boolean"
+      },
+      "only_if_signed_out": {
+        "default": false,
+        "description": "Remove it only if it holds no sign-in (default false), decided while nothing can sign it in: an account that holds one, or may, stays, and the error is one JSON object `{code, message}`.",
         "type": "boolean"
       }
     },

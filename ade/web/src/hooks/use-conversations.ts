@@ -1497,6 +1497,7 @@ export function applyConversationStatusEvent(
   return {
     ...conversation,
     status: event.status,
+    awaitedTurn: undefined,
     statusReason: event.status_reason,
     serverMetaUpdatedAt: Math.max(
       conversation.serverMetaUpdatedAt ?? -Infinity,
@@ -1512,6 +1513,8 @@ export function applyConversationStatusEvent(
   }
 }
 
+const EMPTY_MODEL_SET: ReadonlySet<string> = new Set()
+
 export function applyCatalogModelFallback(
   conversations: Conversation[],
   validModels: ReadonlySet<string>,
@@ -1523,12 +1526,18 @@ export function applyCatalogModelFallback(
       follow it, so one seated on a fallback while the person's last model
       was still loading moves back once that model is offered again. */
   draftModel: ModelId | null = null,
+  /** The person's picked model when this page saw it offered and the
+      catalog lacks it now: its provider is restarting or reconnecting, not
+      gone. A draft on it keeps it (the picker marks it unavailable) instead
+      of hopping to another provider and back. */
+  missingNow: ReadonlySet<string> = EMPTY_MODEL_SET,
 ): Conversation[] {
   let changed = false
   const next = conversations.map((c) => {
     // The list is iii's, and another harness's models are never in it.
     // Foreign drafts get their model from ChatView's starting-model effect.
     if (c.harness && c.harness !== DEFAULT_HARNESS_ID) return c
+    if (c.model && missingNow.has(c.model)) return c
     if (
       draftModel &&
       validModels.has(draftModel) &&
@@ -1558,11 +1567,14 @@ export function applyCatalogModelFallback(
     // the send path can surface the real resolution error; silently swapping
     // in the first catalog model would run the profile on the wrong model.
     if (c.agentProfile?.model) return c
-    // A discovered session (sub-agent, other-surface) with no model choice
-    // must stay null — inventing one here would misreport the model the
-    // session actually runs; the chat view derives it from the transcript.
-    // Only console drafts get the catalog default.
-    if (!c.model && !c.draft) return c
+    // A sent chat keeps its model even while the catalog lacks it: a
+    // provider that is restarting (or whose key is being re-entered) drops
+    // out of the list for a moment, and moving the chat to the fallback then
+    // switched its next turn to another provider and account without a word.
+    // A model that is really gone fails on send, where the person picks one.
+    // A discovered session with no model stays null too: the chat view reads
+    // it from the transcript. Only console drafts get the catalog default.
+    if (!c.draft) return c
     changed = true
     return { ...c, model: fallbackModel }
   })
@@ -1696,6 +1708,7 @@ export function mergeConversationMeta(
   if (statusIsStale) {
     merged.status = existing.status
     merged.statusReason = existing.statusReason
+    merged.awaitedTurn = existing.awaitedTurn
     merged.serverStatusUpdatedAt = existing.serverStatusUpdatedAt
   }
   return reconcileLegacySkillMigration(existing, merged)
@@ -1803,11 +1816,36 @@ export function appendMessageToConversation(
   if (startsTurn) {
     next.status = 'working'
     next.statusReason = undefined
+    const { status, statusReason } = c.awaitedTurn ?? c
+    next.awaitedTurn = { messageId: message.id, status, statusReason }
   }
   if (!c.titleManual && startsTurn && hasNoAsk(c)) {
     next.title = deriveTitle(message.content)
   }
   return next
+}
+
+/** See `ConversationsApi.settleUnsentMessage`. A turn the server has reported
+ *  since, or that a later message waits for, stays as it is. */
+export function withoutUnsentMessage(
+  c: Conversation,
+  messageId: string,
+  { keepRow }: { keepRow: boolean },
+): Conversation {
+  const awaited = c.awaitedTurn?.messageId === messageId ? c.awaitedTurn : null
+  return {
+    ...c,
+    messages: keepRow
+      ? c.messages
+      : c.messages.filter((m) => m.id !== messageId),
+    ...(awaited
+      ? {
+          status: awaited.status,
+          statusReason: awaited.statusReason,
+          awaitedTurn: undefined,
+        }
+      : {}),
+  }
 }
 
 export interface ConversationsApi {
@@ -1903,6 +1941,15 @@ export interface ConversationsApi {
   chooseNoProject: (id: string) => void
   appendMessage: (id: string, message: Message) => void
   updateMessage: (id: string, messageId: string, patch: MessagePatch) => void
+  /**
+   * This message's send failed: the chat stops waiting for its turn, and its
+   * row leaves the thread unless the message may have arrived (`keepRow`).
+   */
+  settleUnsentMessage: (
+    id: string,
+    messageId: string,
+    options: { keepRow: boolean },
+  ) => void
   compactConversation: (id: string, marker: Message) => void
   /**
    * Fetch the page of history above the loaded window and put it in front.
@@ -2433,6 +2480,9 @@ export function useConversations(
   }, [])
   const [activeId, setActiveId] = useState<string | null>(() => loadActiveId())
   const interimModelRef = useRef<ModelId | null>(null)
+  // Every model this page has seen offered: one missing from a later read
+  // belongs to a provider that is restarting, not one that is gone.
+  const offeredModelsRef = useRef(new Set<ModelId>())
   const [connectionState, setConnectionState] = useState<IIIConnectionState>(
     serverEnabled ? 'connecting' : 'connected',
   )
@@ -3719,6 +3769,14 @@ export function useConversations(
     interimModelRef.current = preferred ? null : fallback
     const last = loadLastModel()
     const draftModel = last && valid.has(last) ? last : fallback
+    for (const key of keys) offeredModelsRef.current.add(key)
+    // Only the person's own pick waits out its provider's restart (picking
+    // saves it as the last model); a draft the page seated on a fallback
+    // follows the catalog back to that pick.
+    const missingNow: ReadonlySet<string> =
+      last && offeredModelsRef.current.has(last) && !valid.has(last)
+        ? new Set([last])
+        : new Set()
     setConversations((prev) => {
       return applyCatalogModelFallback(
         prev,
@@ -3726,6 +3784,7 @@ export function useConversations(
         fallback,
         interim,
         draftModel,
+        missingNow,
       )
     })
     // The person's last model is kept even when this read lacks it (a
@@ -4382,6 +4441,7 @@ export function useConversations(
             !heading ||
             !current ||
             current.titleManual ||
+            current.titleBy === 'agent' ||
             current.title !== derived ||
             heading === derived
           )
@@ -4430,6 +4490,12 @@ export function useConversations(
         ),
         updatedAt: Date.now(),
       })),
+    [patchConversation],
+  )
+
+  const settleUnsentMessage = useCallback(
+    (id: string, messageId: string, options: { keepRow: boolean }) =>
+      patchConversation(id, (c) => withoutUnsentMessage(c, messageId, options)),
     [patchConversation],
   )
 
@@ -4610,6 +4676,9 @@ export function useConversations(
         : titleHint
           ? deriveTitle(titleHint)
           : conv.title
+      const harness = getChatCapabilities().harnesses
+        ? (conv.harness ?? getHarnessCatalog().default)
+        : DEFAULT_HARNESS_ID
       try {
         const projectId = getChatCapabilities().projects
           ? newSessionProjectId(conv, getChatProjectsState().projects)
@@ -4619,6 +4688,11 @@ export function useConversations(
           title,
           metadata: {
             ...metadataFor(conv),
+            // Another harness's agent names its own conversations: this title
+            // only holds the place until it does (`harness::agent-named`).
+            ...(harness !== DEFAULT_HARNESS_ID && !conv.titleManual
+              ? { title_by: 'client' }
+              : {}),
             ...(projectId ? { project_id: projectId } : {}),
           },
           // A chat someone starts here is a user session; automations and
@@ -4626,9 +4700,7 @@ export function useConversations(
           kind: 'user',
           // The harness the person picked (or the default), recorded by the
           // one that creates the session (chat harnesses D14).
-          ...(getChatCapabilities().harnesses
-            ? { harness: conv.harness ?? getHarnessCatalog().default }
-            : {}),
+          ...(getChatCapabilities().harnesses ? { harness } : {}),
         })
         // The chat the person started last is what the next one starts on,
         // so a provider they chose sticks instead of falling back to a default.
@@ -4925,6 +4997,7 @@ export function useConversations(
     chooseNoProject,
     appendMessage,
     updateMessage,
+    settleUnsentMessage,
     compactConversation,
     loadOlderMessages,
     loadActivityEntries,

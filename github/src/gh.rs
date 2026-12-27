@@ -176,6 +176,10 @@ fn build_command(cfg: &Config, token: &Token, args: &[String], stdin: bool) -> C
     // (ambient `gh auth login` state or an already-exported GH_TOKEN).
     if let Token::Value(value) = token {
         cmd.env("GH_TOKEN", value);
+        // gh takes GH_TOKEN for github.com and its subdomains of ghe.com alone.
+        if cfg.pinned {
+            cmd.env("GH_ENTERPRISE_TOKEN", value);
+        }
     }
     // stdin is piped when the caller supplied bytes (the spawn site writes them
     // then closes the pipe so the child sees EOF); otherwise /dev/null so a
@@ -330,6 +334,15 @@ mod tests {
             .unwrap();
         assert_eq!(out.stdout, "ping");
         assert_eq!(out.exit_code, Some(0));
+    }
+
+    /// A call names `owner/name`; which host that is on, `GH_HOST` of the
+    /// worker's environment says to gh itself.
+    #[test]
+    fn gh_host_of_the_worker_is_left_to_gh() {
+        let cmd = build_command(&cfg_for("gh"), &Token::Ambient, &["repo".into()], false);
+        let touched: Vec<_> = cmd.as_std().get_envs().map(|(name, _)| name).collect();
+        assert_eq!(touched, ["GH_NO_UPDATE_NOTIFIER", "GH_PROMPT_DISABLED"]);
     }
 
     #[tokio::test]

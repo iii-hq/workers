@@ -12,6 +12,10 @@ use crate::configuration::{ConfigCell, StoreCell};
 use crate::events::Emitter;
 use crate::store::Store;
 
+/// Each router lookup of [`Deps::capture_config`]: the pre-generate hook waits
+/// for it inside a 3 s harness timeout.
+const HELD_TIMEOUT_MS: u64 = 500;
+
 #[derive(Clone)]
 pub struct Deps {
     pub hook_binding: Arc<crate::hook_binding::HookBinding>,
@@ -31,6 +35,24 @@ impl Deps {
 
     pub async fn config(&self) -> Arc<WorkerConfig> {
         self.config.read().await.clone()
+    }
+
+    /// The configuration as capture reads it: extraction is off while
+    /// local-only mode holds it back (no chat model runs on this machine), so
+    /// a turn finished meanwhile is stepped past and never sent later. A
+    /// router that does not answer holds nothing: the pass fails and retries.
+    pub async fn capture_config(&self) -> Arc<WorkerConfig> {
+        let cfg = self.config().await;
+        if !(cfg.local_only && cfg.extraction_enabled) {
+            return cfg;
+        }
+        match crate::extract::resolve_model(&self.iii, &cfg, HELD_TIMEOUT_MS).await {
+            Err(crate::extract::NoModel::Held(_)) => Arc::new(WorkerConfig {
+                extraction_enabled: false,
+                ..WorkerConfig::clone(&cfg)
+            }),
+            _ => cfg,
+        }
     }
 }
 

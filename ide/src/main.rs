@@ -509,7 +509,7 @@ async fn main() -> Result<()> {
     git_events::register_git_changed(&iii, watch_resolver.clone());
 
     // The background-job completion feed: observers name a job_id in their
-    // args and are woken once, without polling shell::status.
+    // args and are notified once, without polling shell::status.
     job_events::register_job_finished(&iii);
 
     // Durable per-session change history: harness hooks on shell/coder
@@ -573,7 +573,9 @@ fn register_workspace(iii: &iii_sdk::IIIClient, state: &AppState) {
                     let st = st.clone();
                     telemetry::record_call("shell::workspace::roots", async move {
                         let cfg = { st.runtime.read().await.config.clone() };
-                        Ok::<_, Error>(functions::workspace::workspace_roots(&cfg))
+                        functions::workspace::handle_roots(cfg)
+                            .await
+                            .map_err(Error::from)
                     })
                 },
             )
@@ -593,7 +595,8 @@ fn register_workspace(iii: &iii_sdk::IIIClient, state: &AppState) {
                     let st = st.clone();
                     telemetry::record_call("shell::workspace::validate", async move {
                         let cfg = { st.runtime.read().await.config.clone() };
-                        functions::workspace::validate_workspace_path(req, &cfg)
+                        functions::workspace::handle_validate(req, cfg)
+                            .await
                             .map_err(Error::from)
                     })
                 },
@@ -612,7 +615,9 @@ fn register_workspace(iii: &iii_sdk::IIIClient, state: &AppState) {
                 let st = st.clone();
                 telemetry::record_call("shell::workspace::list", async move {
                     let cfg = { st.runtime.read().await.config.clone() };
-                    functions::workspace::list_workspace_dirs(req, &cfg).map_err(Error::from)
+                    functions::workspace::handle_list(req, cfg)
+                        .await
+                        .map_err(Error::from)
                 })
             })
             .description(

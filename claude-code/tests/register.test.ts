@@ -134,7 +134,7 @@ describe('register', () => {
     });
 
     // And the outcome is PUBLISHED, so an orchestrator can observe
-    // `state::on-changed` for it and be woken instead of holding a call open.
+    // `state::on-changed` for it and be notified instead of holding a call open.
     await vi.waitFor(() => {
       const outcome = fake.state.get(`agent_tasks/${res.session_id}`) as
         | Record<string, unknown>
@@ -540,20 +540,20 @@ describe('turn settle through the registered functions', () => {
   });
 
   it('lands after the slot is released and the record is final', async () => {
-    // An observer woken by the settle starts the next turn at once.
+    // An observer that fires on the settle starts the next turn at once.
     const fake = await registeredWorker();
     queryMock.mockImplementation(scriptedQuery(fullTurn, { interrupted: false }) as never);
     const realCall = fake.iii.call.bind(fake.iii);
-    let woken: { next?: unknown; status?: unknown } | undefined;
+    let fired: { next?: unknown; status?: unknown } | undefined;
     (fake.iii as { call: unknown }).call = async (req: {
       function_id: string;
       payload: Record<string, unknown>;
     }) => {
       const out = await realCall(req as never);
-      if (!woken && req.function_id === 'state::set' && req.payload.scope === 'claude_turns') {
-        woken = {};
-        woken.status = await fake.registered.get('claude::status')?.({ session_id: 'next-1' });
-        woken.next = await fake.registered.get('claude::start')?.({
+      if (!fired && req.function_id === 'state::set' && req.payload.scope === 'claude_turns') {
+        fired = {};
+        fired.status = await fake.registered.get('claude::status')?.({ session_id: 'next-1' });
+        fired.next = await fake.registered.get('claude::start')?.({
           prompt: 'follow-up',
           session_id: 'next-1',
         });
@@ -561,8 +561,8 @@ describe('turn settle through the registered functions', () => {
       return out;
     };
     await fake.registered.get('claude::run')?.({ prompt: 'first', session_id: 'next-1' });
-    expect(woken?.status).toMatchObject({ live: false, record: { status: 'done' } });
-    expect(woken?.next).toMatchObject({ session_id: 'next-1', started: true });
+    expect(fired?.status).toMatchObject({ live: false, record: { status: 'done' } });
+    expect(fired?.next).toMatchObject({ session_id: 'next-1', started: true });
     await vi.waitFor(() => expect(settles(fake)).toHaveLength(2));
   });
 });

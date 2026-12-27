@@ -6,6 +6,10 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { PinnedModel } from '@/lib/pinned-models'
 import { ModelLibraryDialog } from './ModelLibraryDialog'
 
+const readSetting = vi.hoisted(() => vi.fn(async () => 'automatic'))
+vi.mock('@/lib/registry-search', () => ({
+  readRegistrySearch: readSetting,
+}))
 vi.mock('@/lib/workers-registry', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/workers-registry')>()),
   fetchRegistryProviders: async () => [
@@ -107,12 +111,22 @@ describe('ModelLibraryDialog', () => {
       expect(groups()).toEqual(['anthropic', 'github-copilot', 'openai'])
       search('opus')
       expect(modelRows()).toEqual(['anthropic::claude-opus-5'])
-      expect(groups()).toEqual(['anthropic'])
+      // Results are one list: no provider headings, each row names its own.
+      expect(groups()).toEqual([])
+      expect(
+        document.querySelector(
+          '[data-model-option="anthropic::claude-opus-5"] [data-model-provider]',
+        )?.textContent,
+      ).toBe('Anthropic')
       search('copilot gpt')
       expect(modelRows()).toEqual(['github-copilot::gpt-4.1'])
-      // A provider still to configure matches by its name.
+      // A provider still to configure matches by its name, as one row.
       search('openai')
-      expect(groups()).toEqual(['openai'])
+      expect(
+        [...document.querySelectorAll('[data-configure-provider]')].map((el) =>
+          el.getAttribute('data-configure-provider'),
+        ),
+      ).toEqual(['openai'])
       search('nothing-like-this')
       await act(async () => {})
       expect(modelRows()).toEqual([])
@@ -121,6 +135,28 @@ describe('ModelLibraryDialog', () => {
       )
     } finally {
       view.cleanup()
+    }
+  })
+
+  it('keeps a deliberate lookup when the model query is cleared and retyped', async () => {
+    readSetting.mockResolvedValue('disabled')
+    const view = render([])
+    try {
+      search('deep')
+      await act(async () => {})
+      const once = [...document.querySelectorAll('button')].find(
+        (button) => button.textContent === 'Search registry once',
+      )
+      await act(async () => once?.click())
+      search('')
+      search('deepseek')
+      await act(async () => {})
+      expect(
+        document.querySelector('[data-registry-provider="provider-deepseek"]'),
+      ).not.toBeNull()
+    } finally {
+      view.cleanup()
+      readSetting.mockResolvedValue('automatic')
     }
   })
 

@@ -19,14 +19,14 @@ describe('idState', () => {
 })
 
 describe('classifyAttachFailure', () => {
-  it('reads an execution the service could not find', () => {
+  it('reads an execution the worker could not find', () => {
     const failure = classifyAttachFailure(
       'dependency error: E2E execution exe_9 could not be read: execution not found',
     )
     expect(failure).toMatchObject({ kind: 'not_found', ids: ['exe_9'] })
   })
 
-  it('reads the backend wording of a missing execution as not found, not as a service that is down', () => {
+  it('reads the backend wording of a missing execution as not found, not as a worker that is down', () => {
     // `call()` always prefixes the function id, so the reason names e2e::dashboard::execution-get.
     const failure = classifyAttachFailure(
       'dependency error: E2E execution exe_9 could not be read: dependency error: e2e::dashboard::execution-get failed: remote error (NOT_FOUND): execution exe_9 not found',
@@ -34,7 +34,7 @@ describe('classifyAttachFailure', () => {
     expect(failure).toMatchObject({ kind: 'not_found', ids: ['exe_9'] })
   })
 
-  it('reads a service that is not there as unavailable, never as a missing id', () => {
+  it('reads a worker that is not there as unavailable, never as a missing id', () => {
     for (const reason of [
       'function not found: e2e::dashboard::execution-get',
       'dependency error: e2e::dashboard::execution-get failed: remote error (function_not_found): not registered',
@@ -74,7 +74,7 @@ describe('classifyAttachFailure', () => {
     expect(both).toMatchObject({ kind: 'not_found', fields: ['baseline', 'candidate'] })
   })
 
-  it('reads e2e_unavailable as a service that is down, ahead of any wording', () => {
+  it('reads e2e_unavailable as a worker that is down, ahead of any wording', () => {
     expect(classifyAttachFailure('dependency error: e2e_unavailable: no answer in 10000 ms').kind).toBe('unavailable')
     // A reason that would read as a missing execution by wording alone.
     expect(
@@ -111,7 +111,7 @@ describe('primaryAction', () => {
     })
   })
 
-  it('offers Try again when the service or the call failed, never when an id is missing', () => {
+  it('offers Try again when the worker or the call failed, never when an id is missing', () => {
     const down = classifyAttachFailure('the E2E worker is unavailable')
     const missing = classifyAttachFailure('E2E execution exe_9 could not be read: execution not found')
     expect(primaryAction({ phase: 'failed', failure: down }, 'ready')).toEqual({ kind: 'retry', enabled: true })

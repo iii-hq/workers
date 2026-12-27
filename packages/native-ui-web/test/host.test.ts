@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { WebHost } from '../src/host/host'
+import { HOST_CATALOG, WebHost } from '../src/host/host'
+import type { VmFactory } from '../src/host/vm'
 import { bundleOf, createInlineVm, settle } from './helpers'
 
 const COUNTER = `
@@ -41,7 +42,7 @@ describe('WebHost', () => {
     const first = JSON.parse(host.wire.find((w) => w.dir === 'toVm')!.text)
     expect(first[0][0]).toBe(1)
     expect(first[0][1].env.platform).toBe('web')
-    expect(first[0][1].catalog).toBe(4)
+    expect(first[0][1].catalog).toBe(HOST_CATALOG)
     expect(first[1]).toEqual([6, 1, 'root', {}])
     const root = host.tree.view(state.roots.get(1)!)!
     expect(root.type).toBe('Page')
@@ -49,6 +50,34 @@ describe('WebHost', () => {
     await settle()
     const text = [...host.tree.nodes.values()].find((n) => n.type === 10)!
     expect(text.props.get(16)).toBe('Count 1')
+    host.dispose()
+  })
+
+  it('refuses a question while no page is open, as when the script asks it as it loads', async () => {
+    const asking = "iii.ui.confirm({ title: 'Go on?' }).catch((e) => console.warn(e.code))\ndefineApp({"
+    const host = await start(COUNTER.replace('import {', 'import { iii,').replace('defineApp({', asking))
+    expect(host.getState().dialog).toBeNull()
+    expect(host.getState().deck).toHaveLength(1)
+    expect(host.logs.filter((l) => l.level === 'warn').map((l) => l.text)).toEqual(['forbidden'])
+    host.dispose()
+  })
+
+  it('fails to load an app of a newer catalogue, as an older iii app does', async () => {
+    const bundle = await bundleOf(COUNTER.replace('defineApp({', 'defineApp({ catalog: 7,'))
+    const vm: VmFactory = (source, onMessage, options) =>
+      createInlineVm(
+        source,
+        (m) => onMessage(m.t === 'send' ? { ...m, text: m.text.replace('"catalog":7', '"catalog":8') } : m),
+        options,
+      )
+    const host = new WebHost({ bundle, ns: 'test', vm, watchdogMs: 0 })
+    host.start()
+    await settle()
+    expect(host.getState().failure).toEqual({
+      kind: 'catalog',
+      message: 'Needs a newer iii app: the bundle needs catalogue 8',
+    })
+    expect(host.wire.filter((w) => w.dir === 'toVm')).toEqual([])
     host.dispose()
   })
 })

@@ -28,7 +28,7 @@ others don't.
 
 | | What it does | When you reach for it |
 |---|---|---|
-| **MCP server** (`iii-mcp`) | Exposes iii functions as **tools** to an external agent | You're already running Claude Code / Cursor / etc. and want to give it iii tools |
+| **MCP server** (`iii-mcp`) | Exposes iii functions as **tools** to an external agent | You're already running Claude Code / Cursor / etc. and want to give it iii functions |
 | **Skill bundles** | Curated prompts + tools loaded into an agent host | You're inside a skill-aware host (Claude Code, Cursor) and want a preset toolset |
 | **Agent workers** (`claude-code`, `pi`, `codex`, `opencode`, `cursor`, …) | The brain itself — `claude::run`, `pi::run`, … run an agent turn and execute its tools | You're calling iii from your own code (`iii.call({ function_id: "claude::run", … })`) or backend automation |
 | **`iii-acp` (this worker)** | Editor → iii. Translates ACP `session/*` JSON-RPC into the agent brain contract; turns the frames of the brain worker's `<namespace>::on-agent-event` function into ACP `session/update` notifications | You want iii to **be** the agent in an editor users already opened today |

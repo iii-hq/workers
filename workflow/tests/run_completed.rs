@@ -652,7 +652,7 @@ async fn a_run_that_ends_while_its_observer_is_added_reaches_it_once() {
         let tick = TickRequest {
             run_id: run_id.clone(),
             step: running.step,
-            wake: false,
+            observer: false,
         };
         let run_id = run_id.clone();
         tasks.push(tokio::spawn(async move {
@@ -666,15 +666,15 @@ async fn a_run_that_ends_while_its_observer_is_added_reaches_it_once() {
                     .expect("the finalizing tick");
                 assert!(!ticked.skipped);
             };
-            // One-shot, like the harness wake: a plain observer can get the live
+            // One-shot, like an observer that notifies a session: a plain observer can get the live
             // event and the replay when it lands during the final tick.
-            let wake = observe(
+            let observed = observe(
                 &observer,
                 run(&run_id),
                 "test::race",
                 ObserverOptions::default().max_fires(1),
             );
-            let ((), handle) = tokio::join!(finalize, wake);
+            let ((), handle) = tokio::join!(finalize, observed);
             handle.expect("the run observer is accepted");
         }));
     }
@@ -1006,7 +1006,7 @@ async fn tick_and_read(deps: &Deps, runs: &Runs, run_id: &str) -> NodeCheckpoint
     let tick = TickRequest {
         run_id: run_id.into(),
         step: 3,
-        wake: false,
+        observer: false,
     };
     functions::tick::handle(deps, tick).await.expect("the tick");
     let stored = runs.lock().unwrap()[run_id]["nodes"]["a"].clone();
@@ -1323,7 +1323,7 @@ async fn budget_stack(url: &str) -> (IIIClient, Runs, Calls, Calls) {
         "harness::status",
         RegisterFunction::new(move |req: Value| {
             Ok::<_, Error>(if req["session_id"] == a {
-                json!({"status": "failed", "expects_wake": false,
+                json!({"status": "failed", "observing": false,
                        "result_error": "generation requires up to 600 tokens, but only 50 remain in the shared 1000-token budget",
                        "failure": {"code": "harness.budget_exceeded", "retryable": false}})
             } else {
@@ -1411,7 +1411,7 @@ async fn a_capped_run_sends_every_node_into_its_ledger_and_stops_at_it() {
             TickRequest {
                 run_id: run_id.into(),
                 step,
-                wake: false,
+                observer: false,
             },
         )
     };
@@ -1754,7 +1754,7 @@ async fn first_tick(deps: &Deps, run_id: &str) {
         TickRequest {
             run_id: run_id.into(),
             step: 0,
-            wake: false,
+            observer: false,
         },
     )
     .await

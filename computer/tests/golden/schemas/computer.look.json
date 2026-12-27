@@ -1,0 +1,77 @@
+{
+  "description": "Internal: the id of a picture of a computer's screen as it is now, for a screen that shows it (computer::journal::picture has the bytes). Taken anew only when the newest one is older than max_age_ms or something was done since. Read-only. Not an agent function: agents use computer::screenshot.",
+  "function_id": "computer::look",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "max_age_ms": {
+        "default": null,
+        "description": "The newest picture there is will do when it is at most this old (default 2000 ms) and nothing was done on the screen since.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "LookInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Picture": {
+        "description": "A picture of a screen. Its bytes come from `computer::journal::picture` while it is kept.",
+        "properties": {
+          "height": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "id": {
+            "description": "The same id is the same picture, always.",
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "width": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "height",
+          "id",
+          "timestamp",
+          "width"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "picture": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/Picture"
+          }
+        ],
+        "description": "Its bytes come from `computer::journal::picture`."
+      }
+    },
+    "required": [
+      "picture"
+    ],
+    "title": "LookOutput",
+    "type": "object"
+  }
+}

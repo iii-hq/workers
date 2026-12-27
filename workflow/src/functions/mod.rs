@@ -7,6 +7,7 @@ use std::sync::Arc;
 use crate::config::WorkerConfig;
 use crate::locks::WorkflowLocks;
 
+pub mod advance;
 pub mod control;
 pub mod inject_guidance;
 pub mod inject_result_contract;
@@ -21,7 +22,6 @@ pub mod submit;
 pub mod sweep;
 pub mod tick;
 pub mod validate_result;
-pub mod wake;
 
 pub type ConfigCell = Arc<tokio::sync::RwLock<Arc<WorkerConfig>>>;
 
@@ -45,12 +45,12 @@ impl Deps {
 }
 
 /// Best-effort `harness::stop` of a node's session tree, then disposal of the tree's
-/// observers: a stopped session parked on a wake still wakes on a delivery, while
-/// disposing its last wake after the stop ends it as cancelled with no new turn.
+/// observers: a stopped session that is still observing is notified on a delivery, while
+/// disposing its last observer after the stop ends it as cancelled with no new turn.
 /// Errors are only logged and never retried here. Only live checkpoints get a second
 /// pass, from `cascade_stop_running` in the finalizing tick after `workflow::stop`. A
 /// replaced (refire) or failed-out session whose stop or disposal fails keeps its
-/// observers, so it can still wake unless they expire.
+/// observers, so it can still be notified unless they expire.
 pub(crate) async fn harness_stop_session(deps: &Deps, session_id: &str, dispatch_timeout_ms: u64) {
     let iii = deps.iii.clone();
     let call = move |function_id: &'static str, payload: serde_json::Value| {
@@ -80,11 +80,11 @@ where
     F: Fn(&'static str, serde_json::Value) -> Fut,
     Fut: std::future::Future<Output = Result<serde_json::Value, Error>>,
 {
-    // Tree first: a session a finishing spawn adds later is not flagged by the stop, so disposing its wake starts a turn.
+    // Tree first: a session a finishing spawn adds later is not flagged by the stop, so disposing its observer starts a turn.
     let sessions = session_tree(session_id, call).await;
     let stop = serde_json::json!({ "session_id": session_id, "quiet_deadlines": true });
     if let Err(error) = call("harness::stop", stop).await {
-        // A wake disposed from a session the stop did not flag wakes it with a new turn.
+        // An observer disposed from a session the stop did not flag notifies it with a new turn.
         tracing::warn!(session_id, %error, "harness::stop failed; keeping its observers");
         return None;
     }
@@ -178,9 +178,11 @@ pub struct TickRequest {
     pub run_id: String,
     #[serde(default)]
     pub step: u64,
-    /// Sent by `workflow::wake`: runs even below the step floor.
-    #[serde(default)]
-    pub wake: bool,
+    /// Sent by `workflow::advance`, the target of the observer on harness turn completion:
+    /// runs even below the step floor. Read as `wake` too, the key of queue messages
+    /// enqueued before the rename.
+    #[serde(default, alias = "wake")]
+    pub observer: bool,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -393,15 +395,15 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
     );
     let d = deps.clone();
     iii.register_function(
-        wake::WAKE_ID,
+        advance::ADVANCE_ID,
         RegisterFunction::new_async(
-            move |delivered: crate::observed::Delivered<wake::WakeEvent>| {
+            move |delivered: crate::observed::Delivered<advance::NodeTurnCompleted>| {
                 let d = d.clone();
                 let req = crate::observed::delivered_event(delivered).unwrap_or_default();
-                async move { wake::handle(&d, req).await.map_err(Error::from) }
+                async move { advance::handle(&d, req).await.map_err(Error::from) }
             },
         )
-        .description(wake::WAKE_DESC)
+        .description(advance::ADVANCE_DESC)
         .metadata(serde_json::json!({ "internal": true })),
     );
 
@@ -480,6 +482,19 @@ mod tests {
         gate.open();
         assert_eq!(gate.check("workflow::start"), Ok(()));
         assert_eq!(gate.check("workflow::list"), Ok(()));
+    }
+
+    #[test]
+    fn tick_request_reads_the_old_wake_key() {
+        // Queue messages enqueued before the rename carry `"wake": true`.
+        let old: super::TickRequest =
+            serde_json::from_value(json!({"run_id": "r", "step": 3, "wake": true})).unwrap();
+        assert!(old.observer);
+        let new: super::TickRequest =
+            serde_json::from_value(json!({"run_id": "r", "step": 3, "observer": true})).unwrap();
+        assert!(new.observer);
+        let plain: super::TickRequest = serde_json::from_value(json!({"run_id": "r"})).unwrap();
+        assert!(!plain.observer);
     }
 
     #[test]
@@ -570,7 +585,7 @@ mod tests {
     async fn stop_session_disposes_only_after_a_successful_stop() {
         let tree = json!({"sessions": [{"session_id": "root"}, {"session_id": "child"}]});
 
-        // A failed stop disposes nothing: a wake disposed from an unflagged session wakes it.
+        // A failed stop disposes nothing: an observer disposed from an unflagged session notifies it.
         let calls = stop_calls(true, Some(tree.clone())).await;
         assert_eq!(ids(&calls), ["harness::session-tree", "harness::stop"]);
 

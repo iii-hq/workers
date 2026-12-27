@@ -1,5 +1,5 @@
 /**
- * Zod schemas + helpers for the fp tool family.
+ * Zod schemas + helpers for the fp function family.
  *
  * Wire sources:
  *   workers/fp/src/pipe.rs -> PipeRequest / PipeStep / PipeResponse

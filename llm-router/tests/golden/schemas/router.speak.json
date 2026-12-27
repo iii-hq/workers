@@ -1,12 +1,12 @@
 {
-  "description": "Text to speech through provider::<id>::speak: {model?, provider?, text, voice?, format?} to {provider, model, audio_base64, mime}. Resolves the provider from the catalog's tts models when none is named.",
+  "description": "Text to speech through provider::<id>::speak: {model?, provider?, text, voice?, format?, language?, speed?, words?, settings?} to {provider, model, audio_base64, mime, voice?, duration_secs?, words?, characters_billed?}. Resolves the provider from the catalog's tts models when none is named.",
   "function_id": "router::speak",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
       "format": {
         "default": null,
-        "description": "Audio container wanted: `mp3` (default), `wav`, `pcm16`, `opus`. Providers answer with what they can and say so in `mime`.",
+        "description": "Audio container wanted: `mp3` (default), `wav`, `pcm16`, `opus` (Ogg Opus). Providers answer with what they can and say so in `mime`.",
         "type": [
           "string",
           "null"
@@ -36,6 +36,15 @@
           "null"
         ]
       },
+      "settings": {
+        "additionalProperties": true,
+        "default": null,
+        "description": "Provider-specific voice settings, forwarded as a nested `voice_settings` object.",
+        "type": [
+          "object",
+          "null"
+        ]
+      },
       "speed": {
         "default": null,
         "description": "Speaking-rate multiplier; 1.0 is the voice's own pace.",
@@ -56,6 +65,14 @@
           "string",
           "null"
         ]
+      },
+      "words": {
+        "default": null,
+        "description": "Ask for word timings; returned as `words` when the provider has them.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       }
     },
     "required": [
@@ -66,12 +83,49 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "SpokenWord": {
+        "description": "When one word of the input text is spoken, in seconds from the start of the returned audio.",
+        "properties": {
+          "end": {
+            "description": "Seconds from the start of the audio to where the word ends.",
+            "format": "double",
+            "type": "number"
+          },
+          "start": {
+            "description": "Seconds from the start of the audio to where the word begins.",
+            "format": "double",
+            "type": "number"
+          },
+          "text": {
+            "description": "The word as it appears in the input text.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "end",
+          "start",
+          "text"
+        ],
+        "type": "object"
+      }
+    },
     "properties": {
       "audio_base64": {
         "description": "The audio, base64.",
         "type": "string"
       },
+      "characters_billed": {
+        "description": "Characters the provider billed for this call, when it reports them. Absent means unknown, not zero.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "duration_secs": {
+        "description": "Playback length: the provider's figure, else measured from the audio (PCM or float WAV, single-track Ogg Opus, MP3, PCM with a `rate` in `mime`).",
         "format": "double",
         "type": [
           "number",
@@ -92,6 +146,16 @@
         "description": "Voice the provider used.",
         "type": [
           "string",
+          "null"
+        ]
+      },
+      "words": {
+        "description": "Word timings, when asked for with `words` and the provider has them: the input text split on whitespace, markup tags left out, in order.",
+        "items": {
+          "$ref": "#/definitions/SpokenWord"
+        },
+        "type": [
+          "array",
           "null"
         ]
       }

@@ -19,6 +19,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::accounts_facade::conversations;
 use crate::error::HarnessError;
 use crate::trace_tags::run_hidden;
 use crate::types::message::AgentMessage;
@@ -247,6 +248,10 @@ pub async fn put_turn(
     let written =
         set_retrying_timeout(iii, TURN_SCOPE, &record.session_id, value, timeout_ms).await;
     mark_turn_changed(&record.session_id);
+    match &written {
+        Ok(()) => conversations::note(iii, record),
+        Err(_) => conversations::doubt(iii, conversations::Kind::Iii, &record.session_id),
+    }
     written
 }
 
@@ -629,6 +634,10 @@ pub async fn delete_turn(
 ) -> Result<(), HarnessError> {
     let deleted = state_delete(iii, TURN_SCOPE, session_id, timeout_ms).await;
     mark_turn_changed(session_id);
+    match &deleted {
+        Ok(()) => conversations::forget(iii, conversations::Kind::Iii, session_id),
+        Err(_) => conversations::doubt(iii, conversations::Kind::Iii, session_id),
+    }
     deleted
 }
 
@@ -656,10 +665,16 @@ pub async fn list_turns(iii: &IIIClient, timeout_ms: u64) -> Result<TurnListing,
     let mut listing = TurnListing {
         records: Vec::with_capacity(keys.len()),
         unparsed_refs: BTreeSet::new(),
+        unparsed: Vec::new(),
     };
     for key in keys {
-        let record = read_listed_turn(iii, &key, timeout_ms, &mut listing.unparsed_refs).await?;
-        listing.records.extend(record);
+        match read_listed_turn(iii, &key, timeout_ms).await? {
+            Ok(record) => listing.records.extend(record),
+            Err(raw) => {
+                digests_in(&raw, &mut listing.unparsed_refs);
+                listing.unparsed.push(unparsed_turn(&key, &raw));
+            }
+        }
     }
     Ok(listing)
 }
@@ -673,23 +688,39 @@ pub struct TurnListing {
     /// a newer record shape. That build reads them again, so their bodies are
     /// still in use.
     pub unparsed_refs: BTreeSet<String>,
+    /// Those records, in what tells whether an account's folder may go.
+    pub(crate) unparsed: Vec<conversations::Turn>,
 }
 
 /// One listed key's record. `None` when the key was deleted after it was
-/// listed (null, skipped silently) or the record no longer parses (warned,
-/// its digests added to `unparsed_refs`), as `parse_list` skips it.
+/// listed (null, skipped silently); as stored when it no longer parses
+/// (warned).
 async fn read_listed_turn(
     iii: &IIIClient,
     key: &str,
     timeout_ms: u64,
-    unparsed_refs: &mut BTreeSet<String>,
-) -> Result<Option<TurnRecord>, HarnessError> {
+) -> Result<Result<Option<TurnRecord>, Value>, HarnessError> {
     let mut value = state_get(iii, TURN_SCOPE, key, timeout_ms).await?;
-    Ok(parse_stored_turn(&mut value).unwrap_or_else(|e| {
+    Ok(parse_stored_turn(&mut value).map_err(|e| {
         tracing::warn!(session_id = %key, error = %e, "skipping unparseable turn record");
-        digests_in(&value, unparsed_refs);
-        None
+        value
     }))
+}
+
+/// The stored record of a session, in what counts for its account.
+pub(crate) async fn stored_turn(
+    iii: &IIIClient,
+    session_id: &str,
+    timeout_ms: u64,
+) -> Result<Option<conversations::Turn>, HarnessError> {
+    Ok(match read_listed_turn(iii, session_id, timeout_ms).await? {
+        Ok(record) => record.as_ref().map(conversations::Turn::from),
+        Err(raw) => Some(unparsed_turn(session_id, &raw)),
+    })
+}
+
+fn unparsed_turn(session_id: &str, raw: &Value) -> conversations::Turn {
+    conversations::Turn::unparsed(conversations::Kind::Iii, session_id, raw)
 }
 
 /// The orphan redrive's read: only what changed since its last pass. Every
@@ -727,7 +758,10 @@ pub async fn read_changed_turns(
             if view.get(&key) == Some(&false) && !changed.contains(&key) {
                 continue;
             }
-            let record = read_listed_turn(iii, &key, timeout_ms, &mut BTreeSet::new()).await?;
+            let record = read_listed_turn(iii, &key, timeout_ms)
+                .await?
+                .ok()
+                .flatten();
             view.insert(key, record.as_ref().is_some_and(TurnRecord::awaits_step));
             records.extend(record);
         }
@@ -1091,11 +1125,19 @@ pub struct QueuedMessage {
     /// is not `direct` from the person's queued-messages strip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<crate::functions::send::DeliveryChannel>,
+    /// When a person's own message was queued, in ms; absent on any other row.
+    /// Unlike `queued_at` it stays when the queue is reordered, and it tells a
+    /// message that came with or after a stop from one that waited before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written_at: Option<i64>,
     /// What the send named for the turn this message starts, on a session
     /// another harness runs; absent on iii's rows, which run on the
     /// session's turn options.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_opts: Option<crate::functions::ext_turn::TurnOpts>,
+    /// The person said it aloud, in a side chat: what its send said of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<crate::side_chat::voice::SpokenMessage>,
     pub queued_at: i64,
 }
 
@@ -1146,24 +1188,39 @@ pub async fn delete_queued(
 /// for an edit should not both win, so an edited message is not also sent in
 /// its original form, and nothing writes back a row already delivered.
 /// `false` when the row is gone or was changed since it was read.
-///
-/// The queue lives in public state, where the harness has no
-/// compare-and-set (that is its private scopes' accessor), so this re-reads
-/// the stored row and acts only if it still reads as `current`. It is NOT
-/// atomic: a drain and an unqueue or edit that both read the row inside
-/// that one round trip can both win. That window is far narrower than the
-/// list-then-act it replaces; if the queue moves to a scope with
-/// compare-and-set, make this a real CAS on the stored row.
 pub async fn swap_queued(
     iii: &IIIClient,
     current: &QueuedMessage,
     next: Option<&QueuedMessage>,
     timeout_ms: u64,
 ) -> Result<bool, HarnessError> {
+    let Some(_guard) = claim_queued(iii, current, timeout_ms).await? else {
+        return Ok(false);
+    };
+    match next {
+        Some(row) => enqueue_message(iii, row, timeout_ms).await?,
+        None => delete_queued(iii, &current.session_id, &current.id, timeout_ms).await?,
+    }
+    Ok(true)
+}
+
+/// Serialize a drain with edits to the same row, without taking the turn
+/// lock (the drain can already hold it). Keep the row in state until the
+/// append succeeds. Dropping the guard on cancellation leaves it for retry.
+/// Like the turn lock this coordinates only a single harness process. The
+/// public queue scope has no compare-and-set across processes.
+pub(crate) async fn claim_queued(
+    iii: &IIIClient,
+    current: &QueuedMessage,
+    timeout_ms: u64,
+) -> Result<Option<crate::locks::LockGuard>, HarnessError> {
+    static ROWS: std::sync::LazyLock<crate::locks::SessionLocks> =
+        std::sync::LazyLock::new(crate::locks::SessionLocks::new);
     let key = queue_key(&current.session_id, &current.id);
+    let guard = ROWS.guard(&key).await;
     let stored = state_get(iii, QUEUE_SCOPE, &key, timeout_ms).await?;
     if stored.is_null() {
-        return Ok(false);
+        return Ok(None);
     }
     // Compared as rows, not bytes: what is stored need not match a row read
     // and serialized again (defaults, absent fields).
@@ -1175,13 +1232,9 @@ pub async fn swap_queued(
     let wanted = serde_json::to_value(current)
         .map_err(|e| HarnessError::State(format!("queued message serialize: {e}")))?;
     if canonical(&stored) != Some(wanted) {
-        return Ok(false);
+        return Ok(None);
     }
-    match next {
-        Some(row) => enqueue_message(iii, row, timeout_ms).await?,
-        None => delete_queued(iii, &current.session_id, &current.id, timeout_ms).await?,
-    }
-    Ok(true)
+    Ok(Some(guard))
 }
 
 fn queue_key(session_id: &str, id: &str) -> String {
@@ -1211,6 +1264,23 @@ pub async fn put_idem(
     let value = serde_json::to_value(record)
         .map_err(|e| HarnessError::State(format!("idem record serialize: {e}")))?;
     state_set(iii, IDEM_SCOPE, key, value, timeout_ms).await
+}
+
+/// Note the keys of `sends` before what holds them goes: a turn record that
+/// another replaces, a queue row. The send itself does it when it returns, so
+/// only one the harness died in is missing. Best effort, as there.
+pub(crate) async fn note_sends(iii: &IIIClient, sends: &[IdemRecord], timeout_ms: u64) {
+    for send in sends {
+        let Some(key) = crate::ids::idem_key_of(&send.entry_id) else {
+            continue;
+        };
+        if matches!(get_idem(iii, &key, timeout_ms).await, Ok(Some(_))) {
+            continue;
+        }
+        if let Err(error) = put_idem(iii, &key, send, timeout_ms).await {
+            tracing::warn!(session_id = %send.session_id, %error, "could not note a send's idempotency key");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1787,7 +1857,9 @@ mod tests {
                 entry_id: format!("e_{id}"),
                 origin: None,
                 channel: None,
+                written_at: None,
                 turn_opts: None,
+                voice: None,
                 queued_at: at,
             }
         }

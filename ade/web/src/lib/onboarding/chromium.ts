@@ -277,7 +277,7 @@ function withoutMarker(message: string): string {
  * Start a download and follow it to its end. Observes the progress
  * function first, then calls `browser::chromium::install`, and resolves on
  * the job's `done` or `failed` event. If no event arrives for `silenceMs`,
- * it reads `browser::chromium::status` once; the silence timer re-arms only
+ * it reads `browser::chromium::status` once; the silence timer restarts only
  * when a new event arrives, never after that read.
  */
 export function followChromiumInstall(

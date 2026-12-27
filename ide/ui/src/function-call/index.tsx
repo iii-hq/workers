@@ -51,7 +51,7 @@ function render(
 
   // The done-state view is what tryRender owns; the pending preview
   // lives in tryRenderPreview. Running-state cards are rendered by
-  // the per-tool view with `running=true` so the shell chrome stays
+  // the per-function view with `running=true` so the shell chrome stays
   // identical and only the body swaps to the executing-shimmer.
   const input = unwrapEnvelope(message.input)
   const rawOutput = message.output

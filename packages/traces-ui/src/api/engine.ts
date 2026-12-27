@@ -32,6 +32,9 @@ export interface EngineClient {
 /** Resolves the client; called on every read, so a host can swap it. */
 export type EngineConnect = () => EngineClient | Promise<EngineClient>
 
+/** Connection states that mean the feed is not receiving events. */
+const LOST_STATES = new Set(['disconnected', 'reconnecting', 'failed'])
+
 export function createEngineTraceSource(client: EngineConnect): TraceSource {
   return {
     listTraces: (options) => fetchTraces(client, options),
@@ -39,7 +42,7 @@ export function createEngineTraceSource(client: EngineConnect): TraceSource {
     groupTraces: (params) => fetchTracesGroupBy(client, params),
     logs: (options) => fetchOtelLogs(client, options),
     hiddenFunctionIds: () => fetchTraceHiddenFunctionIds(client),
-    watch(onTraceIds, onResync) {
+    watch(onTraceIds, onResync, onConnection) {
       let stop: (() => void) | undefined
       let active = true
       // `then(client)`: a connect that throws instead of rejecting is still
@@ -53,10 +56,15 @@ export function createEngineTraceSource(client: EngineConnect): TraceSource {
             // Set before the connection listener, so a throw there cannot
             // leave the feed running past the unsubscribe.
             stop = offFeed
-            if (onResync) {
+            if (onResync || onConnection) {
               const offConnection = resolved.addConnectionStateListener(
                 (state) => {
-                  if (state === 'connected') onResync()
+                  if (state === 'connected') {
+                    onConnection?.(true)
+                    onResync?.()
+                  } else if (LOST_STATES.has(state)) {
+                    onConnection?.(false)
+                  }
                 },
               )
               stop = () => {

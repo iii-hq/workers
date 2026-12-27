@@ -1,5 +1,5 @@
 /**
- * The one-line facts a settled tool row shows at its trailing edge, and the
+ * The one-line facts a settled function-call row shows at its trailing edge, and the
  * one-line reason a failed row shows under its title. Both read the raw
  * output a card is allowed to display (post-`redactRaw`), so nothing here
  * can leak a value the card itself would mask.
@@ -147,6 +147,18 @@ export function errorSubtitle(output: unknown): string | null {
     if (typeof v === 'string' && v.trim()) return clip(v)
   }
   return 'Failed'
+}
+
+/**
+ * The output of a settled call whose result was left out of the page, for a
+ * renderer's `rowSummary`: over, failed or not, with no words. With no output
+ * at all it would read as a call that still runs.
+ */
+export function unreadOutput(failed: boolean | undefined): unknown {
+  const content: unknown[] = []
+  return failed
+    ? { error: { kind: 'function_error', message: '', details: null, content } }
+    : { content, details: null }
 }
 
 /**

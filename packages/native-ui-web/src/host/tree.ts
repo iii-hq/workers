@@ -24,6 +24,19 @@ import {
 
 const TEXT_FIELD = typesByName.get('TextField')!.tag
 const LIST = typesByName.get('List')!.tag
+/** Catalogue 5: a DataGrid's rows come as a List's items do, by listSplice. */
+const DATA_GRID = typesByName.get('DataGrid')?.tag
+/** Catalogue 7: the prop of a type whose every write is a request, also one with the value it had. */
+const ASKS = new Map(
+  [
+    ['Canvas', 'view'],
+    ['HtmlView', 'page'],
+  ].flatMap(([type, prop]) => {
+    const tag = typesByName.get(type)?.tag
+    return tag === undefined ? [] : [[tag, propByName(tag, prop)?.tag] as const]
+  }),
+)
+const holdsItems = (type: number) => type === LIST || type === DATA_GRID
 
 export interface HostNode {
   readonly id: number
@@ -40,6 +53,8 @@ export interface HostNode {
   count?: number
   /** A TextField in an IME composition: the script's writes are dropped meanwhile. */
   composing?: boolean
+  /** How many times the script asked for a Canvas's view or an HtmlView's page: each write is a request, the same value too. */
+  asked?: number
   /** Bumped on every change of this node (its props, slots or items). */
   version: number
 }
@@ -104,7 +119,7 @@ export class HostTree {
           n.text = ''
           n.count = 0
         }
-        if (type === LIST) n.items = []
+        if (holdsItems(type)) n.items = []
         this.nodes.set(id, n)
         this.touched.add(id)
         this.changed.add(id)
@@ -135,6 +150,7 @@ export class HostTree {
         if (value === null) n.props.delete(tag)
         else n.props.set(tag, value)
         if (isBinding(value)) this.touched.add(id)
+        if (tag === ASKS.get(n.type)) n.asked = (n.asked ?? 0) + 1
         this.bump(n)
         return
       }
@@ -234,8 +250,8 @@ export class HostTree {
         const [, id, start, deleteCount, items] = e as [number, number, number, number, Json]
         const n = this.node(id, 'listSplice')
         if (!n) return
-        if (n.type !== LIST || !n.items) {
-          this.violation(`listSplice: node ${id} is not a List`)
+        if (!holdsItems(n.type) || !n.items) {
+          this.violation(`listSplice: node ${id} is not a List or a DataGrid`)
           return
         }
         if (!Array.isArray(items)) {
@@ -254,9 +270,10 @@ export class HostTree {
         const next = n.items.slice()
         next.splice(start, deleteCount, ...(items as JsonObjectItem[]))
         n.items = next
-        const keyField = (n.props.get(16) as string | undefined) ?? 'key'
+        // A List names its key field (prop 16); a DataGrid's rows are {key, cells}.
+        const keyField = n.type === LIST ? ((n.props.get(16) as string | undefined) ?? 'key') : 'key'
         const keys = next.map((it) => it[keyField])
-        if (new Set(keys).size !== keys.length) this.violation(`listSplice: duplicate keys in List ${id}`)
+        if (new Set(keys).size !== keys.length) this.violation(`listSplice: duplicate keys in node ${id}`)
         this.bump(n)
         return
       }
@@ -420,7 +437,7 @@ export class HostTree {
         if (id !== null) this.apply([3, n.id, slot.slot, this.slot(n, slot.slot).length, id])
       }
     }
-    if (n.type === LIST && view.items) n.items = view.items.map((it) => ({ ...it }))
+    if (holdsItems(n.type) && view.items) n.items = view.items.map((it) => ({ ...it }))
     return n.id
   }
 

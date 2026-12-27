@@ -277,6 +277,14 @@ next evaluation waits for it.
 | `max_request_bytes` | 8388608 | new calls |
 | `max_timeout_ms` | 300000 | new calls (raise it for long prompts on the CPU) |
 
+## Privacy
+
+What the worker is asked about is the caller's content. It stays out of the
+engine's traces, whatever the worker's environment says: spans have names,
+times and errors, and neither the input nor the answer. The worker's log
+doesn't repeat it either. Spans recorded by the calling workers still include
+it, unless they set `III_DISABLE_TRACE_PAYLOADS=1`.
+
 ## Building
 
 `crates/llama-native`'s `build.rs` downloads llama.cpp b11379 (`1537a0a8`,

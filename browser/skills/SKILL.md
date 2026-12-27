@@ -47,8 +47,8 @@ on navigation; re-snapshot before acting after any page change.
 
 - Do not start a browser session just to read a page once. One-shot fetching
   is `browser::fetch` (no browser) or `browser::dynamic-fetch`
-  (Chromium, when the page needs JS). Sessions are for flows that need state
-  between steps.
+  (Chromium, when the page needs JS); `browser::auto-fetch` chooses between
+  the two for one url. Sessions are for flows that need state between steps.
 - Parsing HTML you already have needs neither a session nor a fetch: use the
   `browser::*` parse function below. Starting Chromium to run a
   CSS selector over a string you are already holding is pure waste.
@@ -77,6 +77,8 @@ on navigation; re-snapshot before acting after any page change.
   gives the tab a lifetime. `incognito: true` opens a PRIVATE tab: its own
   browser context, no shared logins, nothing saved to disk, no history, and
   inactivity closes it for good — use it when a login must not be kept.
+  Add `proxy` (`socks5://host:port` etc.) to send only that private tab's
+  traffic through a proxy the operator listed in `allowed_proxies`.
 - `browser::sessions::list` — every tab, live or asleep (`active`), with its
   current URL and whether it is incognito.
 - `browser::sessions::stop` — close a tab for good; idempotent. An attached
@@ -131,6 +133,17 @@ on navigation; re-snapshot before acting after any page change.
   worker it returns `judge_unavailable` plus the table, and changes nothing.
 - `browser::screenshot` — viewable JPEG of the viewport, for when layout or
   rendering matters.
+- `browser::render-pdf-page` — one page of a PDF you hold as base64 bytes,
+  drawn without a session or file URL. The context blocks direct HTTP(S).
+  `page` starts at 1. Past the end you get the last page again. A viewer
+  load failure returns an error.
+- `browser::render-html` — a picture of an HTML document you hold as text, at
+  the width, height and scale you ask for, without a session. Its scripts run
+  but nothing loads from the network: put pictures and fonts in it as `data:`,
+  and styles in `<style>`.
+  `measure` runs your script beside the page and returns what it found, and
+  `errors` lists what the page's scripts threw and the addresses it was
+  refused. Read it before you trust the picture.
 - `browser::evaluate` — run a JavaScript expression in the page and get the
   completion value.
 - `browser::execute` — run a multi-step async script in the page: top-level
@@ -138,11 +151,12 @@ on navigation; re-snapshot before acting after any page change.
   `state` object persisted across execute calls for the session. One call
   replaces a chain of act/evaluate round-trips.
 - `browser::handoff` — pause the session for a human-only step (CAPTCHA,
-  2FA, payment): show an in-page continue banner and block until the human
-  clicks it, a `browser::handoff::confirm` call resolves it, or the timeout
+  2FA, payment, sign-in): show `instructions` beside the live view with one
+  button (`confirm_label`, by default `Continue`) and block until the human
+  presses it, a `browser::handoff::confirm` call resolves it, or the timeout
   elapses. Verify the expected page state after it returns.
 - `browser::handoff::confirm` — resolve a paused handoff from outside the
-  page (by handoff_id, or the one pending handoff for a session_id).
+  page (by handoff_id, or the oldest pending handoff of a session_id).
 - `browser::console::read` — captured console entries; filter with
   pattern/level and page with since_seq.
 - `browser::network::read` — captured requests; failed_only=true is the fast
@@ -150,8 +164,9 @@ on navigation; re-snapshot before acting after any page change.
 - `browser::history` — back, forward, or reload; the tab's history survives
   it sleeping and the worker restarting.
 - `browser::clear-data` — clear the cookies, storage and cache of the site the
-  tab is on; other sites stay signed in. `browser::clear-browser-data` wipes
-  the whole profile (every tab signed out).
+  tab is on; other sites stay signed in, except on Obscura, where every
+  site's cookies go. `browser::clear-browser-data` wipes the whole profile
+  (every tab signed out).
 - `browser::dom::read` — DOM tag outline with refs, for structure the
   accessibility tree hides.
 - `browser::styles::read` / `browser::styles::write` — computed styles and
@@ -161,16 +176,23 @@ on navigation; re-snapshot before acting after any page change.
 
 These reach the network, so they need approval. All return one envelope —
 `{status, url, headers, cookies, encoding}` — and can extract or render inline
-via `selectors` / `format: markdown|text` / `include_html`, so you rarely need
-a second call to parse what you fetched. Each takes a single `url` or a bulk
-`urls` list.
+via `selectors` / `format: markdown|text` / `include_html` /
+`include_metadata` / `include_links` (session-fetch: on each call), so you
+rarely need a second call to parse what you fetched. Each takes a single `url`;
+all but `browser::auto-fetch` also take a bulk `urls` list.
 
 - `browser::fetch` — plain HTTP, no browser. The default choice: fastest,
   cheapest. Safe mode uses bounded native HTTP; certified compat mode uses the
-  frozen curl-impersonate wire behavior.
+  frozen curl-impersonate wire behavior. With `format`, a PDF, Office, EPUB or
+  RTF URL comes back as markdown through `document::to-markdown` (needs the
+  document worker; cut at 64 KiB).
 - `browser::dynamic-fetch` — real Chromium over CDP, for pages that
   need JavaScript. Supports `wait_selector` (+ `wait_selector_state`),
   `network_idle`, and a plain `wait`.
+- `browser::auto-fetch` — one `url`: HTTP first, Chromium only for a
+  JavaScript shell or a refused page (403, 503, Cloudflare challenge). `tier`
+  says which one the result came from; `warnings` says why the HTTP page was
+  kept after Chromium was tried. Takes only `url` and the output options.
 - `browser::stealthy-fetch` — same, plus masking of the automation
   tells a page can read. Escalate here only when `dynamic-fetch` is detected.
 - `browser::screenshot-url` — page as image tiles (≤1024px wide, ≤6
@@ -182,8 +204,13 @@ a second call to parse what you fetched. Each takes a single `url` or a bulk
   ids (`session-close` on a tab id fails: tabs close with
   `browser::sessions::stop`). Close sessions when done.
 - `browser::crawl` — breadth-first from `start_urls`, same-domain by
-  default, capped by `max_pages` (20) and `max_depth` (2). The response holds
-  only a ≤10-item sample; page through every item with
+  default, capped by `max_pages` (20) and `max_depth` (2).
+  `include_subdomains: false` drops subdomains of the seed and of
+  `allowed_domains` (`www.` ignored); `same_domain: false` follows any host.
+  `include_paths`/`exclude_paths` are regexes on the link path (unanchored,
+  exclude wins);
+  `include_paths: ["^/docs(/|$)"]` keeps a crawl under /docs. The response
+  holds only a ≤10-item sample; page through every item with
   `browser::crawl::items { crawl_id: <crawl.id>, after?, limit? }` (retained
   in memory for 1 h, last 32 crawls). For items live while it runs, observe
   `browser::on-crawl-item` with args `{ crawl_id }`, wait until the observer
@@ -192,6 +219,17 @@ a second call to parse what you fetched. Each takes a single `url` or a bulk
   events (`seq` gaps, `dropped_events`) are read back with
   `browser::crawl::items`.
   `stream_name` is deprecated and ignored (a `warnings` entry says so).
+  It obeys each site's robots.txt (`User-agent: *`, `Crawl-delay`), redirect
+  targets included: skipped URLs come back in `robots_skipped`, and an
+  unreachable robots.txt skips its whole origin. Pass `ignore_robots: true`
+  only when the user asks for it.
+- `browser::map` — a site's URLs without fetching each page: the start
+  page's links, then robots.txt `Sitemap:` lines and `/sitemap.xml` (index
+  files followed; `.xml.gz` read, in compat mode only when sent with
+  `Content-Encoding: gzip`), start site only. One `url`, plus
+  `search?`, `limit?` (1000, max 5000) and `include_subdomains?` (true).
+  Returns `{urls, sitemaps, stopped}`; to fetch the pages, pass `urls` to
+  `browser::crawl` as `start_urls` with `max_pages` set to their number.
 
 Safe mode refuses private, loopback and cloud-metadata addresses on every one
 of these connections (including redirects and crawl hops). To scrape a local
@@ -343,7 +381,7 @@ you the outcome; observe when you need to follow sessions you do not drive.
 
 ### How to observe
 
-As an agent, call `harness::observe`. Without a `target`, each event wakes
+As an agent, call `harness::observe`. Without a `target`, each event notifies
 this session:
 
 ```json

@@ -18,6 +18,8 @@ ignore=(
   'https://iii.dev/registry/install/iii/$cli_channel.sh' # quickstart installer per channel (latest.sh, rc.sh); run-ci.sh rejects any other channel
   'https://api.workers.iii.dev/w/$WORKER?version=$SOURCE_RC_VERSION' # dynamic exact-version release API endpoint
   'https://api.workers.iii.dev/w/$WORKER?version=$TARGET_VERSION' # dynamic exact-version verification API endpoint
+  'https://workers.iii.dev/install/registry-cli/${REGISTRY_CLI_VERSION}.sh' # publish-kits.yml: the CLI installer at the pinned version
+  'https://iii.dev/registry/kits/$NAME' # publish-kits.yml: the published kit's page (NAME is iii/<kit>)
   'https://release-control.iii.dev/contracts/deployment-execution.schema.json' # JSON Schema identifier; published at cutover
   'https://workers.iii.dev/workers/'       # URL prefix in a test assertion, not a link
   'https://api.workers.iii.dev/w?tag=provider&cursor=p2' # test assertion with a fake pagination cursor; the API answers 400

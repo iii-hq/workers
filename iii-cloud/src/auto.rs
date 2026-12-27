@@ -1,7 +1,6 @@
-//! `iii-cloud::auto::deploy` and `iii-cloud::auto::fill`: the two powers an automatic hand-off's
-//! agent has. The worker cannot tell callers apart, so each checks everything itself from the
-//! hand-off id, and `iii-cloud::deploy` and `iii-cloud::values::save` stay the person's. No value
-//! is taken or answered here: `fill` makes the value itself and answers names only.
+//! `iii-cloud::auto::*`: what a hand-off's agent can do to its environment. Whether it may is `power`'s to answer,
+//! and only `power`'s; `iii-cloud::deploy` and `iii-cloud::values::save` stay the person's. No secret is taken or
+//! answered here: `fill` makes the value itself and answers names only.
 
 use std::sync::Arc;
 
@@ -9,6 +8,7 @@ use rand::RngCore;
 
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
+use crate::power::{self, Act, Action, Caller, For, Standing};
 use crate::types::*;
 
 /// The placeholder `fill` writes: plainly not a real value.
@@ -19,87 +19,49 @@ pub fn may_deploy(h: &Handoff) -> bool {
     h.env.as_ref().is_some_and(|e| !e.production)
 }
 
-/// The hand-off's own, still going, and its environment read live from iii cloud: a flag stored
-/// when the hand-off was made may be old (the person can have made the environment production
-/// since). Unreadable counts as refused. Answers the hand-off with its environment and the
-/// selection for it, both fresh.
-async fn own(ctx: &Arc<Ctx>, handoff_id: &str) -> Res<(Handoff, crate::check::Selected)> {
-    let h = ctx
+/// Deploy the hand-off's newest ready check: an environment that is not production, or production when the person
+/// said the agent may.
+pub async fn deploy(ctx: &Arc<Ctx>, request: AutoDeployRequest) -> Res<Deploy> {
+    let (check_id, commit) = ctx
         .store
-        .read(|s| s.handoffs.iter().find(|h| h.is(handoff_id)).cloned())
-        .ok_or_else(|| CloudError::invalid("no such hand-off"))?;
-    if h.kind != HandoffKind::Auto {
-        return Err(CloudError::new(
-            "NOT_AUTOMATIC",
-            "This hand-off is not an automatic one: the person starts that with \"Do it for me\" on the page.",
-        ));
-    }
-    // Stopped by the person, or quiet for 30 minutes after it ended: its powers end with it.
-    if h.agent.state == AgentPhase::Stopped || crate::handoff::retired(ctx, &h) {
-        return Err(CloudError::new(
-            "HANDOFF_ENDED",
-            "This hand-off has ended (the person stopped it, or it has been quiet too long). The person starts a new one on the page.",
-        ));
-    }
-    let production = || {
-        CloudError::new(
-            "PRODUCTION_IS_THE_PERSONS",
-            "The person deploys production on the page with \"Merge and deploy\"; you only deploy an environment that is not production.",
-        )
-    };
-    if !may_deploy(&h) {
-        return Err(production());
-    }
-    let mut sel = crate::check::selected_for(ctx, Some(&h.id)).await?;
-    let fresh = crate::status::refresh_environment(ctx, &sel)
-        .await
-        .ok_or_else(|| {
-            CloudError::new(
-                "CLOUD_UNREADABLE",
-                "iii cloud's environment can't be read now, so production can't be ruled out. Try again.",
-            )
-        })?;
-    if fresh.production {
-        return Err(production());
-    }
-    sel.env = fresh;
-    // Read again after the awaits: one stopped or replaced meanwhile has no powers left.
-    let h = ctx
-        .store
-        .read(|s| s.handoffs.iter().find(|x| x.id == h.id).cloned())
-        .filter(|x| x.agent.state != AgentPhase::Stopped)
-        .ok_or_else(|| {
-            CloudError::new(
-                "HANDOFF_ENDED",
-                "This hand-off has ended (the person stopped or replaced it). The person starts a new one on the page.",
-            )
-        })?;
-    Ok((h, sel))
+        .read(|s| {
+            let h = s.handoffs.iter().find(|h| h.is(&request.handoff_id))?;
+            power::ready(s, h)
+        })
+        .unzip();
+    let permit = power::may(
+        ctx,
+        &request.handoff_id,
+        Action {
+            act: Act::Deploy,
+            target: commit.clone().unwrap_or_default(),
+            why: request.why,
+            expected_serving: request.expected_serving,
+            commit,
+            value: None,
+        },
+    )
+    .await?;
+    let out = send(ctx, &permit, check_id.unwrap_or_default()).await;
+    permit.ended(out.as_ref().map(Some));
+    Ok(crate::agent_log::deploy(ctx, out?).await)
 }
 
-/// Deploy the hand-off's newest ready check to its non-production environment.
-pub async fn deploy(ctx: &Arc<Ctx>, request: AutoDeployRequest) -> Res<Deploy> {
-    let (h, _) = own(ctx, &request.handoff_id).await?;
-    let ready = ctx.store.read(|s| {
-        crate::handoff::own_checks(s, &h)
-            .next()
-            .filter(|c| c.ready)
-            .map(|c| c.id.clone())
-    });
-    let check_id = ready.ok_or_else(|| {
-        CloudError::new(
-            "NOT_READY",
-            "The newest check of this hand-off is not ready. Run `iii-cloud::check {run: true}` and fix what it finds first.",
-        )
-    })?;
-    crate::deploy::deploy(
+/// Production takes the commit by a pull request, any other environment as an assisted deploy.
+async fn send(ctx: &Arc<Ctx>, permit: &power::Permit, check_id: String) -> Res<Deploy> {
+    let pr = match permit.production {
+        true => crate::pull::number_for(ctx, permit, permit.target()).await?,
+        false => None,
+    };
+    crate::deploy::deploy_for(
         ctx,
         DeployRequest {
-            handoff_id: Some(h.id),
+            handoff_id: Some(permit.handoff.id.clone()),
             check_id,
-            pr: None,
+            pr,
             deployment_id: None,
         },
+        permit,
     )
     .await
 }
@@ -107,7 +69,10 @@ pub async fn deploy(ctx: &Arc<Ctx>, request: AutoDeployRequest) -> Res<Deploy> {
 /// Write generated values and placeholders, as secrets, for names the app reads and iii cloud
 /// lacks. All refused before any is written.
 pub async fn fill(ctx: &Arc<Ctx>, request: AutoFillRequest) -> Res<AutoFilled> {
-    let (h, sel) = own(ctx, &request.handoff_id).await?;
+    let caller = Caller::asking(ctx).await;
+    // Never in production, whatever the hand-off's reach.
+    let Standing { handoff: h, sel } =
+        power::stands(ctx, &request.handoff_id, &caller, For::Fill).await?;
     if h.mode != Some(AutoMode::Test) {
         return Err(CloudError::new(
             "NOT_TEST_MODE",
@@ -124,7 +89,7 @@ pub async fn fill(ctx: &Arc<Ctx>, request: AutoFillRequest) -> Res<AutoFilled> {
             format!("{manifest} can't be read, so no name can be checked against it."),
         )
     })?;
-    let uses = m.variable_uses().0;
+    let uses = m.reads();
     // Unreadable cloud: nothing is known to be unset, so nothing is written.
     let stored = crate::values::stored(ctx, &sel.team_id, &sel.env.id)
         .await
@@ -140,12 +105,17 @@ pub async fn fill(ctx: &Arc<Ctx>, request: AutoFillRequest) -> Res<AutoFilled> {
         .into_iter()
         .map(|(k, _)| k)
         .collect();
+    // The env files the compose file names (an uncommitted one whose example gives its names): a value the
+    // person has there is theirs too.
+    let declared: Vec<String> = m.env_examples().into_iter().map(|e| e.file).collect();
+    local.extend(crate::values::names_in(&sel.workspace, &declared));
     if let Some(checkout) = checkout {
         local.extend(
             crate::values::fill_here(&checkout, &manifest, &sel.env, &names)
                 .into_iter()
                 .map(|(k, _, _)| k),
         );
+        local.extend(crate::values::names_in(&checkout, &declared));
     }
     for (i, item) in request.items.iter().enumerate() {
         let name = item.name.as_str();
@@ -195,21 +165,31 @@ pub async fn fill(ctx: &Arc<Ctx>, request: AutoFillRequest) -> Res<AutoFilled> {
                 format!("{why} Filled before it: {}.", done.join(", ")),
             )
         };
-        // Read again right before the write: the person may have made the environment production,
-        // or set the name, since the checks above.
+        let _one = crate::secret::name_lock(&sel.env.id, &item.name)
+            .lock_owned()
+            .await;
+        // Read again right before the write: the person may have stopped or paused the hand-off,
+        // made the environment production, or set the name, since the checks above.
         // ponytail: a change landing between these reads and the PUT still loses; iii cloud has no
         // conditional write, so the window is the one round trip.
-        let env_now = crate::status::refresh_environment(ctx, &sel)
-            .await
-            .ok_or_else(unreadable)?;
-        if env_now.production {
-            return Err(stop(
-                format!(
-                    "{} is production now: nothing more was filled.",
-                    sel.env.name
-                ),
-                &filled,
-            ));
+        match power::stands(ctx, &request.handoff_id, &caller, For::Fill).await {
+            Ok(_) => {}
+            Err(e) if e.code == "PRODUCTION_IS_THE_PERSONS" => {
+                return Err(stop(
+                    format!(
+                        "{} is production now: nothing more was filled.",
+                        sel.env.name
+                    ),
+                    &filled,
+                ));
+            }
+            Err(e) if e.code == "CLOUD_UNREADABLE" => return Err(unreadable()),
+            Err(e) => {
+                return Err(stop(
+                    format!("{} Nothing more was filled.", e.message),
+                    &filled,
+                ));
+            }
         }
         let now = crate::values::stored(ctx, &sel.team_id, &sel.env.id)
             .await

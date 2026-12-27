@@ -69,7 +69,7 @@ document. It is the contract both halves build to, and it names:
 ## Dispatch
 
 Two children, in sequence, each with the `orchestration` skill's mechanics:
-wake, spawn, stop, verify on the wake.
+observe, spawn, stop, verify on the notification.
 
 1. **`backend-engineer`.** The whole package boilerplate per `iii-node`
    (above), then the functions, the event function and configuration, with

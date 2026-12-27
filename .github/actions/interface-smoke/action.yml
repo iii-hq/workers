@@ -1,0 +1,228 @@
+name: Interface boot smoke
+description: >-
+  Boots a worker's binary against a live engine exactly as the
+  registry-publish flow does, and asserts its interface is collectable,
+  non-empty and typed. The PR-time guard for the class of failure that broke
+  publish in #104 (database/v0.2.6): the worker compiled and passed the 2s
+  liveness check but then crashed building its SQLite pool because the default
+  `sqlite:./data/iii.db` parent dir was missing, so `Collect worker interface`
+  timed out at release time, never on PRs.
+
+inputs:
+  worker:
+    description: The worker's folder
+    required: true
+  executable:
+    description: Its binary, from the repository root (default, what its build writes)
+    required: false
+    default: ''
+  github-token:
+    description: Token the engine's installer reads the release with
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # Some workers have no static Registry interface: stdio servers (e.g.
+    # iii-lsp) exit on stdin EOF while backgrounded, and pure discovery
+    # consumers register no interface to collect. Their catalog validation is
+    # `interface: skipped`; every step below is gated on it.
+    - name: Check Registry interface opt-out
+      id: catalog
+      shell: bash
+      env:
+        WORKER: ${{ inputs.worker }}
+      run: |
+        set -euo pipefail
+        python3 -c 'import yaml' 2>/dev/null || pip install --quiet pyyaml
+        python3 - >> "$GITHUB_OUTPUT" <<'PY'
+        import os, sys
+        sys.path.insert(0, ".github/scripts")
+        import _lib
+        spec = _lib.read_worker(os.environ["WORKER"])
+        folder = "bin" if spec.artifact_kind == "go-binary" else "target/debug"
+        print("skip=" + ("true" if spec.validation.get("interface") == "skipped" else "false"))
+        print("kind=" + spec.artifact_kind)
+        print(f"executable={os.environ['WORKER']}/{folder}/{spec.binary or spec.catalog_id}")
+        PY
+        if grep -qx 'skip=true' "$GITHUB_OUTPUT"; then
+          echo "::notice::$WORKER has no static Registry interface (iii.worker.yaml registry_interface: false)"
+        fi
+
+    # Default features: the same artifact that ships in the GitHub Release.
+    # After the tests this only links what they already compiled.
+    - name: Build worker binary
+      if: steps.catalog.outputs.skip != 'true' && steps.catalog.outputs.kind == 'rust-binary' && inputs.executable == ''
+      shell: bash
+      working-directory: ${{ inputs.worker }}
+      run: cargo build --locked
+
+    - name: Install iii CLI + engine
+      if: steps.catalog.outputs.skip != 'true'
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+        sh /tmp/install-iii.sh
+        {
+          echo "$HOME/.local/bin"
+          echo "$HOME/.iii/bin"
+        } >> "$GITHUB_PATH"
+        export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+        iii --version
+
+    - name: Start III engine
+      if: steps.catalog.outputs.skip != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        printf 'workers: []\n' > config.yaml
+        # Read now: a closed connection still holds the port for a minute
+        # (TIME-WAIT), and would be gone when the wait below ends.
+        holders=$(sudo ss -Htanp 'sport = :49134' 2>&1 || true)
+        iii --config config.yaml --no-update-check > iii-engine.log 2>&1 &
+        echo "$!" > iii-engine.pid
+
+        deadline=$((SECONDS + 60))
+        while (( SECONDS < deadline )); do
+          # The engine logs this and keeps running, without its port.
+          if grep -qs ':49134 is already in use' iii-engine.log; then
+            echo "::error::Port 49134 is already in use, held by: ${holders:-nothing that ss shows}"
+            exit 1
+          fi
+          if ! kill -0 "$(cat iii-engine.pid)" 2>/dev/null; then
+            echo "::error::iii engine exited before becoming ready"
+            cat iii-engine.log
+            exit 1
+          fi
+          if timeout --signal=KILL 5s iii call 'engine::workers::list' --json '{}' >/dev/null 2>&1; then
+            exit 0
+          fi
+          sleep 1
+        done
+
+        echo "::error::iii engine did not become ready${holders:+. Port 49134 was held by: $holders}"
+        cat iii-engine.log || true
+        exit 1
+
+    - name: Snapshot engine baseline
+      if: steps.catalog.outputs.skip != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        iii call 'engine::workers::list' --json '{}' > workers-baseline.json
+
+    - name: Start worker from source
+      if: steps.catalog.outputs.skip != 'true'
+      env:
+        WORKER: ${{ inputs.worker }}
+        KIND: ${{ steps.catalog.outputs.kind }}
+        EXECUTABLE: ${{ inputs.executable || steps.catalog.outputs.executable }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        # Boot in a clean copy of the worker's folder: the checkout may hold
+        # what a test run left there, and a relative default path
+        # (sqlite:./data/iii.db) must resolve with no data/ dir, as it does
+        # when the registry publishes.
+        checkout="$RUNNER_TEMP/interface-smoke"
+        rm -rf "$checkout" && mkdir -p "$checkout"
+        git archive HEAD "$WORKER" | tar -x -C "$checkout"
+
+        worker_log="worker-$WORKER.log"
+        # Interface collection only needs the worker to connect and register
+        # its functions — not a working backend. A worker may
+        # ship config.collect.yaml to boot a lighter copy for this. storage's
+        # default config.yaml declares a local bucket and spawns a rustfs
+        # sidecar that isn't available here, crashing startup with
+        # LOCAL_BACKEND_BIN_NOT_FOUND; config.collect.yaml gives it a
+        # sidecar-free config instead. Kept in lockstep with
+        # the release registry workflow so this smoke mirrors publication.
+        collect_args=()
+        if [[ -f "$WORKER/config.collect.yaml" ]]; then
+          echo "Using interface-collection config: $WORKER/config.collect.yaml"
+          collect_args+=(--config ./config.collect.yaml)
+        fi
+        executable="$GITHUB_WORKSPACE/$EXECUTABLE"
+        if [[ "$KIND" == go-binary ]]; then
+          collect_args+=(--local-config --collect-interface)
+        fi
+        # Boot the llama.cpp workers on their committed tiny fixtures so
+        # nothing can trigger a multi-gigabyte download.
+        if [[ "$WORKER" == judge-semif ]]; then
+          export III_SEMIF_GGUF="$PWD/judge-semif/tests/fixtures/tiny-qwen3.gguf"
+        elif [[ "$WORKER" == judge-decider ]]; then
+          export III_DECIDER_GGUF="$PWD/judge-decider/tests/fixtures/tiny-qwen3.gguf"
+        elif [[ "$WORKER" == judge-laya ]]; then
+          export III_LAYA_CHECKPOINT_DIR="$PWD/judge-laya/tests/fixtures/tiny"
+        elif [[ "$WORKER" == judge-clef ]]; then
+          export III_CLEF_CHECKPOINT_DIR="$PWD/judge-clef/tests/fixtures/tiny"
+        fi
+        # mcp-server boots with its config.collect.yaml (interface_only:
+        # registers its functions, serves nothing), so it needs neither
+        # rbac-proxy nor an http worker here.
+        # Without what the test steps before this one exported.
+        echo "Starting local worker: (cd $WORKER && $executable ${collect_args[*]})"
+        (
+          cd "$checkout/$WORKER"
+          exec env -u III_ENGINE_BIN -u III_STATE_BIN -u III_REDIS_URL -u III_REDIS_REQUIRE \
+            "$executable" "${collect_args[@]}"
+        ) > "$worker_log" 2>&1 &
+        echo "$!" > worker.pid
+
+        sleep 2
+        if ! kill -0 "$(cat worker.pid)" 2>/dev/null; then
+          echo "::error::$WORKER exited before interface collection"
+          cat "$worker_log" || true
+          exit 1
+        fi
+
+    - name: Collect worker interface
+      if: steps.catalog.outputs.skip != 'true'
+      env:
+        WORKER: ${{ inputs.worker }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 .github/scripts/collect_worker_interface.py \
+          --worker "$WORKER" \
+          --out worker-interface.json \
+          --observers-out worker-observers.json \
+          --wait-seconds 120 \
+          --workers-baseline workers-baseline.json
+
+    # The functions must be non-empty and typed; no observer the worker
+    # created may be in state `error` (rejected by the observed function's
+    # host, not acked in time, or invalid against its registration).
+    - name: Assert worker interface and observers
+      if: steps.catalog.outputs.skip != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 .github/scripts/collect_worker_interface.py \
+          --assert-non-empty --assert-typed-schemas --assert-file worker-interface.json \
+          --assert-observers worker-observers.json
+
+    - name: Dump logs on failure
+      if: failure() && steps.catalog.outputs.skip != 'true'
+      shell: bash
+      run: |
+        echo "::group::iii engine log"
+        tail -n 200 iii-engine.log || true
+        echo "::endgroup::"
+        echo "::group::worker log"
+        tail -n 200 "worker-${{ inputs.worker }}.log" || true
+        echo "::endgroup::"
+
+    - name: Stop processes
+      if: always()
+      shell: bash
+      run: |
+        if [[ -f worker.pid ]]; then
+          kill "$(cat worker.pid)" 2>/dev/null || true
+        fi
+        if [[ -f iii-engine.pid ]]; then
+          kill "$(cat iii-engine.pid)" 2>/dev/null || true
+        fi

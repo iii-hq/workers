@@ -3,11 +3,13 @@
 //! site on loopback, observe `browser::on-crawl-item` from a consumer worker,
 //! crawl, and read the retained items back with `browser::crawl::items`.
 //! Two more tests on their own engines: a slow consumer slows the crawl, and
-//! a disposed observer frees its place under the 64-observer cap.
+//! a disposed observer frees its place under the 64-observer cap; and one
+//! `browser::fetch` document check.
 //!
 //! Self-skips when `iii` is not on PATH. Needs no Chromium (http fetcher).
 //! Ports default to free ones; `BROWSER_CRAWL_LIVE_ENGINE_PORT` and
-//! `BROWSER_CRAWL_LIVE_SITE_PORT` pin them for the first test. Scratch files
+//! `BROWSER_CRAWL_LIVE_SITE_PORT` pin them for the first test (the engine
+//! port also for the document check). Scratch files
 //! live under cargo's per-target tmp dir; `BROWSER_CRAWL_LIVE_KEEP=1` keeps
 //! them (and the engine/worker logs) for inspection.
 
@@ -15,15 +17,20 @@ use std::collections::HashMap;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use iii_sdk::{CallRequest, IIIClient, InitOptions, RegisterFunction, Source, register_worker};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
 #[path = "support/private_home.rs"]
 mod private_home;
+#[path = "support/required.rs"]
+mod required;
 
 struct Live {
     iii: Child,
@@ -112,7 +119,7 @@ async fn boot() -> Option<Live> {
 
 /// An engine on `port` and the worker binary connected to it.
 async fn boot_on(port: u16) -> Option<Live> {
-    let iii_bin = which::which("iii").ok()?;
+    let iii_bin = required::required(which::which("iii").ok(), "`iii` on PATH")?;
     if !private_home::in_child() {
         return None;
     }
@@ -473,7 +480,7 @@ async fn a_slow_consumer_slows_the_crawl() {
     let result = call(
         &client,
         "browser::crawl",
-        json!({"url": site, "crawl_id": "slow-1", "max_depth": 1, "concurrency": 1}),
+        json!({"url": site, "crawl_id": "slow-1", "max_depth": 1, "concurrency": 1, "ignore_robots": true}),
     )
     .await
     .expect("crawl");
@@ -585,4 +592,149 @@ async fn a_disposed_observer_frees_its_place_under_the_cap() {
         let _ = observer.dispose().await;
     }
     client.shutdown_async().await;
+}
+
+const PDF_BODY: &[u8] = b"%PDF-1.7\n%stub\n";
+
+/// A loopback site: `/report.pdf` (200) and `/missing.pdf` (404) answer a
+/// PDF, `/page` an HTML page, anything else 404.
+fn serve_documents() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind document site");
+    let addr = listener.local_addr().expect("document site addr");
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for mut stream in listener.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buf[..n]);
+            let path = request.split_whitespace().nth(1).unwrap_or("/");
+            let (status, content_type, body): (&str, &str, &[u8]) = match path {
+                "/report.pdf" => ("200 OK", "application/pdf", PDF_BODY),
+                "/missing.pdf" => ("404 Not Found", "application/pdf", PDF_BODY),
+                "/page" => (
+                    "200 OK",
+                    "text/html; charset=utf-8",
+                    b"<html><body><h1>page</h1></body></html>",
+                ),
+                _ => ("404 Not Found", "text/plain", b"missing"),
+            };
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body);
+        }
+    });
+    format!("http://{addr}/")
+}
+
+#[tokio::test]
+async fn fetch_converts_a_document_through_document_to_markdown() {
+    let Some(live) = boot().await else {
+        eprintln!("skipping: `iii` not available");
+        return;
+    };
+    let base = serve_documents();
+    let (pdf, page) = (format!("{base}report.pdf"), format!("{base}page"));
+    let client = register_worker(&live.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let hint = "install it with: iii call compose::add worker=document";
+
+    // 1. No document worker: the single call fails with the install hint,
+    //    and in bulk only the PDF's entry does.
+    let err = call(
+        &client,
+        "browser::fetch",
+        json!({"url": pdf, "format": "markdown"}),
+    )
+    .await
+    .expect_err("a PDF without the document worker fails");
+    assert!(err.contains(hint), "{err}");
+    let bulk = call(
+        &client,
+        "browser::fetch",
+        json!({"urls": [pdf, page], "format": "text"}),
+    )
+    .await
+    .expect("bulk fetch");
+    let results = &bulk["results"];
+    assert!(
+        results[0]["error"]
+            .as_str()
+            .is_some_and(|e| e.contains(hint)),
+        "{bulk}"
+    );
+    assert_eq!(results[1]["status"], 200, "{bulk}");
+
+    // 2. A stand-in document::to-markdown converts the PDF, whatever the status.
+    let calls = Arc::new(AtomicUsize::new(0));
+    {
+        let calls = calls.clone();
+        client.register_function(
+            "document::to-markdown",
+            RegisterFunction::new_async(move |payload: Value| {
+                let calls = calls.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    let bytes = payload["bytes_base64"]
+                        .as_str()
+                        .and_then(|b64| STANDARD.decode(b64).ok());
+                    if bytes.as_deref() == Some(PDF_BODY)
+                        && matches!(
+                            payload["file_name"].as_str(),
+                            Some("report.pdf" | "missing.pdf")
+                        )
+                        && payload["max_chars"] == 65537
+                    {
+                        Ok(json!({"body": {
+                            "text": "# Report\n\nhello",
+                            "chars": 15,
+                            "total_chars": 15,
+                            "truncated": false,
+                        }}))
+                    } else {
+                        Err(iii_sdk::errors::Error::Handler(format!(
+                            "unexpected payload: {payload}"
+                        )))
+                    }
+                }
+            }),
+        );
+    }
+    sleep(Duration::from_millis(500)).await;
+    let converted = call(
+        &client,
+        "browser::fetch",
+        json!({"url": pdf, "format": "markdown", "include_html": true}),
+    )
+    .await
+    .expect("converted PDF");
+    assert_eq!(converted["status"], 200, "{converted}");
+    assert_eq!(converted["format"], "markdown", "{converted}");
+    assert_eq!(converted["content"], "# Report\n\nhello", "{converted}");
+    assert!(
+        !converted["html"].as_str().unwrap().contains("%PDF"),
+        "{converted}"
+    );
+    let missing = call(
+        &client,
+        "browser::fetch",
+        json!({"url": format!("{base}missing.pdf"), "format": "markdown"}),
+    )
+    .await
+    .expect("converted 404 PDF");
+    assert_eq!(missing["status"], 404, "{missing}");
+    assert_eq!(missing["content"], "# Report\n\nhello", "{missing}");
+
+    // 3. Without a markdown or text format nothing is converted.
+    for payload in [json!({"url": pdf}), json!({"url": pdf, "format": "html"})] {
+        let out = call(&client, "browser::fetch", payload)
+            .await
+            .expect("unconverted PDF");
+        assert!(out.get("content").is_none(), "{out}");
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    client.shutdown_async().await;
+    eprintln!("document check ok");
 }

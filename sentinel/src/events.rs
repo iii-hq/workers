@@ -20,6 +20,7 @@ use std::time::Duration;
 use iii_sdk::errors::Error;
 use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
 use serde::Serialize;
+use serde_json::json;
 use tokio::sync::Mutex;
 
 use crate::{GroupChangedEventV1, GroupChangedOpV1, GroupStatusV1, InvestigationChangedEventV1};
@@ -44,12 +45,14 @@ pub fn register_functions(iii: &IIIClient) {
         ON_GROUP_CHANGED_FN,
         RegisterFunction::new(|event: GroupChangedEventV1| Ok::<_, Error>(event))
             .description(ON_GROUP_CHANGED_DESC)
+            .metadata(json!({ "title": "A problem began, repeated or changed" }))
             .private(),
     );
     iii.register_function(
         ON_INVESTIGATION_CHANGED_FN,
         RegisterFunction::new(|event: InvestigationChangedEventV1| Ok::<_, Error>(event))
             .description(ON_INVESTIGATION_CHANGED_DESC)
+            .metadata(json!({ "title": "An investigation began, moved or ended" }))
             .private(),
     );
 }
@@ -158,7 +161,6 @@ pub fn group_event(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     /// `IIIClient::new` builds local state only: no engine, no observers.
     fn offline() -> Arc<IIIClient> {

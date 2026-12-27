@@ -706,13 +706,15 @@ pub async fn reconcile(
 }
 
 /// Settle a send's reservation by how the send ended: a refusal that spent
-/// nothing releases it, anything else is charged.
+/// nothing releases it (a sign-in, rate or context-size refusal, or a request
+/// refused as invalid, such as a native JSON schema the provider will not
+/// take, before any frame), anything else is charged.
 pub async fn settle_send(
     deps: &Deps,
     reservation: &BudgetReservation,
     outcome: &crate::clients::router::ChatOutcome,
 ) -> Result<(), HarnessError> {
-    if outcome.refused_before_generation() {
+    if outcome.refused_before_generation() || outcome.refused_as_invalid() {
         return release(deps, reservation).await;
     }
     reconcile(

@@ -11,8 +11,14 @@ export function formatAge(unixMs: number): string {
  * the remote host:port (the raw endpoint stays in tooltips). */
 export function describeEndpoint(endpoint: string): string {
   if (!endpoint || endpoint === 'native') return 'This machine'
-  if (endpoint.startsWith('sandbox:')) return 'Sandbox'
+  if (isSandbox(endpoint)) return 'Sandbox'
   return shortEndpoint(endpoint)
+}
+
+/** A sandbox desktop is thrown away when its session stops; others only
+ * disconnect. */
+export function isSandbox(endpoint: string): boolean {
+  return endpoint.startsWith('sandbox:')
 }
 
 /** `native` stays as-is; a url is trimmed to host:port for the rail. */
@@ -24,4 +30,15 @@ export function shortEndpoint(endpoint: string): string {
   } catch {
     return endpoint
   }
+}
+
+/**
+ * A worker's reason as a sentence of its own: capitalized and ending in a
+ * full stop, so it reads before the page's next sentence.
+ */
+export function asSentence(text: string): string {
+  const trimmed = text.trim()
+  if (!trimmed) return trimmed
+  const capital = trimmed[0].toUpperCase() + trimmed.slice(1)
+  return /[.!?]$/.test(capital) ? capital : `${capital}.`
 }

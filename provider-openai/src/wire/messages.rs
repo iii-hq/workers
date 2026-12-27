@@ -845,4 +845,16 @@ mod tests {
         assert_eq!(wire[3]["call_id"], "t1");
         assert_eq!(wire[3]["output"], "ok");
     }
+
+    /// What the stream function declares it maps is what each route's wire
+    /// carries (see `llm_router::provider_scaffold::inputs`).
+    #[test]
+    fn the_declared_inputs_are_what_each_route_carries() {
+        use llm_router::provider_scaffold::inputs::probe;
+        let messages = probe::messages();
+        let chat = Value::Array(to_wire_messages(&messages, ""));
+        probe::assert_matches("chat_completions", crate::surface::INPUTS, &chat, &[]);
+        let responses = Value::Array(to_responses_input(&messages, ""));
+        probe::assert_matches("responses", crate::surface::INPUTS, &responses, &[]);
+    }
 }

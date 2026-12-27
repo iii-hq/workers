@@ -226,6 +226,7 @@ fn to_model(r: &Row) -> Model {
             tiers: None,
         }),
         speeds: None,
+        inputs: None,
         speech: None,
     }
 }

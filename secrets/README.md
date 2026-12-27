@@ -50,8 +50,11 @@ the source itself; it never passes through the caller or your shell history:
 ```bash
 iii call secrets::import --json '{
   "name": "ANTHROPIC_API_KEY", "source": "dotenv", "consumers": ["llm-router"]
-}'
+}' manager_token="$(cat ~/.config/iii/secrets/manager.token)"
 ```
+
+`manager_token` proves that you, and not some worker, make the change; the
+Console adds it for you. See [Who may change a secret](#who-may-change-a-secret).
 
 ```json
 {"name": "ANTHROPIC_API_KEY", "ref": "secret://ANTHROPIC_API_KEY",
@@ -78,7 +81,7 @@ placeholder) and leaving every other line as it was. A variable already in
 ```bash
 iii call secrets::access --json '{
   "name": "ANTHROPIC_API_KEY", "consumers": ["llm-router"], "store": "env"
-}'
+}' manager_token="$(cat ~/.config/iii/secrets/manager.token)"
 ```
 
 ```json
@@ -120,7 +123,18 @@ directories `0700`). The key file is created the first time a value is stored.
 Each value is sealed with a fresh nonce and bound to its name, so a ciphertext
 moved to another record fails to open. The vault header records a check of the
 key that sealed it: a different key is refused with `KEY_MISMATCH`, and a
-missing key file is reported, never silently replaced.
+missing key file is reported, never silently replaced. A header without that
+check (written before it had one, or edited by hand) gets one only once the
+key has opened a value sealed in vault.json, so a wrong key is never pinned
+over values a key could open; until then `secrets::status` checks the key the same way,
+without writing. A vault with no value a key could open (all kept by another
+worker with `backend: worker`, or sealed values that are malformed or
+truncated) has nothing to check the key against, so it opens and the first key
+used is recorded; a corrupt record then fails on its own when read. If every
+value a key could open is damaged, the right key cannot be told from a wrong
+one and is refused too: restore `vault.json`, or, once you are sure of the key,
+delete the damaged secrets (that takes no key) and store them again with their
+consumers.
 
 Back up the key file, or use `III_SECRETS_KEY` from your CI or container
 secret store. Without the key, stored values cannot be recovered and must be
@@ -155,8 +169,8 @@ file, not only in an environment variable. A home inside the project puts
 the default file there too, so there is no `fix`: set `key_file` to a path
 outside the project, or `III_SECRETS_KEY` from a secret store. `status`
 reads the key without changing anything, permissions included. A key that
-does not match the vault, or a key file that cannot be read, gives
-`ok: false` with no `reason`.
+does not match the vault, or a key file that cannot be read, gives `ok: false`
+with no `reason`.
 
 The env store reads `.env` each time a variable is resolved, so an edit made
 by hand applies at once. It never polls the file: the operating system
@@ -171,14 +185,15 @@ atomically and left owner-only (`0600`).
 
 | Function | Purpose | Agents |
 |---|---|---|
-| `secrets::set` | Create or rotate `{name, value, consumers?, description?, store?}`; omitted `consumers` keep the current list. `store: "env"` writes the value to `.env` | denied |
-| `secrets::compare-and-set` | Worker-only vault update `{name, expected, value, consumers?}`. `expected: null` creates only if absent; otherwise matches the exact current value. The caller must be an authorized consumer; creation requires consumers including that caller. Existing consumers are preserved. Returns only `{swapped}`; successful writes call `secrets::on-changed` | denied |
-| `secrets::import` | Store a value from `process_env`, `dotenv` or `login_shell`, re-read by the worker. With `store: "env"`, a value already in `.env` or the worker's environment is shared as it is, and one from the login shell is copied into `.env` | denied |
-| `secrets::access` | Replace a secret's `consumers`; `[]` revokes everyone. With `store: "env"`, shares the variable, whether or not it is set yet | denied |
-| `secrets::delete` | Delete a secret and revoke all access. With `store: "env"`, stops sharing the variable; it stays in `.env` | denied |
+| `secrets::set` | Create or rotate `{name, value, consumers?, description?, store?}`; omitted `consumers` keep the current list. `store: "env"` writes the value to `.env`. Takes `manager_token` | denied |
+| `secrets::compare-and-set` | Worker-only vault update `{name, expected, value, consumers?}`. `expected: null` creates only if absent; otherwise matches the exact current value. The caller must be an authorized consumer; creation requires the caller as the only consumer, or `manager_token` to name others. Existing consumers are preserved. Returns only `{swapped}`; successful writes call `secrets::on-changed` | denied |
+| `secrets::import` | Store a value from `process_env`, `dotenv` or `login_shell`, re-read by the worker. With `store: "env"`, a value already in `.env` or the worker's environment is shared as it is, and one from the login shell is copied into `.env`. Takes `manager_token` | denied |
+| `secrets::access` | Replace a secret's `consumers`; `[]` revokes everyone. With `store: "env"`, shares the variable, whether or not it is set yet. Takes `manager_token` | denied |
+| `secrets::delete` | Delete a secret and revoke all access. With `store: "env"`, stops sharing the variable; it stays in `.env`. Takes `manager_token`, except from the only consumer of a vault secret | denied |
 | `secrets::resolve` | Return `{name, value}` for `secret://NAME` or `env://NAME` to a listed consumer | denied |
-| `secrets::get` / `secrets::list` | Metadata: `ref`, `store`, masked `hint`, `fingerprint` (vault), `location` (env), `consumers`, timestamps, last resolver. `get` takes `store` too | allowed |
-| `secrets::status` | Vault path, key source (`env` or `file`) and key path, count, vault format version, the `.env` the env store uses and how many variables it shares, and the master key's health as `key {ok, reason, key_file, env_var, fix}` (below) | allowed |
+| `secrets::backend-references` | Current item references for the configured backend worker alone | denied |
+| `secrets::get` / `secrets::list` | Metadata: `ref`, `store`, masked `hint`, `fingerprint` (vault), `location` (env), `consumers`, timestamps, last resolver, `created_by` for a secret a worker created for itself. `get` takes `store` too | allowed |
+| `secrets::status` | Vault path, key source (`env` or `file`) and key path, count, vault format version, the `.env` the env store uses and how many variables it shares, and the master key's health as `key {ok, reason, key_file, env_var, fix}` (below), and where the manager token is as `manager {token_source, token_file}` | allowed |
 | `secrets::detect` | Where existing values of the given names are, with masked hints and whether each equals the stored value | approval |
 | `secrets::on-changed` | Private: the worker calls it with every change event (below); other workers observe it | denied |
 
@@ -206,11 +221,45 @@ The Console calls these functions on the person's behalf.
 admits nobody, which is the default for a new secret. The same holds for the
 env store: an `env://NAME` reference resolves only for the workers its grant
 lists, never for every worker that asks. The caller is the
-connection the engine stamps on the invocation (`_caller_worker_id`, which the
-engine overwrites on every call), mapped to its worker name through
-`engine::workers::list`. A worker registered in another namespace never
-matches, even with the same name. Each successful resolution records
+connection the engine names in the invocation's `caller`, outside the payload,
+mapped to its worker name through `engine::workers::list`. A caller id inside
+the payload is ignored, a request that is not a JSON object is
+`INVALID_REQUEST`, and a call an observer makes has no caller. A worker
+registered in another namespace never matches, even with the same name. Each successful resolution records
 `last_resolved_at` and `last_resolved_by`.
+
+## Who may change a secret
+
+A worker writes only its own secrets, with `secrets::compare-and-set`: it
+creates one with itself as the only consumer, and may delete a vault secret it
+is the only consumer of. Any other change takes the **manager token** in
+`manager_token`: storing, importing or sharing a secret, deleting one, and
+creating one for other workers. Without it the answer is `SECRET_FORBIDDEN`,
+so a worker cannot add itself to a secret's consumers and then resolve it, nor
+give another worker a value of its choosing.
+
+The token is the content of `manager.token` in
+`${XDG_CONFIG_HOME:-~/.config}/iii/secrets`, next to the key files, created
+(0600) when the worker starts. `secrets::status` says where it is. Whoever can
+read that file can read the master key too, so it gives nobody new power.
+Delete the file to replace the token; no restart is needed.
+
+- **The Console** needs nothing: the `ade` worker reads the file and adds the
+  token to the page's calls. `harness-tui`, `mcp-server`'s `iii_secret_store`
+  and `tailscale` read it too.
+- **A terminal** passes it, as in [Quickstart](#quickstart). Arguments are
+  visible to other users of the machine while the command runs; on a shared
+  one, put the token and the value in `III_CALL_DEFAULTS`
+  (`iii call --help`).
+- **Programs that cannot read the file**, because they run on another machine
+  or in another container, get the token as `III_SECRETS_MANAGER_TOKEN` (at
+  least 32 characters). Set the same value for this worker, which then uses it
+  instead of the file.
+
+A secret a worker created for itself carries `created_by`. Nobody can write
+into it or share it with more workers, token or not: the worker could have
+taken the name before you stored a key under it. Delete it first, or use
+another name. Every check is made on the secret as it is under the vault lock.
 
 ## Detection sources
 
@@ -453,6 +502,20 @@ A backend takes its own credentials at startup.
 | `<worker>::secrets::get` | `{name, reference}` | `{value}`; refuses a `reference` whose item is not `name`'s |
 | `<worker>::secrets::delete` | `{name, reference}` | `{deleted}`, a boolean; `false` for an item already gone |
 
+**Checking for unused items.** Only the configured backend worker in the
+same namespace can call `secrets::backend-references` with `{}`. It returns
+`{"references": [...]}` with just the current references to that worker's
+items. This internal function refuses observers. If `vault.json` is missing
+when the call reads it, or the index cannot be verified, the call fails.
+Treat any error as an unknown result.
+
+At startup, `secrets` can create an empty vault if `vault.json` is missing.
+If the original file was lost or its volume was not mounted at startup,
+the call can return `{"references": []}` even if the original vault
+referenced backend items. A write in progress can also commit a reference
+after this snapshot. Never delete an item just because its reference is
+absent, even if the list is empty.
+
 Before every call, `secrets` checks who would receive it:
 `engine::functions::info` must name the worker `backend` names, and
 `engine::workers::info` must list a connected worker registered under exactly
@@ -520,6 +583,13 @@ This first version is a local protected store, not a hardware-backed vault.
 - Consumer identity is a worker name. Any process that can connect to the
   engine and register as `llm-router` in this namespace while the real router
   is not connected is treated as the router.
+- The manager token keeps a worker that only calls functions from changing
+  secrets that are not its own. It does not stop a program that can act as you:
+  one that reads your files, opens the ADE's own address, or runs in the
+  Console's page. Any consumer of a shared secret can still rotate it for all
+  of them with `secrets::compare-and-set`.
+- `backend` and the paths are settings: whoever can call `configuration::set`
+  on the engine can point new values at another worker or folder.
 - `III_SECRETS_KEY` stays readable in the process table entry for the
   worker (`/proc/<pid>/environ`) by the same user, even after the worker
   removes it from its environment.

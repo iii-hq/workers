@@ -18,10 +18,10 @@ import type { SessionCronTask, SystemCronObserver } from '../lib/api'
 import { describeCron, nextCronRun, untilLabel } from '../lib/cron'
 import { statusView } from './status'
 
-/** A wake has no target function: the fire notifies the session that owns the
-    schedule, which for anything created here is a session of its own. */
+/** An observer with no target function: the fire notifies the session that
+    owns the schedule, which for anything created here is a session of its own. */
 export function targetLabel(task: SessionCronTask): string {
-  return task.target ?? (task.sessionTitle ? `wakes ${task.sessionTitle}` : 'wakes its session')
+  return task.target ?? (task.sessionTitle ? `notifies ${task.sessionTitle}` : 'notifies its session')
 }
 
 /** Where an agent-made schedule came from: the chat that asked for it. */

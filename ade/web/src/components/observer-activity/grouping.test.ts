@@ -48,7 +48,7 @@ const row = (message: UserMessage | SystemMessage): MessageListRow => ({
 })
 
 describe('observerActivityRows', () => {
-  it('collapses one current wake pair at the first member position', () => {
+  it('collapses one current notification pair at the first member position', () => {
     const rows = observerActivityRows([
       row(notification('e_fire_obs_1_3')),
       row(fired('e_obsfired_obs_1_3')),
@@ -108,7 +108,7 @@ describe('observerActivityRows', () => {
     expect(rows[0]?.kind).toBe('observer-activity')
   })
 
-  it('normalizes unpaired wake halves into stable activity rows', () => {
+  it('normalizes unpaired notification halves into stable activity rows', () => {
     const rows = [
       row(notification('e_fire_obs_1_0')),
       row(fired('e_obsfired_obs_2_0', 'obs_2')),
@@ -181,7 +181,7 @@ describe('groupTimelineActivities', () => {
     ])
   })
 
-  it('groups a fired event with the function calls it woke', () => {
+  it('groups a fired event with the function calls it started', () => {
     const paired = observerActivityRows([
       row(notification('e_fire_obs_1_3')),
       row(fired('e_obsfired_obs_1_3')),
@@ -274,7 +274,7 @@ describe('groupTimelineActivities', () => {
     })
   })
 
-  it('keeps a wake group stable while thinking hands off to its first call', () => {
+  it('keeps a notification group stable while thinking hands off to its first call', () => {
     const thought: ThoughtMessage = {
       id: 'thought-1',
       role: 'thought',
@@ -283,7 +283,7 @@ describe('groupTimelineActivities', () => {
       durationMs: 0,
       createdAt: 1,
     }
-    const wake = {
+    const fire = {
       kind: 'observer-activity' as const,
       id: 'fire-1',
       message: fired('e_obsfired_obs_1_1'),
@@ -295,11 +295,11 @@ describe('groupTimelineActivities', () => {
     }
 
     const visible = groupTimelineActivities([
-      wake,
+      fire,
       { kind: 'message', message: thought },
       calls,
     ])
-    const hidden = groupTimelineActivities([wake, calls])
+    const hidden = groupTimelineActivities([fire, calls])
 
     expect(visible.map((row) => row.kind)).toEqual([
       'activity-group',

@@ -1,40 +1,52 @@
 //! `memory::save/get/list/update/delete/pin` — memory CRUD. Every mutation
 //! goes through the bank's commit choke point and emits an item event.
 
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::deps::Deps;
 use crate::error::MemoryError;
 use crate::events::ItemEvent;
-use crate::types::{Confidence, Memory, Provenance, fingerprint, now_ms, stated_now_ms};
+use crate::journal::{By, Cause, Kind};
+use crate::store::{Bank, Change};
+use crate::types::{
+    Confidence, Memory, Provenance, TRANSIENT_TAG, fingerprint, now_ms, stated_now_ms,
+};
 
-/// Normalized entity handles: trimmed, lowercased, empty dropped, capped at
-/// eight plus `user`, which the cap never drops (extraction writes eight
-/// handles and then `user`, and an edit sends them all back).
-fn normalize_entities(entities: Vec<String>) -> Vec<String> {
-    let user = crate::scope::LAYER_ENTITY;
+/// Normalized labels: trimmed, lowercased, empty dropped, capped at eight
+/// plus `extra`, which the cap neither counts nor drops.
+fn normalize(labels: Vec<String>, extra: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for e in entities.into_iter().map(|e| e.trim().to_lowercase()) {
-        let room = if e == user {
-            !out.contains(&e)
-        } else {
-            out.iter().filter(|h| *h != user).count() < 8
-        };
-        if !e.is_empty() && room {
-            out.push(e);
+    for label in labels.into_iter().map(|l| l.trim().to_lowercase()) {
+        if !label.is_empty() && has_room(&out, &label, extra) {
+            out.push(label);
         }
     }
     out
 }
 
-/// Normalized tags: trimmed, lowercased, empty dropped, capped at eight.
+/// Whether `label` fits beside `labels`, under [`normalize`]'s cap.
+fn has_room(labels: &[String], label: &str, extra: &str) -> bool {
+    if label == extra {
+        !labels.iter().any(|l| l == extra)
+    } else {
+        labels.iter().filter(|l| *l != extra).count() < 8
+    }
+}
+
+/// Entity handles: `user` is the extra one (extraction writes eight handles
+/// and then `user`, and an edit sends them all back).
+fn normalize_entities(entities: Vec<String>) -> Vec<String> {
+    normalize(entities, crate::scope::LAYER_ENTITY)
+}
+
+/// Tags: `transient` is the extra one, as it says when a memory ends and not
+/// what it is about.
 fn normalize_tags(tags: Vec<String>) -> Vec<String> {
-    tags.into_iter()
-        .map(|t| t.trim().to_lowercase())
-        .filter(|t| !t.is_empty())
-        .take(8)
-        .collect()
+    normalize(tags, TRANSIENT_TAG)
 }
 
 /// The text bound, after redaction; a note saved or revised from a turn is short.
@@ -141,9 +153,9 @@ fn save_transition(existing: Option<Memory>, input: SaveInput) -> (Memory, ItemE
                 f.invalid_at = None;
                 f.superseded_by = None;
             }
-            // A re-observation can add labels; it never removes them.
+            // A re-observation can add labels; it never removes others.
             for tag in normalize_tags(tags) {
-                if !f.tags.contains(&tag) && f.tags.len() < 8 {
+                if !f.tags.contains(&tag) && has_room(&f.tags, &tag, TRANSIENT_TAG) {
                     f.tags.push(tag);
                 }
             }
@@ -156,6 +168,10 @@ fn save_transition(existing: Option<Memory>, input: SaveInput) -> (Memory, ItemE
             }
             if corroborates {
                 f.corroboration = f.corroboration.saturating_add(1);
+                // Not when the worker moves a rule back: nobody said that.
+                if !merge_entities {
+                    f.make_theirs();
+                }
             }
             f.pinned = f.pinned || pinned;
             f.updated_at = now;
@@ -373,9 +389,18 @@ pub(crate) async fn save_in(
         }
     };
     let reason = crate::redact::reason(&labels);
-    deps.emitter
-        .item_with(event, &bank_name, &memory, reason.as_deref())
-        .await;
+    let by = if demoting {
+        By::Nightly
+    } else {
+        by(in_turn, None)
+    };
+    let cause = Cause::by(by).why(reason.as_deref());
+    let cause = if event == ItemEvent::Updated {
+        cause.kind(Kind::Said)
+    } else {
+        cause
+    };
+    deps.emitter.item(event, &bank, &memory, cause).await;
     crate::embed_client::spawn_backfill(deps, &bank_name);
     Ok(SaveResponse { memory, created })
 }
@@ -386,7 +411,7 @@ pub(crate) async fn save_in(
 /// counts against the turn's `cap`, and a retired one comes back only when
 /// it is a note a turn may revise.
 async fn turn_may_save(
-    bank: &crate::store::Bank,
+    bank: &Bank,
     existing: Option<&Memory>,
     turn_id: &str,
     cap: usize,
@@ -433,7 +458,7 @@ pub async fn get(deps: &Deps, req: GetRequest) -> Result<GetResponse, MemoryErro
     Ok(GetResponse { memory })
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct ListRequest {
     /// Bank; omitted: the calling session's bank, else the configured default.
     #[serde(default)]
@@ -449,28 +474,94 @@ pub struct ListRequest {
     /// Only memories carrying this tag.
     #[serde(default)]
     pub tag: Option<String>,
+    /// Also the titles of the conversations this page's memories came from
+    /// (`titles`). Ignored from inside a turn.
+    #[serde(default)]
+    pub titles: bool,
+    /// Also when this page's memories stop being told (`until`).
+    #[serde(default)]
+    pub until: bool,
+    /// Only these memories, 500 at most, all in one page (`limit` and
+    /// `offset` are ignored): what changed, read again.
+    #[serde(default)]
+    pub ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ListResponse {
     pub memories: Vec<Memory>,
+    /// How many match the request, on every page.
     pub total: usize,
+    /// Live memories the bank holds, whatever the request asks for.
+    pub live: usize,
+    /// With `titles`: conversation titles by `source.session_id`. One that
+    /// was deleted or has no title is left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub titles: Option<BTreeMap<String, String>>,
+    /// With `until`: by memory id, the instant (epoch ms) from which no turn
+    /// is told the memory unless it is said again; past, it is told no more,
+    /// and 0 when every ticket it names is closed. Only those that stop:
+    /// unpinned, naming a ticket, a pull request or a commit, or tagged
+    /// `transient`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<BTreeMap<String, u64>>,
 }
 
 pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, MemoryError> {
     let bank_name = crate::scope::request_bank(deps, req.bank.clone()).await?;
     let store = deps.store().await;
     let bank = store.bank(&bank_name).await?;
-    let limit = req.limit.unwrap_or(50).min(500);
+    if req.ids.as_ref().is_some_and(|ids| ids.len() > 500) {
+        return Err(MemoryError::InvalidInput(
+            "`ids` takes 500 memories at most".into(),
+        ));
+    }
+    let (limit, offset) = match req.ids {
+        Some(_) => (500, 0),
+        None => (req.limit.unwrap_or(50).min(500), req.offset.unwrap_or(0)),
+    };
+    let ids = req.ids.map(HashSet::from_iter);
     let (memories, total) = bank
-        .list(
+        .list_of(
+            ids.as_ref(),
             limit,
-            req.offset.unwrap_or(0),
+            offset,
             req.include_superseded.unwrap_or(false),
             req.tag.as_deref(),
         )
         .await;
-    Ok(ListResponse { memories, total })
+    let titles = if req.titles && !crate::scope::Caller::from_baggage().in_turn() {
+        let sessions = memories
+            .iter()
+            .filter_map(|m| m.source.as_ref()?.session_id.as_deref());
+        Some(crate::titles::titles(&deps.iii, sessions).await)
+    } else {
+        None
+    };
+    let until = req.until.then(|| {
+        memories
+            .iter()
+            .filter_map(|m| Some((m.id.clone(), until(deps, m)?)))
+            .collect()
+    });
+    Ok(ListResponse {
+        memories,
+        total,
+        live: bank.counts().await.0,
+        titles,
+        until,
+    })
+}
+
+/// When `memory` stops being told, by the rules the injection hook applies
+/// (`hooks::untold`): 0 for one whose tickets are all closed, whatever their
+/// key looks like, else [`Memory::told_until`].
+fn until(deps: &Deps, memory: &Memory) -> Option<u64> {
+    let live = memory.is_live() && !memory.pinned;
+    if live && deps.closed_tickets.hides(&memory.text) {
+        return Some(0);
+    }
+    memory.told_until()
 }
 
 /// Shared response for update/delete/pin.
@@ -494,6 +585,15 @@ pub struct UpdateRequest {
     pub tags: Option<Vec<String>>,
     #[serde(default)]
     pub pinned: Option<bool>,
+    /// A person says it again: it counts as said once more, now, and a
+    /// forgotten one is told again. Refused from inside a turn.
+    #[serde(default)]
+    pub again: bool,
+    /// True: told for a week from now, then no more (the `transient` tag,
+    /// stated now). False: told until a person says otherwise, unless its
+    /// text names a ticket, a pull request or a commit, which ends with it.
+    #[serde(default)]
+    pub week: Option<bool>,
     /// Optional snapshot of the memory as the caller read it (a full record
     /// or a revision-bound projection): the write is refused when the memory
     /// changed since.
@@ -527,6 +627,9 @@ async fn update_once(
             "pinning or unpinning a memory",
         ));
     }
+    if in_turn && req.again {
+        return Err(crate::scope::not_from_a_turn("saying a memory again"));
+    }
     let (bank_name, _) = crate::scope::write_bank(deps, &caller, req.bank.clone(), false).await?;
     let store = deps.store().await;
     let bank = store.bank(&bank_name).await?;
@@ -537,7 +640,8 @@ async fn update_once(
     // An edit of a retired record is never shown (its words only route recall
     // to the live memory); a record retired after this read fails the commit,
     // and the retry lands here.
-    if !memory.is_live() {
+    let forgotten = !memory.is_live();
+    if forgotten && !(req.again && bank.live_successor(&memory.id).await.is_none()) {
         return Err(MemoryError::InvalidInput(
             match bank.live_successor(&memory.id).await {
                 Some(live) => format!(
@@ -572,6 +676,8 @@ async fn update_once(
             memory.id
         )));
     }
+    let asked = clamp_reason(req.reason);
+    let by = by(in_turn, asked.as_deref());
     let expected = memory.clone();
     let mut text_changed = false;
     let mut labels: Vec<&'static str> = Vec::new();
@@ -606,8 +712,24 @@ async fn update_once(
         }
         memory.tags = tags;
     }
+    if let Some(week) = req.week {
+        memory.tags.retain(|t| t != TRANSIENT_TAG);
+        if week {
+            memory.tags.insert(0, TRANSIENT_TAG.into());
+            memory.stated_at = Some(stated_now_ms());
+        }
+    }
     if let Some(pinned) = req.pinned {
         memory.pinned = pinned;
+    }
+    if req.again {
+        memory.invalid_at = None;
+        memory.superseded_by = None;
+        memory.corroboration = memory.corroboration.saturating_add(1);
+        memory.stated_at = Some(stated_now_ms());
+    }
+    if by == By::You && (req.again || text_changed) {
+        memory.make_theirs();
     }
     // A legacy record goes by `updated_at`, which moves below: pin it first.
     memory.stated_at = Some(memory.last_stated());
@@ -620,12 +742,19 @@ async fn update_once(
     {
         return Ok(None);
     }
-    let reason = update_reason(clamp_reason(req.reason), &labels);
-    deps.emitter
-        .item_with(ItemEvent::Updated, &bank_name, &memory, reason.as_deref())
-        .await;
+    let reason = update_reason(asked, &labels);
+    let mut cause = Cause::by(by).why(reason.as_deref());
+    if req.again && !forgotten {
+        cause = cause.kind(Kind::Said);
+    }
+    let event = if forgotten {
+        ItemEvent::Created
+    } else {
+        ItemEvent::Updated
+    };
+    deps.emitter.item(event, &bank, &memory, cause).await;
     // The commit dropped the vector of the old text; embed the new one.
-    if text_changed {
+    if text_changed || forgotten {
         crate::embed_client::spawn_backfill(deps, &bank_name);
     }
     Ok(Some(MemoryResponse { memory }))
@@ -645,6 +774,11 @@ pub struct DeleteRequest {
     #[serde(default)]
     pub bank: Option<String>,
     pub id: String,
+    /// The memory as the caller saw it, as in `memory::update`: refused when
+    /// it changed since, one deleted meanwhile included. Omitted: deletes
+    /// what is there, and one deleted before is answered as it is.
+    #[serde(default)]
+    pub expected_memory: Option<serde_json::Value>,
 }
 
 pub async fn delete(deps: &Deps, req: DeleteRequest) -> Result<MemoryResponse, MemoryError> {
@@ -681,8 +815,17 @@ async fn delete_once(
             memory.id
         )));
     }
+    if let Some(snapshot) = &req.expected_memory
+        && !crate::store::snapshot_matches(&memory, snapshot)?
+    {
+        return Err(MemoryError::InvalidInput(format!(
+            "memory `{}` changed since expected snapshot",
+            memory.id
+        )));
+    }
     if memory.invalid_at.is_none() {
-        match tombstone(deps, &bank_name, &bank, memory, None).await? {
+        let cause = Cause::by(by(caller.in_turn(), None));
+        match tombstone(deps, &bank, memory, cause).await? {
             Some(deleted) => memory = deleted,
             None => return Ok(None),
         }
@@ -690,14 +833,25 @@ async fn delete_once(
     Ok(Some(MemoryResponse { memory }))
 }
 
+/// Who a write comes from: the turn it was called in, else the consolidation
+/// worker, which says why of each change it makes, else a person, whose pages
+/// send no reason.
+fn by(in_turn: bool, reason: Option<&str>) -> By {
+    match (in_turn, reason) {
+        (true, _) => By::Agent,
+        (false, Some(_)) => By::Nightly,
+        (false, None) => By::You,
+    }
+}
+
 /// Tombstones `memory` as read (sets `invalid_at`) and emits `deleted` with
-/// `reason`. `Ok(None)`: it changed since the read, and nothing was written.
+/// the `cause`'s reason. `Ok(None)`: it changed since the read, and nothing
+/// was written.
 pub(crate) async fn tombstone(
     deps: &Deps,
-    bank_name: &str,
-    bank: &crate::store::Bank,
+    bank: &Bank,
     mut memory: Memory,
-    reason: Option<&str>,
+    cause: Cause<'_>,
 ) -> Result<Option<Memory>, MemoryError> {
     let expected = memory.clone();
     memory.invalid_at = Some(now_ms());
@@ -711,7 +865,7 @@ pub(crate) async fn tombstone(
         return Ok(None);
     }
     deps.emitter
-        .item_with(ItemEvent::Deleted, bank_name, &memory, reason)
+        .item(ItemEvent::Deleted, bank, &memory, cause)
         .await;
     Ok(Some(memory))
 }
@@ -744,6 +898,8 @@ pub async fn pin(deps: &Deps, req: PinRequest) -> Result<MemoryResponse, MemoryE
             entities: None,
             tags: None,
             pinned: Some(req.pinned),
+            again: false,
+            week: None,
             expected_memory: None,
             reason: None,
         },
@@ -863,19 +1019,15 @@ pub async fn supersede(
             ),
         )
         .await?;
+    let cause = Cause::by(by(false, reason.as_deref())).why(reason.as_deref());
     deps.emitter
-        .item_with(
-            ItemEvent::Superseded,
-            &bank_name,
-            &retired,
-            reason.as_deref(),
-        )
+        .item(ItemEvent::Superseded, &bank, &retired, cause)
         .await;
     let reinforced = survivor.is_some();
     if let Some(survivor) = &survivor {
         // Both records are already durably committed by Bank::supersede.
         deps.emitter
-            .item_with(ItemEvent::Updated, &bank_name, survivor, reason.as_deref())
+            .item(ItemEvent::Updated, &bank, survivor, cause.kind(Kind::Said))
             .await;
     }
     Ok(SupersedeResponse {
@@ -885,9 +1037,328 @@ pub async fn supersede(
     })
 }
 
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct RestoreItem {
+    /// Bank; omitted: the calling session's bank, else the configured default.
+    #[serde(default)]
+    pub bank: Option<String>,
+    pub id: String,
+    /// Its revision now, as the change being taken back wrote it: refused
+    /// when the memory changed since.
+    pub revision: u64,
+    /// The earlier revision to put back. Omitted: the change made the
+    /// memory, and taking it back forgets it.
+    #[serde(default)]
+    pub to: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RestoreRequest {
+    /// The memories one change wrote, all of them or none (1 to 16).
+    pub memories: Vec<RestoreItem>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RestoreResponse {
+    pub restored: bool,
+    /// The memories as they are now, in the request's order.
+    pub memories: Vec<Memory>,
+    /// Why nothing was written: `changed` (one of them changed since) or
+    /// `gone` (the log does not hold the earlier revision).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
+}
+
+/// Takes a change back: each memory as it was at an earlier revision, count,
+/// pin, date and all, written as a new one. A person's undo.
+pub async fn restore(deps: &Deps, req: RestoreRequest) -> Result<RestoreResponse, MemoryError> {
+    crate::scope::human_only(super::RESTORE_ID)?;
+    if req.memories.is_empty() || req.memories.len() > 16 {
+        return Err(MemoryError::InvalidInput(
+            "restore takes 1 to 16 memories".into(),
+        ));
+    }
+    let skipped = |why: &str| RestoreResponse {
+        restored: false,
+        memories: Vec::new(),
+        skipped: Some(why.into()),
+    };
+    let store = deps.store().await;
+    let now = now_ms();
+    // Read and checked whole before anything is written.
+    let mut banks: Vec<(Arc<Bank>, Vec<Change>)> = Vec::new();
+    let mut memories = Vec::new();
+    for item in &req.memories {
+        let name = crate::scope::request_bank(deps, item.bank.clone()).await?;
+        let bank = store.bank(&name).await?;
+        let Some(current) = bank.get(&item.id).await else {
+            return Ok(skipped("changed"));
+        };
+        // This same undo, that wrote this one and failed at the next, asked
+        // for again.
+        let again = current.revision == item.revision + 1;
+        if !again && current.revision != item.revision {
+            return Ok(skipped("changed"));
+        }
+        let mut memory = match item.to {
+            Some(to) if to < item.revision => match bank.at_revision(&item.id, to).await? {
+                Some(memory) => memory,
+                None => return Ok(skipped("gone")),
+            },
+            Some(_) => {
+                return Err(MemoryError::InvalidInput(
+                    "`to` must be an earlier revision".into(),
+                ));
+            }
+            None => Memory {
+                invalid_at: current.invalid_at.filter(|_| again).or(Some(now)),
+                superseded_by: None,
+                ..current.clone()
+            },
+        };
+        // As `updated_at` moves: a legacy record goes by it.
+        memory.stated_at = Some(memory.last_stated());
+        if again {
+            memory.revision = current.revision;
+            memory.updated_at = current.updated_at;
+            if memory != current {
+                return Ok(skipped("changed"));
+            }
+            memories.push(memory);
+            continue;
+        }
+        memory.revision = current.revision + 1;
+        memory.updated_at = now;
+        memories.push(memory.clone());
+        let change = (memory, Some(current));
+        match banks.iter_mut().find(|(b, _)| b.name == bank.name) {
+            Some((_, changes)) => changes.push(change),
+            None => banks.push((bank, vec![change])),
+        }
+    }
+    // One append per bank. A change across two (a move) is put back where it
+    // was first, so a crash between the two leaves it told twice, never lost,
+    // and the same undo asked for again does the rest.
+    banks.sort_by_key(|(_, changes)| changes.iter().all(|(m, _)| !m.is_live()));
+    for (i, (bank, changes)) in banks.into_iter().enumerate() {
+        if !bank.commit_all(changes.clone()).await? {
+            if i == 0 {
+                return Ok(skipped("changed"));
+            }
+            return Err(still_changing(&changes[0].0.id));
+        }
+        for (memory, old) in changes {
+            let was_live = old.is_some_and(|m| m.is_live());
+            let event = match (was_live, memory.is_live()) {
+                (false, true) => ItemEvent::Created,
+                (_, true) => ItemEvent::Updated,
+                (_, false) if memory.superseded_by.is_some() => ItemEvent::Superseded,
+                (_, false) => ItemEvent::Deleted,
+            };
+            let cause = Cause::by(By::You).kind(Kind::Undone);
+            deps.emitter.item(event, &bank, &memory, cause).await;
+        }
+        crate::embed_client::spawn_backfill(deps, &bank.name);
+    }
+    Ok(RestoreResponse {
+        restored: true,
+        memories,
+        skipped: None,
+    })
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MoveRequest {
+    pub id: String,
+    /// The bank it is in.
+    pub from: String,
+    /// The bank it goes to; created when there never was one, and an error
+    /// (`bank_not_found`) when it was deleted.
+    pub to: String,
+    /// Snapshot of the memory as the caller read it (a full record or a
+    /// revision-bound projection): refused when the memory changed since.
+    pub expected_memory: serde_json::Value,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct MoveResponse {
+    pub moved: bool,
+    /// The memory where it is told now, its count, pin, dates and source kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory: Option<Memory>,
+    /// The bank it is in now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bank: Option<String>,
+    /// The record it left behind in `from`, retired. Undo is
+    /// `memory::restore` of both.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<Memory>,
+    /// Why nothing was written: `changed` or `text_exists` (`to` already
+    /// tells it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
+}
+
+/// Two records of one memory, as one: it goes on from the last of them, and
+/// loses nothing that was set on the other. It runs out only when both do.
+fn joined(a: &Memory, b: &Memory) -> Memory {
+    let (last, other) = if b.updated_at > a.updated_at {
+        (b, a)
+    } else {
+        (a, b)
+    };
+    let mut one = last.clone();
+    one.pinned |= other.pinned;
+    one.corroboration = one.corroboration.max(other.corroboration);
+    one.stated_at = Some(last.last_stated().max(other.last_stated()));
+    // The person's, when one of the two is: an agent's note of it, changed
+    // later, does not make it a note again.
+    let whose = match (a.is_agent_note(), b.is_agent_note()) {
+        (true, false) => b,
+        (false, true) => a,
+        _ if b.last_stated() > a.last_stated() => b,
+        _ => a,
+    };
+    one.confidence = whose.confidence;
+    one.source = whose.source.clone();
+    if !other.tags.iter().any(|t| t == TRANSIENT_TAG) {
+        one.tags.retain(|t| t != TRANSIENT_TAG);
+    }
+    for tag in other.tags.iter().filter(|t| *t != TRANSIENT_TAG) {
+        if !one.tags.contains(tag) && has_room(&one.tags, tag, TRANSIENT_TAG) {
+            one.tags.push(tag.clone());
+        }
+    }
+    let layer = crate::scope::LAYER_ENTITY;
+    for entity in &other.entities {
+        if !one.entities.contains(entity) && has_room(&one.entities, entity, layer) {
+            one.entities.push(entity.clone());
+        }
+    }
+    one
+}
+
+/// Takes a memory to another bank: who is told it changes, the memory does
+/// not. Told there too, the two become one. Into the default bank it is about the user, read under every
+/// repository's bank; out of it, no longer.
+pub async fn move_to(deps: &Deps, req: MoveRequest) -> Result<MoveResponse, MemoryError> {
+    crate::scope::human_only(super::MOVE_ID)?;
+    if req.from == req.to {
+        return Err(MemoryError::InvalidInput(
+            "`from` and `to` are the same bank".into(),
+        ));
+    }
+    let skipped = |why: &str| MoveResponse {
+        moved: false,
+        memory: None,
+        bank: None,
+        left: None,
+        skipped: Some(why.into()),
+    };
+    let store = deps.store().await;
+    let from = store.bank(&req.from).await?;
+    let Some(old) = from.get(&req.id).await.filter(Memory::is_live) else {
+        return Ok(skipped("changed"));
+    };
+    if !crate::store::snapshot_matches(&old, &req.expected_memory)? {
+        return Ok(skipped("changed"));
+    }
+    let default_bank = deps.config().await.default_bank.clone();
+    let (to, created) = store.ensure_extraction_bank(&req.to, &default_bank).await?;
+    if created {
+        deps.emitter.bank("created", &req.to).await;
+    }
+    let before = to.get(&req.id).await;
+    // Told there too: another memory of the same words, or, learnt at the
+    // same instant, this very one, left in both by a move that stopped
+    // between its two writes or typed again where it was. The two are one.
+    let twin = before.as_ref().filter(|m| m.is_live());
+    if twin.is_some_and(|m| m.created_at != old.created_at) {
+        return Ok(skipped("text_exists"));
+    }
+    let one = twin.map_or_else(|| old.clone(), |twin| joined(&old, twin));
+    let now = now_ms();
+    let mut memory = Memory {
+        updated_at: now,
+        // As `updated_at` moves: a legacy record goes by it.
+        stated_at: Some(one.last_stated()),
+        revision: before.as_ref().map_or(0, |m| m.revision + 1),
+        ..one
+    };
+    if req.to == default_bank {
+        crate::scope::into_layer(&mut memory.entities);
+    } else {
+        memory
+            .entities
+            .retain(|entity| entity != crate::scope::LAYER_ENTITY);
+    }
+    let left = Memory {
+        invalid_at: Some(now),
+        updated_at: now,
+        revision: old.revision + 1,
+        ..old.clone()
+    };
+    // Where it goes first: a crash between the two leaves it told in both
+    // places, never lost, and the same move asked for again finishes it.
+    if !to
+        .commit_all(vec![(memory.clone(), before.clone())])
+        .await?
+    {
+        return Ok(skipped("changed"));
+    }
+    let gone = from.commit_all(vec![(left.clone(), Some(old))]).await;
+    if !matches!(gone, Ok(true)) {
+        // It changed here meanwhile, or could not be written: it stays, and
+        // there it is as it was before.
+        let there = twin.is_some();
+        let undone = match before {
+            Some(m) => Memory {
+                updated_at: if there { m.updated_at } else { now },
+                revision: memory.revision + 1,
+                ..m
+            },
+            None => Memory {
+                invalid_at: Some(now),
+                updated_at: now,
+                revision: memory.revision + 1,
+                ..memory.clone()
+            },
+        };
+        let change = vec![(undone.clone(), Some(memory.clone()))];
+        if to.commit_all(change).await.unwrap_or(false) {
+            let cause = Cause::by(By::You);
+            let event = if there {
+                ItemEvent::Updated
+            } else {
+                ItemEvent::Deleted
+            };
+            let cause = cause.kind(Kind::Undone);
+            deps.emitter.item(event, &to, &undone, cause).await;
+        }
+        gone?;
+        return Ok(skipped("changed"));
+    }
+    let cause = Cause::by(By::You).kind(Kind::Moved);
+    deps.emitter
+        .item(ItemEvent::Created, &to, &memory, cause)
+        .await;
+    deps.emitter
+        .item(ItemEvent::Deleted, &from, &left, cause)
+        .await;
+    crate::embed_client::spawn_backfill(deps, &req.to);
+    Ok(MoveResponse {
+        moved: true,
+        memory: Some(memory),
+        bank: Some(req.to),
+        left: Some(left),
+        skipped: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn an_entityless_save_into_the_default_bank_is_about_the_user() {
@@ -906,6 +1377,656 @@ mod tests {
         assert!(
             !about_the_user(&[], "main", "main", true),
             "a save from a turn is the agent's note"
+        );
+    }
+
+    async fn save_to(deps: &Deps, bank: &str, text: &str, entity: &str) -> Memory {
+        let req = json!({ "bank": bank, "text": text, "entities": [entity], "pinned": true });
+        save(deps, serde_json::from_value(req).unwrap())
+            .await
+            .unwrap()
+            .memory
+    }
+
+    async fn go(deps: &Deps, memory: &Memory, from: &str, to: &str) -> MoveResponse {
+        let req = json!({
+            "id": memory.id, "from": from, "to": to,
+            "expected_memory": { "revision": memory.revision },
+        });
+        move_to(deps, serde_json::from_value(req).unwrap())
+            .await
+            .unwrap()
+    }
+
+    async fn put_back(deps: &Deps, memories: serde_json::Value) -> RestoreResponse {
+        restore(
+            deps,
+            serde_json::from_value(json!({ "memories": memories })).unwrap(),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_move_takes_the_memory_whole_and_undo_brings_it_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        save_to(&deps, "shop", "The freeze starts at 17:00.", "releases").await;
+        let old = save_to(&deps, "shop", "The freeze starts at 17:00.", "releases").await;
+        assert_eq!(old.corroboration, 1);
+
+        let moved = go(&deps, &old, "shop", "main").await;
+        assert!(moved.moved, "{:?}", moved.skipped);
+        assert_eq!(moved.bank.as_deref(), Some("main"));
+        let (new, left) = (moved.memory.unwrap(), moved.left.unwrap());
+        assert_eq!(
+            (new.corroboration, new.pinned, new.created_at),
+            (1, true, old.created_at)
+        );
+        assert_eq!(new.last_stated(), old.last_stated(), "a move says nothing");
+        // In the default bank it is about the user, so every repository reads it.
+        assert_eq!(new.entities, ["releases", "user"]);
+        let store = deps.store().await;
+        let shop = store.bank("shop").await.unwrap();
+        let main = store.bank("main").await.unwrap();
+        assert_eq!(shop.counts().await.0, 0);
+        assert_eq!(main.get(&old.id).await, Some(new.clone()));
+
+        let back = put_back(
+            &deps,
+            json!([
+                { "bank": "main", "id": new.id, "revision": new.revision },
+                { "bank": "shop", "id": left.id, "revision": left.revision, "to": old.revision },
+            ]),
+        )
+        .await;
+        assert!(back.restored, "{:?}", back.skipped);
+        assert_eq!(main.counts().await.0, 0);
+        let there = shop.get(&old.id).await.unwrap();
+        assert_eq!(
+            there,
+            Memory {
+                revision: there.revision,
+                updated_at: there.updated_at,
+                ..old.clone()
+            }
+        );
+
+        // Out of the default bank it is one repository's again; a second
+        // copy is never made.
+        let main_only = save_to(&deps, "main", "Mira answers for billing.", "user").await;
+        let out = go(&deps, &main_only, "main", "shop").await.memory.unwrap();
+        assert_eq!(out.entities, Vec::<String>::new());
+        save_to(&deps, "site", "The freeze starts at 17:00.", "releases").await;
+        let twin = go(&deps, &there, "shop", "site").await;
+        assert_eq!(twin.skipped.as_deref(), Some("text_exists"));
+        let stale = go(&deps, &old, "shop", "site").await;
+        assert_eq!(stale.skipped.as_deref(), Some("changed"));
+    }
+
+    #[tokio::test]
+    async fn a_person_says_a_memory_again_by_its_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        let old = save_to(&deps, "shop", "The dock closes at noon.", "x").await;
+        // Edited in place: a save of these words would make a second memory.
+        let reworded = json!({ "bank": "shop", "id": old.id, "text": "The dock closes at one." });
+        let edited = update(&deps, serde_json::from_value(reworded).unwrap())
+            .await
+            .unwrap()
+            .memory;
+        let again = |expected: u64| {
+            serde_json::from_value::<UpdateRequest>(json!({
+                "bank": "shop", "id": old.id, "again": true,
+                "expected_memory": { "revision": expected },
+            }))
+            .unwrap()
+        };
+        let said = update(&deps, again(edited.revision)).await.unwrap().memory;
+        assert_eq!((said.corroboration, said.id.as_str()), (1, &*old.id));
+        assert!(said.last_stated() > edited.last_stated());
+        assert!(
+            update(&deps, again(edited.revision)).await.is_err(),
+            "stale"
+        );
+        let refused = crate::scope::in_turn("s", "t", update(&deps, again(said.revision))).await;
+        assert!(
+            matches!(refused, Err(MemoryError::Forbidden(_))),
+            "{refused:?}"
+        );
+
+        // Forgotten, it is told again, with its count.
+        let gone = delete(
+            &deps,
+            serde_json::from_value(json!({ "bank": "shop", "id": old.id })).unwrap(),
+        )
+        .await
+        .unwrap()
+        .memory;
+        let back = update(&deps, again(gone.revision)).await.unwrap().memory;
+        assert!(back.is_live() && back.corroboration == 2, "{back:?}");
+        let bank = deps.store().await.bank("shop").await.unwrap();
+        assert_eq!(bank.counts().await.0, 1);
+        let kinds: Vec<_> = crate::journal::read(bank.dir(), 0)
+            .into_iter()
+            .map(|line| line.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                Kind::Learnt,
+                Kind::Changed,
+                Kind::Said,
+                Kind::Forgotten,
+                Kind::Back
+            ]
+        );
+    }
+
+    fn req<T: serde::de::DeserializeOwned>(request: serde_json::Value) -> T {
+        serde_json::from_value(request).unwrap()
+    }
+
+    #[tokio::test]
+    async fn taking_a_change_of_an_old_record_back_does_not_say_it_just_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        // From before `stated_at`: it goes by `updated_at`, forty days ago.
+        let said = now_ms() - 40 * 86_400_000;
+        let old = Memory {
+            tags: vec![TRANSIENT_TAG.into()],
+            updated_at: said,
+            ..record(&fingerprint("some text"), 0, true, false)
+        };
+        let (bank, _) = deps.store().await.ensure_bank("shop", None).await.unwrap();
+        bank.commit(old.clone()).await.unwrap();
+        let gone = delete(&deps, req(json!({ "bank": "shop", "id": old.id })))
+            .await
+            .unwrap()
+            .memory;
+        let undo = json!([{ "bank": "shop", "id": old.id, "revision": gone.revision, "to": old.revision }]);
+        let back = put_back(&deps, undo).await.memories.remove(0);
+        assert!(back.is_live());
+        assert_eq!(back.last_stated(), said);
+        assert!(back.expired(now_ms()), "it ran out long ago, and still did");
+    }
+
+    /// A bank whose log can't be written, until `mend`: a folder is where its
+    /// file was, which stops every user, `root` too.
+    fn break_log(bank: &Bank) {
+        let log = bank.dir().join("memories.jsonl");
+        std::fs::rename(&log, log.with_extension("kept")).unwrap();
+        std::fs::create_dir(&log).unwrap();
+    }
+
+    fn mend_log(bank: &Bank) {
+        let log = bank.dir().join("memories.jsonl");
+        std::fs::remove_dir(&log).unwrap();
+        std::fs::rename(log.with_extension("kept"), &log).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_move_that_failed_half_way_is_finished_by_trying_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        let old = save_to(&deps, "shop", "The freeze starts at 17:00.", "releases").await;
+        let store = deps.store().await;
+        let shop = store.bank("shop").await.unwrap();
+        let (main, _) = store.ensure_bank("main", None).await.unwrap();
+        let ask = || {
+            req::<MoveRequest>(json!({
+                "id": old.id, "from": "shop", "to": "main",
+                "expected_memory": { "revision": old.revision },
+            }))
+        };
+        break_log(&shop);
+        assert!(move_to(&deps, ask()).await.is_err());
+        assert_eq!(
+            (shop.counts().await.0, main.counts().await.0),
+            (1, 0),
+            "told in one place, the one it was in"
+        );
+        // Of the copy that went, nothing: it was never learnt there.
+        let journal =
+            crate::functions::journal::journal(&deps, req(json!({ "bank": "main", "since": 0 })))
+                .await
+                .unwrap();
+        assert_eq!(journal.entries, []);
+        mend_log(&shop);
+        let moved = move_to(&deps, ask()).await.unwrap();
+        assert!(moved.moved, "{:?}", moved.skipped);
+        assert_eq!((shop.counts().await.0, main.counts().await.0), (0, 1));
+
+        // The worker died between the two writes: it is told in both.
+        let one = save_to(&deps, "shop", "Leo owns billing.", "x").await;
+        main.commit(Memory {
+            updated_at: now_ms(),
+            ..one.clone()
+        })
+        .await
+        .unwrap();
+        let moved = go(&deps, &one, "shop", "main").await;
+        assert!(moved.moved, "{:?}", moved.skipped);
+        assert_eq!(shop.counts().await.0, 0);
+        assert_eq!(main.get(&one.id).await.unwrap().corroboration, 0);
+        // The same words learnt there by themselves are another memory.
+        save_to(&deps, "main", "Mira is at the fair.", "x").await;
+        let twin = save_to(&deps, "shop", "Mira is at the fair.", "x").await;
+        let twin = go(&deps, &twin, "shop", "main").await;
+        assert_eq!(twin.skipped.as_deref(), Some("text_exists"));
+    }
+
+    /// "The freeze starts at 17:00." as it is told in `main`, moved there from
+    /// `shop` and then pinned and labelled, and as it is told in `shop`,
+    /// where the person typed it again since.
+    async fn told_in_both(deps: &Deps) -> (Memory, Memory) {
+        let old = save_to(deps, "shop", "The freeze starts at 17:00.", "releases").await;
+        let update_req = json!({ "bank": "shop", "id": old.id, "pinned": false });
+        let old = update(deps, req(update_req)).await.unwrap().memory;
+        assert!(go(deps, &old, "shop", "main").await.moved);
+        let change = json!({
+            "bank": "main", "id": old.id, "pinned": true, "tags": ["freezes"],
+        });
+        let there = update(deps, req(change)).await.unwrap().memory;
+        let again = json!({
+            "bank": "shop", "text": "The freeze starts at 17:00.", "tags": ["transient", "friday"],
+        });
+        let here = save(deps, req(again)).await.unwrap().memory;
+        assert!(here.is_live() && here.created_at == there.created_at);
+        (there, here)
+    }
+
+    #[tokio::test]
+    async fn a_move_loses_nothing_that_was_set_in_the_other_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        let (there, here) = told_in_both(&deps).await;
+        let moved = go(&deps, &here, "shop", "main").await;
+        assert!(moved.moved, "{:?}", moved.skipped);
+        let memory = moved.memory.unwrap();
+        assert!(memory.pinned, "still in every chat");
+        assert_eq!(
+            memory.tags,
+            ["friday", "freezes"],
+            "told for good there, it does not run out"
+        );
+        assert_eq!(memory.entities, ["releases", "user"]);
+        assert_eq!(memory.corroboration, here.corroboration);
+        assert_eq!(memory.last_stated(), here.last_stated());
+        // And its undo is the two of them as they were.
+        let left = moved.left.unwrap();
+        let back = put_back(
+            &deps,
+            json!([
+                { "bank": "main", "id": memory.id, "revision": memory.revision, "to": there.revision },
+                { "bank": "shop", "id": left.id, "revision": left.revision, "to": here.revision },
+            ]),
+        )
+        .await;
+        assert!(back.restored, "{:?}", back.skipped);
+        assert!(back.memories.iter().all(Memory::is_live));
+        assert_eq!(back.memories[0].tags, there.tags);
+    }
+
+    #[test]
+    fn two_records_of_one_memory_are_the_persons_when_one_of_them_is() {
+        let of = |turn_id: Option<&str>, confidence, changed, said| Memory {
+            confidence,
+            source: turn_id.map(|t| Provenance {
+                turn_id: Some(t.into()),
+                ..Provenance::default()
+            }),
+            updated_at: changed,
+            stated_at: Some(said),
+            ..record("fp1", 0, true, false)
+        };
+        let note = of(Some("t_2"), Confidence::Stated, 90, 90);
+        let theirs = of(Some("t_1"), Confidence::Extracted, 20, 20);
+        let typed = of(None, Confidence::Stated, 30, 10);
+        for (a, b, whose) in [
+            (&note, &theirs, &theirs),
+            (&theirs, &note, &theirs),
+            (&typed, &note, &typed),
+            // Two the person confirmed: the one said last, not changed last.
+            (&typed, &theirs, &theirs),
+            (&theirs, &typed, &theirs),
+        ] {
+            let one = joined(a, b);
+            assert!(!one.is_agent_note());
+            assert_eq!(
+                (one.confidence, &one.source),
+                (whose.confidence, &whose.source)
+            );
+        }
+        assert!(joined(&note, &note).is_agent_note());
+    }
+
+    #[tokio::test]
+    async fn a_move_that_failed_leaves_the_one_that_was_there_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        let (there, here) = told_in_both(&deps).await;
+        let store = deps.store().await;
+        let shop = store.bank("shop").await.unwrap();
+        let main = store.bank("main").await.unwrap();
+        let entries = async || {
+            crate::functions::journal::journal(&deps, req(json!({ "bank": "main", "since": 0 })))
+                .await
+                .unwrap()
+                .entries
+        };
+        let before = entries().await;
+        break_log(&shop);
+        let ask = json!({
+            "id": here.id, "from": "shop", "to": "main",
+            "expected_memory": { "revision": here.revision },
+        });
+        assert!(move_to(&deps, req(ask)).await.is_err());
+        mend_log(&shop);
+        let now = main.get(&there.id).await.unwrap();
+        assert_eq!(
+            now,
+            Memory {
+                revision: now.revision,
+                ..there
+            }
+        );
+        assert_eq!(entries().await, before, "and nothing happened to it");
+    }
+
+    #[tokio::test]
+    async fn an_undo_that_failed_half_way_is_finished_by_trying_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        let old = save_to(&deps, "shop", "The freeze starts at 17:00.", "releases").await;
+        let moved = go(&deps, &old, "shop", "main").await;
+        let (new, left) = (moved.memory.unwrap(), moved.left.unwrap());
+        let store = deps.store().await;
+        let shop = store.bank("shop").await.unwrap();
+        let main = store.bank("main").await.unwrap();
+        let undo = json!([
+            { "bank": "main", "id": new.id, "revision": new.revision },
+            { "bank": "shop", "id": left.id, "revision": left.revision, "to": old.revision },
+        ]);
+        break_log(&main);
+        let failed = restore(&deps, req(json!({ "memories": undo }))).await;
+        assert!(failed.is_err());
+        mend_log(&main);
+        let back = put_back(&deps, undo.clone()).await;
+        assert!(back.restored, "{:?}", back.skipped);
+        assert_eq!((shop.counts().await.0, main.counts().await.0), (1, 0));
+        assert_eq!(back.memories.len(), 2);
+        // Done, asking for it once more writes nothing.
+        let at = shop.get(&old.id).await;
+        assert!(put_back(&deps, undo.clone()).await.restored);
+        assert_eq!(shop.get(&old.id).await, at);
+        // Said again since, it is not what the undo left.
+        save_to(&deps, "shop", "The freeze starts at 17:00.", "releases").await;
+        let late = put_back(&deps, undo).await;
+        assert_eq!(late.skipped.as_deref(), Some("changed"));
+    }
+
+    #[tokio::test]
+    async fn a_note_a_person_confirms_or_rewords_is_theirs_and_no_turn_rewrites_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        a_turn("theirs", "user", named("shop"));
+        let noted = async |text: &str| {
+            let m = turn("theirs", save(&deps, note(None, text)))
+                .await
+                .unwrap()
+                .memory;
+            assert!(m.is_agent_note());
+            m
+        };
+        let again =
+            |m: &Memory| req::<UpdateRequest>(json!({ "bank": "shop", "id": m.id, "again": true }));
+        let confirmed = noted("The build needs Node 24.").await;
+        let confirmed = update(&deps, again(&confirmed)).await.unwrap().memory;
+        let edited = noted("The dock closes at noon.").await;
+        let words = json!({ "bank": "shop", "id": edited.id, "text": "The dock closes at one." });
+        let edited = update(&deps, req(words)).await.unwrap().memory;
+        let reworded = noted("warehouse-api is slow at noon.").await;
+        let reworded = crate::functions::correct::correct(
+            &deps,
+            req(json!({
+                "bank": "shop", "id": reworded.id, "text": "warehouse-api is slow around noon.",
+                "reason": "reworded by the person", "keep_count": true,
+                "expected_memory": { "revision": reworded.revision },
+            })),
+        )
+        .await
+        .unwrap()
+        .memory
+        .unwrap();
+        noted("Leo is on call in December.").await;
+        let saved = save(&deps, note(Some("shop"), "Leo is on call in December."))
+            .await
+            .unwrap()
+            .memory;
+        for mine in [&confirmed, &edited, &reworded, &saved] {
+            assert!(!mine.is_agent_note(), "{}", mine.text);
+            assert!(!stored(&deps, "shop", &mine.id).await.is_agent_note());
+            let turn_id = mine.source.as_ref().and_then(|s| s.turn_id.as_deref());
+            assert_eq!(
+                turn_id,
+                Some("t-theirs"),
+                "it still says where it came from"
+            );
+            let theirs = json!({ "id": mine.id, "text": "Something else altogether." });
+            let refused = turn("theirs", update(&deps, req(theirs))).await;
+            assert!(
+                matches!(refused, Err(MemoryError::Forbidden(_))),
+                "{refused:?}"
+            );
+        }
+        // What a person does not say is not said: a label, a pin, the
+        // nightly tidying's own edit, and the change taken back.
+        let kept = noted("The staging host is blue.").await;
+        for change in [
+            json!({ "tags": ["hosts"] }),
+            json!({ "pinned": true }),
+            json!({ "pinned": false }),
+            json!({ "text": "The staging host is green.", "reason": "same fact, plainer" }),
+        ] {
+            let mut change = change;
+            change["bank"] = json!("shop");
+            change["id"] = json!(kept.id);
+            let after = update(&deps, req(change)).await.unwrap().memory;
+            assert!(after.is_agent_note(), "{}", after.text);
+        }
+        let undo = json!([{
+            "bank": "shop", "id": confirmed.id, "revision": confirmed.revision, "to": 0,
+        }]);
+        assert!(put_back(&deps, undo).await.memories[0].is_agent_note());
+    }
+
+    #[tokio::test]
+    async fn a_list_says_when_a_closed_ticket_ended_a_memory_whatever_its_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut deps = deps(dir.path(), 8);
+        let one = save(&deps, note(Some("shop"), "K-1 waits for the portal."))
+            .await
+            .unwrap()
+            .memory;
+        let pinned = save_to(&deps, "shop", "K-1 is the one Leo opened.", "x").await;
+        deps.closed_tickets = crate::resolved::ClosedTickets::of(&["K-1"]);
+        let listed = list(&deps, req(json!({ "bank": "shop", "until": true })))
+            .await
+            .unwrap();
+        let until = listed.until.unwrap();
+        assert_eq!(until.get(&one.id), Some(&0));
+        assert_eq!(until.get(&pinned.id), None, "every chat is told it still");
+    }
+
+    #[tokio::test]
+    async fn a_move_never_brings_a_deleted_bank_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        let old = save_to(&deps, "shop", "Leo owns billing.", "x").await;
+        let store = deps.store().await;
+        store.ensure_bank("site", None).await.unwrap();
+        store.trash_bank("site", "main").await.unwrap();
+        let refused = move_to(
+            &deps,
+            req(json!({
+                "id": old.id, "from": "shop", "to": "site",
+                "expected_memory": { "revision": old.revision },
+            })),
+        )
+        .await;
+        assert!(
+            matches!(refused, Err(MemoryError::BankNotFound(_))),
+            "{refused:?}"
+        );
+        assert!(store.is_deleted("site"));
+        assert_eq!(stored(&deps, "shop", &old.id).await, old);
+    }
+
+    #[tokio::test]
+    async fn a_week_costs_a_memory_none_of_its_eight_tags() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        let tags: Vec<String> = (0..8).map(|i| format!("t{i}")).collect();
+        let ask = json!({ "bank": "shop", "text": "Mira is at the fair.", "tags": tags });
+        let old = save(&deps, req(ask.clone())).await.unwrap().memory;
+        let week = |on: bool| req(json!({ "bank": "shop", "id": old.id, "week": on }));
+        let on = update(&deps, week(true)).await.unwrap().memory;
+        assert!(on.told_until().is_some());
+        assert_eq!(update(&deps, week(false)).await.unwrap().memory.tags, tags);
+        // Nor does saving it for a week, or sending back the nine it has.
+        let mut again = ask;
+        again["tags"] = json!(["transient"]);
+        let on = save(&deps, req(again)).await.unwrap().memory;
+        assert!(on.told_until().is_some());
+        let sent = json!({ "bank": "shop", "id": old.id, "tags": on.tags });
+        assert_eq!(update(&deps, req(sent)).await.unwrap().memory.tags, on.tags);
+    }
+
+    #[tokio::test]
+    async fn a_list_reads_only_the_memories_it_is_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        let mut ids = Vec::new();
+        for i in 0..6 {
+            let text = format!("Release {i} waits for #48{i}.");
+            ids.push(
+                save(&deps, note(Some("shop"), &text))
+                    .await
+                    .unwrap()
+                    .memory
+                    .id,
+            );
+        }
+        delete(&deps, req(json!({ "bank": "shop", "id": ids[1] })))
+            .await
+            .unwrap();
+        let ask = |all: bool| {
+            json!({
+                "bank": "shop", "ids": [ids[4], ids[1], "fp-nowhere"], "limit": 1, "until": true,
+                "include_superseded": all,
+            })
+        };
+        let live = list(&deps, req(ask(false))).await.unwrap();
+        let got = |r: &ListResponse| r.memories.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+        assert_eq!((got(&live), live.total), (vec![ids[4].clone()], 1));
+        assert!(live.until.unwrap().contains_key(&ids[4]));
+        let mut all = got(&list(&deps, req(ask(true))).await.unwrap());
+        all.sort();
+        let mut both = [ids[1].clone(), ids[4].clone()];
+        both.sort();
+        assert_eq!(all, both);
+        let many: Vec<String> = (0..501).map(|i| format!("fp{i}")).collect();
+        let refused = list(&deps, req(json!({ "bank": "shop", "ids": many }))).await;
+        assert!(matches!(refused, Err(MemoryError::InvalidInput(_))));
+    }
+
+    #[tokio::test]
+    async fn an_undo_never_writes_over_a_later_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        let first = save_to(&deps, "shop", "Releases leave on Fridays.", "x").await;
+        let again = save_to(&deps, "shop", "Releases leave on Fridays.", "x").await;
+        let other = save_to(&deps, "shop", "Leo owns billing.", "x").await;
+        // Somebody else says it too.
+        let theirs = save_to(&deps, "shop", "Releases leave on Fridays.", "x").await;
+        let undo = json!([
+            { "bank": "shop", "id": other.id, "revision": other.revision },
+            { "bank": "shop", "id": again.id, "revision": again.revision, "to": first.revision },
+        ]);
+        let refused = put_back(&deps, undo).await;
+        assert_eq!(refused.skipped.as_deref(), Some("changed"));
+        let bank = deps.store().await.bank("shop").await.unwrap();
+        assert_eq!(bank.get(&theirs.id).await, Some(theirs.clone()));
+        assert_eq!(bank.get(&other.id).await, Some(other), "all or none");
+        let gone =
+            json!([{ "bank": "shop", "id": theirs.id, "revision": theirs.revision, "to": 0 }]);
+        std::fs::write(bank.dir().join("memories.jsonl"), "").unwrap();
+        assert_eq!(
+            put_back(&deps, gone).await.skipped.as_deref(),
+            Some("gone"),
+            "the log was cleared by hand"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_list_says_when_a_memory_runs_out_only_when_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        let list_of = async |more: serde_json::Value| {
+            let mut req = json!({ "bank": "shop" });
+            req.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            list(&deps, serde_json::from_value(req).unwrap())
+                .await
+                .unwrap()
+        };
+        let mut ids = Vec::new();
+        for (text, tags, pinned) in [
+            ("Release 2.4 waits for #482.", vec![], false),
+            ("Leo is on call this week.", vec!["transient"], false),
+            ("Releases leave on Fridays.", vec![], false),
+            ("#471 needs a review.", vec![], true),
+        ] {
+            let req = json!({ "bank": "shop", "text": text, "tags": tags, "pinned": pinned });
+            let saved = save(&deps, serde_json::from_value(req).unwrap())
+                .await
+                .unwrap()
+                .memory;
+            ids.push((saved.id, saved.stated_at.unwrap()));
+        }
+        let plain = list_of(json!({})).await;
+        assert!(plain.until.is_none() && plain.titles.is_none());
+        let until = list_of(json!({ "until": true })).await.until.unwrap();
+        let week = crate::types::TRANSIENT_MAX_AGE_DAYS * 86_400_000;
+        let expected: BTreeMap<_, _> = ids[..2]
+            .iter()
+            .map(|(id, at)| (id.clone(), at + week))
+            .collect();
+        assert_eq!(until, expected);
+        // Set by a person, the week starts then, and ends when they say so.
+        let old = save_to(&deps, "shop", "Mira is at the fair.", "x").await;
+        let set = async |week: bool| {
+            let req = json!({ "bank": "shop", "id": old.id, "week": week, "pinned": false });
+            update(&deps, serde_json::from_value(req).unwrap())
+                .await
+                .unwrap()
+                .memory
+        };
+        let on = set(true).await;
+        assert_eq!(on.corroboration, 0, "not said again");
+        assert!(on.last_stated() > old.last_stated());
+        assert_eq!(on.told_until(), Some(on.last_stated() + week));
+        let off = set(false).await;
+        assert_eq!((off.told_until(), off.tags.len()), (None, 0));
+        // A turn never gets the titles of other conversations.
+        let from_a_turn = crate::scope::in_turn("s", "t", list_of(json!({ "titles": true }))).await;
+        assert!(from_a_turn.titles.is_none());
+        assert_eq!(
+            list_of(json!({ "titles": true })).await.titles,
+            Some(BTreeMap::new()),
+            "saved by hand: no conversation"
         );
     }
 
@@ -1181,6 +2302,8 @@ mod tests {
             entities: None,
             tags: None,
             pinned: None,
+            again: false,
+            week: None,
             expected_memory: None,
             reason: None,
         }
@@ -1190,6 +2313,7 @@ mod tests {
         DeleteRequest {
             bank: bank.map(str::to_string),
             id: id.into(),
+            expected_memory: None,
         }
     }
 
@@ -1970,6 +3094,40 @@ mod tests {
         let refused = retired(turn("retired-save", save(&deps, note(None, &a.text))).await);
         assert!(refused.contains("save a new note"), "{refused}");
         assert_eq!(live_ids(&deps).await, [b.id]);
+    }
+
+    /// A person's Forget of what they saw: not of what someone else changed
+    /// or forgot meanwhile, which would look like theirs to take back.
+    #[tokio::test]
+    async fn a_delete_with_a_stale_expected_memory_is_refused_and_a_matching_one_applies() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        let read = saved(&deps, "The cat is called Miso.").await;
+        let seen = |m: &Memory| DeleteRequest {
+            expected_memory: Some(serde_json::json!({ "revision": m.revision })),
+            ..forget(Some("blog"), &m.id)
+        };
+        let again = UpdateRequest {
+            again: true,
+            ..edit(Some("blog"), &read.id)
+        };
+        let said = update(&deps, again).await.unwrap().memory;
+        let stale = async |m: &Memory| match delete(&deps, seen(m)).await {
+            Err(MemoryError::InvalidInput(m)) => {
+                assert!(m.contains("changed since expected snapshot"), "{m}")
+            }
+            other => panic!("expected a stale refusal, got {other:?}"),
+        };
+        stale(&read).await;
+        assert_eq!(live_ids(&deps).await, std::slice::from_ref(&read.id));
+        let gone = delete(&deps, seen(&said)).await.unwrap().memory;
+        assert!(!gone.is_live());
+
+        // Forgotten already: refused with what was seen before, and answered
+        // as it is without, as ever.
+        stale(&said).await;
+        let same = delete(&deps, forget(Some("blog"), &read.id)).await.unwrap();
+        assert_eq!(same.memory, gone);
     }
 
     #[tokio::test]

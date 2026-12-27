@@ -1,0 +1,706 @@
+{
+  "function_id": "harness::accounts::list",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`{ harness? }`: one family, or all of them.",
+    "properties": {
+      "harness": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "ListRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Account": {
+        "properties": {
+          "builtin": {
+            "description": "claude-code: the account with id `default`, which cannot be removed.",
+            "type": "boolean"
+          },
+          "color": {
+            "description": "`blue`, `green`, `violet`, `orange` or `pink`.",
+            "type": "string"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder": {
+            "description": "Its folder, `~` for the home folder.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "organization": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plan": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shared": {
+            "description": "claude-code: what its folder shares with `~/.claude`.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/definitions/AccountState"
+          },
+          "tier": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "token_expired": {
+            "description": "Its access token expired; renewed on next use, nothing to act on.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AccountUsage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "used_by": {
+            "$ref": "#/definitions/UsedBy"
+          }
+        },
+        "required": [
+          "builtin",
+          "color",
+          "id",
+          "name",
+          "state",
+          "used_by"
+        ],
+        "type": "object"
+      },
+      "AccountState": {
+        "description": "An account's state, the first that applies.",
+        "oneOf": [
+          {
+            "enum": [
+              "ok"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It holds no sign-in.",
+            "enum": [
+              "signed_out"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The provider refused its renewal: sign in again.",
+            "enum": [
+              "needs_sign_in"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A five-hour or week window is full and its reset is ahead.",
+            "enum": [
+              "at_limit"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "AccountUsage": {
+        "description": "One usage shape for every harness.",
+        "properties": {
+          "as_of_ms": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "credits": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Credits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "codex: credits, the balance as Codex writes it."
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/UsageError"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The latest reading failed; the windows are the last good ones."
+          },
+          "extra": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ExtraUsage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "claude-code: usage beyond the plan."
+          },
+          "plan": {
+            "description": "codex: the ChatGPT plan.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "windows": {
+            "items": {
+              "$ref": "#/definitions/UsageWindow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "as_of_ms",
+          "windows"
+        ],
+        "type": "object"
+      },
+      "Can": {
+        "description": "What a family can do: clients draw from it, never probe functions.",
+        "properties": {
+          "add": {
+            "type": "boolean"
+          },
+          "pin": {
+            "items": {
+              "$ref": "#/definitions/PinKind"
+            },
+            "type": "array"
+          },
+          "remove": {
+            "type": "boolean"
+          },
+          "rules": {
+            "type": "boolean"
+          },
+          "set_default": {
+            "type": "boolean"
+          },
+          "sign_out": {
+            "type": "boolean"
+          },
+          "update": {
+            "type": "boolean"
+          },
+          "usage": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "add",
+          "pin",
+          "remove",
+          "rules",
+          "set_default",
+          "sign_out",
+          "update",
+          "usage"
+        ],
+        "type": "object"
+      },
+      "Credits": {
+        "properties": {
+          "balance": {
+            "type": "string"
+          },
+          "unlimited": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "balance",
+          "unlimited"
+        ],
+        "type": "object"
+      },
+      "ExtraUsage": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "used_percent": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "Family": {
+        "description": "One account family: the accounts one or more harnesses run on.",
+        "properties": {
+          "accounts": {
+            "items": {
+              "$ref": "#/definitions/Account"
+            },
+            "type": "array"
+          },
+          "can": {
+            "$ref": "#/definitions/Can"
+          },
+          "default": {
+            "description": "The default account's id (tmux's `global`); `null` when there is none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "detail": {
+            "description": "Why it is not ready, in the owner's words.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/FamilyError"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "This family failed; the others still answer."
+          },
+          "id": {
+            "description": "`claude-code`, `codex`, `antigravity`, `acp-<agent>`.",
+            "type": "string"
+          },
+          "multi": {
+            "description": "More than one account.",
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "description": "The worker holding the accounts now (`tmux` for Claude Code until harness-hub F2b).",
+            "type": "string"
+          },
+          "revision": {
+            "description": "The family's change counter: compare for inequality only.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "rules": {
+            "additionalProperties": true,
+            "description": "The rules for when the default account runs low (claude-code: tmux's, same fields).",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "runs": {
+            "description": "The Chat harness ids that run on these accounts, plus `tmux` when windows do.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "runs_as_root": {
+            "description": "The owner runs as root: skipping permission prompts is refused.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "sign_in": {
+            "description": "How to sign in; the first is the default.",
+            "items": {
+              "$ref": "#/definitions/Shape"
+            },
+            "type": "array"
+          },
+          "sign_ins": {
+            "description": "Sign-ins under way, and those that ended in the last minute.",
+            "items": {
+              "$ref": "#/definitions/SignInSummary"
+            },
+            "type": "array"
+          },
+          "state": {
+            "$ref": "#/definitions/FamilyState"
+          },
+          "suggestion": {
+            "additionalProperties": true,
+            "description": "Another account suggested for default (claude-code: tmux's, same fields).",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "switch": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SwitchInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "accounts",
+          "can",
+          "id",
+          "multi",
+          "name",
+          "owner",
+          "revision",
+          "runs",
+          "sign_in",
+          "sign_ins",
+          "state"
+        ],
+        "type": "object"
+      },
+      "FamilyError": {
+        "description": "A family that failed while the others answered.",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
+      "FamilyState": {
+        "description": "Whether a family can run now (contract §2.1).",
+        "oneOf": [
+          {
+            "enum": [
+              "ready"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "No account holds a sign-in.",
+            "enum": [
+              "sign_in"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Its owner or its CLI is missing.",
+            "enum": [
+              "install"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The owner is there but failing.",
+            "enum": [
+              "unavailable"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "PinKind": {
+        "description": "What a pin can target.",
+        "enum": [
+          "conversation",
+          "project",
+          "window"
+        ],
+        "type": "string"
+      },
+      "Shape": {
+        "description": "How a person signs in. The first a family lists is its default.",
+        "enum": [
+          "paste_code",
+          "device_code",
+          "page_address",
+          "api_key",
+          "terminal"
+        ],
+        "type": "string"
+      },
+      "SignInState": {
+        "description": "One sign-in state machine.",
+        "enum": [
+          "starting",
+          "choosing",
+          "waiting",
+          "checking",
+          "done",
+          "failed",
+          "expired",
+          "cancelled"
+        ],
+        "type": "string"
+      },
+      "SignInSummary": {
+        "description": "A sign-in as `list` shows it: no link, no code.",
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "expires_at_ms": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "login_id": {
+            "type": "string"
+          },
+          "shape": {
+            "$ref": "#/definitions/Shape"
+          },
+          "state": {
+            "$ref": "#/definitions/SignInState"
+          }
+        },
+        "required": [
+          "account",
+          "expires_at_ms",
+          "login_id",
+          "shape",
+          "state"
+        ],
+        "type": "object"
+      },
+      "SwitchInfo": {
+        "description": "The default account's switch (claude-code: tmux's fields, as tmux sends them).",
+        "properties": {
+          "delay_s": {
+            "description": "How long a running agent may take to notice a switch: 0 on Linux, 30 on macOS.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "history": {
+            "default": [],
+            "description": "Who was the default when, oldest first, at most 50 (tmux's `global_history`).",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "last": {
+            "additionalProperties": true,
+            "description": "The latest change of the default account (tmux's `last_switch`).",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "pending": {
+            "additionalProperties": true,
+            "description": "A switch waiting for windows or sessions on the new account's folder (tmux's `pending_global`).",
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "delay_s"
+        ],
+        "type": "object"
+      },
+      "UsageError": {
+        "properties": {
+          "code": {
+            "$ref": "#/definitions/UsageErrorCode"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
+      "UsageErrorCode": {
+        "enum": [
+          "rate_limited",
+          "unauthorized",
+          "network",
+          "token_expired",
+          "not_signed_in",
+          "unreadable"
+        ],
+        "type": "string"
+      },
+      "UsageWindow": {
+        "description": "One window. The headline bars are `five_hour` and `week` with no `model`; clients word the labels.",
+        "properties": {
+          "group": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/WindowGroup"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "$ref": "#/definitions/WindowKind"
+          },
+          "model": {
+            "description": "A per-model week, e.g. `Opus`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reset_since_read": {
+            "description": "The reset time passed since this reading.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "resets_at_ms": {
+            "description": "`null`: no window running.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "used_percent": {
+            "description": "0-100.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "kind",
+          "used_percent"
+        ],
+        "type": "object"
+      },
+      "UsedBy": {
+        "description": "What runs on an account.",
+        "properties": {
+          "conversations": {
+            "description": "Conversations whose last turn ran on it.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "windows": {
+            "description": "Windows (panes) on it.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "conversations",
+          "windows"
+        ],
+        "type": "object"
+      },
+      "WindowGroup": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "WindowKind": {
+        "enum": [
+          "five_hour",
+          "week"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "contract": {
+        "description": "`1`.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "harnesses": {
+        "items": {
+          "$ref": "#/definitions/Family"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "contract",
+      "harnesses"
+    ],
+    "title": "ListResponse",
+    "type": "object"
+  }
+}

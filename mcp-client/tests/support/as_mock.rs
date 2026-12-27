@@ -24,12 +24,18 @@ const VAULT_REF: &str = "secret://MCP_CLIENT_SRV_OAUTH";
 #[derive(Default)]
 struct Tokens {
     issued: usize,
+    grant: Option<String>,
     current: Option<String>,
     expired: bool,
     reject_refresh: bool,
     reject_code: bool,
     hold_refresh: Option<Duration>,
     hold_metadata: Option<Duration>,
+    /// Like Google's: a code exchange gets a refresh token only when the authorize request
+    /// said `access_type=offline`.
+    refresh_only_offline: bool,
+    /// Whether the last authorize request said `access_type=offline`.
+    offline_asked: bool,
     metadata_gets: usize,
     registrations: usize,
     /// The body of every client registration.
@@ -67,6 +73,10 @@ fn form(body: &[u8]) -> HashMap<String, String> {
 
 impl AsMock {
     pub async fn start(mcp: &McpMock) -> AsMock {
+        Self::with_metadata(mcp, json!({}), json!({})).await
+    }
+
+    pub async fn with_metadata(mcp: &McpMock, resource: Value, issuer: Value) -> AsMock {
         let base = mcp.server().uri();
         let tokens = Arc::new(Mutex::new(Tokens::default()));
         let challenge =
@@ -95,7 +105,11 @@ impl AsMock {
                 }),
             ),
         ];
-        for (at, document) in documents {
+        for ((at, mut document), extra) in documents.into_iter().zip([resource, issuer]) {
+            document
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
             let t = tokens.clone();
             Mock::given(method("GET"))
                 .and(path(at))
@@ -147,8 +161,14 @@ impl AsMock {
                 let (n, tag) = (t.issued, t.tag.clone());
                 let access = format!("at-{n}-{tag}{MARK}");
                 (t.current, t.expired) = (Some(access.clone()), false);
-                let reply = json!({"access_token": access, "token_type": "Bearer",
+                let mut reply = json!({"access_token": access, "token_type": "Bearer",
                     "expires_in": 3600, "refresh_token": format!("rt-{n}-{tag}{MARK}")});
+                if let Some(grant) = &t.grant {
+                    reply["scope"] = json!(grant);
+                }
+                if !refresh && t.refresh_only_offline && !t.offline_asked {
+                    reply.as_object_mut().unwrap().remove("refresh_token");
+                }
                 let answer = ResponseTemplate::new(200).set_body_json(reply);
                 match t.hold_refresh.filter(|_| refresh) {
                     Some(by) => answer.set_delay(by),
@@ -164,7 +184,11 @@ impl AsMock {
     /// The callback URL a browser would end on after `authorize_url`.
     pub fn authorize_redirect(&self, authorize_url: &str) -> String {
         let asked = query(authorize_url);
-        let tag = self.tokens.lock().unwrap().tag.clone();
+        let tag = {
+            let mut t = self.tokens.lock().unwrap();
+            t.offline_asked = asked.get("access_type").map(String::as_str) == Some("offline");
+            t.tag.clone()
+        };
         let mut url = url::Url::parse(&asked["redirect_uri"]).unwrap();
         url.query_pairs_mut()
             .append_pair("code", &format!("code-{tag}{MARK}"))
@@ -177,6 +201,12 @@ impl AsMock {
     /// values are its own.
     pub async fn tag(&self, tag: &str) {
         self.tokens.lock().unwrap().tag = tag.into();
+    }
+
+    /// From now on a code exchange gets a refresh token only when the authorize request said
+    /// `access_type=offline`, as Google's authorization server does.
+    pub async fn refresh_only_when_offline(&self) {
+        self.tokens.lock().unwrap().refresh_only_offline = true;
     }
 
     /// The gate refuses the current access token until the next one is issued.
@@ -231,6 +261,10 @@ impl AsMock {
             .iter()
             .map(|(_, b, a)| (b.clone(), a.clone()))
             .collect()
+    }
+
+    pub fn return_scope(&self, grant: &str) {
+        self.tokens.lock().unwrap().grant = Some(grant.to_owned());
     }
 
     pub async fn registrations(&self) -> usize {

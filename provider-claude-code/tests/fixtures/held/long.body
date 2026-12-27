@@ -1,0 +1,14 @@
+Release checklist, second pass
+The webhook worker retries each delivery five times, doubling the wait: — 1 s, 2 s, 4 s — and then parks it 🚀.
+step 1: olá, verificação [1]
+step 2: olá, verificação [2]
+step 3: olá, verificação [3]
+step 4: olá, verificação [4]
+step 5: olá, verificação [5]
+step 6: olá, verificação [6]
+step 7: olá, verificação [7]
+step 8: olá, verificação [8]
+step 9: olá, verificação [9]
+step 10: olá, verificação [10]
+step 11: olá, verificação [11]
+end

@@ -380,7 +380,7 @@ describe('Control plane views', () => {
     expect(container.textContent).not.toContain(controlPlaneFixture.items[0].title)
   })
 
-  it('shows a healthy wake as waiting for wake and excludes it from the Waiting tile', async () => {
+  it('shows a healthy observer as waiting for observer and excludes it from the Waiting tile', async () => {
     const run = controlPlaneFixture.runs[0]
     const data = {
       ...controlPlaneFixture,
@@ -389,12 +389,12 @@ describe('Control plane views', () => {
           ...run,
           state: 'waiting' as const,
           needsYou: [],
-          status: { ...run.status, expects_wake: true, open_asks: 0 },
+          status: { ...run.status, observing: true, open_asks: 0 },
         },
       ],
     }
     await render({ data })
-    expect(container.textContent).toContain('Waiting for wake')
+    expect(container.textContent).toContain('Waiting for observer')
     const tile = Array.from(container.querySelectorAll('.control-plane-tile')).find((node) =>
       node.textContent?.trim().startsWith('Waiting'),
     )

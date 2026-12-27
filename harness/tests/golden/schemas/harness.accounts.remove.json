@@ -1,0 +1,41 @@
+{
+  "function_id": "harness::accounts::remove",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "account": {
+        "type": "string"
+      },
+      "delete_files": {
+        "description": "Delete its folder too.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "harness": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "account",
+      "harness"
+    ],
+    "title": "RemoveRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "removed": {
+        "description": "`false`: it was already gone.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "removed"
+    ],
+    "title": "RemoveResponse",
+    "type": "object"
+  }
+}

@@ -15,6 +15,8 @@ pub mod cache;
 pub mod chat_framing;
 pub mod deepseek_v41;
 pub mod endpoint_count;
+pub mod http;
+pub mod inputs;
 pub mod names;
 pub mod pump;
 pub mod python_json;

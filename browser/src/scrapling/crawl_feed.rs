@@ -1074,6 +1074,22 @@ mod tests {
         assert_eq!(small.truncated, Some(false));
     }
 
+    // An item no safe-mode pass has seen, as a compat crawl emits it.
+    #[test]
+    fn event_items_keep_whole_links() {
+        // 19 bytes each
+        let links: Vec<String> = (0..5000)
+            .map(|i| format!("https://e.com/p{i:04}"))
+            .collect();
+        let event = item_event("c", 1, &json!({"url": "u", "links": links}));
+        assert_eq!(event.truncated, Some(true));
+        let kept = event.item.unwrap()["links"].as_array().unwrap().clone();
+        assert_eq!(
+            (kept.len(), kept.last().unwrap().as_str().unwrap()),
+            (EVENT_ITEM_BUDGET / 19, "https://e.com/p3448")
+        );
+    }
+
     #[tokio::test]
     async fn running_crawl_id_is_rejected_and_finished_one_is_replaced() {
         let hub = CrawlFeedHub::new(Arc::new(Recorder::default()));

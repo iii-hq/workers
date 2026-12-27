@@ -7,7 +7,7 @@ manifest: Cargo.toml
 license: Apache-2.0
 bin: security-scan
 tags: [security, scanning, code-review, supply-chain, git]
-description: Report-only security reviews of operator-configured repositories at immutable Git commits, dispatched through a read-only Harness policy.
+description: "Deprecated, no longer maintained. Report-only security reviews of operator-configured repositories at immutable Git commits, dispatched through a read-only Harness policy."
 
 config:
   repositories: []

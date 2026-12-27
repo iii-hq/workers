@@ -5,9 +5,9 @@
 //! SEEDS the initial registration. Every field has a serde default so an empty
 //! object yields a fully-populated config.
 //!
-//! Speech-to-text runs locally by default: a small streaming model is
-//! downloaded on first use into `models_dir` and nothing leaves the machine.
-//! `stt.backend` can also run embedded whisper.cpp, use an
+//! Speech-to-text runs locally by default, with models a person downloaded
+//! into `models_dir`: nothing here downloads one by itself, and nothing leaves
+//! the machine. `stt.backend` can also run embedded whisper.cpp, use an
 //! OpenAI-compatible audio endpoint, or route through llm-router.
 //! Read-aloud generates audio through the host command, local neural Piper,
 //! an OpenAI-compatible endpoint, or llm-router, and returns it to the caller.
@@ -15,6 +15,11 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::problem::Side;
+
+/// The longest a model may wait unused, in minutes.
+pub const MAX_UNLOAD_MINUTES: u64 = 1_440;
 
 /// Root config shape. Unknown keys are rejected so a typo'd field fails loudly
 /// instead of silently running the default.
@@ -52,6 +57,86 @@ pub struct WorkerConfig {
     /// closes it and emits its final transcript.
     #[serde(default = "default_session_idle_secs")]
     pub session_idle_secs: u64,
+
+    /// Minutes without use after which the speech models leave memory; they
+    /// load again on the next use. 0 keeps them.
+    #[serde(default = "default_unload_after_minutes")]
+    pub unload_after_minutes: u64,
+
+    /// What Voice's own screens put on this engine, and so may take out again.
+    #[serde(default, skip_serializing_if = "Added::is_empty")]
+    pub added: Added,
+
+    /// Real-time talks in a side chat that consults another program's
+    /// conversation (`voice::talk::*`).
+    // A worker of before refuses the key: it is only there once changed.
+    #[serde(default, skip_serializing_if = "TalkConfig::is_default")]
+    pub talk: TalkConfig,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct TalkConfig {
+    /// Who talks: a provider of `router::talk::options`. Nobody takes its
+    /// place when it cannot.
+    pub provider: String,
+    /// One of its models. Empty: its own choice.
+    pub model: String,
+    /// One of its voices. Empty: one of the person's language.
+    pub voice: String,
+    /// Seconds with nobody speaking and nothing looked up after which a talk
+    /// closes: the service charges for silence too.
+    pub pause_after_secs: u64,
+    /// Minutes after which a talk closes, unless the person asks for more.
+    pub limit_minutes: u64,
+}
+
+impl Default for TalkConfig {
+    fn default() -> Self {
+        Self {
+            provider: crate::talk::trouble::PROVIDER.into(),
+            model: String::new(),
+            voice: String::new(),
+            pause_after_secs: 60,
+            limit_minutes: 30,
+        }
+    }
+}
+
+impl TalkConfig {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.provider.trim().is_empty() {
+            return Err("talk.provider must not be empty".into());
+        }
+        if !(10..=600).contains(&self.pause_after_secs) {
+            return Err("talk.pause_after_secs must be from 10 to 600".into());
+        }
+        if !(1..=55).contains(&self.limit_minutes) {
+            return Err("talk.limit_minutes must be from 1 to 55".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Added {
+    /// Worker names.
+    #[serde(default)]
+    pub workers: Vec<String>,
+    /// Names of secrets, never a key.
+    #[serde(default)]
+    pub keys: Vec<String>,
+}
+
+impl Added {
+    fn is_empty(&self) -> bool {
+        self.workers.is_empty() && self.keys.is_empty()
+    }
 }
 
 /// Which speech-to-text engine answers.
@@ -67,24 +152,53 @@ pub enum SttBackend {
     /// llm-router's `router::transcribe`: any speech provider registered
     /// with the router (ElevenLabs, OpenAI, a self-hosted server).
     Router,
+    /// Nothing listens.
+    Off,
+}
+
+impl SttBackend {
+    /// Whether the sound goes to a service or to another server.
+    pub fn is_elsewhere(self) -> bool {
+        match self {
+            Self::Openai | Self::Router => true,
+            Self::Local | Self::WhisperCpp | Self::Off => false,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SttConfig {
-    /// `local` (default), `whisper_cpp`, `openai`, or `router`.
+    /// `local` (default), `whisper_cpp`, `openai`, `router`, or `off`.
     #[serde(default = "default_stt_backend")]
     pub backend: SttBackend,
 
+    /// Somebody chose this engine. Without it, the default engine with none of
+    /// its models is a worker nobody has set up.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chosen: bool,
+
+    /// Show words as they are said, in the languages of the local streaming
+    /// model, whatever the engine. Only with that model installed: without it
+    /// each sentence comes when it ends.
+    #[serde(default = "default_live_words")]
+    pub live_words: bool,
+
+    /// Who shows them: empty for the local streaming model, or
+    /// `service:<provider>` for the service of `router`, which charges for
+    /// the sound it hears while you speak.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub live_words_from: String,
+
     /// Local streaming model id from `voice::models::list`, the one that
-    /// produces live partial text. Downloaded on first use.
+    /// produces live partial text.
     #[serde(default = "default_model")]
     pub model: String,
 
     /// Second-pass model id that re-decodes each finished utterance for the
     /// final text (punctuation, casing, far better accuracy than the
-    /// streaming model). Downloaded in the background on first use; until it
-    /// is present the streaming text stands. Empty disables the second pass.
+    /// streaming model). While it is not installed the streaming text stands.
+    /// Empty disables the second pass.
     #[serde(default = "default_final_model")]
     pub final_model: String,
 
@@ -184,6 +298,11 @@ pub struct RouterSttConfig {
     /// Language hint (BCP-47) sent with each request. Empty means detect.
     #[serde(default)]
     pub language: String,
+
+    /// Never a setting: who alone may get what a call brings, as
+    /// [`crate::agreed::held`] found it.
+    #[serde(skip)]
+    pub only: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
@@ -268,12 +387,27 @@ pub enum TtsBackend {
     Off,
 }
 
+impl TtsBackend {
+    /// Whether the text goes to a service or to another server.
+    pub fn is_elsewhere(self) -> bool {
+        match self {
+            Self::Openai | Self::Router => true,
+            Self::Host | Self::Piper | Self::Off => false,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TtsConfig {
     /// `host` (basic system voice), `piper` (local neural voice), `openai`, `router`, or `off`.
     #[serde(default = "default_tts_backend")]
     pub backend: TtsBackend,
+
+    /// Somebody chose this engine. Without it, the system voice on a machine
+    /// that has none is a worker nobody has set up.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chosen: bool,
 
     /// Voice name passed to the host speech command (`say -v`, `espeak-ng -v`).
     /// Empty uses the system default.
@@ -305,6 +439,97 @@ pub struct TtsConfig {
     /// Settings for the `router` backend.
     #[serde(default)]
     pub router: RouterTtsConfig,
+
+    /// The country each language is read with, as BCP-47 tags with a region
+    /// (`pt-BR`), one for each language at most. A language without one is
+    /// read as the voice speaks it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accents: Vec<String>,
+
+    /// A chat model that shortens a message before it is read aloud. Off until
+    /// a person turns it on.
+    #[serde(default, skip_serializing_if = "SummaryConfig::is_untouched")]
+    pub summary: SummaryConfig,
+}
+
+/// The summary of a message, made by a chat model through llm-router.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SummaryConfig {
+    /// Whether `voice::speech::summarize` sends anything to a model.
+    #[serde(default)]
+    pub enabled: bool,
+
+    /// The chat model, as `provider::model`. Empty: nobody, and messages are
+    /// read as they are; no other takes its place. A `${NAME}` is not read:
+    /// this one is shown to who asks for the choices.
+    #[serde(default)]
+    pub model: String,
+
+    /// What the model is asked to do, in place of the worker's own prompt.
+    /// Empty: the worker's own. A `${NAME}` is not read: this goes to a model.
+    #[serde(default)]
+    pub instructions: String,
+
+    /// A message shorter than this, in characters as they are read, is read as
+    /// it is.
+    #[serde(default = "default_summary_min_chars")]
+    pub min_chars: usize,
+
+    /// Longest wait for the summary, in milliseconds; past it the message is
+    /// read as it is.
+    #[serde(default = "default_summary_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+impl SummaryConfig {
+    /// `model` is shown to whoever asks for the choices, and `instructions` go
+    /// to a model: both are what stands in `written`, the settings with
+    /// `variable` where a variable is, and empty where there is one.
+    pub fn as_written(&mut self, written: &serde_json::Value, variable: &str) {
+        let written = &written["tts"]["summary"];
+        for (field, value) in [
+            ("model", &mut self.model),
+            ("instructions", &mut self.instructions),
+        ] {
+            let it = written[field].as_str().unwrap_or_default();
+            *value = match it.contains(variable) {
+                true => {
+                    tracing::warn!("tts.summary.{field} has a ${{NAME}} in it, and is not read");
+                    String::new()
+                }
+                false => it.to_string(),
+            };
+        }
+    }
+}
+
+fn default_summary_min_chars() -> usize {
+    200
+}
+
+fn default_summary_timeout_ms() -> u64 {
+    30_000
+}
+
+impl Default for SummaryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            model: String::new(),
+            instructions: String::new(),
+            min_chars: default_summary_min_chars(),
+            timeout_ms: default_summary_timeout_ms(),
+        }
+    }
+}
+
+impl SummaryConfig {
+    /// Nothing of it was set, so the settings do not name it: a worker from
+    /// before it still reads them.
+    fn is_untouched(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Device preference, not a claim about the provider used for a particular request.
@@ -363,9 +588,18 @@ pub struct RouterTtsConfig {
     #[serde(default)]
     pub voice: String,
 
+    /// What the provider calls that voice, for the screens. Empty when it was
+    /// typed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub voice_name: String,
+
     /// Audio container to ask for: `mp3` (default), `wav`, `pcm16`, `opus`.
     #[serde(default = "default_router_format")]
     pub format: String,
+
+    /// As [`RouterSttConfig::only`].
+    #[serde(skip)]
+    pub only: Option<String>,
 }
 
 fn default_router_format() -> String {
@@ -377,7 +611,9 @@ impl Default for RouterTtsConfig {
         Self {
             model: String::new(),
             voice: String::new(),
+            voice_name: String::new(),
             format: default_router_format(),
+            only: None,
         }
     }
 }
@@ -440,6 +676,14 @@ pub fn check_bearer_transport(base_url: &str, api_key: &str) -> Result<(), Strin
 
 fn default_session_idle_secs() -> u64 {
     120
+}
+
+fn default_unload_after_minutes() -> u64 {
+    5
+}
+
+fn default_live_words() -> bool {
+    true
 }
 
 fn default_stt_backend() -> SttBackend {
@@ -520,6 +764,9 @@ impl Default for WorkerConfig {
             max_audio_bytes: default_max_audio_bytes(),
             max_sessions: default_max_sessions(),
             session_idle_secs: default_session_idle_secs(),
+            unload_after_minutes: default_unload_after_minutes(),
+            added: Added::default(),
+            talk: TalkConfig::default(),
         }
     }
 }
@@ -528,6 +775,9 @@ impl Default for SttConfig {
     fn default() -> Self {
         Self {
             backend: default_stt_backend(),
+            chosen: false,
+            live_words: default_live_words(),
+            live_words_from: String::new(),
             model: default_model(),
             final_model: default_final_model(),
             num_threads: default_num_threads(),
@@ -570,6 +820,7 @@ impl Default for TtsConfig {
     fn default() -> Self {
         Self {
             backend: default_tts_backend(),
+            chosen: false,
             voice: String::new(),
             rate_wpm: 0,
             max_speak_chars: default_max_speak_chars(),
@@ -577,6 +828,8 @@ impl Default for TtsConfig {
             piper: PiperTtsConfig::default(),
             openai: OpenaiTtsConfig::default(),
             router: RouterTtsConfig::default(),
+            accents: Vec::new(),
+            summary: SummaryConfig::default(),
         }
     }
 }
@@ -593,19 +846,53 @@ impl Default for OpenaiTtsConfig {
 }
 
 impl WorkerConfig {
+    /// The sound, or the text, of this side goes to a service or to another
+    /// server.
+    pub fn goes_elsewhere(&self, side: Side) -> bool {
+        match side {
+            Side::Listening => self.stt.backend.is_elsewhere(),
+            Side::Reading => self.tts.backend.is_elsewhere(),
+        }
+    }
+
+    /// The provider that shows words as they are said: the one that listens,
+    /// when it was asked to.
+    pub fn live_service(&self) -> Option<&str> {
+        let from = self.stt.live_words_from.trim().strip_prefix("service:")?;
+        let (provider, _) = self.stt.router.model.trim().split_once("::")?;
+        let asked = self.stt.live_words && self.stt.backend == SttBackend::Router;
+        (asked && from == provider).then_some(from)
+    }
+
+    /// A yes to live words, which the service charges for, that is left of one
+    /// that no longer listens.
+    pub fn has_an_old_yes(&self) -> bool {
+        !self.stt.live_words_from.trim().is_empty() && self.live_service().is_none()
+    }
+
+    /// The setup of an older version, which settled both sides at once. Once
+    /// either was chosen on its own, each speaks for itself.
+    pub fn set_up_as_one(&self) -> bool {
+        self.setup_completed && !self.stt.chosen && !self.tts.chosen
+    }
+
     /// Parse a seed config from YAML, expanding `${NAME}` against the process
     /// env FIRST (the seed file is the only path that needs expansion — values
     /// fetched from `configuration::get` are already env-expanded by the
     /// configuration worker), then deserializing.
     pub fn from_yaml(yaml: &str) -> Result<Self, String> {
         let expanded = expand_env(yaml);
-        let parsed: Self =
+        let mut parsed: Self =
             serde_yaml_ng::from_str(&expanded).map_err(|e| format!("yaml parse: {e}"))?;
+        // Neither goes into the settings with a variable in its place.
+        let written = expand(yaml, |_, _| A_VARIABLE.into());
+        let written = serde_yaml_ng::from_str(&written).unwrap_or_default();
+        parsed.tts.summary.as_written(&written, A_VARIABLE);
         parsed.validate()
     }
 
     /// Reject values that parse but cannot mean anything.
-    fn validate(self) -> Result<Self, String> {
+    fn validate(mut self) -> Result<Self, String> {
         if self.models_dir.trim().is_empty() {
             return Err("models_dir must not be empty".to_string());
         }
@@ -618,6 +905,12 @@ impl WorkerConfig {
         if self.session_idle_secs == 0 {
             return Err("session_idle_secs must be at least 1".to_string());
         }
+        if self.unload_after_minutes > MAX_UNLOAD_MINUTES {
+            return Err(format!(
+                "unload_after_minutes must be at most {MAX_UNLOAD_MINUTES} (a day); 0 keeps the models"
+            ));
+        }
+        self.talk.validate()?;
         if self.stt.model.trim().is_empty() {
             return Err("stt.model must not be empty".to_string());
         }
@@ -659,6 +952,11 @@ impl WorkerConfig {
         }
         if self.tts.max_speak_chars == 0 {
             return Err("tts.max_speak_chars must be at least 1".to_string());
+        }
+        self.tts.accents = crate::language_choice::accents(&self.tts.accents)
+            .map_err(|why| format!("tts.accents: {why}"))?;
+        if self.tts.summary.enabled && self.tts.summary.timeout_ms < 1_000 {
+            return Err("tts.summary.timeout_ms must be at least 1000".to_string());
         }
         if self.stt.cleanup.enabled && self.stt.cleanup.timeout_ms < 1_000 {
             return Err("stt.cleanup.timeout_ms must be at least 1000".to_string());
@@ -711,10 +1009,24 @@ impl WorkerConfig {
     }
 }
 
+/// What stands for a variable in a seed that is read without them.
+const A_VARIABLE: &str = "\u{e000}";
+
 /// Expand `${NAME}` and `${NAME:default}` against the process env. An unset
 /// variable with no default expands to the empty string, matching the
 /// configuration worker's own expansion.
 fn expand_env(input: &str) -> String {
+    expand(input, |name, fallback| match std::env::var(name) {
+        Ok(value) => value,
+        Err(_) => fallback.map(str::to_string).unwrap_or_else(|| {
+            tracing::warn!(var = %name, "config references undefined env var");
+            String::new()
+        }),
+    })
+}
+
+/// `input` with `value` of each `${NAME}` and `${NAME:default}` in its place.
+fn expand(input: &str, value: impl Fn(&str, Option<&str>) -> String) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
     while let Some(start) = rest.find("${") {
@@ -727,13 +1039,7 @@ fn expand_env(input: &str) -> String {
                     Some((n, d)) => (n, Some(d)),
                     None => (spec, None),
                 };
-                match (std::env::var(name), fallback) {
-                    (Ok(v), _) => out.push_str(&v),
-                    (Err(_), Some(d)) => out.push_str(d),
-                    (Err(_), None) => {
-                        tracing::warn!(var = %name, "config references undefined env var")
-                    }
-                }
+                out.push_str(&value(name, fallback));
                 rest = &after[end + 1..];
             }
             None => {
@@ -749,6 +1055,45 @@ fn expand_env(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_seed_puts_no_variable_into_what_is_shown() {
+        let read = |field: &str, value: &str| {
+            let yaml = format!(
+                "stt:\n  openai:\n    api_key: ${{NOBODY_HAS_IT:demo-9f3c}}\n\
+                 tts:\n  summary:\n    enabled: true\n    {field}: {value}\n"
+            );
+            let cfg = WorkerConfig::from_yaml(&yaml).unwrap();
+            assert_eq!(cfg.stt.openai.api_key, "demo-9f3c", "a key keeps its own");
+            assert!(cfg.tts.summary.enabled);
+            (cfg.tts.summary.model, cfg.tts.summary.instructions)
+        };
+        for value in [
+            "${NOBODY_HAS_IT:demo-9f3c}",
+            "\"a::${NOBODY_HAS_IT:demo-9f3c}\"",
+        ] {
+            for field in ["model", "instructions"] {
+                assert_eq!(read(field, value), Default::default(), "{field}: {value}");
+            }
+        }
+        assert_eq!(read("model", "demoai::small-1").0, "demoai::small-1");
+        assert_eq!(read("instructions", "One sentence.").1, "One sentence.");
+        // All of it from one variable.
+        let whole = "tts: ${NOBODY_HAS_IT:{\"summary\":{\"model\":\"a::demo-9f3c\"\u{7d}}\n";
+        if let Ok(cfg) = WorkerConfig::from_yaml(whole) {
+            assert_eq!(cfg.tts.summary.model, "");
+        }
+    }
+
+    #[test]
+    fn a_country_is_kept_as_it_is_compared() {
+        let read = |accents: &[&str]| {
+            WorkerConfig::from_json(&serde_json::json!({ "tts": { "accents": accents } }))
+        };
+        let cfg = read(&["pt_br", "zh-Hant-TW"]).unwrap();
+        assert_eq!(cfg.tts.accents, ["pt-BR", "zh-TW"]);
+        assert!(read(&["pt"]).is_err());
+    }
 
     #[test]
     fn an_empty_object_is_the_full_default() {
@@ -791,6 +1136,35 @@ mod tests {
         assert_eq!(json["tts"]["chat_controls"], false);
     }
 
+    /// It refuses what it does not know, so an older one gets the settings of
+    /// talks only once somebody changed them.
+    #[test]
+    fn an_older_worker_reads_settings_whose_talks_nobody_changed() {
+        let config = WorkerConfig::default();
+        assert_eq!(config.to_json().get("talk"), None);
+        assert_eq!(
+            (config.talk.pause_after_secs, config.talk.limit_minutes),
+            (60, 30)
+        );
+        use serde_json::json;
+        let changed = json!({ "talk": { "limit_minutes": 10 } });
+        let config = WorkerConfig::from_json(&changed).unwrap();
+        assert_eq!(config.talk.provider, "openai");
+        assert_eq!(config.to_json()["talk"]["limit_minutes"], 10);
+        for bad in [
+            json!({ "limit_minutes": 0 }),
+            json!({ "limit_minutes": 600 }),
+            json!({ "pause_after_secs": 1 }),
+            json!({ "provider": " " }),
+            json!({ "speaker": "x" }),
+        ] {
+            assert!(
+                WorkerConfig::from_json(&json!({ "talk": bad })).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
     #[test]
     fn a_cleanup_timeout_under_a_second_is_rejected_only_while_enabled() {
         let too_short = serde_json::json!({"stt": {"cleanup": {"timeout_ms": 200}}});
@@ -809,6 +1183,9 @@ mod tests {
     fn nonsense_values_are_rejected() {
         let err = WorkerConfig::from_json(&serde_json::json!({ "max_sessions": 0 })).unwrap_err();
         assert!(err.contains("max_sessions"), "{err}");
+        let err = WorkerConfig::from_json(&serde_json::json!({ "unload_after_minutes": 1441 }))
+            .unwrap_err();
+        assert!(err.contains("unload_after_minutes"), "{err}");
         let err = WorkerConfig::from_json(
             &serde_json::json!({ "stt": { "silence_after_speech_secs": -1.0 } }),
         )

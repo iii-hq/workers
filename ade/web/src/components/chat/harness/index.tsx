@@ -10,7 +10,7 @@ import { SpawnActivityDisplay, SpawnPreview, SpawnView } from './SpawnView'
 import { SubmitResultView } from './SubmitResultView'
 
 /**
- * Harness tool family — synthetic tools the harness injects into a turn
+ * Harness function family — synthetic functions the harness injects into a turn
  * (`submit_result`, the output-contract fallback) and harness-owned ids
  * (`harness::spawn`, the fire-and-forget sub-agent call: it seeds a child
  * session and answers with its ids; the child's outcome reaches the parent
@@ -108,7 +108,7 @@ function tryRenderPreview(
   return <SpawnPreview input={unwrapEnvelope(message.input)} />
 }
 
-export const HarnessToolView = {
+export const HarnessFunctionView = {
   isHarnessFunction,
   tryRender,
   /** Running state is handled inside the views. */
@@ -118,7 +118,7 @@ export const HarnessToolView = {
 
 /** Focused entry registered ahead of the harness family so only spawn gets
  * prominent chat metadata and its compact live child-session surface. */
-export const HarnessSpawnToolView = {
+export const HarnessSpawnFunctionView = {
   isHarnessSpawnFunction: (functionId: string) =>
     functionId === 'harness::spawn',
   tryRender: tryRenderSpawn,

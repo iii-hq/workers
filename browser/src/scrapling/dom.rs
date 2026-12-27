@@ -52,6 +52,10 @@ const LXML_MIXED_CONTENT_TAGS: &[&str] = &[
     "form",
 ];
 const LXML_RAW_TEXT_TAGS: &[&str] = &["script", "style", "title", "textarea"];
+/// Most nodes plus attributes one parse builds; a parse that reaches it takes about 470 MB. It
+/// bounds the parse only: a markdown render still grows with nesting depth times lines. The HTML
+/// standard as one 16 MB page has 1.0 million.
+pub(crate) const MAX_NODES: usize = 2_000_000;
 
 #[derive(Debug, Clone)]
 pub struct Doc {
@@ -105,7 +109,7 @@ impl<'a> ElementRef<'a> {
     }
 }
 
-pub fn parse(input: &str) -> Doc {
+pub fn parse(input: &str) -> Result<Doc, String> {
     let cleaned = input.trim().replace('\0', "");
     let trim_implicit_leading = (cleaned.starts_with("<!--") || cleaned.starts_with("<![CDATA["))
         && !cleaned.to_ascii_lowercase().contains("<body");
@@ -114,13 +118,23 @@ pub fn parse(input: &str) -> Doc {
     } else {
         &cleaned
     };
-    let options = HtmlParseOptions::default().recover(true).no_blanks(false);
-    let mut tree = parse_html_with_options(body, &options).unwrap_or_else(|_| {
-        parse_html_with_options("<html></html>", &HtmlParseOptions::default()).unwrap()
-    });
+    let options = HtmlParseOptions::default()
+        .recover(true)
+        .no_blanks(false)
+        .no_warnings(true)
+        .max_nodes(MAX_NODES);
+    let over_cap = format!("more than {MAX_NODES} nodes and attributes");
+    let build = |html: &str| match parse_html_with_options(html, &options) {
+        Ok(tree) => Ok(tree),
+        Err(e) if e.message == over_cap => Err(format!("HTML not parsed: {over_cap}")),
+        // Any other fatal error, in practice the depth limit (256), gives an empty page, as before.
+        Err(_) => {
+            Ok(parse_html_with_options("<html></html>", &HtmlParseOptions::default()).unwrap())
+        }
+    };
+    let mut tree = build(body)?;
     if tree.root_element().is_none() {
-        tree = parse_html_with_options(&format!("<html><body>{body}</body></html>"), &options)
-            .unwrap_or_else(|_| parse_html_with_options("<html></html>", &options).unwrap());
+        tree = build(&format!("<html><body>{body}</body></html>"))?;
     }
 
     let removed: Vec<_> = tree
@@ -144,7 +158,7 @@ pub fn parse(input: &str) -> Doc {
     }
     merge_adjacent_text(&mut tree);
     detach_blank_text(&mut tree);
-    Doc { tree }
+    Ok(Doc { tree })
 }
 
 fn trim_body_leading_whitespace(tree: &mut Document) {
@@ -440,38 +454,38 @@ mod tests {
 
     #[test]
     fn parse_and_text_match_libxml_cleanup() {
-        let doc = parse("<span>CONDITION: <!-- hi -->Excellent</span>");
+        let doc = parse("<span>CONDITION: <!-- hi -->Excellent</span>").unwrap();
         let span = first(&doc, "span");
         assert_eq!(leading_text(span), "CONDITION: Excellent");
         assert_eq!(outer_html(span), "<span>CONDITION: Excellent</span>");
 
-        let doc = parse("<p>a\0b</p>");
+        let doc = parse("<p>a\0b</p>").unwrap();
         assert_eq!(get_all_text(first(&doc, "p"), "\n", false, &[], true), "ab");
 
-        let doc = parse("<!--c--> b");
+        let doc = parse("<!--c--> b").unwrap();
         assert_eq!(outer_html(doc.root()), "<html><body>b</body></html>");
-        let doc = parse("<div><!--c--> b</div>");
+        let doc = parse("<div><!--c--> b</div>").unwrap();
         assert_eq!(outer_html(first(&doc, "div")), "<div> b</div>");
     }
 
     #[test]
     fn empty_input_keeps_the_oracles_explicit_html_root() {
-        let doc = parse("");
+        let doc = parse("").unwrap();
         assert_eq!(doc.root().name(), "html");
         assert_eq!(outer_html(doc.root()), "<html></html>");
 
-        let doc = parse(">");
+        let doc = parse(">").unwrap();
         assert_eq!(outer_html(doc.root()), "<html><body>&gt;</body></html>");
     }
 
     #[test]
     fn text_runs_and_ignored_subtrees_match_scrapling() {
-        let doc = parse("<div>a<script>bad()</script>b<style>.x{}</style>c</div>");
+        let doc = parse("<div>a<script>bad()</script>b<style>.x{}</style>c</div>").unwrap();
         assert_eq!(
             get_all_text(first(&doc, "div"), "\n", false, &["script", "style"], true),
             "a\nb\nc"
         );
-        let doc = parse("<p>lead<b>x</b>tail</p>");
+        let doc = parse("<p>lead<b>x</b>tail</p>").unwrap();
         assert_eq!(leading_text(first(&doc, "p")), "lead");
     }
 
@@ -479,21 +493,21 @@ mod tests {
     fn blank_text_uses_libxmls_legacy_content_model() {
         let doc = parse(
             "<main>  <h1>a</h1>  <p>b</p>  <h2>c</h2>  <table><tr><td>d</td></tr></table>  <p>e</p></main>",
-        );
+        ).unwrap();
         let runs: Vec<_> = merged_text_children(first(&doc, "main"))
             .into_iter()
             .map(|(_, value)| value)
             .collect();
         assert_eq!(runs, ["  ", "  ", "  "]);
         assert_eq!(
-            merged_text_children(first(&parse("<pre>   \n  </pre>"), "pre")),
+            merged_text_children(first(&parse("<pre>   \n  </pre>").unwrap(), "pre")),
             [(true, "   \n  ".to_string())]
         );
     }
 
     #[test]
     fn attributes_and_recovery_are_ordered_and_libxml_serialized() {
-        let doc = parse("<input z=1 disabled a='' z=2 checked=checked>");
+        let doc = parse("<input z=1 disabled a='' z=2 checked=checked>").unwrap();
         let input = first(&doc, "input");
         assert_eq!(
             attrs_json(input).keys().collect::<Vec<_>>(),
@@ -501,7 +515,7 @@ mod tests {
         );
         assert_eq!(outer_html(input), "<input z=\"1\" disabled a=\"\" checked>");
 
-        let doc = parse("<table><td>A<td>B<div>C");
+        let doc = parse("<table><td>A<td>B<div>C").unwrap();
         assert_eq!(
             outer_html(first(&doc, "table")),
             "<table><td>A</td><td>B<div>C</div></td></table>"
@@ -509,8 +523,26 @@ mod tests {
     }
 
     #[test]
+    fn only_a_page_past_the_node_cap_is_an_error() {
+        assert_eq!(
+            parse(&"<br>".repeat(MAX_NODES)).unwrap_err(),
+            format!("HTML not parsed: more than {MAX_NODES} nodes and attributes")
+        );
+        let deep = parse(&"<div>".repeat(300)).unwrap();
+        assert_eq!(outer_html(deep.root()), "<html></html>");
+        // Warnings are off: nothing reads them, and a page of stray end tags kept one per tag.
+        assert!(
+            parse(&"</x>".repeat(3))
+                .unwrap()
+                .tree
+                .diagnostics
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn template_contents_are_ordinary_children() {
-        let doc = parse("<template><p>x</p></template>");
+        let doc = parse("<template><p>x</p></template>").unwrap();
         let template = first(&doc, "template");
         assert_eq!(
             element_children(template)

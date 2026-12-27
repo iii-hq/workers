@@ -10,6 +10,7 @@ export const AUTH_INPUT_FIELDS: FieldRow[] = [
   { name: 'headers', type: 'Record<string, string>', desc: 'http headers from the upgrade request, e.g. authorization.' },
   { name: 'query_params', type: 'Record<string, string[]>', desc: 'query params; repeated keys preserved.' },
   { name: 'ip_address', type: 'string', desc: 'connecting client ip as the proxy sees it.' },
+  { name: 'peer_address', type: 'string', desc: 'the same peer with its port, ip:port ([ip]:port for ipv6).' },
 ]
 
 export const AUTH_RESULT_FIELDS: FieldRow[] = [

@@ -2,8 +2,8 @@
  * Read-only client for the public workers registry (`api.workers.iii.dev`),
  * the catalog `compose::add` and the CLI resolve worker names against. The
  * registry answers with `access-control-allow-origin: *`, so the browser
- * reads it directly and the model picker can offer providers to install
- * before any directory worker is present.
+ * reads it directly. Without a Directory setting, callers must wait for
+ * an explicit search.
  *
  * Only the `tag=provider` listing is used here; the row shape mirrors the
  * registry's `WorkerListItem` (see `iii-directory/src/functions/registry.rs`).

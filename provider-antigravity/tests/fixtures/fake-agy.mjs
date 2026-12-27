@@ -191,6 +191,7 @@ async function runPrompt(id, text) {
     cwd: process.cwd(),
     hooks: existsSync('.agents/hooks.json'),
     iiiEnv: Object.keys(process.env).filter((key) => key.startsWith('III_')),
+    proxy: process.env.HTTPS_PROXY ?? null,
     meta: session._meta ?? null,
     modelId,
     mcpServers: session.mcpServers.map((server) => server.name),

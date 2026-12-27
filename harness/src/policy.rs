@@ -39,15 +39,15 @@ pub const SUBMIT_RESULT_NAME: &str = "submit_result";
 /// `harness::observe` is deliberately NOT here. Walling it off left a leaf
 /// with no way to wait at all: it could not park on its own background job or
 /// its own compose operation, so an obedient child polled, and a resourceful
-/// one ran `shell::exec sleep` (MOT-4766 — 9 denied wakes and 176s of
-/// sleeping in one measured run). Arming a wake for your own session is the
+/// one ran `shell::exec sleep` (MOT-4766 — 9 denied observe calls and 176s
+/// of sleeping in one measured run). Observing for your own session is the
 /// leaf's own work, not the control plane. The control-plane half of that
-/// tool — an observer that mechanically calls some OTHER function — stays
+/// function — an observer that mechanically calls some OTHER function — stays
 /// refused for leaves, by shape, in
 /// `functions::observe::reject_leaf_control_plane`. Removal stays walled off
 /// because it can reach another session's observers, and so does the
-/// engine's observer surface; a leaf's wake is required to be self-limiting
-/// instead.
+/// engine's observer surface; a leaf's observer is required to be
+/// self-limiting instead.
 pub const CONTROL_PLANE_DENY: [&str; 4] = [
     "harness::spawn",
     "harness::send",
@@ -334,6 +334,16 @@ pub fn clamp_to(functions: &mut Option<FunctionPolicy>, ceiling: &FunctionPolicy
     }
 }
 
+/// Keep `functions` within what the session's `prior` turn could call: each
+/// side's globs that the other covers, and both deny lists. A prior turn that
+/// could call nothing (no policy, or one that does not compile) leaves nothing.
+pub fn keep_within(functions: &mut Option<FunctionPolicy>, prior: Option<&FunctionPolicy>) {
+    match prior.filter(|p| compiles(p)) {
+        Some(prior) => clamp_to(functions, prior),
+        None => *functions = None,
+    }
+}
+
 /// Whether every glob of `p` compiles — [`CompiledPolicy::from`] otherwise
 /// falls back to deny-all without saying so.
 pub(crate) fn compiles(p: &FunctionPolicy) -> bool {
@@ -516,13 +526,13 @@ pub fn plan_calls(message: &AssistantMessage, expose: ExposeMode) -> Vec<Planned
 /// JSON (`_invalid`).
 const DEGRADED_MARKERS: [&str; 3] = ["_partial", "_raw", "_invalid"];
 
-/// `harness::set-description` and `harness::todo` are tools of their own in
-/// every mode: their arguments are never a wrapper's.
+/// `harness::set-description`, `harness::todo` and the two that read a side
+/// chat's source are tools of their own in every mode: their arguments are never a wrapper's.
 fn is_own_tool(function_id: &str) -> bool {
     matches!(
         function_id,
         crate::description::SET_DESCRIPTION_ID | crate::todo::TODO_ID
-    )
+    ) || crate::side_chat::consult::is_source(function_id)
 }
 
 /// One function call block, planned (see [`plan_calls`]).
@@ -864,8 +874,8 @@ mod tests {
         ] {
             assert!(!compiled.allows(id), "{id} must be walled off");
         }
-        // Observing is NOT walled off at dispatch: a leaf with no way to arm
-        // a wake polls or sleeps instead (MOT-4766). The control-plane half
+        // Observing is NOT walled off at dispatch: a leaf with no way to
+        // observe polls or sleeps instead (MOT-4766). The control-plane half
         // of it is refused by shape, in `functions::observe`.
         assert!(compiled.allows("harness::observe"));
         assert!(is_leaf(&compiled, true), "a spawned child under the wall");

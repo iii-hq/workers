@@ -27,6 +27,10 @@
       "types": "./src/testing/index.d.mts",
       "default": "./src/testing/index.mjs"
     },
+    "./surface": {
+      "types": "./src/surface.d.mts",
+      "default": "./src/surface.mjs"
+    },
     "./catalog.json": "./catalog.json",
     "./tsconfig.app.json": "./tsconfig.app.json",
     "./tsconfig.test.json": "./tsconfig.test.json"
@@ -36,6 +40,7 @@
     "src",
     "scripts",
     "conformance",
+    "vectors",
     "tsconfig.app.json",
     "tsconfig.test.json",
     "README.md"
@@ -47,6 +52,9 @@
     "build:example": "node examples/hello/build.mjs",
     "build:catalog2": "node examples/catalog2/build.mjs",
     "build:catalog3": "node examples/catalog3/build.mjs",
+    "build:catalog5": "node examples/catalog5/build.mjs",
+    "build:catalog6": "node examples/catalog6/build.mjs",
+    "build:catalog7": "node examples/catalog7/build.mjs",
     "build:widgets": "node examples/widgets/build.mjs"
   },
   "dependencies": {

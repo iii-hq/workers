@@ -11,7 +11,7 @@
 
 /** A provider that turns a local CLI sign-in into models, no API key. */
 export interface SubscriptionProvider {
-  /** `ade::onboarding::scan` tool id. */
+  /** The CLI's id in the `ade::onboarding::scan` result. */
   toolId: 'claude-code' | 'codex'
   /** Provider id the worker declares to llm-router. */
   providerId: string

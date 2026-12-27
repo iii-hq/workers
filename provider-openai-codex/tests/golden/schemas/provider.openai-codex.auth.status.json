@@ -1,5 +1,5 @@
 {
-  "description": "Read Codex session status, credential source, account id, and any pending login. Never returns tokens.",
+  "description": "Read this provider's own Codex sign-in: status, credential source, account id, email, plan, and any pending login. Chats run on the default account, which may be another person's. Never returns tokens.",
   "function_id": "provider::openai-codex::auth::status",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -65,6 +65,13 @@
           "null"
         ]
       },
+      "email": {
+        "description": "The ChatGPT account's email, read from its tokens.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "login": {
         "anyOf": [
           {
@@ -73,6 +80,13 @@
           {
             "type": "null"
           }
+        ]
+      },
+      "plan": {
+        "description": "The ChatGPT plan (`plus`, `pro`, `team`, …).",
+        "type": [
+          "string",
+          "null"
         ]
       },
       "source": {

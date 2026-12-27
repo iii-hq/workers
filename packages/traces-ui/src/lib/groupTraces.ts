@@ -7,6 +7,7 @@
 // test infrastructure.
 
 import type { TraceGroup } from '../api/traces'
+import type { TraceListItem } from '../hooks/useTraceData'
 
 /**
  * Preset span attributes the TRACES tab can group by — the identity keys
@@ -72,25 +73,138 @@ export function defaultLabelAttribute(
 }
 
 /**
- * Format the group's metadata into the inline summary string the row
- * shows, e.g. "(12 spans, 1.42s, 1 error)".
+ * Format the group's metadata into the inline summary the row shows, e.g.
+ * "12 traces, 40 spans, across 1.42s, 1 error". The duration is the time
+ * the group's traces span, first start to last end — labelled, since a
+ * bare "36.82s" read as a trace duration.
  *
- * Handles the wildcard session sentinel `*` from `ui::subscribe` /
- * `ui::unsubscribe` calls by emitting "all sessions (wildcard)" rather
- * than the literal asterisk.
+ * `sampleSize` is set when the groups were built from the newest N
+ * traces rather than all of them: the count then says it is a share of
+ * that sample ("306 of 500 sampled"), not a total.
  */
-export function summarizeGroup(group: TraceGroup): string {
-  const errors =
-    group.error_count === 0
-      ? '0 errors'
-      : group.error_count === 1
-        ? '1 error'
-        : `${group.error_count} errors`
+export function summarizeGroup(group: TraceGroup, sampleSize?: number): string {
+  const count = (n: number, one: string, many: string) =>
+    `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`
   const traces =
-    group.trace_ids.length === 1
-      ? '1 trace'
-      : `${group.trace_ids.length} traces`
-  return `${traces}, ${group.span_count} spans, ${formatDurationMs(group.duration_ms)}, ${errors}`
+    sampleSize === undefined
+      ? count(group.trace_ids.length, 'trace', 'traces')
+      : `${group.trace_ids.length.toLocaleString('en-US')} of ${sampleSize.toLocaleString('en-US')} sampled`
+  return [
+    traces,
+    count(group.span_count, 'span', 'spans'),
+    `across ${formatDurationMs(group.duration_ms)}`,
+    count(group.error_count, 'error', 'errors'),
+  ].join(', ')
+}
+
+/** The "Function" preset. */
+export const FUNCTION_GROUP_BY = 'iii.function.id'
+
+/**
+ * A group the page built from list rows rather than took from
+ * `engine::traces::group_by`: it carries its member rows, so expanding it
+ * needs no second read.
+ */
+export interface ListTraceGroup extends TraceGroup {
+  rows: TraceListItem[]
+}
+
+/**
+ * Whether the grouped view must be built from the trace LIST instead of the
+ * engine's `group_by` aggregate. Two cases:
+ *
+ * - Function. `group_by` files a trace under EVERY span carrying the
+ *   attribute, and `iii.function.id` is stamped on the spans of nested
+ *   calls, never on a trace's root (the root of `shop::checkout` carries no
+ *   attributes at all; its `shop::stock`, `shop::shipping` and
+ *   `durable::publish` children do). So the aggregate grouped traces under
+ *   their CHILD functions and the top-level ones got no group. What a user
+ *   means by "group by function" is the function the trace RAN — its root —
+ *   and only list rows know that.
+ * - A search or filter is active. `group_by` takes none of them, so the
+ *   grouped view ignored the search box while the header counted the
+ *   search's matches. The list takes every filter.
+ */
+export function groupsFromList(
+  groupBy: GroupByOption,
+  narrowed: boolean,
+): boolean {
+  if (groupBy === 'none') return false
+  return groupBy === FUNCTION_GROUP_BY || narrowed
+}
+
+/**
+ * The function a trace ran: the row's `function_id` when the engine
+ * reports one, else the root span's name without the `execute ` verb the
+ * SDK puts in front of it.
+ */
+export function traceRootFunction(row: TraceListItem): string | null {
+  if (row.functionId) return row.functionId
+  const name = row.rootOperation.trim()
+  const executed = /^execute\s+(.+)$/i.exec(name)
+  return (executed ? executed[1] : name) || null
+}
+
+/** A row's value for the grouped attribute, or null when it has none. */
+export function rowGroupValue(
+  row: TraceListItem,
+  attribute: string,
+): string | null {
+  if (attribute === FUNCTION_GROUP_BY) return traceRootFunction(row)
+  const value = row.traceTags?.[attribute] ?? row.attributes?.[attribute]
+  return value == null || value === '' ? null : String(value)
+}
+
+/**
+ * Group list rows by one attribute, in `TraceGroup`'s shape so the grouped
+ * view renders both sources alike. A trace sits in exactly one group (the
+ * engine aggregate can file one trace under several), so the group counts
+ * add up to the traces grouped. `error_count` counts failed traces — rows
+ * carry no per-span error counts.
+ */
+export function groupTraceRows(
+  rows: readonly TraceListItem[],
+  attribute: string,
+  labelAttribute?: string,
+): ListTraceGroup[] {
+  const groups = new Map<string, ListTraceGroup>()
+  // Newest row first, so the first label seen per group is the newest —
+  // the engine's rule, which lets a renamed session show its new name.
+  const ordered = [...rows].sort((a, b) => b.startTime - a.startTime)
+  for (const row of ordered) {
+    const value = rowGroupValue(row, attribute)
+    if (value === null) continue
+    const end = row.endTime ?? row.startTime
+    let group = groups.get(value)
+    if (!group) {
+      group = {
+        value,
+        label: null,
+        trace_ids: [],
+        span_count: 0,
+        first_seen_ms: row.startTime,
+        last_seen_ms: end,
+        duration_ms: 0,
+        error_count: 0,
+        rows: [],
+      }
+      groups.set(value, group)
+    }
+    if (!group.label && labelAttribute) {
+      const label = row.traceTags?.[labelAttribute]
+      if (label) group.label = label
+    }
+    group.rows.push(row)
+    group.trace_ids.push(row.traceId)
+    group.span_count += row.spanCount
+    group.first_seen_ms = Math.min(group.first_seen_ms, row.startTime)
+    group.last_seen_ms = Math.max(group.last_seen_ms, end)
+    if (row.status === 'error') group.error_count += 1
+  }
+  return [...groups.values()].map((group) => ({
+    ...group,
+    duration_ms: Math.round(group.last_seen_ms - group.first_seen_ms),
+  }))
 }
 
 /**

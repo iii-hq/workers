@@ -249,8 +249,16 @@ fn ensure_extraction_queue(iii: Arc<IIIClient>) {
     });
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // SAFETY: runs first in main, before the runtime or any other thread.
+    unsafe { memory::traces::disable_payloads() };
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -331,6 +339,8 @@ async fn main() -> Result<()> {
     // attribute the assets. `iii` is already Arc-wrapped (the console-ui crate
     // clones the client into its hot-reload watcher task).
     memory::ui::register(&iii);
+    // The native app for the iii app; the handle lives as long as the worker.
+    let _native_ui = memory::native_ui::register(&iii);
 
     // Observe the harness/session/queue seams (injection fail-OPEN — a
     // memory failure must never block a turn — plus turn-completed
@@ -385,7 +395,7 @@ async fn main() -> Result<()> {
     configuration::observe_config_changes(&iii, cell, store_cell);
 
     tracing::info!(
-        "memory ready: 18 memory::* functions + 2 change functions + REST via http::on-request"
+        "memory ready: 19 memory::* functions + 2 change functions + REST via http::on-request"
     );
 
     tokio::signal::ctrl_c().await?;

@@ -119,6 +119,9 @@
   --accent-foreground: oklch(0.205 0 0);
   --destructive: oklch(0.577 0.245 27.325);
   --destructive-foreground: oklch(1 0 0);
+  /* Red text on a red wash: one step darker than the fill red, so a small
+     label clears 4.5:1 on the tint at rest and on hover. */
+  --destructive-ink: oklch(0.505 0.213 27.518);
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
   --ring: oklch(0.708 0 0);
@@ -171,6 +174,7 @@
   --accent-foreground: oklch(0.985 0 0);
   --destructive: oklch(0.704 0.191 22.216);
   --destructive-foreground: oklch(1 0 0);
+  --destructive-ink: oklch(0.704 0.191 22.216);
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
   --ring: oklch(0.556 0 0);
@@ -273,6 +277,10 @@
   --color-scrim: var(--scrim);
   /* The image viewer's backdrop: dark enough to look at a picture on. */
   --color-scrim-strong: oklch(0 0 0 / 85%);
+  /* A sign-in's terminal, dark in both themes: a command paints for a dark
+     terminal. `bg-terminal`, `text-terminal-ink`. */
+  --color-terminal: #1a1b1e;
+  --color-terminal-ink: #e6e6e6;
   /* The searched list's pick: `bg-pick-wash`, `text-pick`. */
   --color-pick: var(--pick);
   --color-pick-wash: var(--pick-wash);
@@ -434,7 +442,7 @@
   --color-account-no-project: #737373;
   /* ── Syntax tones ─────────────────────────────────────────────────────
      Token colours for read-only highlighted code (`CodeHighlight` /
-     `JsonHighlight`: fenced Markdown blocks, tool-card payloads). Light
+     `JsonHighlight`: fenced Markdown blocks, function-call card payloads). Light
      takes GitHub's "prettylights" palette, dark takes Vesper (below), each
      tone at least 4.5:1 (AA) against `bg`, the block's own background. Code text only: never a fill, a
      border, chrome text or a status. Comments and punctuation stay on
@@ -1453,7 +1461,7 @@
   font-family: var(--font-mono);
 }
 
-/* Tool descriptions use the chat typeface; code inside a tool card is set
+/* Function-call descriptions use the chat typeface; code inside a function-call card is set
    like the traces page's payload panes — Geist Mono (the raw request and
    response panes wear `.code-theme-editor` for the size, leading and token
    palette). */
@@ -2151,7 +2159,7 @@
   animation: trace-flash 600ms ease-out forwards;
 }
 
-/* Function/tool-call card chrome — an accent-tinted raised surface (soft
+/* Function-call card chrome — an accent-tinted raised surface (soft
    gradient wash, no border) so calls read as special without any outline.
    Derived from the accent token, so it tints blue in dark mode and burnt
    orange in light mode. */
@@ -2418,6 +2426,7 @@
   --color-accent-foreground: var(--color-accent-fg);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
+  --color-destructive-ink: var(--destructive-ink);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);

@@ -55,6 +55,8 @@ fn catalog_lists_all_functions_in_registration_order() {
             "session::store::put-entry",
             "session::store::commit-append",
             "session::store::list-entries",
+            "session::store::list-entry-summaries",
+            "session::store::get-entries",
             "session::store::delete-entries",
             "session::store::get-active-leaf",
             "session::store::set-active-leaf",

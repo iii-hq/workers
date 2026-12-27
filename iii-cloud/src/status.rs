@@ -70,8 +70,13 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
     let secrets = crate::handoff::env_values(ctx);
     let compose_files = compose_choices(ctx);
     let candidate_compose_files = candidate_choices(ctx);
-    Ok(ctx.store.read(|s| {
+    let mut gone = ctx.store.read(crate::store::State::folders);
+    gone.retain(|p| !Path::new(p).exists());
+    let mut status = ctx.store.read(|s| {
         let env = s.environment_id().map(str::to_owned);
+        let handoff = env
+            .as_deref()
+            .and_then(|e| s.handoffs.iter().find(|h| h.environment_id == e));
         let mut open: Vec<SecretRequest> = vec![];
         let mut done: Vec<SecretRequest> = vec![];
         for r in s
@@ -89,6 +94,7 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
         done.truncate(20);
         open.extend(done);
         Status {
+            can: crate::functions::can(),
             auto_fix: cfg.auto_fix,
             worker: WorkerInfo {
                 version: env!("CARGO_PKG_VERSION").to_string(),
@@ -100,10 +106,7 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
             },
             connection,
             project: s.project.clone(),
-            project_missing: s
-                .project
-                .as_ref()
-                .is_some_and(|p| !Path::new(&p.path).exists()),
+            project_missing: s.project.as_ref().is_some_and(|p| gone.contains(&p.path)),
             candidate: s.candidate.clone(),
             skipped_values: env
                 .as_deref()
@@ -112,6 +115,10 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                 .unwrap_or_default(),
             check: s.check.clone(),
             check_stale: s.check.as_ref().is_some_and(|c| !s.source_unchanged(&c.id)),
+            check_values_changed: s
+                .check
+                .as_ref()
+                .is_some_and(|c| s.values_changed_since(&c.id)),
             checks: s.checks.iter().map(CheckSummary::from).collect(),
             recent_projects: s
                 .recent_projects
@@ -127,7 +134,7 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                 .cloned()
                 // A folder that is gone stays, said so: the page tells the person and offers Remove.
                 .map(|mut r| {
-                    r.missing = !Path::new(&r.path).exists();
+                    r.missing = gone.contains(&r.path);
                     r
                 })
                 .collect(),
@@ -157,16 +164,16 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
             })
             .collect(),
             // The selected environment's own deploys.
-            handoff_brief: env
-                .as_deref()
-                .and_then(|e| s.handoffs.iter().find(|h| h.environment_id == e))
-                .map(|h| crate::handoff::brief(s, h, &secrets)),
-            agent: env.as_deref().and_then(|e| {
-                s.handoffs
-                    .iter()
-                    .find(|h| h.environment_id == e)
-                    .map(|h| agent_of(s, h))
+            handoff_brief: handoff.map(|h| HandoffBrief {
+                // The page polls this: what was gathered is `handoff::brief`'s to give.
+                evidence: None,
+                ..crate::handoff::brief(s, h, &secrets)
             }),
+            check_baseline: handoff
+                .map(|h| crate::handoff::check_baseline(s, h, &secrets))
+                .unwrap_or_default(),
+            agent: handoff.map(|h| agent_of(s, h)),
+            production: crate::production::list(ctx, s),
             agents: {
                 let pr_open = s.pr.as_ref().is_some_and(|p| p.state == PrState::Open);
                 let mut open: Vec<&Handoff> = s
@@ -259,7 +266,11 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
             compose_files,
             candidate_compose_files,
         }
-    }))
+    });
+    let brief = status.handoff_brief.take();
+    status.handoff_brief = brief.map(crate::handoff::with_worktree);
+    crate::agent_log::status(ctx, &mut status).await;
+    crate::history::hide(ctx, status)
 }
 
 /// A done hand-off whose last word is under 24 h old (its pull request's state is not known).
@@ -327,6 +338,20 @@ fn origin_of(s: &crate::store::State, environment_id: &str) -> Option<Origin> {
             path: r.path.clone(),
             cloud_project_id: Some(r.cloud_project_id.clone()),
             project_name: Some(r.cloud_project_name.clone()),
+        });
+    }
+    // A hand-off knows its own project, whatever is selected.
+    if let Some(home) = s
+        .handoffs
+        .iter()
+        .filter(|h| h.environment_id == environment_id)
+        .find_map(|h| h.live.home.as_ref())
+        && let Some(path) = &home.checkout
+    {
+        return Some(Origin {
+            path: path.clone(),
+            cloud_project_id: home.cloud_project_id.clone(),
+            project_name: home.project.clone(),
         });
     }
     s.deploys
@@ -442,6 +467,7 @@ async fn read_environment(
                 e.manifest = fresh.manifest.clone();
             }
         }
+        s.note_compose_file(&fresh.id, fresh.manifest.as_deref());
         // Only the selected environment's record: a secret request's may be another.
         if let Some(p) = s
             .project
@@ -583,19 +609,24 @@ pub fn merged_variables(
         .and_then(|(_, manifest)| manifest)
         .or(sel.env.manifest.clone());
     if let Some(m) = crate::local::Manifest::load(&sel.workspace, manifest_rel.as_deref()) {
-        let uses = m.variable_uses().0;
+        let uses = m.reads();
         for u in &uses {
             if rows.iter().any(|r| r.name == u.name) {
                 continue;
             }
-            let status = match u.default.as_deref() {
-                None => "missing",
-                Some("") => "empty_default",
+            // Every use of the name counts, as the run's and the cloud's required names do: one
+            // with no default makes it missing, whatever optional use came first.
+            let all = || uses.iter().filter(|x| x.name == u.name);
+            let status = if all().any(|x| x.default.is_none()) {
+                "missing"
+            } else if all().any(|x| x.default.as_deref() == Some("")) {
+                "empty_default"
+            } else {
                 // A real default is a value already: nothing for the person to give.
-                Some(_) => continue,
+                continue;
             };
             let mut required_by: Vec<String> = vec![];
-            for c in uses.iter().filter(|x| x.name == u.name) {
+            for c in all() {
                 if !required_by.contains(&c.container) {
                     required_by.push(c.container.clone());
                 }

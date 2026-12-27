@@ -23,7 +23,11 @@ rules:
   # connection through database::listTables (the provider's declared details).
   - '!database::mention::search'
   - '!database::mention::get'
-  # Reads are safe to allow by default: they run in read-only transactions.
+  # Reads are allowed by default: the worker sends only statements that start
+  # with a reading keyword, in a read-only transaction (sqlite: query_only).
+  # That does not stop a server function that acts outside the transaction, so
+  # connect with a role that has no more rights than it needs (README, "What a
+  # read can still do").
   - database::listDatabases
   - database::listTables
   - database::describeTable

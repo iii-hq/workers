@@ -86,7 +86,6 @@ function Transcript({ children }: { children: React.ReactNode }) {
 function Header() {
   return (
     <header className="chat-agent-header flex flex-wrap items-center font-sans">
-      <span className="chat-agent-mark" aria-hidden="true" />
       <span className="chat-agent-name">Workflow</span>
       <span className="chat-agent-model">codex/gpt-6.2-astra</span>
       <MemoryChip

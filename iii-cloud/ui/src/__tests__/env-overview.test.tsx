@@ -355,7 +355,7 @@ describe('the next-action card: the same count and the same agent states as the 
     expect(next(s, { valuesPending: true }).title).toMatch(/^Things need you before dev can get /)
   })
 
-  it('an agent waiting on a wake is not "working": the card says what it waits for', () => {
+  it('an agent that is observing is not "working": the card says what it waits for', () => {
     const n = next(dev({ agent: { ...agent('waiting'), waiting_for: 'the run here to end' } }))
     expect(n.title).toBe('Your agent waits for the run here to end')
     expect(n.detail).toContain('Waiting')
@@ -1058,7 +1058,7 @@ describe('"Do it for me" on the Next card: every state, while no agent is at wor
 
   it('while a deploy-fix agent works, the window is open on the Overview too', async () => {
     const working = { ...dev(), agent: { ...agent('working'), kind: 'deploy_fix' as const } } as Status
-    await mount(working, ctx({ at: 'env', env: ENV.id }), cloudAnswers({}))
+    await mount(working, ctx({ at: 'env', env: working.project?.environment?.id ?? '' }), cloudAnswers({}))
     await settle()
     expect(el.querySelector('section[aria-label="Your agent"].iii-cloud-mini')).toBeTruthy()
     expect(el.querySelector('.iii-cloud-mini-pill')).toBeNull()

@@ -17,12 +17,29 @@ use crate::session::Session;
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ScreencastStartInput {
     pub session_id: String,
+    /// Names this viewer, which then holds a lease: call again before
+    /// `lease_ms` ends to renew it, and it leaves by itself otherwise. Without
+    /// it the viewer stays until it stops.
+    #[serde(default)]
+    pub viewer_id: Option<String>,
+    /// How long the lease lasts (default 20000, from 5000 to 120000).
+    #[serde(default)]
+    pub lease_ms: Option<u64>,
 }
 
 /// Stopping the screencast on an unknown session succeeds.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ScreencastStopInput {
     pub session_id: String,
+    /// The viewer that leaves, when it started with one.
+    #[serde(default)]
+    pub viewer_id: Option<String>,
+}
+
+/// The viewer id a caller gave, trimmed; blank is none.
+pub fn viewer(id: Option<String>) -> Option<String> {
+    id.map(|id| id.trim().chars().take(200).collect::<String>())
+        .filter(|id| !id.is_empty())
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -50,8 +67,9 @@ pub struct FrameOutput {
     pub width: u32,
     pub height: u32,
     pub frame_seq: u64,
-    /// Session incarnation in this worker process; `frame_seq` restarts when
-    /// it changes. Order frames by `(epoch, frame_seq)`.
+    /// Session incarnation in this worker process: `frame_seq` goes on from
+    /// it, so a number is never used twice. Order frames by
+    /// `(epoch, frame_seq)`.
     pub epoch: i64,
     pub timestamp: i64,
     /// False when no screencast is running (call screencast::start first).
@@ -85,8 +103,8 @@ pub fn read_latest(session: &Session, since_frame: Option<u64>) -> FrameOutput {
         None => FrameOutput {
             frame: None,
             mime: "image/png".to_string(),
-            width: session.screen.width,
-            height: session.screen.height,
+            width: session.screen().width,
+            height: session.screen().height,
             frame_seq: 0,
             epoch: session.epoch,
             timestamp: 0,

@@ -411,7 +411,7 @@ export function SettingsNavigation({
               ) : null}
               {!isLoading && !isError && entries.length === 0 ? (
                 <p className="px-2 py-2 text-sm leading-5 text-muted-foreground">
-                  No workers with a settings UI are registered.
+                  No worker settings are registered.
                 </p>
               ) : null}
               {entries.map((entry) => (

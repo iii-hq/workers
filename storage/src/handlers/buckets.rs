@@ -400,6 +400,13 @@ pub(crate) fn plan_save(raw: Value, req: &SaveBucketReq) -> Result<SavePlan, Str
                 .into(),
         );
     }
+    if req.create_bucket == Some(true) && matches!(bucket, BucketConfig::Worker(_)) {
+        return Err(
+            "create_bucket is not supported for worker buckets; the serving worker creates \
+             what `bucket` names"
+                .into(),
+        );
+    }
 
     if let Some(previous) = &req.previous_name
         && previous != &req.name

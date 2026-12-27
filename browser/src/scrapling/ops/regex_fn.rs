@@ -8,7 +8,7 @@ use crate::scrapling::{dom, text};
 pub fn op(payload: &Value) -> Result<Value, String> {
     let html = require_str(payload, "html")?;
     let pattern = require_str(payload, "pattern")?;
-    let doc = dom::parse(html);
+    let doc = dom::parse(html)?;
     let all_text = dom::get_all_text(doc.root(), "\n", false, &["script", "style"], true);
     let re = text::compile(pattern, false)?;
     if payload

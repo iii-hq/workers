@@ -32,7 +32,7 @@ pub const DEFAULT_CONFIG_ID: &str = "iii-directory";
 ///
 /// `III_CONFIG_NAME` when a supervisor set it, else the built-in name. A worker
 /// that hardcodes its id turns that id into a global scarce name: two instances
-/// share one entry and take turns overwriting it, and each write wakes both.
+/// share one entry and take turns overwriting it, and each write notifies both.
 /// Being told which entry is its own is what lets them differ.
 pub fn config_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -103,6 +103,7 @@ impl SharedState {
 /// `configuration::set`) is preserved without a client-side
 /// read-then-register race.
 pub async fn register_config(iii: &IIIClient, seed: Option<&SkillsConfig>) -> Result<(), String> {
+    iii_console_ui::register_configuration_identity(iii, "directory", config_id());
     let mut payload = json!({
         "id": config_id(),
         "name": "iii-directory",

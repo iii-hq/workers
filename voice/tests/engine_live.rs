@@ -51,11 +51,11 @@ async fn the_local_engine_loads_and_transcribes() {
     };
     let engine = Engine::new();
     let loaded = engine
-        .ensure_loaded(&cfg, None)
+        .ensure_loaded(&cfg)
         .await
         .expect("model downloads and loads");
     assert!(loaded.load_ms < 30_000);
-    assert!(engine.loaded_for(&cfg).await.is_some());
+    assert!(engine.look(&cfg).await.is_some());
 
     let (transcript, backend, model) = engine
         .transcribe(&cfg, tone_clip(), None)
@@ -87,7 +87,7 @@ async fn the_local_engine_loads_and_transcribes() {
         eprintln!("clip transcript: {:?}", transcript);
         assert!(!transcript.text.is_empty());
         assert!(!transcript.segments.is_empty());
-        if engine.final_loaded_for(&cfg).await.is_some() {
+        if engine.look_final(&cfg).await.is_some() {
             assert!(
                 transcript.text.contains('.') || transcript.text.contains(','),
                 "the second pass should punctuate: {:?}",
@@ -160,7 +160,7 @@ async fn embedded_whisper_transcribes_portuguese_without_cli() {
     if voice::models::find(&cfg.stt.model).is_some_and(|spec| spec.is_installed(&cfg.models_path()))
     {
         engine
-            .ensure_loaded(&cfg, None)
+            .ensure_loaded(&cfg)
             .await
             .expect("streaming recognizer and Whisper load in the same process");
     }
@@ -193,4 +193,77 @@ async fn embedded_whisper_transcribes_portuguese_without_cli() {
             previous_end = end;
         }
     }
+}
+
+/// "Why five tries and not more?", made by Piper.
+fn sentence() -> Vec<f32> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/why-five-tries.wav"
+    );
+    hound::WavReader::open(path)
+        .unwrap()
+        .into_samples::<i16>()
+        .map(|sample| f32::from(sample.unwrap()) / 32_768.0)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_sentence_after_a_long_silence_is_not_cut_at_its_first_word() {
+    let Some(dir) = models_dir() else {
+        eprintln!("skipping: set VOICE_TEST_MODELS_DIR or VOICE_TEST_DOWNLOAD=1");
+        return;
+    };
+    let cfg = WorkerConfig {
+        models_dir: dir.to_string_lossy().into_owned(),
+        ..WorkerConfig::default()
+    };
+    let loaded = Engine::new().ensure_loaded(&cfg).await.unwrap();
+    // 25 s is more than a sentence may take (max_utterance_secs, 20).
+    let silence = vec![0.0; 25 * 16_000];
+    let mut audio = silence.clone();
+    for _ in 0..2 {
+        audio.extend(sentence());
+        audio.extend(&silence);
+    }
+    let texts: Vec<_> = loaded
+        .transcribe(&audio)
+        .segments
+        .into_iter()
+        .map(|segment| segment.text)
+        .collect();
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(
+        texts.iter().all(|text| text.contains("five tries")),
+        "{texts:?}"
+    );
+
+    // Somebody who never pauses is still cut at the limit.
+    let long: Vec<f32> = (0..14)
+        .flat_map(|_| sentence()[3_200..32_000].to_vec())
+        .collect();
+    let segments = loaded.transcribe(&long).segments;
+    assert!(segments.len() >= 2, "{segments:?}");
+}
+
+/// A button let go with the last word: nothing after it is in the recording.
+#[tokio::test]
+async fn a_recording_that_stops_with_the_last_word_keeps_it() {
+    let Some(dir) = models_dir() else {
+        eprintln!("skipping: set VOICE_TEST_MODELS_DIR or VOICE_TEST_DOWNLOAD=1");
+        return;
+    };
+    let cfg = WorkerConfig {
+        models_dir: dir.to_string_lossy().into_owned(),
+        ..WorkerConfig::default()
+    };
+    let loaded = Engine::new().ensure_loaded(&cfg).await.unwrap();
+    let mut audio = sentence();
+    let end = audio
+        .iter()
+        .rposition(|sample| sample.abs() > 0.02)
+        .unwrap();
+    audio.truncate(end + 1);
+    let text = loaded.transcribe(&audio).text;
+    assert!(text.trim_end().ends_with("more"), "{text}");
 }

@@ -2,6 +2,7 @@
 //! sibling crates that want to embed parts of the worker.
 
 pub mod assets;
+pub mod cloud;
 pub mod compose;
 pub mod config;
 pub mod configuration;
@@ -11,6 +12,7 @@ pub mod for_observer;
 pub mod functions;
 pub mod manifest;
 pub mod onboarding;
+pub mod origin;
 pub mod probe;
 pub mod proxy;
 pub mod server;

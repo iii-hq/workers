@@ -8,6 +8,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use xa11y_core::{App, ElementData, Provider, Role, SelectorGroup};
 
 use super::outline::{Outline, app_line, element_line, label};
@@ -93,6 +95,36 @@ pub struct Row {
     /// `line`, then up to three named ancestors (find's line).
     pub text: String,
     pub el: ElementData,
+}
+
+/// The element an action by ref was made on, as it may be told to others.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Target {
+    /// `button`, `text_field`, ...
+    pub role: String,
+    /// Its name, as the app gives it. Never its value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl Target {
+    /// `typed` is the text the action types: an app that names a field after
+    /// its content must not tell it.
+    pub fn of(el: &ElementData, typed: Option<&str>) -> Self {
+        let says = |name: &str| {
+            Some(name) == el.value.as_deref()
+                || typed.is_some_and(|t| t == name || (t.chars().count() > 2 && name.contains(t)))
+        };
+        Self {
+            role: el.role.to_snake_case().to_string(),
+            name: el
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty() && !says(name))
+                .map(|name| name.chars().take(120).collect()),
+        }
+    }
 }
 
 /// An element's line without its ref, then up to three named ancestors.
@@ -356,12 +388,18 @@ impl Engine {
         })
     }
 
-    pub fn act(
+    #[cfg(test)]
+    fn act(&mut self, r: &str, verb: Verb, text: Option<&str>) -> Result<String, SemanticError> {
+        self.act_on(r, verb, text).map(|(detail, _)| detail)
+    }
+
+    /// Act once on the element of `r`; what was done, and on what.
+    pub fn act_on(
         &mut self,
         r: &str,
         verb: Verb,
         text: Option<&str>,
-    ) -> Result<String, SemanticError> {
+    ) -> Result<(String, Target), SemanticError> {
         self.reap();
         let snap = self.live()?;
         let el = snap.refs.get(r).ok_or_else(|| unknown_ref(r))?;
@@ -407,12 +445,13 @@ impl Engine {
         } else {
             ""
         };
-        Ok(format!(
+        let detail = format!(
             "dispatched {} on {r} ({}){already}; effect not verified — confirm at the end \
              with computer::find (it replaces current refs)",
             verb.as_str(),
             label(el)
-        ))
+        );
+        Ok((detail, Target::of(el, text)))
     }
 }
 

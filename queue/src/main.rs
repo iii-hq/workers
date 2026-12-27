@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use iii_queue::config::QueueConfig;
+use iii_queue::config::{QueueConfig, seed_adapter_ignored};
 use iii_queue::configuration;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, WorkerIdentityMode, register_worker};
@@ -40,6 +40,9 @@ fn worker_metadata() -> WorkerMetadata {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Registered first: a SIGTERM during boot is held until the wait below.
+    #[cfg(unix)]
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     use tracing_subscriber::prelude::*;
 
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
@@ -100,9 +103,8 @@ async fn main() -> Result<()> {
         && seed.adapter != config.adapter
     {
         tracing::warn!(
-            seed_adapter = ?seed.adapter,
-            stored_adapter = ?config.adapter,
-            "--config seed adapter ignored; the stored configuration is authoritative"
+            "{}",
+            seed_adapter_ignored(seed.adapter.as_ref(), config.adapter.as_ref())
         );
     }
 
@@ -123,6 +125,14 @@ async fn main() -> Result<()> {
 
     tracing::info!("queue worker ready");
 
+    // SIGTERM is what a pod stop sends; only Ctrl-C was handled, so a stop
+    // killed the worker with its jobs in flight.
+    #[cfg(unix)]
+    tokio::select! {
+        r = tokio::signal::ctrl_c() => r?,
+        _ = term.recv() => {}
+    }
+    #[cfg(not(unix))]
     tokio::signal::ctrl_c().await?;
     tracing::info!("queue worker shutting down");
     boot.shutdown().await;

@@ -783,7 +783,14 @@ impl LinuxProvider {
                                 if let Some(actions) = prefetched_menu_actions.as_ref() {
                                     actions.clone()
                                 } else if role_has_actions(role) {
-                                    self.get_actions(aref)
+                                    let (mut actions, indices) = self.get_actions(aref);
+                                    // [P6] No toolkit names this among its Actions.
+                                    if matches!(role, Role::TextField | Role::TextArea)
+                                        && self.has_interface(aref, "EditableText")
+                                    {
+                                        actions.push("set_value".into());
+                                    }
+                                    (actions, indices)
                                 } else {
                                     (vec![], HashMap::new())
                                 }
@@ -4041,7 +4048,7 @@ mod tests {
         assert!(msg.contains("/org/a11y/atspi/accessible/3"), "{msg}");
     }
 
-    // ── Vendored patches P1-P5 (see PATCHES.md) ─────────────────────────────
+    // ── Vendored patches P1-P6 (see PATCHES.md) ─────────────────────────────
     //
     // One p2p peer per test. Each path serves only the interfaces its case
     // needs; a path that serves nothing answers `UnknownObject`, a served path
@@ -4099,6 +4106,7 @@ mod tests {
         index_in_parent: i32,
         parent: &'static str,
         children: Vec<&'static str>,
+        interfaces: Vec<&'static str>,
     }
 
     impl PatchAccessible {
@@ -4109,6 +4117,7 @@ mod tests {
                 index_in_parent: 0,
                 parent: "/org/a11y/atspi/null",
                 children: vec![],
+                interfaces: vec![],
             }
         }
 
@@ -4133,6 +4142,10 @@ mod tests {
 
         fn get_index_in_parent(&self) -> i32 {
             self.index_in_parent
+        }
+
+        fn get_interfaces(&self) -> Vec<&str> {
+            self.interfaces.clone()
         }
 
         fn get_children(&self) -> Vec<(String, zbus::zvariant::OwnedObjectPath)> {
@@ -4355,6 +4368,29 @@ mod tests {
             provider.set_value(&element("/gone"), "new"),
             Err(Error::ElementStale { .. })
         ));
+    }
+
+    #[test]
+    fn p6_a_field_whose_text_can_be_set_says_so() {
+        let editable = |role, name| PatchAccessible {
+            interfaces: vec!["org.a11y.atspi.Text", "org.a11y.atspi.EditableText"],
+            ..PatchAccessible::new(role, name)
+        };
+        let (_server, provider) = patch_peer(move |peer| {
+            peer.serve_at("/entry", editable(79, "entry"))?
+                .serve_at("/password", editable(40, "password text"))?
+                .serve_at("/plain", PatchAccessible::new(79, "entry"))?
+                .serve_at("/button", editable(43, "push button"))
+        });
+        let settable = |path: &str| {
+            let element = provider.build_element_data(&peer_ref(path), None);
+            element.actions.iter().any(|a| a == "set_value")
+        };
+        assert!(settable("/entry"));
+        assert!(settable("/password"));
+        // Without the interface the call would be refused.
+        assert!(!settable("/plain"));
+        assert!(!settable("/button"));
     }
 
     #[test]

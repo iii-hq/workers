@@ -4,7 +4,7 @@
 //! unchanged from prior versions.
 //!
 //! `ExecRequest` and `ExecBgRequest` use per-field custom deserializers so the
-//! published JSON schema (visible in the engine's tool listing) tells the
+//! published JSON schema (visible in the engine's function listing) tells the
 //! caller `command: string` while keeping the loose `timeout_ms` semantic
 //! and the actionable error texts on type mismatches.
 
@@ -84,7 +84,7 @@ fn deserialize_timeout_ms<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>
 }
 
 /// Wire request for `shell::exec`.
-// The schema is published to the engine's tool listing so callers see field
+// The schema is published to the engine's function listing so callers see field
 // types up front instead of guessing from the description.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ExecRequest {

@@ -76,13 +76,13 @@ pub(super) async fn collect(
                     .to_string()
                     .contains("database::on-row-changed")
         }),
-        row_change_probe: calls.iter().position(|call| is_probe_wake(call, names)),
+        row_change_probe: calls.iter().position(|call| is_probe_observer(call, names)),
         aggregate_reaction: calls
             .iter()
             .position(|call| is_aggregate_reaction(call, names)),
-        completion_wake: calls
+        completion_observer: calls
             .iter()
-            .position(|call| is_completion_wake(call, names)),
+            .position(|call| is_completion_observer(call, names)),
     };
 
     let existing_tables = existing_tables(context, names).await?;
@@ -163,12 +163,12 @@ pub(super) async fn collect(
                 && record.get("target").and_then(Value::as_str) == Some("database::execute")
         })
         .count();
-    let completion_wake_delivered = records.iter().any(|record| {
+    let completion_notification_delivered = records.iter().any(|record| {
         record.get("label").and_then(Value::as_str) == Some(completion_label.as_str())
             && record.get("target").and_then(Value::as_str) == Some("harness::send")
             && record.get("retired").and_then(Value::as_bool) == Some(true)
     });
-    let report_wake_delivered = records.iter().any(|record| {
+    let report_notification_delivered = records.iter().any(|record| {
         record.get("label").and_then(Value::as_str) == Some(report_label.as_str())
             && record.get("target").and_then(Value::as_str) == Some("harness::send")
             && record.get("retired").and_then(Value::as_bool) == Some(true)
@@ -183,10 +183,12 @@ pub(super) async fn collect(
                     == Some(names.finalizer_session.as_str())
         })
         .collect();
-    let report_wake = calls.iter().position(|call| is_report_wake(call, names));
-    let report_wake_before_finalizer = report_wake
+    let report_observer = calls
+        .iter()
+        .position(|call| is_report_observer(call, names));
+    let report_observer_before_finalizer = report_observer
         .zip(finalizer_spawns.first().map(|(position, _)| *position))
-        .is_some_and(|(wake, finalizer)| wake < finalizer);
+        .is_some_and(|(observer, finalizer)| observer < finalizer);
     let finalizer_in_tree = observation.metrics.by_session.iter().any(|session| {
         session.session_id == names.finalizer_session
             && session.parent_session_id.as_deref()
@@ -214,9 +216,9 @@ pub(super) async fn collect(
         stored_totals,
         reports,
         aggregate_deliveries,
-        completion_wake_delivered,
-        report_wake_before_finalizer,
-        report_wake_delivered,
+        completion_notification_delivered,
+        report_observer_before_finalizer,
+        report_notification_delivered,
         finalizer_spawn_count: finalizer_spawns.len(),
         finalizer_in_tree,
         finalizer_wrote_report,
@@ -306,13 +308,13 @@ fn number_field(value: &Value, field: &str) -> Option<f64> {
         .and_then(|value| value.as_f64().or_else(|| value.as_str()?.parse().ok()))
 }
 
-fn is_probe_wake(call: &common::ObservedFunctionCall, names: &ScenarioNames) -> bool {
+fn is_probe_observer(call: &common::ObservedFunctionCall, names: &ScenarioNames) -> bool {
     call.function_id == common::OBSERVE
         && call.arguments.get("label").and_then(Value::as_str)
             == Some(format!("{}-probe", names.run_label).as_str())
         && is_database_watch(&call.arguments, &names.orders)
         && common::requested_once(&call.arguments)
-        && common::is_wake_registration(&call.arguments)
+        && common::is_notify_registration(&call.arguments)
 }
 
 fn is_aggregate_reaction(call: &common::ObservedFunctionCall, names: &ScenarioNames) -> bool {
@@ -351,7 +353,7 @@ fn is_aggregate_reaction(call: &common::ObservedFunctionCall, names: &ScenarioNa
         && !sql.contains("delete")
 }
 
-fn is_completion_wake(call: &common::ObservedFunctionCall, names: &ScenarioNames) -> bool {
+fn is_completion_observer(call: &common::ObservedFunctionCall, names: &ScenarioNames) -> bool {
     common::observes(call, "state::on-changed")
         && call.arguments.get("label").and_then(Value::as_str)
             == Some(format!("{}-writers-complete", names.run_label).as_str())
@@ -360,7 +362,7 @@ fn is_completion_wake(call: &common::ObservedFunctionCall, names: &ScenarioNames
         && common::filter_eq(&call.arguments, "input.key").and_then(Value::as_str)
             == Some("writer_done")
         && common::requested_once(&call.arguments)
-        && common::is_wake_registration(&call.arguments)
+        && common::is_notify_registration(&call.arguments)
         && call
             .arguments
             .get("conditions")
@@ -370,13 +372,13 @@ fn is_completion_wake(call: &common::ObservedFunctionCall, names: &ScenarioNames
             .any(barrier_covers_writers)
 }
 
-fn is_report_wake(call: &common::ObservedFunctionCall, names: &ScenarioNames) -> bool {
+fn is_report_observer(call: &common::ObservedFunctionCall, names: &ScenarioNames) -> bool {
     call.function_id == common::OBSERVE
         && call.arguments.get("label").and_then(Value::as_str)
             == Some(format!("{}-report-ready", names.run_label).as_str())
         && is_database_watch(&call.arguments, &names.report)
         && common::requested_once(&call.arguments)
-        && common::is_wake_registration(&call.arguments)
+        && common::is_notify_registration(&call.arguments)
 }
 
 fn is_database_watch(arguments: &Value, table: &str) -> bool {

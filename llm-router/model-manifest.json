@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "updated_at": "2026-12-23T00:00:00Z",
+  "providers": {
+    "anthropic": {
+      "models": [
+        { "id": "claude-opus-5-6", "efforts": ["low", "medium", "high", "xhigh", "max"], "thinking": true, "thinking_off": false },
+        { "id": "claude-sonnet-5-6", "efforts": ["low", "medium", "high", "xhigh", "max"], "thinking": true, "thinking_off": false },
+        { "id": "claude-haiku-5-5", "efforts": ["low", "medium", "high", "xhigh", "max"], "thinking": true, "thinking_off": true },
+        { "id": "claude-fable-5-2", "efforts": ["low", "medium", "high", "xhigh", "max"], "thinking": true, "thinking_off": false },
+        { "id": "claude-mythos-5-2", "efforts": ["low", "medium", "high", "xhigh", "max"], "thinking": true, "thinking_off": false },
+        { "id": "claude-opus-5-5", "efforts": ["low", "medium", "high", "xhigh", "max"], "thinking": true, "thinking_off": false },
+        { "id": "claude-sonnet-5-5", "efforts": ["low", "medium", "high", "xhigh", "max"], "thinking": true, "thinking_off": true },
+        { "id": "claude-mythos-preview", "efforts": ["low", "medium", "high", "max"], "thinking": true, "thinking_off": false },
+        { "id": "claude-fable-5-1", "efforts": ["low", "medium", "high", "xhigh", "max"], "thinking": true, "thinking_off": false },
+        { "id": "claude-mythos-5-1", "efforts": ["low", "medium", "high", "xhigh", "max"], "thinking": true, "thinking_off": false },
+        { "id": "claude-fable-5", "efforts": ["low", "medium", "high", "xhigh", "max"], "thinking": true, "thinking_off": false },
+        { "id": "claude-mythos-5", "efforts": ["low", "medium", "high", "xhigh", "max"], "thinking": true, "thinking_off": false },
+        { "id": "claude-opus-5", "efforts": ["low", "medium", "high", "xhigh", "max"], "thinking": true, "thinking_off": true },
+        { "id": "claude-sonnet-5", "efforts": ["low", "medium", "high", "xhigh", "max"], "thinking": true, "thinking_off": true },
+        { "id": "claude-opus-4-8", "efforts": ["low", "medium", "high", "xhigh", "max"], "thinking": true, "thinking_off": true },
+        { "id": "claude-opus-4-7", "efforts": ["low", "medium", "high", "xhigh", "max"], "thinking": true, "thinking_off": true },
+        { "id": "claude-opus-4-6", "efforts": ["low", "medium", "high", "max"], "thinking": true, "thinking_off": true },
+        { "id": "claude-sonnet-4-6", "efforts": ["low", "medium", "high", "max"], "thinking": true, "thinking_off": true },
+        { "id": "claude-opus-4-5", "efforts": ["low", "medium", "high"], "thinking": false, "thinking_off": false },
+        { "id": "claude-haiku-4-5", "efforts": [], "thinking": false },
+        { "id": "claude-sonnet-4-5", "efforts": [], "thinking": false },
+        { "id": "claude-opus-4-1", "efforts": [], "thinking": false },
+        { "id": "claude-opus-4", "efforts": [], "thinking": false },
+        { "id": "claude-sonnet-4", "efforts": [], "thinking": false },
+        { "id": "claude-3-7-sonnet", "efforts": [], "thinking": false },
+        { "id": "claude-3-5-haiku", "efforts": [], "thinking": false }
+      ]
+    }
+  }
+}

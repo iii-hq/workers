@@ -11,7 +11,7 @@
         ]
       },
       "include_custom": {
-        "description": "Interleave `kind: \"custom\"` entries at their path position. Default TRUE here (unlike `session::messages`): a transcript reader wants compaction markers and wake records in place.",
+        "description": "Interleave `kind: \"custom\"` entries at their path position. Default TRUE here (unlike `session::messages`): a transcript reader wants compaction markers and observer notification records in place.",
         "type": [
           "boolean",
           "null"
@@ -25,7 +25,7 @@
         ]
       },
       "limit": {
-        "description": "Page size in *blocks* (an entry, or one whole activity run), not entries: a page is \"N conversational steps\", and a tool run of 300 calls counts once. Default 50, clamped to the configured maximum.",
+        "description": "Page size in *blocks* (an entry, or one whole activity run), not entries: a page is \"N conversational steps\", and a run of 300 calls counts once. Default 50, clamped to the configured maximum.",
         "format": "uint",
         "minimum": 0.0,
         "type": [

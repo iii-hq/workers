@@ -88,6 +88,18 @@ worker's connection is down) wait in the worker, 64 MiB at most: past that, a VM
 | `memory` | `malloc_size`, `memory_used_size`, `object_count` (after the load, then every 2 s) |
 | `failure` | `failure` (`exception`, `out_of_memory`, `watchdog`, `bytecode`, `protocol`, `internal`, `lease`), `message`, `details?`; the last event |
 
+## Privacy
+
+What the person types in a worker's screen comes in through `ui-runtime::post`, and what the screen shows goes out
+through `ui-runtime::on-vm-event`. iii records every call's input and output in the engine's traces; this worker always
+turns that off for its own functions, whatever the environment says. Its spans keep their names, times and errors. An
+error about a wrong value says where it is and what was expected there, not the value; one may name an open VM's id or a
+worker's namespace. The log says that a script wrote a line or failed, not what it said, whatever `RUST_LOG` asks for.
+
+The screen's own worker still records what its functions receive when the screen calls them: set
+`III_DISABLE_TRACE_PAYLOADS=1` on that worker if it matters there. Versions up to 0.1.5 recorded it all here too; what
+they stored goes with the traces' retention, 30 days by default.
+
 ## The VM
 
 As on the device: a thread of 2 MiB per VM (`iii-vm-<ns>`), the compile in a throwaway VM with eval (here only, within

@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use super::{Db, Statement, Store, integer, is_conflict, number, text};
 use crate::{
     DiagnosisRecordV1, DiagnosisSourceV1, DiagnosisV1, GroupStatusV1, InvestigationCountsV1,
-    InvestigationModeV1, InvestigationStatusV1, InvestigationSummaryV1, NamedRow, SentinelError,
-    ids, lifecycle,
+    InvestigationModeV1, InvestigationNoteV1, InvestigationStatusV1, InvestigationSummaryV1,
+    NamedRow, SentinelError, ids, lifecycle,
 };
 
 /// A new investigation, before the harness has been told anything.
@@ -29,6 +29,7 @@ pub struct InvestigationWrite {
     pub provider: Option<String>,
     pub repository_id: Option<String>,
     pub checkout_ref: Option<String>,
+    pub reads_code: bool,
     pub investigated_version: Option<String>,
     pub status: InvestigationStatusV1,
     pub requested_by: Option<String>,
@@ -45,6 +46,10 @@ pub struct DiagnosisOutcome {
     /// to hear about it.
     pub group_moved: bool,
 }
+
+/// An investigation, with whether it had code to read.
+const WITH_CODE: &str = "sentinel_investigations \
+     LEFT JOIN sentinel_investigation_code ON investigation_id = id";
 
 impl<D: Db> Store<D> {
     /// Open an investigation. The partial unique index refuses a second
@@ -76,6 +81,10 @@ impl<D: Db> Store<D> {
                 json!(write.created_ms),
             ],
         )];
+        statements.push(Statement::new(
+            "INSERT INTO sentinel_investigation_code (investigation_id, reads_code) VALUES (?, ?)",
+            vec![json!(write.id), json!(i64::from(write.reads_code))],
+        ));
         if write.status == InvestigationStatusV1::Running {
             statements.push(Statement::new("INSERT INTO sentinel_investigation_members (investigation_id, group_id, evidence, active) VALUES (?, ?, '', 1)",vec![json!(write.id),json!(write.group_id)]));
         }
@@ -87,6 +96,80 @@ impl<D: Db> Store<D> {
         }
     }
 
+    /// The investigations agents opened: how many run, and how many were
+    /// opened since `from_ms`.
+    pub async fn agents_investigations(&self, from_ms: i64) -> Result<(u64, u64), SentinelError> {
+        let rows = self
+            .db()
+            .query(
+                "SELECT COALESCE(SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END), 0) AS running, \
+                 COALESCE(SUM(CASE WHEN created_ms >= ? THEN 1 ELSE 0 END), 0) AS lately \
+                 FROM sentinel_investigations \
+                 WHERE requested_by LIKE ? AND (status = 'running' OR created_ms >= ?)",
+                vec![
+                    json!(from_ms),
+                    json!(format!("{}%", crate::asker::AGENT_MARK)),
+                    json!(from_ms),
+                ],
+            )
+            .await?;
+        let count = |column: &str| {
+            rows.first()
+                .and_then(|row| number(row, column))
+                .unwrap_or_default()
+                .max(0) as u64
+        };
+        Ok((count("running"), count("lately")))
+    }
+
+    /// The occurrences of a group whose evidence is somebody's to read: the
+    /// one its running investigation is about, and those of the last ones that
+    /// ended, whose answer quotes them. Two investigations at most.
+    pub async fn evidence_in_use(&self, group_id: &str) -> Result<Vec<String>, SentinelError> {
+        let rows = self
+            .db()
+            .query(
+                // One of several groups names no occurrence of its own: each
+                // group's is in what the agent got about it.
+                "SELECT i.occurrence_id, m.evidence FROM sentinel_investigations i \
+                 LEFT JOIN sentinel_investigation_members m \
+                     ON m.investigation_id = i.id AND m.group_id = ? \
+                 WHERE i.group_id = ? OR m.group_id IS NOT NULL \
+                 ORDER BY CASE WHEN i.status = 'running' THEN 0 ELSE 1 END, \
+                     i.created_ms DESC, i.id DESC LIMIT 2",
+                vec![json!(group_id), json!(group_id)],
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .filter_map(|row| {
+                text(row, "occurrence_id").or_else(|| {
+                    let got: Value = serde_json::from_str(&text(row, "evidence")?).ok()?;
+                    got["occurrence_id"].as_str().map(str::to_string)
+                })
+            })
+            .collect())
+    }
+
+    /// Groups that say an investigation runs when none does.
+    pub async fn groups_left_investigating(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<String>, SentinelError> {
+        let rows = self
+            .db()
+            .query(
+                "SELECT g.id FROM sentinel_groups g WHERE g.status = 'investigating' \
+                 AND NOT EXISTS (SELECT 1 FROM sentinel_investigations i \
+                     WHERE i.group_id = g.id AND i.status = 'running') \
+                 AND NOT EXISTS (SELECT 1 FROM sentinel_investigation_members m \
+                     WHERE m.group_id = g.id AND m.active = 1) LIMIT ?",
+                vec![json!(limit as i64)],
+            )
+            .await?;
+        Ok(rows.iter().filter_map(|row| text(row, "id")).collect())
+    }
+
     pub async fn investigation_by_id(
         &self,
         investigation_id: &str,
@@ -94,7 +177,7 @@ impl<D: Db> Store<D> {
         Ok(self
             .db()
             .query(
-                "SELECT * FROM sentinel_investigations WHERE id = ?",
+                &format!("SELECT * FROM {WITH_CODE} WHERE id = ?"),
                 vec![json!(investigation_id)],
             )
             .await?
@@ -110,8 +193,8 @@ impl<D: Db> Store<D> {
         Ok(self
             .db()
             .query(
-                "SELECT * FROM sentinel_investigations WHERE (group_id = ? OR id IN (SELECT investigation_id FROM sentinel_investigation_members WHERE group_id = ?)) AND status = 'running' \
-                 ORDER BY created_ms DESC LIMIT 1",
+                &format!("SELECT * FROM {WITH_CODE} WHERE (group_id = ? OR id IN (SELECT investigation_id FROM sentinel_investigation_members WHERE group_id = ?)) AND status = 'running' \
+                 ORDER BY created_ms DESC LIMIT 1"),
                 vec![json!(group_id), json!(group_id)],
             )
             .await?
@@ -128,8 +211,10 @@ impl<D: Db> Store<D> {
         Ok(self
             .db()
             .query(
-                "SELECT * FROM sentinel_investigations WHERE session_id = ? \
-                 ORDER BY created_ms DESC LIMIT 1",
+                &format!(
+                    "SELECT * FROM {WITH_CODE} WHERE session_id = ? \
+                 ORDER BY created_ms DESC LIMIT 1"
+                ),
                 vec![json!(session_id)],
             )
             .await?
@@ -144,7 +229,7 @@ impl<D: Db> Store<D> {
         Ok(self
             .db()
             .query(
-                "SELECT * FROM sentinel_investigations WHERE (group_id = ? OR id IN (SELECT investigation_id FROM sentinel_investigation_members WHERE group_id = ?)) ORDER BY created_ms DESC LIMIT 1",
+                &format!("SELECT * FROM {WITH_CODE} WHERE (group_id = ? OR id IN (SELECT investigation_id FROM sentinel_investigation_members WHERE group_id = ?)) ORDER BY created_ms DESC LIMIT 1"),
                 vec![json!(group_id), json!(group_id)],
             )
             .await?
@@ -161,8 +246,10 @@ impl<D: Db> Store<D> {
         Ok(self
             .db()
             .query(
-                "SELECT * FROM sentinel_investigations WHERE status = 'running' \
-                 ORDER BY created_ms ASC LIMIT ?",
+                &format!(
+                    "SELECT * FROM {WITH_CODE} WHERE status = 'running' \
+                 ORDER BY created_ms ASC LIMIT ?"
+                ),
                 vec![json!(limit as i64)],
             )
             .await?
@@ -208,7 +295,7 @@ impl<D: Db> Store<D> {
             .db()
             .query(
                 &format!(
-                    "SELECT * FROM sentinel_investigations WHERE {where_sql} \
+                    "SELECT * FROM {WITH_CODE} WHERE {where_sql} \
                      ORDER BY created_ms DESC LIMIT ? OFFSET ?"
                 ),
                 page,
@@ -296,6 +383,69 @@ impl<D: Db> Store<D> {
         Ok((rows.iter().map(diagnosis_record).collect(), total))
     }
 
+    /// Append a note to an investigation, unless it has `most` already. How
+    /// many it has then.
+    pub async fn add_note(
+        &self,
+        investigation_id: &str,
+        text: &str,
+        most: u32,
+    ) -> Result<Option<u32>, SentinelError> {
+        let steps = self
+            .db()
+            .transaction(&[
+                Statement::new(
+                    "INSERT INTO sentinel_notes (id, investigation_id, text, at_ms) \
+                     SELECT ?, ?, ?, ? WHERE \
+                     (SELECT COUNT(*) FROM sentinel_notes WHERE investigation_id = ?) < ? \
+                     RETURNING id",
+                    vec![
+                        json!(ids::note_id()),
+                        json!(investigation_id),
+                        json!(text),
+                        json!(ids::now_ms()),
+                        json!(investigation_id),
+                        json!(most),
+                    ],
+                ),
+                Statement::new(
+                    "SELECT COUNT(*) FROM sentinel_notes WHERE investigation_id = ?",
+                    vec![json!(investigation_id)],
+                ),
+            ])
+            .await?;
+        let written = steps
+            .first()
+            .is_some_and(|step| step.affected_rows > 0 || !step.rows.is_empty());
+        let total = steps
+            .get(1)
+            .and_then(|step| step.rows.first())
+            .and_then(|row| row.first())
+            .and_then(integer)
+            .unwrap_or(0);
+        Ok(written.then_some(total.max(0) as u32))
+    }
+
+    /// The notes of an investigation, oldest first.
+    pub async fn notes(
+        &self,
+        investigation_id: &str,
+    ) -> Result<Vec<InvestigationNoteV1>, SentinelError> {
+        Ok(self
+            .db()
+            .query(
+                "SELECT text, at_ms FROM sentinel_notes WHERE investigation_id = ? ORDER BY id",
+                vec![json!(investigation_id)],
+            )
+            .await?
+            .iter()
+            .map(|row| InvestigationNoteV1 {
+                at_ms: number(row, "at_ms").unwrap_or_default(),
+                text: text(row, "text").unwrap_or_default(),
+            })
+            .collect())
+    }
+
     pub async fn diagnoses_for_investigation(
         &self,
         investigation_id: &str,
@@ -359,51 +509,55 @@ impl<D: Db> Store<D> {
             let transition = lifecycle::on_record(&group.state);
             let diagnosis_id = ids::diagnosis_id();
             let now = ids::now_ms();
+            let held = super::Held {
+                group_id,
+                updated_ms: group.updated_ms,
+            };
 
-            let steps = vec![
+            let mut diagnosed = vec![
+                json!(diagnosis_id),
+                json!(investigation_id),
+                json!(group_id),
+                json!(turn_id),
+                json!(source.as_str()),
+                json!(payload),
+                json!(now),
+            ];
+            diagnosed.extend(held.params());
+            let mut steps = vec![
+                held.take(),
                 Statement::new(
-                    "INSERT INTO sentinel_diagnoses \
-                     (id, investigation_id, group_id, turn_id, source, recorded_by, diagnosis, \
-                      valid, created_ms) \
-                     VALUES (?, ?, ?, ?, ?, 'agent', ?, 1, ?)",
-                    vec![
-                        json!(diagnosis_id),
-                        json!(investigation_id),
-                        json!(group_id),
-                        json!(turn_id),
-                        json!(source.as_str()),
-                        json!(payload),
-                        json!(now),
-                    ],
-                ),
-                Statement::new(
-                    "UPDATE sentinel_groups SET status = ?, diagnosis_id = ?, updated_ms = ? \
-                     WHERE id = ? AND updated_ms = ? RETURNING id",
-                    vec![
-                        json!(transition.status.as_str()),
-                        json!(diagnosis_id),
-                        json!(now),
-                        json!(group_id),
-                        json!(group.updated_ms),
-                    ],
+                    format!(
+                        "INSERT INTO sentinel_diagnoses \
+                         (id, investigation_id, group_id, turn_id, source, recorded_by, diagnosis, \
+                          valid, created_ms) \
+                         SELECT ?, ?, ?, ?, ?, 'agent', ?, 1, ? WHERE {}",
+                        super::Held::STILL
+                    ),
+                    diagnosed,
                 ),
             ];
-            let mut steps = steps;
             if transition.moved(group.state.status) {
-                steps.push(super::transition_statement(
-                    group_id,
-                    Some(group.state.status),
-                    transition.status,
-                    transition.reason,
+                steps.push(held.transition(
+                    group.state.status,
+                    &transition,
                     super::Actor::Agent,
                     now,
                 ));
             }
+            let mut moved = vec![
+                json!(transition.status.as_str()),
+                json!(diagnosis_id),
+                json!(held.next_ms(now)),
+            ];
+            moved.extend(held.params());
+            steps.push(Statement::new(
+                "UPDATE sentinel_groups SET status = ?, diagnosis_id = ?, updated_ms = ? \
+                 WHERE id = ? AND updated_ms = ?",
+                moved,
+            ));
             let results = self.db().transaction(&steps).await?;
-            let applied = results
-                .get(1)
-                .is_some_and(|step| step.affected_rows > 0 || !step.rows.is_empty());
-            if applied {
+            if super::Held::is_held(&results) {
                 return Ok(DiagnosisOutcome {
                     diagnosis_id,
                     version,
@@ -484,6 +638,7 @@ fn investigation(row: &NamedRow) -> InvestigationSummaryV1 {
         provider: text(row, "provider"),
         repository_id: text(row, "repository_id"),
         checkout_ref: text(row, "checkout_ref"),
+        reads_code: number(row, "reads_code").map(|reads| reads == 1),
         investigated_version: text(row, "investigated_version"),
         status: InvestigationStatusV1::parse(text(row, "status").as_deref().unwrap_or("running")),
         error: text(row, "error"),
@@ -492,6 +647,7 @@ fn investigation(row: &NamedRow) -> InvestigationSummaryV1 {
         cost_usd: row.get("cost_usd").and_then(Value::as_f64),
         created_ms: number(row, "created_ms").unwrap_or_default(),
         finished_ms: number(row, "finished_ms"),
+        awaits_person: false,
     }
 }
 

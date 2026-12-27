@@ -140,7 +140,7 @@
 }
 
 /* Waiting remains mounted for the active turn, preserving its elapsed clock
-   across reasoning/tool gaps. Its track crossfades with the incoming row. */
+   across reasoning/function-call gaps. Its track crossfades with the incoming row. */
 .chat-waiting-slot {
   display: grid;
   grid-template-rows: 0fr;

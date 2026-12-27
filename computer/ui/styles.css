@@ -169,11 +169,46 @@
 [data-iii-ui="computer"] .cp-ui-rail-stop {
   flex-shrink: 0;
 }
-/* Touch-sized targets in the drill-in flow. */
+/* The drill-in flow (a phone): each row is one tall target that opens its
+   desktop, the chevron included (the pick's hit area stretches over the
+   row); Stop lives in the open desktop's header. */
 [data-iii-ui="computer"] .cp-ui-browser.narrow .cp-ui-rail-row {
-  min-height: 44px;
-  padding-top: 10px;
-  padding-bottom: 10px;
+  min-height: 72px;
+  gap: 12px;
+  padding: 10px 8px 10px 14px;
+  border-radius: var(--radius-md);
+}
+[data-iii-ui="computer"] .cp-ui-browser.narrow .cp-ui-rail-pick {
+  gap: 6px;
+}
+[data-iii-ui="computer"] .cp-ui-browser.narrow .cp-ui-rail-pick::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+[data-iii-ui="computer"] .cp-ui-browser.narrow .cp-ui-rail-head {
+  gap: 8px;
+}
+[data-iii-ui="computer"] .cp-ui-browser.narrow .cp-ui-rail-id {
+  font-size: 15px;
+}
+[data-iii-ui="computer"] .cp-ui-browser.narrow .cp-ui-rail-meta {
+  padding-left: 14px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+}
+[data-iii-ui="computer"] .cp-ui-rail-open {
+  flex-shrink: 0;
+  color: var(--color-ink-ghost);
+}
+/* New desktop, full width in thumb reach under the list */
+[data-iii-ui="computer"] .cp-ui-rail-foot {
+  flex-shrink: 0;
+  padding: 12px 16px 20px;
+}
+[data-iii-ui="computer"] .cp-ui-rail-new {
+  width: 100%;
+  min-height: var(--spacing-control-touch);
 }
 
 /* rail loading: shared Skeleton bars in row shape */
@@ -466,6 +501,15 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+[data-iii-ui="computer"] .cp-ui-doc-stop {
+  flex-shrink: 0;
+}
+[data-iii-ui="computer"] .cp-ui-browser.narrow .cp-ui-doc-head {
+  padding: 4px 8px 4px 4px;
+}
+[data-iii-ui="computer"] .cp-ui-browser.narrow .cp-ui-doc-stop {
+  min-height: var(--spacing-control-touch);
+}
 
 /* the viewport pane — the live surface fills it, letterboxed */
 [data-iii-ui="computer"] .cp-ui-stage-body {
@@ -478,7 +522,16 @@
 [data-iii-ui="computer"] .cp-ui-browser.narrow .cp-ui-stage-body {
   padding: 8px;
 }
+/* the viewport's frame: the surface plus the reconnecting notice over it */
+[data-iii-ui="computer"] .cp-ui-vp-frame {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
 [data-iii-ui="computer"] .cp-ui-vp {
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -490,6 +543,13 @@
   border-radius: var(--radius-sm);
   overflow: hidden;
   outline: none;
+  /* every touch is the desktop's: no browser pan or zoom, no long-press
+   * callout, no selection */
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
 [data-iii-ui="computer"] .cp-ui-vp:focus-visible {
   outline: 2px solid var(--color-rule-focus);
@@ -501,6 +561,189 @@
   object-fit: contain;
   user-select: none;
   -webkit-user-drag: none;
+  /* a pinch zooms from the image's corner (lib/zoom) */
+  transform-origin: 0 0;
+}
+/* Trackpad mode: the picture at the top, the pad's hints in the room below
+   (the whole surface is the pad; with no room, as in landscape, the hints
+   go and the picture itself is the pad) */
+[data-iii-ui="computer"] .cp-ui-vp.is-trackpad {
+  flex-direction: column;
+  justify-content: flex-start;
+}
+[data-iii-ui="computer"] .cp-ui-vp.is-trackpad .cp-ui-vp-img {
+  flex: none;
+}
+[data-iii-ui="computer"] .cp-ui-vp-pad {
+  flex: 1;
+  min-height: 0;
+  align-self: stretch;
+  display: grid;
+  place-items: center;
+  margin: 8px;
+  border: 1.5px dashed var(--color-edge);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  pointer-events: none;
+  container-type: size;
+}
+[data-iii-ui="computer"] .cp-ui-vp-pad-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: 320px;
+  padding: 16px;
+  text-align: center;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui="computer"] .cp-ui-vp-pad-title {
+  font-size: 14px;
+  font-weight: var(--font-weight-medium);
+  color: var(--color-ink);
+}
+[data-iii-ui="computer"] .cp-ui-vp-pad-detail {
+  font-size: 13px;
+  line-height: 1.4;
+}
+[data-iii-ui="computer"] .cp-ui-vp-pad-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+[data-iii-ui="computer"] .cp-ui-vp-pad-chips > span {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--color-panel);
+  box-shadow: inset 0 0 0 1px var(--color-edge);
+  font-size: 12px;
+  color: var(--color-ink-faint);
+}
+@container (max-height: 160px) {
+  [data-iii-ui="computer"] .cp-ui-vp-pad-chips {
+    display: none;
+  }
+}
+@container (max-height: 88px) {
+  [data-iii-ui="computer"] .cp-ui-vp-pad-inner {
+    display: none;
+  }
+}
+/* the desktop pointer a trackpad moves: an arrow whose tip is the spot */
+[data-iii-ui="computer"] .cp-ui-vp-cursor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 1;
+  pointer-events: none;
+  will-change: transform;
+}
+[data-iii-ui="computer"] .cp-ui-vp-cursor[hidden] {
+  display: none;
+}
+/* the arrow: an outline in the panel colour, the ink inside it, so it
+   reads on any desktop in either theme */
+[data-iii-ui="computer"] .cp-ui-vp-arrow {
+  position: absolute;
+  left: -1px;
+  top: -2px;
+  width: 15px;
+  height: 22px;
+  background: var(--color-panel);
+  clip-path: polygon(0 0, 0 82%, 29% 63%, 50% 100%, 70% 92%, 49% 57%, 88% 57%);
+}
+[data-iii-ui="computer"] .cp-ui-vp-arrow::after {
+  content: "";
+  position: absolute;
+  inset: 2px 3px 3px 2px;
+  background: var(--color-ink);
+  clip-path: polygon(0 0, 0 82%, 29% 63%, 50% 100%, 70% 92%, 49% 57%, 88% 57%);
+}
+/* held: the next slide drags */
+[data-iii-ui="computer"] .cp-ui-vp-cursor[data-state="drag"]::before {
+  content: "";
+  position: absolute;
+  left: -12px;
+  top: -12px;
+  width: 24px;
+  height: 24px;
+  box-sizing: border-box;
+  border: 1.5px solid var(--color-ink);
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--color-ink) 18%, transparent);
+}
+/* a desktop with no picture (Wayland): the reason, centered in the stage */
+[data-iii-ui="computer"] .cp-ui-nopic {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+}
+[data-iii-ui="computer"] .cp-ui-nopic > * {
+  max-width: 480px;
+}
+/* the connection is down: the picture may be old and input waits. Touches
+   pass through to the surface, where a pinch still zooms and the rest is
+   dropped. */
+[data-iii-ui="computer"] .cp-ui-vp-paused {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklab, var(--color-panel) 62%, transparent);
+}
+[data-iii-ui="computer"] .cp-ui-vp-paused-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 320px;
+  padding: 12px 16px;
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-md);
+  background: var(--color-panel-raised);
+  box-shadow: var(--shadow-floating);
+  color: var(--color-ink);
+}
+[data-iii-ui="computer"] .cp-ui-vp-paused-card > svg {
+  flex-shrink: 0;
+}
+[data-iii-ui="computer"] .cp-ui-vp-paused-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+[data-iii-ui="computer"] .cp-ui-vp-paused-title {
+  font-size: 14px;
+  font-weight: var(--font-weight-medium);
+}
+[data-iii-ui="computer"] .cp-ui-vp-paused-detail {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--color-ink-faint);
+}
+/* the field a soft keyboard types into: there, focusable, never seen */
+[data-iii-ui="computer"] .cp-ui-vp-typing {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  resize: none;
+  overflow: hidden;
+  pointer-events: none;
+  /* iOS zooms the page into a focused field set smaller than 16px */
+  font-size: 16px;
 }
 [data-iii-ui="computer"] .cp-ui-vp-empty {
   margin: 0;
@@ -515,6 +758,14 @@
    desktop; facts keep their width, the hints ellipsize */
 [data-iii-ui="computer"] .cp-ui-status {
   border-top: 1px solid var(--color-edge);
+  container-type: inline-size;
+}
+/* a phone's bar keeps the controls (mode, zoom, keyboard) and drops the
+   facts, which the session list shows */
+@container (max-width: 480px) {
+  [data-iii-ui="computer"] .cp-ui-status .cp-ui-fact {
+    display: none;
+  }
 }
 [data-iii-ui="computer"] .cp-ui-status > * {
   min-width: 0;
@@ -529,6 +780,46 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* touch first: the gesture hint and the soft keyboard button; a mouse
+ * layout swaps them for the click and release hints */
+[data-iii-ui="computer"] .cp-ui-hint-mouse {
+  display: none;
+}
+[data-iii-ui="computer"] .cp-ui-keyboard,
+[data-iii-ui="computer"] .cp-ui-zoom,
+[data-iii-ui="computer"] .cp-ui-mode {
+  flex: none;
+}
+/* Touch | Trackpad, at the bar's height */
+[data-iii-ui="computer"] .cp-ui-mode {
+  display: flex;
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+[data-iii-ui="computer"] .cp-ui-mode > button {
+  height: 28px;
+  padding: 0 8px;
+  gap: 6px;
+}
+/* zoom level + the way back to fit, at the bar's height */
+[data-iii-ui="computer"] .cp-ui-zoom {
+  height: 28px;
+  padding: 0 10px;
+  font-variant-numeric: tabular-nums;
+}
+@media (hover: hover) and (pointer: fine) {
+  [data-iii-ui="computer"] .cp-ui-hint-mouse {
+    display: inline;
+  }
+  [data-iii-ui="computer"] .cp-ui-hint-touch,
+  [data-iii-ui="computer"] .cp-ui-keyboard,
+  [data-iii-ui="computer"] .cp-ui-mode {
+    display: none;
+  }
 }
 
 /* ── chat cards (function-call views) ───────────────────────────────── */

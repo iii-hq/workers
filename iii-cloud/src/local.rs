@@ -2,11 +2,14 @@
 //! `LocalInput`, so each rule is unit-tested without a network or a process.
 //! Also the compose manifest reader and the install table the run reuses.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::bounded;
 use crate::check::problem_id;
+use crate::pipe::Look;
 use crate::types::*;
 
 // ------------------------------------------------------------ the manifest
@@ -15,8 +18,74 @@ use crate::types::*;
 pub struct Manifest {
     pub file: PathBuf,
     pub dir: PathBuf,
+    /// The repository root the file was read from (the workspace or the person's folder).
+    pub root: PathBuf,
     pub text: String,
     pub yaml: Value,
+}
+
+/// Containers, names they read and env files that a compose file has at most: each is looked for in the whole file, or
+/// in git.
+const CONTAINERS: usize = 300;
+const NAMES: usize = 2_000;
+const ENV_FILES: usize = 300;
+
+/// A compose file as a value, or why it isn't read.
+fn parts(bytes: &[u8]) -> Result<Value, &'static str> {
+    fn names(value: &Value) -> usize {
+        match value {
+            Value::String(text) => {
+                text.matches("${").count() + usize::from(vault_reference(text).is_some())
+            }
+            Value::Array(items) => items.iter().map(names).sum(),
+            Value::Object(fields) => fields.values().map(names).sum(),
+            _ => 0,
+        }
+    }
+    let yaml = crate::yaml::read(bytes)?;
+    let containers = yaml.get("containers").and_then(Value::as_object);
+    let env_files = containers.into_iter().flatten().map(|(_, c)| {
+        c.get("env_file")
+            .map_or(0, |files| files.as_array().map_or(1, Vec::len))
+    });
+    if containers.is_some_and(|c| c.len() > CONTAINERS)
+        || env_files.sum::<usize>() > ENV_FILES
+        || names(&yaml) > NAMES
+    {
+        return Err("has too many containers, variables or env files to be read.");
+    }
+    Ok(yaml)
+}
+
+/// How many references one in the other have their line told.
+const INNER: usize = 20;
+
+/// The first line of `text`, but for its comments, that has each of the references in it: what starts with `begins`
+/// and goes on to where `ends` says, if it ends there. Each part of a line is gone through once.
+fn first_lines<'t>(
+    text: &'t str,
+    begins: &str,
+    ends: impl Fn(&str) -> Option<usize>,
+) -> HashMap<&'t str, u32> {
+    let mut found = HashMap::new();
+    let lines = (1u32..).zip(text.lines());
+    for (n, line) in lines.filter(|(_, l)| !l.trim_start().starts_with('#')) {
+        let mut rest = line;
+        while let Some(at) = rest.find(begins) {
+            let from = &rest[at..];
+            let Some(end) = ends(&from[begins.len()..]) else {
+                break;
+            };
+            let (whole, after) = from.split_at(begins.len() + end);
+            // One that doesn't end may stand before it, or before the one that it is in: not more than are read.
+            let inner = whole.rmatch_indices(begins).take(INNER);
+            for start in inner.map(|(at, _)| at).chain([0]) {
+                found.entry(&whole[start..]).or_insert(n);
+            }
+            rest = after;
+        }
+    }
+    found
 }
 
 impl Manifest {
@@ -27,14 +96,31 @@ impl Manifest {
             return None;
         }
         let file = workspace.join(manifest.unwrap_or("worker-compose.yaml"));
-        let text = std::fs::read_to_string(&file).ok()?;
-        let yaml: Value = serde_yaml_ng::from_str(&text).ok()?;
+        let text = bounded::text(&file, bounded::WRITTEN).ok()?;
+        let yaml = parts(text.as_bytes()).ok()?;
         Some(Manifest {
             dir: file.parent()?.to_path_buf(),
+            root: workspace.to_path_buf(),
             file,
             text,
             yaml,
         })
+    }
+
+    /// Why `load` left out a file that is there, when it is for what it may do and not for what it says: a pipe, a
+    /// device, or more than is read.
+    pub fn left_out(workspace: &Path, manifest: &str) -> Option<String> {
+        let file = workspace.join(confined(manifest)?);
+        let why = match bounded::plain(&file, bounded::WRITTEN) {
+            Err(e) if e.kind() == std::io::ErrorKind::Other => format!("can't be read: {e}"),
+            Err(_) => return None,
+            Ok(bytes) => parts(&bytes)
+                .err()
+                .filter(|why| why.ends_with("to be read."))?
+                .trim_end_matches('.')
+                .to_string(),
+        };
+        Some(format!("{manifest} {why}."))
     }
 
     pub fn containers(&self) -> Vec<(String, &Value)> {
@@ -107,8 +193,7 @@ impl Manifest {
         name == "http"
             || self
                 .path_worker_dir(container)
-                .and_then(|dir| std::fs::read_to_string(dir.join("iii.worker.yaml")).ok())
-                .and_then(|text| serde_yaml_ng::from_str::<Value>(&text).ok())
+                .and_then(|dir| own_file(&dir))
                 .and_then(|own| own.get("name").and_then(Value::as_str).map(str::to_owned))
                 .is_some_and(|n| n == "http")
     }
@@ -201,19 +286,10 @@ impl Manifest {
                 .iter()
                 .any(|(_, c)| Self::is_package(c, package))
         };
-        // ponytail: any bucket alias counts (its default comes from the storage worker's lock);
-        // the plan's own SECRET_MISSING still names one the worker does not have.
-        let storage = || {
-            name.strip_prefix("STORAGE_").is_some_and(|rest| {
-                STORAGE_VALUES
-                    .iter()
-                    .any(|v| rest.len() > v.len() + 1 && rest.ends_with(&format!("_{v}")))
-            })
-        };
         self.database_bindings().iter().any(|b| b == name)
             || (name == "STATE_URL" && declares("state"))
             || (name == "QUEUE_URL" && declares("queue"))
-            || (storage() && declares("storage"))
+            || (storage_shaped(name) && declares("storage"))
     }
 
     pub fn database_aliases(&self) -> Vec<(String, Vec<String>)> {
@@ -231,6 +307,23 @@ impl Manifest {
             })
             .collect()
     }
+}
+
+/// `STORAGE_<A>_*`, as iii cloud binds a bucket.
+// ponytail: any bucket alias counts (its default comes from the storage worker's lock);
+// the plan's own SECRET_MISSING still names one the worker does not have.
+fn storage_shaped(name: &str) -> bool {
+    name.strip_prefix("STORAGE_").is_some_and(|rest| {
+        STORAGE_VALUES
+            .iter()
+            .any(|v| rest.len() > v.len() + 1 && rest.ends_with(&format!("_{v}")))
+    })
+}
+
+/// A name iii cloud binds when the compose file declares the worker it is of; which `binds` tells
+/// once the file is read.
+pub fn may_be_bound(name: &str) -> bool {
+    matches!(name, "STATE_URL" | "QUEUE_URL") || storage_shaped(name)
 }
 
 /// `(containers, has a cloud: section)` of a compose file of the repository,
@@ -300,7 +393,8 @@ pub fn database_binding(alias: &str) -> String {
     format!("DATABASE_{}_URL", alias.to_uppercase().replace('-', "_"))
 }
 
-/// One `${NAME}` in a container of the compose file, as iii cloud reads it.
+/// One name a container of the compose file reads, as iii cloud reads it: a `${NAME}`, a name of an
+/// uncommitted env file's example, or a `secret://NAME` / `env://NAME` the `secrets` worker resolves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VarUse {
     pub name: String,
@@ -309,6 +403,10 @@ pub struct VarUse {
     pub container: String,
     /// The first line of the file with it written (1-based); comments don't count.
     pub line: Option<u32>,
+    /// `secret://NAME` or `env://NAME` when the container reads it through the `secrets` worker:
+    /// iii cloud gives the value to the environment's `secrets` worker, with the containers that
+    /// name it as its readers, never to the container's environment.
+    pub vault: Option<String>,
 }
 
 /// A `${…}` iii cloud delivers to the container as literal text: `${A:?}`,
@@ -419,17 +517,7 @@ impl Manifest {
             .flatten()
         {
             let Some(name) = key.as_str() else { continue };
-            // The cloud leaves the sandbox adapter out before it reads anything.
-            let adapter = container
-                .get("worker")
-                .and_then(Yaml::as_str)
-                .and_then(|w| w.strip_prefix("package://"))
-                .is_some_and(|r| {
-                    let (host, package) = r.rsplit_once('/').unwrap_or(("", r));
-                    (host.is_empty() || host == "api.workers.iii.dev")
-                        && package == "sandbox-libkrun"
-                });
-            if adapter {
+            if sandbox_adapter(container.get("worker").and_then(Yaml::as_str)) {
                 continue;
             }
             match container.as_mapping() {
@@ -443,12 +531,8 @@ impl Manifest {
                 None => walk(container, name, false, &mut out, &mut bad),
             }
         }
-        let line_of = |written: &str| {
-            self.text
-                .lines()
-                .position(|l| !l.trim_start().starts_with('#') && l.contains(written))
-                .map(|i| i as u32 + 1)
-        };
+        let lines = first_lines(&self.text, "${", |rest| Some(rest.find('}')? + 1));
+        let line_of = |written: &str| lines.get(written).copied();
         (
             out.into_iter()
                 .map(|(name, default, written, container)| VarUse {
@@ -456,6 +540,7 @@ impl Manifest {
                     name,
                     default,
                     container,
+                    vault: None,
                 })
                 .collect(),
             bad.into_iter()
@@ -469,19 +554,353 @@ impl Manifest {
     }
 }
 
+/// The suffixes of an env file's committed example, in the order iii cloud looks for them
+/// (`crates/plan/src/environment.rs`, `EXAMPLES`).
+const ENV_EXAMPLES: [&str; 4] = ["example", "sample", "template", "dist"];
+/// The names iii cloud sets or reads itself (`iii_core::reserved_env`), plus the prefix: never
+/// delivered from an env file, so never one of its names here.
+const RESERVED_ENV: [&str; 6] = [
+    "III_URL",
+    "III_TOKEN",
+    "III_NAMESPACE",
+    "III_WORKER_NAME",
+    "III_CONFIG_NAME",
+    "III_COMPOSE_DIR",
+];
+const RESERVED_ENV_PREFIX: &str = "III_CLOUD_";
+const TELEMETRY_ENV: &str = "III_TELEMETRY_ENABLED";
+/// An example larger than this is not read, nor one of more lines than there may be names.
+const MAX_EXAMPLE: u64 = 1 << 20;
+
+/// An `env_file` of a container that the repository does not commit (a gitignored `.env`), with
+/// the example committed beside it: iii cloud delivers each name the example lists to the
+/// container when a value is saved for it (`ENV_FILE_MISSING` lists the ones still unset).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvExample {
+    pub container: String,
+    /// The env file, from the repository root.
+    pub file: String,
+    /// Its example, from the repository root.
+    pub example: String,
+    /// The example's names, in its order, once each, as iii cloud takes them.
+    pub names: Vec<String>,
+    /// The line of the container's `env_file` key (1-based).
+    pub line: Option<u32>,
+}
+
+/// `path` from the repository root with `.` and `..` resolved, lexically (iii cloud's
+/// `within_repo`); `None` when it leaves the repository or is absolute.
+fn within_root(path: &Path) -> Option<String> {
+    let mut parts: Vec<&str> = vec![];
+    for c in path.components() {
+        match c {
+            std::path::Component::Normal(part) => parts.push(part.to_str()?),
+            std::path::Component::ParentDir => {
+                parts.pop()?;
+            }
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// The keys of an example, as iii cloud reads an env file (`crates/plan/src/environment.rs`,
+/// `env_file`): `NAME=value` and `export NAME=value` lines, `#` lines skipped; first seen wins.
+fn example_keys(text: &str) -> Vec<String> {
+    let mut names: Vec<String> = vec![];
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        let Some((name, _)) = line.split_once('=') else {
+            continue;
+        };
+        let name = name.trim();
+        let usable = is_var_name(name)
+            && !RESERVED_ENV.contains(&name)
+            && !name.starts_with(RESERVED_ENV_PREFIX)
+            && name != TELEMETRY_ENV;
+        if usable && !names.iter().any(|n| n == name) {
+            names.push(name.to_string());
+        }
+    }
+    names
+}
+
+/// Whether the repository commits `rel` (from `root`). A file that is not there is not committed
+/// (a worktree holds every committed file); one that is there counts unless git says it is
+/// untracked (the run's own `.env`, which this worker writes).
+fn committed(root: &Path, rel: &str) -> bool {
+    if std::fs::symlink_metadata(root.join(rel)).is_err() {
+        return false;
+    }
+    let untracked = std::process::Command::new("git")
+        .args(["--literal-pathspecs", "ls-files", "--error-unmatch", rel])
+        .current_dir(root)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.code() == Some(1));
+    !untracked
+}
+
+impl Manifest {
+    /// Every `env_file` of a container that the repository does not commit and that has an
+    /// example committed beside it, in compose order (iii cloud's `environment::absent` with an
+    /// example). An entry that leaves the repository is the cloud's `PATH_OUTSIDE_BUNDLE`, not here.
+    pub fn env_examples(&self) -> Vec<EnvExample> {
+        let Ok(dir) = self.dir.strip_prefix(&self.root) else {
+            return vec![];
+        };
+        let lines = self.env_file_lines();
+        let mut out: Vec<EnvExample> = vec![];
+        for (name, container) in self.containers() {
+            if sandbox_adapter(container.get("worker").and_then(Value::as_str)) {
+                continue;
+            }
+            let entries: Vec<&str> = match container.get("env_file") {
+                Some(Value::String(one)) => vec![one.as_str()],
+                Some(Value::Array(many)) => many.iter().filter_map(Value::as_str).collect(),
+                _ => continue,
+            };
+            for entry in entries {
+                let Some(file) = within_root(&dir.join(entry)) else {
+                    continue;
+                };
+                if committed(&self.root, &file) {
+                    continue;
+                }
+                let found = ENV_EXAMPLES.iter().find_map(|suffix| {
+                    let example = format!("{file}.{suffix}");
+                    // Only a committed example is the cloud's: an ignored one beside it is not.
+                    committed(&self.root, &example).then_some(())?;
+                    let path = crate::values::inside(&self.root, Path::new(&example))?;
+                    let text = bounded::text(&path, MAX_EXAMPLE).ok()?;
+                    (text.lines().count() <= NAMES).then_some(())?;
+                    Some((example, example_keys(&text)))
+                });
+                let Some((example, names)) = found else {
+                    continue;
+                };
+                out.push(EnvExample {
+                    line: lines.get(name.as_str()).copied(),
+                    container: name.clone(),
+                    file,
+                    example,
+                    names,
+                });
+            }
+        }
+        out
+    }
+
+    /// The line of each container's `env_file` key: the first one under the container's own key.
+    fn env_file_lines(&self) -> HashMap<&str, u32> {
+        let (mut own, mut files) = (HashMap::new(), Vec::new());
+        for (n, line) in (1u32..).zip(self.text.lines()) {
+            let key = line.trim_start();
+            if key.starts_with("env_file") {
+                files.push(n);
+            }
+            if let Some((name, _)) = key.split_once(':')
+                && key.len() < line.len()
+            {
+                let quoted = name.strip_prefix('"').and_then(|n| n.strip_suffix('"'));
+                own.entry(quoted.unwrap_or(name)).or_insert(n);
+            }
+        }
+        own.retain(|_, n| {
+            let next = files.get(files.partition_point(|file| file <= n));
+            next.map(|file| *n = *file).is_some()
+        });
+        own
+    }
+
+    /// The names a container gets from an example of an env file the repository does not commit,
+    /// each needing a value (iii cloud delivers an unset one empty).
+    pub fn example_uses(&self) -> Vec<VarUse> {
+        self.env_examples()
+            .into_iter()
+            .flat_map(|e| {
+                let (container, line) = (e.container, e.line);
+                e.names.into_iter().map(move |name| VarUse {
+                    name,
+                    default: None,
+                    container: container.clone(),
+                    line,
+                    vault: None,
+                })
+            })
+            .collect()
+    }
+
+    /// Every `secret://NAME` and `env://NAME` in a container's `config_override` (nested, lists
+    /// too) or `environment:`, in document order, as iii cloud's plan reads them
+    /// (`crates/plan/src/environment.rs`, `vault_references`): the whole value is the reference
+    /// (spaces around it aside), the scheme in any case, then a variable name. A resource
+    /// worker's (`database`, `storage`, `queue`, `state` of the official registry) is not one:
+    /// iii cloud replaces its connection with the resource it connects.
+    pub fn vault_uses(&self) -> Vec<VarUse> {
+        use serde_yaml_ng::Value as Yaml;
+        fn walk(value: &Yaml, container: &str, out: &mut Vec<(String, String, String)>) {
+            match value {
+                Yaml::String(text) => {
+                    if let Some((scheme, name)) = vault_reference(text) {
+                        out.push((
+                            name.to_string(),
+                            format!("{scheme}://{name}"),
+                            container.to_string(),
+                        ));
+                    }
+                }
+                Yaml::Mapping(map) => {
+                    for (key, child) in map {
+                        if key.as_str().is_some() {
+                            walk(child, container, out);
+                        }
+                    }
+                }
+                Yaml::Sequence(items) => {
+                    for child in items {
+                        walk(child, container, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Parsed again for its order: the document's, as the cloud walks it.
+        let raw: Yaml = serde_yaml_ng::from_str(&self.text).unwrap_or(Yaml::Null);
+        let parsed = self.containers();
+        let mut found: Vec<(String, String, String)> = vec![];
+        for (key, container) in raw
+            .get("containers")
+            .and_then(Yaml::as_mapping)
+            .into_iter()
+            .flatten()
+        {
+            let Some(name) = key.as_str() else { continue };
+            if sandbox_adapter(container.get("worker").and_then(Yaml::as_str)) {
+                continue;
+            }
+            let resource = parsed.iter().any(|(n, c)| {
+                n == name
+                    && RESOURCE_PACKAGES
+                        .iter()
+                        .any(|package| Self::is_package(c, package))
+            });
+            if resource {
+                continue;
+            }
+            for field in ["config_override", "environment"] {
+                if let Some(value) = container.get(field) {
+                    walk(value, name, &mut found);
+                }
+            }
+        }
+        // The scheme may be written in any case: the line is the first with `://NAME`.
+        let named = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let lines = first_lines(&self.text, "://", |rest| {
+            Some(rest.find(|c| !named(c)).unwrap_or(rest.len()))
+        });
+        found
+            .into_iter()
+            .map(|(name, reference, container)| VarUse {
+                line: lines.get(format!("://{name}").as_str()).copied(),
+                name,
+                default: None,
+                container,
+                vault: Some(reference),
+            })
+            .collect()
+    }
+
+    /// Every name the compose file gives a container, as iii cloud delivers them: the `${NAME}`
+    /// references ([`Manifest::variable_uses`]), the names of an uncommitted env file's example
+    /// ([`Manifest::example_uses`]), then the names read through the `secrets` worker
+    /// ([`Manifest::vault_uses`]).
+    pub fn reads(&self) -> Vec<VarUse> {
+        let mut uses = self.variable_uses().0;
+        uses.extend(self.example_uses());
+        uses.extend(self.vault_uses());
+        uses
+    }
+
+    /// Whether every use of `name` in the compose file is through the `secrets` worker: its value
+    /// goes to that worker's vault, never to a container's environment or the run's `.env`.
+    pub fn only_in_vault(&self, name: &str) -> bool {
+        vault_only(&self.reads()).contains(name)
+    }
+}
+
+/// The names of `uses` (one [`Manifest::reads`]) that every use reads through the `secrets` worker
+/// ([`Manifest::only_in_vault`]), from one read for a whole list of names.
+pub fn vault_only(uses: &[VarUse]) -> std::collections::BTreeSet<String> {
+    uses.iter()
+        .filter(|u| {
+            uses.iter()
+                .filter(|o| o.name == u.name)
+                .all(|o| o.vault.is_some())
+        })
+        .map(|u| u.name.clone())
+        .collect()
+}
+
+/// Whether a container's `worker` is the sandbox adapter (`package://sandbox-libkrun`, from the
+/// official registry): the cloud leaves it out before it reads anything, its `${NAME}`,
+/// `secret://NAME` and `env_file` alike.
+fn sandbox_adapter(worker: Option<&str>) -> bool {
+    worker
+        .and_then(|w| w.strip_prefix("package://"))
+        .is_some_and(|r| {
+            let (host, package) = r.rsplit_once('/').unwrap_or(("", r));
+            (host.is_empty() || host == "api.workers.iii.dev") && package == "sandbox-libkrun"
+        })
+}
+
+/// The official registry's resource workers: iii cloud connects each to the resource it runs, so
+/// a reference in their configuration is a local connection iii cloud replaces (`Class::Resource`).
+const RESOURCE_PACKAGES: [&str; 4] = ["database", "storage", "queue", "state"];
+
+/// `("secret", NAME)` or `("env", NAME)` when the whole value (spaces around it aside) is such a
+/// reference, as the `secrets` worker reads one: the scheme in any case, then a variable name.
+fn vault_reference(text: &str) -> Option<(&'static str, &str)> {
+    let (scheme, rest) = text.trim().split_once("://")?;
+    let scheme = if scheme.eq_ignore_ascii_case("secret") {
+        "secret"
+    } else if scheme.eq_ignore_ascii_case("env") {
+        "env"
+    } else {
+        return None;
+    };
+    is_var_name(rest).then_some((scheme, rest))
+}
+
 /// The run's own `.env`: the workspace root's, then the compose file's
 /// folder's (which wins), the last line of a name winning.
 pub fn worktree_env(workspace: &Path, m: &Manifest) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = vec![];
+    let look = Look::to_use();
     for dir in [workspace, m.dir.as_path()] {
-        if let Ok(text) = std::fs::read_to_string(dir.join(".env")) {
-            for (k, v) in parse_env(&text) {
-                out.retain(|(n, _)| *n != k);
-                out.push((k, v));
-            }
+        if let Ok(text) = bounded::env(&dir.join(".env"), bounded::WRITTEN, look) {
+            let own = parse_env(&text);
+            let names: HashSet<&str> = own.iter().map(|(n, _)| n.as_str()).collect();
+            out.retain(|(n, _)| !names.contains(n.as_str()));
+            out.extend(own);
         }
     }
     out
+}
+
+/// Why a `.env` of the run that is there can't be read.
+fn env_unread(workspace: &Path, m: &Manifest) -> Option<String> {
+    let look = Look::to_use();
+    [workspace, m.dir.as_path()].iter().find_map(|dir| {
+        let e = bounded::env(&dir.join(".env"), bounded::WRITTEN, look).err()?;
+        (e.kind() == std::io::ErrorKind::Other).then(|| e.to_string())
+    })
 }
 
 /// Names the compose file reads with an empty default (`${NAME:-}`) and no read without a default.
@@ -500,11 +919,15 @@ pub fn empty_default_variables(m: &Manifest) -> Vec<String> {
     found
 }
 
-/// Names the compose file reads with no default (`${NAME}`), in order, without repeats.
+/// Names the compose file reads with no default (`${NAME}`), and the names of an uncommitted env
+/// file's example, in order, without repeats. Not a name read only through the `secrets` worker:
+/// the run takes no such value from its `.env`.
 pub fn required_variables(m: &Manifest) -> Vec<String> {
     let mut found: Vec<String> = vec![];
-    for u in m.variable_uses().0 {
-        if u.default.is_none() && !found.contains(&u.name) {
+    for u in m.reads() {
+        // A name read through the `secrets` worker reaches the run from that worker's vault, never
+        // from the run's `.env`.
+        if u.default.is_none() && u.vault.is_none() && !found.contains(&u.name) {
             found.push(u.name);
         }
     }
@@ -518,7 +941,9 @@ pub fn required_variables(m: &Manifest) -> Vec<String> {
 /// The last line of a name wins; the order is of those last lines.
 // ponytail: no raw multi-line quoted values
 pub fn parse_env(text: &str) -> Vec<(String, String)> {
-    let mut found: Vec<(String, String)> = vec![];
+    let mut found: Vec<Option<(String, String)>> = vec![];
+    // Where each name's last line is: the file may be anybody's, with a name on each of its lines.
+    let mut last = std::collections::HashMap::new();
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -556,10 +981,12 @@ pub fn parse_env(text: &str) -> Vec<(String, String)> {
                 rest[..cut].trim().to_string()
             }
         };
-        found.retain(|(n, _)| n != name);
-        found.push((name.to_string(), value));
+        if let Some(before) = last.insert(name.to_string(), found.len()) {
+            found[before] = None;
+        }
+        found.push(Some((name.to_string(), value)));
     }
-    found
+    found.into_iter().flatten().collect()
 }
 
 // ---------------------------------------------------------- install table
@@ -788,6 +1215,12 @@ pub fn declared_runtime(
         .map(str::to_owned)
 }
 
+/// A worker's own `iii.worker.yaml`.
+fn own_file(dir: &Path) -> Option<Value> {
+    let bytes = bounded::plain(&dir.join("iii.worker.yaml"), bounded::WRITTEN).ok()?;
+    crate::yaml::read(&bytes).ok()
+}
+
 pub fn worker_runtime(
     manifest: &Manifest,
     name: &str,
@@ -797,9 +1230,7 @@ pub fn worker_runtime(
     if let Some(r) = declared_runtime(manifest, name, plan) {
         return Some(r);
     }
-    let own: Value =
-        serde_yaml_ng::from_str(&std::fs::read_to_string(dir.join("iii.worker.yaml")).ok()?)
-            .ok()?;
+    let own = own_file(dir)?;
     let r = own
         .get("runtime")
         .or_else(|| own.get("language"))?
@@ -815,6 +1246,8 @@ pub struct LocalInput<'a> {
     /// Names the run here takes from the person's folder's env files
     /// (`values::here_values`): they have a value here.
     pub filled: &'a [String],
+    /// An env file of that folder that is a pipe and gave nothing, and why: a name may be in it.
+    pub unread: Option<&'a str>,
     /// Names iii cloud has a value for in this environment (the plan's variables with status `set`).
     pub cloud_set: &'a [String],
     /// `settings` of the environment (`GET .../environments/{e}`).
@@ -918,7 +1351,7 @@ pub fn sdk_version(dir: &Path, root: &Path) -> Option<String> {
 }
 
 fn lock_version(dir: &Path) -> Option<String> {
-    if let Ok(text) = std::fs::read_to_string(dir.join("package-lock.json")) {
+    if let Ok(text) = bounded::text(&dir.join("package-lock.json"), bounded::LONG) {
         let lock: Value = serde_json::from_str(&text).ok()?;
         let v = lock
             .pointer("/packages/node_modules~1iii-sdk/version")
@@ -934,7 +1367,7 @@ fn lock_version(dir: &Path) -> Option<String> {
         }
     }
     for file in ["Cargo.lock", "uv.lock"] {
-        let Ok(text) = std::fs::read_to_string(dir.join(file)) else {
+        let Ok(text) = bounded::text(&dir.join(file), bounded::LONG) else {
             continue;
         };
         let mut lines = text.lines();
@@ -961,7 +1394,7 @@ fn lowest(range: &str) -> Option<String> {
 }
 
 fn declared_version(dir: &Path) -> Option<String> {
-    if let Ok(text) = std::fs::read_to_string(dir.join("package.json")) {
+    if let Ok(text) = bounded::text(&dir.join("package.json"), bounded::WRITTEN) {
         let pkg: Value = serde_json::from_str(&text).ok()?;
         for section in ["dependencies", "devDependencies", "peerDependencies"] {
             if let Some(r) = pkg
@@ -974,7 +1407,7 @@ fn declared_version(dir: &Path) -> Option<String> {
         }
     }
     for file in ["pyproject.toml", "requirements.txt", "Cargo.toml"] {
-        let Ok(text) = std::fs::read_to_string(dir.join(file)) else {
+        let Ok(text) = bounded::text(&dir.join(file), bounded::WRITTEN) else {
             continue;
         };
         for line in text.lines() {
@@ -1016,7 +1449,7 @@ pub fn migration_in_ci(workspace: &Path) -> Option<(String, String)> {
         ) {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&file) else {
+        let Ok(text) = bounded::text(&file, bounded::WRITTEN) else {
             continue;
         };
         for line in text.lines() {
@@ -1217,6 +1650,9 @@ pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
         }
         // `${NAME}` with no default and no value here (the run's `.env`, or
         // the folder's env files it fills from), outside resource bindings.
+        let env_unread = env_unread(i.workspace, m)
+            .map(|why| format!("its `.env` can't be read: {why}"))
+            .or_else(|| i.unread.map(str::to_owned));
         let mut env: Vec<String> = worktree_env(i.workspace, m)
             .into_iter()
             .map(|(k, _)| k)
@@ -1228,6 +1664,7 @@ pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
             .next()
             .and_then(|(_, a)| a.into_iter().next());
         let (uses, unsupported) = m.variable_uses();
+        let empty_defaults = empty_default_variables(m);
         let manifest = rel(i.workspace, &m.file);
         let mut seen: Vec<&str> = vec![];
         for u in &uses {
@@ -1273,7 +1710,7 @@ pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
             // `${NAME:-}` that iii cloud has a value for: the cloud gives it that value, so the run needs it too.
             if of_name().any(|x| x.default.is_none())
                 || (i.cloud_set.iter().any(|n| n == name)
-                    && empty_default_variables(m).iter().any(|n| n == name))
+                    && empty_defaults.iter().any(|n| n == name))
             {
                 seen.push(name);
                 if !env.iter().any(|e| e == name) {
@@ -1298,6 +1735,13 @@ pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
                         Owner::Person,
                         None,
                     );
+                    // It may be there.
+                    if let Some(why) = &env_unread {
+                        unset.title = format!("{name} can't be read here");
+                        unset.detail = Some(format!(
+                            "The run here needs it, and {why}. Put it in a plain file, or in another env file of your folder."
+                        ));
+                    }
                     unset.variable = Some(name.to_string());
                     out.push(unset);
                 }
@@ -1337,14 +1781,156 @@ fn rel(workspace: &Path, path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bounded::{alone, worked};
 
     fn manifest(text: &str) -> Manifest {
         Manifest {
             file: PathBuf::from("/r/worker-compose.yaml"),
             dir: PathBuf::from("/r"),
+            root: PathBuf::from("/r"),
             text: text.to_string(),
             yaml: serde_yaml_ng::from_str(text).unwrap(),
         }
+    }
+
+    #[test]
+    fn an_examples_names_are_read_as_iii_cloud_reads_an_env_file() {
+        let text = "# keys\n\nA=\nexport B=\"x\"\n  C = 1\nIII_URL=x\nIII_CLOUD_X=1\nIII_TELEMETRY_ENABLED=0\nIII_OTHER=1\nbad-name=1\nno equals\nA=again\n";
+        assert_eq!(example_keys(text), vec!["A", "B", "C", "III_OTHER"]);
+    }
+
+    /// iii cloud's plan reads `secret://NAME` and `env://NAME` in a container's `config_override` and
+    /// `environment:` as names the environment must have, given to its `secrets` worker with the containers
+    /// that name them as readers; a resource worker's are its local connection, which iii cloud replaces.
+    #[test]
+    fn the_env_file_of_each_container_is_found_on_its_own_line() {
+        let m = manifest(concat!(
+            "x-env_file: none\n",
+            "web: none\n",
+            "containers:\n",
+            "  api:\n",
+            "    # env_file: ./old.env\n",
+            "    env_file: ./api.env\n",
+            "  \"web\":\n",
+            "    worker: path://./web\n",
+            "    env_file: ./web.env\n",
+            "  jobs:\n",
+            "    worker: path://./jobs\n",
+        ));
+        let lines = m.env_file_lines();
+        let found = ["api", "web", "jobs", "none"].map(|name| lines.get(name).copied());
+        assert_eq!(found, [Some(6), Some(9), None, None]);
+    }
+
+    #[test]
+    fn names_read_through_the_secrets_worker_are_read_as_iii_cloud_reads_them() {
+        let m = manifest(concat!(
+            "containers:\n",
+            "  database:\n",
+            "    worker: package://database\n",
+            "    config_override:\n",
+            "      databases:\n",
+            "        primary: { password: secret://PG_PASSWORD }\n",
+            "  other-db:\n",
+            "    worker: package://registry.example/database\n",
+            "    config_override: { password: secret://OTHER_DB }\n",
+            "  api:\n",
+            "    worker: path://./api\n",
+            "    environment:\n",
+            "      GH_TOKEN: ${GH_TOKEN}\n",
+            "      # TOKEN: secret://API_TOKEN\n",
+            "      TOKEN: '  Secret://API_TOKEN  '\n",
+            "    config_override:\n",
+            "      deepkey: { chave_secreta: secret://DEEPKEY_SECRET_KEY }\n",
+            "      keys: [ENV://SIGNING_KEY, plain, secret://bad-name, 'x secret://NOT_WHOLE']\n",
+            "  web:\n",
+            "    worker: path://./web\n",
+            "    environment:\n",
+            "      KEY: secret://DEEPKEY_SECRET_KEY\n",
+            "      GH: secret://GH_TOKEN\n",
+            "  vm:\n",
+            "    worker: package://sandbox-libkrun\n",
+            "    environment: { KEY: secret://VM_KEY }\n",
+            "  vm2:\n",
+            "    worker: package://api.workers.iii.dev/sandbox-libkrun\n",
+            "    config_override: { key: env://VM_KEY }\n",
+        ));
+        let uses = m.vault_uses();
+        let found: Vec<(&str, &str, &str, Option<u32>)> = uses
+            .iter()
+            .map(|u| {
+                (
+                    u.name.as_str(),
+                    u.container.as_str(),
+                    u.vault.as_deref().unwrap(),
+                    u.line,
+                )
+            })
+            .collect();
+        // Each container's `config_override`, then its `environment:`, as the cloud walks them; another
+        // registry's `database` is no resource of iii cloud's.
+        assert_eq!(
+            found,
+            vec![
+                ("OTHER_DB", "other-db", "secret://OTHER_DB", Some(9)),
+                (
+                    "DEEPKEY_SECRET_KEY",
+                    "api",
+                    "secret://DEEPKEY_SECRET_KEY",
+                    Some(17)
+                ),
+                ("SIGNING_KEY", "api", "env://SIGNING_KEY", Some(18)),
+                ("API_TOKEN", "api", "secret://API_TOKEN", Some(15)),
+                (
+                    "DEEPKEY_SECRET_KEY",
+                    "web",
+                    "secret://DEEPKEY_SECRET_KEY",
+                    Some(17)
+                ),
+                ("GH_TOKEN", "web", "secret://GH_TOKEN", Some(23)),
+            ]
+        );
+        assert!(m.reads().iter().all(|u| u.default.is_none()));
+        // The run takes no name of the vault from its `.env`; one also read as `${NAME}` it still needs.
+        assert_eq!(required_variables(&m), vec!["GH_TOKEN"]);
+        assert!(m.only_in_vault("DEEPKEY_SECRET_KEY"));
+        assert!(!m.only_in_vault("GH_TOKEN"));
+        assert!(
+            !m.only_in_vault("PG_PASSWORD"),
+            "a resource's connection is iii cloud's to replace"
+        );
+        assert!(!m.only_in_vault("NOT_IN_THE_FILE"));
+        // The sandbox adapter is left out, as the cloud leaves it out before it reads anything.
+        assert!(!m.only_in_vault("VM_KEY"));
+        // One read classifies every name at once, as each `only_in_vault` does.
+        assert_eq!(
+            vault_only(&m.reads()).into_iter().collect::<Vec<_>>(),
+            ["API_TOKEN", "DEEPKEY_SECRET_KEY", "OTHER_DB", "SIGNING_KEY"]
+        );
+    }
+
+    #[test]
+    fn a_vault_reference_is_the_whole_value() {
+        assert_eq!(vault_reference("secret://A_1"), Some(("secret", "A_1")));
+        assert_eq!(vault_reference(" ENV://b "), Some(("env", "b")));
+        assert_eq!(vault_reference("secret://a-b"), None);
+        assert_eq!(vault_reference("secret://"), None);
+        assert_eq!(vault_reference("vault://A"), None);
+        assert_eq!(vault_reference("prefix secret://A"), None);
+    }
+
+    #[test]
+    fn an_env_file_path_stays_in_the_repository() {
+        assert_eq!(
+            within_root(Path::new("api/./.env")).as_deref(),
+            Some("api/.env")
+        );
+        assert_eq!(
+            within_root(Path::new("api/../.env")).as_deref(),
+            Some(".env")
+        );
+        assert_eq!(within_root(Path::new("../.env")), None);
+        assert_eq!(within_root(Path::new("/etc/env")), None);
     }
 
     #[test]
@@ -1424,6 +2010,7 @@ mod tests {
             workspace: Path::new("/r"),
             manifest: Some(&m),
             filled: &[],
+            unread: None,
             cloud_set: &[],
             settings: &serde_json::json!({}),
             matrix: None,
@@ -1524,5 +2111,162 @@ mod tests {
                 .collect();
             assert_eq!(parse_env(text), expected, "{text:?}");
         }
+    }
+
+    /// A repository that somebody else wrote: its files lead to a pipe, to a device that never ends, or say more than
+    /// they are.
+    #[test]
+    fn a_repository_that_would_hold_this_up_or_fill_the_memory_is_left_out() {
+        const FILES: [&str; 10] = [
+            "worker-compose.yaml",
+            "iii.worker.yaml",
+            ".env",
+            "package.json",
+            "package-lock.json",
+            "Cargo.lock",
+            "uv.lock",
+            "pyproject.toml",
+            "requirements.txt",
+            ".github/workflows/ci.yml",
+        ];
+        for device in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().to_path_buf();
+            std::fs::create_dir_all(root.join(".github/workflows")).unwrap();
+            let pipe = root.join("pipe");
+            let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+            assert!(made.unwrap().success());
+            for file in FILES {
+                let to = if device {
+                    Path::new("/dev/zero")
+                } else {
+                    &pipe
+                };
+                std::os::unix::fs::symlink(to, root.join(file)).unwrap();
+            }
+            for args in [&["init", "-q"][..], &["add", "."]] {
+                let mut git = std::process::Command::new("git");
+                let done = git.args(args).current_dir(&root).status();
+                assert!(done.unwrap().success());
+            }
+            let (done, wait) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let m = Manifest {
+                    file: root.join("worker-compose.yaml"),
+                    dir: root.clone(),
+                    root: root.clone(),
+                    text: String::new(),
+                    yaml: Value::Null,
+                };
+                assert!(Manifest::load(&root, None).is_none());
+                let why = Manifest::left_out(&root, "worker-compose.yaml").unwrap();
+                assert_eq!(
+                    why,
+                    "worker-compose.yaml can't be read: it is not a plain file."
+                );
+                assert!(own_file(&root).is_none());
+                assert!(worktree_env(&root, &m).is_empty());
+                assert_eq!(sdk_version(&root, &root), None);
+                assert_eq!(migration_in_ci(&root), None);
+                assert!(crate::handoff::compose_files(&root).is_empty());
+                done.send(()).unwrap();
+            });
+            let ended = wait.recv_timeout(std::time::Duration::from_secs(20));
+            assert_eq!(ended, Ok(()), "device: {device}");
+        }
+    }
+
+    #[test]
+    fn a_compose_file_that_stands_for_a_huge_one_is_left_out_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |text: &str| std::fs::write(dir.path().join("worker-compose.yaml"), text);
+        let names = vec!["*a"; 20_000].join(",");
+        let text = "A".repeat(400_000);
+        for (file, why) in [
+            (format!("x: &a {text}\ny: [{names}]\n"), Some("too large")),
+            (
+                format!("a: {}{}\n", "[".repeat(5_000), "]".repeat(5_000)),
+                Some("one inside the other"),
+            ),
+            (format!("# {}", "x".repeat(5 << 20)), Some("too large")),
+            ("containers: [".into(), None),
+        ] {
+            write(&file).unwrap();
+            assert!(Manifest::load(dir.path(), None).is_none());
+            let told = Manifest::left_out(dir.path(), "worker-compose.yaml");
+            assert_eq!(told.is_some(), why.is_some(), "{told:?}");
+            assert!(told.is_none_or(|told| told.contains(why.unwrap())));
+        }
+        // As many parts as are looked for, and one more.
+        let _alone = alone();
+        let started = worked();
+        let refs = |n: usize| (0..n).map(|i| format!("${{A{i}}}")).collect::<String>();
+        let each = |n: usize, of: &str| {
+            let one = |i| format!("  c{i}:\n    {of}\n");
+            format!("containers:\n{}", (0..n).map(one).collect::<String>())
+        };
+        let list = |n: usize| format!("env_file: [{}]", vec!["none"; n].join(","));
+        for (file, most) in [
+            (
+                &(|n| each(1, &format!("args: \"{}\"", refs(n)))) as &dyn Fn(usize) -> String,
+                NAMES,
+            ),
+            (&|n| each(n, "scale: 1"), CONTAINERS),
+            (&|n| each(1, &list(n)), ENV_FILES),
+            (&|n| each(n, "env_file: none"), ENV_FILES),
+        ] {
+            write(&file(most)).unwrap();
+            let m = Manifest::load(dir.path(), None).unwrap();
+            assert!(m.reads().len() <= NAMES && required_variables(&m).len() <= NAMES);
+            write(&file(most + 1)).unwrap();
+            assert!(Manifest::load(dir.path(), None).is_none(), "{most}");
+            let why = Manifest::left_out(dir.path(), "worker-compose.yaml").unwrap();
+            assert!(why.contains("too many"), "{why}");
+        }
+        // An address in a text is no name of a setting; a secret of the vault is one.
+        let urls = |of: &str, n: usize| {
+            let each: String = (0..n).map(|i| format!("      - {of}{i}\n")).collect();
+            format!("containers:\n  a:\n    config_override:\n{each}")
+        };
+        for (file, read) in [
+            (urls("https://a.example/", 3 * NAMES), true),
+            (urls("secret://A", NAMES), true),
+            (urls("secret://A", NAMES + 1), false),
+        ] {
+            write(&file).unwrap();
+            assert_eq!(Manifest::load(dir.path(), None).is_some(), read);
+        }
+        // Many that don't end, where nothing but the search for their line sees them; the one after them is found.
+        for ends in ["", "}"] {
+            let open = "${".repeat(1_500_000);
+            let file = format!("containers:\n  a:\n    b: c # {open}{ends}\n    d: ${{D}}\n");
+            write(&file).unwrap();
+            let uses = Manifest::load(dir.path(), None).unwrap().reads();
+            assert_eq!((uses.len(), uses[0].line), (1, Some(4)));
+        }
+        // Nor does one that doesn't end hide the one after it on its line.
+        write("containers:\n  a:\n    environment: {A: \"x ${\", B: \"${D}\"}\n").unwrap();
+        let uses = Manifest::load(dir.path(), None).unwrap().reads();
+        let named = uses.iter().find(|u| u.name == "D").unwrap();
+        assert_eq!(named.line, Some(3));
+        write("containers:\n  a:\n    environment: {A: \"x ${\", B: \"${D:?${E}}\"}\n").unwrap();
+        let bad = Manifest::load(dir.path(), None).unwrap().variable_uses().1;
+        assert!(bad.iter().any(|b| b.written == "${D:?${E}"), "none");
+        assert!(bad.iter().all(|b| b.line == Some(3)));
+        // And a `.env` with a name on each of its lines.
+        write("containers: {}\n").unwrap();
+        let m = Manifest::load(dir.path(), None).unwrap();
+        let env: String = (0..100_000).map(|i| format!("A{i}={i}\n")).collect();
+        std::fs::write(dir.path().join(".env"), env).unwrap();
+        assert_eq!(worktree_env(dir.path(), &m).len(), 100_000);
+        assert!(worked() - started < 30.0, "{}", worked() - started);
+        // Parts that are named again, as people do.
+        write(
+            "x: &a {CITY: Natal}\ncontainers: {shop: {environment: *a}, van: {environment: *a}}\n",
+        )
+        .unwrap();
+        let m = Manifest::load(dir.path(), None).unwrap();
+        assert_eq!(m.containers().len(), 2);
+        assert_eq!(Manifest::left_out(dir.path(), "worker-compose.yaml"), None);
     }
 }

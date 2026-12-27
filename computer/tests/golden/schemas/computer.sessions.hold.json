@@ -1,0 +1,78 @@
+{
+  "description": "Take the wheel of a computer for a while (at most 60 s; renew it to keep it): until it is given back, only computer::act calls with the same `holder` do anything on that desktop, through whichever session; everything else that would act on it or read its screen is refused with `busy`. Answers once an act under way ended. seconds: 0 gives it back. For people, not agents.",
+  "function_id": "computer::sessions::hold",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "holder": {
+        "description": "A word of the caller's own making that nobody can guess. Whoever says it to computer::act has the wheel; it is never told.",
+        "type": "string"
+      },
+      "renew": {
+        "default": false,
+        "description": "Go on with a hold that is still this holder's, and change nothing when it is not. Without it the wheel is taken, whoever has it.",
+        "type": "boolean"
+      },
+      "seconds": {
+        "description": "How long to keep the wheel (at most 60). Renew it before it ends to go on; it is given back by itself otherwise. 0 gives it back now, when it is this holder's.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "holder",
+      "seconds",
+      "session_id"
+    ],
+    "title": "HoldInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "HoldTold": {
+        "description": "A hold as it is told.",
+        "properties": {
+          "since_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "until_ms": {
+            "description": "It ends then, unless it is renewed.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "yours": {
+            "description": "It is the hold of the `holder` who asks.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "since_ms",
+          "until_ms",
+          "yours"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "hold": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/HoldTold"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The wheel as it is now (`yours` says whose); absent when nobody has it."
+      }
+    },
+    "title": "HoldOutput",
+    "type": "object"
+  }
+}

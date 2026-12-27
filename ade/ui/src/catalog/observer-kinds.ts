@@ -14,6 +14,7 @@
  * is observable, and a worker that ships a new source must still list.
  */
 
+import { type DateTimePreferences, formatDateTime } from '@iii-dev/console-ui/format'
 import { describeCron } from './cron'
 import type { ObserverInfo } from './engine'
 
@@ -166,7 +167,7 @@ function timerAt(observer: ObserverInfo): number | undefined {
  * the words of its family. Falls back to the session it follows, then the
  * observed function id, so a row is never blank.
  */
-export function summarize(observer: ObserverInfo): string {
+export function summarize(observer: ObserverInfo, format?: DateTimePreferences): string {
   const http = httpBinding(observer)
   if (http) return `${http.method} ${http.path}`
 
@@ -174,7 +175,7 @@ export function summarize(observer: ObserverInfo): string {
   if (expression) return describeCron(expression) ?? expression
 
   const at = timerAt(observer)
-  if (at !== undefined) return `at ${new Date(at).toLocaleString()}`
+  if (at !== undefined) return `at ${formatDateTime(at, {}, format)}`
 
   const topic = queueTopic(observer)
   if (topic) return topic

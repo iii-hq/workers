@@ -7,12 +7,21 @@
 
 import { batch, createSignal, type Setter } from 'solid-js'
 import { declaredPages, type PageRef } from './app'
-import { ENUMS, IN, LIMITS, METHOD } from './generated/catalog'
-import { checkSince } from './runtime/tree'
+import { ENUMS, IN, METHOD, type MicEnd } from './generated/catalog'
+import * as LIMITS from './generated/limits'
+import { appCatalog, checkSince, declares, sameValue } from './runtime/tree'
 import { IiiError, notify, observe, onEntry, reportError, request, run } from './runtime/wire'
-import type { JsonObject, JsonValue, NodeRef, Unsubscribe } from './types'
+import type { HostFile, JsonObject, JsonValue, NodeRef, Unsubscribe } from './types'
 
 export { IiiError }
+
+/** Where the screen bends (catalogue 7), in dp of the box that `env.width` and `env.height` measure. */
+export interface Hinge {
+  /** From the box's start side with posture `book`, from its top with `tabletop`. */
+  at: number
+  /** How wide (or tall) the hinge is; 0 for a screen that bends without a gap: the second half begins at `at + size`. */
+  size: number
+}
 
 export interface Env {
   /** The window's 720 dp cut (the app's navigation rules). */
@@ -29,6 +38,27 @@ export interface Env {
   locale: string
   /** The engine session is connected. */
   online: boolean
+  /**
+   * The device's time zone, an IANA name (`America/Sao_Paulo`): pass it to
+   * the worker to find what "today" or "Friday 09:00" is, never to write a
+   * time (the host does that). Catalogue 5: an older iii app does not send
+   * it, and this stays `UTC`.
+   */
+  timeZone: string
+  /**
+   * The box the app's pages are drawn in, in dp: the window less the host's
+   * own rail and bars. For a layout `windowClass` doesn't settle, as a third
+   * pane that only fits past some width. Catalogue 5: an older iii app does
+   * not send them, and they stay 0.
+   */
+  width: number
+  height: number
+  /**
+   * The hinge, for a page laid out on both sides of it; null when the device
+   * is flat, has none, or it isn't inside the box. Catalogue 7: an older iii
+   * app does not send it, and it stays null.
+   */
+  hinge: Readonly<Hinge> | null
 }
 
 export interface CallOptions {
@@ -65,18 +95,37 @@ export interface ToastOptions {
 }
 
 export interface Ui {
+  /** A notice, above the Page's `bottom` and the keyboard, never on them. */
   toast(text: string, kind?: 'info' | 'success' | 'error'): void
   /**
    * A toast with a button (catalogue 3): resolves true when the person
    * tapped it, false when the toast went away (an older host: at once).
    */
   toast(text: string, options: ToastOptions): Promise<boolean>
-  /** A list of actions: an action sheet on the phone, a context menu (NSMenu) on the Mac. Resolves with the index, or -1. */
+  /**
+   * A list of actions: an action sheet on the phone, a context menu (NSMenu)
+   * on the Mac. Resolves with the index, or -1: dismissed, or gone with the
+   * page it was over (from the iii app that draws catalogue 6 on). It listens
+   * as `confirm` does. From a widget this, `confirm` and `prompt` reject with
+   * `forbidden`, as `iii.openUrl`, `share` and `saveFile`: open a page that
+   * asks, or ask on the button itself.
+   */
   actionMenu(
     anchor: NodeRef | null,
     menu: { title?: string; subtitle?: string; actions: MenuAction[] },
   ): Promise<number>
+  /**
+   * Resolves true for a yes, false for anything else. A question comes at
+   * once, over a Sheet of the app's too, but it takes no press and no key
+   * until 500 ms have gone by with none: its buttons are dimmed until then.
+   * So the second tap of a double tap, or a Return meant for a field, never
+   * answers it. `actionMenu`, `prompt`, `iii.openUrl`, `share`, `saveFile`
+   * where it asks (a computer), and the app's question about the microphone
+   * listen the same way. It is so from the iii app that draws catalogue 6 on,
+   * for a worker's app of any catalogue.
+   */
   confirm(opts: { title: string; message?: string; confirm: string; destructive?: boolean }): Promise<boolean>
+  /** Resolves with the text, or null when it was dismissed. It listens as `confirm` does. */
   prompt(opts: {
     title: string
     message?: string
@@ -91,7 +140,14 @@ export interface Ui {
 }
 
 export interface Nav {
-  /** Pushes a page declared in defineApp; resolves with the result of its pop, or null (Back). */
+  /**
+   * Pushes a page declared in defineApp; resolves with the result of its
+   * pop, or null (Back). The page under it is where it was when this one
+   * goes: a page keeps its place, so a script keeps no scroll positions.
+   * From a widget (catalogue 6) it opens the app with
+   * the page on top; in an app of an older one it doesn't, and a widget goes
+   * to a page with its own `open`.
+   */
   push<R extends JsonValue = JsonValue>(page: string, params?: JsonObject): Promise<R | null>
   /** Pops `page`'s card (only when it is the top one) with a result for whoever pushed it. */
   pop(page: PageRef, result?: JsonValue): void
@@ -109,6 +165,132 @@ export interface ShareFile {
   data: string
   mime: string
   filename: string
+}
+/** A file the worker has, in place of its bytes (catalogue 7): the app fetches it, at most 100 MB. */
+export interface ShareHostFile {
+  file: HostFile
+  filename: string
+  /** Missing = the file's own. */
+  mime?: string
+}
+
+export interface Clipboard {
+  writeText(text: string): Promise<void>
+  /**
+   * Puts a file the worker has on the clipboard (catalogue 7): a PNG, JPEG or
+   * WebP `as` an `image` that other apps paste, or UTF-8 `as` `text`. The app
+   * fetches it, and this resolves once it is there: say "Copied" then, not
+   * before. Only within 60 s of a touch of the person on a page (what
+   * `iii.mic.start` counts, and a press on a Canvas), so the script may first
+   * ask its worker to make the picture; else `forbidden`, and always from a
+   * widget. Another page on top doesn't take that touch away, as it does
+   * `iii.mic.start`'s. In an iii app that draws an older catalogue, and in an
+   * app that declares one, `unsupported` at once (`share` and `saveFile` of a
+   * file too). Rejects also with `too_big`, `unsupported` (another type),
+   * `cancelled` (a newer copy took its place) and what the file's function
+   * fails with.
+   */
+  writeFile(file: HostFile, as: 'image' | 'text'): Promise<void>
+}
+
+/** The app's Chat (catalogue 6). */
+export interface Chat {
+  /**
+   * Opens a new conversation with `text` in its field, for the person to
+   * read, change and send: nothing is sent by itself. When a message they
+   * haven't sent is there, it stays: `text` goes after it, a blank line
+   * between, and the app says so. `text` may be a stranger's:
+   * the app keeps as words a `#file(…)`, a mention, a command at its start
+   * and an `@` before a path that leaves the folder or is hidden, an MCP
+   * resource or `agent-…` (a backslash before the sign, or a character nobody
+   * sees after it). Control characters and U+FFFC, a composer's place for a
+   * pill, go. A path inside the folder, `@src/a.ts`, may be attached,
+   * and Claude Code still obeys `ultracode` in the text and closes on one
+   * that is only `exit`, `quit`, `:q` or `:wq`.
+   * The Chat comes at once, over a Sheet or a menu of the app's too, and
+   * this resolves as soon as it is there: a Sheet left open leaves the screen
+   * with its page and is there again when the person comes back, unless the
+   * script closes it. Only a question of the app's own (`confirm`, `prompt`,
+   * `openUrl`, `saveFile` on a computer, the microphone's) is answered first.
+   * Resolves false when this environment has no Chat, or when the person left
+   * the page before the engine answered. Asked for by a page that isn't on
+   * screen, it waits until it is. From a widget it goes at once and needs a
+   * touch on a widget of the app in the last 5 s, else `forbidden`.
+   */
+  start(text: string): Promise<boolean>
+  /**
+   * Opens a conversation by its session id; false when there is none, on any
+   * other error of the engine, when it hasn't answered within 10 s, or when
+   * the person left the page before it did: then nothing moves later either.
+   * Over a Sheet, from a widget, and by a page that isn't on screen: as `start`.
+   */
+  open(session: string): Promise<boolean>
+}
+
+/** Where a recording goes: a function of the app's own namespace, called with `args` for each piece of sound. */
+export interface MicTarget {
+  fn: string
+  /**
+   * Its input. A string equal to `$seq` becomes the call's number (from 0),
+   * `$pcm` its sound (base64 of 16-bit mono PCM at 16,000 Hz) and `$last`
+   * true in the last one: `{ id, seq: '$seq', pcm16_base64: '$pcm' }`.
+   */
+  args: JsonObject
+}
+
+export interface MicOptions {
+  /** Known already? Else give it later with `sendTo`: the app keeps the first 10 s. */
+  to?: MicTarget
+  /** Ends by itself after this; default 120, at most 600. */
+  seconds?: number
+  /** How much sound each call carries; default 200, 100 to 2,000. */
+  chunkMs?: number
+}
+
+export interface MicEnded {
+  reason: MicEnd
+  seconds: number
+  message?: string
+}
+
+export interface MicRecording {
+  /** Samples a second: 16,000. */
+  readonly rate: number
+  /** Once, also up to 10 s after the recording ended: what the app kept goes then. */
+  sendTo(target: MicTarget): Promise<void>
+  /** Ends it; resolves once the last piece was answered. */
+  stop(): Promise<void>
+  /**
+   * However it ended: this `stop`, the app's own Stop, the limit, the page
+   * left, a call, a failure. Resolves once the last piece was answered (at
+   * once after a failure), so the worker has all of it.
+   */
+  readonly done: Promise<MicEnded>
+}
+
+/** The microphone (catalogue 6). The sound never reaches the script: `Waveform source="mic"` draws it. */
+export interface Mic {
+  /**
+   * Starts a recording, within 5 s of a touch of the person: a press, a hold, a
+   * long press, a choice, a link pressed or a Page's shortcut that the script
+   * got as an event. A choice is what they leave chosen, told once at the end:
+   * a Slider let go, a time taken, something dropped. A yes to `confirm`, an
+   * item taken from `actionMenu` and the button of a `toast` are touches too,
+   * from when they are given. Typing in a field, its submit, a `prompt`'s
+   * answer, a `ValueView`'s edit, a scroll and a focus are none, nor is the
+   * end of a hold: `release` and `cancel` take back the start's. One touch
+   * starts one recording, and is used up for a widget's `iii.nav.push` and
+   * `iii.chat` too; a no uses it up as well, and only `busy` leaves it. The
+   * app's own Stop, or any change of page (`iii.nav.push` and a pop too),
+   * takes back any touch before it: call this in the handler of the press
+   * itself, or right after that yes, never in an effect, in the page just
+   * pushed or when another recording ends. The app itself asks the person
+   * before the worker's first one, and remembers a yes. Fails with `denied`
+   * (they or the system said no; the next press may ask again), `busy` (one
+   * runs already), `forbidden` (no touch is left to start it) or
+   * `unsupported`.
+   */
+  start(opts?: MicOptions): Promise<MicRecording>
 }
 
 /** Key/value on the device, per (environment, worker). Key up to 128 characters; value JSON up to 64 KiB; 256 KiB in all. */
@@ -139,13 +321,28 @@ export interface Iii {
   readonly env: Readonly<Env>
   onEnv(handler: (env: Readonly<Env>, changed: ReadonlyArray<keyof Env>) => void): Unsubscribe
   readonly ui: Ui
-  readonly clipboard: { writeText(text: string): Promise<void> }
-  /** Opens in the system browser after asking the person (always, with the URL in view). Only http, https and mailto. */
+  readonly clipboard: Clipboard
+  /** Opens in the system browser after asking the person (always, with the URL in view; it listens as `ui.confirm` does). Only http, https and mailto. */
   openUrl(url: string): Promise<boolean>
-  share(item: ShareText | ShareFile): Promise<void>
-  /** Saves into Downloads/iii (Android) and resolves with the path shown to the person. */
-  saveFile(file: ShareFile): Promise<{ path: string }>
+  /**
+   * The system's own sheet for sharing. It resolves when the sheet is shown,
+   * not when something was sent: don't say "Sent" then. With a file the worker has (catalogue
+   * 7) it comes once the app has all of it, and only within 60 s of a touch of
+   * the person on a page, as `clipboard.writeFile`: else `forbidden`.
+   * `cancelled` when the person stopped it, or left the page meanwhile.
+   */
+  share(item: ShareText | ShareFile | ShareHostFile): Promise<void>
+  /**
+   * Saves into Downloads/iii (Android) and resolves with the path shown to
+   * the person. A phone or a tablet saves at once; a computer asks where
+   * first, as `ui.confirm` asks. A file the worker has (catalogue 7) needs a
+   * touch of the last 60 s, as `share`'s, and goes on downloading when the
+   * person leaves the page.
+   */
+  saveFile(file: ShareFile | ShareHostFile): Promise<{ path: string }>
   readonly storage: KvStorage
+  readonly chat: Chat
+  readonly mic: Mic
   /** Not fatal: the log (and a toast in a debug build of the app). Fatal: the failure screen with Restart. */
   reportError(error: unknown, opts?: { fatal?: boolean }): void
 }
@@ -186,6 +383,10 @@ const ENV_DEFAULTS: Env = {
   theme: 'dark',
   locale: 'en-US',
   online: true,
+  timeZone: 'UTC',
+  width: 0,
+  height: 0,
+  hinge: null,
 }
 type EnvKey = keyof Env
 const envSetters = {} as Record<EnvKey, Setter<unknown>>
@@ -203,7 +404,7 @@ function applyEnv(changes: unknown): void {
   const changed: EnvKey[] = []
   batch(() => {
     for (const [key, value] of Object.entries(changes as Record<string, unknown>)) {
-      if (!(key in ENV_DEFAULTS) || value === undefined || env[key as EnvKey] === value) continue
+      if (!(key in ENV_DEFAULTS) || value === undefined || sameValue(env[key as EnvKey], value)) continue
       envSetters[key as EnvKey](() => value)
       changed.push(key as EnvKey)
     }
@@ -234,6 +435,31 @@ function args(fields: Record<string, unknown>): JsonObject {
   const out: JsonObject = {}
   for (const [k, v] of Object.entries(fields)) if (v !== undefined) out[k] = v as JsonValue
   return out
+}
+
+/**
+ * A file of the worker (catalogue 7) as a request names it. Refused here where the iii app that runs this one draws
+ * an older catalogue, which would take it for something else, and where this app declares one: it would fail only on
+ * somebody else's.
+ */
+function fileOf(asked: string, file: HostFile): JsonObject {
+  if (typeof file?.fn !== 'string' || !file.fn)
+    throw new IiiError('invalid', `${asked}: a file is { fn, payload?, key? }`)
+  const draws = hostInfo?.catalog
+  if (!(Number(draws) >= 7 && declares(7))) {
+    throw new IiiError(
+      'unsupported',
+      `${asked}: a file is catalogue 7, this iii app draws ${draws} and defineApp says ${appCatalog.version}`,
+    )
+  }
+  checkOwn('call', file.fn)
+  return args({ fn: file.fn, payload: file.payload, key: file.key })
+}
+
+/** What `share` and `saveFile` send of a file: its bytes, or where the worker has it. */
+function sent(asked: string, { data, file, mime, filename }: Partial<ShareFile & ShareHostFile>): JsonObject {
+  if (data === undefined && file === undefined) throw new IiiError('invalid', `${asked} has nothing to send`)
+  return args({ file: file === undefined ? file : fileOf(asked, file), data, mime, filename })
 }
 
 function enumIndex(name: 'toastKind' | 'keyboardType', value: string | undefined): number | undefined {
@@ -354,6 +580,66 @@ const storage: KvStorage = {
   },
 }
 
+const chat: Chat = {
+  start(text) {
+    checkSince('iii.chat', 6)
+    const said = typeof text === 'string' ? text : ''
+    if (!said.trim() || said.length > LIMITS.maxChatTextChars) {
+      return Promise.reject(
+        new IiiError('invalid', `iii.chat.start needs a text of 1 to ${LIMITS.maxChatTextChars} characters`),
+      )
+    }
+    return request(METHOD.chatStart, { text: said }).then((v) => field<boolean>('opened', false)(v) === true)
+  },
+  open(session) {
+    checkSince('iii.chat', 6)
+    if (typeof session !== 'string' || !session) {
+      return Promise.reject(new IiiError('invalid', 'iii.chat.open needs a session id'))
+    }
+    return request(METHOD.chatOpen, { session }).then((v) => field<boolean>('opened', false)(v) === true)
+  },
+}
+
+/** A whole number from `min` to `max`, or undefined (the host's own default). */
+function within(value: number | undefined, min: number, max: number): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.min(max, Math.max(min, Math.round(value)))
+    : undefined
+}
+
+const mic: Mic = {
+  async start(opts) {
+    checkSince('iii.mic', 6)
+    if (opts?.to) checkOwn('call', opts.to.fn)
+    const seconds = within(opts?.seconds, 1, LIMITS.micSecondsMax)
+    const chunkMs = within(opts?.chunkMs, 100, 2_000)
+    const { id, rate } = (await request(METHOD.micStart, args({ seconds, chunkMs }))) as {
+      id: number
+      rate: number
+    }
+    const recording: MicRecording = {
+      rate,
+      async sendTo(target) {
+        checkOwn('call', target.fn)
+        await request(METHOD.micSend, { id, to: { fn: target.fn, args: target.args ?? {} } })
+      },
+      stop: () => request(METHOD.micStop, { id }).then(() => undefined),
+      done: request(METHOD.micDone, { id }) as unknown as Promise<MicEnded>,
+    }
+    // A recording that ends while nobody waits for `done` is no error of the app.
+    recording.done.catch(() => {})
+    if (opts?.to) {
+      try {
+        await recording.sendTo(opts.to)
+      } catch (err) {
+        recording.stop().catch(() => {})
+        throw err
+      }
+    }
+    return recording
+  },
+}
+
 const URL_SCHEMES = /^(https?|mailto):/i
 
 export const iii: Iii = {
@@ -392,9 +678,17 @@ export const iii: Iii = {
     }
   },
   ui,
+  chat,
+  mic,
   clipboard: {
     writeText(text) {
       return request(METHOD.clipboardWrite, { text: String(text) }).then(() => undefined)
+    },
+    async writeFile(file, as) {
+      if (as !== 'image' && as !== 'text') {
+        throw new IiiError('invalid', "iii.clipboard.writeFile: as is 'image' or 'text'")
+      }
+      await request(METHOD.clipboardWrite, { file: fileOf('iii.clipboard.writeFile', file), as })
     },
   },
   openUrl(url) {
@@ -403,17 +697,14 @@ export const iii: Iii = {
     }
     return request(METHOD.openUrl, { url: String(url) }).then((v) => field<boolean>('opened', false)(v) === true)
   },
-  share(item) {
-    const fields =
-      'data' in item
-        ? { data: item.data, mime: item.mime, filename: item.filename }
-        : { text: item.text, title: (item as ShareText).title }
-    return request(METHOD.share, args(fields)).then(() => undefined)
+  async share(item) {
+    const it: Partial<ShareText & ShareFile & ShareHostFile> = item ?? {}
+    const words = it.text !== undefined && it.data === undefined && it.file === undefined
+    await request(METHOD.share, words ? args({ text: it.text, title: it.title }) : sent('iii.share', it))
   },
-  saveFile(file) {
-    return request(METHOD.saveFile, { data: file.data, mime: file.mime, filename: file.filename }).then((v) => ({
-      path: String(field<string>('path', '')(v)),
-    }))
+  async saveFile(item) {
+    const saved = await request(METHOD.saveFile, sent('iii.saveFile', item ?? {}))
+    return { path: String(field<string>('path', '')(saved)) }
   },
   storage,
   reportError(error, opts) {

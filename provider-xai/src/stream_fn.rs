@@ -21,6 +21,7 @@ use llm_router::chat::speed::{FAST, FastRequest, SpeedDecision, StandardFallback
 use llm_router::provider_scaffold::aborts::{AbortGuard, StreamAborts};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
 use llm_router::provider_scaffold::cache::derive_affinity_id;
+use llm_router::provider_scaffold::http::require_local;
 use llm_router::provider_scaffold::pump::{PING_INTERVAL, pump, pump_abortable, send_event};
 use llm_router::types::events::{AssistantMessageEvent, ErrorKind};
 use llm_router::types::router::{PromptCacheIntent, ProviderStreamInput, ProviderStreamOutput};
@@ -160,6 +161,13 @@ async fn run_stream_call(
             return;
         }
     };
+    if let Err(refused) = require_local(input.local_only, &cfg.api_url) {
+        let _ = send_event(
+            sink,
+            &synthetic_error_event(&refused, &model, ErrorKind::Permanent),
+        );
+        return;
+    }
     let affinity_id = input.session_id.as_deref().and_then(derive_affinity_id);
     let prompt_cache_key =
         resolve_prompt_cache_key(input.cache_intent.as_ref(), affinity_id.as_deref());

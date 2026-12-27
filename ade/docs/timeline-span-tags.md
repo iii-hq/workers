@@ -101,7 +101,7 @@ run_with_baggage(&baggage, async {
 ### The smear, and tag scope ROOTS
 
 Baggage is inherited: every span started inside the scope — the turn's LLM
-calls, tool calls, state reads, and anything they call — repeats the same
+calls, function calls, state reads, and anything they call — repeats the same
 `iii.tag.*` attributes. That is fine (it's what makes trace-level tag
 merging work) but it means *"has `iii.tag.kind`"* does **not** identify the
 interesting span.
@@ -145,7 +145,7 @@ The lightest consumption — per rendered span:
   span name — but only where it is NEW information: a span whose nearest
   display-carrying ancestor already has the same value is a baggage echo
   and keeps its own name. Without this, one sub-agent turn renders its
-  title on every LLM call, session write, and tool span in its scope
+  title on every LLM call, session write, and function-call span in its scope
   (trace `f6292958dfe97afbd87e323d4f4541b6`: 69 of 129 spans).
 - **Icon/classification**: `iii.tag.kind` is checked before the raw OTel
   `SpanKind` when bucketing the span's icon. `queue.process` buckets with

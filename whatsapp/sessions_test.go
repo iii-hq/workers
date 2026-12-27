@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -210,6 +211,18 @@ func TestShutdownDeadlineRetainsWorkerLockUntilDrained(t *testing.T) {
 		t.Fatal("lock retained after complete shutdown", err)
 	}
 	defer reopened.Shutdown(context.Background())
+}
+
+func TestDataDirLockError(t *testing.T) {
+	for _, held := range []error{syscall.EWOULDBLOCK, syscall.EAGAIN} {
+		if err := dataDirLockError(held); err != errDataDirInUse {
+			t.Fatalf("%v classified as %v", held, err)
+		}
+	}
+	err := dataDirLockError(syscall.ENOLCK)
+	if errors.Is(err, errDataDirInUse) || !errors.Is(err, syscall.ENOLCK) || err.Error() != "unable to lock data_dir: "+syscall.ENOLCK.Error() {
+		t.Fatalf("ENOLCK classified as %v", err)
+	}
 }
 
 func TestSessionStartupRetainsAccountsAboveLoweredLimit(t *testing.T) {

@@ -102,7 +102,7 @@ impl CredentialError {
         if id == GLOBAL {
             return Self::new(
                 "unknown_account",
-                "Name the account itself: tmux::accounts::list's `global` says which one is global now.",
+                "Name the account itself: tmux::accounts::list's `global` says which one is the default now.",
             );
         }
         Self::new("unknown_account", super::manage::no_account(id))
@@ -136,7 +136,7 @@ impl CredentialError {
 }
 
 const BUSY: &str =
-    "Claude Code or a switch of the global account holds the sign-in; try again in a moment.";
+    "Claude Code or a switch of the default account holds the sign-in; try again in a moment.";
 const BY_HAND: &str = "Someone signed ~/.claude in to another account; the worker takes it in within seconds, try again then.";
 const NOTHING_TO_RENEW: &str = "Its sign-in expired and holds nothing to renew it with.";
 const NOT_RENEWABLE: &str = "Its sign-in expired, and Claude Code renews only a Claude.ai sign-in.";
@@ -243,7 +243,7 @@ impl Renewals {
         self.asked.load(Ordering::Relaxed)
     }
 
-    fn is_dead(&self, refresh: &Secret) -> bool {
+    pub(super) fn is_dead(&self, refresh: &Secret) -> bool {
         self.state().dead.contains(refresh)
     }
 
@@ -1633,9 +1633,24 @@ mod tests {
             sign_in("work", true, now + HOUR),
             sign_in("personal", true, now - 1_000),
         );
+        let refused = |accounts: &Accounts| {
+            accounts.load_blocking();
+            let snapshot = accounts
+                .snapshot(&super::super::PaneCounts::default())
+                .claude;
+            let says: Vec<_> = snapshot
+                .accounts
+                .into_iter()
+                .filter(|account| account.sign_in_refused)
+                .map(|account| account.id)
+                .collect();
+            says
+        };
+        assert!(refused(&accounts).is_empty());
         let error = accounts.credential("personal").await.unwrap_err();
         assert_eq!(error.code, "token_expired");
         assert_eq!(server.asked().len(), 1);
+        assert_eq!(refused(&accounts), ["personal"]);
         assert_eq!(
             read(&folder_file(&home, "personal"))["claudeAiOauth"]["refreshToken"],
             "rt-personal",
@@ -1661,6 +1676,8 @@ mod tests {
         let mut again = sign_in("personal", true, now_ms() + 60_000);
         again["claudeAiOauth"]["refreshToken"] = json!("rt-personal-new");
         write(&folder_file(&home, "personal"), &again);
+        accounts.reread_credentials("personal");
+        assert!(refused(&accounts).is_empty(), "a new sign-in");
         let kept = accounts.credential("personal").await.unwrap();
         assert_eq!(kept.access_token.expose(), "at-personal");
         assert_eq!(server.asked().len(), 2);

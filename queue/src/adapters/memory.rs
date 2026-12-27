@@ -22,10 +22,14 @@ use async_trait::async_trait;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use crate::adapter::{FunctionQueueConfig, QueueAdapter, QueueMessage, TopicInfo};
-use crate::store::{InMemoryStore, TopicStats};
+use crate::adapter::{
+    Abilities, FixData, Found, FunctionQueueConfig, LeftBehind, QueueAdapter, QueueMessage,
+    TopicInfo,
+};
+use crate::store::{InMemoryStore, Look, TopicStats, Waiting};
 use crate::subscriber_config::SubscriberQueueConfig;
 use crate::subscribers::{Invoker, Subscriber};
+use crate::tries::Try;
 
 use super::builtin::BuiltinAdapter;
 
@@ -82,6 +86,70 @@ impl QueueAdapter for MemoryAdapter {
 
     async fn discard_dlq_message(&self, topic: &str, message_id: &str) -> anyhow::Result<bool> {
         self.inner.discard_dlq_message(topic, message_id).await
+    }
+
+    async fn abilities(&self) -> Abilities {
+        self.inner.abilities().await
+    }
+
+    async fn replace_dlq_message(
+        &self,
+        topic: &str,
+        message_id: &str,
+        fixed: &FixData<'_>,
+    ) -> anyhow::Result<bool> {
+        self.inner
+            .replace_dlq_message(topic, message_id, fixed)
+            .await
+    }
+
+    async fn redrive_dlq_messages(
+        &self,
+        topic: &str,
+        message_ids: &[String],
+        within: Duration,
+    ) -> anyhow::Result<Found<String>> {
+        self.inner
+            .redrive_dlq_messages(topic, message_ids, within)
+            .await
+    }
+
+    async fn discard_dlq_messages(
+        &self,
+        topic: &str,
+        message_ids: &[String],
+        within: Duration,
+    ) -> anyhow::Result<Found<String>> {
+        self.inner
+            .discard_dlq_messages(topic, message_ids, within)
+            .await
+    }
+
+    async fn dlq_find(
+        &self,
+        topic: &str,
+        message_ids: &[String],
+        within: Duration,
+    ) -> anyhow::Result<Found<Value>> {
+        self.inner.dlq_find(topic, message_ids, within).await
+    }
+
+    async fn left_behind(&self) -> anyhow::Result<Vec<LeftBehind>> {
+        self.inner.left_behind().await
+    }
+
+    async fn waiting(&self, topic: &str, look: Look<'_>) -> anyhow::Result<Option<Waiting>> {
+        self.inner.waiting(topic, look).await
+    }
+
+    async fn is_only_a_queue(&self, topic: &str) -> bool {
+        self.inner.is_only_a_queue(topic).await
+    }
+
+    async fn note_failures(&self, queue_name: &str, delivery_id: u64, failed: Vec<Try>) {
+        self.inner
+            .note_failures(queue_name, delivery_id, failed)
+            .await;
     }
 
     async fn dlq_count(&self, topic: &str) -> anyhow::Result<u64> {

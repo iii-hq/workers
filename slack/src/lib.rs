@@ -1,3 +1,6 @@
+pub mod access;
+pub mod approvals;
+pub mod attached;
 pub mod clients;
 pub mod config;
 pub mod configuration;
@@ -8,11 +11,15 @@ pub mod httpio;
 pub mod ingress;
 pub mod kv;
 pub mod manifest;
+pub mod progress;
 pub mod response;
+pub mod secrets;
 pub mod signing;
 pub mod stream;
 pub mod surface;
 pub mod turn;
 pub mod types;
+pub mod usage;
+pub mod workspaces;
 
 pub use config::WorkerConfig;

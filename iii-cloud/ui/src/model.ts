@@ -78,6 +78,17 @@ export const isConnected = (c: Connection) => c.status === 'connected'
 export const needsConnect = (s: Status) => !isConnected(s.connection)
 export const needsProject = (s: Status) => !s.project?.workspace
 
+/** The selected cloud project is safe to talk about here: every local and cloud record names the same environment. */
+export function hasAgentContext(s: Status, environmentId?: string): boolean {
+  const p = s.project
+  const env = p?.environment
+  if (!isConnected(s.connection) || !p?.workspace || !p.cloud_project || !env) return false
+  if (environmentId && environmentId !== env.id) return false
+  if (s.check && s.check.environment_id !== env.id) return false
+  if (s.agent?.environment_id && s.agent.environment_id !== env.id) return false
+  return !s.agent?.cloud_project_id || s.agent.cloud_project_id === p.cloud_project.id
+}
+
 export function envName(s: Status): string {
   const p = s.project
   if (!p?.environment) return ''
@@ -203,6 +214,7 @@ const PLAIN: Record<string, string> = {
   MAIN_MOVED: 'The base branch moved after the check. Check again before you deploy.',
   PLAN_CHANGED: 'The plan changed after the check. Check again before you deploy.',
   SOURCE_CHANGED: 'The source or the compose file changed after the check. Check again before you deploy.',
+  VALUES_CHANGED: 'Values were saved after the check, and iii cloud reads them. Check again before you deploy.',
   NOT_READY: 'The check no longer holds for this deploy. Check again before you deploy.',
   MERGE_CONFLICT: "Your commits conflict with the environment's branch, so they can't come in without resolving them.",
   MERGE_IN_PROGRESS:
@@ -231,7 +243,7 @@ const PLAIN: Record<string, string> = {
   NOT_CONNECTED: 'You are not signed in to iii cloud. Sign in again.',
   KEY_REJECTED: 'iii cloud rejected the API key. Check the key and try again.',
   NOT_FOUND: "iii cloud can't find that: it may have been deleted, or you can't see it.",
-  ENVIRONMENT_CHANGED: 'Another environment was selected while you chose. Nothing was saved: check the values again.',
+  ENVIRONMENT_CHANGED: 'Another environment is selected now. Nothing was changed: look at it again.',
   ROLE_REQUIRED: "Changing this environment's values takes Owner or Admin. Nothing was saved.",
   INVALID_REQUEST: "That request can't be taken.",
   NO_PROJECT: 'No project is open here yet. Open one from Home, or add one.',
@@ -263,6 +275,9 @@ const PLAIN: Record<string, string> = {
   NO_AGENT: 'No agent has a chat for this environment.',
   NOT_SENT: "Your agent's chat didn't take the message. Try again, or open the full chat.",
   NOT_OPEN: 'Your agent is not waiting for that answer any more.',
+  NOT_AUTHORIZED: 'You asked a question, so your agent changes nothing. Let it fix, or continue the fix, to go on.',
+  WRONG_CHAT: 'This chat is for another environment now. Look at the page again before you send.',
+  ALREADY_BOUND: 'This hand-off already has its chat.',
 }
 const PLAIN_DETAIL: Record<string, string> = {
   WORKTREE_PATH_TAKEN: 'Remove or rename that folder, then try again.',
@@ -286,6 +301,8 @@ const OWN_WORDS = new Set([
   'RUN_BUSY',
   'DOCKER_FAILED',
   'PROJECT_DELETED',
+  'CHAT_CANT_ACT',
+  'CONFIRM_AGAIN',
   'MERGE_IN_PROGRESS',
   'NO_ACCESS',
   'OWN_BRANCH_TAKEN',
@@ -294,6 +311,7 @@ const OWN_WORDS = new Set([
   'PROJECT_EXISTS',
   'NO_GITHUB_REMOTE',
   'FOLDER_MISSING',
+  'GIVEN_ELSEWHERE',
 ])
 /**
  * `values::save`, per value: what happened to it, after "Not saved." (`LOCAL_NOT_SAVED` comes with a saved one:
@@ -458,7 +476,7 @@ const localEngineFix = (title: string) => {
 }
 
 const AGENT_SENTENCE =
-  /^(?:verify|never|do not|don't|note only|info only|stage)\b|\byou(?:'ll|'re)?\b|\bthe person\b|\btool input\b|::|harness|\bworktrees?\b|\b(?:log_tail|context\.\w+|run\.\w+|status\.\w+)/i
+  /^(?:verify|never|do not|don't|note only|info only|stage)\b|\byou(?:'ll|'re)?\b|\bthe person\b|\btool input\b|\bcall's input\b|::|harness|\bworktrees?\b|\b(?:log_tail|context\.\w+|run\.\w+|status\.\w+)/i
 /** An UPPER_CASE word that is not a variable's name is a code (`MISSING_WORKER_DIRECTORY`): no person's word. */
 const CODE_WORD = /\b(?!\w*_(?:URL|KEY|SECRET|TOKEN|ID|NAME|PASSWORD|HOST|PORT)\b)[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/
 /** A fix's sentences that a person can read: the agent's instructions, checks and warnings are dropped. */
@@ -874,7 +892,7 @@ export function chatDidntStart(s: Status): boolean {
   )
 }
 
-/** The agent is actually working: `starting` or `working`. Not `waiting` (a wake), `stalled` (no progress) or `waiting_for_you` (its question). */
+/** The agent is actually working: `starting` or `working`. Not `waiting` (observing), `stalled` (no progress) or `waiting_for_you` (its question). */
 export const agentWorking = (s: Status) =>
   !!s.agent && ['starting', 'working'].includes(s.agent.state) && !unsent(s.agent)
 
@@ -885,13 +903,13 @@ export const UNSENT = 'Your agent starts when you send it. Choose its model ther
 export const unsent = (a: { state: string; draft?: boolean; session_id?: string | null } | null | undefined) =>
   !!a && a.state === 'starting' && !!a.draft && !a.session_id
 
-const WORKER_WAKES = new Set(['the run here to end', 'the check to end', 'the deploy to end'])
+const WORKER_OBSERVED_ENDS = new Set(['the run here to end', 'the check to end', 'the deploy to end'])
 /** What the agent waits for, after "waits": " for the check to end" for the worker's own texts, else the agent's label quoted (cut at 80). */
 export const waitsFor = (a: { waiting_for?: string | null }) => {
   const w = a.waiting_for?.trim()
   if (!w) return ''
   const cut = w.length > 80 ? `${w.slice(0, 79)}…` : w
-  return WORKER_WAKES.has(w) ? ` for ${w}` : `: "${cut}"`
+  return WORKER_OBSERVED_ENDS.has(w) ? ` for ${w}` : `: "${cut}"`
 }
 
 /** The agent is mid-run on another kind of hand-off: a new request goes to it as a follow-up, not into a new chat. */
@@ -1524,7 +1542,14 @@ export function postgresNote(s: Status): string | null {
 }
 
 /** Deploy refusals that mean the check no longer holds: the only way on is to check again. */
-export const CHECK_AGAIN = new Set(['NOT_READY', 'MAIN_MOVED', 'PLAN_CHANGED', 'PR_HEAD_CHANGED', 'SOURCE_CHANGED'])
+export const CHECK_AGAIN = new Set([
+  'NOT_READY',
+  'MAIN_MOVED',
+  'PLAN_CHANGED',
+  'PR_HEAD_CHANGED',
+  'SOURCE_CHANGED',
+  'VALUES_CHANGED',
+])
 
 /** How a plan's resource kinds read. */
 export const RESOURCE_KIND: Record<string, string> = { postgres: 'Postgres', redis: 'Redis', rabbitmq: 'RabbitMQ' }
@@ -1605,7 +1630,7 @@ export function checklist(s: Status): { rows: CheckRow[]; fixed: number; counted
   }
   const taken = new Map<string, number>()
   const rows: CheckRow[] = [
-    ...brief.agent_problems.map((b) => ({ b, owner: 'agent' })),
+    ...(s.check_baseline ?? brief.agent_problems).map((b) => ({ b, owner: 'agent' })),
     ...brief.person_problems.map((b) => ({ b, owner: 'person' })),
   ]
     // The person's values are the values card's, whatever became of them since: not rows to match, never "fixed".

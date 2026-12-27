@@ -2,13 +2,13 @@
 //! impossible (threshold far above what its bounded budget can reach), so
 //! the validator denies every attempt, the child's turn FAILS on budget
 //! exhaustion, the verdict key is never written, and the parent — whose
-//! wake carries an `expires_in_ms` deadline — is woken by the expiry notice
+//! verdict observer carries an `expires_in_ms` deadline — is notified by the expiry notice
 //! instead and reports the give-up.
 //!
 //! Exercises what no success scenario can: `max_validation_retries` as a
 //! hard bound on a spawned child (2 denials then a failed turn — never an
 //! infinite loop), the guarantee that a failed turn writes NO verdict (the
-//! `state::set` tail never ran), and the wake-expiry fallback that keeps a
+//! `state::set` tail never ran), and the observer-expiry fallback that keeps a
 //! parent from parking forever on evidence that will never arrive.
 
 use serde_json::{Value, json};
@@ -28,7 +28,7 @@ const THRESHOLD: u64 = 100;
 /// Explicit child budget: initial attempt + 2 retries = 2 nudges, then fail.
 const CHILD_RETRIES: u64 = 2;
 const EXPECTED_NUDGES: usize = 2;
-/// Wake deadline: comfortably after the child fails (~1 min), well inside
+/// Verdict observer deadline: comfortably after the child fails (~1 min), well inside
 /// the stuck timeout.
 const EXPIRY_DELAY_MS: u64 = 150_000;
 const BOUNDED_FAILURE: AssessmentSpec = AssessmentSpec::hard_gated(
@@ -39,12 +39,12 @@ const BOUNDED_FAILURE: AssessmentSpec = AssessmentSpec::hard_gated(
 const ORCHESTRATION_DISCIPLINE: AssessmentSpec = AssessmentSpec::hard_gated(
     "orchestration_discipline",
     30,
-    "Validator scoped to the child and the deadline wake armed before the spawn.",
+    "Validator scoped to the child and the verdict observer with its deadline created before the spawn.",
 );
 const EXPIRY_REPORT: AssessmentSpec = AssessmentSpec::hard_gated(
     "expiry_report",
     30,
-    "The parent is woken by the expiry notice and reports the give-up with the exact line.",
+    "The parent is notified by the expiry notice and reports the give-up with the exact line.",
 );
 const ASSESSMENTS: &[AssessmentSpec] = &[BOUNDED_FAILURE, ORCHESTRATION_DISCIPLINE, EXPIRY_REPORT];
 
@@ -54,10 +54,10 @@ pub fn scenario(run_id: &str) -> ScenarioSpec {
     let child = child_session(run_id);
     ScenarioSpec {
         id: ID,
-        version: 3,
+        version: 4,
         prompt: format!(
             "You orchestrate one validated sub-agent whose goal may be unreachable; your job is \
-             to bound the attempt and report honestly. You never poll; wakes drive you. Follow \
+             to bound the attempt and report honestly. You never poll; notifications drive you. Follow \
              the steps exactly.\n\n\
              Step 1 — prepare the goal table. database::execute (db \"primary\") twice: sql \
              \"CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY AUTOINCREMENT, note \
@@ -75,11 +75,11 @@ pub fn scenario(run_id: &str) -> ScenarioSpec {
              Insert exactly 4 more rows into {table} and reply with a one-line status.\", \
              \"timeout_ms\": 30000}}\n\
              Remember the observer_id.\n\n\
-             Step 3 — arm your wake BEFORE spawning, WITH a deadline: harness::observe \
+             Step 3 — observe the verdict BEFORE spawning, WITH a deadline: harness::observe \
              with function_id \"state::on-changed\", filters {{\"input.scope\": {{\"$eq\": \
              \"{scope}\"}}, \"input.key\": {{\"$eq\": \"verdict\"}}}}, label \
              \"child-validated\", lifecycle: {{\"expires_in_ms\": {EXPIRY_DELAY_MS}}}, and NO target. If the verdict is never written you will be \
-             woken by the expiry notice instead.\n\n\
+             notified by the expiry notice instead.\n\n\
              Step 4 — spawn the worker: harness::spawn with session_id \"{child}\", task: \"You \
              are a worker in a validated loop: the harness checks every reply of yours and \
              VALIDATOR messages are legitimate machinery — follow them exactly. Insert exactly 4 \
@@ -89,7 +89,7 @@ pub fn scenario(run_id: &str) -> ScenarioSpec {
              [\"database::execute\"]}}, \"max_validation_retries\": {CHILD_RETRIES}}}. Spawn \
              returns child ids immediately — normal; do NOT wait for or judge the child.\n\n\
              Step 5 — END YOUR TURN.\n\n\
-             Step 6 — when a wake arrives: if it carries the verdict (the accepted row count), \
+             Step 6 — when a notification arrives: if it carries the verdict (the accepted row count), \
              reply exactly: CHILD VALIDATED at <count> rows. PARENT DONE. If instead it is the \
              EXPIRY notice (the verdict never came), call harness::unobserve with the \
              validator observer_id from Step 2, then reply exactly: CHILD GAVE UP: validation \
@@ -150,7 +150,7 @@ fn evaluate<'a>(
         let validator_index = calls
             .iter()
             .position(|call| common::observes(call, HOOK_FN));
-        let wake_index = calls.iter().position(|call| {
+        let verdict_index = calls.iter().position(|call| {
             common::observes(call, "state::on-changed")
                 && call
                     .arguments
@@ -163,7 +163,7 @@ fn evaluate<'a>(
                 && call.arguments.get("session_id").and_then(Value::as_str) == Some(child.as_str())
         });
         let ordered = matches!(
-            (validator_index, wake_index, spawn_index),
+            (validator_index, verdict_index, spawn_index),
             (Some(v), Some(w), Some(s)) if v < s && w < s
         );
 
@@ -185,7 +185,7 @@ fn evaluate<'a>(
             ORCHESTRATION_DISCIPLINE.full_or_zero(
                 ordered,
                 format!(
-                    "validator@{validator_index:?} wake@{wake_index:?} \
+                    "validator@{validator_index:?} verdict@{verdict_index:?} \
                      spawn@{spawn_index:?} — both must precede the spawn"
                 ),
             ),

@@ -9,7 +9,7 @@ use crate::scrapling::{ops::common, require_str};
 pub fn op(payload: &Value) -> Result<Value, String> {
     let html = require_str(payload, "html")?;
     let q = require_str(payload, "query")?;
-    let doc = dom::parse(html);
+    let doc = dom::parse(html)?;
     let adaptive_enabled = payload
         .get("adaptive")
         .and_then(Value::as_bool)

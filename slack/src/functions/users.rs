@@ -36,6 +36,33 @@ pub struct ProfileGetReq {
     pub user: Option<String>,
 }
 
+#[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
+pub struct ConversationsReq {
+    /// Comma-separated types: `public_channel,private_channel,mpim,im`
+    /// (default `public_channel`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub types: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_archived: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// Whose conversations to list; default the token's own user (with a user
+    /// token, the person; with a bot token, the bot).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(flatten, default)]
+    pub extra: Map<String, Value>,
+}
+
+slack_method!(
+    conversations,
+    "slack::users::conversations",
+    "users.conversations",
+    "List the conversations a user is a member of (the token's own user by default).",
+    ConversationsReq
+);
 slack_method!(
     list,
     "slack::users::list",
@@ -67,6 +94,7 @@ slack_method!(
 
 pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     list(iii, deps);
+    conversations(iii, deps);
     info(iii, deps);
     lookup_by_email(iii, deps);
     profile_get(iii, deps);

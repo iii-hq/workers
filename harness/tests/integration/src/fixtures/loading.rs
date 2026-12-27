@@ -11,7 +11,7 @@ pub struct ScenarioFixture {
     /// Playground turns and harness-initiated follow-on turns (e.g. a reseed
     /// after a message parks mid-final-step) push it higher. May be LESS than
     /// `expected_turn_statuses.len()`: the difference is PARKED completions —
-    /// turns that ended while the session owned an armed wake, or whose
+    /// turns that ended while the session was observing, or whose
     /// finalize drained a queued message and reseeded the session
     /// (`terminal: false`), declared with `parked_completions(n)` and always
     /// first in the statuses list.
@@ -132,7 +132,7 @@ pub const ANSWER_RACE_ACTION: &str = "probe::answer-race";
 pub const GATE_ACTION: &str = "probe::gate";
 
 /// Poll `harness::status {session_id}` every 100 ms until it reads `completed`
-/// with `expects_wake: true`, then make the payload's `call`. For a session the
+/// with `observing: true`, then make the payload's `call`. For a session the
 /// scenario does not track (a child), where `after_parked` cannot see the park.
 pub const CALL_WHEN_PARKED_ACTION: &str = "probe::call-when-parked";
 

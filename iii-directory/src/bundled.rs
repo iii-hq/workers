@@ -16,9 +16,14 @@ const RAW: &[(&str, &str)] = &[("iii-minimal", include_str!("../prompts/iii-mini
 /// Bundled agent profiles — the base identities other profiles build on
 /// with `extends: <id>`.
 ///
-/// * `default` — the minimal directory-first identity, shown in the chat
-///   gallery as "Default". Its body is the bundled `iii-minimal` system
-///   prompt's body, byte for byte (a test pins it).
+/// * `default` — what new sessions start from, shown in the chat gallery as
+///   "Default": the `agents/default.md` of the `iii/base` kit, the only copy
+///   of that text. iii-directory installs the kit by itself
+///   ([`crate::kits::auto`]) and the installed file shadows this one, so the
+///   bundled copy serves before that, without a registry, and once the kit
+///   is removed: every profile that `extends: default` keeps resolving. Its
+///   body starts with the bundled `iii-minimal` system prompt's, byte for
+///   byte (a test pins it).
 /// * `iii` — the harness default prompt, verbatim; `hidden: true` keeps it
 ///   out of the new-session gallery while it stays a valid parent and is
 ///   still runnable by id.
@@ -26,7 +31,7 @@ const RAW: &[(&str, &str)] = &[("iii-minimal", include_str!("../prompts/iii-mini
 ///   ([`III_MINIMAL_ALIAS`]) so existing `extends: iii-minimal` chains,
 ///   saved sessions, and explicit invocations keep resolving.
 const AGENTS_RAW: &[(&str, &str)] = &[
-    ("default", include_str!("../prompts/default.md")),
+    ("default", include_str!("../../kits/base/agents/default.md")),
     ("iii", include_str!("../prompts/iii.md")),
     ("iii-minimal", III_MINIMAL_ALIAS),
 ];
@@ -214,14 +219,15 @@ mod tests {
         );
     }
 
-    /// The `default` profile and the `iii-minimal` system prompt ship the
-    /// same identity from two files; they cannot drift without this failing.
+    /// The `default` profile (the `iii/base` kit's) opens with the identity
+    /// the `iii-minimal` system prompt ships; they cannot drift without this
+    /// failing.
     #[test]
-    fn bundled_default_agent_body_is_the_iii_minimal_system_prompt() {
+    fn bundled_default_agent_body_opens_with_the_iii_minimal_system_prompt() {
         let (_, agent_body) = fs_source::split_frontmatter(bundled_agent_raw("default").unwrap());
         let (_, prompt_body) =
             fs_source::split_frontmatter(bundled_system_prompt("iii-minimal").unwrap().raw);
-        assert_eq!(agent_body, prompt_body);
+        assert!(agent_body.starts_with(prompt_body));
     }
 
     /// The general MCP rules: frontmatter like the other shipped skills, and

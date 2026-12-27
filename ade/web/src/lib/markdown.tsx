@@ -12,6 +12,7 @@ import {
   useMemo,
   useState,
 } from 'react'
+import { createPortal } from 'react-dom'
 // The synchronous renderer is a plain function (no hooks): options in, a
 // React element out, which is what lets a parsed reply be kept and reused.
 import renderMarkdownTree, {
@@ -24,6 +25,7 @@ import { FileMentionPill } from '@/components/chat/lexical/FileMentionNode'
 import { FunctionMentionPill } from '@/components/chat/lexical/FunctionMentionNode'
 import { SlashCommandPill } from '@/components/chat/lexical/SlashCommandNode'
 import { WorkerMentionPill } from '@/components/chat/mentions/WorkerMentionPill'
+import { Button } from '@/components/shadcn/button'
 import { CodeBlock } from '@/components/ui/CodeBlock'
 import {
   MermaidDiagram,
@@ -53,6 +55,7 @@ import {
 } from '@/lib/markdown-file-link'
 import { findMentions } from '@/lib/mentions/token'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import { remotePictureHost } from '@/lib/remote-picture'
 import { SKILL_PREFIX, SKILL_TOKEN_SOURCE } from '@/lib/slash-commands'
 import {
   openStorageLink,
@@ -352,9 +355,40 @@ const InsideStorageLink = createContext(false)
 /** Inline code that is exactly one storage reference (no spaces around or in it). */
 const STORAGE_TOKEN_RE = /^iii:\/\/storage\/\S+$/i
 
+/** Where a held picture inside a link puts its button: after the link, since
+    a button can't sit in a link or in another button. Undefined outside a
+    link; null until the place is mounted. */
+const PictureButtonSlot = createContext<HTMLElement | null | undefined>(
+  undefined,
+)
+
+function hasPicture(node: Element | undefined): boolean {
+  return !!node?.children.some(
+    (child) =>
+      child.type === 'element' &&
+      (child.tagName === 'img' || hasPicture(child)),
+  )
+}
+
+function MarkdownLink({
+  node,
+  ...link
+}: ComponentPropsWithoutRef<'a'> & { node?: Element }) {
+  const [slot, setSlot] = useState<HTMLElement | null>(null)
+  if (!hasPicture(node)) return <LinkTarget {...link} />
+  return (
+    <>
+      <PictureButtonSlot.Provider value={slot}>
+        <LinkTarget {...link} />
+      </PictureButtonSlot.Provider>
+      <span ref={setSlot} />
+    </>
+  )
+}
+
 /** Route local file destinations to the originating chat's IDE and storage
     references to Storage; preserve ordinary web links. */
-function MarkdownLink({
+function LinkTarget({
   href,
   className,
   children,
@@ -549,11 +583,24 @@ function isFetchableImage(src: string | undefined): boolean {
   )
 }
 
+/** Keep the keyboard where the person tapped: the button and the picture
+    replace each other. */
+function takeFocus(node: HTMLElement | null) {
+  if (document.activeElement === document.body) {
+    node?.focus({ preventScroll: true })
+  }
+}
+
 /**
  * An image in a reply. A fetchable source renders inline; anything the
  * browser cannot load (a path on the machine, a missing file) becomes a
  * file chip naming the image, with the picture itself in a hover card
  * when it turns out to load after all. No broken-image glyphs either way.
+ *
+ * A picture from another origin is held: fetching it would hand its host
+ * whatever the text put in the address, so it is a chip that names the host
+ * until the person asks for it. The answer is for this address only, and is
+ * asked for once the reply is written: until then the address can still grow.
  */
 function MarkdownImage({
   src,
@@ -566,8 +613,29 @@ function MarkdownImage({
 }) {
   const [failed, setFailed] = useState(false)
   const [previewFailed, setPreviewFailed] = useState(false)
+  const [asked, setAsked] = useState<string>()
+  const [refused, setRefused] = useState<string>()
+  const slot = useContext(PictureButtonSlot)
+  const writing = useContext(MermaidStreamingContext)
   const name = imageFileName(src, alt)
-  if (src && isFetchableImage(src) && !failed) {
+  const host = src ? remotePictureHost(src) : null
+  if (src && host !== null && asked === src) {
+    return (
+      <img
+        className="chat-prose-image"
+        src={src}
+        alt={alt}
+        title={title}
+        tabIndex={-1}
+        ref={takeFocus}
+        onError={() => {
+          setAsked(undefined)
+          setRefused(src)
+        }}
+      />
+    )
+  }
+  if (src && host === null && isFetchableImage(src) && !failed) {
     return (
       <img
         className="chat-prose-image"
@@ -579,23 +647,62 @@ function MarkdownImage({
       />
     )
   }
+  const from =
+    host === null
+      ? null
+      : refused === src
+        ? `can't load from ${host}`
+        : `from ${host}`
   const chip = (
     // An image that is not drawn inline is still an image to a screen
     // reader: named by its alt text (else its file name).
     <span
-      className="chat-prose-image-chip"
+      className={cn('chat-prose-image-chip', from && 'flex-wrap')}
       data-image-chip=""
       role="img"
-      aria-label={alt || name}
-      title={title ?? src ?? name}
+      aria-label={from ? `${alt || name}, ${from}` : alt || name}
+      // Its own address when it is held, not what the text calls it.
+      title={(from ? src : title) ?? src ?? name}
     >
       <ImageIcon aria-hidden className="size-4 shrink-0 text-ink-faint" />
       <span className="chat-prose-image-chip__name">{name}</span>
       {alt && alt !== name ? (
         <span className="chat-prose-image-chip__alt">{alt}</span>
       ) : null}
+      {from ? (
+        <span className="chat-prose-image-chip__host">{from}</span>
+      ) : null}
     </span>
   )
+  if (from) {
+    const button = (
+      <Button
+        variant="secondary"
+        size="xs"
+        className="ml-1.5 h-auto min-h-control-xs max-w-full whitespace-normal wrap-anywhere align-middle"
+        aria-label={`Show picture: ${alt || name}, ${from}`}
+        ref={refused === src ? takeFocus : undefined}
+        onClick={(event) => {
+          // Through the portal it would reach the link this picture is in.
+          event.stopPropagation()
+          setAsked(src)
+        }}
+      >
+        {/* After a link, which can hold several, it says which one. */}
+        {slot === undefined ? 'Show picture' : `Show picture ${from}`}
+      </Button>
+    )
+    return (
+      <>
+        {chip}
+        {writing
+          ? null
+          : slot === undefined
+            ? button
+            : slot && createPortal(button, slot)}
+      </>
+    )
+  }
   if (!src) return chip
   return (
     <PreviewCard.Root>

@@ -98,6 +98,13 @@ async fn main() -> Result<()> {
         )
     })?;
 
+    let seed_origins = cfg
+        .allowed_origins
+        .iter()
+        .map(|origin| config::normalize_origin(origin))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| anyhow::anyhow!(error))?;
+
     let engine_url = cli.url;
 
     let iii = register_worker(
@@ -127,6 +134,8 @@ async fn main() -> Result<()> {
             %error,
             "console configuration registration failed; continuing with the local seed"
         );
+    } else if let Err(error) = configuration::register_date_time(&iii).await {
+        tracing::warn!(%error, "date and time preferences unavailable; using view defaults");
     }
     let runtime_config =
         match configuration::fetch_runtime_config(&iii, cfg.http_port, &cfg.data_dir).await {
@@ -146,6 +155,13 @@ async fn main() -> Result<()> {
     // local seed (`127.0.0.1` unless the seed file says otherwise).
     let bind_host = bind_host_for(host_from_cli, seed_host, runtime_config.http_host);
     server::set_bind_host(bind_host);
+    // The stored list wins, then the local seed; a change applies live.
+    server::set_seed_allowed_origins(seed_origins.clone());
+    let allowed_origins = runtime_config
+        .allowed_origins
+        .clone()
+        .unwrap_or(seed_origins);
+    server::set_allowed_origins(allowed_origins.clone());
     server::set_seed_port_up_to(cfg.http_port_up_to);
     server::set_port_up_to(
         runtime_config
@@ -167,6 +183,7 @@ async fn main() -> Result<()> {
     tracing::info!(
         http_host = %bind_host,
         http_port = cfg.http_port,
+        allowed_origins = ?allowed_origins,
         data_dir = %workspace.dir().await.display(),
         engine_url = %redact_url(&engine_url),
         "starting ade worker"
@@ -211,7 +228,8 @@ async fn main() -> Result<()> {
         );
     }
 
-    let state = server::AppState::new(Arc::new(engine_url), iii.namespace(), ui, Some(iii.clone()));
+    let state = server::AppState::new(Arc::new(engine_url), iii.namespace(), ui, Some(iii.clone()))
+        .with_cloud(ade::cloud::Cloud::from_env());
     let server_handle = server::start(cfg.http_port, state.clone()).await?;
     let apply_lock: configuration::ApplyLock = Arc::new(tokio::sync::Mutex::new(()));
 

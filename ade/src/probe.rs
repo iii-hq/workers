@@ -193,7 +193,7 @@ pub async fn probe_handler(
 }
 
 /// Resolve the HTTP worker in the requested project namespace, then read its
-/// assigned entry from the configuration service in `default`. Never probe a
+/// assigned entry from the configuration worker in `default`. Never probe a
 /// different project's server by falling back to a global legacy entry.
 async fn resolve_http_base(
     iii: &iii_sdk::IIIClient,

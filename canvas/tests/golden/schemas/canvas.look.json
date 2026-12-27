@@ -1,0 +1,357 @@
+{
+  "description": "Pictures of the screens as the person sees them, with what looks wrong in each. Look at every screen after you draw it, and fix what you see before you go on. Each picture is a file on the engine's machine (`path`): open it.",
+  "function_id": "canvas::look",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "boards": {
+        "default": [],
+        "description": "The screens to look at, 6 in one call. Missing: the first ones.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "bytes": {
+        "default": false,
+        "description": "The pictures in the answer itself, in base64: only if you can't open files of the engine's machine. An agent of the harness gets them so by itself.",
+        "type": "boolean"
+      },
+      "canvas_id": {
+        "type": "string"
+      },
+      "session_id": {
+        "default": null,
+        "description": "Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "width": {
+        "default": null,
+        "description": "How many pixels wide each picture is. Missing: large enough to read.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "canvas_id"
+    ],
+    "title": "LookRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Block": {
+        "description": "A piece of what a model is given.",
+        "properties": {
+          "data": {
+            "description": "base64.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mime": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/BlockKind"
+              }
+            ],
+            "description": "\"text\" or \"image\"."
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "type": "object"
+      },
+      "BlockKind": {
+        "enum": [
+          "text",
+          "image"
+        ],
+        "type": "string"
+      },
+      "Finding": {
+        "description": "One thing that looks wrong.",
+        "properties": {
+          "detail": {
+            "description": "In plain words: what, where and how much.",
+            "type": "string"
+          },
+          "place": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Place"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where it is on the screen, in points."
+          },
+          "selector": {
+            "description": "A CSS selector that finds it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "what": {
+            "$ref": "#/definitions/FindingKind"
+          }
+        },
+        "required": [
+          "detail",
+          "what"
+        ],
+        "type": "object"
+      },
+      "FindingKind": {
+        "oneOf": [
+          {
+            "description": "Its file can't be shown at all.",
+            "enum": [
+              "trouble"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A script failed while the page was drawn.",
+            "enum": [
+              "script_error"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "An address that gives nothing: only `assets/` and Google Fonts do.",
+            "enum": [
+              "wont_load"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Too many letters, with its files in it, to be shown.",
+            "enum": [
+              "too_heavy"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Goes past the frame of the screen.",
+            "enum": [
+              "overflow"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Words cut off, and not by an ellipsis meant to be there.",
+            "enum": [
+              "cut_text"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Words drawn over other words.",
+            "enum": [
+              "text_over_text"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Something to press that something else is over.",
+            "enum": [
+              "covered"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Letters under 11 points.",
+            "enum": [
+              "small_text"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Words too close in colour to what is behind them: under 4.5 to 1, or 3 to 1 for large ones.",
+            "enum": [
+              "low_contrast"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Something to press that is hard to hit: under 44 points on a phone, 32 on a computer.",
+            "enum": [
+              "small_target"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A link to a screen that isn't here.",
+            "enum": [
+              "dead_link"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "LookDetails": {
+        "properties": {
+          "boards": {
+            "items": {
+              "$ref": "#/definitions/Looked"
+            },
+            "type": "array"
+          },
+          "disk_trouble": {
+            "description": "Nothing can be written to the engine's disk, and why: these are the screens as they were the last time something could.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "more": {
+            "description": "Screens left out: name them in another call.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "boards"
+        ],
+        "type": "object"
+      },
+      "Looked": {
+        "properties": {
+          "board": {
+            "type": "string"
+          },
+          "cant_tell": {
+            "description": "What nobody can tell without looking: colours over a picture.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/definitions/Finding"
+            },
+            "type": "array"
+          },
+          "h": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "path": {
+            "description": "The picture on the engine's machine. Missing: there is none, and `why_not` says why.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remarks": {
+            "description": "What is as it should be if you meant it: a page that goes on below the screen, a lower half with nothing in it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "w": {
+            "description": "The size of the screen, in points.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "why_not": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "board",
+          "findings",
+          "h",
+          "title",
+          "version",
+          "w"
+        ],
+        "type": "object"
+      },
+      "Place": {
+        "properties": {
+          "h": {
+            "format": "double",
+            "type": "number"
+          },
+          "w": {
+            "format": "double",
+            "type": "number"
+          },
+          "x": {
+            "format": "double",
+            "type": "number"
+          },
+          "y": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "h",
+          "w",
+          "x",
+          "y"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "content": {
+        "description": "For each screen its name with what looks wrong, then where its picture is, or the picture itself.",
+        "items": {
+          "$ref": "#/definitions/Block"
+        },
+        "type": "array"
+      },
+      "details": {
+        "$ref": "#/definitions/LookDetails"
+      }
+    },
+    "required": [
+      "content",
+      "details"
+    ],
+    "title": "LookResponse",
+    "type": "object"
+  }
+}

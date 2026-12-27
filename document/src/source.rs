@@ -139,8 +139,17 @@ impl DocumentSource {
 
     fn decode(encoded: &str, cfg: &WorkerConfig) -> Result<Vec<u8>, String> {
         // Reject on the encoded length first: decoding a huge blob to find out
-        // it is too large defeats the ceiling.
-        check_size((encoded.len() as u64 / 4) * 3, cfg)?;
+        // it is too large defeats the ceiling. The standard engine requires
+        // padding, so a valid input is whole quartets and its decoded length
+        // is exact: three bytes a quartet, less one for each trailing `=`.
+        if !encoded.len().is_multiple_of(4) {
+            return Err(format!(
+                "bytes_base64 is not valid base64: {} characters is not a whole number of padded quartets",
+                encoded.len()
+            ));
+        }
+        let padding = encoded.bytes().rev().take(2).filter(|b| *b == b'=').count();
+        check_size((encoded.len() / 4 * 3 - padding) as u64, cfg)?;
         let bytes = BASE64
             .decode(encoded.as_bytes())
             .map_err(|e| format!("bytes_base64 is not valid base64: {e}"))?;
@@ -299,6 +308,76 @@ mod tests {
             ..DocumentSource::default()
         };
         assert_eq!(src.load(&cfg()).expect("decodes"), b"a,b\n1,2\n");
+    }
+
+    #[test]
+    fn padded_inline_and_file_pdfs_share_the_exact_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.pdf");
+        let cfg = WorkerConfig {
+            max_input_bytes: 7,
+            ..cfg()
+        };
+        for bytes in [b"%PDF-1.".as_slice(), b"%PDF-1.4"] {
+            std::fs::write(&path, bytes).unwrap();
+            let encoded = BASE64.encode(bytes);
+            assert!(encoded.ends_with('='));
+            for source in [
+                DocumentSource {
+                    path: Some(path.to_string_lossy().into_owned()),
+                    ..Default::default()
+                },
+                DocumentSource {
+                    bytes_base64: Some(encoded.clone()),
+                    ..Default::default()
+                },
+            ] {
+                let result = source.load(&cfg);
+                if bytes.len() == 7 {
+                    assert_eq!(result.unwrap(), bytes);
+                } else {
+                    assert!(result.unwrap_err().contains("8 bytes, over"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_oversized_inline_pdf_reports_the_size_a_file_would() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.pdf");
+        let cfg = WorkerConfig {
+            max_input_bytes: 7,
+            ..cfg()
+        };
+        for len in 8..=13 {
+            let bytes = vec![b'%'; len];
+            std::fs::write(&path, &bytes).unwrap();
+            let from_file = DocumentSource {
+                path: Some(path.to_string_lossy().into_owned()),
+                ..Default::default()
+            }
+            .load(&cfg)
+            .unwrap_err();
+            let inline = DocumentSource {
+                bytes_base64: Some(BASE64.encode(&bytes)),
+                ..Default::default()
+            }
+            .load(&cfg)
+            .unwrap_err();
+            assert!(inline.contains(&format!("{len} bytes, over")), "{inline}");
+            assert_eq!(inline, from_file);
+        }
+    }
+
+    #[test]
+    fn rejects_unpadded_base64_before_decoding() {
+        let src = DocumentSource {
+            bytes_base64: Some(BASE64.encode(b"%PDF-1.4").trim_end_matches('=').into()),
+            ..DocumentSource::default()
+        };
+        let err = src.load(&cfg()).expect_err("unpadded");
+        assert!(err.contains("not valid base64"), "{err}");
     }
 
     #[test]

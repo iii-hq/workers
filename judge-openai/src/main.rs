@@ -3,7 +3,6 @@ use clap::Parser;
 use iii_sdk::{InitOptions, register_worker, runtime::WorkerMetadata};
 use judge_openai::{DecisionsClient, configuration, register};
 use std::sync::Arc;
-use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
 #[command(
@@ -17,23 +16,12 @@ struct Cli {
 }
 
 fn main() -> anyhow::Result<()> {
-    // The SDK records every handler's input and output as span events; inputs
-    // here are caller content. Set before the runtime spawns any thread.
-    // SAFETY: runs first in main, before the runtime or any other thread starts.
-    unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
-    let cli = Cli::parse();
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?
-        .block_on(run(cli))
+    // SAFETY: first in main, before the runtime or any other thread starts.
+    unsafe { judge_provider::boot::run(run()) }?
 }
 
-async fn run(cli: Cli) -> anyhow::Result<()> {
+async fn run() -> anyhow::Result<()> {
+    let cli = Cli::parse();
     // Operator opt-in: the name is shared with llm-router, so a worker started
     // with that environment answers with the same key unless api_key is set.
     let client = DecisionsClient::new(std::env::var("OPENAI_API_KEY").ok());

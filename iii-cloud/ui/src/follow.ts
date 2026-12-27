@@ -69,6 +69,9 @@ export type FollowSpec =
   | { fn: 'stream'; kind: 'machines'; environment_id: string }
   | { fn: 'stream'; kind: 'deployment'; environment_id: string; deployment_id: string }
 
+/** `on` as the console has it: its third argument goes to the engine with the handler. */
+type On = <E>(id: string, handler: (e: E) => void, options: { observable: false }) => () => void
+
 /**
  * Open a follow: listen first (the page picks the `follow_id`, so no event can arrive before it listens), then ask
  * the worker to open it. The returned function closes it. `onEvent` gets each `on-log` / `on-stream` payload.
@@ -84,7 +87,9 @@ export function follow<E>(
   const on = spec.fn === 'logs' ? 'iii-cloud::on-log' : 'iii-cloud::on-stream'
   const handler = `iii::iii-cloud-ui::${spec.fn}::${id}`
   const { fn: _fn, ...request } = spec
-  const off = host.iii.on<E>(handler, onEvent)
+  // Nobody else may observe what this page gets: the lines are whole here, and an agent reads them with their secrets
+  // hidden. The worker hides them here too when the handler can be observed.
+  const off = (host.iii as { on: On }).on<E>(handler, onEvent, { observable: false })
   const unobserve = host.iii.observe(
     { function_id: on, filters: { 'input.follow_id': { $eq: id } } },
     `${handler}::${host.iii.browserId}`,

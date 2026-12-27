@@ -14,7 +14,9 @@ import {
   type ReactNode,
   useCallback,
   useContext,
+  useEffect,
   useRef,
+  useState,
   useSyncExternalStore,
 } from 'react'
 import { catalog, isBinding, type Json, propByName } from '../host/catalog'
@@ -285,6 +287,7 @@ export interface PressHandlers {
   onPointerLeave?: (e: PointerEvent) => void
   onPointerCancel?: (e: PointerEvent) => void
   onKeyDown?: (e: KeyboardEvent) => void
+  onKeyUp?: (e: KeyboardEvent) => void
   role?: string
   tabIndex?: number
 }
@@ -349,6 +352,125 @@ export function usePress(
     }
   }
   return out
+}
+
+const HOLD_MS = 250
+/** How far from the button letting go cancels, and how near it no longer does. */
+const OUT = 96
+const BACK = 72
+
+/**
+ * media.hold (catalogue 6): a button held 250 ms says `start` and stays pressed; the touch that did it is then no
+ * press. `press` is what a shorter one does; with no `say` its handlers come back as they are.
+ */
+export function useHold(
+  say: ((phase: 'start' | 'out' | 'back' | 'release' | 'cancel') => void) | null,
+  press: PressHandlers,
+  options: { enabled?: boolean } = {},
+): { held: boolean; handlers: PressHandlers & { onPointerMove?: PressHandlers['onPointerUp']; onBlur?: () => void } } {
+  const [held, setHeld] = useState(false)
+  // `down`: pressed here, by a pointer or a key; `swallow`: the click to come is that of a touch that held.
+  const s = useRef<{
+    timer?: ReturnType<typeof setTimeout>
+    down: boolean
+    held: boolean
+    out: boolean
+    swallow: boolean
+  }>({ down: false, held: false, out: false, swallow: false }).current
+  const tell = useRef(say)
+  tell.current = say
+  // Turned off while it is held, it is held on.
+  const live = say !== null && (options.enabled !== false || held)
+  /** Lets go; false when it wasn't held. */
+  const end = (phase: 'release' | 'cancel'): boolean => {
+    clearTimeout(s.timer)
+    s.down = false
+    if (!s.held) return false
+    s.held = false
+    setHeld(false)
+    tell.current?.(phase)
+    // The click comes right after, if it does.
+    setTimeout(() => {
+      s.swallow = false
+    }, 50)
+    return true
+  }
+  const gone = useRef(end)
+  gone.current = end
+  useEffect(() => {
+    if (live) return () => void gone.current('cancel')
+  }, [live])
+  if (!live) return { held: false, handlers: press }
+  const begin = (then?: () => void) => {
+    clearTimeout(s.timer)
+    Object.assign(s, { down: true, swallow: false })
+    s.timer = setTimeout(() => {
+      Object.assign(s, { held: true, out: false, swallow: true })
+      setHeld(true)
+      then?.()
+      navigator.vibrate?.(10)
+      tell.current?.('start')
+    }, HOLD_MS)
+  }
+  const isKey = (e: KeyboardEvent) => e.key === 'Enter' || e.key === ' '
+  return {
+    held,
+    handlers: {
+      onClick: (e) => {
+        // The click of the touch that held, which was no press.
+        if (s.swallow) {
+          s.swallow = false
+          e.stopPropagation()
+        } else press.onClick?.(e)
+      },
+      // A finger held long is this one's, a right click is a long press as ever.
+      onContextMenu: (e) => {
+        if (s.held || (e.nativeEvent as globalThis.PointerEvent).pointerType === 'touch') e.preventDefault()
+        else press.onContextMenu?.(e)
+      },
+      onPointerDown: (e) => {
+        if (e.button !== 0) return
+        const [el, pointer] = [e.currentTarget as HTMLElement, e.pointerId]
+        // From here on it is followed off the button; before, a finger that leaves it presses nothing, as ever.
+        begin(() => {
+          try {
+            el.setPointerCapture?.(pointer)
+          } catch {
+            // It is gone already.
+          }
+        })
+      },
+      onPointerMove: (e) => {
+        if (!s.held) return
+        const el = e.currentTarget as HTMLElement
+        const r = el.getBoundingClientRect()
+        const scale = r.width && el.offsetWidth ? r.width / el.offsetWidth : 1
+        const far =
+          Math.hypot(
+            Math.max(r.left - e.clientX, 0, e.clientX - r.right),
+            Math.max(r.top - e.clientY, 0, e.clientY - r.bottom),
+          ) / scale
+        if (s.out ? far > BACK : far < OUT) return
+        s.out = !s.out
+        tell.current?.(s.out ? 'out' : 'back')
+      },
+      onPointerUp: () => void end(s.out ? 'cancel' : 'release'),
+      onPointerCancel: () => void end('cancel'),
+      onKeyDown: (e) => {
+        if (e.key === 'Escape' && end('cancel')) e.stopPropagation()
+        if (!isKey(e)) return
+        e.preventDefault()
+        if (!e.repeat) begin()
+      },
+      onKeyUp: (e) => {
+        if (!isKey(e)) return
+        e.preventDefault()
+        const { down } = s
+        if (!end('release') && down) press.onClick?.(e as unknown as MouseEvent)
+      },
+      onBlur: () => void end('cancel'),
+    },
+  }
 }
 
 // ── Colours (catalog enums → CSS variables of styles.css) ───────────────────

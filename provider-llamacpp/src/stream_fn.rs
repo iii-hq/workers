@@ -14,6 +14,7 @@ use llm_router::channels::open_sink;
 use llm_router::chat::relay::FrameSink;
 use llm_router::provider_scaffold::aborts::{AbortGuard, StreamAborts};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
+use llm_router::provider_scaffold::http::require_local;
 use llm_router::provider_scaffold::pump::{PING_INTERVAL, pump, pump_abortable, send_event};
 use llm_router::types::events::ErrorKind;
 use llm_router::types::router::{ProviderStreamInput, ProviderStreamOutput};
@@ -99,6 +100,13 @@ async fn run_stream_call(
             return;
         }
     };
+    if let Err(refused) = require_local(input.local_only, &cfg.api_url) {
+        let _ = send_event(
+            sink,
+            &synthetic_error_event(&refused, &model, ErrorKind::Permanent),
+        );
+        return;
+    }
 
     // Mapped onto the `enable_thinking` chat-template kwarg in build_body —
     // llama.cpp's only per-request reasoning lever.

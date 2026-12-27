@@ -22,7 +22,9 @@
  * | `adoptHarnesses` | `<harness>::harness::adopt` | an import is never offered to continue in the agent |
  * | `sessionHarnesses` | `<harness>::harness::sessions` | the import dialog lists no agent's own sessions |
  * | `backgroundHarnesses` | `<harness>::background::list` (and `read`, `stop`, `on-changed`) | no background tray, chips or monitor cards in that harness's chats (chat harnesses H26) |
+ * | `optionHarnesses` | `<harness>::harness::options::get` (and `set`, `reset`, `on-changed`) | no mode or option control in that ACP agent's chats |
  * | `sessionPreview` | `acp-client::sessions::preview` | a listed agent's session shows "No preview" |
+ * | `agentSignIn`    | `acp-client::sign_in::start` | no Sign in or Sign out on an ACP agent's row in Settings |
  *
  * `claudeAccounts` is phase 4's whole feature (spec §4.3.6, D144): the engine
  * has `harness::retry`, `tmux::accounts::credential` and `session::patch-meta`
@@ -43,6 +45,7 @@
  */
 import { useEffect, useSyncExternalStore } from 'react'
 import { BACKGROUND_FUNCTION_SUFFIXES } from '@/components/chat/background/background-items'
+import { AGENT_OPTIONS_SUFFIXES } from '@/lib/backend/acp-options'
 import { getIiiClient } from '@/lib/iii-client'
 
 export interface ChatCapabilities {
@@ -74,6 +77,8 @@ export interface ChatCapabilities {
   harnessModels: boolean
   /** `acp-client::sessions::preview`: an acp-client that replays a listed session for the import dialog's preview. */
   sessionPreview: boolean
+  /** `acp-client::sign_in::start`: an acp-client that signs its agents in and out from Settings. */
+  agentSignIn: boolean
   /** `<harness>::harness::adopt`: the harnesses that can continue a session started outside iii. */
   adoptHarnesses: string[]
   /** `<harness>::harness::sessions`: the harnesses whose agents list their own sessions, for the import dialog. */
@@ -87,6 +92,12 @@ export interface ChatCapabilities {
    * `capabilities.background` (`backgroundHarness`).
    */
   backgroundHarnesses: string[]
+  /**
+   * `<harness>::harness::options::get`, `set`, `reset` and `on-changed`: the
+   * ACP agents whose mode and other options a chat picks. All four, since
+   * the composer calls the first three and observes the last.
+   */
+  optionHarnesses: string[]
 }
 
 /** The flags named by one function; `claudeAccounts` is three of them. */
@@ -97,6 +108,7 @@ type FunctionCapability = Exclude<
   | 'adoptHarnesses'
   | 'sessionHarnesses'
   | 'backgroundHarnesses'
+  | 'optionHarnesses'
 >
 
 export const CAPABILITY_FUNCTIONS = {
@@ -114,6 +126,7 @@ export const CAPABILITY_FUNCTIONS = {
   harnesses: 'harness::harnesses::list',
   harnessModels: 'harness::harnesses::models',
   sessionPreview: 'acp-client::sessions::preview',
+  agentSignIn: 'acp-client::sign_in::start',
 } as const satisfies Record<FunctionCapability, string>
 
 export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
@@ -133,9 +146,11 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   harnesses: false,
   harnessModels: false,
   sessionPreview: false,
+  agentSignIn: false,
   adoptHarnesses: [],
   sessionHarnesses: [],
   backgroundHarnesses: [],
+  optionHarnesses: [],
 }
 
 const ADOPT_SUFFIX = '::harness::adopt'
@@ -150,13 +165,16 @@ function harnessesWith(ids: Set<string>, suffix: string): string[] {
 }
 
 /**
- * The harnesses with all four `<harness>::background::*` functions in the
- * catalogue, sorted: one missing (an older or partial worker) leaves it out.
+ * The harnesses with a function for each of `suffixes` in the catalogue,
+ * sorted: one missing (an older or partial worker) leaves it out.
  */
-function backgroundHarnessesIn(ids: Set<string>): string[] {
-  const { list, read, stop, onChanged } = BACKGROUND_FUNCTION_SUFFIXES
-  return harnessesWith(ids, list).filter((harness) =>
-    [read, stop, onChanged].every((suffix) => ids.has(`${harness}${suffix}`)),
+function harnessesWithAll(
+  ids: Set<string>,
+  suffixes: Record<string, string>,
+): string[] {
+  const [first, ...rest] = Object.values(suffixes)
+  return harnessesWith(ids, first).filter((harness) =>
+    rest.every((suffix) => ids.has(`${harness}${suffix}`)),
   )
 }
 
@@ -221,9 +239,11 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     harnesses: ids.has(CAPABILITY_FUNCTIONS.harnesses),
     harnessModels: ids.has(CAPABILITY_FUNCTIONS.harnessModels),
     sessionPreview: ids.has(CAPABILITY_FUNCTIONS.sessionPreview),
+    agentSignIn: ids.has(CAPABILITY_FUNCTIONS.agentSignIn),
     adoptHarnesses: harnessesWith(ids, ADOPT_SUFFIX),
     sessionHarnesses: harnessesWith(ids, SESSIONS_SUFFIX),
-    backgroundHarnesses: backgroundHarnessesIn(ids),
+    backgroundHarnesses: harnessesWithAll(ids, BACKGROUND_FUNCTION_SUFFIXES),
+    optionHarnesses: harnessesWithAll(ids, AGENT_OPTIONS_SUFFIXES),
   }
 }
 
@@ -254,7 +274,7 @@ function scheduleRefresh(): void {
 
 /**
  * Start watching the engine (real backend only). Idempotent: the first call
- * reads the catalogue and arms the two observers for the life of the tab.
+ * reads the catalogue and creates the two observers for the life of the tab.
  */
 export function startChatCapabilities(): void {
   if (started || frozen) return

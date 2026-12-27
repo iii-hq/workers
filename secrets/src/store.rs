@@ -15,8 +15,8 @@ use tokio::sync::{Mutex, MutexGuard};
 
 use crate::access::is_authorized;
 use crate::api::{
-    DetectResponse, DetectResult, DetectedSource, KeyHealth, KeySourceKind, SecretMeta,
-    StatusResponse, StoreKind,
+    DetectResponse, DetectResult, DetectedSource, KeyHealth, KeySourceKind, ManagerInfo,
+    SecretMeta, StatusResponse, StoreKind,
 };
 use crate::backend::{Caller, DEFAULT_TIMEOUT_MS, MIN_TIMEOUT_MS, Target};
 use crate::config::SecretsConfig;
@@ -172,9 +172,18 @@ impl State {
                 file: file.as_deref(),
                 key_check: vault.key_check.as_deref(),
                 create: create && vault.secrets.is_empty(),
+                sealed: !vault.secrets.is_empty(),
                 project_dir: self.paths.project_dir.as_deref(),
                 tighten: true,
             })?;
+            // A header without a check pins the first key used: make sure it
+            // is the one that sealed the stored values first.
+            if vault.key_check.is_none() && !vault.opens_with(&loaded.key) {
+                return Err(SecretsError::new(
+                    codes::KEY_MISMATCH,
+                    "the master key opens none of the values stored in this vault: it is another key, or every one of them is damaged. Set the key they were sealed with, or restore vault.json; only if you are sure of the key, delete the damaged secrets and store them again",
+                ));
+            }
             if loaded.created
                 && let Some(file) = &file
             {
@@ -213,7 +222,17 @@ struct Write<'a> {
     value: &'a SecretString,
     consumers: Option<Vec<String>>,
     description: Option<Option<String>>,
+    /// The worker that creates it with `secrets::compare-and-set`, kept
+    /// as `created_by` on a new record.
+    created_by: Option<&'a str>,
+    /// Refuses the write on the record as it is under the vault lock
+    /// (`None` when there is none), checked again at the commit.
+    check: Option<&'a RecordCheck<'a>>,
 }
+
+/// A caller check on a record as it is under the vault lock.
+pub type RecordCheck<'f> =
+    dyn Fn(Option<&SecretRecord>) -> Result<(), SecretsError> + Send + Sync + 'f;
 
 /// An item a worker keeps that no record points at, to drop once the vault
 /// lock is released.
@@ -255,7 +274,12 @@ fn commit_write(
         value,
         consumers,
         description,
+        created_by,
+        check,
     } = write;
+    if let Some(check) = check {
+        check(state.vault()?.secrets.get(name))?;
+    }
     let new_item = match &placed {
         Placed::Kept(remote) => Some(remote.clone()),
         Placed::Sealed => None,
@@ -302,6 +326,7 @@ fn commit_write(
                 updated_at: at.clone(),
                 last_resolved_at: None,
                 last_resolved_by: None,
+                created_by: created_by.map(str::to_owned),
                 hint: mask(value.expose()),
                 fingerprint: fingerprint.clone(),
                 nonce: String::new(),
@@ -710,6 +735,21 @@ impl Store {
         consumers: Option<Vec<String>>,
         description: Option<String>,
     ) -> Result<(SecretMeta, ChangedEvent), SecretsError> {
+        self.set_checked(name, value, consumers, description, &|_| Ok(()))
+            .await
+    }
+
+    /// [`Store::set`], refused when `check` refuses the record as it is
+    /// under the vault lock (`None` when there is none): before a worker is
+    /// asked, and again at the commit.
+    pub async fn set_checked(
+        &self,
+        name: &str,
+        value: &SecretString,
+        consumers: Option<Vec<String>>,
+        description: Option<String>,
+        check: &RecordCheck<'_>,
+    ) -> Result<(SecretMeta, ChangedEvent), SecretsError> {
         validate_name(name)?;
         validate_value(value)?;
         let consumers = consumers.map(normalize_consumers).transpose()?;
@@ -719,9 +759,12 @@ impl Store {
             value,
             consumers,
             description,
+            created_by: None,
+            check: Some(check),
         };
         for _ in 0..ATTEMPTS {
             let mut guard = self.state.lock().await;
+            check(guard.vault()?.secrets.get(name))?;
             let configured = guard.backend.clone();
             let current = guard.vault()?.secrets.get(name).cloned();
             let values = Values::at(current.as_ref(), self.remotes(&configured));
@@ -762,6 +805,23 @@ impl Store {
         caller: Option<&str>,
         started: Instant,
     ) -> Result<Option<ChangedEvent>, SecretsError> {
+        self.compare_and_set_checked(name, expected, value, consumers, caller, false, started)
+            .await
+    }
+
+    /// [`Store::compare_and_set`]; with `sole_creator`, a new secret's
+    /// consumers must be the caller alone, checked under the same lock.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn compare_and_set_checked(
+        &self,
+        name: &str,
+        expected: Option<&SecretString>,
+        value: &SecretString,
+        consumers: Option<Vec<String>>,
+        caller: Option<&str>,
+        sole_creator: bool,
+        started: Instant,
+    ) -> Result<Option<ChangedEvent>, SecretsError> {
         validate_name(name)?;
         validate_value(value)?;
         if let Some(expected) = expected {
@@ -790,6 +850,12 @@ impl Store {
             if !is_authorized(grants, caller) {
                 return Err(forbidden(StoreKind::Vault, name, caller, grants.is_empty()));
             }
+            if sole_creator && current.is_none() && grants.len() != 1 {
+                return Err(SecretsError::new(
+                    codes::SECRET_FORBIDDEN,
+                    "a worker creates a secret with itself as its only consumer; naming others takes the manager token",
+                ));
+            }
             let expected = match (current.as_ref(), expected) {
                 (None, None) => None,
                 (Some(record), Some(expected)) => Some((record, expected)),
@@ -801,6 +867,10 @@ impl Store {
                 value,
                 consumers: current.is_none().then(|| consumers.clone()).flatten(),
                 description: None,
+                created_by: (sole_creator && current.is_none())
+                    .then_some(caller)
+                    .flatten(),
+                check: None,
             };
             let values = Values::at(current.as_ref(), remotes);
             if let Values::File = values {
@@ -913,6 +983,17 @@ impl Store {
         name: &str,
         consumers: Vec<String>,
     ) -> Result<(SecretMeta, ChangedEvent), SecretsError> {
+        self.access_checked(name, consumers, |_| Ok(())).await
+    }
+
+    /// [`Store::access`], refused when `check` refuses the record as it is
+    /// under the vault lock.
+    pub async fn access_checked(
+        &self,
+        name: &str,
+        consumers: Vec<String>,
+        check: impl FnOnce(Option<&SecretRecord>) -> Result<(), SecretsError>,
+    ) -> Result<(SecretMeta, ChangedEvent), SecretsError> {
         validate_name(name)?;
         let consumers = normalize_consumers(consumers)?;
         let mut guard = self.state.lock().await;
@@ -922,6 +1003,7 @@ impl Store {
             .secrets
             .get_mut(name)
             .ok_or_else(|| SecretsError::not_found(name))?;
+        check(Some(record))?;
         let at = now();
         record.consumers = consumers;
         record.updated_at = at.clone();
@@ -938,9 +1020,20 @@ impl Store {
 
     /// `None` when there was nothing to delete.
     pub async fn delete(&self, name: &str) -> Result<Option<ChangedEvent>, SecretsError> {
+        self.delete_checked(name, |_| Ok(())).await
+    }
+
+    /// [`Store::delete`], refused when `check` refuses the record as it is
+    /// under the vault lock (`None` when there is none).
+    pub async fn delete_checked(
+        &self,
+        name: &str,
+        check: impl FnOnce(Option<&SecretRecord>) -> Result<(), SecretsError>,
+    ) -> Result<Option<ChangedEvent>, SecretsError> {
         validate_name(name)?;
         let mut guard = self.state.lock().await;
         let state = &mut *guard;
+        check(state.vault()?.secrets.get(name))?;
         if !state.vault()?.secrets.contains_key(name) {
             return Ok(None);
         }
@@ -965,6 +1058,58 @@ impl Store {
         validate_name(name)?;
         let mut state = self.state.lock().await;
         Ok(state.vault()?.secrets.get(name).map(SecretRecord::meta))
+    }
+
+    /// Authorize and read under one lock so a reload cannot switch the
+    /// backend or the index between them. Never create a missing index here.
+    pub(crate) async fn backend_references(
+        &self,
+        caller: Option<&str>,
+    ) -> Result<Vec<String>, SecretsError> {
+        let state = self.state.lock().await;
+        let Some(worker) = caller.filter(|name| {
+            state
+                .backend
+                .as_ref()
+                .is_some_and(|target| target.worker == *name)
+        }) else {
+            return Err(SecretsError::new(
+                codes::SECRET_FORBIDDEN,
+                "only the configured backend may list its references",
+            ));
+        };
+        let invalid = || SecretsError::vault("could not verify the backend index");
+        let disk = Vault::load(&state.paths.vault_path())
+            .map_err(|_| invalid())?
+            .ok_or_else(invalid)?;
+        // A stale or incomplete file must not make a live item look unused.
+        if let Some(live) = &state.vault
+            && (live.vault_id != disk.vault_id
+                || live.secrets.len() != disk.secrets.len()
+                || live.secrets.iter().any(|(name, record)| {
+                    disk.secrets
+                        .get(name)
+                        .is_none_or(|other| other.backend != record.backend)
+                }))
+        {
+            return Err(invalid());
+        }
+        let mut references = Vec::new();
+        for record in disk.secrets.into_values() {
+            if let Some(remote) = record.backend {
+                if remote.reference.trim().is_empty() || remote.worker.trim().is_empty() {
+                    return Err(invalid());
+                }
+                if remote.worker == worker {
+                    references.push(remote.reference);
+                }
+            } else if record.nonce.is_empty() || record.ciphertext.is_empty() {
+                return Err(invalid());
+            }
+        }
+        // Do not disclose the alphabetical order of the secret names.
+        references.sort_unstable();
+        Ok(references)
     }
 
     pub async fn list(&self) -> Result<Vec<SecretMeta>, SecretsError> {
@@ -1120,7 +1265,7 @@ impl Store {
         Ok(DetectResponse { results })
     }
 
-    pub async fn status(&self) -> Result<StatusResponse, SecretsError> {
+    pub async fn status(&self, manager: ManagerInfo) -> Result<StatusResponse, SecretsError> {
         let mut guard = self.state.lock().await;
         let state = &mut *guard;
         let (vault_id, count, version) = {
@@ -1147,6 +1292,7 @@ impl Store {
                 .map(|path| path.display().to_string()),
             env_count,
             key,
+            manager,
         })
     }
 
@@ -1154,9 +1300,13 @@ impl Store {
     /// a key file or pinning the key in the vault header: `secrets::status`
     /// answers whatever state the key is in.
     fn key_health(&self, state: &mut State) -> Result<KeyHealth, SecretsError> {
-        let (vault_id, key_check) = {
+        let (vault_id, key_check, sealed) = {
             let vault = state.vault()?;
-            (vault.vault_id.clone(), vault.key_check.clone())
+            (
+                vault.vault_id.clone(),
+                vault.key_check.clone(),
+                !vault.secrets.is_empty(),
+            )
         };
         let file = state.paths.key_path(&vault_id);
         let outcome = if state.key.is_some() {
@@ -1167,10 +1317,21 @@ impl Store {
                 file: file.as_deref(),
                 key_check: key_check.as_deref(),
                 create: false,
+                sealed,
                 project_dir: state.paths.project_dir.as_deref(),
                 tighten: false,
             })
-            .map(|_| ())
+            .and_then(|loaded| {
+                // Without a check in the header, a stored value tells whether
+                // the key is the vault's, in memory: nothing is written.
+                if key_check.is_none() && !state.vault()?.opens_with(&loaded.key) {
+                    return Err(SecretsError::new(
+                        codes::KEY_MISMATCH,
+                        "the master key does not open the values stored in this vault",
+                    ));
+                }
+                Ok(())
+            })
         };
         let reason = outcome.err().map(|error| error.key_reason());
         let key_file = if self.env_key.is_set() {
@@ -1184,9 +1345,11 @@ impl Store {
             key_file,
             env_var: keys::KEY_ENV.to_owned(),
             fix: reason.flatten().and_then(|reason| {
+                // A new key file cannot open values already stored, checked
+                // or not.
                 keys::fix_for(
                     reason,
-                    key_check.is_some(),
+                    key_check.is_some() || sealed,
                     keys::key_file_path(None, state.paths.key_dir.as_deref(), &vault_id).as_deref(),
                     state.paths.project_dir.as_deref(),
                 )
@@ -1798,7 +1961,10 @@ mod tests {
                 .expose(),
             VALUE
         );
-        let status = reopened.status().await.unwrap();
+        let status = reopened
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap();
         assert_eq!(status.count, 1);
         assert_eq!(status.version, crate::vault::VAULT_VERSION);
         assert_eq!(status.key_source, KeySourceKind::File);
@@ -1827,7 +1993,11 @@ mod tests {
             .join(".iii/secrets.key");
         paths.key_file = Some(inside.clone());
         let store = Store::new(paths.clone(), EnvKey::default());
-        let key = store.status().await.unwrap().key;
+        let key = store
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
         // The fix creates the vault's default key file, outside the project,
         // named literally.
         let outside = fx.paths.key_path(&vault_id(&fx)).unwrap();
@@ -1875,7 +2045,14 @@ mod tests {
             let mut fixed = paths;
             fixed.key_file = Some(outside.clone());
             let store = Store::new(fixed, EnvKey::default());
-            assert!(store.status().await.unwrap().key.ok);
+            assert!(
+                store
+                    .status(crate::manager::ManagerToken::default().info())
+                    .await
+                    .unwrap()
+                    .key
+                    .ok
+            );
             store.set("A", &VALUE.into(), None, None).await.unwrap();
         }
 
@@ -1890,7 +2067,7 @@ mod tests {
                 .join(".home/.config/iii/secrets"),
         );
         let key = Store::new(paths, EnvKey::default())
-            .status()
+            .status(crate::manager::ManagerToken::default().info())
             .await
             .unwrap()
             .key;
@@ -1910,7 +2087,14 @@ mod tests {
         let file = fx.paths.key_path(&vault_id(&fx)).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
         let fresh = Store::new(fx.paths.clone(), EnvKey::default());
-        assert!(fresh.status().await.unwrap().key.ok);
+        assert!(
+            fresh
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap()
+                .key
+                .ok
+        );
         assert_eq!(crate::fsutil::mode_of(&file).unwrap(), 0o644);
         fresh.set("B", &VALUE.into(), None, None).await.unwrap();
         assert_eq!(crate::fsutil::mode_of(&file).unwrap(), 0o600);
@@ -1921,7 +2105,11 @@ mod tests {
         // A vault that has never sealed anything: no key file yet, not a fault.
         let fx = fixture();
         let fresh = Store::new(fx.paths.clone(), EnvKey::default());
-        let key = fresh.status().await.unwrap().key;
+        let key = fresh
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
         assert!(!key.ok);
         assert_eq!(key.reason, Some(KeyReason::NoMasterKey));
         assert_eq!(key.fix, None);
@@ -1937,7 +2125,10 @@ mod tests {
             .unwrap();
         std::fs::remove_file(&expected).unwrap();
         let lost = Store::new(fx.paths.clone(), EnvKey::default());
-        let status = lost.status().await.unwrap();
+        let status = lost
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap();
         assert_eq!(status.count, 1);
         assert!(!status.key.ok);
         assert_eq!(status.key.reason, Some(KeyReason::Missing));
@@ -1946,7 +2137,11 @@ mod tests {
         // A malformed key file.
         std::fs::write(&expected, "not-a-key\n").unwrap();
         let malformed = Store::new(fx.paths.clone(), EnvKey::default());
-        let key = malformed.status().await.unwrap().key;
+        let key = malformed
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
         assert_eq!(key.reason, Some(KeyReason::Malformed));
         assert_eq!(key.fix, None);
 
@@ -1955,7 +2150,11 @@ mod tests {
         let mut paths = fx.paths.clone();
         paths.key_dir = None;
         let homeless = Store::new(paths, EnvKey::default());
-        let key = homeless.status().await.unwrap().key;
+        let key = homeless
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
         assert_eq!(key.reason, Some(KeyReason::NoLocation));
         assert_eq!(key.key_file, None);
         assert_eq!(key.fix, None);
@@ -1969,9 +2168,377 @@ mod tests {
             .unwrap();
         let other = MasterKey::generate().unwrap().to_base64().to_string();
         let wrong = Store::new(fx.paths.clone(), EnvKey::from_value(Some(other)));
-        let key = wrong.status().await.unwrap().key;
+        let key = wrong
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
         assert!(!key.ok);
         assert_eq!(key.reason, None);
+        assert_eq!(key.fix, None);
+    }
+
+    #[tokio::test]
+    async fn an_unchecked_vault_is_checked_against_a_stored_value() {
+        // A vault with a value whose header records no key check, as one
+        // written before it had one, or edited by hand.
+        let fx = fixture();
+        let right = MasterKey::generate().unwrap().to_base64().to_string();
+        Store::new(fx.paths.clone(), EnvKey::from_value(Some(right.clone())))
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        let path = fx.paths.vault_path();
+        let mut vault: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        vault.as_object_mut().unwrap().remove("key_check");
+        std::fs::write(&path, serde_json::to_vec_pretty(&vault).unwrap()).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let unchanged = || assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        // The right key: ok, and status writes nothing.
+        let store = Store::new(fx.paths.clone(), EnvKey::from_value(Some(right.clone())));
+        assert!(
+            store
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap()
+                .key
+                .ok
+        );
+        unchanged();
+
+        // Another key: refused by status and by a resolve, and not pinned.
+        let other = MasterKey::generate().unwrap().to_base64().to_string();
+        let wrong = Store::new(fx.paths.clone(), EnvKey::from_value(Some(other)));
+        let key = wrong
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
+        assert!(!key.ok);
+        assert_eq!((key.reason, key.fix), (None, None));
+        assert_eq!(
+            wrong.resolve("A", Some("w")).await.unwrap_err().code,
+            codes::KEY_MISMATCH
+        );
+        unchanged();
+
+        // The right key still works, and is recorded on first use.
+        let used = Store::new(fx.paths.clone(), EnvKey::from_value(Some(right)));
+        assert_eq!(used.resolve("A", Some("w")).await.unwrap().expose(), VALUE);
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(raw["key_check"].is_string());
+    }
+
+    #[tokio::test]
+    async fn one_corrupt_record_does_not_make_the_right_key_look_wrong() {
+        let fx = fixture();
+        let right = MasterKey::generate().unwrap().to_base64().to_string();
+        let store = Store::new(fx.paths.clone(), EnvKey::from_value(Some(right.clone())));
+        for name in ["A", "B"] {
+            store
+                .set(name, &VALUE.into(), Some(vec!["w".into()]), None)
+                .await
+                .unwrap();
+        }
+        let path = fx.paths.vault_path();
+        let mut vault: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        vault.as_object_mut().unwrap().remove("key_check");
+        vault["secrets"]["A"]["nonce"] = serde_json::json!("AAAA");
+        std::fs::write(&path, serde_json::to_vec_pretty(&vault).unwrap()).unwrap();
+        let reopened = Store::new(fx.paths.clone(), EnvKey::from_value(Some(right.clone())));
+        assert!(
+            reopened
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap()
+                .key
+                .ok
+        );
+        assert_eq!(
+            reopened.resolve("B", Some("w")).await.unwrap().expose(),
+            VALUE
+        );
+
+        // Every record unreadable: no key can open them, so none is refused
+        // for them; the vault opens, and only the corrupt records fail.
+        vault["secrets"]["B"]["nonce"] = serde_json::json!("AAAA");
+        std::fs::write(&path, serde_json::to_vec_pretty(&vault).unwrap()).unwrap();
+        let unreadable = Store::new(fx.paths.clone(), EnvKey::from_value(Some(right)));
+        assert!(
+            unreadable
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap()
+                .key
+                .ok
+        );
+        assert_eq!(
+            unreadable.resolve("B", Some("w")).await.unwrap_err().code,
+            codes::VAULT_ERROR
+        );
+        unreadable
+            .set("C", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_truncated_value_counts_as_unreadable_not_as_a_wrong_key() {
+        let fx = fixture();
+        let right = MasterKey::generate().unwrap().to_base64().to_string();
+        let store = Store::new(fx.paths.clone(), EnvKey::from_value(Some(right.clone())));
+        for name in ["A", "B"] {
+            store
+                .set(name, &VALUE.into(), Some(vec!["w".into()]), None)
+                .await
+                .unwrap();
+        }
+        let path = fx.paths.vault_path();
+        let mut vault: serde_json::Value = serde_json::from_slice(&drop_key_check(&fx)).unwrap();
+        let other = MasterKey::generate().unwrap().to_base64().to_string();
+        let key_ok = |key: &str| {
+            let store = Store::new(fx.paths.clone(), EnvKey::from_value(Some(key.to_owned())));
+            async move {
+                store
+                    .status(crate::manager::ManagerToken::default().info())
+                    .await
+                    .unwrap()
+                    .key
+                    .ok
+            }
+        };
+
+        // B's ciphertext too short to hold its tag: A still tells the keys apart.
+        vault["secrets"]["B"]["ciphertext"] = serde_json::json!("");
+        std::fs::write(&path, serde_json::to_vec_pretty(&vault).unwrap()).unwrap();
+        assert!(key_ok(&right).await);
+        assert!(!key_ok(&other).await);
+
+        // A truncated too: nothing here opens with any key, so nothing refuses
+        // one, rather than every key reading as the wrong one.
+        vault["secrets"]["A"]["ciphertext"] = serde_json::json!("");
+        std::fs::write(&path, serde_json::to_vec_pretty(&vault).unwrap()).unwrap();
+        assert!(key_ok(&right).await);
+        let reopened = Store::new(fx.paths.clone(), EnvKey::from_value(Some(right)));
+        assert_ne!(
+            reopened.resolve("A", Some("w")).await.unwrap_err().code,
+            codes::KEY_MISMATCH
+        );
+    }
+
+    /// Drop the header's key check from the vault at `fx`, as a vault written
+    /// before it had one; the file's bytes afterwards.
+    fn drop_key_check(fx: &Fixture) -> Vec<u8> {
+        let path = fx.paths.vault_path();
+        let mut vault: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        vault.as_object_mut().unwrap().remove("key_check");
+        std::fs::write(&path, serde_json::to_vec_pretty(&vault).unwrap()).unwrap();
+        std::fs::read(&path).unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_unchecked_vault_of_damaged_values_recovers_by_deleting_them() {
+        let fx = fixture();
+        let right = MasterKey::generate().unwrap().to_base64().to_string();
+        Store::new(fx.paths.clone(), EnvKey::from_value(Some(right.clone())))
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        // One changed character: well formed, but no key authenticates it.
+        let mut vault: serde_json::Value = serde_json::from_slice(&drop_key_check(&fx)).unwrap();
+        let sealed = vault["secrets"]["A"]["ciphertext"].as_str().unwrap();
+        let first = if sealed.starts_with('A') { "B" } else { "A" };
+        let damaged = format!("{first}{}", &sealed[1..]);
+        vault["secrets"]["A"]["ciphertext"] = serde_json::json!(damaged);
+        std::fs::write(
+            fx.paths.vault_path(),
+            serde_json::to_vec_pretty(&vault).unwrap(),
+        )
+        .unwrap();
+
+        // It cannot be told from a wrong key, so nothing is pinned or written.
+        let store = Store::new(fx.paths.clone(), EnvKey::from_value(Some(right)));
+        let refused = store.set("A", &VALUE.into(), None, None).await.unwrap_err();
+        assert_eq!(refused.code, codes::KEY_MISMATCH);
+        assert!(refused.message.contains("restore vault.json"), "{refused}");
+
+        // Deleting takes no key, and then the same key is accepted.
+        store.delete("A").await.unwrap().unwrap();
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        store.resolve("A", Some("w")).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unchecked_vault_of_remote_references_opens() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        for name in ["A", "B"] {
+            store
+                .set(name, &VALUE.into(), Some(vec!["w".into()]), None)
+                .await
+                .unwrap();
+        }
+        let before = drop_key_check(&fx);
+
+        // No value is sealed here, so none can check the key, and none can
+        // be opened with a wrong one: the vault opens, status writes nothing.
+        let reopened = Store::new(fx.paths.clone(), EnvKey::default()).with_caller(stand_in);
+        reopened.set_backend(Some(keeper("vault-keeper"))).await;
+        let key = reopened
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
+        assert!(key.ok, "{key:?}");
+        assert_eq!(std::fs::read(fx.paths.vault_path()).unwrap(), before);
+        // A write needs the key: it opens, and the key is recorded then.
+        reopened
+            .set("C", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(fx.paths.vault_path()).unwrap()).unwrap();
+        assert!(raw["key_check"].is_string(), "{raw}");
+    }
+
+    #[tokio::test]
+    async fn an_unchecked_mixed_vault_is_checked_against_its_sealed_values() {
+        let fx = fixture();
+        let (store, stand_in) = stand_in_store(&fx).await;
+        store
+            .set("REMOTE", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        store.set_backend(None).await;
+        store
+            .set("LOCAL", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        let before = drop_key_check(&fx);
+        let path = fx.paths.vault_path();
+
+        // The right key opens the sealed value.
+        let right = Store::new(fx.paths.clone(), EnvKey::default()).with_caller(stand_in.clone());
+        assert!(
+            right
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap()
+                .key
+                .ok
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        // Another key opens nothing sealed: refused, and not pinned.
+        let other = MasterKey::generate().unwrap().to_base64().to_string();
+        let wrong = Store::new(fx.paths.clone(), EnvKey::from_value(Some(other)))
+            .with_caller(stand_in.clone());
+        assert!(
+            !wrong
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap()
+                .key
+                .ok
+        );
+        assert_eq!(
+            wrong.resolve("LOCAL", Some("w")).await.unwrap_err().code,
+            codes::KEY_MISMATCH
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        // Its only sealed value unreadable: no key opens it, so it does not
+        // hold the remote credential hostage. That one still rotates through
+        // its worker; only the corrupt record fails.
+        let mut vault: serde_json::Value = serde_json::from_slice(&before).unwrap();
+        vault["secrets"]["LOCAL"]["nonce"] = serde_json::json!("AAAA");
+        std::fs::write(&path, serde_json::to_vec_pretty(&vault).unwrap()).unwrap();
+        let unreadable = Store::new(fx.paths.clone(), EnvKey::default()).with_caller(stand_in);
+        assert!(
+            unreadable
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap()
+                .key
+                .ok
+        );
+        unreadable
+            .set("REMOTE", &"x-rotated-value-1".into(), None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            unreadable
+                .resolve("REMOTE", Some("w"))
+                .await
+                .unwrap()
+                .expose(),
+            "x-rotated-value-1"
+        );
+        assert_eq!(
+            unreadable
+                .resolve("LOCAL", Some("w"))
+                .await
+                .unwrap_err()
+                .code,
+            codes::VAULT_ERROR
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lost_key_of_an_unchecked_vault_is_missing_and_never_replaced() {
+        let fx = fixture();
+        let store = Store::new(fx.paths.clone(), EnvKey::default());
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        let path = fx.paths.vault_path();
+        let mut vault: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        vault.as_object_mut().unwrap().remove("key_check");
+        std::fs::write(&path, serde_json::to_vec_pretty(&vault).unwrap()).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        std::fs::remove_file(fx.paths.key_path(&vault_id(&fx)).unwrap()).unwrap();
+
+        // Missing, not "nothing stored yet", in status and in errors alike,
+        // and no line that would make a new key.
+        let lost = Store::new(fx.paths.clone(), EnvKey::default());
+        let key = lost
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
+        assert_eq!(key.reason, Some(KeyReason::Missing));
+        assert_eq!(key.fix, None);
+        assert_eq!(
+            lost.resolve("A", Some("w")).await.unwrap_err().key_reason(),
+            Some(KeyReason::Missing)
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        // Pointed at a key file inside the project: still no new key.
+        let mut paths = fx.paths.clone();
+        paths.key_file = Some(
+            fx.paths
+                .project_dir
+                .clone()
+                .unwrap()
+                .join(".iii/secrets.key"),
+        );
+        let key = Store::new(paths, EnvKey::default())
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
+        assert_eq!(key.reason, Some(KeyReason::InsideProject));
         assert_eq!(key.fix, None);
     }
 
@@ -1980,13 +2547,24 @@ mod tests {
         let fx = fixture();
         let env_key = MasterKey::generate().unwrap().to_base64().to_string();
         let store = Store::new(fx.paths.clone(), EnvKey::from_value(Some(env_key)));
-        let before = store.status().await.unwrap().key;
+        let before = store
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
         assert_eq!(
             serde_json::to_value(&before).unwrap(),
             serde_json::json!({"ok": true, "env_var": "III_SECRETS_KEY"})
         );
         store.set("A", &VALUE.into(), None, None).await.unwrap();
-        assert!(store.status().await.unwrap().key.ok);
+        assert!(
+            store
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap()
+                .key
+                .ok
+        );
 
         // A malformed III_SECRETS_KEY is reported as such, with no key file.
         let fx = fixture();
@@ -1994,7 +2572,11 @@ mod tests {
             fx.paths.clone(),
             EnvKey::from_value(Some("dG9vIHNob3J0".into())),
         );
-        let key = bad.status().await.unwrap().key;
+        let key = bad
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap()
+            .key;
         assert_eq!(key.reason, Some(KeyReason::Malformed));
         assert_eq!(key.key_file, None);
     }
@@ -2015,7 +2597,10 @@ mod tests {
             .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
             .await
             .unwrap();
-        let status = store.status().await.unwrap();
+        let status = store
+            .status(crate::manager::ManagerToken::default().info())
+            .await
+            .unwrap();
         assert_eq!(status.key_source, KeySourceKind::Env);
         assert!(status.key_path.is_none());
         assert!(
@@ -2323,7 +2908,12 @@ mod tests {
         );
         assert!(!std::fs::read_to_string(&path).unwrap().contains("E="));
         assert_eq!(
-            store.status().await.unwrap().env_file.as_deref(),
+            store
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap()
+                .env_file
+                .as_deref(),
             staging.to_str()
         );
     }
@@ -2376,7 +2966,14 @@ mod tests {
         );
         let on_disk = std::fs::read_to_string(fx.paths.vault_path()).unwrap();
         assert!(!on_disk.contains("\"env\""), "{on_disk}");
-        assert_eq!(store.status().await.unwrap().env_count, 0);
+        assert_eq!(
+            store
+                .status(crate::manager::ManagerToken::default().info())
+                .await
+                .unwrap()
+                .env_count,
+            0
+        );
     }
 
     #[tokio::test]
@@ -2467,6 +3064,103 @@ mod tests {
         std::fs::remove_dir(&path).unwrap();
         std::fs::write(&path, saved).unwrap();
         result
+    }
+
+    #[tokio::test]
+    async fn only_the_configured_backend_gets_its_current_references() {
+        let fx = fixture();
+        let (store, _) = stand_in_store(&fx).await;
+        let backend = Some("vault-keeper");
+        store.set("A", &VALUE.into(), None, None).await.unwrap();
+        let first = reference_of(&store, "A").await;
+        assert_eq!(
+            store.backend_references(backend).await.unwrap(),
+            std::slice::from_ref(&first)
+        );
+        for caller in [
+            None,
+            Some("harness"),
+            Some("iii-cli:call"),
+            Some("vault-keeper-copy"),
+        ] {
+            assert_eq!(
+                store.backend_references(caller).await.unwrap_err().code,
+                codes::SECRET_FORBIDDEN
+            );
+        }
+        store.set("A", &"rotated".into(), None, None).await.unwrap();
+        let second = reference_of(&store, "A").await;
+        assert_ne!(first, second);
+        assert_eq!(store.backend_references(backend).await.unwrap(), [second]);
+        store.set_backend(Some(keeper("other"))).await;
+        assert!(
+            store
+                .backend_references(Some("other"))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store.backend_references(backend).await.unwrap_err().code,
+            codes::SECRET_FORBIDDEN
+        );
+        store.set_backend(None).await;
+        assert_eq!(
+            store.backend_references(None).await.unwrap_err().code,
+            codes::SECRET_FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
+    async fn only_the_callers_references_are_listed_in_a_mixed_vault() {
+        let fx = fixture();
+        let (store, _) = stand_in_store(&fx).await;
+        store.set_backend(None).await;
+        store.set("Local", &VALUE.into(), None, None).await.unwrap();
+        store.set_backend(Some(keeper("other"))).await;
+        store.set("B", &VALUE.into(), None, None).await.unwrap();
+        store.set_backend(Some(keeper("vault-keeper"))).await;
+        store.set("C", &VALUE.into(), None, None).await.unwrap();
+        store.set("A", &VALUE.into(), None, None).await.unwrap();
+        let mut expected = [
+            reference_of(&store, "C").await,
+            reference_of(&store, "A").await,
+        ];
+        expected.sort_unstable();
+        assert_eq!(
+            store
+                .backend_references(Some("vault-keeper"))
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_or_stale_index_never_answers_with_a_list() {
+        let fx = fixture();
+        let (store, _) = stand_in_store(&fx).await;
+        let read = || store.backend_references(Some("vault-keeper"));
+        assert_eq!(read().await.unwrap_err().code, codes::VAULT_ERROR);
+        store.set("A", &VALUE.into(), None, None).await.unwrap();
+        let path = fx.paths.vault_path();
+        let mut disk = Vault::load(&path).unwrap().unwrap();
+        disk.secrets
+            .get_mut("A")
+            .unwrap()
+            .backend
+            .as_mut()
+            .unwrap()
+            .reference = "stale".into();
+        disk.save(&path).unwrap();
+        assert_eq!(read().await.unwrap_err().code, codes::VAULT_ERROR);
+        disk.secrets.clear();
+        disk.save(&path).unwrap();
+        assert_eq!(read().await.unwrap_err().code, codes::VAULT_ERROR);
+        Vault::new().save(&path).unwrap();
+        assert_eq!(read().await.unwrap_err().code, codes::VAULT_ERROR);
+        std::fs::write(path, b"{").unwrap();
+        assert_eq!(read().await.unwrap_err().code, codes::VAULT_ERROR);
     }
 
     #[tokio::test]

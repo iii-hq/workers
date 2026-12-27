@@ -32,7 +32,7 @@
         "type": "boolean"
       },
       "epoch": {
-        "description": "Session incarnation in this worker process; `frame_seq` restarts when it changes. Order frames by `(epoch, frame_seq)`.",
+        "description": "Session incarnation in this worker process: `frame_seq` goes on from it, so a number is never used twice. Order frames by `(epoch, frame_seq)`.",
         "format": "int64",
         "type": "integer"
       },

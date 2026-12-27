@@ -1,11 +1,18 @@
 {
-  "description": "The page's own: open a pull request from one environment's branch into another's (dev into production) with the person's gh, in their project folder, listing the commits; returns the one already open for that head and base instead of a second. Merging it and the deploy stay the person's. Agents never call it.",
+  "description": "The page's own: open a pull request from one environment's branch into another's (dev into production) with the person's gh, in their project folder, listing the commits; with `commit`, only up to that commit of the source branch, on a branch made at it (NOT_IN_BRANCH when the source branch hasn't got it), pushed without the repository's own pre-push hook; returns the one already open for that head and base instead of a second. Merging it and the deploy stay the person's. Agents never call it.",
   "function_id": "iii-cloud::promote",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "additionalProperties": false,
     "description": "`iii-cloud::promote` input: the page's own.",
     "properties": {
+      "commit": {
+        "description": "Only up to this commit of the source branch (7 to 40 hexadecimal digits), not its head: the pull request gets a branch of its own, made at it.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "from_environment_id": {
         "description": "The environment whose branch goes into the other (dev).",
         "type": "string"
@@ -35,7 +42,7 @@
         "type": "boolean"
       },
       "head": {
-        "description": "The `from` environment's branch.",
+        "description": "The `from` environment's branch; with a `commit`, the branch made at it.",
         "type": "string"
       },
       "number": {

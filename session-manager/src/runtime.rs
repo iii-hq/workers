@@ -50,6 +50,9 @@ pub struct SessionRuntime {
     pub service: Arc<SessionService>,
     /// Raw store the `session::store::*` protocol serves (fs mode only).
     pub store: Arc<dyn SessionStore>,
+    /// `store` itself in fs mode, so a reload can change its index cache
+    /// budget in place.
+    pub fs_store: Option<Arc<FsStore>>,
     /// Where a mutation's events go: the local [`Emitter`] (fs) or a
     /// [`RemotePublisher`] to the main (bridge).
     pub sink: Arc<dyn EventSink>,
@@ -114,10 +117,12 @@ pub fn build_runtime(
     match cfg.resolve_adapter() {
         StorageAdapter::Fs(fs_cfg) => {
             let data_dir = fs_cfg.resolved_data_dir();
-            let store: Arc<dyn SessionStore> = Arc::new(
+            let fs_store = Arc::new(
                 FsStore::new(&data_dir)
-                    .map_err(|e| format!("open data_dir {}: {e}", data_dir.display()))?,
+                    .map_err(|e| format!("open data_dir {}: {e}", data_dir.display()))?
+                    .with_index_cache_bytes(fs_cfg.index_cache_bytes()),
             );
+            let store: Arc<dyn SessionStore> = fs_store.clone();
 
             // Main mode: the local emitter calls the event functions AND the
             // bridge feed, and doubles as the mutation sink.
@@ -134,6 +139,7 @@ pub fn build_runtime(
                 config: Arc::new(cfg.clone()),
                 service,
                 store,
+                fs_store: Some(fs_store),
                 sink,
                 local_emitter: emitter,
                 mode: AdapterMode::FsMain,
@@ -180,6 +186,7 @@ pub fn build_runtime(
                 config: Arc::new(cfg.clone()),
                 service,
                 store,
+                fs_store: None,
                 sink,
                 local_emitter,
                 mode: AdapterMode::Bridge,
@@ -214,6 +221,7 @@ mod tests {
         let cfg = WorkerConfig {
             adapter: StorageAdapter::Fs(FsBackendConfig {
                 data_dir: tmp.path().display().to_string(),
+                ..FsBackendConfig::default()
             }),
             ..WorkerConfig::default()
         };

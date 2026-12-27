@@ -319,7 +319,7 @@ export function nextAction(
     }
   }
   if (waiting) {
-    // An ended turn that armed a wake is not work: say what it waits for, and that the chat or a new check moves it.
+    // An ended turn that left the agent observing is not work: say what it waits for, and that the chat or a new check moves it.
     return {
       state: 'agent',
       wait: false,
@@ -352,6 +352,7 @@ export function nextAction(
   if (
     c?.ready &&
     !s.check_stale &&
+    !s.check_values_changed &&
     !(live && sameCommit(live.sha, c.commit)) &&
     !(failed && sameCommit(failed.commit.sha, c.commit))
   ) {

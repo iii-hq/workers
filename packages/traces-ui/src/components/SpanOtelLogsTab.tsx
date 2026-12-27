@@ -1,3 +1,4 @@
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { ChevronDown, ChevronRight, Copy, FileText } from '@iii-workers/icons'
 import { useQuery } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
@@ -196,6 +197,7 @@ interface LogCardProps {
 }
 
 function LogCard({ log, index, firstLogMs }: LogCardProps) {
+  useDateTimeFormat()
   const logMs = toMs(log.timestamp_unix_nano)
   const offsetMs = logMs - firstLogMs
   const severity = getSeverity(log.severity_text)

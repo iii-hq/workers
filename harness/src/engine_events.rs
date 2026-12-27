@@ -42,13 +42,13 @@ pub const ENGINE_CHANGE_FN_ID: &str = "harness::on-engine-change";
 /// its metadata (`engine::workers::register`).
 pub const ON_WORKERS_CHANGED_FN: &str = "engine::on-workers-changed";
 
-/// Wake-ups for the passes the change feed drives. Each is consumed by one
+/// Signals for the passes the change feed drives. Each is consumed by one
 /// long-lived driver task; see [`crate::bindings::expiry::run`],
 /// [`crate::inflight::run`], and [`run_catalog`].
 #[derive(Clone, Default)]
 pub struct RecoveryKicks {
-    /// Binding reconciliation: orphan delivery observers, Compose wake
-    /// recovery, and re-arming every stored binding's deadline timer.
+    /// Binding reconciliation: orphan delivery observers, Compose observer
+    /// recovery, and setting every stored binding's deadline timer again.
     pub bindings: Arc<Notify>,
     /// Orphaned-turn re-drive.
     pub turns: Arc<Notify>,

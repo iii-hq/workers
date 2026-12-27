@@ -6,10 +6,10 @@
 //! arrival that completes it — carrying every arrival's payload.
 //!
 //! It exists because the alternative is worse. Without it, a coordinator
-//! watching N children either wakes once per child (N paid turns to learn one
-//! fact) or hand-rolls a counter whose read-modify-write races. Here the
-//! counting is a condition on the observer: the coordinator's own wake fires
-//! once, when the work is actually done.
+//! observing N children is either notified once per child (N paid turns to
+//! learn one fact) or hand-rolls a counter whose read-modify-write races. Here the
+//! counting is a condition on the observer: the coordinator's own observer
+//! fires once, when the work is actually done.
 //!
 //! Written to the condition contract, so it plugs into a `harness::observe`
 //! observer as

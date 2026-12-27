@@ -786,6 +786,10 @@
   gap: 6px;
   min-width: 0;
 }
+[data-iii-ui='iii-cloud'] .cl-head:not([data-narrow]) .cl-switchers:has(> :only-child) {
+  flex-shrink: 0;
+  max-width: 38cqw;
+}
 [data-iii-ui='iii-cloud'] .cl-head[data-narrow] .cl-switchers {
   flex: 1;
 }

@@ -4,6 +4,23 @@
 
 ### Added
 
+- **A `worker-compose.yaml` an agent writes is checked on the spot
+  (MOT-6272).** `coder::create-file` and `coder::update-file` ask
+  `compose::validate` about a file with that name after they write it. When
+  the validator refuses the file's format (code `INVALID_COMPOSE_FILE`), the
+  file's result carries a `notice` with its words, for example a top-level
+  `workers:` key and the keys it expects in its place. The write stands. An
+  agent on the Default profile wrote that file by guess and did not validate
+  it, even when its profile told it to. Any other answer says nothing: a
+  file that is accepted, an engine with no Compose daemon, a check that is
+  not over in 5 s, and the validator's other errors, some of which a
+  correct file gets too (an `engine:` section this daemon does not own). A
+  file with a `$` or a `\` in it is not checked: the validator fills
+  `${VAR}` in from the Compose daemon's environment and quotes values in its
+  refusal. For the same reason it reads a private copy of the text, not the
+  file, and a copy that was touched while the validator had it carries no
+  notice. A file over `max_read_bytes` is not checked, and on Windows no
+  file is.
 - **No polling in the IDE page.** Two new observable functions replace
   every timer and focus re-read: `shell::on-git-changed` (observe with args
   `{ path }`; one call per ~200 ms batch naming what moved in the
@@ -255,6 +272,22 @@
 
 ### Fixed
 
+- **A folder that is slow to open no longer takes the worker down.**
+  `shell::workspace::roots`, `shell::workspace::validate` and
+  `shell::workspace::list` read the disk on the thread that keeps the engine
+  connection alive. On macOS, browsing to Downloads in the workspace picker
+  held that thread until the permission prompt was answered; after 60 s the
+  engine dropped the worker and every `shell::*` and `coder::*` call failed
+  with `function_not_found`. Those reads now run on the blocking pool, so
+  only the call that needs the folder waits.
+- **`compose::*` calls reach the ide's own project (MOT-6288).**
+  `coder::scaffold-worker` and the check of a written `worker-compose.yaml`
+  called Compose in the ide's own namespace, and the scaffold did not say
+  which project it meant. With a daemon in another namespace the worker was
+  written but not started, and the check said nothing; with a daemon that
+  holds several projects, the worker could be added to another one. These
+  calls now go to the daemon and the compose file that started the ide
+  (`III_COMPOSE_NAMESPACE`, `III_COMPOSE_FILE`).
 - **A command no longer inherits the engine the worker was started for.**
   With `env.inherit: true` (the shipped config), a `shell::exec` or
   `shell::exec_bg` command got the `III_URL`, `III_COMPOSE_NAMESPACE`,

@@ -1,0 +1,150 @@
+{
+  "name": "catalog6-media",
+  "description": "Catalogue 6, the new types. Video (65): src, poster, label, seconds, aspect, marks, at, loop. It is ready, plays (27, [seconds, playing]), the script sends at 2.5 and it goes on from there, then it stops. HtmlView (66) with html, whose link (14) comes with its address as the page means it (&amp; is &), and with src: ready (13), then an error (11, [code: words]).",
+  "catalog": 6,
+  "encoding": "json-v0",
+  "app": "conformance/apps/catalog6-media.tsx",
+  "ns": "demo",
+  "toVm": [
+    "[[1,{\"catalog\":7,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:demo\",\"ns\":\"demo\"},\"env\":{\"windowClass\":\"compact\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true,\"timeZone\":\"UTC\"}}],[6,1,\"root\",{}]]",
+    "[[2,3,13,[]]]",
+    "[[2,3,27,[0.5,true]]]",
+    "[[2,4,1,[]]]",
+    "[[2,3,27,[2.5,true]]]",
+    "[[2,3,27,[3,false]]]",
+    "[[2,5,14,[\"https://acme.test/482?a=1&b=2\"]]]",
+    "[[2,6,13,[]]]",
+    "[[2,6,11,[\"stopped: the page stopped answering\"]]]"
+  ],
+  "fromVm": [
+    "[[23,{\"sdk\":\"0.1.0\",\"catalog\":6,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false}]}]]",
+    "[[1,1,40],[2,1,16,\"Media\"],[1,2,1],[2,2,16,16],[1,3,65],[2,3,16,{\"fn\":\"demo::file\",\"payload\":{\"path\":\"checkout.mp4\"},\"key\":\"v1\"}],[2,3,17,\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==\"],[2,3,18,\"The checkout while the warehouse is off\"],[2,3,19,14],[2,3,20,0.46],[2,3,21,[{\"at\":2.5,\"label\":\"Off\",\"tone\":\"warning\"},{\"at\":10}]],[2,3,23,true],[2,3,2,134227968],[2,3,3,\"video\"],[3,2,0,0,3],[1,4,20],[2,4,16,\"When it goes off\"],[2,4,2,2],[2,4,3,\"off\"],[3,2,0,1,4],[1,5,66],[2,5,16,\"<!DOCTYPE html><title>Orders lost</title><p>28 lost. <a href=\\\"https://acme.test/482?a=1&amp;b=2\\\">#482</a></p>\"],[2,5,18,\"Orders lost with a slow warehouse\"],[2,5,2,16384],[2,5,3,\"report\"],[2,5,7,240],[3,2,0,2,5],[1,6,66],[2,6,17,{\"fn\":\"demo::file\",\"payload\":{\"path\":\"report.html\"}}],[2,6,18,\"The same, from the worker\"],[2,6,2,10240],[2,6,3,\"report-file\"],[3,2,0,3,6],[1,7,10],[2,7,3,\"said\"],[3,2,0,4,7],[3,1,0,0,2],[7,1,1]]",
+    "[[2,7,16,\"ready\"]]",
+    "[[2,7,16,\"0.5 true\"]]",
+    "[[2,3,22,2.5]]",
+    "[[2,7,16,\"2.5 true\"]]",
+    "[[2,7,16,\"3 false\"]]",
+    "[[2,7,16,\"link https://acme.test/482?a=1&b=2\"]]",
+    "[[2,7,16,\"report ready\"]]",
+    "[[2,7,16,\"report stopped: the page stopped answering\"]]"
+  ],
+  "order": [
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm"
+  ],
+  "tree": {
+    "1": {
+      "type": "Page",
+      "id": 1,
+      "props": {
+        "title": "Media"
+      },
+      "slots": {
+        "body": [
+          {
+            "type": "Column",
+            "id": 2,
+            "props": {
+              "gap": 16
+            },
+            "slots": {
+              "children": [
+                {
+                  "type": "Video",
+                  "id": 3,
+                  "props": {
+                    "events": ["error", "ready", "time"],
+                    "testTag": "video",
+                    "src": {
+                      "fn": "demo::file",
+                      "payload": {
+                        "path": "checkout.mp4"
+                      },
+                      "key": "v1"
+                    },
+                    "poster": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+                    "label": "The checkout while the warehouse is off",
+                    "seconds": 14,
+                    "aspect": 0.46,
+                    "marks": [
+                      {
+                        "at": 2.5,
+                        "label": "Off",
+                        "tone": "warning"
+                      },
+                      {
+                        "at": 10
+                      }
+                    ],
+                    "at": 2.5,
+                    "loop": true
+                  }
+                },
+                {
+                  "type": "Button",
+                  "id": 4,
+                  "props": {
+                    "events": ["press"],
+                    "testTag": "off",
+                    "text": "When it goes off"
+                  }
+                },
+                {
+                  "type": "HtmlView",
+                  "id": 5,
+                  "props": {
+                    "events": ["link"],
+                    "testTag": "report",
+                    "height": 240,
+                    "html": "<!DOCTYPE html><title>Orders lost</title><p>28 lost. <a href=\"https://acme.test/482?a=1&amp;b=2\">#482</a></p>",
+                    "label": "Orders lost with a slow warehouse"
+                  }
+                },
+                {
+                  "type": "HtmlView",
+                  "id": 6,
+                  "props": {
+                    "events": ["error", "ready"],
+                    "testTag": "report-file",
+                    "src": {
+                      "fn": "demo::file",
+                      "payload": {
+                        "path": "report.html"
+                      }
+                    },
+                    "label": "The same, from the worker"
+                  }
+                },
+                {
+                  "type": "Text",
+                  "id": 7,
+                  "props": {
+                    "testTag": "said",
+                    "text": "report stopped: the page stopped answering"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}

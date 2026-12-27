@@ -1,11 +1,12 @@
 //! `memory::conversations`: a bank's past conversations, searched for what
 //! was said. One `session::search` filtered on the bank the hook stamped on
 //! each turn, whose hits must carry the server's proof of that filter, then
-//! one `session::get-message` per kept hit. Each line is redacted whole
-//! before it is cut, so a secret never leaves half-visible.
+//! one `session::get-message` per kept hit. A line's ids read the
+//! conversation around it, held to the same bank stamps. Each line is
+//! redacted whole before it is cut, so a secret never leaves half-visible.
 
 use std::future::Future;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::{StreamExt, stream};
 use iii_sdk::errors::Error;
@@ -13,7 +14,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{parse_entry, session_code, session_page};
+use super::source::{READ_TOTAL, Stop, TURN_PAGES, pages};
+use super::{PAGE_SIZE, parse_entry, session_code, session_page};
 use crate::deps::Deps;
 use crate::error::MemoryError;
 use crate::scope::Caller;
@@ -35,6 +37,19 @@ const READS: usize = 4;
 const LINE_CHARS: usize = 1_000;
 /// Characters a window keeps before the query word it opens on.
 const LEAD_CHARS: usize = 200;
+/// Characters of JSON a reading around a line returns, and one message's
+/// share of text.
+const AROUND_CHARS: usize = 12_000;
+const AROUND_LINE_CHARS: usize = 500;
+/// Said with the lines of a search: an agent calls it without having read
+/// its description.
+const HINT: &str = "Each line is one message of its conversation. If it does not hold the answer, \
+     call memory::conversations with its session_id and entry_id to read the conversation \
+     around it.";
+/// Said with a search that found nothing: one word too many empties it.
+const EMPTY_HINT: &str = "No past conversation holds all of these words. Before you answer that it \
+     was not said, search again with one word at a time, the most distinctive first, or with \
+     another word for the same thing.";
 
 pub const SEARCHED: &str = "session-search";
 pub const UNAVAILABLE: &str = "session-search-unavailable";
@@ -44,12 +59,20 @@ pub struct ConversationsRequest {
     /// 2 to 5 distinctive words, each matched (as a word's start or a
     /// typo away) somewhere in a session's messages of the bank; its line
     /// is the session's best message, which may hold only some of them.
+    /// Required to search; not used with `session_id` and `entry_id`.
+    #[serde(default)]
     pub query: String,
+    /// With `entry_id`, both from one line of a search: read that
+    /// conversation around the line instead of searching.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub entry_id: Option<String>,
     /// Bank whose conversations are searched; omitted: the calling turn's
     /// bank, else the configured default. From a turn, only its own bank.
     #[serde(default)]
     pub bank: Option<String>,
-    /// Lines returned, 1 to 10 (default 5).
+    /// Lines a search returns, 1 to 10 (default 5).
     #[serde(default)]
     pub limit: Option<u32>,
 }
@@ -57,22 +80,32 @@ pub struct ConversationsRequest {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ConversationsResponse {
     pub bank: String,
-    /// `session-search`: the search ran, and no lines means no match.
-    /// `session-search-unavailable`: session-manager did not answer in
-    /// time, or cannot filter by bank; no lines then says nothing.
+    /// `session-search`: the search or the reading ran, and no lines means
+    /// no match. `session-search-unavailable`: session-manager did not
+    /// answer in time, or cannot filter by bank; no lines then says nothing.
     pub retrieval: String,
     pub lines: Vec<ConversationLine>,
+    /// What to do next: after a search with lines, how to read around one;
+    /// after one that found nothing, to try fewer words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<&'static str>,
 }
 
 /// One message quoted from a past conversation: not a memory.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct ConversationLine {
-    pub session_id: String,
-    pub entry_id: String,
+    /// Absent, like `entry_id`, when one conversation is read around a line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry_id: Option<String>,
     /// `user` or `assistant`.
     pub role: String,
+    /// When it was written, `YYYY-MM-DD Weekday HH:MM` in local time.
+    pub date: String,
     /// The message's text, redacted; past 1,000 characters, a window of
     /// 1,000 around the query's longest word, with `…` where it was cut.
+    /// Read around a line: its first 500 characters.
     pub text: String,
 }
 
@@ -81,7 +114,18 @@ pub async fn conversations(
     req: ConversationsRequest,
 ) -> Result<ConversationsResponse, MemoryError> {
     let query = req.query.trim();
-    if query.is_empty() {
+    // Some models fill every field: an empty id is an absent one.
+    let given = |id: Option<String>| id.filter(|id| !id.is_empty());
+    let place = match (given(req.session_id), given(req.entry_id)) {
+        (Some(session_id), Some(entry_id)) => Some((session_id, entry_id)),
+        (None, None) => None,
+        _ => {
+            return Err(MemoryError::InvalidInput(
+                "session_id and entry_id go together, both from one line".into(),
+            ));
+        }
+    };
+    if query.is_empty() && place.is_none() {
         return Err(MemoryError::InvalidInput("query must not be empty".into()));
     }
     let limit = req.limit.unwrap_or(DEFAULT_LIMIT);
@@ -99,22 +143,172 @@ pub async fn conversations(
     if caller.session_id.is_none() && bank != deps.config().await.default_bank {
         deps.store().await.bank(&bank).await?;
     }
+    let own = caller.session_id.as_deref();
+    let store = deps.store().await;
+    if let Some((session_id, entry_id)) = place {
+        let (retrieval, lines) = around(deps, &bank, own, &store, &session_id, &entry_id).await?;
+        return Ok(ConversationsResponse {
+            bank,
+            retrieval: retrieval.into(),
+            lines,
+            hint: None,
+        });
+    }
     let call = |function_id: &'static str, payload: Value| {
         session_page(&deps.iii, function_id, payload, TOTAL_MS)
     };
-    let own = caller.session_id.as_deref();
-    let store = deps.store().await;
     let found = tokio::time::timeout(
         Duration::from_millis(TOTAL_MS),
         search(&bank, query, limit as usize, own, &store, call),
     )
     .await;
     let (retrieval, lines) = found.unwrap_or(Ok((UNAVAILABLE, Vec::new())))?;
+    // [`around`] reads nothing in a bank created again after a deletion.
+    let readable = matches!(store.deleted_at(&bank), Ok(None));
     Ok(ConversationsResponse {
         bank,
         retrieval: retrieval.into(),
+        hint: hint(retrieval, &lines, readable),
         lines,
     })
+}
+
+fn hint(retrieval: &str, lines: &[ConversationLine], readable: bool) -> Option<&'static str> {
+    if lines.is_empty() {
+        return (retrieval == SEARCHED).then_some(EMPTY_HINT);
+    }
+    readable.then_some(HINT)
+}
+
+/// Whether the search covers the session of this `meta` record, by its
+/// `kinds` and `roots` filters. A fork of a sub-agent's session keeps its
+/// `spawned_by`.
+fn covered(meta: &Value) -> bool {
+    super::extracts(meta.get("kind").and_then(Value::as_str))
+        && meta["metadata"].get("spawned_by").is_none()
+}
+
+/// `bank`'s lines of one past conversation around `entry_id`: a session the
+/// search covers, and not `own_session`.
+async fn around(
+    deps: &Deps,
+    bank: &str,
+    own_session: Option<&str>,
+    store: &Store,
+    session_id: &str,
+    entry_id: &str,
+) -> Result<(&'static str, Vec<ConversationLine>), MemoryError> {
+    let no_line = || {
+        MemoryError::InvalidInput(
+            "session_id and entry_id must be those of a line this function returned".into(),
+        )
+    };
+    if own_session == Some(session_id) {
+        return Err(no_line());
+    }
+    match crate::scope::session_meta(&deps.iii, session_id.to_string()).await {
+        Ok(Some(meta)) if covered(&meta) => {}
+        Ok(_) => return Err(no_line()),
+        Err(_) => return Ok((UNAVAILABLE, Vec::new())),
+    }
+    // shortcut: a page carries no stored time to hold against the deletion of
+    // a bank of this name; read each kept entry with session::get-message if
+    // a bank created again must be read too.
+    if !matches!(store.deleted_at(bank), Ok(None)) {
+        return Ok((UNAVAILABLE, Vec::new()));
+    }
+    let deadline = Instant::now() + READ_TOTAL;
+    // The active path, then the branch that ends on the line, as a search
+    // finds a message on any branch. A user's line that ends its branch is
+    // left out: the reply that would stamp it is not there.
+    for from in [None, Some(entry_id)] {
+        let mut items = Vec::new();
+        let payload = json!({
+            "session_id": session_id, "from_entry_id": from, "roles": ["user", "assistant"],
+            "include_image_data": false, "limit": PAGE_SIZE,
+        });
+        let read = pages(&deps.iii, deadline, payload, TURN_PAGES, |page| {
+            items.extend_from_slice(page);
+            true
+        });
+        let whole = match read.await {
+            Ok(()) => true,
+            // shortcut: a path is read from its root, so past 3,000 messages
+            // only a line among the first is found; page from the line if
+            // sessions get that long.
+            Err(Stop::Missing("too_long")) => false,
+            Err(Stop::Missing("session_not_found" | "entry_not_found")) => return Err(no_line()),
+            Err(_) => return Ok((UNAVAILABLE, Vec::new())),
+        };
+        if let Some(at) = items.iter().position(|item| item["entry_id"] == entry_id) {
+            return Ok((SEARCHED, nearby(&items, at, bank)));
+        }
+        if !whole && from.is_some() {
+            return Ok((UNAVAILABLE, Vec::new()));
+        }
+    }
+    Err(no_line())
+}
+
+/// What `items` (a path, oldest first) says around `items[at]` in `bank`, in
+/// the order it was said. The line comes first for the room, then the user's
+/// messages, then the nearest: the user's are few and short, and the fact is
+/// often far from the line.
+fn nearby(items: &[Value], at: usize, bank: &str) -> Vec<ConversationLine> {
+    let mut stamped = false;
+    let mut kept = Vec::new();
+    // Backwards: a person's message takes the stamp of the reply that answers
+    // it on this path, as `session::search` reads it.
+    for (i, item) in items.iter().enumerate().rev() {
+        let Some((_, role, text, ts)) = parse_entry(item) else {
+            continue;
+        };
+        if role == "assistant" {
+            stamped = item.pointer("/origin/memory_bank").and_then(Value::as_str) == Some(bank);
+        }
+        if !stamped || !(role == "user" || role == "assistant") {
+            continue;
+        }
+        if let Some(text) = quote(&text) {
+            let mut cut: String = text.chars().take(AROUND_LINE_CHARS).collect();
+            if cut.len() < text.len() {
+                cut.push('…');
+            }
+            kept.push((i, spoken(None, role, ts, cut)));
+        }
+    }
+    kept.sort_by_key(|(i, line)| (*i != at, line.role != "user", i.abs_diff(at), *i < at));
+    let mut room = AROUND_CHARS;
+    let fits = kept
+        .iter()
+        .take_while(|(_, line)| {
+            let chars = serde_json::to_string(line).map_or(usize::MAX, |json| json.chars().count());
+            let fits = chars <= room;
+            room = room.saturating_sub(chars);
+            fits
+        })
+        .count();
+    kept.truncate(fits);
+    kept.sort_by_key(|(i, _)| *i);
+    kept.into_iter().map(|(_, line)| line).collect()
+}
+
+/// A message's text as a quote, redacted; `None` for an empty one or an
+/// injected `<memory …>` block.
+fn quote(text: &str) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty() && !text.starts_with("<memory ")).then(|| crate::redact::redact(text).text)
+}
+
+fn spoken(ids: Option<(String, String)>, role: String, ts: u64, text: String) -> ConversationLine {
+    let (session_id, entry_id) = ids.unzip();
+    ConversationLine {
+        session_id,
+        entry_id,
+        role,
+        date: crate::types::local_date(ts, "%Y-%m-%d %A %H:%M"),
+        text,
+    }
 }
 
 /// Outside a turn: `explicit`, else the default bank. From a turn: only the
@@ -273,21 +467,13 @@ fn line(
     }
     let item =
         json!({"entry_id": entry["id"], "message": entry["message"], "origin": entry["origin"]});
-    let (_, role, text, _) = parse_entry(&item)?;
+    let (_, role, text, ts) = parse_entry(&item)?;
     let stamped = entry.pointer("/origin/memory_bank").and_then(Value::as_str) == Some(bank);
     if !(role == "user" || (role == "assistant" && stamped)) {
         return None;
     }
-    let text = text.trim();
-    if text.is_empty() || text.starts_with("<memory ") {
-        return None;
-    }
-    Some(ConversationLine {
-        session_id,
-        entry_id,
-        role,
-        text: window(&crate::redact::redact(text).text, query),
-    })
+    let text = window(&quote(&text)?, query);
+    Some(spoken(Some((session_id, entry_id)), role, ts, text))
 }
 
 /// `text` whole up to [`LINE_CHARS`] characters; past that, that many
@@ -469,6 +655,9 @@ mod tests {
 
     #[tokio::test]
     async fn hits_proving_another_bank_or_no_valid_proof_are_dropped() {
+        let said_at = 1_760_443_200_000_u64;
+        let mut six = entry("e6", "user", "ferry harbor six", None);
+        six["entry"]["message"]["timestamp"] = json!(said_at);
         let fake = Fake::new(
             vec![
                 hit("s1", "e1", proof("other")),
@@ -480,14 +669,16 @@ mod tests {
             ],
             &[
                 ("e1", entry("e1", "user", "ferry harbor one", None)),
-                ("e6", entry("e6", "user", "ferry harbor six", None)),
+                ("e6", six),
             ],
         );
         let (retrieval, lines) = run(&fake, 5, None).await.unwrap();
         assert_eq!(retrieval, SEARCHED);
         assert_eq!(texts(&lines), ["ferry harbor six"]);
-        assert_eq!(lines[0].session_id, "s6");
-        assert_eq!(lines[0].entry_id, "e6");
+        assert_eq!(lines[0].session_id.as_deref(), Some("s6"));
+        assert_eq!(lines[0].entry_id.as_deref(), Some("e6"));
+        let date = crate::types::local_date(said_at, "%Y-%m-%d %A %H:%M");
+        assert_eq!(lines[0].date, date);
         assert_eq!(fake.reads(), ["e6"], "a dropped hit is never read");
     }
 
@@ -497,7 +688,7 @@ mod tests {
         let replies = [
             (
                 "e1",
-                entry("e1", "user", "woken: ferry harbor", stamped("blog")),
+                entry("e1", "user", "notified: ferry harbor", stamped("blog")),
             ),
             (
                 "e2",
@@ -856,6 +1047,8 @@ mod tests {
         let deps = deps(dir.path());
         let ask = |query: &str, bank: Option<&str>, limit: Option<u32>| ConversationsRequest {
             query: query.into(),
+            session_id: None,
+            entry_id: None,
             bank: bank.map(str::to_string),
             limit,
         };
@@ -885,6 +1078,8 @@ mod tests {
         a_turn("conv-new", "user", "w-abc");
         let req = ConversationsRequest {
             query: "ferry harbor".into(),
+            session_id: None,
+            entry_id: None,
             bank: None,
             limit: None,
         };
@@ -894,5 +1089,179 @@ mod tests {
         assert_eq!(reply.bank, "w-abc");
         // Offline, session-manager does not answer.
         assert_eq!(reply.retrieval, UNAVAILABLE);
+    }
+
+    /// A `session::messages` item said at `ts`.
+    fn item(id: &str, role: &str, text: &str, origin: Option<Value>) -> Value {
+        json!({"entry_id": id, "origin": origin, "message": {
+            "role": role, "content": [{"type": "text", "text": text}], "timestamp": 1_760_443_200_000_i64,
+        }})
+    }
+
+    #[test]
+    fn reading_around_a_line_keeps_only_the_banks_messages_in_order() {
+        let other = || Some(json!({ "memory_bank": "main" }));
+        let secret = format!("{} ghp_{}", "a".repeat(490), "Zq7".repeat(12));
+        let items = [
+            item("u1", "user", "asked in another bank", None),
+            item("a1", "assistant", "answered in another bank", other()),
+            item("u2", "user", "when does the ferry leave?", None),
+            // A step with no text still says whose turn it is.
+            item("a2", "assistant", "", proof("blog")),
+            item("a3", "assistant", "a reply of another bank", other()),
+            item("u3", "user", "and from where?", None),
+            item("a4", "assistant", "from the pier", proof("blog")),
+            item("n1", "user", "a notice", proof("blog")),
+            item("m1", "user", "<memory bank=\"blog\">told</memory>", None),
+            // Cut before redaction, the token would leave its head.
+            item("u4", "user", &secret, None),
+            item("a5", "assistant", "noted", proof("blog")),
+            item("a6", "assistant", "before memory was installed", None),
+            item("u5", "user", "nobody answered this", None),
+        ];
+        let lines = nearby(&items, 2, "blog");
+        let said: Vec<_> = lines
+            .iter()
+            .map(|l| (l.role.as_str(), l.text.as_str()))
+            .collect();
+        assert_eq!(said.len(), 5, "{said:?}");
+        assert_eq!(said[0], ("user", "when does the ferry leave?"));
+        assert_eq!(said[1], ("user", "and from where?"));
+        assert_eq!(said[2], ("assistant", "from the pier"));
+        assert!(said[3].1.starts_with("aaa") && !said[3].1.contains("ghp"));
+        assert_eq!(said[4], ("assistant", "noted"));
+        for line in &lines {
+            assert!(line.date.starts_with("2025-10-1"), "{}", line.date);
+            assert!(line.session_id.is_none() && line.entry_id.is_none());
+        }
+        assert!(nearby(&items, 2, "notes").is_empty(), "another bank's line");
+    }
+
+    #[test]
+    fn a_search_says_what_to_do_next_unless_it_did_not_run() {
+        let lines = [spoken(None, "user".into(), 1, "ferry".into())];
+        assert_eq!(hint(SEARCHED, &lines, true), Some(HINT));
+        assert_eq!(hint(SEARCHED, &lines, false), None, "nothing to read there");
+        assert_eq!(hint(SEARCHED, &[], true), Some(EMPTY_HINT));
+        assert_eq!(hint(UNAVAILABLE, &[], true), None);
+    }
+
+    #[test]
+    fn a_long_conversation_keeps_every_user_message_then_the_nearest_replies() {
+        let long = "word ".repeat(400);
+        let mut items = vec![item("u0", "user", "the first thing said", None)];
+        for n in 0..60 {
+            items.push(item(
+                &format!("a{n}"),
+                "assistant",
+                &format!("{n}# {long}"),
+                proof("blog"),
+            ));
+        }
+        items.push(item("u1", "user", "the last thing said", None));
+        items.push(item("end", "assistant", "bye", proof("blog")));
+        let lines = nearby(&items, 30, "blog");
+        // As the agent gets it: short lines count for their role and date too.
+        let sent =
+            |lines: &[ConversationLine]| serde_json::to_string(lines).unwrap().chars().count();
+        let chars = sent(&lines);
+        assert!(
+            chars <= AROUND_CHARS + 100 && chars > AROUND_CHARS - 700,
+            "{chars}"
+        );
+        for text in ["ok".to_string(), "\"\n".repeat(300)] {
+            let items: Vec<_> = (0..2_000)
+                .map(|n| item(&format!("s{n}"), "assistant", &text, proof("blog")))
+                .collect();
+            let chars = sent(&nearby(&items, 0, "blog"));
+            assert!(chars <= AROUND_CHARS + 200, "{chars}");
+        }
+        assert_eq!(lines[0].text, "the first thing said");
+        assert_eq!(lines.last().unwrap().text, "the last thing said");
+        // items[30] is reply 29.
+        assert!(
+            lines.iter().any(|l| l.text.starts_with("29# ")),
+            "{lines:?}"
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.text.starts_with("0# ") || l.text == "bye")
+        );
+        let cut = &lines[1].text;
+        assert!(
+            cut.ends_with('…') && cut.chars().count() == AROUND_LINE_CHARS + 1,
+            "{cut}"
+        );
+        // The line itself stays when the user's own words fill the room.
+        let mut items: Vec<_> = (0..40)
+            .map(|n| item(&format!("u{n}"), "user", &long, None))
+            .collect();
+        items.push(item("the-line", "assistant", "the line", proof("blog")));
+        let lines = nearby(&items, 40, "blog");
+        assert_eq!(lines.last().unwrap().text, "the line");
+    }
+
+    #[tokio::test]
+    async fn only_a_past_conversation_of_the_users_own_can_be_read_around() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path());
+        a_turn("conv-around", "user", "blog");
+        for (meta, yes) in [
+            (
+                json!({ "kind": "user", "metadata": { "fs_scope": {} } }),
+                true,
+            ),
+            (json!({}), true),
+            (json!({ "kind": "e2e" }), false),
+            (json!({ "kind": "automation" }), false),
+            (json!({ "metadata": { "spawned_by": "s" } }), false),
+            (
+                json!({ "forked_from": "c", "metadata": { "spawned_by": "s" } }),
+                false,
+            ),
+        ] {
+            assert_eq!(covered(&meta), yes, "{meta}");
+        }
+        let read = |session_id: Option<&str>, entry_id: Option<&str>, bank: Option<&str>| {
+            let req = ConversationsRequest {
+                query: String::new(),
+                session_id: session_id.map(str::to_string),
+                entry_id: entry_id.map(str::to_string),
+                bank: bank.map(str::to_string),
+                limit: None,
+            };
+            crate::scope::in_turn("s-conv-around", "t-conv-around", conversations(&deps, req))
+        };
+        let own = read(Some("s-conv-around"), Some("e1"), None).await;
+        assert!(
+            matches!(&own, Err(MemoryError::InvalidInput(m)) if m.contains("a line this function returned")),
+            "{own:?}"
+        );
+        // An empty id is an absent one: with both, a search, here of nothing.
+        for (session_id, entry_id) in [
+            (Some("s-conv-past"), None),
+            (None, Some("e1")),
+            (Some("s-conv-past"), Some("")),
+            (Some(""), Some("")),
+        ] {
+            let refused = read(session_id, entry_id, None).await;
+            assert!(
+                matches!(refused, Err(MemoryError::InvalidInput(_))),
+                "{refused:?}"
+            );
+        }
+        let other_bank = read(Some("s-conv-past"), Some("e1"), Some("main")).await;
+        assert!(
+            matches!(other_bank, Err(MemoryError::Forbidden(_))),
+            "{other_bank:?}"
+        );
+        // Offline, session-manager does not answer: no lines, and no hint.
+        let reply = read(Some("s-conv-past"), Some("e1"), None).await.unwrap();
+        assert_eq!(
+            (reply.retrieval.as_str(), reply.lines.len()),
+            (UNAVAILABLE, 0)
+        );
+        assert!(reply.hint.is_none());
     }
 }

@@ -12,7 +12,7 @@ use crate::scrapling::{ops::extract, require_str};
 pub fn op(payload: &Value) -> Result<Value, String> {
     let html = require_str(payload, "html")?;
     let anchor_query = require_str(payload, "anchor")?;
-    let doc = dom::parse(html);
+    let doc = dom::parse(html)?;
     let results = query::css_query(&doc, None, anchor_query)?;
     let Some(first) = results.first() else {
         return Ok(json!({"count": 0, "items": []}));

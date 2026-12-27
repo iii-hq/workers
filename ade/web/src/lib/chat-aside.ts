@@ -1,5 +1,6 @@
 import { unwrapEnvelope } from '@iii-dev/console-ui/format'
 import { createContext, type RefObject, useEffect } from 'react'
+import { CHECKOUT_FLAGS, parseCheckout } from '@/lib/git-worktree'
 import type { IiiClient } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
 import { belongsToEntry } from '@/lib/sessions/entry-mapper'
@@ -336,7 +337,7 @@ export function isDisplayedHere(id: string): boolean {
 /**
  * Keys the harness writes on a spawned session. A fork copies them, and a
  * side chat must not keep them: deleting it would then notify the parent
- * (waking the orchestrator), and its approvals would route to the parent.
+ * (starting a turn of the orchestrator), and its approvals would route to the parent.
  */
 const SPAWN_LINK_KEYS = [
   'parent_session_id',
@@ -892,6 +893,8 @@ export interface GitSummary {
   repo: string | null
   /** The repository's top folder: the key two folders of one repository share. */
   root: string | null
+  /** The main checkout, when the folder is in a linked worktree of it. */
+  worktreeOf: string | null
   /** Each file `git status` lists, with what happened to it. */
   files: GitFileChange[]
 }
@@ -1019,7 +1022,7 @@ export async function readGitSummary(
     git(['status', '--porcelain=v1', '--branch', '--untracked-files=all']),
     git(['diff', 'HEAD', '--numstat']),
     git(['remote', 'get-url', 'origin']),
-    git(['rev-parse', '--show-toplevel']),
+    git(['rev-parse', ...CHECKOUT_FLAGS]),
   ])
   if (status.status !== 'fulfilled' || status.value.exit_code !== 0) return null
   const lines = status.value.stdout.split('\n').filter(Boolean)
@@ -1044,10 +1047,11 @@ export async function readGitSummary(
       remote.status === 'fulfilled' && remote.value.exit_code === 0
         ? parseGithubRemote(remote.value.stdout)
         : null,
-    root:
+    ...parseCheckout(
       top.status === 'fulfilled' && top.value?.exit_code === 0
-        ? top.value.stdout.trim() || null
-        : null,
+        ? top.value.stdout
+        : '',
+    ),
     files,
   }
 }
@@ -1373,7 +1377,7 @@ const imagesByMessage = new WeakMap<Message, Attachment[]>()
 const IMAGE_SCAN_NODES = 400
 
 /**
- * Image blocks a tool returned (`{ type: 'image', data, mime }`, any
+ * Image blocks a call returned (`{ type: 'image', data, mime }`, any
  * `mimeType`/`media_type` spelling) and `data:image/…` strings, as
  * attachments the viewer can show. A bounded walk: outputs can be large.
  */
@@ -1420,7 +1424,7 @@ function outputImages(message: FunctionCallMessage): Attachment[] {
   return found
 }
 
-/** Pictures in the conversation, newest first: attached ones and tool output. */
+/** Pictures in the conversation, newest first: attached ones and function output. */
 export function collectChatImages(messages: readonly Message[]): Attachment[] {
   const images: Attachment[] = []
   for (let index = messages.length - 1; index >= 0; index -= 1) {

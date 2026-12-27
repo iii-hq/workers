@@ -1,6 +1,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { useWorkerLive } from '@iii-dev/console-ui/hooks'
-import { BROWSER_LIFECYCLE_FUNCTION_IDS, type BrowserSessionInfo, listBrowserSessions } from '../lib/browser'
+import { BROWSER_LIFECYCLE_FUNCTION_IDS, type BrowserSessionInfo } from '../lib/browser'
+import { readBrowserSessions } from '../lib/handoffs'
 
 /**
  * Live tab feed for the browser page: `browser::sessions::list`, re-read on
@@ -27,7 +28,7 @@ export function useBrowserSessionsLive(host: Host): BrowserSessionsLive {
   const { data, loading, error, live, refresh } = useWorkerLive({
     iii: host.iii,
     sources: BROWSER_LIFECYCLE_FUNCTION_IDS,
-    fetch: () => listBrowserSessions(host.iii),
+    fetch: () => readBrowserSessions(host.iii),
     handlerId: 'iii::browser-ui::lifecycle',
   })
   return { sessions: data ?? EMPTY, loading, error, live, refresh }

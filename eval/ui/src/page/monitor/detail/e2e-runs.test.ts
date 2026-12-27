@@ -13,7 +13,7 @@ const response = {
       parameters: {
         model: 'deepseek-flash',
         provider: 'deepseek',
-        scenarios: ['tool_contract_recovery', 'timer_wake'],
+        scenarios: ['tool_contract_recovery', 'timer_observer'],
       },
       stack: [{ name: 'harness', observed: '1.8.39', commit: 'cc6b778aa', dirty: false }],
     },
@@ -43,7 +43,7 @@ const response = {
       parameters: {
         model: 'deepseek-flash',
         provider: 'deepseek',
-        scenarios: ['timer_wake', 'tool_contract_recovery'],
+        scenarios: ['timer_observer', 'tool_contract_recovery'],
       },
     },
     { label: 'no id' },
@@ -58,7 +58,7 @@ describe('e2e runs', () => {
     expect(runs.map((run) => run.id)).toEqual(['plan-old', 'plan-new', '5088a537', 'plan-cand'])
     expect(byId('plan-old')).toMatchObject({
       harness: '1.8.39 · cc6b778',
-      scenarios: ['timer_wake', 'tool_contract_recovery'],
+      scenarios: ['timer_observer', 'tool_contract_recovery'],
     })
     expect(byId('plan-new')).toMatchObject({ label: 'Unnamed run', harness: '1.8.42 · f3a49e1 · uncommitted changes' })
     expect(byId('5088a537')).toMatchObject({
@@ -136,7 +136,7 @@ describe('e2e runs', () => {
       'plan-old',
       '1.8.39 · cc6b778',
       'deepseek-flash',
-      'timer_wake',
+      'timer_observer',
       'tool_contract_recovery',
     ])
     const bare = runGroups(runs, null, byId('5088a537'), 'candidate', NOW)[0].options.find(

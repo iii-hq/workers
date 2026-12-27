@@ -241,13 +241,11 @@ fn entry_event(
 mod tests {
     use super::*;
 
-    use serde_json::Value;
-
     use crate::events::recording::RecordingDeliverer;
     use crate::events::{ON_CREATED_FN, ON_MESSAGE_UPDATED_FN, STORE_ON_EVENTS_FN};
     use crate::store::FsStore;
     use crate::store::counting::CountingStore;
-    use crate::types::{AgentMessage, SessionKind, SessionStatus};
+    use crate::types::{AgentMessage, RawJson, SessionKind, SessionStatus};
 
     fn meta(session_id: &str) -> SessionMeta {
         SessionMeta {
@@ -290,7 +288,7 @@ mod tests {
             revision: 0,
             origin: None,
             custom_type: "compaction".to_string(),
-            data: Value::Null,
+            data: RawJson::null(),
         }
     }
 

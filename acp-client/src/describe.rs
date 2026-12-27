@@ -66,6 +66,11 @@ pub fn describe(entry: &AgentEntry, cache: Option<&AgentCache>) -> Value {
     if let Some(detail) = detail {
         answer["detail"] = Value::String(detail);
     }
+    // Its turns get an account of the family (harness-hub W8); a harness
+    // that doesn't know the field ignores it.
+    if let Some(family) = builtin::account_family(BUILTINS, entry) {
+        answer["account_family"] = json!(family);
+    }
     answer
 }
 
@@ -268,7 +273,10 @@ mod tests {
         assert_eq!(sign_in["detail"], "Run `agy login` in the terminal");
         // A sign-in the runtime recorded without a detail still says how.
         let bare = describe(&entry(), Some(&with(ProbeStatus::SignIn, None)));
-        assert_eq!(bare["detail"], "Run `agy login` in the terminal");
+        assert_eq!(
+            bare["detail"],
+            "Sign in from Settings › Harnesses in the ADE (Run `agy login` in the terminal)"
+        );
 
         let failed = describe(&entry(), Some(&with(ProbeStatus::Failed, Some("boom"))));
         assert_eq!(failed["state"], "soon");
@@ -380,6 +388,27 @@ mod tests {
             describe(&entry(), Some(&titled))["description"],
             "OpenCode, over ACP"
         );
+    }
+
+    // Prevents: a Codex conversation that never gets one of its accounts
+    // (harness-hub W8), or an agent of the person's own handed one.
+    #[test]
+    fn only_the_codex_built_in_runs_on_an_account_family() {
+        let codex = AgentEntry {
+            key: "codex".into(),
+            name: "Codex".into(),
+            command: "codex-acp".into(),
+            args: vec![],
+            builtin: true,
+            ..entry()
+        };
+        assert_eq!(describe(&codex, None)["account_family"], "codex");
+        let own = AgentEntry {
+            builtin: false,
+            ..codex
+        };
+        assert!(describe(&own, None).get("account_family").is_none());
+        assert!(describe(&entry(), None).get("account_family").is_none());
     }
 
     #[test]

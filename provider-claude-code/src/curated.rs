@@ -42,6 +42,7 @@ fn fallback_model(base_id: &str, display_name: &str, adaptive: bool) -> Model {
         // Subscription billing: no per-token pricing to enrich with.
         pricing: None,
         speeds: speed_tiers(base_id),
+        inputs: None,
         speech: None,
     }
 }

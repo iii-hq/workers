@@ -1,0 +1,240 @@
+{
+  "description": "The last computer::run of a session: its goal, whether it runs, asks for a text or ended, and how. Its steps are the acts of computer::journal::list with that `run`. Read-only. Cannot be observed: a goal can say what is private.",
+  "function_id": "computer::run::status",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "RunStatusInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Conversation": {
+        "description": "The conversation an act was made for, as the caller's turn carries it.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "RunReport": {
+        "description": "The last run of a session.",
+        "properties": {
+          "answerable": {
+            "description": "computer::run with `answers` still goes on with its inputs.",
+            "type": "boolean"
+          },
+          "app": {
+            "description": "The app it drives.",
+            "type": "string"
+          },
+          "app_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "app_pid": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "asks": {
+            "description": "The field it asks a text for.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "asks_secret": {
+            "description": "That field hides what is typed in it, as its app says or by its name.",
+            "type": "boolean"
+          },
+          "conversation": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Conversation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The conversation it works for. Absent when a person started it."
+          },
+          "ended_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "goal": {
+            "description": "Its first 600 characters; so are the other texts here cut.",
+            "type": "string"
+          },
+          "input_keys": {
+            "description": "The fields it was given a text for. The texts are never told.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "run": {
+            "description": "The run's id (`run` of its acts).",
+            "type": "string"
+          },
+          "stage": {
+            "$ref": "#/definitions/Stage"
+          },
+          "started_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/RunStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How it ended; absent while it runs."
+          }
+        },
+        "required": [
+          "answerable",
+          "app",
+          "asks_secret",
+          "goal",
+          "input_keys",
+          "run",
+          "stage",
+          "started_ms"
+        ],
+        "type": "object"
+      },
+      "RunStatus": {
+        "oneOf": [
+          {
+            "enum": [
+              "max_steps",
+              "deadline"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It goes on without the caller (`background`).",
+            "enum": [
+              "running"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The judge chose DONE and its completion check rated the goal complete in the app. It is the judge's reading, not proof: confirm with computer::find.",
+            "enum": [
+              "done"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The judge found no operation that makes progress, or was not confident enough to act (see `reason`).",
+            "enum": [
+              "blocked"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Actions changed nothing, or the judge repeated one that changed nothing.",
+            "enum": [
+              "stalled"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A field must be typed and no `inputs` entry matches it: set_value it by `needs_text.ref` (or rerun with `inputs`).",
+            "enum": [
+              "needs_text"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The run lost certainty about the app: input from outside it, the session stopped, an action whose effect is unknown, or a failed read (see `reason`). Observe again before acting; the refs in `tree` may be stale.",
+            "enum": [
+              "interrupted"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "No usable judge (not deployed, no provider, failing, or the tree too large for it). Drive with computer::find + computer::act; `tree` is current.",
+            "enum": [
+              "judge_unavailable"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Stage": {
+        "description": "Where a run is.",
+        "oneOf": [
+          {
+            "enum": [
+              "running",
+              "ended"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It stopped at a field no input was given for: somebody has to say.",
+            "enum": [
+              "asking"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "run": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/RunReport"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Absent when nothing ran since the session began."
+      }
+    },
+    "title": "RunStatusOutput",
+    "type": "object"
+  }
+}

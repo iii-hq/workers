@@ -152,7 +152,7 @@ describe('the Claude Code provider screen: Skip permission prompts', () => {
     expect(accountsSection()).toBeNull()
     expect(skipSection()?.textContent).toContain('Skip permission prompts')
     expect(skipSection()?.textContent).toContain(
-      'Claude Code runs with --dangerously-skip-permissions',
+      'Claude Code edits files and runs commands without asking.',
     )
     expect(toggle()?.getAttribute('aria-checked')).toBe('false')
   })

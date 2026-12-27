@@ -21,6 +21,7 @@ use crate::types::event::Usage;
 use crate::types::message::{AgentMessage, AssistantMessage};
 use crate::types::turn::TurnRecord;
 
+use super::ext_turn;
 use super::session_tree::{self, SessionTreeNodeV1};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -415,7 +416,7 @@ struct TraceGroup {
 }
 
 /// Sessions read at once. Each is several round trips (metadata, turn
-/// record, wake bindings, transcript pages); read one after another, a
+/// record, observer bindings, transcript pages); read one after another, a
 /// 176-session tree spent ~21 s on them, most of it between calls rather
 /// than inside them.
 const SESSION_READ_CONCURRENCY: usize = 16;
@@ -429,7 +430,8 @@ struct SessionRead {
     context: Option<ContextSnapshotV1>,
     /// The turn record carried no snapshot: read the durable row at the end.
     read_back: bool,
-    /// The latest turn is terminal and nothing will wake the session.
+    /// The latest turn is terminal and nothing will notify the session. With
+    /// no iii turn record, see [`foreign_settled`].
     settled: bool,
 }
 
@@ -568,13 +570,14 @@ fn read_session(
     timeout_ms: u64,
     session_id: String,
     omit_context: bool,
-    expects_wake: bool,
+    observing: bool,
 ) -> BoxFuture<'_, Result<Option<SessionRead>, HarnessError>> {
     Box::pin(async move {
         let session_id = session_id.as_str();
         // A fork (a side chat) counts the history it copied apart: its
         // source already counted it.
-        let Some(forked_at) = session.existing_forked_at(session_id).await? else {
+        let Some((forked_at, agent_ended)) = session.forked_at_and_agent_ended(session_id).await?
+        else {
             return Ok(None);
         };
         let mut read = SessionRead {
@@ -586,6 +589,8 @@ fn read_session(
         };
         // The turn that was latest, and settled, when the turn record was read.
         let mut settled_turn: Option<String> = None;
+        // The same for a session with no iii turn.
+        let mut foreign: Option<ForeignEnd> = None;
         if let Some(turn) =
             crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout_ms).await?
         {
@@ -593,14 +598,19 @@ fn read_session(
                 session_context(turn.context_snapshot.clone(), omit_context);
             read.context = snapshot;
             read.read_back = read_back;
-            read.settled = terminal_snapshot(&turn, expects_wake);
+            read.settled = terminal_snapshot(&turn, observing);
             if read.settled {
                 settled_turn = Some(turn.turn_id);
             }
+        } else if !observing {
+            // No iii turn. `settled_turn` stays `None`: the usage is never
+            // cached, so an entry written late is still counted.
+            foreign = foreign_settled(deps, session_id, agent_ended).await;
+            read.settled = foreign.is_some();
         }
-        // No turn record: the transcript is durable independently of it. Keep
-        // aggregating it; the answer is partial (`settled` stays false) and the
-        // lifecycle/context data unavailable.
+        // With no iii record, or none at all, the transcript is still durable:
+        // aggregate it. Lifecycle and context data are unavailable then, and
+        // `settled` is what the branch above decided.
         // The counters read only usage, function calls and `is_error`; the
         // `Usage` projection leaves the rest (most of the bytes) behind.
         let cache = usage_cache();
@@ -649,7 +659,7 @@ fn read_session(
                 .await
                 .ok()
                 .flatten()
-                .is_some_and(|turn| same_settled_turn(&turn_id, &turn, expects_wake)),
+                .is_some_and(|turn| same_settled_turn(&turn_id, &turn, observing)),
             None => false,
         };
         cache.remember(
@@ -659,6 +669,17 @@ fn read_session(
             &usage,
             forked.as_ref(),
         );
+        // A turn of another harness that started while the transcript was
+        // read left entries in it: settled only if what settled it still does.
+        if let Some(before) = foreign {
+            let agent_ended = session
+                .forked_at_and_agent_ended(session_id)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|(_, ended)| ended);
+            read.settled = foreign_settled(deps, session_id, agent_ended).await == Some(before);
+        }
         read.usage = usage;
         read.forked = forked;
         Ok(Some(read))
@@ -703,8 +724,8 @@ pub async fn handle(
     let timeout_ms = cfg.session_timeout_ms;
     let omit_context = req.omit_context;
     // The binding store is listed once for the whole tree: asked per session
-    // (`bindings::session_expects_wake`), it was listed again for each one.
-    // Record exists, not `parks_turn`: a claimed wake counts until its record
+    // (`bindings::session_observing`), it was listed again for each one.
+    // Record exists, not `parks_turn`: a claimed observer counts until its record
     // goes, so this never settles earlier than `harness::status` would. It
     // fails closed the same way: an unreadable store counts every session as
     // parked, so the answer is never reported complete.
@@ -713,7 +734,7 @@ pub async fn handle(
         deps.bindings().await.list().await.ok().map(|bindings| {
             bindings
                 .iter()
-                .filter(|binding| crate::bindings::is_armed_wake(binding, now))
+                .filter(|binding| crate::bindings::is_active_observer(binding, now))
                 .map(|binding| binding.owner.session_id.clone())
                 .collect()
         });
@@ -721,7 +742,7 @@ pub async fn handle(
         .sessions
         .iter()
         .map(|node| {
-            let expects_wake = parked
+            let observing = parked
                 .as_ref()
                 .is_none_or(|parked| parked.contains(&node.session_id));
             read_session(
@@ -730,7 +751,7 @@ pub async fn handle(
                 timeout_ms,
                 node.session_id.clone(),
                 omit_context,
-                expects_wake,
+                observing,
             )
         })
         .collect();
@@ -912,17 +933,50 @@ where
     )))
 }
 
-/// Settled: terminal, nothing armed to wake it, and no queued message its
+/// Settled: terminal, no observer to notify it, and no queued message its
 /// finalize drained (`continues`: its reseeded turn replaces it next), the
-/// same two terms as `harness::status`'s `expects_wake`.
-fn terminal_snapshot(turn: &TurnRecord, expects_wake: bool) -> bool {
-    turn.status.is_terminal() && !turn.continues && !expects_wake
+/// same two terms as `harness::status`'s `observing`.
+fn terminal_snapshot(turn: &TurnRecord, observing: bool) -> bool {
+    turn.status.is_terminal() && !turn.continues && !observing
+}
+
+/// What settled a session with no iii turn record: the id of its ended turn
+/// in another harness, or none for one with no such record either.
+type ForeignEnd = Option<String>;
+
+/// Whether a session with no iii turn record is settled, and by what: its
+/// turn in another harness ended, is not held for a retry and left no message
+/// queued (a drain that failed is tried again, and starts a turn). With no
+/// such record either (the sub-agent an agent of another harness started
+/// itself), whether the worker that owns its status wrote that it ended
+/// (`agent_ended`).
+///
+/// Read under the session's lock, which a turn's end holds until the next
+/// queued turn is recorded. Held, or an unreadable record or queue: not
+/// settled. It never waits, because a turn's finalizer reads metrics too; so
+/// two reads at once can find each other's lock, and the next one is right.
+async fn foreign_settled(deps: &Deps, session_id: &str, agent_ended: bool) -> Option<ForeignEnd> {
+    let _guard = deps.locks.try_guard(session_id)?;
+    match ext_turn::get_record(deps, session_id).await {
+        Ok(Some(record)) => {
+            if !record.status.is_terminal() || ext_turn::holds_queue(&record) {
+                return None;
+            }
+            let timeout = deps.cfg().await.session_timeout_ms;
+            let queued = crate::state::list_queued(&deps.iii, session_id, timeout).await;
+            queued
+                .is_ok_and(|queued| queued.is_empty())
+                .then_some(Some(record.turn_id))
+        }
+        Ok(None) => agent_ended.then_some(None),
+        Err(_) => None,
+    }
 }
 
 /// Whether the turn read after a transcript is the settled turn read before
 /// it: same turn, still settled.
-fn same_settled_turn(before: &str, after: &TurnRecord, expects_wake: bool) -> bool {
-    before == after.turn_id && terminal_snapshot(after, expects_wake)
+fn same_settled_turn(before: &str, after: &TurnRecord, observing: bool) -> bool {
+    before == after.turn_id && terminal_snapshot(after, observing)
 }
 
 async fn collect_trace_metrics(
@@ -1932,7 +1986,7 @@ mod tests {
             &turn("t2", TurnStatus::Completed),
             false
         ));
-        // Same turn, resumed by a function result or parked on a wake.
+        // Same turn, resumed by a function result or parked while observing.
         assert!(!same_settled_turn(
             "t1",
             &turn("t1", TurnStatus::AwaitingFunctions),

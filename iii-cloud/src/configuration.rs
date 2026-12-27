@@ -120,6 +120,7 @@ pub fn observe_config_changes(iii: &IIIClient, cell: ConfigCell) {
             "properties": { "ok": { "type": "boolean" } },
         }))
         .description("Internal: reload iii-cloud configuration when it changes.")
+        .observable(false)
         .metadata(json!({ "internal": true })),
     );
 

@@ -56,6 +56,7 @@ import {
   saveRule,
   updateMemory,
 } from './memory-data'
+import { ProviderNotice } from './ProviderNotice'
 import { RecallPanel } from './RecallPanel'
 import { RulesPanel } from './RulesPanel'
 import { useMemoryLive } from './useMemoryLive'
@@ -257,6 +258,7 @@ export function MemoryPage({
         }
         onClose={onRequestClose}
       />
+      <ProviderNotice host={host} />
 
       <div
         className={`mem-ui-body${narrow ? ' narrow' : ''}${panelSide === 'right' ? ' right' : ''}`}

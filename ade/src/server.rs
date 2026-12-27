@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use axum::extract::{FromRef, Path, State};
+use axum::extract::{FromRef, Path, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -74,8 +74,11 @@ pub struct AppState {
     pub namespace: Option<String>,
     pub ui: Option<Arc<UiRegistry>>,
     /// Engine client used by `POST /probe` to resolve the HTTP worker's
-    /// address. `None` in unit tests, which do not mount `/probe`.
+    /// address, and by the `/ws` proxy to find the secrets worker's manager
+    /// token. `None` in unit tests, which do not mount `/probe`.
     pub iii: Option<Arc<IIIClient>>,
+    /// The iii Cloud account behind `/cloud/*`; `None` leaves them unmounted.
+    pub cloud: Option<Arc<crate::cloud::Cloud>>,
 }
 
 impl AppState {
@@ -90,7 +93,14 @@ impl AppState {
             namespace,
             ui,
             iii,
+            cloud: None,
         }
+    }
+
+    /// The same state with the iii Cloud routes on.
+    pub fn with_cloud(mut self, cloud: Arc<crate::cloud::Cloud>) -> Self {
+        self.cloud = Some(cloud);
+        self
     }
 }
 
@@ -100,6 +110,7 @@ impl FromRef<AppState> for proxy::ProxyConfig {
         Self {
             engine_url: state.engine_url.clone(),
             namespace: state.namespace.clone(),
+            iii: state.iii.clone(),
         }
     }
 }
@@ -111,6 +122,7 @@ pub fn router(state: AppState) -> Router {
         .route("/", get(assets::index_handler))
         .route("/manifest.webmanifest", get(assets::manifest_handler))
         .route("/sw.js", get(assets::service_worker_handler))
+        .route("/NOTICE.txt", get(assets::notice_handler))
         .route("/icons/{*path}", get(assets::icon_handler))
         .route("/assets/{*path}", get(assets::asset_handler))
         .route("/runtime", get(runtime_handler))
@@ -132,6 +144,10 @@ pub fn router(state: AppState) -> Router {
             .route("/ui-files/{worker}/{*path}", get(ui_files::ui_file_handler));
     }
 
+    if state.cloud.is_some() {
+        router = router.merge(crate::cloud::routes());
+    }
+
     if state.ui.is_some() {
         router = router
             .route("/ui", get(ui_manifest_handler))
@@ -142,6 +158,11 @@ pub fn router(state: AppState) -> Router {
     router
         .fallback(not_found)
         .with_state(state)
+        // Every route, so a page that re-points its own name at this machine
+        // (DNS rebinding) reaches neither `/probe` nor the sockets.
+        .layer(axum::middleware::from_fn(
+            crate::origin::refuse_unknown_host,
+        ))
         .layer(SetResponseHeaderLayer::if_not_present(
             header::HeaderName::from_static("content-security-policy"),
             HeaderValue::from_static("frame-ancestors 'none'; object-src 'none'; base-uri 'none'"),
@@ -153,6 +174,12 @@ pub fn router(state: AppState) -> Router {
         .layer(SetResponseHeaderLayer::if_not_present(
             header::HeaderName::from_static("referrer-policy"),
             HeaderValue::from_static("no-referrer"),
+        ))
+        // A browser may look up the host of every link on a page before
+        // anyone clicks it; a reply's link could spell out what it knows there.
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::HeaderName::from_static("x-dns-prefetch-control"),
+            HeaderValue::from_static("off"),
         ))
         .layer(SetResponseHeaderLayer::if_not_present(
             header::X_FRAME_OPTIONS,
@@ -191,10 +218,15 @@ async fn runtime_handler(State(state): State<AppState>) -> Response {
     response
 }
 
-/// `Cache-Control` for every injected-UI response: mutable content, so the
-/// HTTP cache must revalidate — the `?v=<hash>` query is what actually
-/// busts the browser's module map.
+/// `Cache-Control` for an injected-UI address whose content can change: the
+/// browser asks every time whether its copy is still the current one.
 const NO_CACHE: &str = "no-cache";
+
+/// `Cache-Control` for `/ui/<path>?v=<hash>` while `<hash>` is the content's
+/// own: that address never means anything else, so the browser keeps the
+/// file and does not ask again. `private`: what workers a console runs is
+/// nothing for a shared cache in front of it.
+const KEEP: &str = "private, max-age=31536000, immutable";
 
 /// `GET /ui` — the manifest JSON (same shape as `ade::ui-manifest`),
 /// curl-friendly debugging.
@@ -215,11 +247,16 @@ async fn ui_manifest_handler(State(state): State<AppState>) -> Response {
 }
 
 /// `GET /ui/*path` — current bytes for a registered asset, from the
-/// in-memory registry. `no-cache` + `ETag: "<hash>"` (304 on
-/// `If-None-Match`).
+/// in-memory registry, with `ETag: "<hash>"` (304 on `If-None-Match`).
+///
+/// Only a request that names the current hash may keep the answer. One that
+/// names another (a tab that has not heard of an update yet) still gets the
+/// current bytes, and keeping those under the old address would pin them to
+/// a hash they do not have.
 async fn ui_asset_handler(
     State(state): State<AppState>,
     Path(path): Path<String>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
     let Some(ui) = &state.ui else {
@@ -229,6 +266,8 @@ async fn ui_asset_handler(
         return (StatusCode::NOT_FOUND, "unknown ui asset").into_response();
     };
     let etag = format!("\"{hash}\"");
+    let names_this_content = query.as_deref().and_then(|q| q.strip_prefix("v=")) == Some(&hash);
+    let cache_control = if names_this_content { KEEP } else { NO_CACHE };
 
     let if_none_match = headers
         .get(header::IF_NONE_MATCH)
@@ -237,7 +276,7 @@ async fn ui_asset_handler(
         return Response::builder()
             .status(StatusCode::NOT_MODIFIED)
             .header(header::ETAG, &etag)
-            .header(header::CACHE_CONTROL, NO_CACHE)
+            .header(header::CACHE_CONTROL, cache_control)
             .body(axum::body::Body::empty())
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
@@ -245,7 +284,7 @@ async fn ui_asset_handler(
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type)
-        .header(header::CACHE_CONTROL, NO_CACHE)
+        .header(header::CACHE_CONTROL, cache_control)
         .header(header::ETAG, etag)
         .body(axum::body::Body::from(content))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
@@ -301,6 +340,40 @@ pub fn bind_host() -> std::net::IpAddr {
         .get()
         .copied()
         .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+}
+
+/// Origins the ADE answers under besides its direct addresses (see
+/// [`crate::origin`]): the stored `console.allowed_origins`, else the seed
+/// file's. Set at boot and replaced on every configuration change.
+static ALLOWED_ORIGINS: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// The seed file's list, kept for a configuration change that clears the
+/// stored one.
+static SEED_ALLOWED_ORIGINS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// Record the seed file's list (once, at boot).
+pub fn set_seed_allowed_origins(origins: Vec<String>) {
+    let _ = SEED_ALLOWED_ORIGINS.set(origins);
+}
+
+/// The seed file's list, else none.
+pub fn seed_allowed_origins() -> Vec<String> {
+    SEED_ALLOWED_ORIGINS.get().cloned().unwrap_or_default()
+}
+
+/// Replace the list the next request is checked against.
+pub fn set_allowed_origins(origins: Vec<String>) {
+    *ALLOWED_ORIGINS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = origins;
+}
+
+/// The current list.
+pub fn allowed_origins() -> Vec<String> {
+    ALLOWED_ORIGINS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 /// Highest port tried when the requested `http_port` is in use
@@ -509,6 +582,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_ui_asset_is_kept_only_under_its_own_hash() {
+        let (state, ui) = state_with_ui();
+        let cache_control = async |uri: String, headers: &[(&str, &str)]| {
+            let response = get_response(router(state.clone()), &uri, headers).await;
+            let value = response.headers().get(header::CACHE_CONTROL).unwrap();
+            (response.status(), value.to_str().unwrap().to_string())
+        };
+        crate::ui_assets::test_support::insert_script(&ui, "state/page.js", "export {}", "t1");
+        let old = crate::ui_assets::content_hash("export {}");
+        let kept = "private, max-age=31536000, immutable".to_string();
+
+        assert_eq!(
+            cache_control(format!("/ui/state/page.js?v={old}"), &[]).await,
+            (StatusCode::OK, kept.clone())
+        );
+        // A copy an earlier release told the browser to recheck: this time
+        // it is told to keep it.
+        assert_eq!(
+            cache_control(
+                format!("/ui/state/page.js?v={old}"),
+                &[("if-none-match", &format!("\"{old}\""))]
+            )
+            .await,
+            (StatusCode::NOT_MODIFIED, kept.clone())
+        );
+
+        // The worker is updated: its old address answers with the new bytes,
+        // which no browser may keep under the old hash.
+        crate::ui_assets::test_support::insert_script(&ui, "state/page.js", "export { a }", "t2");
+        let new = crate::ui_assets::content_hash("export { a }");
+        for query in [
+            String::new(),
+            "?v=".to_string(),
+            format!("?v={old}"),
+            format!("?v={new}0"),
+            format!("?v={old}&v={new}"),
+        ] {
+            assert_eq!(
+                cache_control(format!("/ui/state/page.js{query}"), &[]).await,
+                (StatusCode::OK, "no-cache".to_string()),
+                "{query}"
+            );
+        }
+        assert_eq!(
+            cache_control(format!("/ui/state/page.js?v={new}"), &[]).await,
+            (StatusCode::OK, kept)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rebound_host_name_gets_no_route() {
+        let state = AppState::new(Arc::new("ws://127.0.0.1:1".to_string()), None, None, None);
+        for path in ["/", "/runtime", "/ws", "/probe", "/nope"] {
+            let response = get_response(
+                router(state.clone()),
+                path,
+                &[("host", "attacker.example:3113")],
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+        }
+        let response = get_response(
+            router(state.clone()),
+            "/runtime",
+            &[("host", "127.0.0.1:3113")],
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = get_response(router(state), "/runtime", &[("host", "localhost:3113")]).await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
     async fn ui_unknown_asset_404s() {
         let (state, _ui) = state_with_ui();
         let response = get_response(router(state), "/ui/nope/missing.js", &[]).await;
@@ -528,6 +674,22 @@ mod tests {
         assert_eq!(v["disabled"], serde_json::json!(false));
         assert_eq!(v["assets"][0]["path"], "state/page.js");
         assert_eq!(v["assets"][0]["kind"], "script");
+    }
+
+    #[tokio::test]
+    async fn the_third_party_notices_are_served() {
+        let state = AppState::new(Arc::new("ws://127.0.0.1:1".to_string()), None, None, None);
+        let notice = get_response(router(state), "/NOTICE.txt", &[]).await;
+        assert_eq!(notice.status(), StatusCode::OK);
+        assert!(
+            notice
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("text/plain")
+        );
     }
 
     #[tokio::test]
@@ -671,6 +833,10 @@ mod tests {
             assert_eq!(
                 response.headers().get("referrer-policy"),
                 Some(&HeaderValue::from_static("no-referrer"))
+            );
+            assert_eq!(
+                response.headers().get("x-dns-prefetch-control"),
+                Some(&HeaderValue::from_static("off"))
             );
             assert_eq!(
                 response.headers().get("cross-origin-resource-policy"),

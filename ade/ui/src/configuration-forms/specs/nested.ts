@@ -136,7 +136,7 @@ export const nestedWorkerSpecs: readonly WorkerConfigurationSpec[] = [
   {
     id: 'session-manager',
     title: 'Session manager',
-    description: 'Where chats are stored.',
+    description: 'Where chats are stored, and how much memory reading them may use.',
     sections: [
       {
         title: 'Storage',
@@ -146,7 +146,15 @@ export const nestedWorkerSpecs: readonly WorkerConfigurationSpec[] = [
               'fs',
               'Filesystem',
               { name: 'fs', config: {} },
-              [text('config.data_dir', 'Data directory', 'Holds one JSONL file per chat.')],
+              [
+                text('config.data_dir', 'Data directory', 'Holds one JSONL file per chat.'),
+                number(
+                  'config.index_cache_mb',
+                  'Index cache (MiB)',
+                  'Memory for knowing where each message sits in its file. Messages themselves are read from the file. Past this, the least recently used chats are read again when next opened. Unset is 64.',
+                  { min: 0, optional: true, placeholder: '64' },
+                ),
+              ],
               'Stores chats on this machine.',
             ),
             variantOption(
@@ -163,6 +171,23 @@ export const nestedWorkerSpecs: readonly WorkerConfigurationSpec[] = [
         ],
       },
       {
+        title: 'Limits',
+        fields: [
+          number(
+            'search_cache_mb',
+            'Search cache (MiB)',
+            'Memory for the text that chat search keeps. If all chats do not fit, each search rebuilds the rest and gets much slower. Unset is 64.',
+            { min: 0, optional: true, placeholder: '64' },
+          ),
+          number(
+            'max_attachment_bytes',
+            'Largest attachment (bytes)',
+            'Largest file one upload may attach. Unset is 52428800 (50 MiB).',
+            { min: 1, optional: true, placeholder: '52428800' },
+          ),
+        ],
+      },
+      {
         title: 'Pagination',
         fields: [
           number('default_list_limit', 'Default list limit', undefined, { min: 1 }),
@@ -173,8 +198,11 @@ export const nestedWorkerSpecs: readonly WorkerConfigurationSpec[] = [
     expectedFields: [
       'adapter.name',
       'adapter.config.data_dir',
+      'adapter.config.index_cache_mb',
       'adapter.config.url',
       'adapter.config.timeout_ms',
+      'search_cache_mb',
+      'max_attachment_bytes',
       'default_list_limit',
       'max_list_limit',
     ],

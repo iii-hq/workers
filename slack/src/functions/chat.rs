@@ -49,6 +49,10 @@ pub struct UpdateReq {
 pub struct DeleteReq {
     pub channel: String,
     pub ts: String,
+    /// Slack's own `chat.delete` parameter, passed through unchanged (to choose
+    /// the token, use `use_user_token`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_user: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]

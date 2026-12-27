@@ -1,9 +1,54 @@
 {
-  "description": "Review a pull request: approve, request changes, or comment. gh requires body for request-changes and comment reviews.",
+  "description": "Review a pull request: approve, request changes, or comment. gh requires body for request-changes and comment reviews. comments puts comments on lines of the diff and sends them with the review as one; with them a comment review needs no body. commit_sha is the commit that was read: an approval or a request for changes then fails with head_moved when a newer one arrived, and nothing is sent.",
   "function_id": "github::pr::review",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "LineComment": {
+        "description": "A comment on lines of a pull request's diff.",
+        "properties": {
+          "body": {
+            "description": "Comment body (markdown).",
+            "type": "string"
+          },
+          "line": {
+            "description": "Its line, in the new file (or in the old one, with `side: LEFT`). It has to be in the diff.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "path": {
+            "description": "File the comment is on.",
+            "type": "string"
+          },
+          "side": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Side"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`RIGHT` for the new file (default), `LEFT` for the old one."
+          },
+          "start_line": {
+            "description": "First line, for a comment on several.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "body",
+          "line",
+          "path"
+        ],
+        "type": "object"
+      },
       "ReviewEvent": {
         "description": "Review event.",
         "enum": [
@@ -12,11 +57,36 @@
           "comment"
         ],
         "type": "string"
+      },
+      "Side": {
+        "description": "Which file of a diff.",
+        "enum": [
+          "LEFT",
+          "RIGHT"
+        ],
+        "type": "string"
       }
     },
     "properties": {
       "body": {
         "description": "Review body (gh requires it for request-changes and comment).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "comments": {
+        "description": "Comments on lines of the diff, sent with the review as one.",
+        "items": {
+          "$ref": "#/definitions/LineComment"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "commit_sha": {
+        "description": "The commit that was read, by its whole id (default: the newest one). `approve` and `request-changes` fail with the code `head_moved` when a newer one arrived, and nothing is sent. A `comment` stays on this one.",
         "type": [
           "string",
           "null"
@@ -53,13 +123,25 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "description": "Trimmed stdout of a mutating gh command (gh prints the created/updated URL or a confirmation line; some commands print nothing).",
     "properties": {
+      "note": {
+        "description": "What gh warned about although it ended well, e.g. \"Pull request acme/shop#482 was already merged\".",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "output": {
         "description": "gh's stdout, trimmed.",
         "type": "string"
+      },
+      "unchanged": {
+        "description": "True when this call changed nothing, since it was so already: `note` says what. A comment sent with it is not on GitHub.",
+        "type": "boolean"
       }
     },
     "required": [
-      "output"
+      "output",
+      "unchanged"
     ],
     "title": "TextResponse",
     "type": "object"

@@ -21,25 +21,35 @@ use tokio_postgres::{Client, GenericClient, NoTls, Row};
 
 pub struct PgDb {
     client: Mutex<Client>,
+    schema: String,
 }
 
 impl PgDb {
     pub async fn connect(url: &str) -> Self {
+        Self::over(url, format!("t_{}", uuid::Uuid::now_v7().simple())).await
+    }
+
+    /// Another connection to the same store.
+    pub async fn beside(&self, url: &str) -> Self {
+        Self::over(url, self.schema.clone()).await
+    }
+
+    async fn over(url: &str, schema: String) -> Self {
         let (client, connection) = tokio_postgres::connect(url, NoTls)
             .await
             .expect("connect to SENTINEL_TEST_POSTGRES_URL");
         tokio::spawn(async move {
             let _ = connection.await;
         });
-        let schema = format!("t_{}", uuid::Uuid::now_v7().simple());
         client
             .batch_execute(&format!(
-                "CREATE SCHEMA {schema}; SET search_path TO {schema}"
+                "CREATE SCHEMA IF NOT EXISTS {schema}; SET search_path TO {schema}"
             ))
             .await
             .expect("a schema of its own");
         Self {
             client: Mutex::new(client),
+            schema,
         }
     }
 }

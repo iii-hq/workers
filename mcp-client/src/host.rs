@@ -58,6 +58,9 @@ pub enum EventKind {
 
 #[async_trait::async_trait]
 pub trait Host: Send + Sync + 'static {
+    async fn manual_config(&self) -> Result<crate::config::RawConfig, String> {
+        Err("no configuration source".into())
+    }
     /// Panics when `def.id` is already registered, as the SDK does:
     /// unregister the old one first.
     fn register(&self, def: &FunctionDef, handler: Handler) -> Box<dyn Registration>;
@@ -154,6 +157,9 @@ impl EngineHost {
 
 #[async_trait::async_trait]
 impl Host for EngineHost {
+    async fn manual_config(&self) -> Result<crate::config::RawConfig, String> {
+        crate::configuration::fetch_config(&self.iii).await
+    }
     fn register(&self, def: &FunctionDef, handler: Handler) -> Box<dyn Registration> {
         let function = RegisterFunction::new_async(move |input: Value| {
             let call = handler(input);

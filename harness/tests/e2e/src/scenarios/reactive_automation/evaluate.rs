@@ -45,8 +45,8 @@ pub(super) fn score(evidence: &Evidence, names: &ScenarioNames) -> ObjectiveEval
                     .is_some_and(|reaction| reaction < first_spawn)
                 && evidence
                     .watch
-                    .completion_wake
-                    .is_some_and(|wake| wake < first_spawn)
+                    .completion_observer
+                    .is_some_and(|observer| observer < first_spawn)
         });
 
     let all_tables_exist = [
@@ -104,9 +104,9 @@ pub(super) fn score(evidence: &Evidence, names: &ScenarioNames) -> ObjectiveEval
             && report.finalizer_session_id.as_deref() == Some(names.finalizer_session.as_str())
     });
     let aggregate_reaction_proven = evidence.aggregate_deliveries == EXPECTED_ORDERS as usize;
-    let finalizer_completed = evidence.completion_wake_delivered
-        && evidence.report_wake_before_finalizer
-        && evidence.report_wake_delivered
+    let finalizer_completed = evidence.completion_notification_delivered
+        && evidence.report_observer_before_finalizer
+        && evidence.report_notification_delivered
         && evidence.finalizer_spawn_count == 1
         && evidence.finalizer_in_tree
         && evidence.finalizer_wrote_report
@@ -117,7 +117,7 @@ pub(super) fn score(evidence: &Evidence, names: &ScenarioNames) -> ObjectiveEval
     let orchestration_passed = watch_before_writers
         && watch_documented
         && aggregate_reaction_proven
-        && evidence.completion_wake_delivered;
+        && evidence.completion_notification_delivered;
     let finalization_passed = evidence.reports.len() == 1
         && report_identity_matches
         && report_checks_pass
@@ -142,22 +142,22 @@ pub(super) fn score(evidence: &Evidence, names: &ScenarioNames) -> ObjectiveEval
             format!(
                 "watch_before_writers={watch_before_writers}, \
                  watch_documented={watch_documented}, \
-                 aggregate_deliveries={}, completion_wake={}",
-                evidence.aggregate_deliveries, evidence.completion_wake_delivered
+                 aggregate_deliveries={}, completion_observer={}",
+                evidence.aggregate_deliveries, evidence.completion_notification_delivered
             ),
         ),
         FINALIZATION_CLEANUP.full_or_zero(
             finalization_passed,
             format!(
                 "report_rows={}, report_identity={report_identity_matches}, \
-                 report_checks={report_checks_pass}, completion_wake={}, \
-                 report_watch_before_finalizer={}, report_wake={}, finalizer_spawns={}, \
+                 report_checks={report_checks_pass}, completion_observer={}, \
+                 report_watch_before_finalizer={}, report_observer={}, finalizer_spawns={}, \
                  finalizer_in_tree={}, finalizer_wrote_report={}, root_wrote_report={}, \
                  active_run_observers={}",
                 evidence.reports.len(),
-                evidence.completion_wake_delivered,
-                evidence.report_wake_before_finalizer,
-                evidence.report_wake_delivered,
+                evidence.completion_notification_delivered,
+                evidence.report_observer_before_finalizer,
+                evidence.report_notification_delivered,
                 evidence.finalizer_spawn_count,
                 evidence.finalizer_in_tree,
                 evidence.finalizer_wrote_report,

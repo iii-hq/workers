@@ -69,6 +69,9 @@ else:
     failed = True
 p.write_text(json.dumps(s))
 if failed:
+    if '--include' in sys.argv and s.get('fail_status'):
+        print(f"HTTP/2.0 {s['fail_status']} Error\r\n\r\n")
+        print(json.dumps({'message': 'Resource not accessible by integration'}))
     sys.exit(1)
 if '--include' in sys.argv:
     print('HTTP/2.0 200 OK')

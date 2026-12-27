@@ -1,6 +1,9 @@
 /**
  * A `harness::observe` row reads in iii's words: "Observing <function>" —
- * never the agent's own "Arming the wake …" prose, and never "tools".
+ * never the agent's own free prose, and never "tools".
+ *
+ * The "Arming the wake …" / "Re-arming wakes …" descriptions below are
+ * intentional fixtures of legacy model output: the title must normalise them.
  */
 
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -78,7 +81,7 @@ describe('observe row title', () => {
     expect(out).not.toMatch(/\barming\b/i)
   })
 
-  it('reads the intent out of the agent prose', () => {
+  it('normalises the intent out of legacy and free agent prose', () => {
     const intent = (description?: string, input: unknown = {}) =>
       observeRowTitle(input, description)
     expect(intent('Arming the wake for round 2 wave 1 results')).toEqual({

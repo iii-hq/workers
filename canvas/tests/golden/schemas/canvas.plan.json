@@ -1,0 +1,154 @@
+{
+  "description": "Says which screens you are about to draw or to change, so that the person sees what is coming and how far you are: a new one is an outline at its size and in its section, one that is drawn keeps its picture until you draw it again. What you draw without naming it here counts all the same.",
+  "function_id": "canvas::plan",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "BoardPlan": {
+        "additionalProperties": false,
+        "description": "A screen to come.",
+        "properties": {
+          "board": {
+            "description": "Its id, and its file's name: \"payment\" is `boards/payment.html`. Small letters, digits and hyphens.",
+            "type": "string"
+          },
+          "h": {
+            "default": null,
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "section": {
+            "default": null,
+            "description": "The title of its group: \"When it goes wrong\". Made when there is none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "default": null,
+            "description": "What a person calls it. Missing: made from the id.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "w": {
+            "default": null,
+            "description": "Points. Missing: a phone, 390 by 844. A screen that is drawn keeps the size it has, whatever is said here.",
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "board"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "boards": {
+        "description": "The screens you will draw or change now, in the order you will. One that is drawn already is shown as going to change, and keeps its picture until you draw it again. What you planned before in this round stays.",
+        "items": {
+          "$ref": "#/definitions/BoardPlan"
+        },
+        "type": "array"
+      },
+      "canvas_id": {
+        "type": "string"
+      },
+      "session_id": {
+        "default": null,
+        "description": "Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "boards",
+      "canvas_id"
+    ],
+    "title": "PlanRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Placed": {
+        "description": "Where a screen stands.",
+        "properties": {
+          "board": {
+            "type": "string"
+          },
+          "drawn": {
+            "type": "boolean"
+          },
+          "h": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "section": {
+            "description": "The title of its section, as the person reads it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "w": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "x": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "y": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "board",
+          "drawn",
+          "h",
+          "title",
+          "w",
+          "x",
+          "y"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "boards": {
+        "items": {
+          "$ref": "#/definitions/Placed"
+        },
+        "type": "array"
+      },
+      "round": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "boards",
+      "round"
+    ],
+    "title": "PlanResponse",
+    "type": "object"
+  }
+}

@@ -1,9 +1,109 @@
 {
-  "description": "Tell the person which problems you start on: call it before each group of fixes with the problem ids or codes (a code stands for every open problem of it) and a short plain note. Clears itself when those problems leave a newer check or the hand-off ends.",
+  "description": "Tell the person which problems you start on: call it before each group of fixes with the problem ids or codes (a code stands for every open problem of it) and a short plain note. Clears itself when those problems leave a newer check or the hand-off ends. `measure`: what you measured, as numbers (at most 8 series of 240 points): the person sees it drawn. With `choices` labelled like the options of your open `harness::ask`, picking one answers it.",
   "function_id": "iii-cloud::handoff::progress",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "additionalProperties": false,
+    "definitions": {
+      "Measure": {
+        "additionalProperties": false,
+        "description": "`iii-cloud::handoff::progress`'s `measure`. Its words are the agent's: show them as text.",
+        "properties": {
+          "choices": {
+            "description": "The same measurement under each choice. While you ask the person with `harness::ask`, give each choice the label of its option: picking one is the answer.",
+            "items": {
+              "$ref": "#/definitions/MeasureChoice"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "description": "The value it should stay under, or reach.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "series": {
+            "description": "At most 8, of at most 240 points each.",
+            "items": {
+              "$ref": "#/definitions/MeasureSeries"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "unit": {
+            "description": "What the numbers are of (`ms`, `orders a second`).",
+            "type": "string"
+          },
+          "x": {
+            "description": "A label for each point.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "series",
+          "title",
+          "unit"
+        ],
+        "type": "object"
+      },
+      "MeasureChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "series": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "series"
+        ],
+        "type": "object"
+      },
+      "MeasureSeries": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "points": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "points"
+        ],
+        "type": "object"
+      }
+    },
     "description": "`iii-cloud::handoff::progress` input: the agent says what it starts on.",
     "properties": {
       "handoff_id": {
@@ -14,6 +114,17 @@
           "null"
         ]
       },
+      "measure": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Measure"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "What you measured, as numbers: the person sees the line, and each choice. It replaces the one before."
+      },
       "note": {
         "default": null,
         "type": [
@@ -22,16 +133,14 @@
         ]
       },
       "working_on": {
-        "description": "Problem ids, or codes (a code stands for every open problem of that code).",
+        "default": [],
+        "description": "Problem ids, or codes (a code stands for every open problem of that code). Empty when it is about none.",
         "items": {
           "type": "string"
         },
         "type": "array"
       }
     },
-    "required": [
-      "working_on"
-    ],
     "title": "HandoffProgressRequest",
     "type": "object"
   },

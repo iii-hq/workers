@@ -1,0 +1,94 @@
+{
+  "function_id": "harness::accounts::pins",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "harness": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "PinsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Pin": {
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "harness": {
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/definitions/PinnedTarget"
+          }
+        },
+        "required": [
+          "account",
+          "harness",
+          "target"
+        ],
+        "type": "object"
+      },
+      "PinnedKind": {
+        "enum": [
+          "project",
+          "window"
+        ],
+        "type": "string"
+      },
+      "PinnedTarget": {
+        "properties": {
+          "folder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "The project id or the pane id.",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/definitions/PinnedKind"
+          },
+          "name": {
+            "type": "string"
+          },
+          "session": {
+            "description": "A window's tmux session.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "name"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "pins": {
+        "items": {
+          "$ref": "#/definitions/Pin"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "pins"
+    ],
+    "title": "PinsResponse",
+    "type": "object"
+  }
+}

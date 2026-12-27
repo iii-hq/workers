@@ -1,11 +1,19 @@
 {
-  "description": "Identify the machine and user behind a Tailscale IP. Keys and endpoints are omitted.",
+  "description": "Identify the machine and user behind a Tailscale IP. With `capability`, also return what the tailnet policy grants that machine on this node under that app capability. Keys, endpoints and every other capability are omitted.",
   "function_id": "tailscale::whois",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "capability": {
+        "default": null,
+        "description": "App capability name, such as `example.com/cap/app`: also return its grants.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "ip": {
-        "description": "Tailscale IPv4 or IPv6 address, optionally with `:port`.",
+        "description": "Tailscale IPv4 or IPv6 address, optionally with `:port`; or the loopback `ip:port` of an open TCP Serve connection (Tailscale 1.106.2+).",
         "type": "string"
       }
     },
@@ -24,6 +32,14 @@
           "type": "string"
         },
         "type": "array"
+      },
+      "capability_grants": {
+        "description": "With `capability`: the values the tailnet policy grants that machine for it on this node. Empty when it grants none; null when no capability was asked for.",
+        "items": true,
+        "type": [
+          "array",
+          "null"
+        ]
       },
       "node_id": {
         "description": "Stable node id.",

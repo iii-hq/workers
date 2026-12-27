@@ -84,7 +84,24 @@ describe('harness::switch', () => {
       message: `handler error: ${JSON.stringify(body)}`,
     })
     const sentence =
-      'This chat has observers that would wake it: wake. Remove them, then switch.'
+      'This chat has observers that would notify it: deploy finished. Remove them, then switch.'
+    call.mockRejectedValueOnce(
+      refusal({
+        code: 'switch_refused',
+        message: sentence,
+        reason: 'observing',
+        session_id: 's-1',
+        from: 'codex',
+        to: 'claude-code',
+      }),
+    )
+    expect(await realBackend.switchHarness?.('s-1', 'claude-code')).toEqual({
+      status: 'refused',
+      code: 'switch_refused',
+      message: sentence,
+    })
+    // A harness built before the observer rename sends the legacy reason
+    // `armed_wake`; the refusal reads the same.
     call.mockRejectedValueOnce(
       refusal({
         code: 'switch_refused',

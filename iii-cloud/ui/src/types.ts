@@ -20,8 +20,15 @@ export type Status = {
    * Deploy refuses it (`SOURCE_CHANGED`) until the next check. Absent from older workers: false.
    */
   check_stale?: boolean
+  /**
+   * A value reached iii cloud for the latest check's environment after it ran: iii cloud's plan reads another set of
+   * names now, so Deploy refuses the check (`VALUES_CHANGED`) until the next one. Absent from older workers: false.
+   */
+  check_values_changed?: boolean
   /** Every kept check in short, of every environment, newest first; the whole record is `iii-cloud::check::get {id}`. */
   checks?: CheckSummary[]
+  /** The scoped findings at the start of this fix, even after the agent checks again. */
+  check_baseline?: (BriefProblem & { id: string })[]
   /** What is wrong with the selection itself: `PROJECT_DELETED`, `ENVIRONMENT_DELETED`. */
   problems?: WorkerError[]
   secrets: SecretRequest[] // open first, then the latest 20 resolved
@@ -43,6 +50,8 @@ export type Status = {
   auto_fix?: boolean
   /** The worktree's compose files for the app file picker; `choosable` false says why in `issue`. */
   compose_files?: ComposeFile[]
+  /** The ids of the worker's functions a screen may use: one that isn't here has no button. An older worker sends none. */
+  can?: string[]
   /** The same for `candidate`'s folder (an add-project step), also when iii cloud already has the repository. */
   candidate_compose_files?: ComposeFile[]
   /** Folders and cloud projects used before, newest first: never the current one, nor a folder that is gone. */
@@ -59,6 +68,8 @@ export type Status = {
       and environment, newest first, each with `environment_id`, `path` and `cloud_project_id`. `agent` stays the
       selected environment's. */
   agents?: AgentRun[]
+  /** Every hand-off that may act on production now, of every project, and the ones that were let to in the last 24 hours. */
+  production?: InProduction[]
   /** The last refresh could not reach iii cloud: `refreshed_at` is when it last answered, not now. */
   refresh_error?: WorkerError | null
   /** The selected project's folder is gone from disk. The project in use is never in `recent_projects`, so this is where "Folder not found" comes from. Absent: it exists. */
@@ -237,8 +248,10 @@ export type Problem = {
   variable?: string | null
 }
 
-/** `iii-cloud::check`'s request. `from_page`: the person asked for it on this page (the worker wakes a waiting agent only for such a check). */
+/** `iii-cloud::check`'s request. `from_page`: the person asked for it on this page (the worker notifies a waiting agent only for such a check). */
 export type CheckRequest = {
+  /** Refuse the check if the selected environment changed since the caller read it. */
+  expected_environment_id?: string
   run?: boolean
   push?: boolean
   manifest?: string | null
@@ -357,6 +370,16 @@ export type SecretRequest = {
   state: 'waiting' | 'set' | 'left_empty' | 'noted' | 'failed'
   cloud: 'set' | 'skipped' | 'failed' | null
   local: 'set' | 'skipped' | null
+  /** Why `local` is `skipped` (absent on records made before the worker kept it). */
+  local_skipped?:
+    | 'not_read'
+    | 'tracked'
+    | 'no_repository'
+    | 'multi_line'
+    | 'cloud_failed'
+    | 'write_failed'
+    | 'copied'
+    | 'vault'
   asked_at: string
   resolved_at: string | null
   error: WorkerError | null
@@ -412,6 +435,8 @@ export type Deploy = {
   failure?: DeployFailure | null
   /** The check this worker deployed; null for a deployment made elsewhere. */
   check_id?: string | null
+  /** A `.env` couldn't be read, so a value of it may be in the lines: which. An event has no lines then. */
+  unhidden?: string
 }
 
 export type DeployFailure = {
@@ -431,7 +456,44 @@ export type DeployFailure = {
 
 export type Diagnosis = { cause: string; next_step: string; evidence: string[] }
 
-export type ChangeKind = 'connection' | 'project' | 'check' | 'run' | 'secret' | 'deploy' | 'agent' | 'alerts'
+export type ChangeKind =
+  | 'connection'
+  | 'project'
+  | 'check'
+  | 'run'
+  | 'secret'
+  | 'deploy'
+  | 'agent'
+  | 'alerts'
+  | 'production'
+
+/** Which of the person's screens a connection says it is. Any program can say so: it is what is known, not a proof. */
+export type ScreenKind = 'web' | 'android' | 'apple' | 'computer'
+/** Who said how far an agent goes, and when. */
+export type Given = {
+  at: string
+  reach: Reach
+  by: string
+  screen?: ScreenKind
+  /** That connection opened after the hand-off began: the person's phone, a page loaded again, or somebody else. */
+  new_connection?: boolean
+  /** Said on the device that started the hand-off. Absent: the start said nothing of its device. */
+  known_device?: boolean
+}
+/** A hand-off that may act on production, or was let to in the last 24 hours (`now` false). */
+export type InProduction = {
+  handoff_id: string
+  /** Part of it may be a log line: shown as text. */
+  title: string
+  environment_id: string
+  environment?: string | null
+  cloud_project_id?: string | null
+  project?: string | null
+  session_id?: string | null
+  now: boolean
+  given: Given
+}
+export type Production = { handoffs: InProduction[] }
 
 /** What iii cloud says while the person works elsewhere (`iii-cloud::alerts`): one per event that needs a look. */
 export type AlertKind = 'failed' | 'needs_action' | 'engine_restarting' | 'engine_down' | 'crashloop'
@@ -459,7 +521,7 @@ export type ChangeEvent = {
   id: string
   terminal: boolean
   summary: string
-  record: Connection | Project | Check | Run | SecretRequest | Deploy | AgentRun | Alerts
+  record: Connection | Project | Check | Run | SecretRequest | Deploy | AgentRun | Alerts | Production
   /** Grows with every event: events can arrive out of order, and an older one than a record's last is dropped. */
   rev?: number
 }
@@ -484,7 +546,7 @@ export type AgentRun = {
   kind?: HandoffKind
   /** A short plain line about what it is doing. */
   note?: string | null
-  /** What it waits for when `state` is `waiting` (a wake it armed): "the run here to end". */
+  /** What it waits for when `state` is `waiting` (it is observing): "the run here to end". */
   waiting_for?: string | null
   /** The items this hand-off covers (`Problem.id`s, `local_run`); empty or absent: all of them. */
   problem_ids?: string[]
@@ -505,9 +567,35 @@ export type AgentRun = {
   path?: string
   /** The iii cloud project the hand-off is for (in `Status.agents`). */
   cloud_project_id?: string | null
+  /** What the person authorized now: a question (`ask`, `investigate`) pauses a fix until they say to go on. */
+  intent?: Intent
+  /** Where the person was when they last talked to it (never the log lines). */
+  context?: ChatContext | null
 }
 
-export type HandoffKind = 'ready' | 'deploy_fix' | 'pull_request' | 'import' | 'auto'
+/** `ask` explains from what is known, `investigate` reads code and logs too, `fix` changes the chosen scope. The worker
+    enforces it (the turn's function policy, its own checks and continues), never the prompt. */
+export type Intent = 'ask' | 'investigate' | 'fix'
+export type ChatPlace = 'overview' | 'check' | 'deployment' | 'logs' | 'settings' | 'secrets'
+/** Where the person is when they talk to the agent: references the worker resolves from its own records, never a value. */
+export type ChatContext = {
+  place: ChatPlace
+  check_id?: string
+  /** A problem of that check (`Problem.id`), or `local_run`. */
+  problem_id?: string
+  stage?: string
+  deployment_id?: string
+  worker?: string
+  since?: string
+  until?: string
+  /** Log lines the person selected: sent once, quoted, cut and redacted by the worker; never kept. */
+  excerpt?: string[]
+  /** Settings: the setting. Secrets & variables: the name. */
+  name?: string
+}
+
+/** `ask`: a question about the environment, read-only; a fix the person authorizes turns it into `ready` or `deploy_fix`. */
+export type HandoffKind = 'ready' | 'deploy_fix' | 'live_fix' | 'pull_request' | 'import' | 'auto' | 'ask'
 /** What the person chose for an automatic hand-off: `test` (just see the deploy work) or `production` (production-ready). */
 export type AutoMode = 'test' | 'production'
 /** How the agent had the worker fill a name (`iii-cloud::auto::fill`). */
@@ -534,6 +622,24 @@ export type HandoffResult = {
   /** With `reused`: the agent has a real question open; nothing was sent, the person answers it first. */
   asks?: boolean
   session_id?: string | null
+  /** How far it goes. Absent when nobody said. */
+  reach?: Reach
+  /** With `production`: what to know before leaving the agent alone. */
+  reach_note?: string
+  /** `production` was asked for, and it goes as far as `reach` until this page sends this back (`sendBack`). */
+  confirm?: string
+}
+
+/** How far an agent may go: it reads, it works in its own copy, or it acts on production too. */
+export type Reach = 'look' | 'prepare' | 'production'
+
+export type ReachResult = {
+  handoff_id: string
+  /** How far it goes now. With `confirm`, as before. */
+  reach: Reach
+  told: boolean
+  note?: string
+  confirm?: string
 }
 
 export type BriefProblem = {
@@ -617,6 +723,8 @@ export type Values = {
   /** `api_key`: an API key can't write values. `role`: production's values take Owner or Admin. */
   save: 'ok' | 'api_key' | 'role'
   items: ValueItem[]
+  /** Env files that are a pipe (1Password's) and were not opened, for nobody asked for this read. */
+  unopened?: string[]
 }
 
 export type ValueItem = {
@@ -647,6 +755,8 @@ export type ValueItem = {
   skipped?: boolean
   /** The agent had the worker fill it (test mode): until the person saves their own value, it is not a real one. */
   filled_by_agent?: AutoHow | null
+  /** `secret://NAME` or `env://NAME` when a container reads it through the `secrets` worker: iii cloud gives the value to that worker's vault, with the containers as its readers. */
+  vault?: string | null
 }
 
 export type Suggestion =
@@ -852,17 +962,23 @@ export type Proposal = {
 export type FeedLine = { id: string; role: 'agent' | 'person' | 'tool'; text: string; path?: string }
 
 /** A question of the agent's that is open, with its choices; `recommended` is the agent's own preference. */
-export type FeedAsk = {
-  question_id: string
+export type FeedQuestion = {
+  /** Its answer names it (`AskAnswer.header`). */
+  header?: string
   question: string
   choices: { label: string; description?: string; recommended: boolean }[]
-  /** One question, one pick: the mini chat can answer it; any other is answered in the chat. */
-  answerable: boolean
-  /** The ask's other questions, read-only: an ask with more than one question is answered in the chat. */
-  more?: { question: string; choices: { label: string; description?: string; recommended: boolean }[] }[]
+  /** Takes several picks. */
+  multi_select?: boolean
 }
+/** An open ask: its first question, then the others, answered together (`iii-cloud::agent::answer` `answers`). */
+export type FeedAsk = FeedQuestion & { question_id: string; more?: FeedQuestion[] }
+/** One question's answer: one pick, several picks, own words, or skipped. */
+export type AskAnswer = { header: string; choice?: string; choices?: string[]; other?: string; skipped?: boolean }
 
 export type AgentFeed = { session_id: string | null; lines: FeedLine[]; asks: FeedAsk[] }
+/** `iii-cloud::agent::send` / `::answer`: the chat, and for a send what the worker let the turn do. */
+/** `note` (`handoff::bind`): this chat can't act on production, so the hand-off prepares only. */
+export type AgentSent = { session_id: string; intent?: Intent; note?: string }
 
 // ---- Cloud data layer (`cloudData.ts`) ------------------------------------------------------------------------
 // Shapes of cloud-v1.yaml for the cloud-look screens (Projects, Overview, Deployments, Logs, Machines, Resources,

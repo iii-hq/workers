@@ -108,7 +108,14 @@ export function Overview({
     }
   }
 
-  const liveWordsFact = (
+  const liveWordsFact = stt.live_service ? (
+    <Fact
+      label="Live words"
+      hint={`${stt.live_service} writes them while you speak, and charges for the sound it hears. Setup turns them off.`}
+    >
+      <span className="voice-row-value">{stt.live_service}</span>
+    </Fact>
+  ) : (
     <Fact
       label="Live words"
       hint={<>Shows words as you speak and decides where a sentence ends; it always runs on this machine.</>}
@@ -199,8 +206,7 @@ export function Overview({
               label="Model"
               hint={
                 <>
-                  Audio goes to the provider that serves this model; its key lives in the router's Settings. While you
-                  dictate, live words stay local and each finished sentence is re-decoded by this model.
+                  Audio goes to the provider that serves this model; its key lives in the router's Settings.
                 </>
               }
             >

@@ -8,6 +8,9 @@ use anyhow::Result;
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
+use tracing::Level;
+use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::prelude::*;
 
 use iii_ui_runtime::events::{self, EventPump};
 use iii_ui_runtime::functions;
@@ -42,11 +45,43 @@ fn worker_metadata() -> WorkerMetadata {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+/// Turns off the payloads iii-sdk records on every handler's span (`iii.invocation.input` and
+/// `iii.invocation.output`): what the person types in a worker's screen comes in through `ui-runtime::post`, what the
+/// screen shows goes out through `ui-runtime::on-vm-event`, and the engine's trace store would keep both. Always,
+/// whatever the environment says.
+///
+/// # Safety
+/// The entire process must be single-threaded.
+unsafe fn disable_trace_payloads() {
+    // SAFETY: the caller guarantees the process is single-threaded.
+    unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
+}
+
+/// Logs what `RUST_LOG` asks for, `info` without it, but for the WebSocket library's `trace`: whole messages, with what
+/// the person types in them.
+fn init_logs() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    let no_messages =
+        filter_fn(|m| *m.level() != Level::TRACE || !m.target().starts_with("tungstenite"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .finish()
+        .with(no_messages)
+        .init();
+}
+
+fn main() -> Result<()> {
+    // SAFETY: runs first in main, before the runtime or any other thread.
+    unsafe { disable_trace_payloads() };
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> Result<()> {
+    init_logs();
 
     let cli = Cli::parse();
     let iii = Arc::new(register_worker(

@@ -1,0 +1,73 @@
+{
+  "description": "Open a pull request that undoes a merged one. Nothing changes in the base branch until that one is merged. Returns its URL.",
+  "function_id": "github::pr::revert",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "body": {
+        "description": "Its body (markdown).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "draft": {
+        "description": "Open it as a draft.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "number": {
+        "description": "Number of the merged pull request.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "repo": {
+        "description": "Target repository, \"owner/name\".",
+        "type": "string"
+      },
+      "title": {
+        "description": "Title of the new pull request (GitHub's default: Revert \"…\").",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "number",
+      "repo"
+    ],
+    "title": "RevertRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "Trimmed stdout of a mutating gh command (gh prints the created/updated URL or a confirmation line; some commands print nothing).",
+    "properties": {
+      "note": {
+        "description": "What gh warned about although it ended well, e.g. \"Pull request acme/shop#482 was already merged\".",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "output": {
+        "description": "gh's stdout, trimmed.",
+        "type": "string"
+      },
+      "unchanged": {
+        "description": "True when this call changed nothing, since it was so already: `note` says what. A comment sent with it is not on GitHub.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "output",
+      "unchanged"
+    ],
+    "title": "TextResponse",
+    "type": "object"
+  }
+}

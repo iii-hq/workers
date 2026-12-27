@@ -23,7 +23,7 @@ because both serve the same queues.
 
 - A topic event must be processed reliably by a subscribed function.
 - A failed consumer should retry automatically before the message lands in DLQ.
-- You need to inspect, redrive, or discard dead-lettered messages.
+- You need to inspect, redrive, repair, or discard dead-lettered messages.
 - Local or single-instance durable queues are enough, using in-memory storage
   for development or file-backed storage for restart survival.
 
@@ -49,8 +49,12 @@ because both serve the same queues.
 
 ## Functions
 
-- `iii::durable::publish`: publish a JSON payload to a queue/topic. Input accepts
-  `{ "queue": "...", "data": ... }` and also accepts `topic` as an alias.
+The `data` of a job is nested at most 122 levels deep (arrays and objects).
+
+- `iii::durable::publish`: publish a JSON payload to the listeners of a topic.
+  Input accepts `{ "topic": "...", "data": ... }` and also accepts `queue` as an
+  alias. A named queue is no topic and is refused: call the function itself with
+  `CallAction.Enqueue({ queue })`.
 - `iii::queue::redrive`: move all DLQ messages for a queue back to the main
   queue. Input accepts `queue` or `topic`.
 - `iii::queue::redrive_message`: move one DLQ message back by `message_id`.
@@ -60,6 +64,34 @@ because both serve the same queues.
   `dlq_depth` for one topic.
 - `engine::queue::dlq_topics`: list DLQ topics with message counts.
 - `engine::queue::dlq_messages`: browse DLQ messages with `offset` and `limit`.
+- `queue::overview`: every queue at once, with what waits, runs and gave up, its
+  rules, its counts of the last 5 minutes (10 s apart, counted while the worker
+  runs), and `can`, what the running adapter is able to tell and do. Read this
+  first.
+- `queue::dead`: messages that gave up in one `topic` or `queue`, with the
+  error of each try, `sent_at` and `failed_at` (`offset`, `limit`). Ask with `payloads: false` first: errors and times are often
+  enough, and what a call answers stays in the engine's traces.
+- `queue::find`: the same of the ones in `message_ids`, wherever they are in the
+  list. One in `gone` is not there; one in `not_found_yet` (RabbitMQ, with very
+  many) may be: ask again with a larger `max_ms`.
+- `queue::waiting`: messages in line or between tries in one `queue`
+  (`message_ids` to look for some). Payloads only with `payloads: true`.
+- `queue::redrive-message`: put one message back by `message_id`. Use it before
+  `queue::redrive`, which puts back every one of them: when one goes through,
+  the rest are likely to.
+- `queue::redrive-messages`: put up to 300 back by `message_ids`. Its answer
+  says which went (`redriven`) and which were not there (`gone`).
+- `queue::replace`: put one message back with some values changed, in one step,
+  when what is inside is what fails: `changes: [{ "path": ["to"], "value": "…" }]`.
+  Only where `can.replace` is true.
+- `queue::discard`, `queue::discard-messages`: delete one, or up to 300, for
+  good.
+- `queue::publish`: `iii::durable::publish` under this worker's own name, for its
+  screens. An agent is refused both. Wait for its answer: when the caller leaves
+  before, the message may not be stored. A program that can't wait uses
+  `iii::durable::publish`.
+- `queue::topics`, `queue::stats`, `queue::define`: the names, one queue's
+  numbers and rules, and changing those rules.
 - `queue::on-message`: one call per message for each subscriber of a topic.
   Observe it with args `{ topic, max_retries?, backoff_ms?, queue_config?, group? }`;
   the target receives the published data and its result acks the message.

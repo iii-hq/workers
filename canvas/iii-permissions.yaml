@@ -1,0 +1,53 @@
+# Agent permissions for the canvas worker.
+version: 1
+
+rules:
+  # A person decides these: what is deleted for good, the engine's settings,
+  # and which agent has a canvas.
+  - '!canvas::delete'
+  - '!canvas::settings'
+  - '!canvas::hand'
+  # What a person wrote and hasn't sent is theirs to change and to send.
+  - '!canvas::notes::edit'
+  - '!canvas::notes::remove'
+  - '!canvas::notes::send'
+  # The iii app's plumbing, and the reload of the settings.
+  - '!canvas::native-ui'
+  - '!canvas::file'
+  - '!canvas::pictures'
+  - '!canvas::on-config-change'
+  # canvas::on-notes and canvas::on-change have no rule: a deny would keep
+  # agents from observing them too, and they carry nothing to hide. A call,
+  # which would make an event up, asks.
+  # canvas::export: no rule, on purpose. It writes files on the engine's
+  # machine, where the call says: each call waits for a person's yes.
+  # canvas::notes::add: no rule, on purpose. A note is a person's word, and an
+  # agent acts on it: each call waits for a person's yes.
+  # In the mode `full` nothing waits but what the gate's `always_ask` lists: to
+  # hold both there too, add them to it.
+  # Drawing is what a canvas is for: a round keeps what was there before.
+  - canvas::create
+  - canvas::list
+  - canvas::get
+  - canvas::update
+  - canvas::find
+  - canvas::plan
+  - canvas::board::write
+  - canvas::board::edit
+  - canvas::board::read
+  - canvas::board::place
+  - canvas::board::remove
+  - canvas::look
+  - canvas::check
+  - canvas::rounds::start
+  - canvas::rounds::finish
+  - canvas::rounds::list
+  - canvas::rounds::get
+  - canvas::rounds::bring-back
+  - canvas::notes::list
+  - canvas::notes::read
+  - canvas::notes::answer
+  - canvas::notes::wait
+  - canvas::agreed::read
+  - canvas::agreed::write
+  - canvas::agents

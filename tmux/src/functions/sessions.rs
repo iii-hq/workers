@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::accounts::ClaudeLaunchInput;
+use super::codex_launch::CodexLaunchInput;
 use super::{Ctx, FunctionSpec, KilledOutput, register_fn, spec};
 use crate::tmux_cli::{
     HOLD, SEP, format_literal, resolve_cwd, unescape_separators, validate_command, validate_name,
@@ -14,7 +15,7 @@ pub const CREATE: &str = "tmux::sessions::create";
 pub const RENAME: &str = "tmux::sessions::rename";
 pub const KILL: &str = "tmux::sessions::kill";
 
-const CREATE_DESC: &str = "Create a detached tmux session (starting the tmux server if needed). Optional name, working directory (default $HOME), first window name and a shell command to run instead of the default shell. With remain_on_exit, the pane stays once its program ends, dead, for tmux::panes::respawn to restart it.";
+const CREATE_DESC: &str = "Create a detached tmux session (starting the tmux server if needed). Optional name, working directory (default $HOME), first window name and a shell command to run instead of the default shell. With remain_on_exit, the pane stays once its program ends, dead, for tmux::panes::respawn to restart it. With `claude`, Claude Code starts in it on the account tmux::windows::create would choose, with the same error when the harness does not say which; with `codex`, Codex, as tmux::windows::create starts it.";
 const RENAME_DESC: &str = "Rename a tmux session.";
 const KILL_DESC: &str = "Kill a tmux session and every program running in its windows.";
 
@@ -38,6 +39,9 @@ pub struct CreateSessionInput {
     /// Start Claude Code on an account in the first window instead of `command` (not both): the worker builds the command (returned as `runs`) and marks the pane with its account.
     #[serde(default)]
     pub claude: Option<ClaudeLaunchInput>,
+    /// Start Codex on one of its accounts in the first window instead of `command` or `claude` (one of them), as tmux::windows::create does.
+    #[serde(default)]
+    pub codex: Option<CodexLaunchInput>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -52,7 +56,7 @@ pub struct CreatedSession {
     pub window_index: u32,
     /// First pane id.
     pub pane_id: String,
-    /// With `claude`: the exact command the pane runs.
+    /// With `claude` or `codex`: the exact command the pane runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs: Option<String>,
 }
@@ -129,9 +133,17 @@ pub async fn create(ctx: &Ctx, input: CreateSessionInput) -> Result<CreatedSessi
         None => resolve_cwd("~").unwrap_or_else(|_| "/".to_string()),
     };
     args.extend(["-c".into(), format_literal(&cwd)]);
-    let launch =
-        super::accounts::plan(ctx, input.claude.as_ref(), input.command.as_deref()).await?;
-    if launch.is_some() {
+    let others = input.command.is_some() || input.claude.is_some();
+    let codex =
+        super::codex_launch::plan(ctx, input.codex.as_ref(), others, Some(cwd.clone())).await?;
+    let launch = match codex {
+        Some(_) => None,
+        None => {
+            let command = input.command.as_deref();
+            super::accounts::plan(ctx, input.claude.as_ref(), command, Some(cwd)).await?
+        }
+    };
+    if launch.is_some() || codex.is_some() {
         args.extend(["--".into(), HOLD.to_string()]);
     } else if let Some(command) = input.command.as_deref() {
         validate_command(command)?;
@@ -141,6 +153,20 @@ pub async fn create(ctx: &Ctx, input: CreateSessionInput) -> Result<CreatedSessi
         )?;
         let first = if input.remain_on_exit { HOLD } else { command };
         args.extend(["--".into(), first.to_string()]);
+    }
+    if let Some(codex) = codex {
+        let (output, runs) = super::codex_launch::create_with_codex(
+            &tmux,
+            args,
+            codex,
+            input.remain_on_exit,
+            |output| parse_created(output).map(|created| created.pane_id),
+        )
+        .await?;
+        ctx.monitor.poke();
+        let mut created = parse_created(&output)?;
+        created.runs = Some(runs);
+        return Ok(created);
     }
     if let Some((launch, gate)) = launch {
         let (output, runs) = super::accounts::create_with_claude(

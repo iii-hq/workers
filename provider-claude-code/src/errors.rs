@@ -67,13 +67,15 @@ fn is_context_overflow_message(message: &str) -> bool {
         || m.contains("context length")
 }
 
-/// The `claude` CLI renews its own token when it runs; this provider never does.
-pub const SIGN_IN_EXPIRED: &str =
-    "Your Claude Code sign-in has expired. Run `claude` once to renew it, then try again.";
+/// The sign-in this provider read without the tmux worker (the vault, or
+/// `~/.claude`) expired; this provider never renews it. Claude Code's
+/// sign-ins are managed from the apps' Claude Code accounts, which need the
+/// tmux worker: never a `claude` or `/login` to run.
+pub const SIGN_IN_EXPIRED: &str = "Your Claude Code sign-in has expired. Claude Code's sign-ins are managed from Claude Code accounts in the iii app or the ADE, which need the tmux worker on this engine: sign the account in again there, then try again.";
 
-/// Anthropic turned the OAuth token down (revoked, replaced, or corrupted).
-pub const SIGN_IN_REJECTED: &str =
-    "Claude Code rejected the current sign-in. Run `claude` and /login, then try again.";
+/// Anthropic turned the OAuth token down (revoked, replaced, or corrupted),
+/// on the sign-in read without the tmux worker.
+pub const SIGN_IN_REJECTED: &str = "Claude Code rejected the current sign-in. Claude Code's sign-ins are managed from Claude Code accounts in the iii app or the ADE, which need the tmux worker on this engine: sign the account in again there, then try again.";
 
 /// Anthropic accepted the token but refused this request (403): signing in
 /// again does not change that.
@@ -123,6 +125,24 @@ pub fn upstream_unavailable(message: impl Into<String>) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Prevents: a sign-in this provider read without tmux sending the
+    // person to Claude Code's own `/login` instead of the apps' accounts.
+    #[test]
+    fn the_sign_in_errors_point_to_the_accounts_never_to_claude() {
+        let not_configured = crate::config::ConfigError::NotConfigured.to_string();
+        for message in [SIGN_IN_EXPIRED, SIGN_IN_REJECTED, not_configured.as_str()] {
+            assert!(
+                message.contains("Claude Code accounts in the iii app or the ADE"),
+                "{message}"
+            );
+            assert!(message.contains("tmux worker"), "{message}");
+            assert!(
+                !message.contains("/login") && !message.contains("`claude`"),
+                "{message}"
+            );
+        }
+    }
 
     #[test]
     fn status_codes_map_to_the_shared_taxonomy() {

@@ -20,6 +20,7 @@ use futures::{SinkExt, StreamExt};
 use serde_json::{Map, Value};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 pub const REMOTE_DEBUGGING_PIPE_ARG: &str = "--remote-debugging-pipe";
 pub const MAX_CDP_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
@@ -127,6 +128,9 @@ enum WriterCommand {
 #[derive(Default)]
 struct ProcessState {
     child: Option<Child>,
+    /// The child leads a process group of its own, which ends with it.
+    #[cfg(unix)]
+    leads_group: bool,
     status: Option<ExitStatus>,
 }
 
@@ -162,6 +166,16 @@ impl Inner {
         let Some(mut child) = process.child.take() else {
             return;
         };
+        // Before the wait: until then the group's id is nobody else's, also
+        // when the browser went by itself and left the others behind.
+        #[cfg(unix)]
+        if process.leads_group {
+            // SAFETY: plain libc call on the group of a child this client
+            // spawned as its leader and has not waited on.
+            unsafe {
+                libc::kill(-(child.id() as i32), libc::SIGKILL);
+            }
+        }
         let status = match child.try_wait() {
             Ok(Some(status)) => Some(status),
             Ok(None) => child.kill().and_then(|()| child.wait()).ok(),
@@ -260,7 +274,19 @@ impl CdpClient {
         R: Read + Send + 'static,
         W: Write + Send + 'static,
     {
-        let (inner, writer_rx) = new_inner(child);
+        let process = ProcessState {
+            child,
+            ..ProcessState::default()
+        };
+        Self::from_process(reader, writer, process)
+    }
+
+    fn from_process<R, W>(reader: R, writer: W, process: ProcessState) -> Result<Self, CdpError>
+    where
+        R: Read + Send + 'static,
+        W: Write + Send + 'static,
+    {
+        let (inner, writer_rx) = new_inner(process);
 
         let writer_inner = Arc::downgrade(&inner);
         let writer_thread = thread::Builder::new()
@@ -293,43 +319,25 @@ impl CdpClient {
     /// `CommandExt::pre_exec` has no removal API, so `command` is single-use
     /// after this call, including when spawning fails.
     pub fn launch_pipe(command: &mut Command) -> Result<Self, CdpError> {
-        use std::fs::File;
-        use std::os::fd::AsRawFd;
+        let (reader, writer, child) = spawn_pipe(command)?;
+        Self::from_pipe(reader, writer, Some(child))
+    }
+
+    /// [`Self::launch_pipe`] in a process group of its own, and the group's
+    /// id: however the browser ends, its other processes end with it.
+    #[cfg(unix)]
+    pub fn launch_pipe_group(command: &mut Command) -> Result<(Self, i32), CdpError> {
         use std::os::unix::process::CommandExt;
 
-        let (child_commands, parent_commands) = pipe_cloexec()?;
-        let (parent_events, child_events) = pipe_cloexec()?;
-        let child_commands = dup_cloexec(child_commands.as_raw_fd())?;
-        let child_events = dup_cloexec(child_events.as_raw_fd())?;
-        let command_fd = child_commands.as_raw_fd();
-        let event_fd = child_events.as_raw_fd();
-
-        if !command
-            .get_args()
-            .any(|argument| argument == REMOTE_DEBUGGING_PIPE_ARG)
-        {
-            command.arg(REMOTE_DEBUGGING_PIPE_ARG);
-        }
-        // SAFETY: the closure calls only async-signal-safe libc functions and
-        // captures raw integers. Both sources are duplicated above fd 4, so
-        // mapping one cannot clobber the other.
-        unsafe {
-            command.pre_exec(move || {
-                if libc::dup2(command_fd, 3) == -1 || libc::dup2(event_fd, 4) == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-
-        let child = command
-            .spawn()
-            .map_err(|error| CdpError::Transport(format!("launching Chrome: {error}")))?;
-        drop(child_commands);
-        drop(child_events);
-        let reader = File::from(parent_events);
-        let writer = File::from(parent_commands);
-        Self::from_pipe(reader, writer, Some(child))
+        command.process_group(0);
+        let (reader, writer, child) = spawn_pipe(command)?;
+        let group = child.id() as i32;
+        let process = ProcessState {
+            child: Some(child),
+            leads_group: true,
+            status: None,
+        };
+        Ok((Self::from_process(reader, writer, process)?, group))
     }
 
     #[cfg(not(unix))]
@@ -346,10 +354,15 @@ impl CdpClient {
                 "cdp_url must use ws:// or wss://, got '{url}'"
             )));
         }
-        let (socket, _) = tokio_tungstenite::connect_async(url)
+        // As much as the pipe takes, in one frame too: so Chromium sends a
+        // picture, and 16 MiB is the most a frame has otherwise.
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(MAX_CDP_MESSAGE_BYTES))
+            .max_frame_size(Some(MAX_CDP_MESSAGE_BYTES));
+        let (socket, _) = tokio_tungstenite::connect_async_with_config(url, Some(config), false)
             .await
             .map_err(|error| CdpError::Transport(format!("connecting cdp_url '{url}': {error}")))?;
-        let (inner, writer_rx) = new_inner(None);
+        let (inner, writer_rx) = new_inner(ProcessState::default());
         let task_inner = Arc::downgrade(&inner);
         let task = tokio::spawn(websocket_loop(socket, writer_rx, task_inner));
         *lock(&inner.websocket_task) = Some(task);
@@ -461,6 +474,11 @@ impl CdpClient {
         lock(&self.inner.process).status
     }
 
+    /// The pid of the browser this client launched, until it is reaped.
+    pub fn process_id(&self) -> Option<u32> {
+        lock(&self.inner.process).child.as_ref().map(Child::id)
+    }
+
     #[cfg(test)]
     pub fn pending_count(&self) -> usize {
         lock(&self.inner.pending).len()
@@ -555,7 +573,51 @@ impl Drop for CdpCommand {
     }
 }
 
-fn new_inner(child: Option<Child>) -> (Arc<Inner>, mpsc::UnboundedReceiver<WriterCommand>) {
+/// Chrome with its CDP on fd3/fd4: what it says, what it hears, and itself.
+#[cfg(unix)]
+fn spawn_pipe(command: &mut Command) -> Result<(std::fs::File, std::fs::File, Child), CdpError> {
+    use std::fs::File;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+
+    let (child_commands, parent_commands) = pipe_cloexec()?;
+    let (parent_events, child_events) = pipe_cloexec()?;
+    let child_commands = dup_cloexec(child_commands.as_raw_fd())?;
+    let child_events = dup_cloexec(child_events.as_raw_fd())?;
+    let command_fd = child_commands.as_raw_fd();
+    let event_fd = child_events.as_raw_fd();
+
+    if !command
+        .get_args()
+        .any(|argument| argument == REMOTE_DEBUGGING_PIPE_ARG)
+    {
+        command.arg(REMOTE_DEBUGGING_PIPE_ARG);
+    }
+    // SAFETY: the closure calls only async-signal-safe libc functions and
+    // captures raw integers. Both sources are duplicated above fd 4, so
+    // mapping one cannot clobber the other.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::dup2(command_fd, 3) == -1 || libc::dup2(event_fd, 4) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+
+    let child = command
+        .spawn()
+        .map_err(|error| CdpError::Transport(format!("launching Chrome: {error}")))?;
+    drop(child_commands);
+    drop(child_events);
+    Ok((
+        File::from(parent_events),
+        File::from(parent_commands),
+        child,
+    ))
+}
+
+fn new_inner(process: ProcessState) -> (Arc<Inner>, mpsc::UnboundedReceiver<WriterCommand>) {
     let (writer_tx, writer_rx) = mpsc::unbounded_channel();
     // Sized for bursty pages: every session's events share this channel, and
     // an overflow only costs the laggard skipped events (recv treats Lagged
@@ -572,10 +634,7 @@ fn new_inner(child: Option<Child>) -> (Arc<Inner>, mpsc::UnboundedReceiver<Write
         writer_thread: Mutex::new(None),
         reader_thread: Mutex::new(None),
         websocket_task: Mutex::new(None),
-        process: Mutex::new(ProcessState {
-            child,
-            status: None,
-        }),
+        process: Mutex::new(process),
     });
     (inner, writer_rx)
 }
@@ -724,6 +783,10 @@ fn reader_loop<R: Read>(reader: R, inner: Weak<Inner>) {
 struct NulFrames<R> {
     reader: R,
     pending: Vec<u8>,
+    /// How much of `pending` is known to hold no NUL. A picture is tens of
+    /// megabytes in one frame: looking from its start after each read would
+    /// take minutes.
+    searched: usize,
 }
 
 impl<R: Read> NulFrames<R> {
@@ -731,12 +794,16 @@ impl<R: Read> NulFrames<R> {
         Self {
             reader,
             pending: Vec::new(),
+            searched: 0,
         }
     }
 
     fn next(&mut self) -> Result<Option<Vec<u8>>, CdpError> {
         loop {
-            if let Some(end) = self.pending.iter().position(|byte| *byte == 0) {
+            let unseen = self.pending[self.searched..]
+                .iter()
+                .position(|byte| *byte == 0);
+            if let Some(end) = unseen.map(|at| self.searched + at) {
                 if end > MAX_CDP_MESSAGE_BYTES {
                     return Err(CdpError::InvalidMessage(format!(
                         "CDP message exceeds {MAX_CDP_MESSAGE_BYTES} bytes"
@@ -745,14 +812,16 @@ impl<R: Read> NulFrames<R> {
                 let mut remainder = self.pending.split_off(end + 1);
                 std::mem::swap(&mut remainder, &mut self.pending);
                 remainder.pop();
+                self.searched = 0;
                 return Ok(Some(remainder));
             }
+            self.searched = self.pending.len();
             if self.pending.len() > MAX_CDP_MESSAGE_BYTES {
                 return Err(CdpError::InvalidMessage(format!(
                     "CDP message exceeds {MAX_CDP_MESSAGE_BYTES} bytes"
                 )));
             }
-            let mut buffer = [0; 8192];
+            let mut buffer = [0; 65536];
             match self.reader.read(&mut buffer) {
                 Ok(0) if self.pending.is_empty() => return Ok(None),
                 Ok(0) => {
@@ -839,4 +908,59 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Gives what it holds a few bytes at a time, as a pipe may.
+    struct Drip(Vec<u8>, usize);
+
+    impl Read for Drip {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let count = self.1.min(buffer.len()).min(self.0.len());
+            buffer[..count].copy_from_slice(&self.0[..count]);
+            self.0.drain(..count);
+            Ok(count)
+        }
+    }
+
+    #[test]
+    fn frames_come_whole_however_the_pipe_cuts_them() {
+        for step in 1..12 {
+            let mut frames = NulFrames::new(Drip(b"one\0\0three\0fourth\0".to_vec(), step));
+            for expected in ["one", "", "three", "fourth"] {
+                let frame = frames.next().unwrap().expect("a frame");
+                assert_eq!(frame, expected.as_bytes(), "{step} bytes at a time");
+            }
+            assert!(frames.next().unwrap().is_none());
+        }
+        let mut cut = NulFrames::new(Drip(b"one\0tw".to_vec(), 3));
+        assert_eq!(cut.next().unwrap().as_deref(), Some(&b"one"[..]));
+        assert!(cut.next().is_err());
+    }
+
+    /// A picture is one frame of tens of megabytes, which a pipe gives 64 KiB
+    /// at a time.
+    #[test]
+    fn a_frame_of_a_picture_is_read_in_a_moment() {
+        struct Picture(usize);
+        impl Read for Picture {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                let count = buffer.len().min(4096).min(self.0);
+                buffer[..count].fill(b'x');
+                self.0 -= count;
+                if self.0 == 0 {
+                    buffer[count - 1] = 0;
+                }
+                Ok(count)
+            }
+        }
+        let size = 48 << 20;
+        let from = std::time::Instant::now();
+        let frame = NulFrames::new(Picture(size)).next().unwrap().unwrap();
+        assert_eq!(frame.len(), size - 1);
+        assert!(from.elapsed().as_secs() < 20, "{:?}", from.elapsed());
+    }
 }

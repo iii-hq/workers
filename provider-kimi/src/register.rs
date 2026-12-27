@@ -33,6 +33,7 @@ pub fn declaration() -> ProviderDeclaration {
         }),
         config_schema: None, // the router's default {api_key, api_url, max_tokens}
         supports_model_listing: Some(true),
+        supports_voice_listing: None,
         // Starting point for callers that name no model: the current
         // mid-range model first, then its predecessors (router picks the
         // first one the live catalog holds).
@@ -41,6 +42,7 @@ pub fn declaration() -> ProviderDeclaration {
         default_thinking_level: None,
         context_overflow_hint: None,
         credential_optional: None,
+        locality: None,
         // No static slice: GET /v1/models is the source of truth, and a
         // refresh fires right after registration (see declare_and_refresh),
         // so the catalog fills from the API within seconds of boot.
@@ -124,7 +126,7 @@ pub async fn declare_and_refresh(iii: IIIClient, http: reqwest::Client) {
 pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     // Streaming uses no total timeout (the router owns stream budgets);
     // connect failures surface fast.
-    let http = reqwest::Client::builder()
+    let http = llm_router::provider_scaffold::http::client_builder()
         .connect_timeout(Duration::from_secs(10))
         .build()
         .expect("reqwest client");
@@ -135,9 +137,11 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
 
     iii.register_function(
         surface::STREAM_ID,
-        typed_async_with_bad_request(
+        llm_router::provider_scaffold::registration::typed_async_with_inputs(
             make_stream(iii.clone(), http.clone(), aborts.clone()),
             invalid_request_from_serde,
+            invalid_request_from_serde,
+            &[],
         )
         .description(surface::STREAM_DESC),
     );
@@ -159,10 +163,18 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     let http_count = http.clone();
     iii.register_function(
         surface::COUNT_TOKENS_ID,
-        RegisterFunction::new_async(move |req: crate::count_tokens::CountTokensRequest| {
-            let (iii, http) = (iii_count.clone(), http_count.clone());
-            async move { crate::count_tokens::handle(&iii, &http, req).await }
-        })
+        llm_router::provider_scaffold::registration::typed_async_with_inputs(
+            move |req: crate::count_tokens::CountTokensRequest| {
+                let (iii, http) = (iii_count.clone(), http_count.clone());
+                async move { crate::count_tokens::handle(&iii, &http, req).await }
+            },
+            llm_router::provider_scaffold::registration::sdk_decode_error,
+            |e| crate::errors::invalid_request(format!("bad CountTokensRequest: {e}")),
+            &[],
+        )
+        .response_format(llm_router::provider_scaffold::registration::schema_of::<
+            crate::count_tokens::CountTokensResponse,
+        >())
         .description(surface::COUNT_TOKENS_DESC)
         .metadata(json!({ "internal": true })),
     );

@@ -17,14 +17,18 @@ export const composerPillClass =
 
 export function ComposerPill({
   className,
+  tone,
   type = 'button',
   ...props
-}: ComponentProps<'button'>) {
+}: ComponentProps<'button'> & {
+  /** `alert`: what the pill names did not happen (a refused change). */
+  tone?: 'alert'
+}) {
   return (
     <button
       type={type}
       data-slot="composer-pill"
-      className={cn(composerPillClass, className)}
+      className={cn(composerPillClass, tone && 'text-alert', className)}
       {...props}
     />
   )

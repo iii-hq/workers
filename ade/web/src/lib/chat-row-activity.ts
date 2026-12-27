@@ -26,7 +26,7 @@ export type RowActivity =
   | 'stopping'
   /** Done: the agent asked a question and waits on the reader. */
   | 'question'
-  /** Done: a live observer will wake it. */
+  /** Done: a live observer will notify it. */
   | 'observer'
   /** The last turn failed. */
   | 'error'
@@ -42,7 +42,11 @@ export type RowActivity =
 /** The harness's live phases (`harness/src/session_status.rs`, `turn_loop.rs`). */
 function workingActivity(reason: string | undefined): RowActivity {
   if (!reason) return 'thinking'
-  if (reason === 'running tools') return 'functions'
+  // `running tools` is the harness's current wording; `running functions`
+  // is accepted ahead of the harness adopting it.
+  if (reason === 'running functions' || reason === 'running tools') {
+    return 'functions'
+  }
   if (reason === 'waiting for pending calls') return 'pending'
   if (reason === 'compacting context') return 'compacting'
   if (reason === 'stopping') return 'stopping'
@@ -55,7 +59,7 @@ function workingActivity(reason: string | undefined): RowActivity {
 
 /**
  * The row's activity, strongest first: a live turn, then an error, then a
- * question for the reader, then an observer's pending wake, then a stop,
+ * question for the reader, then an observer's pending notification, then a stop,
  * then an unread finish; otherwise at rest (a sub-agent reads as inactive).
  */
 export function rowActivity(

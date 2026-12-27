@@ -1,0 +1,60 @@
+# Store screenshots of the computer worker, in display order (the registry CLI's
+# `registry publish --screenshots` list). Each comes from the iii app over a
+# made-up day of acme: three invented desktops, and a private display with
+# an invented stock sheet as "This computer". Dark on black, without a status
+# bar. A caption says what the person gets, in up to 28 letters and without a
+# period at its end.
+#
+# The phone's are still to come, and go before the computer's: the first picture
+# is the worker's cover, and a phone's can be read there.
+#
+# Before the first one: the day has pieces of work on all four, the last one on
+# This computer, by reference, so that the list says "Typed into “Count”" and
+# "Pressed “Add”". Three of those changed nothing. A task has stopped at a field
+# nobody gave it a text for. Nothing of the Home: its header has the engine's
+# address.
+#
+# What each shows:
+#   now      the opening: a notice, the computer in use, large, and the others
+#   wheel    one hand on the invented sheet, the pointer where it tapped, the
+#            keys and the field to type in. The keyboard is closed
+#   did      This computer's last action, with the picture after it, the marks
+#            of the others and the list with the three that changed nothing
+#   answer   the task: its steps, "What goes in “Shelf”?" and the answer written
+#   desk     the computers, the one that waits for an answer, large, what was
+#            done on it, and the question with its answer
+#   day      a lane per computer, one piece of work and its pictures
+#
+# - file: android-now.webp
+#   platform: android
+#   caption: What it is doing now
+# - file: android-wheel.webp
+#   platform: android
+#   caption: Take the wheel
+# - file: android-did.webp
+#   platform: android
+#   caption: What it did, in pictures
+# - file: android-answer.webp
+#   platform: android
+#   caption: It asks, you answer
+# - file: iphone-now.webp
+#   platform: iphone
+#   caption: What it is doing now
+# - file: iphone-wheel.webp
+#   platform: iphone
+#   caption: Take the wheel
+# - file: iphone-did.webp
+#   platform: iphone
+#   caption: What it did, in pictures
+# - file: iphone-answer.webp
+#   platform: iphone
+#   caption: It asks, you answer
+- file: mac-desk.webp
+  platform: mac
+  caption: It asks, you answer
+- file: mac-wheel.webp
+  platform: mac
+  caption: Take the wheel
+- file: mac-day.webp
+  platform: mac
+  caption: What it did, in pictures

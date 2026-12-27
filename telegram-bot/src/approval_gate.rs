@@ -77,9 +77,9 @@ pub async fn probe_presence(iii: &IIIClient) -> bool {
 
 /// An `engine::on-workers-changed` event. It names the worker by id only, so
 /// the handler re-reads `engine::workers::list` for names.
-/// What the watch target receives: the Observed envelope of a
+/// What the observer's target receives: the Observed envelope of a
 /// `capture: [output]` observer, the event in its `output`.
-type WorkersChangedWake = Observed<Value, WorkersChangedEvent>;
+type WorkersChangedObserved = Observed<Value, WorkersChangedEvent>;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 struct WorkersChangedEvent {
@@ -117,7 +117,7 @@ pub fn start_watch(iii: Arc<IIIClient>, status: Arc<ApprovalGateStatus>) {
     let refreshing = Arc::new(tokio::sync::Mutex::new(()));
     iii.register_function(
         WATCH_FN_ID,
-        RegisterFunction::new_async(move |_event: WorkersChangedWake| {
+        RegisterFunction::new_async(move |_event: WorkersChangedObserved| {
             let status = status.clone();
             let engine = engine.clone();
             let refreshing = refreshing.clone();
@@ -224,8 +224,8 @@ mod tests {
             "duration_ms": 0.5,
             "output": { "event": "worker_connected", "worker_id": "w1" },
         });
-        let wake: WorkersChangedWake = serde_json::from_value(envelope).unwrap();
-        let event = wake.output.expect("output captured");
+        let observed: WorkersChangedObserved = serde_json::from_value(envelope).unwrap();
+        let event = observed.output.expect("output captured");
         assert_eq!(event.event.as_deref(), Some("worker_connected"));
         assert_eq!(event.worker_id.as_deref(), Some("w1"));
     }

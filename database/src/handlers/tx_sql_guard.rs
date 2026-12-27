@@ -14,18 +14,19 @@
 //! reject with `INVALID_PARAM` before the registry lookup.
 //!
 //! Coverage:
-//!   - Plain keyword forms: `BEGIN`, `COMMIT`, `ROLLBACK`, `END`,
-//!     `SAVEPOINT`, `RELEASE`, two-token forms `SET TRANSACTION ...` and
-//!     `START TRANSACTION ...` (ANSI / MySQL spelling of `BEGIN`).
-//!   - Comment-prefixed forms — `/* */COMMIT`, `-- foo\nCOMMIT`,
-//!     `/* a */ /* b */COMMIT`, and any chain of leading whitespace, `;`,
-//!     line comments, and block comments (including nested block comments
-//!     for postgres parity).
+//!   - Plain keyword forms: `BEGIN`, `COMMIT`, `ROLLBACK`, `ABORT`
+//!     (Postgres), `END`, `SAVEPOINT`, `RELEASE`, two-token forms
+//!     `SET TRANSACTION ...` and `START TRANSACTION ...` (ANSI / MySQL
+//!     spelling of `BEGIN`).
+//!   - Comments before, between and after them, read as the server reads them
+//!     (`driver::read_sql`).
 //!
-//! Why nested block comments: postgres parses `/* /* nest */ */` as a single
-//! comment. mysql and sqlite don't, but if we over-strip on those drivers
-//! the worst case is a false-positive rejection — far better than letting a
-//! finalization SQL through on postgres.
+//! Not each caller knows its backend yet, so a statement is refused if any
+//! backend would find transaction control in it. The worst case is a refusal
+//! too many, for a statement whose comments read differently.
+
+use crate::config::DriverKind;
+use crate::driver::read_sql::{code_comment, skip_noise, word};
 
 /// Returns `true` if the first non-comment, non-whitespace, non-`;` token
 /// of `sql` is a transaction-control keyword. The two-token forms
@@ -34,140 +35,44 @@
 /// `SET LOCAL ...` (legitimate per-tx session settings) and MySQL
 /// replication's `START SLAVE` / `START REPLICA` are left alone.
 pub(super) fn is_transaction_control_sql(sql: &str) -> bool {
-    let trimmed = strip_leading_noise(sql);
-    let mut tokens = trimmed.split_whitespace();
-    let Some(first) = tokens.next() else {
-        return false;
-    };
-    // `COMMIT;` / `end;` reach here including the trailing `;`. Strip it so
-    // terminated and unterminated forms share one branch.
-    let first = first.trim_end_matches(';');
-    let upper = first.to_ascii_uppercase();
-    match upper.as_str() {
-        "BEGIN" | "COMMIT" | "ROLLBACK" | "END" | "SAVEPOINT" | "RELEASE" => true,
-        "SET" | "START" => tokens
-            .next()
-            .map(|t| t.trim_end_matches(';').eq_ignore_ascii_case("TRANSACTION"))
-            .unwrap_or(false),
+    [DriverKind::Mysql, DriverKind::Postgres, DriverKind::Sqlite]
+        .into_iter()
+        .any(|driver| starts_with_control(driver, sql))
+}
+
+fn starts_with_control(driver: DriverKind, sql: &str) -> bool {
+    let mut rest = skip_noise(driver, sql);
+    let in_code = code_comment(driver, rest).is_some();
+    loop {
+        // MySQL runs a code comment or skips it, by its version. So look at
+        // its first word, and then at what follows each `*/`.
+        while let Some(inside) = code_comment(driver, rest) {
+            rest = skip_noise(driver, inside);
+        }
+        if is_control(driver, rest) {
+            return true;
+        }
+        match rest.find("*/") {
+            Some(end) if in_code => rest = skip_noise(driver, &rest[end + 2..]),
+            _ => return false,
+        }
+    }
+}
+
+fn is_control(driver: DriverKind, sql: &str) -> bool {
+    let first = word(sql);
+    match first.to_ascii_uppercase().as_str() {
+        "BEGIN" | "COMMIT" | "ROLLBACK" | "ABORT" | "END" | "SAVEPOINT" | "RELEASE" => true,
+        "SET" | "START" => {
+            let next = skip_noise(driver, &sql[first.len()..]);
+            // A code comment that starts or ends here can hold the word, or
+            // hide it.
+            word(next).eq_ignore_ascii_case("TRANSACTION")
+                || code_comment(driver, next).is_some()
+                || next.starts_with("*/")
+        }
         _ => false,
     }
-}
-
-/// Statements that only read. Anything not on this list is treated as a
-/// write, so an unrecognised or vendor-specific verb fails closed.
-const READ_ONLY_VERBS: &[&str] = &[
-    "select", "with", "explain", "pragma", "show", "describe", "desc", "values", "table",
-];
-
-/// Keywords that mutate. Checked anywhere in the statement, not just at the
-/// front, so a data-modifying CTE (`WITH x AS (DELETE ...) SELECT ...`) is
-/// caught — it leads with `WITH` but is very much a write.
-const WRITE_KEYWORDS: &[&str] = &[
-    "insert", "update", "delete", "replace", "merge", "upsert", "drop", "create", "alter",
-    "truncate", "grant", "revoke", "attach", "detach", "reindex", "vacuum", "call", "do",
-];
-
-/// Whether `sql` is a single statement that cannot modify data.
-///
-/// Used to gate `EXPLAIN ANALYZE`, which really executes the statement — an
-/// `EXPLAIN ANALYZE DELETE FROM users` deletes users. The client-side check
-/// in the console is a convenience; this one is the authority.
-///
-/// Fails closed: anything it cannot confidently classify as a read is a
-/// write. Reuses `strip_leading_noise`, so a leading `--` or `/* */` comment
-/// cannot smuggle a verb past the check.
-pub(crate) fn is_read_only_sql(sql: &str) -> bool {
-    let head = strip_leading_noise(sql);
-    if head.is_empty() {
-        return false;
-    }
-
-    // More than one statement means the tail is unchecked; refuse rather than
-    // classify only the first. A trailing `;` alone is fine.
-    if head.trim_end().trim_end_matches(';').contains(';') {
-        return false;
-    }
-
-    let lowered = head.to_ascii_lowercase();
-    let leading = lowered
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .find(|w| !w.is_empty())
-        .unwrap_or_default();
-    if !READ_ONLY_VERBS.contains(&leading) {
-        return false;
-    }
-
-    // `PRAGMA foo = 1` writes; `PRAGMA foo` reads.
-    if leading == "pragma" && lowered.contains('=') {
-        return false;
-    }
-
-    // Word-boundary scan so `created_at` does not trip the `create` keyword,
-    // and so `EXPLAIN ANALYZE DELETE ...` is caught by its `delete`.
-    !lowered
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .filter(|w| !w.is_empty())
-        .any(|w| WRITE_KEYWORDS.contains(&w))
-}
-
-/// Strip any prefix of leading whitespace, `;`, line comments (`-- ...\n`),
-/// and block comments (`/* ... */`, with nesting supported) so the returned
-/// slice begins at the first character of the first real token. Returns an
-/// empty slice when the input is comment-only or contains an unterminated
-/// comment — the caller treats both as "no command present".
-fn strip_leading_noise(sql: &str) -> &str {
-    let mut s = sql;
-    loop {
-        let trimmed = s.trim_start_matches(|c: char| c.is_whitespace() || c == ';');
-        if let Some(after) = trimmed.strip_prefix("--") {
-            // Line comment ends at the next newline; if no newline exists,
-            // the comment swallows the rest of the input.
-            match after.find('\n') {
-                Some(pos) => s = &after[pos + 1..],
-                None => return "",
-            }
-        } else if let Some(after) = trimmed.strip_prefix("/*") {
-            // Block comment with postgres-style nesting. If the comment is
-            // unterminated, consume the rest — the driver would error on it
-            // regardless, and we'd rather over-strip than risk a bypass.
-            match strip_block_comment_body(after) {
-                Some(rest) => s = rest,
-                None => return "",
-            }
-        } else {
-            return trimmed;
-        }
-    }
-}
-
-/// Consume the body of a block comment whose opening `/*` was already
-/// stripped, returning the remainder of the input after the matching `*/`.
-/// Handles nested `/* /* */ */`. Returns `None` when unterminated.
-///
-/// Byte-level scanning is sound here because `/` (0x2F) and `*` (0x2A) are
-/// both ASCII and never appear as continuation bytes in valid UTF-8
-/// (continuation bytes are 0x80..0xBF). A returned slice always begins
-/// immediately after the matched `*/` — i.e. on a char boundary — because
-/// `/` is a 1-byte ASCII char.
-fn strip_block_comment_body(s: &str) -> Option<&str> {
-    let bytes = s.as_bytes();
-    let mut depth: usize = 1;
-    let mut i = 0;
-    while i + 1 < bytes.len() {
-        if bytes[i] == b'/' && bytes[i + 1] == b'*' {
-            depth += 1;
-            i += 2;
-        } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
-            depth -= 1;
-            i += 2;
-            if depth == 0 {
-                return Some(&s[i..]);
-            }
-        } else {
-            i += 1;
-        }
-    }
-    None
 }
 
 #[cfg(test)]
@@ -185,6 +90,9 @@ mod tests {
             "BEGIN ISOLATION LEVEL SERIALIZABLE"
         ));
         assert!(is_transaction_control_sql("end;"));
+        // The Postgres spelling of ROLLBACK.
+        assert!(is_transaction_control_sql("ABORT"));
+        assert!(is_transaction_control_sql("abort/**/work"));
         assert!(is_transaction_control_sql("SAVEPOINT s1"));
         assert!(is_transaction_control_sql("RELEASE SAVEPOINT s1"));
         assert!(is_transaction_control_sql("SET TRANSACTION READ ONLY"));
@@ -293,6 +201,52 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn flags_comments_as_each_backend_reads_them() {
+        for sql in [
+            // After the keyword.
+            "COMMIT/**/",
+            "COMMIT-- x",
+            "START/**/TRANSACTION",
+            "SET /* x */ TRANSACTION READ ONLY",
+            // Postgres ends a line comment at `\r` too, and nests.
+            "-- x\rCOMMIT",
+            "/* a /* b */ c */ COMMIT",
+            // MySQL and SQLite do not nest; `#` is MySQL's.
+            "/* /* */ COMMIT -- */",
+            "# x\nCOMMIT",
+            // SQLite reads a byte order mark as a blank.
+            "\u{feff}COMMIT",
+            // MySQL runs these as code.
+            "/*!COMMIT */",
+            "/*!50000 COMMIT*/",
+            "/*M!100000 COMMIT */",
+            "/* x */ /*! /* y */ COMMIT */",
+            "/*!50000 START */ TRANSACTION",
+            "START /*!50000 TRANSACTION */",
+            // Or skips them.
+            "/*!99999 SELECT 1 */ COMMIT",
+            "/*!99999 a /* b */ c */ COMMIT",
+            "/*!99999 x */ /*!50000 COMMIT */",
+        ] {
+            assert!(is_transaction_control_sql(sql), "{sql:?}");
+        }
+    }
+
+    #[test]
+    fn passes_the_code_comments_of_a_dump() {
+        for sql in [
+            "/*!40101 SET NAMES utf8 */",
+            "/*!40014 SET @OLD_UNIQUE_CHECKS=@@UNIQUE_CHECKS, UNIQUE_CHECKS=0 */;",
+            "/*!40000 ALTER TABLE `t` DISABLE KEYS */",
+            "/*!50003 CREATE*/ /*!50020 DEFINER=`a`@`b`*/ /*!50003 TRIGGER x BEFORE INSERT ON t \
+             FOR EACH ROW BEGIN SET @a = 1; END */",
+            "CREATE TABLE t (a INT) /*!50100 PARTITION BY HASH (a) */",
+        ] {
+            assert!(!is_transaction_control_sql(sql), "{sql:?}");
+        }
+    }
+
     // --- UTF-8 safety -------------------------------------------------------
 
     #[test]
@@ -310,59 +264,6 @@ mod tests {
         assert!(!is_transaction_control_sql("SELECT '漢字 🔥' AS n"));
         assert!(!is_transaction_control_sql(
             "INSERT INTO t VALUES ('مرحبا')"
-        ));
-    }
-
-    #[test]
-    fn read_only_accepts_plain_reads() {
-        for sql in [
-            "SELECT 1",
-            "  select * from users where created_at > now()",
-            "WITH x AS (SELECT 1) SELECT * FROM x",
-            "EXPLAIN SELECT * FROM t",
-            "PRAGMA table_info(users)",
-            "SHOW TABLES",
-            "VALUES (1), (2)",
-            "-- a comment\nSELECT 1",
-            "/* block */ SELECT 1",
-            "SELECT 1;",
-        ] {
-            assert!(is_read_only_sql(sql), "should be read-only: {sql}");
-        }
-    }
-
-    #[test]
-    fn read_only_rejects_writes_and_the_ways_they_hide() {
-        for sql in [
-            // Plain writes.
-            "DELETE FROM users",
-            "UPDATE users SET a = 1",
-            "DROP TABLE users",
-            // The one that matters most: EXPLAIN ANALYZE really executes.
-            "EXPLAIN ANALYZE DELETE FROM users",
-            // A data-modifying CTE leads with WITH but is a write.
-            "WITH x AS (DELETE FROM users RETURNING *) SELECT * FROM x",
-            // A second statement would go unchecked.
-            "SELECT 1; DROP TABLE users",
-            // A comment must not smuggle the verb past the check.
-            "-- SELECT\nDELETE FROM users",
-            "/* SELECT */ DROP TABLE t",
-            // PRAGMA with an assignment writes.
-            "PRAGMA journal_mode = WAL",
-            // Unknown verbs fail closed.
-            "LOCK TABLE users",
-            "",
-            "   ",
-        ] {
-            assert!(!is_read_only_sql(sql), "should be refused: {sql}");
-        }
-    }
-
-    #[test]
-    fn read_only_does_not_trip_on_identifiers_containing_keywords() {
-        // `created_at` contains "create"; a substring scan would reject this.
-        assert!(is_read_only_sql(
-            "SELECT created_at, updated_at FROM t ORDER BY created_at"
         ));
     }
 }

@@ -1,4 +1,4 @@
-//! Steps for the lazy transcript readers: fixtures that build tool runs the
+//! Steps for the lazy transcript readers: fixtures that build function-call runs the
 //! way the harness writes them (an assistant message calling a function,
 //! then the result answering it), and a walk that pages `messages-tail`
 //! back to the root to compare it with `session::messages`.
@@ -95,15 +95,15 @@ async fn final_assistant(world: &mut SessionWorld, text: String, sid: String) {
 
 /// `n` call/result pairs with ids `<prefix>_1..n`, the way a long agent
 /// phase lands in the transcript.
-#[given(regex = r#"^a tool run of (\d+) calls named "([^"]+)" appended to "([^"]+)"$"#)]
+#[given(regex = r#"^a function-call run of (\d+) calls named "([^"]+)" appended to "([^"]+)"$"#)]
 async fn tool_run(world: &mut SessionWorld, n: usize, prefix: String, sid: String) {
     let sid = world.substitute(&sid);
     for i in 1..=n {
         let call_id = format!("{prefix}_{i}");
         let call = call_message(&call_id, "shell::run", None);
-        append(world, &sid, call, "a tool run call").await;
+        append(world, &sid, call, "a function-call run call").await;
         let result = result_message(&call_id, "shell::run");
-        append(world, &sid, result, "a tool run result").await;
+        append(world, &sid, result, "a function-call run result").await;
     }
 }
 

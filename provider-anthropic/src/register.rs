@@ -40,6 +40,7 @@ pub fn declaration() -> ProviderDeclaration {
         }),
         config_schema: None, // the router's default {api_key, api_url, max_tokens}
         supports_model_listing: Some(true),
+        supports_voice_listing: None,
         // Starting point for callers that name no model. The router ranks
         // by variant in this order (Sonnet, then Opus, then Fable, then
         // Haiku), then the newest version within the variant.
@@ -56,6 +57,7 @@ pub fn declaration() -> ProviderDeclaration {
         default_thinking_level: Some(ThinkingLevel::Minimal),
         context_overflow_hint: None,
         credential_optional: None,
+        locality: None,
         // No static slice: GET /v1/models is the source of truth, and a
         // refresh fires right after registration (see declare_and_refresh),
         // so the catalog fills from the API within seconds of boot.
@@ -147,22 +149,28 @@ fn read_timeout() -> Duration {
         .unwrap_or(Duration::from_secs(120))
 }
 
+pub(crate) fn http_client() -> reqwest::Client {
+    // Streaming uses no total timeout (the router owns stream budgets), but
+    // reads are silence-bounded: a stalled upstream otherwise pings the router
+    // past its idle guard until the engine kills the call at stream_timeout
+    // ("stream ended without a terminal frame"). Healthy streams emit SSE
+    // pings, so prolonged socket silence means a dead connection.
+    llm_router::provider_scaffold::http::client_builder()
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(read_timeout())
+        // x-api-key is not stripped on cross-host redirects, so never follow one.
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("reqwest client")
+}
+
 pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     // Shared per-process cache for the registration token and the resolve
     // response (see llm_router::provider_scaffold::cache). Invalidated on
     // router::on-ready — a restarted router may carry new config and reissues
     // declare/refresh anyway — and on upstream auth errors (stream_fn).
     let cache = ScaffoldCache::new();
-    // Streaming uses no total timeout (the router owns stream budgets), but
-    // reads are silence-bounded: a stalled upstream otherwise pings the router
-    // past its idle guard until the engine kills the call at stream_timeout
-    // ("stream ended without a terminal frame"). Healthy streams emit SSE
-    // pings, so prolonged socket silence means a dead connection.
-    let http = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .read_timeout(read_timeout())
-        .build()
-        .expect("reqwest client");
+    let http = http_client();
 
     // request_id → live upstream cancel, shared by stream (registers) and
     // abort (signals) — see llm_router::provider_scaffold::aborts.
@@ -170,12 +178,17 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
 
     iii.register_function(
         surface::STREAM_ID,
-        typed_async_with_bad_request(
+        llm_router::provider_scaffold::registration::typed_async_with_inputs(
             make_stream(iii.clone(), http.clone(), cache.clone(), aborts.clone()),
             invalid_request_from_serde,
+            invalid_request_from_serde,
+            surface::INPUTS,
         )
         .description(surface::STREAM_DESC)
-        .metadata(json!({ "internal": true })),
+        .metadata(llm_router::provider_scaffold::inputs::with_mappings(
+            json!({ "internal": true }),
+            surface::INPUTS,
+        )),
     );
     iii.register_function(
         surface::ABORT_ID,
@@ -195,11 +208,19 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
         let cache_count = cache.clone();
         iii.register_function(
             surface::COUNT_TOKENS_ID,
-            RegisterFunction::new_async(move |req: crate::count_tokens::CountTokensRequest| {
-                let (iii, http, cache) =
-                    (iii_count.clone(), http_count.clone(), cache_count.clone());
-                async move { crate::count_tokens::handle(&iii, &http, &cache, req).await }
-            })
+            llm_router::provider_scaffold::registration::typed_async_with_inputs(
+                move |req: crate::count_tokens::CountTokensRequest| {
+                    let (iii, http, cache) =
+                        (iii_count.clone(), http_count.clone(), cache_count.clone());
+                    async move { crate::count_tokens::handle(&iii, &http, &cache, req).await }
+                },
+                llm_router::provider_scaffold::registration::sdk_decode_error,
+                |e| crate::errors::invalid_request(format!("bad CountTokensRequest: {e}")),
+                surface::INPUTS,
+            )
+            .response_format(llm_router::provider_scaffold::registration::schema_of::<
+                crate::count_tokens::CountTokensResponse,
+            >())
             .description(surface::COUNT_TOKENS_DESC)
             .metadata(json!({ "internal": true })),
         );

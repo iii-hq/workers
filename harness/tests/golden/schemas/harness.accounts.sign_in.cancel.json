@@ -1,0 +1,54 @@
+{
+  "function_id": "harness::accounts::sign_in::cancel",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "harness": {
+        "type": "string"
+      },
+      "login_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "harness",
+      "login_id"
+    ],
+    "title": "SignInCancelRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "SignInState": {
+        "description": "One sign-in state machine.",
+        "enum": [
+          "starting",
+          "choosing",
+          "waiting",
+          "checking",
+          "done",
+          "failed",
+          "expired",
+          "cancelled"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "state": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/SignInState"
+          }
+        ],
+        "description": "How the sign-in ended."
+      }
+    },
+    "required": [
+      "state"
+    ],
+    "title": "SignInCancelResponse",
+    "type": "object"
+  }
+}

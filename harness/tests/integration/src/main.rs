@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -59,6 +60,10 @@ struct RunArgs {
     /// Keep heavyweight artifacts for passing scenarios.
     #[arg(long)]
     retain_success: bool,
+
+    /// Scenarios run at once, each in a process and on a stack of its own.
+    #[arg(long, default_value_t = NonZeroUsize::MIN)]
+    jobs: NonZeroUsize,
 }
 
 #[derive(Debug, Args)]
@@ -166,6 +171,10 @@ async fn run(args: RunArgs) -> i32 {
         }
     };
 
+    if args.jobs.get() > 1 && fixtures.len() > 1 {
+        return run_in_processes(&args, &bins, &artifacts_dir, fixtures).await;
+    }
+
     let mut exit_code = 0;
     for fixture in &fixtures {
         let scenario_id = fixture.scenario.id.clone();
@@ -186,6 +195,71 @@ async fn run(args: RunArgs) -> i32 {
         exit_code = exit_code.max(classification.exit_code());
     }
     exit_code
+}
+
+/// Run each scenario in a process of its own, `--jobs` at a time. The SDK's
+/// tracer is one per process: two stacks sharing it would each receive the
+/// other's spans, and neither trace would settle. A scenario's output is
+/// printed whole, when it ends.
+async fn run_in_processes(
+    args: &RunArgs,
+    bins: &StackBins,
+    artifacts_dir: &Path,
+    fixtures: Vec<ScenarioFixture>,
+) -> i32 {
+    let executable = match std::env::current_exe() {
+        Ok(executable) => executable,
+        Err(error) => {
+            eprintln!("runner_error: locating the runner's own binary: {error}");
+            return 3;
+        }
+    };
+    let mut waiting = fixtures.into_iter().map(|fixture| fixture.scenario.id);
+    let mut running = tokio::task::JoinSet::new();
+    let mut exit_code = 0;
+    loop {
+        while running.len() < args.jobs.get()
+            && let Some(scenario_id) = waiting.next()
+        {
+            let mut command = tokio::process::Command::new(&executable);
+            command
+                .arg("run")
+                .args(["--scenario", &scenario_id])
+                .arg("--engine-bin")
+                .arg(&bins.engine)
+                .arg("--harness-bin")
+                .arg(&bins.harness)
+                .arg("--artifacts-dir")
+                .arg(artifacts_dir)
+                .kill_on_drop(true);
+            for (name, path) in &bins.workers {
+                command
+                    .arg("--worker-bin")
+                    .arg(format!("{name}={}", path.display()));
+            }
+            if args.retain_success {
+                command.arg("--retain-success");
+            }
+            running.spawn(async move { (scenario_id, command.output().await) });
+        }
+        match running.join_next().await {
+            None => return exit_code,
+            Some(Ok((_, Ok(output)))) => {
+                eprint!("{}", String::from_utf8_lossy(&output.stderr));
+                print!("{}", String::from_utf8_lossy(&output.stdout));
+                // No code: a signal ended it.
+                exit_code = exit_code.max(output.status.code().unwrap_or(3));
+            }
+            Some(Ok((scenario_id, Err(error)))) => {
+                eprintln!("runner_error: starting {scenario_id}: {error}");
+                exit_code = exit_code.max(3);
+            }
+            Some(Err(error)) => {
+                eprintln!("runner_error: a scenario task stopped: {error}");
+                exit_code = exit_code.max(3);
+            }
+        }
+    }
 }
 
 async fn playground(args: PlaygroundArgs) -> i32 {

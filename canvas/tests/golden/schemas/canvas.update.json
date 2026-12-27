@@ -1,24 +1,60 @@
 {
-  "description": "Update a stored canvas's name and/or source by id. The id never changes; updated_at is stamped and, for mermaid, the diagram family is re-derived from the new source. Returns the full updated record.",
+  "description": "Changes a canvas's title, project or tags, or puts it away. `seen_round` says that the person saw everything up to that round.",
   "function_id": "canvas::update",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
     "properties": {
-      "id": {
-        "description": "Stable 8-character canvas id.",
+      "archived": {
+        "default": null,
+        "description": "Puts it away, or back. Nothing of it is deleted.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "canvas_id": {
         "type": "string"
       },
-      "name": {
+      "project": {
         "default": null,
-        "description": "New canvas name. Omit to keep the current one.",
+        "description": "\"\" takes it out of its project.",
         "type": [
           "string",
           "null"
         ]
       },
-      "source": {
+      "seen_round": {
         "default": null,
-        "description": "New source (mermaid text or excalidraw scene JSON, matching the canvas's format). Omit to keep the current one.",
+        "description": "The person saw everything up to this round.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "session_id": {
+        "default": null,
+        "description": "Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "tags": {
+        "default": null,
+        "description": "All its tags from now on.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "title": {
+        "default": null,
         "type": [
           "string",
           "null"
@@ -26,83 +62,111 @@
       }
     },
     "required": [
-      "id"
+      "canvas_id"
     ],
-    "title": "Request",
+    "title": "UpdateRequest",
     "type": "object"
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
-      "CanvasFormat": {
-        "description": "Diagram format a canvas holds.",
-        "oneOf": [
-          {
-            "description": "Mermaid text — rendered from source by the console.",
-            "enum": [
-              "mermaid"
-            ],
+      "AgentView": {
+        "properties": {
+          "harness": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "harness_name": {
+            "description": "What people call the harness: \"Claude Code\".",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
             "type": "string"
           },
-          {
-            "description": "A freeform whiteboard — the source is an excalidraw scene JSON.",
-            "enum": [
-              "freeform"
-            ],
-            "type": "string"
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
-        ]
+        },
+        "required": [
+          "session_id"
+        ],
+        "type": "object"
+      },
+      "Head": {
+        "description": "A canvas without its screens.",
+        "properties": {
+          "agent": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AgentView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The conversation that hears its notes. Missing: nobody does."
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "canvas_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "folder": {
+            "description": "Where its files are on the engine's machine.",
+            "type": "string"
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "canvas_id",
+          "created_at",
+          "folder",
+          "title",
+          "updated_at"
+        ],
+        "type": "object"
       }
     },
-    "description": "One stored canvas. The id is a stable 8-character slug that never changes across updates; `source` is always the editable source of truth (mermaid text, or the excalidraw scene JSON for freeform).",
     "properties": {
-      "created_at": {
-        "description": "Creation time, unix seconds.",
-        "format": "int64",
-        "type": "integer"
-      },
-      "family": {
-        "description": "Mermaid diagram family (`flowchart`, `sequenceDiagram`, …), derived from the source. `null` for a freeform canvas.",
-        "type": [
-          "string",
-          "null"
-        ]
-      },
-      "format": {
-        "allOf": [
-          {
-            "$ref": "#/definitions/CanvasFormat"
-          }
-        ],
-        "description": "Diagram format: `mermaid` or `freeform`."
-      },
-      "id": {
-        "description": "Stable 8-character slug identifying this canvas. Never changes across updates.",
-        "type": "string"
-      },
-      "name": {
-        "description": "Human-readable canvas name.",
-        "type": "string"
-      },
-      "source": {
-        "description": "The editable source of truth: mermaid text for `mermaid`, the excalidraw scene JSON for `freeform`.",
-        "type": "string"
-      },
-      "updated_at": {
-        "description": "Last update time, unix seconds.",
-        "format": "int64",
-        "type": "integer"
+      "canvas": {
+        "$ref": "#/definitions/Head"
       }
     },
     "required": [
-      "created_at",
-      "format",
-      "id",
-      "name",
-      "source",
-      "updated_at"
+      "canvas"
     ],
-    "title": "CanvasRecord",
+    "title": "UpdateResponse",
     "type": "object"
   }
 }

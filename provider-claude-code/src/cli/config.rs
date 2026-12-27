@@ -46,6 +46,9 @@ pub struct HarnessFile {
     pub compact: Option<bool>,
     /// Logs every API request the proxy sees (no header, body or token).
     pub debug: Option<bool>,
+    /// Whether sessions get the engine's address (`III_URL`) and a note on
+    /// calling iii functions with `iii call` (on unless `false`).
+    pub iii_cli: Option<bool>,
     /// How permission cards read requests.
     pub permissions: Option<PermissionsFile>,
 }
@@ -107,6 +110,9 @@ pub struct Config {
     pub debug: bool,
     /// MCP tool name parts that read what other people wrote.
     pub others_content: Vec<String>,
+    /// The engine address sessions get as `III_URL`, with the note on
+    /// calling iii functions; none, neither (`harness_config` in `main.rs`).
+    pub engine_url: Option<String>,
 }
 
 /// `~/…` against `home`; anything else as it is.
@@ -151,6 +157,7 @@ impl Config {
                 .as_ref()
                 .and_then(|p| p.others_content_patterns.clone())
                 .unwrap_or_else(|| OTHERS_CONTENT.iter().map(|p| p.to_string()).collect()),
+            engine_url: None,
         }))
     }
 
@@ -160,13 +167,35 @@ impl Config {
     pub fn hook_socket(&self) -> PathBuf {
         self.state_dir.join("hook.sock")
     }
+    /// The settings of the conversations started before each had its own
+    /// ([`Self::conversation_settings_file`]): their daemon starts them
+    /// again on this file until the worker does (`Launch::own_settings`).
     pub fn settings_file(&self) -> PathBuf {
         self.state_dir.join("claude-settings.json")
     }
-    /// The settings of a conversation an iii agent started as its
-    /// sub-agent (`delegated.rs`).
+    /// The same, for those an iii agent started as its sub-agents
+    /// (`delegated.rs`).
     pub fn delegated_settings_file(&self) -> PathBuf {
         self.state_dir.join("claude-settings-delegated.json")
+    }
+    /// The settings the conversation `id` starts with. Its name is the id's
+    /// own, or its hash when the id could name another file, or another
+    /// conversation's.
+    pub fn conversation_settings_file(&self, id: &str) -> PathBuf {
+        let plain = !id.is_empty()
+            && id.len() <= 100
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+        let name = if plain {
+            id.to_string()
+        } else {
+            use sha2::{Digest, Sha256};
+            format!("~{:x}", Sha256::digest(id.as_bytes()))
+        };
+        self.state_dir
+            .join("claude-settings")
+            .join(format!("{name}.json"))
     }
     pub fn attach_dir(&self) -> PathBuf {
         self.state_dir.join("attachments")

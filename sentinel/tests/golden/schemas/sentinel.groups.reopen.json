@@ -21,16 +21,27 @@
     "definitions": {
       "GroupChangeReasonV1": {
         "description": "Why a group changed, as `sentinel::on-group-changed` tells its observers.",
-        "enum": [
-          "regression",
-          "ignore_expired",
-          "resolved",
-          "ignored",
-          "diagnosed",
-          "reopened",
-          "investigating"
-        ],
-        "type": "string"
+        "oneOf": [
+          {
+            "enum": [
+              "regression",
+              "ignore_expired",
+              "resolved",
+              "ignored",
+              "diagnosed",
+              "reopened",
+              "investigating"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A person took their last decision back.",
+            "enum": [
+              "undone"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "GroupStatusV1": {
         "description": "The lifecycle of a group. `resolved` and `ignored` are human decisions; `regressed` is the one the ingest makes on its own, and the reason the worker exists.",

@@ -75,3 +75,15 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
     ]
 }
+
+/// The inputs this build maps onto the vendor's wire, published in the
+/// stream function's registration metadata (`llm_router::provider_scaffold::inputs`).
+/// Matches the Chat Completions mapping (`wire/messages.rs`), which flattens content to a string and replaces an image with a marker; the tests there hold it to that mapping.
+pub const INPUTS: &[llm_router::types::inputs::InputMapping] = {
+    use llm_router::types::inputs::{InputKind, InputMapping, InputTransport};
+    &[InputMapping::new(
+        "chat_completions",
+        InputKind::Text,
+        InputTransport::Inline,
+    )]
+};

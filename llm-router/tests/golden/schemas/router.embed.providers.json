@@ -1,0 +1,105 @@
+{
+  "description": "List the providers with a live embed surface, where each one runs (local, remote or unknown), and the one a router::embed call that names none reaches now. Calls no provider.",
+  "function_id": "router::embed::providers",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "local_only": {
+        "default": false,
+        "description": "Pick `automatic` as a `router::embed` call with `local_only` would.",
+        "type": "boolean"
+      }
+    },
+    "title": "EmbedProvidersRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "EmbedProviderInfo": {
+        "properties": {
+          "configured": {
+            "description": "Whether a registered provider has what it needs to be called. Always true for an embed-only worker: only a call can tell. With `local_only`, a provider that is not local is told from what the router already knows: its secret is not looked up.",
+            "type": "boolean"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "locality": {
+            "$ref": "#/definitions/ProviderLocality"
+          },
+          "registered": {
+            "description": "False for an embed-only worker, which never declares itself and is tried after every registered provider.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "configured",
+          "display_name",
+          "id",
+          "locality",
+          "registered"
+        ],
+        "type": "object"
+      },
+      "ProviderLocality": {
+        "description": "Where a provider runs the requests it gets, as far as the router can tell.",
+        "oneOf": [
+          {
+            "description": "On this machine: a loopback endpoint or an in-process model.",
+            "enum": [
+              "local"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Somewhere else, a server on the local network included.",
+            "enum": [
+              "remote"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The provider says nothing. Treat it as remote.",
+            "enum": [
+              "unknown"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "automatic": {
+        "description": "The provider a `router::embed` call that names none reaches now.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "providers": {
+        "description": "Providers with a live embed surface, in the order an automatic pick tries them.",
+        "items": {
+          "$ref": "#/definitions/EmbedProviderInfo"
+        },
+        "type": "array"
+      },
+      "waiting": {
+        "description": "Providers whose embeddings callers may hold and that are down or restarting: until they return, an automatic pick fails instead of trying an embed-only worker.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "providers",
+      "waiting"
+    ],
+    "title": "EmbedProvidersResponse",
+    "type": "object"
+  }
+}

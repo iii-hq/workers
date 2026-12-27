@@ -41,6 +41,7 @@ fn hook() -> RepoHook {
         generation: Some("generation".into()),
         create_started: true,
         cleanup_attempts: 3,
+        cleanup_blocked_http_status: None,
         error: None,
     }
 }
@@ -62,6 +63,51 @@ fn prune_at(store: &Store, now: i64) {
     sql::clean(&mut data);
     db.data = data;
 }
+#[test]
+fn older_writers_are_blocked_until_the_last_cleanup_pause_is_resolved() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite3");
+    let version = || -> i64 {
+        Connection::open(&path)
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap()
+    };
+    let store = Store::open(&path).unwrap();
+    assert_eq!(version(), 1);
+    store
+        .change(|d| {
+            for repo in ["owner/one", "owner/two"] {
+                let mut paused = hook();
+                paused.cleanup_blocked_http_status = Some(403);
+                d.repos.insert(repo.into(), paused);
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(version(), 2);
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(version(), 2);
+    store
+        .change(|d| {
+            d.repos.remove("owner/one");
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(version(), 2);
+    store
+        .change(|d| {
+            d.repos
+                .get_mut("owner/two")
+                .unwrap()
+                .cleanup_blocked_http_status = None;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(version(), 1);
+}
+
 #[test]
 fn legacy_migration_preserves_installation_secrets_inbox_outbox_and_subscribers() {
     let dir = tempfile::tempdir().unwrap();

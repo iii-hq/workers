@@ -15,8 +15,11 @@ describe('StatsBlock', () => {
       />,
     )
 
-    expect(html).toContain('2601')
-    expect(html).toContain('50 traces on this page, 2601 total matching traces')
+    expect(html).toContain('2,601')
+    expect(html).toContain(
+      '50 traces on this page, 2,601 total matching traces',
+    )
+    expect(html).not.toContain('data-trace-stats-stale')
     expect(html).toContain('Page errors')
     expect(html).toContain('Page avg')
     expect(html).not.toContain('data-trace-list-held')
@@ -56,5 +59,38 @@ describe('StatsBlock', () => {
         />,
       ),
     ).not.toContain('data-trace-list-held')
+  })
+
+  it('says "50+ new" when the held count is only a floor', () => {
+    const html = renderToStaticMarkup(
+      <StatsBlock
+        stats={{
+          totalTraces: 7_800,
+          pageTraceCount: 50,
+          errorCount: 0,
+          avgDuration: 1,
+        }}
+        heldNew={{ count: 50, more: true, onPage1: true, onShow: () => {} }}
+      />,
+    )
+    expect(html).toContain('>50+<')
+    expect(html).toContain('show 50+ new traces')
+  })
+
+  it('dims the previous answer while a new one loads', () => {
+    const html = renderToStaticMarkup(
+      <StatsBlock
+        stats={{
+          totalTraces: 22_791,
+          pageTraceCount: 50,
+          errorCount: 0,
+          avgDuration: 1,
+        }}
+        stale
+      />,
+    )
+    expect(html).toContain('data-trace-stats-stale="true"')
+    expect(html).toContain('aria-busy="true"')
+    expect(html).toContain('22,791')
   })
 })

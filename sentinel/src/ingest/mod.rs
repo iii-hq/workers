@@ -20,6 +20,7 @@ use serde_json::Value;
 use crate::adapters::{ErrorEvent, log as log_adapter, trace as trace_adapter};
 use crate::evidence::EvidenceBundleV1;
 use crate::registry::{EngineRegistry, Registry};
+use crate::retention::Tidy;
 use crate::store::{Db, OccurrenceWrite, PendingLogWrite, RecordOutcome, Store};
 use crate::{
     Counters, ErrorSourceV1, GroupChangeReasonV1, GroupStatusV1, Normalizer, Redactor,
@@ -253,6 +254,18 @@ pub trait CheckoutVersions: Send + Sync {
     /// The commit a mapped repository is on, when the worker's own version is
     /// too indistinct to detect a regression.
     async fn version_for(&self, worker: &str) -> Option<String>;
+
+    /// The commit of the code that failed at `at_ms`: the one the checkout was
+    /// on when the worker connected. What is committed later runs once it
+    /// starts again.
+    async fn running_version(
+        &self,
+        worker: &str,
+        _connected_ms: Option<i64>,
+        _at_ms: i64,
+    ) -> Option<String> {
+        self.version_for(worker).await
+    }
 }
 
 /// The pipeline.
@@ -268,7 +281,14 @@ pub struct Ingest<D: Db, E: EngineRegistry> {
     tick_reader: tokio::sync::Mutex<()>,
     /// A later read of the backlog is scheduled; see [`Ingest::claim_tick_drain`].
     tick_drain_scheduled: std::sync::atomic::AtomicBool,
+    tidy: Tidy,
+    /// Errors already counted as cut from a trace: it is read again each time
+    /// it ticks.
+    cut: Mutex<VecDeque<(String, u64)>>,
 }
+
+/// Traces whose cut is remembered.
+const CUT_TRACES: usize = 256;
 
 impl<D: Db, E: EngineRegistry> Ingest<D, E> {
     pub fn new(
@@ -289,7 +309,30 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
             tick_backlog: Mutex::default(),
             tick_reader: tokio::sync::Mutex::new(()),
             tick_drain_scheduled: std::sync::atomic::AtomicBool::new(false),
+            tidy: Tidy::default(),
+            cut: Mutex::default(),
         }
+    }
+
+    /// A job as the queue hands it over: refused until the store and the queue
+    /// are claimed, and held until the stored groups have been read again.
+    pub async fn take(
+        &self,
+        job: IngestJob,
+        config: &crate::ConfigCell,
+    ) -> Result<IngestReport, SentinelError> {
+        if !self.counters.is_ready() {
+            self.counters.add_dropped_not_ready(1);
+            // The queue redelivers rather than dropping it.
+            return Err(SentinelError::NotReady(
+                "the store and queue are not claimed yet".into(),
+            ));
+        }
+        // Waited for here and not refused: the queue tries a refused job three
+        // more times within seconds, and gives one that waits half an hour.
+        self.counters.jobs_may_go().await;
+        let config = config.read().await.clone();
+        self.handle(job, &config).await
     }
 
     pub async fn handle(
@@ -342,43 +385,88 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
         let normalizer = Normalizer::new(&config.fingerprint.identity_numbers);
         let captured_at_ms = ids::now_ms();
 
+        let mut redactions = 0;
+        let mut failures: Vec<(&trace_adapter::SpanNode, ErrorEvent, Identity)> = Vec::new();
         for leaf in trace_adapter::leaf_errors(&spans) {
-            // Somebody else's trace can still fail inside one of ours — the
-            // console timing out on `sentinel::groups::list`, a tab's handler
-            // gone. That failure is the monitor's own, not the caller's.
-            if leaf.function_id().is_some_and(|function| {
-                trace_adapter::is_own_function(&function, crate::WORKER_NAME)
-            }) {
-                self.counters.add_dropped_own_trace(1);
+            let mut failed = leaf;
+            let mut callers = None;
+            let event = loop {
+                // Somebody else's trace can still fail inside one of ours — the
+                // console timing out on `sentinel::groups::list`, a tab's handler
+                // gone. That failure is the monitor's own, not the caller's.
+                if failed.function_id().is_some_and(|function| {
+                    trace_adapter::is_own_function(&function, crate::WORKER_NAME)
+                }) {
+                    self.counters.add_dropped_own_trace(1);
+                    break None;
+                }
+                let mut event =
+                    trace_adapter::event_for(failed, &context, &redactor, &mut redactions);
+                self.attribute(&mut event, config).await;
+                if !config.ignore_services.contains(&event.service_name) {
+                    break Some(event);
+                }
+                // A caller that went on, and then broke for a reason of its own,
+                // is not the ignored one's.
+                let above = callers.get_or_insert_with(|| {
+                    self.count_exclusion(trace_adapter::Exclusion::IgnoredService);
+                    trace_adapter::own_failures_above(&spans, leaf).into_iter()
+                });
+                match above.next() {
+                    Some(caller) => failed = caller,
+                    None => break None,
+                }
+            };
+            let Some(event) = event else { continue };
+            // Two that an ignored worker failed lead to the same caller.
+            if failures
+                .iter()
+                .any(|(known, ..)| known.span_id == failed.span_id)
+            {
                 continue;
             }
-            let mut redactions = 0;
-            let mut event = trace_adapter::event_for(leaf, &context, &redactor, &mut redactions);
-            let mut bundle = trace_adapter::bundle_for(
-                leaf,
-                &spans,
-                &logs,
-                &context,
-                &redactor,
-                captured_at_ms,
-                &mut redactions,
-            );
-            self.attribute(&mut event, &mut bundle, config).await;
-            self.counters.add_redactions(redactions);
-            // A trace too big to read whole arrives as its error spans only;
-            // the rest is counted as left out rather than silently missing.
-            bundle.truncated.spans +=
-                u32::try_from(summary.span_count.saturating_sub(spans.len() as u64))
-                    .unwrap_or(u32::MAX);
-            bundle.fit_within(config.evidence.max_bytes as usize);
+            let identity = Identity::of(&event, &normalizer);
+            failures.push((failed, event, identity));
+        }
+        self.count_cut(trace_id, &summary, &spans);
 
-            let outcome = self
-                .record(&event, Some(&bundle), &normalizer, None)
+        // The spans and the logs around them are the same for every failure of
+        // the trace: a group keeps them once, with its last one, which is the
+        // one that is shown.
+        let mut last: BTreeMap<String, usize> = BTreeMap::new();
+        for (at, (_, event, identity)) in failures.iter().enumerate() {
+            let kept = last.entry(identity.fingerprint.clone()).or_insert(at);
+            if failures[*kept].1.at_ms <= event.at_ms {
+                *kept = at;
+            }
+        }
+        let mut to_settle = false;
+        for (at, (leaf, event, identity)) in failures.iter().enumerate() {
+            let mut bundle = None;
+            if last[&identity.fingerprint] == at {
+                let mut kept = trace_adapter::bundle_for(
+                    leaf,
+                    &spans,
+                    &logs,
+                    &context,
+                    &redactor,
+                    captured_at_ms,
+                    &mut redactions,
+                );
+                kept.worker = worker_of(event);
+                kept.truncated.spans += left_out(&summary, &spans);
+                kept.fit_within(config.evidence.max_bytes as usize);
+                bundle = Some(kept);
+            }
+            let (outcome, kept) = self
+                .record(event, identity, bundle.as_ref(), None, config)
                 .await?;
+            to_settle |= kept;
             self.tally(&mut report, outcome);
         }
+        self.counters.add_redactions(redactions);
 
-        if !report.events.is_empty() || report.recorded > 0 {
+        if to_settle {
             report.follow_up.push(IngestJob::Settle {
                 trace_id: trace_id.to_string(),
             });
@@ -441,6 +529,15 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
         }
 
         let event = log_adapter::event_for(&log, session_id.clone(), &redactor, &mut redactions);
+        // By whose error it is, as for a span: the service that wrote the log
+        // may be another one, or have an alias.
+        if !config.ignore_services.is_empty() {
+            let owner = self.owner(&event, config).await;
+            if config.ignore_services.contains(&owner.worker) {
+                self.count_exclusion(trace_adapter::Exclusion::IgnoredService);
+                return Ok(report);
+            }
+        }
         let mut bundle = log_adapter::bundle_for(
             &log,
             &config.attribute_allowlist,
@@ -522,6 +619,7 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
             session_id: pending.session_id.clone(),
             turn_id: None,
             worker_version: pending.worker_version.clone(),
+            never_versioned: false,
             namespace_ambiguous: false,
             evidence: None,
         };
@@ -541,11 +639,19 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
             },
             truncated: Default::default(),
         });
-        self.attribute(&mut event, &mut bundle, config).await;
+        self.attribute(&mut event, config).await;
+        bundle.worker = worker_of(&event);
 
         let normalizer = Normalizer::new(&config.fingerprint.identity_numbers);
-        let outcome = self
-            .record(&event, Some(&bundle), &normalizer, Some(occurrence_id))
+        let identity = Identity::of(&event, &normalizer);
+        let (outcome, _) = self
+            .record(
+                &event,
+                &identity,
+                Some(&bundle),
+                Some(occurrence_id),
+                config,
+            )
             .await?;
         self.tally(&mut report, outcome);
         self.refresh_pending_gauge().await;
@@ -559,7 +665,7 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
         config: &WorkerConfig,
     ) -> Result<IngestReport, SentinelError> {
         let report = IngestReport::default();
-        let Some((occurrence_id, _, previous)) = self.store.trace_occurrence(trace_id).await?
+        let Some((occurrence_id, span_id, previous)) = self.store.trace_evidence(trace_id).await?
         else {
             return Ok(report);
         };
@@ -576,7 +682,11 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
         let context = self.context(trace_id, &summary.trace_tags, config);
         let logs = self.telemetry.logs(trace_id).await.unwrap_or_default();
         let redactor = Redactor::new(&config.redaction.patterns).unwrap_or_default();
-        let Some(leaf) = trace_adapter::leaf_errors(&spans).into_iter().next() else {
+        // Mostly a leaf; above one of an ignored worker it is a caller.
+        let Some(leaf) = (match &span_id {
+            Some(id) => spans.iter().find(|span| span.span_id == *id),
+            None => trace_adapter::leaf_errors(&spans).into_iter().next(),
+        }) else {
             return Ok(report);
         };
         let mut redactions = 0;
@@ -594,21 +704,36 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
         // emitted it rather than the worker that owns the failing function.
         // Carrying the attribution over keeps the settle pass from quietly
         // re-filing the evidence under the wrong worker.
-        if let Some(worker) = previous
-            .as_deref()
-            .and_then(|json| serde_json::from_str::<EvidenceBundleV1>(json).ok())
-            .map(|previous| previous.worker)
-        {
-            bundle.worker = worker;
+        if let Ok(previous) = serde_json::from_str::<EvidenceBundleV1>(&previous) {
+            bundle.worker = previous.worker;
         }
+        bundle.truncated.spans += left_out(&summary, &spans);
         bundle.fit_within(config.evidence.max_bytes as usize);
         self.counters.add_redactions(redactions);
-        if let Ok(json) = serde_json::to_string(&bundle) {
-            self.store
-                .replace_evidence(&occurrence_id, &json, true)
-                .await?;
-        }
+        self.refresh_evidence(&occurrence_id, &previous, &bundle)
+            .await?;
         Ok(report)
+    }
+
+    /// Write more of an occurrence's evidence over what is there. The day pays
+    /// for what it grew by.
+    async fn refresh_evidence(
+        &self,
+        occurrence_id: &str,
+        before: &str,
+        bundle: &EvidenceBundleV1,
+    ) -> Result<(), SentinelError> {
+        let Ok(json) = serde_json::to_string(bundle) else {
+            return Ok(());
+        };
+        if self
+            .store
+            .replace_evidence(occurrence_id, &json, bundle.settled)
+            .await?
+        {
+            self.tidy.grew(json.len().saturating_sub(before.len()));
+        }
+        Ok(())
     }
 
     /// Append a late log to the evidence of the failure it belongs to.
@@ -620,10 +745,10 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
         config: &WorkerConfig,
         redactor: &Redactor,
     ) -> Result<(), SentinelError> {
-        let Some(mut bundle) = evidence
-            .as_deref()
-            .and_then(|json| serde_json::from_str::<EvidenceBundleV1>(json).ok())
-        else {
+        let Some(before) = evidence else {
+            return Ok(());
+        };
+        let Ok(mut bundle) = serde_json::from_str::<EvidenceBundleV1>(&before) else {
             return Ok(());
         };
         let mut redactions = 0;
@@ -643,79 +768,102 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
         {
             bundle.logs.push(entry);
             bundle.fit_within(config.evidence.max_bytes as usize);
-            if let Ok(json) = serde_json::to_string(&bundle) {
-                self.store
-                    .replace_evidence(occurrence_id, &json, bundle.settled)
-                    .await?;
-            }
+            self.refresh_evidence(occurrence_id, &before, &bundle)
+                .await?;
         }
         Ok(())
+    }
+
+    /// The worker whose error it is.
+    async fn owner(&self, event: &ErrorEvent, config: &WorkerConfig) -> crate::registry::Owner {
+        let service = config.resolve_service_alias(&event.service_name);
+        self.registry
+            .resolve(None, event.function_id.as_deref(), service)
+            .await
     }
 
     /// Fill in the owning worker, its namespace and the version that was
     /// running. This is what keeps a failure filed under the worker whose
     /// code is wrong rather than the one whose span happened to carry it.
-    async fn attribute(
-        &self,
-        event: &mut ErrorEvent,
-        bundle: &mut EvidenceBundleV1,
-        config: &WorkerConfig,
-    ) {
-        let span_service = config
-            .resolve_service_alias(&event.service_name)
-            .to_string();
-        let owner = self
-            .registry
-            .resolve(None, event.function_id.as_deref(), &span_service)
-            .await;
+    async fn attribute(&self, event: &mut ErrorEvent, config: &WorkerConfig) {
+        let owner = self.owner(event, config).await;
 
         let mut version = owner.version.clone();
         if crate::registry::version_is_indistinct(version.as_deref()) {
-            // A development build reports the same string for weeks, so the
-            // commit of the mapped checkout is what makes a regression
-            // detectable at all.
-            version = self.checkouts.version_for(&owner.worker).await.or(version);
+            // A development build reports the same string for weeks, and a
+            // worker that says no version shows its SDK's, so the commit of
+            // the mapped checkout is what makes a regression detectable at all.
+            let connected = self
+                .registry
+                .connected_since(&owner.namespace, &owner.worker)
+                .await;
+            version = self
+                .checkouts
+                .running_version(&owner.worker, connected, event.at_ms)
+                .await
+                .or(version);
         }
 
-        event.service_name = owner.worker.clone();
-        event.namespace = owner.namespace.clone();
+        event.never_versioned = owner.unversioned && version.is_none();
+        event.service_name = owner.worker;
+        event.namespace = owner.namespace;
         event.namespace_ambiguous = owner.ambiguous;
-        event.worker_version = version.clone();
-        bundle.worker.service_name = owner.worker;
-        bundle.worker.version = version;
+        event.worker_version = version;
     }
 
+    /// Errors of a trace too big to read whole that nobody will see.
+    fn count_cut(&self, trace_id: &str, summary: &TraceSummary, spans: &[trace_adapter::SpanNode]) {
+        if summary.span_count <= spans.len() as u64 {
+            return;
+        }
+        let read = spans.iter().filter(|span| span.is_error()).count() as u64;
+        let missing = summary.error_count.saturating_sub(read);
+        let mut cut = self
+            .cut
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let before = match cut.iter().position(|(id, _)| id == trace_id) {
+            Some(at) => cut.remove(at).map_or(0, |(_, counted)| counted),
+            None => 0,
+        };
+        cut.push_back((trace_id.to_string(), missing.max(before)));
+        if cut.len() > CUT_TRACES {
+            cut.pop_front();
+        }
+        drop(cut);
+        self.counters
+            .add_cut_from_traces(missing.saturating_sub(before));
+    }
+
+    /// Writes one failure, and says whether its evidence was kept with it.
     async fn record(
         &self,
         event: &ErrorEvent,
+        identity: &Identity,
         bundle: Option<&EvidenceBundleV1>,
-        normalizer: &Normalizer,
         pending_occurrence_id: Option<&str>,
-    ) -> Result<RecordOutcome, SentinelError> {
-        let normalized = normalizer.normalize(&event.message);
-        let identity = event
-            .function_id
-            .clone()
-            .or_else(|| event.span_name.clone())
-            .unwrap_or_default();
-        let fingerprint = match event.source {
-            ErrorSourceV1::Log => fingerprint::log_fingerprint(
-                &event.namespace,
-                &event.service_name,
-                &identity,
-                &normalized,
-            ),
-            _ => fingerprint::trace_fingerprint(
-                &event.namespace,
-                &event.service_name,
-                &identity,
-                event.exception_type.as_deref(),
-                &normalized,
-            ),
-        };
+        config: &WorkerConfig,
+    ) -> Result<(RecordOutcome, bool), SentinelError> {
+        let mut evidence = bundle.and_then(|bundle| serde_json::to_string(bundle).ok());
+        if evidence.is_some()
+            && !self
+                .tidy
+                .has_room(&self.store, config, ids::now_ms())
+                .await?
+            // A problem nobody has seen yet is worth its room.
+            && self
+                .store
+                .group_by_fingerprint(&identity.fingerprint)
+                .await?
+                .is_some()
+        {
+            evidence = None;
+            self.counters.add_evidence_left_out(1);
+        }
+        let evidence_bytes = evidence.as_ref().map_or(0, String::len);
 
         let write = OccurrenceWrite {
-            fingerprint,
+            fingerprint: identity.fingerprint.clone(),
             source: event.source,
             dedupe_key: event.dedupe_key.clone(),
             at_ms: event.at_ms,
@@ -726,7 +874,7 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
             title: normalize::title(
                 event.exception_type.as_deref(),
                 event.function_id.as_deref(),
-                &normalized,
+                &identity.normalized,
             ),
             message: event.message.clone(),
             trace_id: event.trace_id.clone(),
@@ -734,11 +882,26 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
             session_id: event.session_id.clone(),
             turn_id: event.turn_id.clone(),
             worker_version: event.worker_version.clone(),
-            evidence: bundle.and_then(|bundle| serde_json::to_string(bundle).ok()),
+            never_versioned: event.never_versioned,
+            evidence,
             namespace_ambiguous: event.namespace_ambiguous,
             pending_occurrence_id: pending_occurrence_id.map(str::to_string),
         };
-        self.store.record_occurrence(&write).await
+        let outcome = self.store.record_occurrence(&write).await?;
+        if let RecordOutcome::Counted { group_id, .. } = &outcome
+            && let Err(error) = self
+                .tidy
+                .wrote(&self.store, config, group_id, evidence_bytes)
+                .await
+        {
+            // The error is on record; the next one of the group tries again.
+            tracing::warn!(%error, group_id, "could not prune a group");
+        }
+        if matches!(outcome, RecordOutcome::Created { .. }) {
+            self.tidy.grew(evidence_bytes);
+        }
+        let kept = evidence_bytes > 0 && !matches!(outcome, RecordOutcome::Deduped { .. });
+        Ok((outcome, kept))
     }
 
     fn tally(&self, report: &mut IngestReport, outcome: RecordOutcome) {
@@ -784,7 +947,6 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
             trace_id,
             trace_tags,
             own_service: crate::WORKER_NAME,
-            ignore_services: &config.ignore_services,
             attribute_allowlist: &config.attribute_allowlist,
             aliases: &config.service_aliases,
         }
@@ -815,9 +977,6 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
             || name.starts_with(&format!("fn_queue {}-", crate::WORKER_NAME))
         {
             return Some(trace_adapter::Exclusion::OwnTrace);
-        }
-        if config.ignore_services.contains(&service) {
-            return Some(trace_adapter::Exclusion::IgnoredService);
         }
         None
     }
@@ -957,10 +1116,66 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
             .store(false, std::sync::atomic::Ordering::Release);
     }
 
+    /// Traces that ticked and were not read yet.
+    pub fn tick_backlog_len(&self) -> usize {
+        self.tick_backlog().ids.len()
+    }
+
     fn tick_backlog(&self) -> MutexGuard<'_, TickBacklog> {
         self.tick_backlog
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// What makes two failures the same problem.
+struct Identity {
+    normalized: String,
+    fingerprint: String,
+}
+
+impl Identity {
+    fn of(event: &ErrorEvent, normalizer: &Normalizer) -> Self {
+        let normalized = normalizer.normalize(&event.message);
+        let place = event
+            .function_id
+            .clone()
+            .or_else(|| event.span_name.clone())
+            .unwrap_or_default();
+        let fingerprint = match event.source {
+            ErrorSourceV1::Log => fingerprint::log_fingerprint(
+                &event.namespace,
+                &event.service_name,
+                &place,
+                &normalized,
+            ),
+            _ => fingerprint::trace_fingerprint(
+                &event.namespace,
+                &event.service_name,
+                &place,
+                event.exception_type.as_deref(),
+                &normalized,
+            ),
+        };
+        Self {
+            normalized,
+            fingerprint,
+        }
+    }
+}
+
+/// A trace too big to read whole arrives as its error spans only; the rest is
+/// counted as left out rather than silently missing.
+fn left_out(summary: &TraceSummary, spans: &[trace_adapter::SpanNode]) -> u32 {
+    let left = summary.span_count.saturating_sub(spans.len() as u64);
+    u32::try_from(left).unwrap_or(u32::MAX)
+}
+
+/// The worker the evidence is filed under: the one that owns the failure.
+fn worker_of(event: &ErrorEvent) -> crate::evidence::EvidenceWorkerV1 {
+    crate::evidence::EvidenceWorkerV1 {
+        service_name: event.service_name.clone(),
+        version: event.worker_version.clone(),
     }
 }
 

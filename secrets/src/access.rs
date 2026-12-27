@@ -1,9 +1,10 @@
-//! Who may resolve a value.
+//! Who may resolve a value, and whose secret it is.
 //!
-//! The engine overwrites `_caller_worker_id` on every invocation with the id
-//! of the connection that made it, so a caller cannot claim another worker's
-//! identity. That id maps to a worker name through `engine::workers::list`
-//! (cached; refreshed on a miss, since a new connection means a new id). A
+//! The engine names the connection that made a call in the invocation's
+//! `caller`, outside the payload, so a caller cannot claim another worker's
+//! identity; an id in the payload itself is ignored. The connection's id maps
+//! to a worker name through `engine::workers::list` (cached; refreshed on a
+//! miss, since a new connection means a new id). A
 //! caller registered in another namespace than this worker never matches: a
 //! second Compose project on the same engine with its own `llm-router` does
 //! not get this project's keys.
@@ -30,6 +31,12 @@ pub fn is_authorized(consumers: &[String], caller: Option<&str>) -> bool {
     }
 }
 
+/// Whether `caller` is a secret's only consumer: without the manager token
+/// ([`crate::manager`]), a worker may delete such a secret and no other.
+pub fn sole_consumer(consumers: &[String], caller: Option<&str>) -> bool {
+    consumers.len() == 1 && is_authorized(consumers, caller)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkerIdentity {
     pub name: String,
@@ -46,8 +53,10 @@ pub fn parse_workers(list: &Value) -> HashMap<String, WorkerIdentity> {
         .flatten()
         .filter_map(|worker| {
             let id = worker.get("id")?.as_str()?;
-            let name = worker.get("name")?.as_str()?.trim();
-            if id.is_empty() || name.is_empty() {
+            // Preserve the registered name for exact comparisons. A padded
+            // name must never inherit another worker's access.
+            let name = worker.get("name")?.as_str()?;
+            if id.is_empty() || name.trim().is_empty() {
                 return None;
             }
             let namespace = worker
@@ -160,16 +169,33 @@ mod tests {
     }
 
     #[test]
+    fn only_the_sole_consumer_owns_a_secret() {
+        assert!(sole_consumer(&names(&["llm-router"]), Some("llm-router")));
+        assert!(!sole_consumer(
+            &names(&["llm-router", "judge"]),
+            Some("judge")
+        ));
+        assert!(!sole_consumer(&names(&["llm-router"]), Some("judge")));
+        assert!(!sole_consumer(&names(&["llm-router"]), None));
+        assert!(!sole_consumer(&[], Some("llm-router")));
+    }
+
+    #[test]
     fn workers_list_maps_ids_to_names() {
         let list = json!({"workers":[
             {"id":"a1","name":"llm-router","namespace":"default"},
             {"id":"b2","name":"llm-router","namespace":"other-project"},
             {"id":"c3","name":"ade"},
             {"id":"d4"},
+            {"id":"e5","name":"llm-router "},
             {"name":"orphan"}
         ]});
         let workers = parse_workers(&list);
-        assert_eq!(workers.len(), 3);
+        assert_eq!(workers.len(), 4);
+        assert_eq!(
+            authorized_name(&workers["e5"], "default"),
+            Some("llm-router ")
+        );
         assert_eq!(
             authorized_name(&workers["a1"], "default"),
             Some("llm-router")

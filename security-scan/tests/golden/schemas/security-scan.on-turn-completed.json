@@ -235,6 +235,9 @@
       }
     },
     "properties": {
+      "advanced": {
+        "type": "boolean"
+      },
       "status": {
         "anyOf": [
           {
@@ -244,13 +247,10 @@
             "type": "null"
           }
         ]
-      },
-      "woke": {
-        "type": "boolean"
       }
     },
     "required": [
-      "woke"
+      "advanced"
     ],
     "title": "TurnCompletedResponseV1",
     "type": "object"

@@ -153,6 +153,13 @@ pub fn allow_option(params: &Value) -> Option<String> {
     allow["optionId"].as_str().map(str::to_string)
 }
 
+/// The `optionId` of the request's first `allow_once` option.
+pub fn allow_once_option(params: &Value) -> Option<String> {
+    let options = params["options"].as_array()?;
+    let allow = options.iter().find(|o| o["kind"] == "allow_once")?;
+    allow["optionId"].as_str().map(str::to_string)
+}
+
 pub fn selected(option_id: &str) -> Value {
     json!({"outcome": {"outcome": "selected", "optionId": option_id}})
 }

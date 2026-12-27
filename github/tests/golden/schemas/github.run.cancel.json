@@ -26,13 +26,25 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "description": "Trimmed stdout of a mutating gh command (gh prints the created/updated URL or a confirmation line; some commands print nothing).",
     "properties": {
+      "note": {
+        "description": "What gh warned about although it ended well, e.g. \"Pull request acme/shop#482 was already merged\".",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "output": {
         "description": "gh's stdout, trimmed.",
         "type": "string"
+      },
+      "unchanged": {
+        "description": "True when this call changed nothing, since it was so already: `note` says what. A comment sent with it is not on GitHub.",
+        "type": "boolean"
       }
     },
     "required": [
-      "output"
+      "output",
+      "unchanged"
     ],
     "title": "TextResponse",
     "type": "object"

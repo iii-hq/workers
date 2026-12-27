@@ -4,7 +4,9 @@
 //! A file counts from a call whose result is not an error: `coder::read-file`
 //! (read), `coder::create-file` (created), `coder::update-file` (edited),
 //! `coder::delete-file` (deleted), `coder::move` / `coder::move-file` (moved)
-//! and the host writes `shell::fs::write` / `fs::write` (edited). The
+//! and the host writes `shell::fs::write` / `fs::write` (edited), and the
+//! tools of an agent another worker runs (acp-client's `agent::read`,
+//! `agent::edit`, `agent::delete` and `agent::move`, by ACP's kinds). The
 //! result's own rows win over the call's arguments when it has them: they
 //! carry the canonical path, per-entry success, the change id and the
 //! file's `mtime`. `shell::turns::list` adds what the shell's turn log saw
@@ -133,6 +135,8 @@ pub enum FileFunction {
     Delete,
     Move,
     HostWrite,
+    /// A tool of an ACP agent, which says only the kind of what it did.
+    Agent(Action),
 }
 
 pub fn file_function(function_id: &str) -> Option<FileFunction> {
@@ -144,6 +148,10 @@ pub fn file_function(function_id: &str) -> Option<FileFunction> {
         // The ide registers `coder::move`; the contract names `move-file`.
         "coder::move" | "coder::move-file" => FileFunction::Move,
         "shell::fs::write" | "fs::write" => FileFunction::HostWrite,
+        "agent::read" => FileFunction::Agent(Action::Read),
+        "agent::edit" => FileFunction::Agent(Action::Edited),
+        "agent::delete" => FileFunction::Agent(Action::Deleted),
+        "agent::move" => FileFunction::Agent(Action::Moved),
         _ => return None,
     })
 }
@@ -177,6 +185,66 @@ fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
         .get(key)
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
+}
+
+/// The input of an ACP agent's tool is the agent's own: these are the names
+/// agents give the file, without case and underscores (`filePath`,
+/// `file_path`, `AbsolutePath`, `TargetFile`).
+const AGENT_PATH_KEYS: [&str; 5] = [
+    "filepath",
+    "path",
+    "absolutepath",
+    "targetfile",
+    "notebookpath",
+];
+
+/// The files an ACP agent's call names: ACP's own `locations`, else the path
+/// in the tool's input (OpenCode sends its locations empty).
+fn agent_touches(action: Action, args: &Value) -> Vec<Touch> {
+    let mut paths: Vec<&str> = Vec::new();
+    let locations = args.get("locations").and_then(Value::as_array);
+    for location in locations.into_iter().flatten() {
+        if let Some(path) = str_at(location, "path")
+            && !paths.contains(&path)
+        {
+            paths.push(path);
+        }
+    }
+    if action == Action::Moved {
+        // Where it went is the last one.
+        let Some(to) = paths.pop() else {
+            return Vec::new();
+        };
+        return vec![Touch {
+            from: paths.first().map(|from| from.to_string()),
+            ..Touch::new(to, action)
+        }];
+    }
+    if paths.is_empty()
+        && let Some(input) = args.get("input").and_then(Value::as_object)
+    {
+        let path = input.iter().find_map(|(key, value)| {
+            let key = key.replace('_', "").to_ascii_lowercase();
+            let named = AGENT_PATH_KEYS.contains(&key.as_str());
+            value.as_str().filter(|path| named && !path.is_empty())
+        });
+        paths.extend(path);
+    }
+    paths
+        .into_iter()
+        .map(|path| Touch::new(path, action))
+        .collect()
+}
+
+/// The files the text of an ACP edit's result says it changed: acp-client
+/// writes one `Edited <path>` line per diff, which some agents send without
+/// naming the file anywhere else.
+pub fn edited_in(text: &str) -> Vec<Touch> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("Edited "))
+        .filter(|path| path.starts_with('/'))
+        .map(|path| Touch::new(path, Action::Edited))
+        .collect()
 }
 
 /// The files a call names in its arguments (contents never kept). A
@@ -272,6 +340,7 @@ pub fn arg_touches(function: FileFunction, args: &Value) -> Vec<Touch> {
                 .map(|path| Touch::new(path, Action::Edited))
                 .collect()
         }
+        FileFunction::Agent(action) => agent_touches(action, args),
     }
 }
 
@@ -345,7 +414,7 @@ fn result_touches(function: FileFunction, details: &Value) -> Option<Vec<Touch>>
                 })
                 .collect(),
         ),
-        FileFunction::HostWrite => None,
+        FileFunction::HostWrite | FileFunction::Agent(_) => None,
     }
 }
 

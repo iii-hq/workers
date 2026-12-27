@@ -11,6 +11,11 @@
         },
         "type": "array"
       },
+      "local_only": {
+        "default": false,
+        "description": "Refuse the call when the endpoint is not on this machine.",
+        "type": "boolean"
+      },
       "model": {
         "default": null,
         "description": "Embedding model id; the provider default when omitted.",

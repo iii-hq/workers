@@ -91,6 +91,24 @@ describe('rowSummary', () => {
     )
   })
 
+  it('a call whose result is not fetched yet has its summary', () => {
+    const rowSummary = vi.fn(({ output }: FunctionCallMessage) => ({
+      title: 'make',
+      subtitle: JSON.stringify(output).includes('"error"') ? 'failed' : 'ok',
+    }))
+    register({ rowSummary })
+    const unread = { unloaded: true, output: undefined }
+    expect(titleOf(collapsedHtml(unread))).toBe('make')
+    expect(collapsedHtml(unread)).toContain('title="ok">ok</span>')
+    const failed = collapsedHtml({ ...unread, failed: true })
+    expect(failed).toContain('title="failed">failed</span>')
+    // Nor are its arguments: there is nothing to name it by.
+    rowSummary.mockClear()
+    const html = collapsedHtml({ ...unread, input: undefined })
+    expect(titleOf(html)).toBe(FN)
+    expect(rowSummary).not.toHaveBeenCalled()
+  })
+
   it('a summary line is mono under a description', () => {
     register({ rowSummary: () => ({ title: 'make', subtitle: 'exit 0' }) })
     const html = collapsedHtml({ description: 'Build it' })

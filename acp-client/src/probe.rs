@@ -130,6 +130,7 @@ async fn run(
         session: None,
         path: agent_path,
         cwd,
+        also: &[],
     };
     // The probe always offers what the entry wants: it is how a refusal clears.
     let mut offer = wire::offer(entry.protocol, false);

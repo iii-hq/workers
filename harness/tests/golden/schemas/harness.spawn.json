@@ -311,10 +311,10 @@
             "type": "null"
           }
         ],
-        "description": "Display-only name/icon/color for the child session; never affects ids, policy, or routing."
+        "description": "Display-only name/icon/color for the child session; never affects ids, policy, or routing. Give one: without it the child is named by the start of its task."
       },
       "harness": {
-        "description": "The harness that runs the child, an id of `harness::harnesses::list`; omit (or `iii`) for an iii sub-agent. `claude-code` runs it in Claude Code: name a `model` from `harness::harnesses::models {\"harness\": \"claude-code\"}` (omit it for Claude Code's default). Such a child takes only `task`, `display`, `model`, `provider`, `session_id` (a child you started there) and `options.thinking_level` / `options.filesystem_root` (a folder inside yours, on its first spawn); where the approval gate runs, the person approves each such spawn, and the task cannot start with `!`, `/`, `&` or `#`. It works in your folder with its own tools, its permission questions go to the person, never to you, and its end wakes you like any child's. From your turn only.",
+        "description": "The harness that runs the child, an id of `harness::harnesses::list`; omit (or `iii`) for an iii sub-agent. `claude-code` runs it in Claude Code: name a `model` from `harness::harnesses::models {\"harness\": \"claude-code\"}` (omit it for Claude Code's default). Such a child takes only `task`, `display`, `model`, `provider`, `session_id` (a child you started there) and `options.thinking_level` / `options.filesystem_root` (a folder inside yours, on its first spawn); where the approval gate runs, the person approves each such spawn, and the task cannot start with `!`, `/`, `&` or `#`. It works in your folder with its own tools, its permission questions go to the person, never to you, and its end notifies you like any child's. From your turn only.",
         "type": [
           "string",
           "null"
@@ -337,7 +337,7 @@
         ]
       },
       "parent_session_id": {
-        "description": "Parent for the console tree when there is no live parent turn: the child's end wakes it with the child's final reply (see `report`); grants no policy inheritance.",
+        "description": "Parent for the console tree when there is no live parent turn: the child's end notifies it with the child's final reply (see `report`); grants no policy inheritance.",
         "type": [
           "string",
           "null"
@@ -377,7 +377,7 @@
         "type": "string"
       },
       "report": {
-        "description": "What the child's end tells `parent_session_id`: `all` wakes it once with the final reply; `capacity` means no report, as that session already holds 64 observers; `off` means no report, as no parent was named or it cannot take a wake (an iii session that never ran a turn, or whose last turn was stopped), or the task joined a running turn that reports to another parent.",
+        "description": "What the child's end tells `parent_session_id`: `all` notifies it once with the final reply; `capacity` means no report, as that session already holds 64 observers; `off` means no report, as no parent was named or it cannot take a notification (an iii session that never ran a turn, or whose last turn was stopped), or the task joined a running turn that reports to another parent.",
         "type": "string"
       },
       "reused": {

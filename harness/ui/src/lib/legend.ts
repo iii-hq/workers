@@ -53,6 +53,7 @@ export type CategoryKey =
   | 'results'
   | 'hooks'
   | 'overhead'
+  | 'used'
 
 export interface Category {
   key: CategoryKey
@@ -64,11 +65,15 @@ export interface Category {
 /** The three categories the legend groups under one "Conversation" row. */
 const CONVERSATION_KEYS: CategoryKey[] = ['user', 'assistant', 'results']
 
-/** Every category of the assembled window, in bar order. */
+/**
+ * Every category of the assembled window, in bar order. An agent another
+ * worker runs (an ACP agent, Claude Code) says only how much of its window it
+ * uses, not on what: then that is the one category.
+ */
 export function categories(snapshot: ContextSnapshot): Category[] {
   const cats = snapshot.categories
   const messages = cats.messages
-  return [
+  const known: Category[] = [
     { key: 'system', label: 'System prompt', color: tint('purple'), tokens: cats.system_prompt },
     { key: 'skills', label: 'Skills', color: tint('teal'), tokens: cats.skills ?? 0 },
     { key: 'tools', label: 'Function schemas', color: tint('blue'), tokens: cats.tools },
@@ -90,6 +95,10 @@ export function categories(snapshot: ContextSnapshot): Category[] {
     },
     { key: 'overhead', label: 'Overhead', color: ink(32), tokens: cats.overhead },
   ]
+  if (snapshot.total > 0 && known.every((category) => category.tokens === 0)) {
+    return [{ key: 'used', label: 'Used by the agent', color: tint('green'), tokens: snapshot.total }]
+  }
+  return known
 }
 
 export interface LegendEntry {

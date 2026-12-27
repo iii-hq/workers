@@ -66,6 +66,13 @@ export interface FrameFollower {
   notify(note: FrameChangeNote): void
   /** Read whatever is stored now (initial read, recovery). */
   resync(): Promise<void>
+  /**
+   * Read again in case a notification or a read was lost: the worker
+   * announces a frame once (a still screen sends nothing after it), so a
+   * missed one would leave the view behind. An unchanged image costs a small
+   * answer (`since_frame`).
+   */
+  check(): Promise<void>
   stop(): void
   readonly stats: FrameFollowerStats
   /** True while no read is running or pending. */
@@ -110,8 +117,7 @@ export function createFrameFollower(opts: FrameFollowerOptions): FrameFollower {
   let draining: Promise<void> | null = null
   let stopped = false
 
-  const newer = (e: number, s: number) =>
-    e > epoch || (e === epoch && s > seq)
+  const newer = (e: number, s: number) => e > epoch || (e === epoch && s > seq)
 
   function drain(): Promise<void> {
     draining ??= (async () => {
@@ -130,8 +136,19 @@ export function createFrameFollower(opts: FrameFollowerOptions): FrameFollower {
             opts.onError?.(error)
             continue
           }
-          if (stopped || !res?.frame) continue
+          if (stopped || !res) continue
           const e = res.epoch ?? epoch
+          // A read tells the worker's epoch as well as a notification does.
+          if (e > notedEpoch) notedEpoch = e
+          if (!res.frame) {
+            // An image left out as unchanged, but against another epoch's
+            // frame number (the worker restarted): read it whole.
+            if (since !== undefined && e !== epoch) {
+              dirty = true
+              full = true
+            }
+            continue
+          }
           if (!newer(e, res.frame_seq)) continue
           epoch = e
           seq = res.frame_seq
@@ -173,6 +190,11 @@ export function createFrameFollower(opts: FrameFollowerOptions): FrameFollower {
       if (stopped) return Promise.resolve()
       dirty = true
       full = true
+      return drain()
+    },
+    check() {
+      if (stopped) return Promise.resolve()
+      dirty = true
       return drain()
     },
     stop() {

@@ -86,7 +86,10 @@ pub async fn handle(
     // then the target, then the post_call chain (harness.md §
     // `harness::function::call`).
     if !policy.allows(&req.call.function_id) {
-        let data = call::denied_result(&req.call.function_id);
+        let held = record
+            .as_ref()
+            .is_some_and(|rec| rec.options.keeps_to_folder());
+        let data = call::denied_result_with_hint(&req.call.function_id, held, None, &[]);
         return Ok(result_response(
             &req.call.id,
             &req.call.function_id,
@@ -109,7 +112,9 @@ pub async fn handle(
         .as_ref()
         .and_then(|rec| rec.options.filesystem_root())
         .map(str::to_string);
-    let filesystem_boundary = deps.filesystem_boundary(&req.call.function_id).await;
+    let filesystem_boundary = deps
+        .filesystem_boundary(&req.call.function_id, record.as_ref().map(|r| &r.options))
+        .await;
     let mut arguments = crate::filesystem_scope::inject(
         &req.call.function_id,
         req.call.arguments.clone(),
@@ -118,20 +123,20 @@ pub async fn handle(
         filesystem_boundary,
     );
     if let Some(rec) = &record {
-        match deps
-            .hooks
-            .run_pre_call(
-                rec,
-                rec.step,
-                &req.call.id,
-                &req.call.function_id,
-                &namespace,
-                &arguments,
-                // A direct call has no `agent_call` wrapper to describe it.
-                None,
-                None,
-            )
-            .await
+        match crate::side_chat::consult::judge::pre_call(
+            deps,
+            rec,
+            rec.step,
+            &req.call.id,
+            &req.call.function_id,
+            &namespace,
+            &arguments,
+            // A direct call has no `agent_call` wrapper to describe it.
+            None,
+            // Nothing settles a call that no turn holds.
+            false,
+        )
+        .await
         {
             PreCallOutcome::Continue { arguments: a, .. } => {
                 arguments = crate::filesystem_scope::inject(

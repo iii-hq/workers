@@ -51,7 +51,7 @@ export type StreamEvent =
       output: unknown
       durationMs: number
       /**
-       * iii function_call_id of the call that ended. Parallel tool calls (and
+       * iii function_call_id of the call that ended. Parallel function calls (and
        * approval-resolved calls, which emit no fcall-start) finish out of
        * order, so the consumer MUST match the end to its card by this id, not
        * by "the most recently started call".
@@ -127,6 +127,8 @@ export type StreamEvent =
     }
 
 export interface ChatStreamOptions {
+  /** The send was refused after `signal` aborted, when the stream is over. */
+  onSendFailed?: (error: Error) => void
   signal?: AbortSignal
   /**
    * Reasoning effort for the turn. `default` omits the override; exact native
@@ -385,6 +387,12 @@ export interface ChatBackend {
    */
   listQueued?(sessionId: string): Promise<QueuedMessagePreview[]>
   /**
+   * Whether the harness has this message, queued or in the transcript:
+   * asked when a send failed, since the message can arrive and only the
+   * answer be lost. `undefined` when it cannot be told.
+   */
+  hasMessage?(sessionId: string, entryId: string): Promise<boolean | undefined>
+  /**
    * The harness's own context accounting for the session's last generate
    * step (`harness::status` → `context`, provider-exact once usage lands).
    * `null` before the first generate; the chat then shows an estimate
@@ -501,7 +509,7 @@ export interface ChatBackend {
    */
   onObserversChanged?(sessionId: string, onEvent: () => void): () => void
   /**
-   * Every session a live observer will wake (`harness::observers::waiting`),
+   * Every session a live observer will notify (`harness::observers::waiting`),
    * keyed by session id: the chat list marks a finished chat with one as
    * waiting on an observation. Rejects when the snapshot is unavailable.
    */
@@ -514,7 +522,7 @@ export interface ChatBackend {
   /**
    * Remove one observer via `harness::observers::dispose` (the engine
    * observer AND the durable record; an engine-only dispose would orphan
-   * the record and strand the owner's armed wake).
+   * the record and strand the owner's active observer).
    */
   disposeObserver?(observerId: string, sessionId: string): Promise<void>
   /**

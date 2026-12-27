@@ -1,5 +1,5 @@
 {
-  "description": "Count prompt tokens for {model, system_prompt?, tools?, messages} via the upstream count_tokens metering endpoint; never runs the model and costs nothing.",
+  "description": "Count prompt tokens for {model, system_prompt?, tools?, messages, response_format?} via the upstream count_tokens metering endpoint; never runs the model and costs nothing.",
   "function_id": "provider::anthropic::count_tokens",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -228,6 +228,81 @@
             "type": "object"
           },
           {
+            "description": "Audio as base64 bytes. The router refuses a request holding one at ingress, and a provider build that does not declare `audio` refuses it on a direct call (`provider_scaffold::inputs::undeclared_media`); no build maps it yet.",
+            "properties": {
+              "data": {
+                "type": "string"
+              },
+              "mime": {
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "audio"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "mime",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Video as base64 bytes, refused like [`ContentBlock::Audio`]: by the router, and by a build that does not declare `video`.",
+            "properties": {
+              "data": {
+                "type": "string"
+              },
+              "mime": {
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "video"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "mime",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A document's bytes (a PDF, say) as base64: the `file` input kind. Unlike [`ContentBlock::File`], which only names an upload and is dropped by every mapping, this carries the bytes. Refused like [`ContentBlock::Audio`]: by the router, and by a build that does not declare `file`.",
+            "properties": {
+              "data": {
+                "type": "string"
+              },
+              "mime": {
+                "type": "string"
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "enum": [
+                  "document"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "mime",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
             "properties": {
               "signature": {
                 "type": [
@@ -451,6 +526,18 @@
         ],
         "type": "string"
       },
+      "ResponseFormat": {
+        "properties": {
+          "schema": true,
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "type": "object"
+      },
       "StopReason": {
         "enum": [
           "end",
@@ -574,6 +661,18 @@
       "model": {
         "description": "Model id the prompt targets (required by the upstream endpoint).",
         "type": "string"
+      },
+      "response_format": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ResponseFormat"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "The turn's response format: a schema is counted as the `output_config.format` the send carries (structured outputs add a system prompt the turn bills)."
       },
       "system_prompt": {
         "default": null,

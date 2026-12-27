@@ -12,6 +12,7 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
+  useSyncExternalStore,
 } from 'react'
 import { Spinner } from './content'
 import {
@@ -26,10 +27,23 @@ import {
   TopCardContext,
   toneColor,
   useFire,
+  useHold,
   useHost,
   usePress,
 } from './core'
+import { keysText } from './keys'
 import type { NodeComponent, NodeProps } from './node'
+
+/** A Button's `keys` as this system writes them, on a computer alone: a phone and a tablet draw none. */
+function useKeysText(keys: string | null): string | null {
+  const host = useHost()
+  const { platform, windowClass } = useSyncExternalStore(host.subscribe, host.getState, host.getState).env
+  if (keys === null) return null
+  const mouse = !globalThis.matchMedia?.('(hover: none)').matches
+  const computer = platform === 'macos' || (platform === 'web' && windowClass === 'wide' && mouse)
+  const mac = platform === 'macos' || /Mac/.test(globalThis.navigator?.platform ?? '')
+  return computer ? keysText(keys, mac) : null
+}
 
 function Button({ p, parent }: NodeProps): ReactNode {
   const fire = useFire()
@@ -41,7 +55,12 @@ function Button({ p, parent }: NodeProps): ReactNode {
   const icon = p.str('icon')
   const trailing = p.str('trailingIcon')
   const long = subscribed(p, 'longPress') ? () => fire(node, 'longPress') : null
-  const handlers = usePress(() => fire(node, 'press'), long, { enabled: enabled && !loading })
+  const on = enabled && !loading
+  const press = usePress(() => fire(node, 'press'), long, { enabled: on })
+  const { held, handlers } = useHold(subscribed(p, 'hold') ? (phase) => fire(node, 'hold', [phase]) : null, press, {
+    enabled: on,
+  })
+  const keys = useKeysText(p.str('keys'))
   const attrs = common(p, parent, 'nui-button nui-natural', undefined, { padding: 'outside' })
   return (
     <button
@@ -52,7 +71,9 @@ function Button({ p, parent }: NodeProps): ReactNode {
       data-small={small || undefined}
       data-icon-only={text === null || undefined}
       data-loading={loading || undefined}
-      disabled={!enabled}
+      data-holds={subscribed(p, 'hold') || undefined}
+      data-held={held || undefined}
+      disabled={!enabled && !held}
       aria-busy={loading || undefined}
     >
       {loading ? <Spinner size={14} color="currentColor" /> : icon ? <Icon name={icon} size={small ? 14 : 16} /> : null}
@@ -60,6 +81,11 @@ function Button({ p, parent }: NodeProps): ReactNode {
         <span className={small ? 'nui-t-smallStrong nui-one-line' : 'nui-t-strong nui-one-line'}>{text}</span>
       ) : null}
       {trailing ? <Icon name={trailing} size={14} /> : null}
+      {keys ? (
+        <span className="nui-button-keys nui-t-idSmall" aria-hidden>
+          {keys}
+        </span>
+      ) : null}
     </button>
   )
 }
@@ -71,7 +97,10 @@ function IconButton({ p, parent }: NodeProps): ReactNode {
   const size = p.num('size') ?? 36
   const label = p.str('label') || undefined
   const long = subscribed(p, 'longPress') ? () => fire(node, 'longPress') : null
-  const handlers = usePress(() => fire(node, 'press'), long, { enabled })
+  const press = usePress(() => fire(node, 'press'), long, { enabled })
+  const { held, handlers } = useHold(subscribed(p, 'hold') ? (phase) => fire(node, 'hold', [phase]) : null, press, {
+    enabled,
+  })
   const attrs = common(
     p,
     parent,
@@ -87,7 +116,9 @@ function IconButton({ p, parent }: NodeProps): ReactNode {
       aria-label={attrs['aria-label'] ?? label}
       title={label}
       data-active={p.bool('active') || undefined}
-      disabled={!enabled}
+      data-holds={subscribed(p, 'hold') || undefined}
+      data-held={held || undefined}
+      disabled={!enabled && !held}
     >
       <Icon name={p.str('icon') || 'square'} size={Math.round(size / 2)} />
     </button>

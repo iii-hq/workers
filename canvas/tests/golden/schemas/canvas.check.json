@@ -1,0 +1,271 @@
+{
+  "description": "What is wrong with the screens, without their pictures: what goes past the frame, words cut or too small, low contrast, things too small to press, links that lead nowhere, what won't load, script errors.",
+  "function_id": "canvas::check",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "boards": {
+        "default": [],
+        "description": "Missing: all of them, 40 in one call.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "canvas_id": {
+        "type": "string"
+      },
+      "session_id": {
+        "default": null,
+        "description": "Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "canvas_id"
+    ],
+    "title": "CheckRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Checked": {
+        "description": "The report on one screen.",
+        "properties": {
+          "board": {
+            "type": "string"
+          },
+          "cant_tell": {
+            "description": "What nobody can tell without looking: colours over a picture, or what the engine's browser has no way to check.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "findings": {
+            "description": "The worst first, 40 at most. Empty: nothing was found.",
+            "items": {
+              "$ref": "#/definitions/Finding"
+            },
+            "type": "array"
+          },
+          "more": {
+            "description": "Findings left out.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "remarks": {
+            "description": "What is as it should be if you meant it: a page that goes on below the screen, a lower half with nothing in it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "why_not": {
+            "description": "Why it wasn't drawn and measured, when it wasn't.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "board",
+          "findings",
+          "title"
+        ],
+        "type": "object"
+      },
+      "Finding": {
+        "description": "One thing that looks wrong.",
+        "properties": {
+          "detail": {
+            "description": "In plain words: what, where and how much.",
+            "type": "string"
+          },
+          "place": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Place"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where it is on the screen, in points."
+          },
+          "selector": {
+            "description": "A CSS selector that finds it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "what": {
+            "$ref": "#/definitions/FindingKind"
+          }
+        },
+        "required": [
+          "detail",
+          "what"
+        ],
+        "type": "object"
+      },
+      "FindingKind": {
+        "oneOf": [
+          {
+            "description": "Its file can't be shown at all.",
+            "enum": [
+              "trouble"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A script failed while the page was drawn.",
+            "enum": [
+              "script_error"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "An address that gives nothing: only `assets/` and Google Fonts do.",
+            "enum": [
+              "wont_load"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Too many letters, with its files in it, to be shown.",
+            "enum": [
+              "too_heavy"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Goes past the frame of the screen.",
+            "enum": [
+              "overflow"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Words cut off, and not by an ellipsis meant to be there.",
+            "enum": [
+              "cut_text"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Words drawn over other words.",
+            "enum": [
+              "text_over_text"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Something to press that something else is over.",
+            "enum": [
+              "covered"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Letters under 11 points.",
+            "enum": [
+              "small_text"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Words too close in colour to what is behind them: under 4.5 to 1, or 3 to 1 for large ones.",
+            "enum": [
+              "low_contrast"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Something to press that is hard to hit: under 44 points on a phone, 32 on a computer.",
+            "enum": [
+              "small_target"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A link to a screen that isn't here.",
+            "enum": [
+              "dead_link"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Place": {
+        "properties": {
+          "h": {
+            "format": "double",
+            "type": "number"
+          },
+          "w": {
+            "format": "double",
+            "type": "number"
+          },
+          "x": {
+            "format": "double",
+            "type": "number"
+          },
+          "y": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "h",
+          "w",
+          "x",
+          "y"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "boards": {
+        "items": {
+          "$ref": "#/definitions/Checked"
+        },
+        "type": "array"
+      },
+      "measured": {
+        "description": "The screens were drawn and measured. false: of one of them at least only what the page itself tells was looked at, and its `why_not` says why.",
+        "type": "boolean"
+      },
+      "more": {
+        "description": "Screens left out, or still being drawn: name them in another call.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "why_not": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "boards",
+      "measured"
+    ],
+    "title": "CheckResponse",
+    "type": "object"
+  }
+}

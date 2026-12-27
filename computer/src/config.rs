@@ -53,8 +53,9 @@ pub struct WorkerConfig {
     /// its own image. The image must ship the tools the README's Sandbox
     /// desktop image section lists.
     pub sandbox_image: String,
-    /// Virtual display width (px) for a sandbox-backed session. Fixed
-    /// resolution keeps coordinates 1:1 with the screenshot.
+    /// Virtual display width (px) for a sandbox-backed session, 1:1 with the
+    /// coordinates of its screenshots. A person who drives it from the iii app
+    /// may give it another size until they are done.
     pub sandbox_width: u64,
     /// Virtual display height (px) for a sandbox-backed session.
     pub sandbox_height: u64,
@@ -84,6 +85,24 @@ pub struct WorkerConfig {
     /// session's pick, then the judge hub's default.
     #[schemars(regex(pattern = r"^([a-z0-9-]{1,64})?$"))]
     pub judge_provider: String,
+    /// Remember what was done on each computer: the action, where, who asked,
+    /// and whether the screen changed; of typed text, only how many
+    /// characters. Off, nothing is remembered and no picture is taken.
+    pub journal: bool,
+    /// Days the journal keeps what was done.
+    #[schemars(range(min = 1, max = 90))]
+    pub journal_days: u64,
+    /// Days the journal keeps the pictures of the screens before and after
+    /// each action on this machine's disk, in files only the worker's user
+    /// reads. 0 keeps them in memory alone (64 MB, gone with the worker).
+    #[schemars(range(min = 0, max = 30))]
+    pub journal_picture_days: u64,
+    /// Most space (MB) those pictures take on disk; the oldest leave first.
+    #[schemars(range(min = 1, max = 10240))]
+    pub journal_picture_mb: u64,
+    /// Folder of the journal: relative to the project, or absolute. Read when
+    /// the worker starts.
+    pub data_dir: String,
 }
 
 impl Default for WorkerConfig {
@@ -107,6 +126,11 @@ impl Default for WorkerConfig {
             sandbox_idle_timeout_secs: 86_400,
             screen_capture_preflight: true,
             judge_provider: String::new(),
+            journal: true,
+            journal_days: 7,
+            journal_picture_days: 0,
+            journal_picture_mb: 512,
+            data_dir: "./data/computer".to_string(),
         }
     }
 }
@@ -165,6 +189,11 @@ mod tests {
         assert_eq!(c.sandbox_idle_timeout_secs, 86_400);
         assert!(c.screen_capture_preflight);
         assert_eq!(c.judge_provider, "");
+        assert!(c.journal);
+        assert_eq!(c.journal_days, 7);
+        assert_eq!(c.journal_picture_days, 0, "pictures stay in memory");
+        assert_eq!(c.journal_picture_mb, 512);
+        assert_eq!(c.data_dir, "./data/computer");
     }
 
     #[test]

@@ -34,6 +34,26 @@ const LITERAL = 'abc999'
 const HIDDEN = '<hidden: store it as a secret>'
 
 describe('draftFromEntry and entryFromDraft', () => {
+  it('keeps an oauth field the form does not show, such as authorize_params', () => {
+    const entry = {
+      type: 'http',
+      url: 'https://compute.googleapis.com/mcp',
+      auth: {
+        type: 'oauth',
+        client_id: 'c',
+        client_secret: 'secret://S',
+        scopes: ['https://www.googleapis.com/auth/compute'],
+        authorize_params: { access_type: 'offline', prompt: 'consent' },
+      },
+    }
+    expect(rt('compute', entry)).toEqual(entry)
+    const draft = draftFromEntry('compute', entry)
+    expect(entryFromDraft({ ...draft, authMode: 'bearer', bearer: { token: 'secret://T' } }).auth).toEqual({
+      type: 'bearer',
+      token: 'secret://T',
+    })
+  })
+
   it.each(Object.keys(SPEC))('%s survives the round trip', (name) => {
     const { disabled: _, ...expected } = SPEC[name]
     expect(rt(name, SPEC[name])).toEqual(expected)

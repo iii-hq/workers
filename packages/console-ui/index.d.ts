@@ -176,6 +176,13 @@ export interface DecisionChatHandle {
 export interface PageRenderProps {
   panelSide: PanelSide
   /**
+   * Whether the console shows this page. Updates while mounted when the
+   * user switches pane tabs or mobile columns. Always true in the standalone
+   * shell. Independent of window focus and document visibility. Older
+   * consoles omit this prop.
+   */
+  visible?: boolean
+  /**
    * Stable id of the workspace tab whose pane hosts this render — the key
    * for per-tab UI state (workspace tabs persist across reloads). Empty
    * string when the page renders outside a workspace tab.
@@ -467,6 +474,12 @@ export interface ConfigFormProps {
   errors?: ReadonlyMap<string, string>
   /** Deep-link focus request; honoring it is the override's job. */
   focusField?: readonly string[]
+  /**
+   * Ask workspace Settings to close with the usual unsaved changes prompt.
+   * This does not wait for a pane to open. Standalone pages, embedded
+   * forms and older hosts omit this callback.
+   */
+  requestCloseSettings?(): void
 }
 
 /** Layout the Console should reserve for a configuration-form override. */

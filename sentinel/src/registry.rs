@@ -40,11 +40,17 @@ pub struct FunctionEntry {
     pub worker_name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkerEntry {
     pub name: String,
     pub namespace: String,
+    /// What the engine shows for it, which may be its SDK's.
     pub version: Option<String>,
+    /// `node`, `python`, `rust`, and `engine` for what runs inside it.
+    pub runtime: Option<String>,
+    pub os: Option<String>,
+    /// Since when it is connected, epoch ms.
+    pub connected_at_ms: Option<i64>,
 }
 
 /// The two registry reads this needs.
@@ -60,6 +66,9 @@ pub struct Owner {
     pub namespace: String,
     pub worker: String,
     pub version: Option<String>,
+    /// The worker is known and says nothing that changes with its code: no
+    /// version, or only its SDK's.
+    pub unversioned: bool,
     /// The function exists in more than one namespace and nothing chose
     /// between them. The occurrence is marked, not filed under a guess.
     pub ambiguous: bool,
@@ -71,16 +80,28 @@ struct Snapshot {
     owners: HashMap<(String, String), String>,
     /// `function_id` → the namespaces it is registered in.
     namespaces: HashMap<String, BTreeSet<String>>,
-    /// `(namespace, worker)` → self-reported version.
+    /// `(namespace, worker)` → the version it gives itself, if it gives one.
     versions: HashMap<(String, String), Option<String>>,
     /// Worker name → the namespaces it runs in.
     worker_namespaces: HashMap<String, BTreeSet<String>>,
     fetched_at: Option<Instant>,
 }
 
+/// Who is connected, and since when. Apart from the snapshot, which has to stay
+/// for a while: it is what knows whose the functions of a worker that just left
+/// were, and its last failures are still to be read.
+#[derive(Debug, Default)]
+struct Connections {
+    /// `(namespace, worker)` → since when. Of several that share the name the
+    /// first: as long as it is there, so is its code.
+    since: HashMap<(String, String), i64>,
+    fetched_at: Option<Instant>,
+}
+
 pub struct Registry<E: EngineRegistry> {
     engine: E,
     snapshot: RwLock<Snapshot>,
+    connections: RwLock<Connections>,
     ttl: Duration,
 }
 
@@ -89,6 +110,7 @@ impl<E: EngineRegistry> Registry<E> {
         Self {
             engine,
             snapshot: RwLock::new(Snapshot::default()),
+            connections: RwLock::new(Connections::default()),
             ttl,
         }
     }
@@ -122,9 +144,27 @@ impl<E: EngineRegistry> Registry<E> {
         }
     }
 
+    /// Since when a worker is connected, epoch ms: its code is no newer than
+    /// that. Read again unless it was a moment ago, since a worker that just
+    /// restarted fails with other code than before.
+    pub async fn connected_since(&self, namespace: &str, worker: &str) -> Option<i64> {
+        let key = (namespace.to_string(), worker.to_string());
+        let mut connections = self.connections.write().await;
+        let known = connections.fetched_at;
+        if known.is_none_or(|fetched| fetched.elapsed() >= MIN_REFRESH_INTERVAL) {
+            match self.engine.list_workers().await {
+                Ok(workers) => connections.since = since(workers),
+                Err(error) => tracing::warn!(%error, "could not read who is connected"),
+            }
+            connections.fetched_at = Some(Instant::now());
+        }
+        connections.since.get(&key).copied()
+    }
+
     /// Force the next resolve to re-read the registry.
     pub async fn invalidate(&self) {
         self.snapshot.write().await.fetched_at = None;
+        self.connections.write().await.fetched_at = None;
     }
 
     async fn refresh_if_stale(&self, function_id: Option<&str>, span_service: Option<&str>) {
@@ -163,6 +203,17 @@ impl<E: EngineRegistry> Registry<E> {
     }
 }
 
+fn since(workers: Vec<WorkerEntry>) -> HashMap<(String, String), i64> {
+    let mut first = HashMap::new();
+    for worker in workers {
+        if let Some(at) = worker.connected_at_ms {
+            let since = first.entry((worker.namespace, worker.name)).or_insert(at);
+            *since = at.min(*since);
+        }
+    }
+    first
+}
+
 fn build(functions: Vec<FunctionEntry>, workers: Vec<WorkerEntry>) -> Snapshot {
     let mut snapshot = Snapshot {
         fetched_at: Some(Instant::now()),
@@ -178,7 +229,12 @@ fn build(functions: Vec<FunctionEntry>, workers: Vec<WorkerEntry>) -> Snapshot {
             .owners
             .insert((entry.namespace, entry.function_id), entry.worker_name);
     }
+    let engine = workers
+        .iter()
+        .find(|worker| worker.runtime.as_deref() == Some("engine"))
+        .and_then(|worker| worker.version.clone());
     for worker in workers {
+        let version = own_version(&worker, engine.as_deref());
         snapshot
             .worker_namespaces
             .entry(worker.name.clone())
@@ -186,7 +242,7 @@ fn build(functions: Vec<FunctionEntry>, workers: Vec<WorkerEntry>) -> Snapshot {
             .insert(worker.namespace.clone());
         snapshot
             .versions
-            .insert((worker.namespace, worker.name), worker.version);
+            .insert((worker.namespace, worker.name), version);
     }
     snapshot
 }
@@ -246,6 +302,7 @@ fn resolve_in(
                 namespace: AMBIGUOUS_NAMESPACE.to_string(),
                 worker: span_service.to_string(),
                 version: None,
+                unversioned: false,
                 ambiguous: true,
             }
         }
@@ -271,6 +328,7 @@ fn owner_from_service(
             namespace: AMBIGUOUS_NAMESPACE.to_string(),
             worker: span_service.to_string(),
             version: None,
+            unversioned: false,
             ambiguous: true,
         },
         // Nothing known at all: assume the single-namespace engine this most
@@ -279,22 +337,70 @@ fn owner_from_service(
             namespace: DEFAULT_NAMESPACE.to_string(),
             worker: span_service.to_string(),
             version: None,
+            unversioned: false,
             ambiguous: false,
         },
     }
 }
 
 fn owner(snapshot: &Snapshot, namespace: &str, worker: &str, ambiguous: bool) -> Owner {
+    let version = snapshot
+        .versions
+        .get(&(namespace.to_string(), worker.to_string()));
     Owner {
         namespace: namespace.to_string(),
         worker: worker.to_string(),
-        version: snapshot
-            .versions
-            .get(&(namespace.to_string(), worker.to_string()))
-            .cloned()
-            .flatten(),
+        version: version.cloned().flatten(),
+        unversioned: matches!(version, Some(None)),
         ambiguous,
     }
+}
+
+/// How far behind the engine an SDK is still taken for one.
+const SDK_MINORS_BEHIND: u64 = 8;
+
+/// The version a worker gives itself. The Node, Python, Go and browser SDKs
+/// put their own there and offer no way to say another, and the Rust one does
+/// when the worker says none: read as the worker's, "until a new version"
+/// would wait for an update of the SDK, however often the code changed.
+///
+/// An SDK's version is one of the engine's own line, a few minors back at
+/// most. A Rust worker that leaves its metadata to the SDK is told by the
+/// `os` line, which the SDK writes as `linux x86_64 (unix)`. One that does so
+/// and is itself at a number of that line is taken for an SDK too: it loses
+/// the choice of "until a new version" while no checkout is mapped to it,
+/// which is the harmless side to be wrong on.
+fn own_version(worker: &WorkerEntry, engine: Option<&str>) -> Option<String> {
+    let version = worker
+        .version
+        .as_deref()
+        .map(str::trim)
+        .filter(|version| !version.is_empty())?;
+    let left_to_the_sdk = match worker.runtime.as_deref() {
+        Some("node" | "python" | "go" | "browser") => true,
+        Some("engine") => false,
+        _ => worker.os.as_deref().is_some_and(|os| os.ends_with(')')),
+    };
+    let sdks = left_to_the_sdk
+        && match (line(version), line(engine.unwrap_or(SDK_VERSION))) {
+            (Some((major, minor)), Some((of, newest))) => {
+                major == of
+                    && (newest.saturating_sub(SDK_MINORS_BEHIND)..=newest + 1).contains(&minor)
+            }
+            _ => false,
+        };
+    (!sdks).then(|| version.to_string())
+}
+
+/// The SDK this worker is built with, for an engine that does not say what it is.
+const SDK_VERSION: &str = "0.27.0";
+
+/// `(0, 27)` of `0.27.1-rc.2`.
+fn line(version: &str) -> Option<(u64, u64)> {
+    let mut parts = version.trim_start_matches('v').split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    Some((major, minor))
 }
 
 /// Whether a self-reported version is too stale to mean anything. A worker
@@ -341,6 +447,7 @@ mod tests {
         functions: Vec<FunctionEntry>,
         workers: Vec<WorkerEntry>,
         reads: AtomicUsize,
+        worker_reads: AtomicUsize,
     }
 
     impl FakeEngine {
@@ -349,6 +456,7 @@ mod tests {
                 functions,
                 workers,
                 reads: AtomicUsize::new(0),
+                worker_reads: AtomicUsize::new(0),
             }
         }
     }
@@ -360,6 +468,7 @@ mod tests {
             Ok(self.functions.clone())
         }
         async fn list_workers(&self) -> Result<Vec<WorkerEntry>, SentinelError> {
+            self.worker_reads.fetch_add(1, Ordering::SeqCst);
             Ok(self.workers.clone())
         }
     }
@@ -377,6 +486,9 @@ mod tests {
             name: name.into(),
             namespace: namespace.into(),
             version: version.map(str::to_string),
+            runtime: Some("rust".into()),
+            os: Some("linux".into()),
+            connected_at_ms: None,
         }
     }
 
@@ -492,6 +604,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn how_long_a_worker_is_there_is_read_again_after_a_moment() {
+        let since = |namespace, at| WorkerEntry {
+            connected_at_ms: Some(at),
+            ..worker("state", namespace, None)
+        };
+        let registry = registry(FakeEngine::new(
+            vec![],
+            vec![
+                since("default", 70),
+                since("default", 20),
+                since("default", 50),
+                since("staging", 10),
+                worker("queue", "default", None),
+            ],
+        ));
+        let first = registry.connected_since("default", "state").await;
+        assert_eq!(first, Some(20), "the first of those that share the name");
+        assert_eq!(registry.connected_since("staging", "state").await, Some(10));
+        assert_eq!(registry.connected_since("default", "queue").await, None);
+        let reads = || registry.engine.worker_reads.load(Ordering::SeqCst);
+        assert_eq!(reads(), 1, "a storm of failures reads it once");
+
+        registry.resolve(None, Some("state::cas"), "iii").await;
+        let snapshot = registry.snapshot.read().await.fetched_at;
+        let a_moment_ago = Instant::now().checked_sub(MIN_REFRESH_INTERVAL).unwrap();
+        registry.connections.write().await.fetched_at = Some(a_moment_ago);
+        registry.connected_since("default", "state").await;
+        assert_eq!(reads(), 3, "the snapshot's, and long before that is stale");
+        assert_eq!(
+            registry.snapshot.read().await.fetched_at,
+            snapshot,
+            "which still knows the functions of a worker that just left"
+        );
+    }
+
+    #[tokio::test]
     async fn the_registry_is_read_once_and_reused_until_it_goes_stale() {
         let engine = FakeEngine::new(
             vec![function("state::cas", "default", "state")],
@@ -542,5 +690,74 @@ mod tests {
                 .await
         );
         assert!(!registry.is_registered(None, "state::set").await);
+    }
+
+    /// What the engine lists for a worker that never said its version.
+    fn left_to_its_sdk(runtime: &str, os: &str, version: &str) -> WorkerEntry {
+        WorkerEntry {
+            runtime: Some(runtime.into()),
+            os: Some(os.into()),
+            ..worker("shop", "default", Some(version))
+        }
+    }
+
+    async fn version_of(entry: WorkerEntry) -> (Option<String>, bool) {
+        let engine = WorkerEntry {
+            runtime: Some("engine".into()),
+            os: None,
+            ..worker("iii-observability", "default", Some("0.28.0"))
+        };
+        let registry = registry(FakeEngine::new(
+            vec![function("shop::pay", "default", "shop")],
+            vec![engine, entry],
+        ));
+        let owner = registry.resolve(None, Some("shop::pay"), "shop").await;
+        (owner.version, owner.unversioned)
+    }
+
+    #[tokio::test]
+    async fn the_version_of_its_sdk_is_not_the_workers() {
+        for (runtime, os, version) in [
+            ("node", "linux 7.0.0-48-generic (x64)", "0.27.0"),
+            ("node", "darwin 25.1.0 (arm64)", "0.28.0-rc.5"),
+            ("python", "Linux 7.0.0 (x86_64)", "0.26.1"),
+            ("go", "linux amd64", "0.26.1-rc.2"),
+            ("rust", "linux x86_64 (unix)", "0.27.1"),
+        ] {
+            let entry = left_to_its_sdk(runtime, os, version);
+            assert_eq!(version_of(entry).await, (None, true), "{runtime} {version}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_version_the_worker_gives_itself_is_kept() {
+        for (runtime, os, version) in [
+            // The workers of the registry name their own `os`.
+            ("rust", "linux", "0.27.0"),
+            // Its own number, with the rest left to the SDK.
+            ("rust", "linux x86_64 (unix)", "0.1.0"),
+            ("rust", "linux x86_64 (unix)", "1.4.1"),
+            // An SDK that one day lets a worker say it.
+            ("node", "linux 7.0.0-48-generic (x64)", "3.4.1"),
+        ] {
+            let entry = left_to_its_sdk(runtime, os, version);
+            let own = (Some(version.to_string()), false);
+            assert_eq!(version_of(entry).await, own, "{runtime} {version}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_worker_nobody_lists_is_not_said_to_have_no_version() {
+        let registry = registry(FakeEngine::new(vec![], vec![]));
+        let owner = registry.resolve(None, Some("shop::pay"), "shop").await;
+        assert_eq!((owner.version, owner.unversioned), (None, false));
+    }
+
+    #[test]
+    fn the_sdk_it_is_built_with_is_the_one_it_says() {
+        assert_eq!(
+            iii_sdk::runtime::WorkerMetadata::default().version,
+            SDK_VERSION
+        );
     }
 }

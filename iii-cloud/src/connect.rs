@@ -292,6 +292,7 @@ async fn finish(ctx: &Arc<Ctx>, body: &Value) {
             return Err(cloud_error(status, &me));
         }
         *ctx.cred.lock().unwrap() = Some(cred);
+        ctx.unlink();
         let mut conn = Connection::signed_out(&cfg.cloud_url);
         conn.status = ConnStatus::Connected;
         conn.method = Some(Method::Browser);
@@ -418,6 +419,7 @@ async fn connect_key(
         handle.abort();
     }
     *ctx.cred.lock().unwrap() = Some(cred);
+    ctx.unlink();
     let mut conn = Connection::signed_out(&cfg.cloud_url);
     conn.status = ConnStatus::Connected;
     conn.method = Some(Method::ApiKey);

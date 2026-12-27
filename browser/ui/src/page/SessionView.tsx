@@ -44,19 +44,15 @@ import {
   X,
 } from '@iii-workers/icons'
 import type { RefObject } from 'react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  BROWSER_ON_HANDOFF_REQUESTED_FUNCTION_ID,
-  BROWSER_ON_HANDOFF_RESOLVED_FUNCTION_ID,
   BROWSER_ON_NAVIGATED_FUNCTION_ID,
   BROWSER_ON_PICKED_FUNCTION_ID,
   type BrowserClickOptions,
   type BrowserFindAction,
-  type BrowserHandoffEvent,
   type BrowserSessionInfo,
   clearBrowserData,
   clickBrowserAt,
-  confirmBrowserHandoff,
   controlBrowserHistory,
   downloadFile,
   errorMessage,
@@ -67,8 +63,6 @@ import {
   listBrowserCookies,
   navigateBrowser,
   parseCookieFile,
-  parseHandoffEvent,
-  parseHandoffResolved,
   parsePickedEvent,
   pinLabel,
   pressBrowserKey,
@@ -85,6 +79,7 @@ import {
 import { displayUrl, siteSecurity, toUrlOrSearch } from '../lib/address'
 import { cn } from '../lib/cn'
 import { useBrowserSessionEvent } from '../lib/events'
+import type { WaitingHandoff } from '../lib/handoffs'
 import {
   type Annotation,
   type AnnotationSet,
@@ -115,6 +110,7 @@ import {
 import { DoctorDialog } from './DoctorDialog'
 import { DownloadsPanel, useDownloadCount } from './DownloadsPanel'
 import { FindBar, type FindState } from './FindBar'
+import { HandoffBar } from './HandoffBar'
 import { HistoryPanel } from './HistoryPanel'
 import { NetworkPanel } from './NetworkPanel'
 import { PageMenu } from './PageMenu'
@@ -146,8 +142,6 @@ const SHAPE_COLORS = SHAPE_TONES.map(([token, fallback]) => {
     .trim()
   return value === '' ? fallback : value
 })
-const HANDOFF_FN = 'iii::browser-ui::handoff'
-const HANDOFF_RESOLVED_FN = 'iii::browser-ui::handoff-resolved'
 const NAVIGATED_FN = 'iii::browser-ui::navigated'
 const FIND_DEBOUNCE_MS = 150
 const TYPE_FLUSH_MS = 200
@@ -198,6 +192,8 @@ interface SessionViewProps {
   onOpenSavedSets?: (key?: string | null) => void
   host: Host
   session: BrowserSessionInfo
+  /** What waits for a person, over all tabs. */
+  waiting: readonly WaitingHandoff[]
   enabled: boolean
   /** Stable workspace-tab id — namespaces persisted UI state. */
   tabId: string
@@ -214,6 +210,7 @@ export function SessionView({
   host,
   onOpenSavedSets,
   session,
+  waiting,
   enabled,
   tabId,
   actionsRef,
@@ -223,6 +220,10 @@ export function SessionView({
 }: SessionViewProps) {
   const sessionId = session.session_id
   const asleep = session.active === false
+  const handoffs = useMemo(
+    () => waiting.filter((h) => h.session_id === sessionId),
+    [waiting, sessionId],
+  )
 
   // Developer tools: hidden until asked for, then remembered per workspace
   // tab (open or not, and which pane) so a reload lands where it was left.
@@ -1034,51 +1035,6 @@ export function SessionView({
   const downloadCount = useDownloadCount(host, sessionId, enabled, showDownloads)
   const [confirmingClear, setConfirmingClear] = useState(false)
   const [showDoctor, setShowDoctor] = useState(false)
-  // Handoffs queue: several can be pending at once, and any of them may
-  // resolve out-of-band (in-page click, another caller, timeout) — the
-  // resolved event drops it from the queue so the banner never goes stale.
-  const [handoffs, setHandoffs] = useState<BrowserHandoffEvent[]>([])
-  useBrowserSessionEvent({
-    host,
-    enabled,
-    functionId: BROWSER_ON_HANDOFF_REQUESTED_FUNCTION_ID,
-    sessionId,
-    fnId: HANDOFF_FN,
-    onEvent: (payload) => {
-      const evt = parseHandoffEvent(payload)
-      if (!evt || evt.session_id !== sessionId) return
-      setHandoffs((queue) =>
-        queue.some((h) => h.handoff_id === evt.handoff_id)
-          ? queue
-          : [...queue, evt],
-      )
-    },
-  })
-  useBrowserSessionEvent({
-    host,
-    enabled,
-    functionId: BROWSER_ON_HANDOFF_RESOLVED_FUNCTION_ID,
-    sessionId,
-    fnId: HANDOFF_RESOLVED_FN,
-    onEvent: (payload) => {
-      const evt = parseHandoffResolved(payload)
-      if (!evt || evt.session_id !== sessionId) return
-      setHandoffs((queue) =>
-        queue.filter((h) => h.handoff_id !== evt.handoff_id),
-      )
-    },
-  })
-  const handoff = handoffs[0] ?? null
-  const confirmHandoff = useCallback(() => {
-    const current = handoffs[0]
-    if (!current) return
-    setHandoffs((queue) =>
-      queue.filter((h) => h.handoff_id !== current.handoff_id),
-    )
-    void confirmBrowserHandoff(host.iii, sessionId, current.handoff_id).catch(
-      () => {},
-    )
-  }, [host, sessionId, handoffs])
   const clearSiteData = useCallback(() => {
     void runAction(async () => {
       const cleared = await clearBrowserData(host.iii, sessionId)
@@ -1387,18 +1343,7 @@ export function SessionView({
             onReset={resetDevice}
           />
         ) : null}
-        {handoff ? (
-          <div className="br-ui-banner" role="alert">
-            <StatusPanel
-              variant="warn"
-              headline="Waiting for you"
-              detail={`${handoff.instructions}${handoffs.length > 1 ? ` (${handoffs.length - 1} more waiting)` : ''}`}
-            />
-            <Button variant="primary" size="sm" onClick={confirmHandoff}>
-              I'm done
-            </Button>
-          </div>
-        ) : null}
+        <HandoffBar host={host} sessionId={sessionId} handoffs={handoffs} />
         <input
           ref={cookieInputRef}
           type="file"

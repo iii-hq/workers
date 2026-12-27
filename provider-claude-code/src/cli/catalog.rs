@@ -25,16 +25,19 @@ use crate::cli::js::{self, clip};
 
 struct Model {
     id: &'static str,
-    alias: &'static str,
+    /// The name `claude --model` resolves to this model, on the newest of each family.
+    alias: Option<&'static str>,
     display_name: &'static str,
 }
 
 #[rustfmt::skip]
-const MODELS: [Model; 4] = [
-    Model { id: "claude-opus-5-5", alias: "opus", display_name: "Opus 5.5" },
-    Model { id: "claude-sonnet-5-5", alias: "sonnet", display_name: "Sonnet 5.5" },
-    Model { id: "claude-haiku-5-5", alias: "haiku", display_name: "Haiku 5.5" },
-    Model { id: "claude-fable-5-2", alias: "fable", display_name: "Fable 5.2" },
+const MODELS: [Model; 6] = [
+    Model { id: "claude-opus-5-6", alias: Some("opus"), display_name: "Opus 5.6" },
+    Model { id: "claude-sonnet-5-6", alias: Some("sonnet"), display_name: "Sonnet 5.6" },
+    Model { id: "claude-haiku-5-5", alias: Some("haiku"), display_name: "Haiku 5.5" },
+    Model { id: "claude-fable-5-2", alias: Some("fable"), display_name: "Fable 5.2" },
+    Model { id: "claude-opus-5-5", alias: None, display_name: "Opus 5.5" },
+    Model { id: "claude-sonnet-5-5", alias: None, display_name: "Sonnet 5.5" },
 ];
 
 /// The efforts `claude --effort` takes that the Chat's thinking levels can name (`max` has no level).
@@ -54,14 +57,16 @@ fn settings(config_dir: &Path) -> Value {
 static BRACKET_SUFFIX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"\[{}*\]$", js::DOT)).unwrap());
 
-/// A model id for a name from Claude Code's settings or a send (`opus`, `opus[1m]`, `claude-opus-5-5`).
+/// A model id for a name from Claude Code's settings or a send (`opus`, `opus[1m]`, `claude-opus-5-6`).
 pub fn model_id(name: &str) -> Option<String> {
     let bare = BRACKET_SUFFIX.replace(name, "");
     let bare = js::trim(&bare);
     if bare.is_empty() {
         return None;
     }
-    let known = MODELS.iter().find(|m| m.id == bare || m.alias == bare);
+    let known = MODELS
+        .iter()
+        .find(|m| m.id == bare || m.alias == Some(bare));
     Some(known.map_or(bare, |m| m.id).to_string())
 }
 
@@ -134,7 +139,7 @@ fn model_setting(settings: &Value, id: &str) -> Option<Option<u64>> {
 /// the model's `modelSettings` entry (`"auto"` there is the model's window,
 /// whatever the top level says), else the top-level `autoCompactWindow`,
 /// else the model's window; never more than the model's window. Haiku 5.5,
-/// Sonnet 5.5, Opus 5.5 and Fable 5.2 all have a 1M window, which `"auto"`
+/// Sonnet 5.5 and 5.6, Opus 5.5 and 5.6 and Fable 5.2 all have a 1M window, which `"auto"`
 /// picks too.
 fn window_in(settings: &Value, id: &str) -> u64 {
     let var = settings
@@ -367,12 +372,23 @@ fn inside(dir: &Path, name: &str) -> PathBuf {
     dir.join(name.trim_start_matches('/'))
 }
 
-fn skill_meta(config_dir: &Path, name: &str) -> FrontMatter {
-    front_matter(&inside(&config_dir.join("skills"), name).join("SKILL.md"))
+/// `dir` is the config dir, or a plugin's folder: both are laid out alike.
+fn skill_meta(dir: &Path, name: &str) -> FrontMatter {
+    front_matter(&inside(&dir.join("skills"), name).join("SKILL.md"))
 }
 
-fn command_meta(config_dir: &Path, name: &str) -> FrontMatter {
-    front_matter(&inside(&config_dir.join("commands"), &format!("{name}.md")))
+/// Claude Code names a command in a subfolder `git:push`, as it does one whose
+/// file is called that.
+fn command_meta(dir: &Path, name: &str) -> FrontMatter {
+    let commands = dir.join("commands");
+    let file = inside(&commands, &format!("{name}.md"));
+    if file.is_file() {
+        return front_matter(&file);
+    }
+    front_matter(&inside(
+        &commands,
+        &format!("{}.md", name.replace(':', "/")),
+    ))
 }
 
 /// Claude Code's command and skill names, from the `init` of a print-mode run.
@@ -380,6 +396,18 @@ fn command_meta(config_dir: &Path, name: &str) -> FrontMatter {
 struct Names {
     commands: Vec<String>,
     skills: Vec<String>,
+    /// The person's plugins that are on: each one's name and folder.
+    plugins: Vec<(String, PathBuf)>,
+}
+
+impl Names {
+    /// The plugin that has the command or skill `name` (`demo:greet`), its
+    /// folder, and the name inside it.
+    fn plugin_of<'a>(&self, name: &'a str) -> Option<(&'a str, &Path, &'a str)> {
+        let (plugin, own) = name.split_once(':')?;
+        let (_, dir) = self.plugins.iter().find(|(name, _)| name == plugin)?;
+        Some((plugin, dir, own))
+    }
 }
 
 const NAMES_TIMEOUT: Duration = Duration::from_secs(20);
@@ -481,6 +509,13 @@ async fn claude_names(
     Some(Names {
         commands: strings("slash_commands"),
         skills: strings("skills"),
+        // The ones that come with Claude Code have no folder ("builtin").
+        plugins: js::array(init.get("plugins"))
+            .iter()
+            .filter_map(|p| Some((p["name"].as_str()?, Path::new(p["path"].as_str()?))))
+            .filter(|(_, dir)| dir.is_absolute())
+            .map(|(name, dir)| (name.to_string(), dir.to_path_buf()))
+            .collect(),
     })
 }
 
@@ -608,8 +643,9 @@ impl List {
 }
 
 /// `<ns>::harness::commands`: the built-in ones above, then Claude Code's
-/// skills and the person's commands (`~/.claude/commands`), as Claude Code
-/// itself lists them. `env` is the whole environment of the `claude` run.
+/// skills, the commands of the person's plugins and the person's own
+/// (`~/.claude/commands`), as Claude Code itself lists them. `env` is the
+/// whole environment of the `claude` run.
 pub async fn command_list(config_dir: &Path, claude_bin: &Path, env: &[(String, String)]) -> Value {
     command_list_within(config_dir, claude_bin, env, NAMES_TIMEOUT).await
 }
@@ -635,12 +671,24 @@ async fn command_list_within(
     let key = (config_dir.to_path_buf(), claude_bin.to_path_buf());
     if let Some(names) = names_for(claude_bin, key, env, limit).await {
         for name in &names.skills {
-            let meta = skill_meta(config_dir, name);
+            let (dir, own) = match names.plugin_of(name) {
+                Some((_, dir, own)) => (dir, own),
+                None => (config_dir, name.as_str()),
+            };
+            let meta = skill_meta(dir, own);
             let description = skill_description(name).or(meta.description.as_deref());
             list.add(name, description, meta.argument_hint.as_deref());
         }
-        // The person's own commands (the built-in ones not above stay out).
+        // The commands of the person's plugins, and the person's own (the
+        // built-in ones not above stay out).
         for name in &names.commands {
+            if let Some((plugin, dir, own)) = names.plugin_of(name) {
+                let meta = command_meta(dir, own);
+                let from = format!("From the {plugin} plugin");
+                let description = meta.description.filter(|d| !d.is_empty()).unwrap_or(from);
+                list.add(name, Some(&description), meta.argument_hint.as_deref());
+                continue;
+            }
             let meta = command_meta(config_dir, name);
             let known = skill_description(name);
             if known.is_some() || meta.description.as_deref().is_some_and(|d| !d.is_empty()) {
@@ -878,8 +926,10 @@ mod tests {
     #[test]
     fn model_names_and_efforts() {
         for (name, expected) in [
-            ("opus", Some("claude-opus-5-5")),
-            ("opus[1m]", Some("claude-opus-5-5")),
+            ("opus", Some("claude-opus-5-6")),
+            ("opus[1m]", Some("claude-opus-5-6")),
+            ("sonnet", Some("claude-sonnet-5-6")),
+            ("claude-opus-5-5", Some("claude-opus-5-5")),
             (" claude-sonnet-5-5 ", Some("claude-sonnet-5-5")),
             ("haiku [1m]", Some("claude-haiku-5-5")),
             ("fable", Some("claude-fable-5-2")),
@@ -1079,13 +1129,13 @@ mod tests {
         let dir = TempDir::new("models");
         write(
             &dir.0.join("settings.json"),
-            r#"{"model":"sonnet[1m]","modelSettings":{"claude-sonnet-5-5":{"effortLevel":"high","autoCompactWindow":400000},"claude-haiku-5-5":{"autoCompactWindow":"300000"},"claude-fable-5-2":{"autoCompactWindow":0}}}"#,
+            r#"{"model":"sonnet[1m]","modelSettings":{"claude-sonnet-5-6":{"effortLevel":"high","autoCompactWindow":400000},"claude-haiku-5-5":{"autoCompactWindow":"300000"},"claude-fable-5-2":{"autoCompactWindow":0}}}"#,
         );
         let list = model_list(&dir.0);
         let provider = &list["providers"][0];
         assert_eq!(provider["id"], "claude-code");
         assert_eq!(provider["display_name"], "Claude Code");
-        assert_eq!(provider["default_model"], "claude-sonnet-5-5");
+        assert_eq!(provider["default_model"], "claude-sonnet-5-6");
         assert_eq!(provider["default_thinking_level"], "high");
         assert!(provider["icon_svg"].as_str().unwrap().contains("<svg"));
         let models = list["models"].as_array().unwrap();
@@ -1093,17 +1143,19 @@ mod tests {
         assert_eq!(
             ids,
             [
-                "claude-opus-5-5",
-                "claude-sonnet-5-5",
+                "claude-opus-5-6",
+                "claude-sonnet-5-6",
                 "claude-haiku-5-5",
-                "claude-fable-5-2"
+                "claude-fable-5-2",
+                "claude-opus-5-5",
+                "claude-sonnet-5-5"
             ]
         );
         assert!(models.iter().all(|m| m["provider"] == "claude-code"));
         assert_eq!(
             models[1],
             json!({
-                "id": "claude-sonnet-5-5", "provider": "claude-code", "display_name": "Sonnet 5.5",
+                "id": "claude-sonnet-5-6", "provider": "claude-code", "display_name": "Sonnet 5.6",
                 "context_window": 400000, "supports_thinking": true, "supports_thinking_off": false,
                 "reasoning_efforts": [{ "effort": "low" }, { "effort": "medium" }, { "effort": "high" }, { "effort": "xhigh" }],
                 "supports_vision": true,
@@ -1113,7 +1165,7 @@ mod tests {
         assert_eq!(models[2]["context_window"], 1000000);
         assert_eq!(models[3]["context_window"], 1000000);
         let defaults = model_list(&dir.0.join("missing"));
-        assert_eq!(defaults["providers"][0]["default_model"], "claude-opus-5-5");
+        assert_eq!(defaults["providers"][0]["default_model"], "claude-opus-5-6");
         assert!(
             defaults["providers"][0]
                 .get("default_thinking_level")
@@ -1185,6 +1237,54 @@ mod tests {
         let fx = Fixture::new("init");
         let bin = fx.claude(&print_init(""));
         assert_eq!(fx.list(&bin, NAMES_TIMEOUT).await, from_claude());
+    }
+
+    // Prevents: a plugin's command, or one of the person's own in a
+    // subfolder, missing from the Chat's list: its short name is no command
+    // when typed, and nothing there says the whole one.
+    #[tokio::test]
+    async fn a_plugins_commands_are_listed_by_their_whole_name() {
+        let f = Fixture::new("plugins");
+        let plugin = f.dir.0.join("plugin");
+        write(
+            &plugin.join("commands/greet.md"),
+            "---\ndescription: Greets\nargument-hint: [who]\n---\nHi\n",
+        );
+        write(&plugin.join("commands/bare.md"), "Hi\n");
+        write(
+            &plugin.join("commands/sub/deep.md"),
+            "---\ndescription: Goes deep\n---\n",
+        );
+        write(
+            &plugin.join("skills/wave/SKILL.md"),
+            "---\ndescription: Waves\n---\n",
+        );
+        write(
+            &f.cfg().join("commands/git/push.md"),
+            "---\ndescription: Pushes\n---\n",
+        );
+        write(
+            &f.cfg().join("commands/git:pull.md"),
+            "---\ndescription: Pulls\n---\n",
+        );
+        let init = json!({ "type": "system", "subtype": "init",
+            "slash_commands": ["demo:greet", "demo:bare", "demo:sub:deep", "demo:wave", "git:push",
+                "git:pull", "verbs:own", "model"],
+            "skills": ["demo:wave"],
+            "plugins": [{ "name": "demo", "path": plugin }, { "name": "verbs", "path": "builtin" }] });
+        let bin = f.claude(&format!("printf '%s\\n' '{init}'"));
+
+        assert_eq!(
+            f.list(&bin, NAMES_TIMEOUT).await,
+            [
+                json!({ "name": "demo:wave", "description": "Waves" }),
+                json!({ "name": "demo:greet", "description": "Greets", "input_hint": "[who]" }),
+                json!({ "name": "demo:bare", "description": "From the demo plugin" }),
+                json!({ "name": "demo:sub:deep", "description": "Goes deep" }),
+                json!({ "name": "git:push", "description": "Pushes" }),
+                json!({ "name": "git:pull", "description": "Pulls" }),
+            ]
+        );
     }
 
     #[tokio::test]

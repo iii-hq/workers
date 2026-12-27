@@ -6,13 +6,16 @@
 //! `harness::on-config-change`, `harness::observer::deliver`) are
 //! intentionally excluded — they are not part of the agent-facing surface.
 
+use crate::accounts_facade::{self, wire as facade};
 use crate::ask::{AskRequest, AskResponse};
 use crate::compaction::Outcome as CompactOutcome;
 use crate::functions::{
     ASK_ID, COMPACT_ID, CONTEXT_POLICY_ID, FUNCTION_CALL_ID, FUNCTION_RESOLVE_ID, METRICS_ID,
     SEND_ID, SESSION_TREE_ID, SPAWN_ID, STATUS_ID, STOP_ID, SYSTEM_PROMPT_ID, TURN_ID,
 };
-use crate::functions::{budget, chat_settings, ext_turn, folders, harnesses, projects, switch};
+use crate::functions::{
+    agent_named, budget, chat_settings, ext_turn, folders, harnesses, projects, switch,
+};
 use crate::functions::{
     compact::CompactRequest,
     context_policy::{ContextPolicyRequest, ContextPolicyResponse},
@@ -155,9 +158,37 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::side_chat::SideChatRequest, crate::side_chat::SideChatKeepResponse>(
             crate::side_chat::KEEP_ID,
         ),
-        spec::<crate::side_chat::SideChatRequest, crate::side_chat::SideChatSummarizeResponse>(
-            crate::side_chat::SUMMARIZE_ID,
+        spec::<
+            crate::side_chat::SideChatSummarizeRequest,
+            crate::side_chat::SideChatSummarizeResponse,
+        >(crate::side_chat::SUMMARIZE_ID),
+        spec::<
+            crate::side_chat::consult::source::SourceSearchRequest,
+            crate::side_chat::consult::source::SourceSearchResponse,
+        >(crate::side_chat::consult::source::SEARCH_ID),
+        spec::<
+            crate::side_chat::consult::source::SourceReadRequest,
+            crate::side_chat::consult::source::SourceReadResponse,
+        >(crate::side_chat::consult::source::READ_ID),
+        spec::<crate::side_chat::consult::ConsultRequest, crate::side_chat::consult::ConsultResponse>(
+            crate::side_chat::consult::CONSULT_ID,
         ),
+        spec::<
+            crate::side_chat::consult::talk::DigestRequest,
+            crate::side_chat::consult::talk::DigestResponse,
+        >(crate::side_chat::consult::talk::DIGEST_ID),
+        spec::<
+            crate::side_chat::consult::talk::SaidRequest,
+            crate::side_chat::consult::talk::SaidResponse,
+        >(crate::side_chat::consult::talk::SAID_ID),
+        spec::<
+            crate::side_chat::consult::talk::SpokenEntryRequest,
+            crate::side_chat::consult::talk::SettleResponse,
+        >(crate::side_chat::consult::talk::SETTLE_ID),
+        spec::<
+            crate::side_chat::consult::talk::SpokenEntryRequest,
+            crate::side_chat::consult::talk::TakeBackResponse,
+        >(crate::side_chat::consult::talk::TAKE_BACK_ID),
         // chat-projects phase 4
         spec::<crate::accounts::RetryRequest, crate::accounts::RetryResponse>(
             crate::accounts::RETRY_ID,
@@ -192,9 +223,30 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<ext_turn::TurnReportRequest, ext_turn::TurnReportResponse>(ext_turn::REPORT_ID),
         spec::<ext_turn::AskOpenRequest, AskResponse>(ext_turn::ASK_OPEN_ID),
+        spec::<agent_named::AgentNamedRequest, agent_named::AgentNamedResponse>(agent_named::ID),
         spec::<crate::handoff::HandoffRequest, Option<crate::handoff::Handoff>>(
             crate::handoff::RENDER_ID,
         ),
         spec::<switch::SwitchRequest, switch::SwitchResponse>(switch::SWITCH_ID),
+        // harness-hub W1
+        spec::<facade::ListRequest, facade::ListResponse>(accounts_facade::LIST_ID),
+        spec::<facade::UsageReadRequest, facade::UsageReadResponse>(accounts_facade::USAGE_READ_ID),
+        spec::<facade::PinsRequest, facade::PinsResponse>(accounts_facade::PINS_ID),
+        spec::<facade::SignInStartRequest, facade::SignIn>(accounts_facade::SIGN_IN_START_ID),
+        spec::<facade::SignInStatusRequest, facade::SignIn>(accounts_facade::SIGN_IN_STATUS_ID),
+        spec::<facade::SignInInputRequest, facade::SignIn>(accounts_facade::SIGN_IN_INPUT_ID),
+        spec::<facade::SignInCancelRequest, facade::SignInCancelResponse>(
+            accounts_facade::SIGN_IN_CANCEL_ID,
+        ),
+        spec::<facade::SetDefaultRequest, facade::SetDefaultResponse>(
+            accounts_facade::SET_DEFAULT_ID,
+        ),
+        spec::<facade::SwitchNowRequest, facade::SwitchNowResponse>(accounts_facade::SWITCH_NOW_ID),
+        spec::<facade::PinRequest, facade::PinResponse>(accounts_facade::PIN_ID),
+        spec::<facade::UpdateRequest, facade::Account>(accounts_facade::UPDATE_ID),
+        spec::<facade::RemoveRequest, facade::RemoveResponse>(accounts_facade::REMOVE_ID),
+        spec::<facade::RulesRequest, facade::RulesResponse>(accounts_facade::RULES_ID),
+        spec::<facade::DismissRequest, facade::Empty>(accounts_facade::DISMISS_ID),
+        spec::<facade::ResolveRequest, facade::ResolveResponse>(accounts_facade::RESOLVE_ID),
     ]
 }

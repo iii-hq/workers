@@ -102,7 +102,7 @@
             "type": "boolean"
           },
           "target": {
-            "description": "The function a delivery calls. Absent for a wake — the delivery notifies the owner session.",
+            "description": "The function a delivery calls. Absent for an observer that notifies — the delivery notifies the owner session.",
             "type": [
               "string",
               "null"

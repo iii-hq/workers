@@ -74,12 +74,12 @@ pub struct WorkerConfig {
     #[serde(default = "default_ocr_timeout_ms")]
     pub ocr_timeout_ms: u64,
 
-    /// Milliseconds to let a rendered page paint before it is captured.
+    /// Milliseconds to let a rendered page paint before it is captured,
+    /// passed to `browser::render-pdf-page` as its `settle_ms`.
     ///
-    /// `browser::navigate` returns on the load event, which for a PDF fires
-    /// when the viewer has loaded — not when it has drawn the page. Capturing
-    /// on that signal alone photographs an empty viewer, and the model dutifully
-    /// reports a blank image.
+    /// The load event for a PDF fires when the viewer has loaded — not when it
+    /// has drawn the page. Capturing on that signal alone photographs an empty
+    /// viewer, and the model dutifully reports a blank image.
     #[serde(default = "default_render_settle_ms")]
     pub ocr_render_settle_ms: u64,
 

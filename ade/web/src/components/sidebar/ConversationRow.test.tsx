@@ -116,7 +116,7 @@ describe('ConversationRow row actions', () => {
     expect(html).toContain('aria-description="waiting for your answer"')
   })
 
-  it('marks a finished chat a live observer will wake as waiting, not idle', () => {
+  it('marks a finished chat a live observer will notify as waiting, not idle', () => {
     const html = renderToStaticMarkup(
       <ConversationRow
         conversation={conversation('Watch PR checks', {
@@ -308,9 +308,11 @@ describe('ConversationRow row actions', () => {
       parent.indexOf('class="iii-ui-tree-item__meta"'),
     )
 
+    expect(parent).not.toContain('data-caret-placeholder')
+
     // A leaf keeps the caret's column empty only when the list has carets.
     expect(row({ caretColumn: true })).toContain(
-      '<span aria-hidden="true" class="iii-ui-tree-item__caret" data-slot=""></span>',
+      '<span aria-hidden="true" class="iii-ui-tree-item__caret" data-caret-placeholder=""></span>',
     )
     expect(row({})).not.toContain('iii-ui-tree-item__caret')
   })
@@ -504,12 +506,12 @@ describe('ConversationRow harness mark (chat harnesses D7)', () => {
   }
 
   it('shows no mark on an engine without the harness catalogue', () => {
-    expect(renderRow('Plain chat')).not.toContain('data-harness-mark')
+    expect(renderRow('Plain chat')).not.toContain('data-logo')
   })
 
   it('shows no harness mark on an iii chat: iii is the default', () => {
     withHarnesses()
-    expect(renderRow('Plain chat')).not.toContain('data-harness-mark')
+    expect(renderRow('Plain chat')).not.toContain('data-logo')
   })
 
   it('names a profile in the state glyph’s tooltip, with no icon of its own', () => {
@@ -517,7 +519,7 @@ describe('ConversationRow harness mark (chat harnesses D7)', () => {
     const html = renderRow('Reviewing', {
       agentProfile: { id: 'reviewer', name: 'Reviewer', icon: 'search' },
     })
-    expect(html).not.toContain('data-harness-mark')
+    expect(html).not.toContain('data-logo')
     expect(html).not.toContain('iii-ui-tree-item__icon')
     expect(html).toContain('title="Idle · Reviewer"')
   })
@@ -529,7 +531,7 @@ describe('ConversationRow harness mark (chat harnesses D7)', () => {
         harness: 'claude-code',
         status,
       })
-      expect(html).not.toContain('data-harness-mark')
+      expect(html).not.toContain('data-logo')
       expect(html).toContain('class="dot-matrix"')
       expect(html).toContain('claude-code runs this chat')
     }

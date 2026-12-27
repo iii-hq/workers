@@ -89,7 +89,7 @@ aliases below.
 | `bg` | `background` | Application canvas, the deepest layer |
 | `sidebar` | `sidebar` | Navigation columns (`PageSidebar`) |
 | `panel` | `background` | Main columns (`PageShell`, `PageMain`) |
-| `panel-raised` | `card` | Headers, cards, composer, tool cards |
+| `panel-raised` | `card` | Headers, cards, composer, function-call cards |
 | `paper-2` | `card` | Legacy alias of `panel-raised`; do not add uses |
 | `surface` | `muted` | Inputs, controls, chips, secondary cards |
 | `surface-hover` | `accent` (the shadcn hover tint) | Hover on rows, items, ghost controls |
@@ -137,7 +137,7 @@ border, text or a selection/status state; `neutral` means the glyph keeps `ink-g
 ### Syntax tones
 
 Token colours for read-only highlighted code only — `CodeHighlight` / `JsonHighlight` in fenced
-Markdown blocks and tool-card payloads (`lib/syntax.tsx`). Light uses GitHub's "prettylights"
+Markdown blocks and function-call card payloads (`lib/syntax.tsx`). Light uses GitHub's "prettylights"
 palette; dark uses Vesper, the same palette as the Monaco `CodeEditor` (`lib/monaco.ts`) and the
 trace panes (`.code-theme-editor`), so code reads the same across the app. Each tone is at least
 4.5:1 against `bg`, the block's background. Never a fill, a border, chrome text or a status.
@@ -166,7 +166,7 @@ Comments and punctuation use `ink-faint`; diff lines reuse `ok` (added) and `ale
 
 Ligatures are off on every mono/code surface (`liga clig calt dlig 0`). Do not add a family.
 
-The conversation transcript and composer use Inter explicitly, including tool descriptions;
+The conversation transcript and composer use Inter explicitly, including function-call descriptions;
 file paths and semantic code retain their mono stacks. The reading surface is a local
 exception to compact chrome: 14px prose at 1.8 line height (16px on phones), 13px agent
 identity, 11–12px metadata, a 760px reading width, 22px user bubbles and a 20px composer.
@@ -202,8 +202,9 @@ mark and `display_name`, with a Configure link per provider. Every row carries a
 beside the select button, so starring never selects and selecting never stars; a sixth star
 does not swap a favorite out — it shows a `role="status"` notice naming the five-of-five
 limit. Add provider and Configure push the picker's provider pages into the same popover
-(the sheet does the same); the effort chord `⌘⇧/` still cycles levels from the composer. Provider marks take a brand tint from `lib/provider-brand` (Anthropic
-terracotta, Codex purple, Copilot blue); brands whose mark is black keep the ink. Do not pair
+(the sheet does the same); the effort chord `⌘⇧/` still cycles levels from the composer. A harness's or a provider's logo comes from the one set in
+`lib/logos`, in its own colours for light and dark, through `HarnessMark`, `ModelMark` or `ProviderIcon`; the
+harness's marks a chat, a model's stands only beside the model's name. Do not pair
 `ring-edge` with `ring-dashed`: tailwind-merge drops the colour and the ring turns ink —
 a dashed edge is `border border-dashed border-edge`. On phones, the empty-state toolbar remains visible;
 the existing compact blur/collapse behavior applies once a conversation has started.

@@ -40,12 +40,12 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::launch::{MARK_ACCOUNT, MARK_PENDING, MARK_SKIP};
-use super::panes::{MoveKind, NO_SESSION, NOT_RUNNING, PaneState};
+use super::launch::{MARK_ACCOUNT, MARK_FROM, MARK_PENDING, MARK_SKIP};
+use super::panes::{MoveKind, NO_SESSION, NOT_RUNNING, PaneState, PinnedFrom};
 use super::registry::{self, Registry};
 use super::slot::Place;
 use super::{Accounts, GLOBAL};
-use crate::tmux_cli::Tmux;
+use crate::tmux_cli::{Tmux, arg_literal};
 use std::sync::Arc;
 
 /// How long Claude Code gets to end on SIGTERM.
@@ -337,16 +337,23 @@ impl Drop for MoveGuard {
     }
 }
 
-/// The marks a pane gets: its account mark, the skip mark set or cleared,
-/// and `pending` set or cleared. As tmux option commands.
+/// The marks a pane gets: its account mark, who pinned it (`from`, `None`
+/// for as it is; a pane that follows was pinned by nobody), the skip mark set
+/// or cleared, and `pending` set or cleared. As tmux option commands.
 pub fn mark_args<'a>(
     scope: &'a str,
     pane: &'a str,
     mark: &'a str,
+    from: Option<&'a str>,
     skip: bool,
     pending: Option<&'a str>,
 ) -> Vec<Vec<&'a str>> {
     let mut commands = vec![vec!["set-option", scope, "-t", pane, MARK_ACCOUNT, mark]];
+    if mark == GLOBAL {
+        commands.push(vec!["set-option", scope, "-u", "-t", pane, MARK_FROM]);
+    } else if let Some(from) = from {
+        commands.push(vec!["set-option", scope, "-t", pane, MARK_FROM, from]);
+    }
     commands.push(if skip {
         vec!["set-option", scope, "-t", pane, MARK_SKIP, "1"]
     } else {
@@ -371,19 +378,34 @@ fn chain<'a>(commands: impl IntoIterator<Item = Vec<&'a str>>) -> Vec<&'a str> {
     args
 }
 
-/// Set `pane`'s marks without touching its process.
+/// `from` as [`mark_args`] takes it.
+fn from_arg(from: Option<&PinnedFrom>) -> Option<String> {
+    from.map(|from| arg_literal(&from.mark()))
+}
+
+/// Set `pane`'s marks without touching its process. `from`: who pins it
+/// now, `None` when that stays as it is.
 pub async fn set_marks(
     tmux: &Tmux,
     pane: &str,
     mark: &str,
+    from: Option<&PinnedFrom>,
     skip: bool,
     pending: Option<&str>,
 ) -> Result<(), String> {
     let scope = tmux.pane_scope();
-    tmux.run(chain(mark_args(scope, pane, mark, skip, pending)))
-        .await
-        .map(drop)
-        .map_err(|error| error.sentence())
+    let from = from_arg(from);
+    tmux.run(chain(mark_args(
+        scope,
+        pane,
+        mark,
+        from.as_deref(),
+        skip,
+        pending,
+    )))
+    .await
+    .map(drop)
+    .map_err(|error| error.sentence())
 }
 
 fn signal(pid: u32, signal: libc::c_int) -> bool {
@@ -673,13 +695,21 @@ pub async fn stop(
 
 impl Stopped {
     /// Start Claude Code again with `command`, the pane marked `mark`
-    /// first (with no pending move) when given.
-    pub async fn start(self, tmux: &Tmux, command: &str, mark: Option<&str>) -> Result<(), String> {
+    /// first (with no pending move) when given; `from`: who pins it now,
+    /// `None` when that stays as it is.
+    pub async fn start(
+        self,
+        tmux: &Tmux,
+        command: &str,
+        mark: Option<&str>,
+        from: Option<&PinnedFrom>,
+    ) -> Result<(), String> {
         let scope = tmux.pane_scope();
         let id = self.pane_id.as_str();
+        let from = from_arg(from);
         let mut commands = Vec::new();
         if let Some(mark) = mark {
-            commands.extend(mark_args(scope, id, mark, self.skip, None));
+            commands.extend(mark_args(scope, id, mark, from.as_deref(), self.skip, None));
         }
         match self.kind {
             MoveKind::Respawn => {
@@ -753,7 +783,7 @@ impl Stopped {
     /// its marks as they were.
     pub async fn start_where_it_was(self, tmux: &Tmux) -> Result<(), String> {
         let stay = self.stay.clone();
-        self.start(tmux, &stay, None).await
+        self.start(tmux, &stay, None, None).await
     }
 
     /// Make `place`'s folder see the conversation, off the async threads.
@@ -766,7 +796,8 @@ impl Stopped {
 }
 
 /// Move `pane` (as a fresh collection saw it) to `place` now, marking it
-/// `mark` (`global` or an id), for account `to`. The caller checked it is
+/// `mark` (`global` or an id), pinned by `from` (`None`: as it was), for
+/// account `to`. The caller checked it is
 /// movable; whether it is still idle is checked here, right before Claude
 /// Code is stopped ([`NOT_IDLE`] when it is not, with nothing changed).
 pub async fn move_now(
@@ -775,6 +806,7 @@ pub async fn move_now(
     pane: &PaneState,
     to: &str,
     mark: &str,
+    from: Option<&PinnedFrom>,
     place: &Place,
 ) -> Result<(), String> {
     if !accounts.is_signed_in(to) {
@@ -790,7 +822,7 @@ pub async fn move_now(
     let stopped = stop(tmux, accounts, pane).await?;
     tracing::info!(pane = %pane.pane_id, to, mark, "moving Claude Code to another account");
     match stopped.share_with(accounts, place).await {
-        Ok(_) => stopped.start(tmux, &launch, Some(mark)).await?,
+        Ok(_) => stopped.start(tmux, &launch, Some(mark), from).await?,
         // The conversation stays where it was, and so does Claude Code.
         Err(error) => {
             let started = stopped.start_where_it_was(tmux).await;
@@ -807,7 +839,7 @@ pub async fn move_now(
     if *place == Place::Slot && mark != GLOBAL {
         let global = accounts.registry().global;
         if global != mark
-            && set_marks(tmux, id, mark, pane.info.skip_permissions, Some(mark))
+            && set_marks(tmux, id, mark, None, pane.info.skip_permissions, Some(mark))
                 .await
                 .is_ok()
         {
@@ -900,7 +932,7 @@ fn after_late_stop(
                         let scope = tmux.pane_scope();
                         let mut commands = Vec::new();
                         if let Some(mark) = mark.as_deref() {
-                            commands.extend(mark_args(scope, &pane, mark, late.skip, None));
+                            commands.extend(mark_args(scope, &pane, mark, None, late.skip, None));
                         }
                         commands.push(vec![
                             "respawn-pane",
@@ -999,6 +1031,7 @@ pub async fn marks_now(tmux: &Tmux, pane: &str) -> Result<super::panes::Marks, S
             pane,
             &[
                 "#{@iii_claude_account}",
+                "#{@iii_account_from}",
                 "#{@iii_skip_permissions}",
                 "#{@iii_claude_pending}",
             ],
@@ -1007,8 +1040,9 @@ pub async fn marks_now(tmux: &Tmux, pane: &str) -> Result<super::panes::Marks, S
     let field = |at: usize| fields.get(at).map(String::as_str).unwrap_or_default();
     Ok(super::panes::Marks::from_raw(
         field(0),
-        field(1).trim() == "1",
-        field(2),
+        field(1),
+        field(2).trim() == "1",
+        field(3),
     ))
 }
 
@@ -1018,12 +1052,14 @@ async fn wait_for_turn(
     accounts: &Accounts,
     pane: &PaneState,
     mark: &str,
+    from: Option<&PinnedFrom>,
     to: &str,
 ) -> Result<(), String> {
     set_marks(
         tmux,
         &pane.pane_id,
         mark,
+        from,
         pane.info.skip_permissions,
         Some(to),
     )
@@ -1032,14 +1068,16 @@ async fn wait_for_turn(
     Ok(())
 }
 
-/// Carry out `plan` on `pane`. Returns the state `tmux::panes::account`
-/// reports. A pane that began a turn since its plan was made waits for it
-/// (`after_turn`).
+/// Carry out `plan` on `pane`, pinned by `from` (`None`: as it was; who
+/// pinned a pane never changes when it only goes on to where it was to go).
+/// Returns the state `tmux::panes::account` reports. A pane that began a
+/// turn since its plan was made waits for it (`after_turn`).
 pub async fn apply(
     tmux: &Tmux,
     accounts: &Arc<Accounts>,
     pane: &PaneState,
     plan: &Plan,
+    from: Option<&PinnedFrom>,
 ) -> Result<&'static str, String> {
     let skip = pane.info.skip_permissions;
     // A move under way sets the marks itself when it ends: a change now
@@ -1050,22 +1088,22 @@ pub async fn apply(
     accounts.clear_move_error(&pane.pane_id);
     match plan {
         Plan::Marks { mark, state, .. } => {
-            set_marks(tmux, &pane.pane_id, mark, skip, None).await?;
+            set_marks(tmux, &pane.pane_id, mark, from, skip, None).await?;
             accounts.forget_waiting(&pane.pane_id);
             Ok(state)
         }
         Plan::AfterTurn { mark, to, .. } => {
-            wait_for_turn(tmux, accounts, pane, mark, to).await?;
+            wait_for_turn(tmux, accounts, pane, mark, from, to).await?;
             Ok("after_turn")
         }
         Plan::Now { mark, to, place } => {
-            match move_now(tmux, accounts, pane, to, mark, place).await {
+            match move_now(tmux, accounts, pane, to, mark, from, place).await {
                 Ok(()) => {
                     accounts.forget_waiting(&pane.pane_id);
                     Ok("moved")
                 }
                 Err(error) if error == NOT_IDLE => {
-                    wait_for_turn(tmux, accounts, pane, mark, to).await?;
+                    wait_for_turn(tmux, accounts, pane, mark, from, to).await?;
                     Ok("after_turn")
                 }
                 Err(error) => Err(error),
@@ -1178,7 +1216,17 @@ pub async fn move_idle(
                 continue;
             }
         }
-        match move_now(tmux, accounts, pane, to, to, &to_place).await {
+        match move_now(
+            tmux,
+            accounts,
+            pane,
+            to,
+            to,
+            Some(&PinnedFrom::Window),
+            &to_place,
+        )
+        .await
+        {
             Ok(()) => moved.push(pane.pane_id.clone()),
             Err(error) if error == NOT_IDLE => {}
             Err(error) => {
@@ -1217,6 +1265,7 @@ mod tests {
             }),
             marks: Marks {
                 account: mark.map(String::from),
+                from: None,
                 skip: false,
                 pending: pending.map(String::from),
             },
@@ -1224,6 +1273,8 @@ mod tests {
                 account: Some(account.into()),
                 config_dir: None,
                 follow: Follow::Global,
+                pinned_by: None,
+                project_id: None,
                 pending: pending.map(String::from),
                 skip_permissions: false,
                 session_id: Some("s1".into()),
@@ -1561,7 +1612,14 @@ mod tests {
     #[test]
     fn marks_set_and_clear() {
         assert_eq!(
-            chain(mark_args("-p", "%1", "personal", true, Some("side"))),
+            chain(mark_args(
+                "-p",
+                "%1",
+                "personal",
+                Some("project:acme"),
+                true,
+                Some("side")
+            )),
             vec![
                 "set-option",
                 "-p",
@@ -1569,6 +1627,13 @@ mod tests {
                 "%1",
                 "@iii_claude_account",
                 "personal",
+                ";",
+                "set-option",
+                "-p",
+                "-t",
+                "%1",
+                "@iii_account_from",
+                "project:acme",
                 ";",
                 "set-option",
                 "-p",
@@ -1585,7 +1650,15 @@ mod tests {
                 "side"
             ]
         );
-        let cleared = chain(mark_args("-w", "%1", "global", false, None));
+        let kept = chain(mark_args("-p", "%1", "personal", None, true, None));
+        assert!(!kept.contains(&"@iii_account_from"), "as it is: {kept:?}");
+        let cleared = chain(mark_args("-w", "%1", "global", Some("window"), false, None));
+        assert!(
+            cleared
+                .windows(6)
+                .any(|w| w == ["set-option", "-w", "-u", "-t", "%1", "@iii_account_from"]),
+            "a pane that follows was pinned by nobody"
+        );
         assert!(cleared.windows(6).any(|w| w
             == [
                 "set-option",

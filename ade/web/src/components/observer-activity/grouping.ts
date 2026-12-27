@@ -72,7 +72,7 @@ export function observerActivityPairKey(message: Message): string | null {
 }
 
 /**
- * Match the two durable entries that represent one Harness wake. The IDs are
+ * Match the two durable entries that represent one Harness observer notification. The IDs are
  * part of the persistence contract and include the fire ordinal, so recurring
  * observers cannot be accidentally coalesced. Legacy `e_notify_*` transcripts
  * use the same suffix as their fired record.
@@ -119,7 +119,7 @@ function recordPairKey(entryId: string): string | null {
     ['fired', 'fire'],
     ['expired', 'expiry'],
     ['stale', 'stale'],
-    // A skip (a condition that said "not yet") has no wake to pair with, but
+    // A skip (a condition that said "not yet") has no notification to pair with, but
     // it is still observer activity: it joins the phase like any other fire,
     // so a run of them rolls up instead of stacking as loose rows.
     ['skip', 'skip'],
@@ -133,7 +133,7 @@ function recordPairKey(entryId: string): string | null {
 
 /**
  * Collapse an exact notification/record pair into one presentation row after
- * function-call grouping has run. Keeping this second prevents a hidden wake
+ * function-call grouping has run. Keeping this second prevents a hidden notification
  * message from joining call batches that were separated in the transcript.
  * Unpaired entries pass through unchanged for debuggability and compatibility.
  */
@@ -177,7 +177,7 @@ export function observerActivityRows(
     }
     const pair = complete.get(member.key)
     if (!pair) {
-      // Give each half of a wake the same activity-group shape it will have
+      // Give each half of a notification pair the same activity-group shape it will have
       // after pairing. Late durable data then updates the existing
       // ObserverActivityCard instead of reparenting and remounting it.
       output.push({
@@ -209,7 +209,7 @@ export function observerActivityRows(
  * groups and observer activities as one stream, stopping at ordinary prose or
  * at an intermediate assistant summary. Visible thoughts are interstitials:
  * they keep their side of the stable activity group while it absorbs later
- * calls. A fire immediately before the calls it woke therefore participates in
+ * calls. A fire immediately before the calls it started therefore participates in
  * the existing "show all" behavior without remounting those calls on handoff.
  */
 export function groupTimelineActivities(
@@ -226,7 +226,7 @@ export function groupTimelineActivities(
       output.push({
         kind: 'activity-group',
         // Match the first durable row's presentation identity. A standalone
-        // wake that later becomes a paired/grouped activity then keeps the same
+        // notification that later becomes a paired/grouped activity then keeps the same
         // outer React key instead of replaying its mount transition.
         id: timelineActivityPresentationKey(items[0]),
         items,
@@ -239,7 +239,7 @@ export function groupTimelineActivities(
     trailingThoughts = []
   }
 
-  // A condition that answered "not yet" woke nothing, so it never owns the
+  // A condition that answered "not yet" started nothing, so it never owns the
   // calls after it and never joins the agent's own batch: a check that lands
   // mid-batch would otherwise be counted as one of its functions.
   const isWait = (item: TimelineActivityItem) =>

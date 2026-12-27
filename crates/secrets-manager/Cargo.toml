@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "iii-secrets-manager"
+version = "0.1.0"
+edition = "2024"
+description = "Presents the secrets worker's manager token on calls that act for the person"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+publish = false
+
+[dependencies]
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

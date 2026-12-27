@@ -6,6 +6,8 @@ mod support;
 use std::future::Future;
 use std::sync::{Mutex, PoisonError};
 
+use iii_harness_accounts::{Harness, Held, Place};
+use provider_antigravity::accounts::AgyAccount;
 use provider_antigravity::antigravity::Antigravity;
 use provider_antigravity::provider::Provider;
 use serde_json::{Value, json};
@@ -48,15 +50,51 @@ async fn with_env<F: Future<Output = ()>>(vars: &[(&str, Option<&str>)], test: F
 }
 
 #[test]
-fn iii_variables_never_reach_agy() {
-    serial(with_env(
-        &[("III_URL", Some("ws://should-not-leak"))],
-        async {
-            let sink = turn(json!({ "messages": user_turn("x") })).await;
-            let report: Value = serde_json::from_str(&sink.text()).unwrap();
-            assert_eq!(report["iiiEnv"], json!([]), "III_* must not reach agy");
-        },
-    ));
+fn the_accounts_calls_go_through_the_proxy_a_sign_in_goes_through() {
+    let vars = [("HTTPS_PROXY", None), ("SSL_CERT_FILE", None)];
+    serial(with_env(&vars, async {
+        let home = temp_dir("provider-antigravity-account");
+        std::fs::write(home.join("play"), "behind-proxy").unwrap();
+        std::fs::write(home.join("account"), "ana@studio.example").unwrap();
+        let bin = script(&format!(
+            "FAKE_AGY_HOME='{}' exec node '{}' \"$@\"",
+            home.display(),
+            fixture("fake-agy-account.mjs")
+        ));
+        let place = Place {
+            account: "default".into(),
+            folder: None,
+            builtin: true,
+        };
+        let held = async || {
+            let agy = AgyAccount::new(offline_provider(&bin));
+            let identity = agy.identity(&place).await;
+            (agy, identity.held)
+        };
+        assert_eq!(held().await.1, Held::Unknown, "no way out");
+        set("HTTPS_PROXY", Some("http://127.0.0.1:9"));
+        set("SSL_CERT_FILE", Some("/nowhere/ca.pem"));
+        let (agy, held) = held().await;
+        assert_eq!(held, Held::SignIn);
+        let usage = agy.usage(&place).await.unwrap();
+        assert!(usage.error.is_none());
+        assert!(agy.sign_out(&place).await.is_ok());
+        std::fs::remove_dir_all(&home).unwrap();
+    }));
+}
+
+#[test]
+fn a_turns_agy_gets_the_proxy_and_never_an_iii_variable() {
+    let vars = [
+        ("III_URL", Some("ws://should-not-leak")),
+        ("HTTPS_PROXY", Some("http://127.0.0.1:9")),
+    ];
+    serial(with_env(&vars, async {
+        let sink = turn(json!({ "messages": user_turn("x") })).await;
+        let report: Value = serde_json::from_str(&sink.text()).unwrap();
+        assert_eq!(report["iiiEnv"], json!([]), "III_* must not reach agy");
+        assert_eq!(report["proxy"], "http://127.0.0.1:9");
+    }));
 }
 
 #[test]
@@ -93,7 +131,7 @@ fn status_credential_hints_follow_the_docs_an_api_key_needs_model_provider_gemin
             json!({ "modelProvider": "gemini" }).to_string(),
         )
         .unwrap();
-        std::fs::write(data.join("antigravity-oauth-token"), "x").unwrap();
+        std::fs::write(data.join("antigravity-oauth-token-unified"), "x").unwrap();
         set("AGY_ADC_AUTH", Some("true"));
         let result = status().await;
         assert_eq!(

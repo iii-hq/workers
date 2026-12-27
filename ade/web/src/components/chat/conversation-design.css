@@ -39,7 +39,7 @@
 
 /* ── the two speakers ─────────────────────────────────────────────── */
 
-/* A reply opens with the model's mark, the agent's name and the model id
+/* A reply opens with the agent's name, then the model's logo and its name
    as a quiet chip, so one line says who answered and with what. */
 .chat-agent-header {
   display: flex;
@@ -51,15 +51,6 @@
   line-height: 20px;
 }
 
-/* The agent's logo on its own: no disc or ring behind it. */
-.chat-agent-mark {
-  display: grid;
-  width: 24px;
-  height: 24px;
-  flex-shrink: 0;
-  place-items: center;
-}
-
 .chat-agent-name {
   font-weight: var(--font-weight-semibold);
   color: var(--color-ink);
@@ -67,8 +58,11 @@
 
 .chat-agent-model {
   display: inline-flex;
+  align-items: center;
+  gap: calc(var(--spacing) * 1.5);
   min-width: 0;
-  max-width: 50%;
+  /* Half the line for the names, and the logo with its gap. */
+  max-width: calc(50% + var(--spacing) * 5.5);
 }
 
 /* The person's message is the bubble; its copy sits on the bubble's top
@@ -446,6 +440,15 @@
   color: var(--color-ink-faint);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Never cut short: the end of a host is the part that says whose it is. Set
+   off by a rule, which the name and the text beside it can't write. */
+.chat-prose-image-chip__host {
+  padding-left: 8px;
+  border-left: 2px solid var(--color-ink);
+  font-weight: var(--font-weight-medium);
+  overflow-wrap: anywhere;
 }
 
 .chat-prose-image-chip-trigger {
@@ -871,12 +874,18 @@
 
 /* Every picker stays in the row and folds to its icon as the row narrows,
    least important first, so the model's name is the last to give way. The
-   choice stays in each trigger's accessible name. Order: memory and
-   permissions first, then the judge (the judge worker folds its own picker
-   at the same width, judge/ui/styles.css), then the agent. */
+   choice stays in each trigger's accessible name. Order: memory, the ACP
+   agent's mode and permissions first, then the judge (the judge worker
+   folds its own picker at the same width, judge/ui/styles.css), then the
+   agent and the harness. */
 @container (max-width: 40rem) {
   .composer-fold:is([data-fold="memory"], [data-fold="permissions"])
     :is([data-slot="select-label"], [data-slot="select-chevron"]) {
+    display: none;
+  }
+
+  .composer-fold[data-fold="agent-options"]
+    :is(.composer-fold-label, [data-iii-icon="chevron-down"]) {
     display: none;
   }
 }
@@ -905,6 +914,12 @@
   .composer-fold[data-fold="agent"] .composer-agent-trigger {
     justify-content: center;
     min-width: 32px;
+  }
+
+  /* The harness keeps its mark: its name took the room of the model's. */
+  .composer-desktop-toolbar [data-harness-trigger]
+    :is(.composer-fold-label, [data-iii-icon="chevron-down"]) {
+    display: none;
   }
 }
 
@@ -954,10 +969,6 @@
 
   .chat-prose :is(p, ul, ol) {
     font-size: 16px;
-  }
-
-  .chat-agent-model {
-    max-width: 50%;
   }
 
   .chat-tool-group__list {

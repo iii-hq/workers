@@ -7,7 +7,7 @@
 //! available, and agents route around it with worse ones — `shell::exec
 //! sleep 60`, which the foreground timeout clamps to 30s anyway (MOT-4766).
 //!
-//! This wake cannot strand its observer: the producer is the job, the job
+//! This observer cannot be stranded: the producer is the job, the job
 //! is already running, and the runtime stamps the exact moment it ends.
 //!
 //! The function's match hook picks the observers a call reaches: a job's
@@ -43,7 +43,7 @@ use serde_json::{Value, json};
 
 use crate::jobs::{JobRecord, JobStatus};
 
-/// The function a consumer observes to be woken when a job ends.
+/// The function a consumer observes to be notified when a job ends.
 pub const ON_JOB_FINISHED_FN: &str = "shell::on-job-finished";
 
 /// The call metadata field naming the one observer a call is for.
@@ -52,7 +52,7 @@ const FOR_OBSERVER: &str = "for_observer";
 /// An observer's args: one background job, or every future completion.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct JobFinishedArgs {
-    /// The job to wake on. An observer added after the job finished
+    /// The job to observe. An observer added after the job finished
     /// receives its terminal event while the worker retains the job's
     /// record. Omitted: every future completion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -328,7 +328,7 @@ pub fn register_job_finished(iii: &IIIClient) {
                 "Called when a shell::exec_bg background job reaches a terminal status \
                  (finished, killed, or failed); observers receive { job_id, argv, status, \
                  exit_code, started_at_ms, finished_at_ms, duration_ms }. Observe with args \
-                 { job_id } to wake on one job, or without args for every future completion. \
+                 { job_id } to observe one job, or without args for every future completion. \
                  An observer of one job added after the job finished receives its completion \
                  while the job is retained, from a call for that observer alone (metadata \
                  { for_observer: <observer id> }), delivered like every call. Each observer of \
@@ -747,7 +747,7 @@ mod tests {
 
     // A running job has no completion to announce, and a terminal one with
     // no finished_at_ms is mid-finalize: both must stay silent rather than
-    // wake an observer with a half-written record.
+    // notify an observer with a half-written record.
     #[test]
     fn only_terminal_records_with_a_timestamp_become_events() {
         assert!(JobFinishedEvent::from_record(&record(JobStatus::Running, Some(3_000))).is_none());
@@ -770,7 +770,7 @@ mod tests {
         assert_eq!(event.duration_ms, 0);
     }
 
-    // The whole point of the job_id arg: a wake armed on one job must not
+    // The whole point of the job_id arg: an observer of one job must not
     // fire for another's, and one without it hears every job.
     #[test]
     fn a_completion_reaches_the_observers_of_its_job_and_every_catch_all() {

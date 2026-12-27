@@ -1,0 +1,226 @@
+{
+  "name": "catalog6-gestures",
+  "description": "Catalogue 6, gestures. Button and IconButton hold (23, [phase] by name): held, out, back, let go; held on the other, out and let go there (cancel); a short press is a press. Page shortcuts (20) with shortcut (24, [id]): j moves the script's at, mod+enter says send; the third has keys no host has, and is skipped. Scroll snap center (19) and at (20): the person's drag comes to rest at 3 (select, [3]), the script sets the same at, and nothing moves.",
+  "catalog": 6,
+  "encoding": "json-v0",
+  "app": "conformance/apps/catalog6-gestures.tsx",
+  "ns": "demo",
+  "toVm": [
+    "[[1,{\"catalog\":7,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"host\":\"android 0.1.0\",\"engine\":\"quickjs-ng 0.17.0\",\"app\":{\"key\":\"worker:demo\",\"ns\":\"demo\"},\"env\":{\"windowClass\":\"compact\",\"posture\":\"flat\",\"platform\":\"android\",\"visible\":true,\"theme\":\"dark\",\"locale\":\"en-US\",\"online\":true,\"timeZone\":\"UTC\"}}],[6,1,\"root\",{}]]",
+    "[[2,3,23,[\"start\"]]]",
+    "[[2,3,23,[\"out\"]]]",
+    "[[2,3,23,[\"back\"]]]",
+    "[[2,3,23,[\"release\"]]]",
+    "[[2,4,23,[\"start\"]]]",
+    "[[2,4,23,[\"out\"]]]",
+    "[[2,4,23,[\"cancel\"]]]",
+    "[[2,3,1,[]]]",
+    "[[2,1,24,[\"next\"]]]",
+    "[[2,1,24,[\"send\"]]]",
+    "[[2,5,5,[3]]]"
+  ],
+  "fromVm": [
+    "[[23,{\"sdk\":\"0.1.0\",\"catalog\":6,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false}]}]]",
+    "[[1,1,40],[2,1,16,\"Gestures\"],[2,1,20,[{\"id\":\"next\",\"keys\":\"j\",\"label\":\"Next picture\"},{\"id\":\"send\",\"keys\":\"mod+enter\",\"label\":\"Send\"},{\"id\":\"never\",\"keys\":\"hyper+j\",\"label\":\"Not keys of the catalogue\"}]],[2,1,2,16777216],[1,2,1],[2,2,16,16],[1,3,20],[2,3,16,\"Talk\"],[2,3,18,\"mic\"],[2,3,2,8388610],[2,3,3,\"talk\"],[3,2,0,0,3],[1,4,21],[2,4,16,\"mic\"],[2,4,17,\"Talk\"],[2,4,2,8388608],[2,4,3,\"talk-icon\"],[3,2,0,1,4],[1,5,4],[2,5,16,12],[2,5,17,1],[2,5,19,2],[2,5,20,1],[2,5,2,32],[2,5,3,\"pictures\"],[1,6,32],[2,6,6,220],[2,6,7,140],[1,7,10],[2,7,16,\"Before\"],[3,6,0,0,7],[3,5,0,0,6],[1,8,32],[2,8,6,220],[2,8,7,140],[1,9,10],[2,9,16,\"After\"],[3,8,0,0,9],[3,5,0,1,8],[1,10,32],[2,10,6,220],[2,10,7,140],[1,11,10],[2,11,16,\"In stock\"],[3,10,0,0,11],[3,5,0,2,10],[1,12,32],[2,12,6,220],[2,12,7,140],[1,13,10],[2,13,16,\"Payment\"],[3,12,0,0,13],[3,5,0,3,12],[3,2,0,2,5],[1,14,10],[2,14,16,\"none, none, 1\"],[2,14,3,\"said\"],[3,2,0,3,14],[3,1,0,0,2],[7,1,1]]",
+    "[[2,14,16,\"start, none, 1\"]]",
+    "[[2,14,16,\"out, none, 1\"]]",
+    "[[2,14,16,\"back, none, 1\"]]",
+    "[[2,14,16,\"release, none, 1\"]]",
+    "[[2,14,16,\"start, none, 1\"]]",
+    "[[2,14,16,\"out, none, 1\"]]",
+    "[[2,14,16,\"cancel, none, 1\"]]",
+    "[[2,14,16,\"pressed, none, 1\"]]",
+    "[[2,14,16,\"pressed, next, 2\"],[2,5,20,2]]",
+    "[[2,14,16,\"pressed, send, 2\"]]",
+    "[[2,5,20,3],[2,14,16,\"pressed, send, 3\"]]"
+  ],
+  "order": [
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm",
+    "toVm",
+    "fromVm"
+  ],
+  "tree": {
+    "1": {
+      "type": "Page",
+      "id": 1,
+      "props": {
+        "events": ["shortcut"],
+        "title": "Gestures",
+        "shortcuts": [
+          {
+            "id": "next",
+            "keys": "j",
+            "label": "Next picture"
+          },
+          {
+            "id": "send",
+            "keys": "mod+enter",
+            "label": "Send"
+          },
+          {
+            "id": "never",
+            "keys": "hyper+j",
+            "label": "Not keys of the catalogue"
+          }
+        ]
+      },
+      "slots": {
+        "body": [
+          {
+            "type": "Column",
+            "id": 2,
+            "props": {
+              "gap": 16
+            },
+            "slots": {
+              "children": [
+                {
+                  "type": "Button",
+                  "id": 3,
+                  "props": {
+                    "events": ["press", "hold"],
+                    "testTag": "talk",
+                    "text": "Talk",
+                    "icon": "mic"
+                  }
+                },
+                {
+                  "type": "IconButton",
+                  "id": 4,
+                  "props": {
+                    "events": ["hold"],
+                    "testTag": "talk-icon",
+                    "icon": "mic",
+                    "label": "Talk"
+                  }
+                },
+                {
+                  "type": "Scroll",
+                  "id": 5,
+                  "props": {
+                    "events": ["select"],
+                    "testTag": "pictures",
+                    "gap": 12,
+                    "axis": "horizontal",
+                    "snap": "center",
+                    "at": 3
+                  },
+                  "slots": {
+                    "children": [
+                      {
+                        "type": "Card",
+                        "id": 6,
+                        "props": {
+                          "width": 220,
+                          "height": 140
+                        },
+                        "slots": {
+                          "children": [
+                            {
+                              "type": "Text",
+                              "id": 7,
+                              "props": {
+                                "text": "Before"
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "type": "Card",
+                        "id": 8,
+                        "props": {
+                          "width": 220,
+                          "height": 140
+                        },
+                        "slots": {
+                          "children": [
+                            {
+                              "type": "Text",
+                              "id": 9,
+                              "props": {
+                                "text": "After"
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "type": "Card",
+                        "id": 10,
+                        "props": {
+                          "width": 220,
+                          "height": 140
+                        },
+                        "slots": {
+                          "children": [
+                            {
+                              "type": "Text",
+                              "id": 11,
+                              "props": {
+                                "text": "In stock"
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "type": "Card",
+                        "id": 12,
+                        "props": {
+                          "width": 220,
+                          "height": 140
+                        },
+                        "slots": {
+                          "children": [
+                            {
+                              "type": "Text",
+                              "id": 13,
+                              "props": {
+                                "text": "Payment"
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "type": "Text",
+                  "id": 14,
+                  "props": {
+                    "testTag": "said",
+                    "text": "pressed, send, 3"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}

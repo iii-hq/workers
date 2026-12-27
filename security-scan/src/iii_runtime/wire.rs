@@ -72,12 +72,26 @@ struct HarnessStatusWire {
     #[serde(default)]
     turn_id: Option<String>,
     status: String,
+    /// The session is observing: an observer will notify it and start
+    /// another turn, so its run is not over.
+    #[serde(default)]
+    observing: bool,
+    /// Deprecated name of `observing`, sent by harnesses built before the
+    /// rename. A current harness sends both keys with the same value, so
+    /// this is a second field rather than a serde alias.
     #[serde(default)]
     expects_wake: bool,
     #[serde(default)]
     result: Option<Value>,
     #[serde(default)]
     result_error: Option<String>,
+}
+
+impl HarnessStatusWire {
+    /// `observing`, or the deprecated `expects_wake` of an older harness.
+    fn observing(&self) -> bool {
+        self.observing || self.expects_wake
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -1030,7 +1044,7 @@ fn completion_event(
 ) -> Result<Option<crate::TurnCompletedEventV1>, SecurityScanError> {
     // The session's current turn, whichever it is: a finalize that drained a
     // message goes on in a new turn, and that turn's end is the run's result.
-    if status.expects_wake || matches!(status.status.as_str(), "running" | "awaiting_functions") {
+    if status.observing() || matches!(status.status.as_str(), "running" | "awaiting_functions") {
         return Ok(None);
     }
     if !matches!(status.status.as_str(), "completed" | "cancelled" | "failed") {

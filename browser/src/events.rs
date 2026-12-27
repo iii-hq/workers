@@ -360,13 +360,16 @@ pub struct PickedEvent {
 /// `browser::on-handoff-requested` — a session is paused waiting for a human to
 /// complete a step (CAPTCHA, 2FA, payment). The console surfaces this beside
 /// the live viewport; resolve it with `browser::handoff::confirm` (or the
-/// human clicks the in-page continue control).
+/// human clicks the banner in a tab that has its own window). A viewer that
+/// was not there yet reads it from `browser::sessions::list`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct HandoffRequestedEvent {
     pub session_id: String,
     pub handoff_id: String,
     /// What the human must do before the paused call continues.
     pub instructions: String,
+    /// The words on the button that confirms.
+    pub confirm_label: String,
     pub timestamp: i64,
 }
 

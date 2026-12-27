@@ -1,0 +1,20 @@
+{
+  "create_agent": {
+    "created_by": "iii app",
+    "name": "Summarise open PRs",
+    "expression": "0 0 9 * * Mon-Fri",
+    "timezone": "America/Sao_Paulo",
+    "target": { "agent": { "prompt": "Summarise open PRs", "profile": "ops" } }
+  },
+  "create_function": {
+    "created_by": "iii app",
+    "name": "billing::run",
+    "expression": "0 */20 * * * *",
+    "timezone": "America/Sao_Paulo",
+    "target": { "function_id": "billing::run", "input": {} }
+  },
+  "update_agent": {
+    "revision": 3,
+    "target": { "agent": { "prompt": "Summarise open and stale PRs", "profile": "ops" } }
+  }
+}

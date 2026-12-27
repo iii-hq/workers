@@ -114,7 +114,7 @@ describe('/compact budget', () => {
 
 describe('/compact while sub-agents run', () => {
   // A parent that waits on sub-agents (`awaiting_functions`), or that a
-  // child's notification just woke (`running`), was refused client-side as
+  // child's notification just started (`running`), was refused client-side as
   // "another compaction is in progress". The harness compacts beside a live
   // turn, keeping its unanswered calls in the verbatim tail, so the console
   // no longer gates on the turn at all.

@@ -1,0 +1,185 @@
+name: Publish kits
+
+# A kit (kits/<folder>/iii.kit.yaml) goes to the registry when its `version` on main is not
+# there yet: a push to main that changes any kit's iii.kit.yaml publishes every such kit. Its
+# tests run, `registry check` and `registry publish --dry-run` validate it, and
+# `registry publish` sends it (tag latest) with the `## <version>` section of its CHANGELOG.md
+# as the release notes. A version the registry already holds is skipped, so a re-run, or a
+# version published by hand, is never sent twice, and a run GitHub drops from the queue (it
+# keeps one pending run per group) is caught up by the next one.
+#
+# A pull request that touches a kit runs the same checks, without publishing, so a version bump
+# is known to publish before it is merged.
+#
+# Needs the REGISTRY_API_KEY repository secret: a registry API key of the iii organization.
+# By hand: Actions → Publish kits → Run workflow, with the kit's folder (e.g. app-skills).
+
+on:
+  push:
+    branches: [main]
+    paths: ['kits/*/iii.kit.yaml']
+  pull_request:
+    paths: ['kits/**', '.github/workflows/publish-kits.yml']
+  workflow_dispatch:
+    inputs:
+      kit:
+        description: 'Folder under kits/ (e.g. app-skills)'
+        required: true
+        type: string
+
+concurrency:
+  group: publish-kits-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  # The CLI version the kits are checked and published with.
+  REGISTRY_CLI_VERSION: '0.10.0'
+  REGISTRY_API: https://api.workers.iii.dev
+
+jobs:
+  changed:
+    name: Kits to check or publish
+    runs-on: ubuntu-latest
+    outputs:
+      kits: ${{ steps.pick.outputs.kits }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_KIT: ${{ inputs.kit }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          kits=()
+          case "$EVENT" in
+            workflow_dispatch)
+              if ! [[ "$INPUT_KIT" =~ ^[a-z0-9][a-z0-9-]*$ ]] || [ ! -f "kits/$INPUT_KIT/iii.kit.yaml" ]; then
+                echo "::error::no kit at kits/$INPUT_KIT/iii.kit.yaml"
+                exit 1
+              fi
+              kits=("$INPUT_KIT")
+              ;;
+            push)
+              # Every kit whose version on main the registry does not hold yet, not only the ones
+              # this push changed, so a pending run the queue replaced is caught up here. A kit
+              # whose name or version can't be read, or an unexpected answer, stays in the list:
+              # its job reports it.
+              for f in kits/*/iii.kit.yaml; do
+                k=$(basename "$(dirname "$f")")
+                name=$(sed -n 's/^name:[[:space:]]*//p' "$f" | tr -d "\"' ")
+                version=$(sed -n 's/^version:[[:space:]]*//p' "$f" | tr -d "\"' ")
+                if [[ "$name" =~ ^[a-z0-9-]+/[a-z0-9-]+$ ]] && [ -n "$version" ]; then
+                  code=$(curl -s -o /dev/null -w '%{http_code}' -G "$REGISTRY_API/k/$name" \
+                    --data-urlencode "version=$version" --data-urlencode 'iii_version=99.0.0' || true)
+                  [ "$code" = 200 ] && continue
+                fi
+                kits+=("$k")
+              done
+              ;;
+            pull_request)
+              # Every kit the pull request changes a file of.
+              mapfile -t kits < <(git diff --name-only "$BASE...HEAD" -- 'kits/*' | cut -d/ -f2 | sort -u \
+                | while read -r k; do [ -f "kits/$k/iii.kit.yaml" ] && echo "$k"; done)
+              ;;
+          esac
+          # Folder names only of the shape a kit folder has: they name jobs and paths below.
+          json=$(printf '%s\n' "${kits[@]}" | grep -E '^[a-z0-9][a-z0-9-]*$' | jq -R . | jq -cs 'map(select(length > 0))' || true)
+          [ -n "$json" ] || json='[]'
+          echo "kits=$json" >> "$GITHUB_OUTPUT"
+          echo "Kits: $json"
+
+  kit:
+    name: ${{ github.event_name == 'pull_request' && 'Check' || 'Publish' }} ${{ matrix.kit }}
+    needs: changed
+    if: needs.changed.outputs.kits != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        kit: ${{ fromJSON(needs.changed.outputs.kits) }}
+    env:
+      KIT: ${{ matrix.kit }}
+    defaults:
+      run:
+        working-directory: kits/${{ matrix.kit }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - name: Read the kit
+        id: kit
+        run: |
+          set -euo pipefail
+          name=$(sed -n 's/^name:[[:space:]]*//p' iii.kit.yaml | tr -d "\"' ")
+          version=$(sed -n 's/^version:[[:space:]]*//p' iii.kit.yaml | tr -d "\"' ")
+          if ! [[ "$name" =~ ^[a-z0-9-]+/[a-z0-9-]+$ ]] || [ -z "$version" ]; then
+            echo "::error file=kits/$KIT/iii.kit.yaml::name must be <author>/<kit> and version must be set"
+            exit 1
+          fi
+          if ! grep -Fxq -- "## $version" CHANGELOG.md; then
+            echo "::error file=kits/$KIT/CHANGELOG.md::no '## $version' section: it is the version's release notes"
+            exit 1
+          fi
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Tests
+        if: hashFiles(format('kits/{0}/tests/**', matrix.kit)) != ''
+        run: |
+          set -euo pipefail
+          pip install --quiet pytest pyyaml
+          # The app-skills tests run the skills' shell blocks under bash and zsh too.
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zsh
+          python -m pytest tests -q
+      - name: Install the registry CLI
+        env:
+          REGISTRY_CI: 'true'
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://workers.iii.dev/install/registry-cli/${REGISTRY_CLI_VERSION}.sh" | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Check
+        run: registry check
+      - name: Already in the registry?
+        id: held
+        if: github.event_name != 'pull_request'
+        env:
+          NAME: ${{ steps.kit.outputs.name }}
+          VERSION: ${{ steps.kit.outputs.version }}
+        run: |
+          set -euo pipefail
+          code=$(curl -s -o /dev/null -w '%{http_code}' "$REGISTRY_API/k/$NAME?version=$VERSION&iii_version=99.0.0")
+          case "$code" in
+            200) echo "held=true" >> "$GITHUB_OUTPUT"; echo "::notice::$NAME@$VERSION is already in the registry: nothing to publish" ;;
+            404) echo "held=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::the registry answered $code for $NAME@$VERSION"; exit 1 ;;
+          esac
+      - name: Publish
+        if: github.event_name != 'pull_request' && steps.held.outputs.held == 'false'
+        env:
+          REGISTRY_API_KEY: ${{ secrets.REGISTRY_API_KEY }}
+          NAME: ${{ steps.kit.outputs.name }}
+          VERSION: ${{ steps.kit.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$REGISTRY_API_KEY" ]; then
+            echo "::error::the REGISTRY_API_KEY repository secret is not set"
+            exit 1
+          fi
+          registry whoami
+          registry publish --dry-run
+          registry publish
+          code=$(curl -s -o /dev/null -w '%{http_code}' "$REGISTRY_API/k/$NAME?version=$VERSION&iii_version=99.0.0")
+          [ "$code" = 200 ] || { echo "::error::$NAME@$VERSION is not in the registry after publishing ($code)"; exit 1; }
+          echo "### Published $NAME@$VERSION" >> "$GITHUB_STEP_SUMMARY"
+          echo "https://iii.dev/registry/kits/$NAME" >> "$GITHUB_STEP_SUMMARY"

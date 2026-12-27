@@ -250,7 +250,7 @@ pub(crate) fn normalize_functions(functions: Option<Value>) -> Option<Value> {
     };
     // Hard-deny the LLM-router GENERATE calls for every node. A node IS already an
     // LLM turn (the harness runs it via router::chat internally); it must never
-    // call router::chat / router::complete AS A TOOL — a confused agent does that to
+    // call router::chat / router::complete ITSELF — a confused agent does that to
     // "generate" its output, guessing unregistered model ids and burning turns. The
     // harness evaluates `allow && !deny`, so this wins even over `allow:["*"]`. (We
     // only deny the generate calls, not read-only router::models::* discovery.)
@@ -611,7 +611,7 @@ pub(crate) fn adopt(cp: &mut NodeCheckpoint, turn_id: Option<String>, now: i64) 
 }
 
 /// A node that failed in this tick's Fire pass, or a probe that adopted a session
-/// (its turn may be over and its wake already spent), needs a follow-up tick so the
+/// (its turn may be over and its turn-completed event already delivered), needs a follow-up tick so the
 /// run advances now instead of waiting for the sweep. Pure.
 fn needs_follow_up(record: &WorkflowRunRecord, uids: &[String], probes: &BTreeSet<&str>) -> bool {
     uids.iter().any(|uid| {
@@ -654,7 +654,7 @@ pub(crate) async fn fire_node(
 
     let dispatch_timeout_ms = deps.cfg().await.dispatch_timeout_ms;
 
-    // Reverse-index sid -> run_id so workflow::wake can map a harness
+    // Reverse-index sid -> run_id so workflow::advance can map a harness
     // turn-completed event for this session back to its run.
     state::put_session_index(&deps.iii, &sid, &record.run_id).await?;
 
@@ -907,15 +907,15 @@ pub(crate) fn node_errors(
 /// `record.step + 1`) or the run is already terminal. This IS the crash-resume /
 /// at-least-once redelivery guard, pulled out as a pure fn so it's unit-testable
 /// without a live engine. Note the comparison is strict `<`: a duplicate tick at
-/// the SAME step (e.g. two fast-wakes firing `step+1` before either persists)
-/// is NOT stale and runs a redundant-but-idempotent reconcile pass. A `wake` tick
-/// skips the step check: `workflow::wake` reads the step without the run lock, so
-/// a wake raced by a running tick would otherwise be dropped.
-fn tick_is_stale(req_step: u64, record_step: u64, run_is_terminal: bool, wake: bool) -> bool {
-    run_is_terminal || (!wake && req_step < record_step)
+/// the SAME step (e.g. two `workflow::advance` calls firing `step+1` before either persists)
+/// is NOT stale and runs a redundant-but-idempotent reconcile pass. An `observer` tick
+/// skips the step check: `workflow::advance` reads the step without the run lock, so
+/// its tick, raced by a running tick, would otherwise be dropped.
+fn tick_is_stale(req_step: u64, record_step: u64, run_is_terminal: bool, observer: bool) -> bool {
+    run_is_terminal || (!observer && req_step < record_step)
 }
 
-/// The dequeue floor after running tick `req_step`; a wake tick below the floor
+/// The dequeue floor after running tick `req_step`; an observer tick below the floor
 /// must not move it back.
 fn next_step(record_step: u64, req_step: u64) -> u64 {
     record_step.max(req_step + 1)
@@ -1043,7 +1043,12 @@ pub async fn handle(
     };
 
     // 3. Stale guard.
-    if tick_is_stale(req.step, record.step, record.status.is_terminal(), req.wake) {
+    if tick_is_stale(
+        req.step,
+        record.step,
+        record.status.is_terminal(),
+        req.observer,
+    ) {
         return Ok(super::TickResponse { skipped: true });
     }
 
@@ -1481,7 +1486,7 @@ mod tests {
     #[test]
     fn normalize_functions_always_denies_router_generate() {
         // Even `allow:["*"]` (the un-narrowed default) cannot reach the router:
-        // deny wins over allow in the harness, so a node can't call it as a tool.
+        // deny wins over allow in the harness, so a node can't call it.
         let got = normalize_functions(Some(json!(["*"]))).unwrap();
         let deny = got["deny"].as_array().unwrap();
         assert!(deny.iter().any(|v| v == "router::chat"));
@@ -1700,23 +1705,23 @@ mod tests {
         assert!(tick_is_stale(0, 0, true, false));
     }
 
-    // Prevents: a wake enqueued from a step read while a tick held the run lock
+    // Prevents: an observer tick enqueued from a step read while a tick held the run lock
     // being dropped as stale, leaving the run parked until the next sweep.
     #[test]
-    fn wake_tick_is_not_stale_below_step() {
+    fn observer_tick_is_not_stale_below_step() {
         assert!(!tick_is_stale(4, 5, false, true));
         assert!(!tick_is_stale(0, 9, false, true));
     }
 
     #[test]
-    fn wake_tick_on_terminal_run_is_stale() {
+    fn observer_tick_on_terminal_run_is_stale() {
         assert!(tick_is_stale(4, 5, true, true));
         assert!(tick_is_stale(9, 5, true, true));
     }
 
     #[test]
     fn step_never_moves_backwards() {
-        assert_eq!(next_step(5, 4), 5, "a late wake tick keeps the floor");
+        assert_eq!(next_step(5, 4), 5, "a late observer tick keeps the floor");
         assert_eq!(next_step(5, 5), 6);
         assert_eq!(next_step(0, 7), 8);
     }
@@ -1858,7 +1863,7 @@ mod tests {
         mark_running(record.nodes.get_mut("b").unwrap(), None, 1);
         assert!(
             !needs_follow_up(&record, &uids, &probes),
-            "a fresh send waits for its wake"
+            "a fresh send waits for its turn-completed event"
         );
         mark_running(record.nodes.get_mut("a").unwrap(), None, 1);
         assert!(needs_follow_up(&record, &uids, &probes));
@@ -2408,15 +2413,15 @@ mod tests {
         let def = one_node_def();
         let mut record = fresh_record();
         record.nodes.insert("only".into(), running_cp());
-        // Disposed wake, cancel not yet recorded: the parked turn's wiring ack.
-        let resp = json!({"status": "completed", "expects_wake": false, "result": "wiring ack"});
+        // Disposed observer, cancel not yet recorded: the parked turn's wiring ack.
+        let resp = json!({"status": "completed", "observing": false, "result": "wiring ack"});
         assert_eq!(
             status_outcome(&resp, false, false),
             NodeOutcome::Done(json!("wiring ack"))
         );
-        let armed = json!({"status": "completed", "expects_wake": true, "result": "wiring ack"});
+        let observing = json!({"status": "completed", "observing": true, "result": "wiring ack"});
         assert_eq!(
-            status_outcome(&armed, false, false),
+            status_outcome(&observing, false, false),
             NodeOutcome::StillRunning
         );
         assert_eq!(

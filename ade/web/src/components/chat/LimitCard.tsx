@@ -1,3 +1,4 @@
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { ChevronDown, Clock, X } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
@@ -88,6 +89,7 @@ export function LimitCard({
   onOpenAccounts,
   onDismiss,
 }: LimitCardProps) {
+  useDateTimeFormat()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   /** A global switch tmux answered `waiting` for, and its words. */

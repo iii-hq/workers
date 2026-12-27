@@ -133,8 +133,8 @@ interface WaitingRow {
 }
 
 /**
- * Every session a live observer will wake, keyed by session id — one call for
- * the whole chat list. A session without live wakes is absent.
+ * Every session a live observer will notify, keyed by session id — one call
+ * for the whole chat list. A session without live observers is absent.
  */
 export async function listWaitingSessions(
   client: Pick<IiiClient, 'call'>,
@@ -161,7 +161,7 @@ export async function listWaitingSessions(
 /**
  * Remove an observer through the harness — the engine observer AND its
  * durable record. Disposing only the engine observer would orphan the record
- * and leave the owner session believing in an armed wake that can never fire.
+ * and leave the owner session believing in an active observer that can never fire.
  */
 export async function disposeSessionObserver(
   client: Pick<IiiClient, 'call'>,

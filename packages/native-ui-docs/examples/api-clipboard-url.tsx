@@ -21,9 +21,13 @@ const COMMAND = 'pnpm --filter @iii-dev/native-ui-docs dev'
 function Root() {
   const [result, setResult] = createSignal('Results show up here')
   const copy = async () => {
-    await iii.clipboard.writeText(COMMAND)
-    iii.ui.toast('Copied', 'success')
-    setResult('clipboard.writeText → done')
+    try {
+      await iii.clipboard.writeText(COMMAND)
+      iii.ui.toast('Copied', 'success')
+      setResult('clipboard.writeText → done')
+    } catch (err) {
+      setResult(`clipboard.writeText → ${err instanceof IiiError ? err.code : 'error'}: ${(err as Error).message}`)
+    }
   }
   const open = async (url: string) => {
     try {

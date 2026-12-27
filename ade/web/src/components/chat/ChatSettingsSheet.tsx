@@ -1,4 +1,10 @@
-import { Brain, Paperclip, ShieldCheck, Sparkles } from '@iii-workers/icons'
+import {
+  Brain,
+  Paperclip,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+} from '@iii-workers/icons'
 import { type ReactNode, useState } from 'react'
 import { FullModeConfirmContent } from '@/components/permissions/FullModeConfirmDialog'
 import { PermissionModePickerPanel } from '@/components/permissions/PermissionModePicker'
@@ -10,7 +16,10 @@ import {
   SheetPage,
   useSheetNavigation,
 } from '@/components/ui/SheetNavigation'
+import { useModelAccounts } from '@/hooks/use-provider-accounts-value'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
+import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { accountOf } from '@/lib/provider-accounts'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
 import type {
   ModelId,
@@ -19,12 +28,17 @@ import type {
   ThinkingLevel,
 } from '@/types/chat'
 import { AddProviderPanel } from './AddProviderPanel'
+import { agentOptionsLabel } from './agent-options/AgentOptionsMenu'
+import { AgentOptionsPanel } from './agent-options/AgentOptionsPanel'
+import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPickerPanel } from './BankPicker'
 import { DirectoryPicker, type WorktreePickerOptions } from './DirectoryPicker'
+import { ModelIdentityMeta } from './ModelIdentity'
 import { ModelPickerPanel } from './ModelPicker'
 import {
   formatProviderLabel,
   getModelPresentation,
+  providerForModel,
 } from './model-picker-presentation'
 import { ProviderConfigurationPanel } from './ProviderConfigurationPanel'
 
@@ -36,6 +50,7 @@ type ChatSettingsPage =
   | 'permissions'
   | 'full-permissions'
   | 'memory'
+  | 'agent-options'
   | 'directory'
 
 interface ChatSettingsSheetProps {
@@ -77,6 +92,12 @@ interface ChatSettingsSheetProps {
    * live here, under the model, instead of on the one-row toolbar.
    */
   controls?: ReactNode
+  /** An ACP agent's mode and other options for this chat; null hides them. */
+  agentOptions?: AgentOptionsHandle | null
+  /** A turn runs: an option changed now reaches the agent with the next message. */
+  running?: boolean
+  /** Options follow the composer, not the turn: usable while a turn runs. */
+  agentOptionsDisabled?: boolean
 }
 
 interface SettingsSectionProps {
@@ -145,13 +166,19 @@ export function ChatSettingsSheet({
   onAttachFiles,
   attachDisabled,
   controls,
+  agentOptions,
+  running = false,
+  agentOptionsDisabled,
 }: ChatSettingsSheetProps) {
   const navigation = useSheetNavigation<ChatSettingsPage>('settings')
   const [configurationProvider, setConfigurationProvider] = useState<
     string | null
   >(null)
   const configurationGuard = useUnsavedGuard()
-  const modelPresentation = getModelPresentation(model, modelOptions)
+  const providers = useConversationsCtxOptional()?.presentProviders ?? []
+  const accounts = useModelAccounts(providers)
+  const modelPresentation = getModelPresentation(model, modelOptions, providers)
+  const modelProviderId = providerForModel(model ?? undefined)
   const openProviderConfiguration = (providerId: string) => {
     setConfigurationProvider(providerId)
     navigation.push('provider-config')
@@ -199,8 +226,18 @@ export function ChatSettingsSheet({
                 label={modelPresentation.label}
                 value={
                   modelPresentation.provider ? (
-                    <span className="rounded-sm bg-surface-active px-2 py-0.5 text-meta font-medium">
-                      {modelPresentation.provider}
+                    <span className="inline-flex items-center gap-1.5">
+                      <ModelIdentityMeta
+                        providerId={modelProviderId}
+                        providerLabel={modelPresentation.provider}
+                        provider={providers.find(
+                          (p) => p.id === modelProviderId,
+                        )}
+                        account={accountOf(accounts, modelProviderId)}
+                      />
+                      {!catalogLoading && modelPresentation.unavailable ? (
+                        <span className="text-warn">Unavailable</span>
+                      ) : null}
                     </span>
                   ) : undefined
                 }
@@ -217,7 +254,9 @@ export function ChatSettingsSheet({
               </SettingsSection>
             ) : null}
 
-            {showPermissionMode || (showMemoryBank && onMemoryBankChange) ? (
+            {showPermissionMode ||
+            (showMemoryBank && onMemoryBankChange) ||
+            agentOptions ? (
               <SettingsSection id="chat-settings-behavior" label="Behavior">
                 {showPermissionMode ? (
                   <SheetMenuRow
@@ -235,6 +274,20 @@ export function ChatSettingsSheet({
                     icon={<Brain className="size-4.5" aria-hidden />}
                     disabled={disabled}
                     onClick={() => navigation.push('memory')}
+                  />
+                ) : null}
+                {agentOptions ? (
+                  <SheetMenuRow
+                    label="Mode"
+                    value={agentOptionsLabel(agentOptions.view)}
+                    icon={
+                      <SlidersHorizontal className="size-4.5" aria-hidden />
+                    }
+                    disabled={agentOptionsDisabled}
+                    onClick={() => {
+                      agentOptions.refresh()
+                      navigation.push('agent-options')
+                    }}
                   />
                 ) : null}
               </SettingsSection>
@@ -267,6 +320,9 @@ export function ChatSettingsSheet({
           >
             <ModelPickerPanel
               value={model}
+              unavailableValue={
+                !catalogLoading && modelPresentation.unavailable ? model : null
+              }
               options={modelOptions}
               thinkingLevel={thinkingLevel}
               onChange={(next, effort) => {
@@ -376,6 +432,27 @@ export function ChatSettingsSheet({
                 navigation.back()
               }}
             />
+          </SheetPage>
+        ) : null}
+
+        {navigation.page === 'agent-options' ? (
+          <SheetPage
+            title="Mode"
+            description="How the agent works in this chat."
+            onBack={navigation.back}
+            backLabel="Back to chat settings"
+          >
+            {agentOptions ? (
+              <AgentOptionsPanel
+                options={agentOptions}
+                running={running}
+                disabled={agentOptionsDisabled}
+              />
+            ) : (
+              <p className="px-5 pb-4 text-sm text-ink-faint">
+                This agent has no options now.
+              </p>
+            )}
           </SheetPage>
         ) : null}
 

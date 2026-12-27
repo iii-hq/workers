@@ -103,7 +103,7 @@ const GROUPS: {
       {
         activity: 'observer',
         name: 'Waiting on an observer',
-        when: 'Done for now; an observer will wake it',
+        when: 'Done for now; an observer will notify it',
       },
       {
         activity: 'pending',

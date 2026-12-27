@@ -3,7 +3,9 @@ use clap::Parser;
 use iii_sdk::{InitOptions, register_worker, runtime::WorkerMetadata};
 use judge::{DEFAULT_PROVIDER, JudgeConfig, configuration, register, validate_provider};
 use std::sync::Arc;
-use tracing_subscriber::EnvFilter;
+use tracing::Level;
+use tracing_subscriber::filter::{EnvFilter, filter_fn};
+use tracing_subscriber::prelude::*;
 
 #[derive(Parser)]
 #[command(
@@ -23,19 +25,39 @@ struct Cli {
     #[arg(long, env = "JUDGE_MENTIONS", default_value_t = true, action = clap::ArgAction::Set)]
     mentions: bool,
 }
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    // The SDK records every handler's input and output as span events; here
+    // they are what a caller asks about, and a session's messages. Set before
+    // the runtime spawns any thread, whatever the environment says.
+    // SAFETY: runs first in main, before the runtime or any other thread starts.
+    unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+/// Logs what `RUST_LOG` asks for, `info` without it, but for the WebSocket
+/// library's `trace`: whole messages, with what a caller asks about in them.
+fn init_logs() {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let no_messages =
+        filter_fn(|m| *m.level() != Level::TRACE || !m.target().starts_with("tungstenite"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .finish()
+        .with(no_messages)
+        .init();
+}
+
+async fn run() -> anyhow::Result<()> {
     let cli = Cli::parse();
     if validate_provider(&cli.provider).is_err() {
         anyhow::bail!(
             "provider must be a worker-name suffix: lowercase letters, digits and hyphens, at most 64 bytes"
         );
     }
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
+    init_logs();
     let iii = Arc::new(register_worker(
         &cli.url,
         InitOptions {

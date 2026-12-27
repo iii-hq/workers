@@ -682,7 +682,8 @@ async fn stat(deps: &Deps, record: &TurnRecord, targets: &[String]) -> Vec<(Stri
         payload,
         record.options.filesystem_root(),
         &grants,
-        deps.filesystem_boundary(READ_FILE_ID).await,
+        deps.filesystem_boundary(READ_FILE_ID, Some(&record.options))
+            .await,
     );
     let request = iii_sdk::protocol::CallRequest {
         function_id: READ_FILE_ID.into(),

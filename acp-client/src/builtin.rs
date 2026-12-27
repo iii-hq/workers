@@ -24,6 +24,33 @@ pub struct Builtin {
     pub iii_cli_env: &'static [(&'static str, &'static str)],
     /// The ACP version the worker offers it first: 2 or 1.
     pub protocol: u8,
+    /// A session resumed in another folder runs there, as seen live: a chat
+    /// that moves to another folder keeps its session.
+    pub moves_sessions: bool,
+    /// The account family its turns run on (harness-hub W8): the worker
+    /// that holds the family names each account's folder, and the agent
+    /// starts with it ([`account_home`]).
+    pub account_family: Option<&'static str>,
+}
+
+/// The variable that names an account's folder, by family.
+pub fn account_home(family: &str) -> Option<&'static str> {
+    match family {
+        CODEX_FAMILY => Some("CODEX_HOME"),
+        _ => None,
+    }
+}
+
+/// Codex's account family (harness-hub D101).
+pub const CODEX_FAMILY: &str = "codex";
+
+/// The id provider-openai-codex gives Codex's own folder (`~/.codex`), the
+/// account a Codex agent runs on when it is given no other (D479).
+pub const CODEX_BUILTIN_ACCOUNT: &str = "default";
+
+/// The built-in account of `family`: the agent's own sign-in.
+pub fn builtin_account(family: &str) -> Option<&'static str> {
+    (family == CODEX_FAMILY).then_some(CODEX_BUILTIN_ACCOUNT)
 }
 
 /// The agent's npm package, run through `npx`, when the row's command is not
@@ -44,6 +71,9 @@ pub struct Fallback {
     pub env: &'static str,
     /// What to install, for an entry found with `needs` alone.
     pub missing: &'static str,
+    /// The adapter runs `needs` itself, looked up by name: the entry names the
+    /// file found in `env`.
+    pub runs_needs: bool,
 }
 
 /// The Codex ACP adapter, pinned to its latest version; not run live yet.
@@ -52,6 +82,13 @@ pub const CODEX_ACP: &str = "@agentclientprotocol/codex-acp@2.13.0";
 /// The detail of Codex found with `codex` alone.
 pub const CODEX_ACP_MISSING: &str = "Codex needs its ACP adapter. Install it with `npm install -g @agentclientprotocol/codex-acp`, \
      which puts `codex-acp` on the PATH, or install Node.js so that `npx` can run it.";
+
+/// pi's ACP adapter, pinned to the version run live.
+pub const PI_ACP: &str = "pi-acp@0.0.36";
+
+/// The detail of pi found with `pi` alone.
+pub const PI_ACP_MISSING: &str = "pi needs its ACP adapter. Install it with `npm install -g pi-acp`, \
+     which puts `pi-acp` on the PATH, or install Node.js so that `npx` can run it.";
 
 /// A `shell_environment_policy` that does not inherit everything
 /// (`inherit = "core"`) drops `III_URL` from Codex's shell, so `iii` would
@@ -118,6 +155,28 @@ pub fn iii_cli_env(
     row.map_or(&[], |r| r.iii_cli_env)
 }
 
+/// The account family of `entry`'s row in `table`, when `entry` is that
+/// built-in: a person's own entry runs on what its `env` says.
+pub fn account_family(table: &[Builtin], entry: &AgentEntry) -> Option<&'static str> {
+    let row = table.iter().find(|r| entry.builtin && r.key == entry.key);
+    row.and_then(|r| r.account_family)
+}
+
+/// Whether `entry` is a person's own entry in place of a built-in that runs
+/// on an account family: its conversations may still say the built-in's
+/// account is in use.
+pub fn replaces_family(table: &[Builtin], entry: &AgentEntry) -> bool {
+    let row = table.iter().find(|r| !entry.builtin && r.key == entry.key);
+    row.is_some_and(|r| r.account_family.is_some())
+}
+
+/// Whether `entry` is the built-in of a row in `table` whose sessions move
+/// to the folder they are resumed in.
+pub fn moves_sessions(table: &[Builtin], entry: &AgentEntry) -> bool {
+    let row = table.iter().find(|r| entry.builtin && r.key == entry.key);
+    row.is_some_and(|r| r.moves_sessions)
+}
+
 /// The command line a built-in runs, with its arguments; for an entry of the
 /// person's the command alone, as its arguments may hold a secret.
 pub fn command_line(entry: &AgentEntry) -> String {
@@ -130,10 +189,11 @@ pub fn command_line(entry: &AgentEntry) -> String {
         .join(" ")
 }
 
-/// The agent CLIs the worker knows, in the README's order: two verified
+/// The agent CLIs the worker knows, in the README's order: three verified
 /// live, the others from the ACP registry.
 pub const BUILTINS: &[Builtin] = &[
     row("antigravity", "Antigravity", "agy", &["acp"]),
+    row("omp", "omp", "omp", &["acp"]),
     row("opencode", "OpenCode", "opencode", &["acp"]),
     row("auggie", "Auggie CLI", "auggie", &["--acp"]),
     row("autohand", "Autohand Code", "autohand", &["--acp"]),
@@ -146,9 +206,13 @@ pub const BUILTINS: &[Builtin] = &[
             earlier: &["@zed-industries/codex-acp"],
             env: "CODEX_PATH",
             missing: CODEX_ACP_MISSING,
+            // The adapter runs the Codex CLI it bundles.
+            runs_needs: false,
         }),
         iii_cli_env: CODEX_III_CLI_ENV,
         protocol: 2,
+        moves_sessions: true,
+        account_family: Some(CODEX_FAMILY),
         ..row("codex", "Codex", "codex-acp", &[])
     },
     row("copilot", "GitHub Copilot", "copilot", &["--acp"]),
@@ -175,6 +239,17 @@ pub const BUILTINS: &[Builtin] = &[
     row("kimi", "Kimi Code", "kimi", &["acp"]),
     row("kiro", "Kiro CLI", "kiro-cli", &["acp"]),
     row("minimax", "MiniMax Code", "code-acp", &["acp"]),
+    Builtin {
+        fallback: Some(Fallback {
+            needs: "pi",
+            package: PI_ACP,
+            earlier: &[],
+            env: "PI_ACP_PI_COMMAND",
+            missing: PI_ACP_MISSING,
+            runs_needs: true,
+        }),
+        ..row("pi", "pi", "pi-acp", &[])
+    },
     row("qoder", "Qoder CLI", "qodercli", &["--acp"]),
     row(
         "qwen",
@@ -200,6 +275,8 @@ const fn row(
         fallback: None,
         iii_cli_env: &[],
         protocol: 1,
+        moves_sessions: false,
+        account_family: None,
     }
 }
 
@@ -217,6 +294,8 @@ pub struct Found {
     pub stamp: Option<(u64, SystemTime)>,
     /// Found through the row's fallback.
     pub fallback: bool,
+    /// The fallback's `needs` as found, for a row found through it.
+    pub needs: Option<PathBuf>,
 }
 
 impl Found {
@@ -243,6 +322,7 @@ pub fn detect(table: &[Builtin], agent_path: Option<&str>) -> Vec<Found> {
             canonical,
             stamp,
             fallback,
+            needs: fallback.then(|| watched.to_path_buf()),
         }
     };
     table
@@ -335,10 +415,10 @@ pub fn merge(
             continue;
         }
         added.extend(canonical);
-        let args = match row
+        let through = row
             .fallback
-            .filter(|_| found.fallback && !found.runs_nothing())
-        {
+            .filter(|_| found.fallback && !found.runs_nothing());
+        let args = match through {
             // `path` is UTF-8, so its ancestors are too.
             Some(fallback) => {
                 let prefix = npx_prefix(Path::new(path)).to_str().unwrap_or("/");
@@ -346,6 +426,11 @@ pub fn merge(
             }
             None => row.args.iter().map(|a| a.to_string()).collect(),
         };
+        // Not the first of that name on the process's PATH, which can be another file.
+        let needs = through
+            .filter(|f| f.runs_needs)
+            .zip(found.needs.as_deref().and_then(Path::to_str));
+        let env = needs.map(|(f, needs)| (f.env.to_string(), needs.to_string()));
         settings.agents.insert(
             row.key.to_string(),
             AgentEntry {
@@ -353,7 +438,7 @@ pub fn merge(
                 name: row.name.to_string(),
                 command: path.to_string(),
                 args,
-                env: Default::default(),
+                env: env.into_iter().collect(),
                 mode: None,
                 cwd: None,
                 disabled: false,
@@ -429,14 +514,23 @@ fn runs_adapter(raw: &RawConfig, row: &Builtin, declared: &[PathBuf]) -> bool {
 }
 
 /// True when `arg` names the package `name`, with or without a version: as
-/// it is, after an `=` (`--package=<name>`) or `npm:` (an alias), or as a
-/// folder in a path (`…/node_modules/<name>/dist/index.js`).
+/// it is, after an `=` (`--package=<name>`) or `npm:` (an alias), under a
+/// scope (`@you/<name>@1`), or as a folder in a path
+/// (`…/node_modules/<name>/dist/index.js`).
 pub(crate) fn names_package(arg: &str, name: &str) -> bool {
-    let spec = arg.rsplit_once('=').map_or(arg, |(_, v)| v);
+    // Only an option's `=`: a version range holds one too (`<name>@>=1`).
+    let spec = match arg.split_once('=') {
+        Some((option, v)) if option.starts_with('-') => v,
+        _ => arg,
+    };
     let spec = spec.rsplit_once("npm:").map_or(spec, |(_, v)| v);
-    let named = spec
-        .strip_prefix(name)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['@', '/']));
+    // A fork: the same name under a scope.
+    let scoped = spec.strip_prefix('@').and_then(|s| s.split_once('/'));
+    let named = [Some(spec), scoped.map(|(_, s)| s)]
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.strip_prefix(name))
+        .any(|rest| rest.is_empty() || rest.starts_with(['@', '/']));
     named || arg.contains(&format!("/{name}/")) || arg.ends_with(&format!("/{name}"))
 }
 
@@ -484,6 +578,8 @@ mod tests {
             fallback: None,
             iii_cli_env: &[],
             protocol: 1,
+            moves_sessions: false,
+            account_family: None,
         },
         Builtin {
             key: "k2",
@@ -493,6 +589,8 @@ mod tests {
             fallback: None,
             iii_cli_env: &[],
             protocol: 1,
+            moves_sessions: false,
+            account_family: None,
         },
     ];
 
@@ -507,6 +605,7 @@ mod tests {
             canonical: Some(PathBuf::from(canonical)),
             stamp: None,
             fallback: false,
+            needs: None,
         }
     }
 
@@ -579,7 +678,7 @@ mod tests {
 
     #[test]
     fn the_table_is_the_designs() {
-        assert_eq!(BUILTINS.len(), 30);
+        assert_eq!(BUILTINS.len(), 32);
         let spot = [
             ("antigravity", "Antigravity", "agy", &["acp"][..]),
             ("codex", "Codex", "codex-acp", &[][..]),
@@ -590,6 +689,8 @@ mod tests {
                 &["exec", "--output-format", "acp-daemon"][..],
             ),
             ("glm-acp", "GLM ACP Agent", "glm-acp-agent", &[][..]),
+            ("omp", "omp", "omp", &["acp"][..]),
+            ("pi", "pi", "pi-acp", &[][..]),
             (
                 "qwen",
                 "Qwen Code",
@@ -609,9 +710,17 @@ mod tests {
                     fallback: row.fallback,
                     iii_cli_env: row.iii_cli_env,
                     protocol: row.protocol,
+                    moves_sessions: row.moves_sessions,
+                    account_family: row.account_family,
                 }
             );
         }
+        // Only Codex's accounts are held by a worker (harness-hub W8).
+        let on_accounts: Vec<_> = BUILTINS
+            .iter()
+            .filter_map(|r| r.account_family.map(|family| (r.key, family)))
+            .collect();
+        assert_eq!(on_accounts, [("codex", "codex")]);
         let v2: Vec<_> = BUILTINS
             .iter()
             .filter(|r| r.protocol == 2)
@@ -620,7 +729,7 @@ mod tests {
         assert_eq!(v2, ["codex"]);
         assert!(BUILTINS.iter().all(|r| r.protocol == 1 || r.protocol == 2));
         let with_fallback: Vec<_> = BUILTINS.iter().filter(|r| r.fallback.is_some()).collect();
-        assert_eq!(with_fallback.len(), 1);
+        assert_eq!(with_fallback.len(), 2);
         assert_eq!(with_fallback[0].key, "codex");
         assert_eq!(
             with_fallback[0].fallback,
@@ -630,9 +739,23 @@ mod tests {
                 earlier: &["@zed-industries/codex-acp"],
                 env: "CODEX_PATH",
                 missing: CODEX_ACP_MISSING,
+                runs_needs: false,
             })
         );
         assert!(CODEX_ACP_MISSING.chars().count() <= 300);
+        assert_eq!(with_fallback[1].key, "pi");
+        assert_eq!(
+            with_fallback[1].fallback,
+            Some(Fallback {
+                needs: "pi",
+                package: "pi-acp@0.0.36",
+                earlier: &[],
+                env: "PI_ACP_PI_COMMAND",
+                missing: PI_ACP_MISSING,
+                runs_needs: true,
+            })
+        );
+        assert!(PI_ACP_MISSING.chars().count() <= 300);
         let with_env: Vec<_> = BUILTINS
             .iter()
             .filter(|r| !r.iii_cli_env.is_empty())
@@ -642,7 +765,7 @@ mod tests {
         assert!(CODEX_III_CLI_ENV[0].1.contains(r#""III_URL":"{III_URL}""#));
         assert_eq!(with_env[0].key, "codex");
         assert_eq!(BUILTINS[0].key, "antigravity");
-        assert_eq!(BUILTINS[29].key, "vibe");
+        assert_eq!(BUILTINS[31].key, "vibe");
         // Claude Code is the `claude-code` Chat harness of provider-claude-code, not a built-in.
         assert!(BUILTINS.iter().all(|r| r.key != "claude"));
     }
@@ -674,7 +797,7 @@ mod tests {
                         f.needs
                     );
                 }
-                let source = if ["antigravity", "opencode"].contains(&r.key) {
+                let source = if ["antigravity", "omp", "opencode"].contains(&r.key) {
                     "Verified live"
                 } else {
                     "ACP registry"
@@ -704,6 +827,8 @@ mod tests {
                     fallback: None,
                     iii_cli_env: &[],
                     protocol: 1,
+                    moves_sessions: false,
+                    account_family: None,
                 })
                 .collect()
         };
@@ -1034,6 +1159,7 @@ mod tests {
             }
         );
         assert_eq!(iii_cli_env(BUILTINS, &s.agents["codex"]), CODEX_III_CLI_ENV);
+        assert!(moves_sessions(BUILTINS, &s.agents["codex"]));
     }
 
     #[test]
@@ -1212,6 +1338,8 @@ mod tests {
                 } else {
                     assert_eq!(Path::new(&entry.command), dir.path().join("npx"), "{case}");
                     assert_eq!(fallback_of(BUILTINS, entry).unwrap().package, CODEX_ACP);
+                    // The adapter bundles its Codex: it is not told another.
+                    assert!(entry.env.is_empty(), "{case}");
                 }
             }
         }
@@ -1271,6 +1399,13 @@ mod tests {
         );
         assert!(!own.agents["codex"].builtin);
         assert!(iii_cli_env(BUILTINS, &own.agents["codex"]).is_empty());
+        assert!(!moves_sessions(BUILTINS, &own.agents["codex"]));
+    }
+
+    #[test]
+    fn only_codex_is_known_to_move_its_sessions() {
+        let moving = BUILTINS.iter().filter(|r| r.moves_sessions);
+        assert_eq!(moving.map(|r| r.key).collect::<Vec<_>>(), ["codex"]);
     }
 
     #[test]
@@ -1311,6 +1446,33 @@ mod tests {
         let moved = merged_with(false);
         assert_eq!(moved.command, adapter.path().join("npx").to_str().unwrap());
         assert!(fallback_of(BUILTINS, &moved).is_some());
+    }
+
+    /// A fork under a scope names the adapter too, with or without a version.
+    #[test]
+    fn a_scoped_fork_names_the_adapter() {
+        let forks = [
+            "@you/pi-acp",
+            "@you/pi-acp@1.0.0",
+            "--package=@you/pi-acp@1.0.0",
+            "npm:@you/pi-acp@1",
+            // A range holds an `=` of its own.
+            "pi-acp@>=0.0.36",
+            "--package=pi-acp@>=0.0.36",
+        ];
+        for arg in forks {
+            assert!(names_package(arg, "pi-acp"), "{arg}");
+        }
+        let others = [
+            "@you/pi-acp-extra@1.0.0",
+            "pi-acp-extra",
+            "@you/my-pi-acp@1.0.0",
+            // A folder, not a package under a scope.
+            "/srv/pi-acp@staging/run.js",
+        ];
+        for arg in others {
+            assert!(!names_package(arg, "pi-acp"), "{arg}");
+        }
     }
 
     #[test]

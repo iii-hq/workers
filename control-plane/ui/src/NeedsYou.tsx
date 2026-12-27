@@ -89,7 +89,7 @@ export function stallVersion(item: NeedsYouItem, runs: ControlPlaneData['runs'])
     item.createdAt,
     run?.session.updated_at,
     run?.status.turn_id,
-    item.kind === 'stalled' ? item.armedWakes : null,
+    item.kind === 'stalled' ? item.observers : null,
   ])
 }
 
@@ -251,9 +251,12 @@ export function NeedsYou({
   const fillFromChat = useCallback(
     (item: QuestionNeed, index: number, proposal: { option?: string; text?: string }) => {
       const text = proposal.option ?? proposal.text ?? ''
+      const selection = selectionFromSideChat(item.entry.questions[index], text)
+      // Text for a question that takes only its options answers nothing.
+      if (selection.picked.length === 0 && !selection.text) return
       setDrafts((current) => {
         const next = [...(current[item.id] ?? item.entry.questions.map(recommendedSelection))]
-        next[index] = selectionFromSideChat(item.entry.questions[index], text)
+        next[index] = selection
         return { ...current, [item.id]: next }
       })
       setFocused(item)
@@ -867,15 +870,19 @@ export function NeedDetail({
                         </label>
                       ))}
                     </div>
-                    <label className="control-plane-free-label" htmlFor={`${inputId}-${index}`}>
-                      Or answer in your own words
-                    </label>
-                    <Input
-                      id={`${inputId}-${index}`}
-                      value={selections[index]?.text ?? ''}
-                      onChange={(text) => onSelection(index, typeAnswer(question, text))}
-                      placeholder="Type a different answer"
-                    />
+                    {question.free_text === false ? null : (
+                      <>
+                        <label className="control-plane-free-label" htmlFor={`${inputId}-${index}`}>
+                          {question.options.length === 0 ? 'Type your answer' : 'Or answer in your own words'}
+                        </label>
+                        <Input
+                          id={`${inputId}-${index}`}
+                          value={selections[index]?.text ?? ''}
+                          onChange={(text) => onSelection(index, typeAnswer(question, text))}
+                          placeholder={question.options.length === 0 ? 'Your answer' : 'Type a different answer'}
+                        />
+                      </>
+                    )}
                   </fieldset>
                 ))
               : null}
@@ -918,8 +925,8 @@ export function NeedDetail({
               <dd>Done · no running children · no open questions</dd>
             </div>
             <div>
-              <dt>Wakes</dt>
-              <dd>{item.armedWakes?.length ?? 0} armed · none has a future deadline</dd>
+              <dt>Observers</dt>
+              <dd>{item.observers?.length ?? 0} active · none has a future deadline</dd>
             </div>
           </dl>
         )}

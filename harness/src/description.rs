@@ -209,6 +209,15 @@ pub fn decide(args: &Value, current: &SessionSummary, now_ms: i64) -> Decision {
             .insert("description_history".into(), Value::Array(history));
     }
     if let Some(title) = write_title {
+        // Clients name a sub-agent by its display name before its title.
+        if let Some(display) = metadata.get("subagent_display").and_then(Value::as_object) {
+            let mut display = display.clone();
+            let name = one_line(&title, crate::subagent::DISPLAY_NAME_CHARS);
+            display.insert("name".into(), json!(name));
+            patch
+                .set
+                .insert("subagent_display".into(), Value::Object(display));
+        }
         patch.title = Some(title);
         patch.set.insert("title_by".into(), json!("agent"));
     }
@@ -420,6 +429,21 @@ mod tests {
         ));
         assert_eq!(patch.title.as_deref(), Some("Login form fix"));
         assert_eq!(patch.set["title_by"], "agent");
+        assert!(!patch.set.contains_key("subagent_display"));
+        assert_eq!(response.title_ignored, None);
+
+        // A sub-agent, named by its caller, keeps its icon and color.
+        let display = json!({ "name": "Explore", "icon": "search", "color": "blue" });
+        let (patch, response) = write(decide(
+            &json!({ "description": "Fixing login", "title": "Login form fix" }),
+            &session("", json!({ "subagent_display": display })),
+            1,
+        ));
+        assert_eq!(patch.title.as_deref(), Some("Login form fix"));
+        assert_eq!(
+            patch.set["subagent_display"],
+            json!({ "name": "Login form fix", "icon": "search", "color": "blue" })
+        );
         assert_eq!(response.title_ignored, None);
 
         // Named by the agent before.

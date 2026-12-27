@@ -75,12 +75,12 @@ fn refusal(status: u16, message: &str) -> HttpReply {
     )
 }
 
-fn initialize_result(mode: &RbacMode) -> Value {
+fn initialize_result(mode: &RbacMode, cfg: &McpConfig) -> Value {
     json!({
         "protocolVersion": PROTOCOL_VERSION,
         "capabilities": { "tools": {}, "resources": {} },
         "serverInfo": { "name": env!("CARGO_PKG_NAME"), "version": env!("CARGO_PKG_VERSION") },
-        "instructions": gateway::instructions(mode),
+        "instructions": gateway::instructions(mode, cfg),
     })
 }
 
@@ -104,6 +104,7 @@ async fn tools_call<B: Bus + Observe>(
         .cloned()
         .unwrap_or_else(|| json!({}));
     let ctx = gateway::Ctx {
+        cfg: app.cfg,
         bus: app.bus,
         sessions: app.sessions,
         session_id,
@@ -111,7 +112,7 @@ async fn tools_call<B: Bus + Observe>(
         sink: app.sink,
     };
     let result = gateway::call_tool(&ctx, name, &args).await.unwrap_or_else(|| {
-        json!({ "content": [{ "type": "text", "text": format!("unknown tool: {name} (this server offers the iii_* gateway tools)") }], "isError": true })
+        json!({ "content": [{ "type": "text", "text": format!("unknown tool: {name} (see tools/list for available tools)") }], "isError": true })
     });
     json_rpc_success(id, result)
 }
@@ -123,9 +124,9 @@ async fn dispatch<B: Bus + Observe>(
     id: JsonRpcResponseId,
 ) -> JsonRpcResponse {
     match req.method.as_str() {
-        "initialize" => json_rpc_success(id, initialize_result(app.mode)),
+        "initialize" => json_rpc_success(id, initialize_result(app.mode, app.cfg)),
         "ping" => json_rpc_success(id, json!({})),
-        "tools/list" => json_rpc_success(id, gateway::tools_list()),
+        "tools/list" => json_rpc_success(id, gateway::tools_list(app.cfg)),
         "tools/call" => tools_call(app, session_id, &req.params, id).await,
         "resources/list" => match directory_bridge::resources_list(app.bus).await {
             Ok(v) => json_rpc_success(id, v),
@@ -459,6 +460,72 @@ mod tests {
             f.engine.bus.calls().is_empty(),
             "gateway listing needs no engine call"
         );
+    }
+
+    #[tokio::test]
+    async fn configured_tools_limit_discovery_and_dispatch_before_any_side_effect() {
+        let mut f = Fixture::new(FakeBus::new().on("demo::read", Ok));
+        f.cfg =
+            serde_yaml_ng::from_str("tools: [iii_status, iii_call]\nallow_void: false").unwrap();
+        let init = f.post(json!({}), rpc("initialize", json!({}))).await;
+        let instructions = result(&init)["instructions"].as_str().unwrap().to_owned();
+        let headers = json!({"Mcp-Session-Id": init.session_id.unwrap()});
+        let listing = result(&f.post(headers.clone(), rpc("tools/list", json!({}))).await);
+        let tools = listing["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0]["name"], "iii_call");
+        assert_eq!(tools[1]["name"], "iii_status");
+        assert!(tools[0]["inputSchema"]["properties"].get("void").is_none());
+        assert!(instructions.contains("iii_call"));
+        assert!(instructions.contains("iii_status"));
+        assert!(!listing.to_string().contains("activate: true"));
+        for name in crate::gateway::TOOL_NAMES {
+            if matches!(name, "iii_call" | "iii_status") {
+                continue;
+            }
+            assert!(!instructions.contains(name), "{name} in {instructions}");
+            let args = json!({"function_id":"demo::read", "name":"TEST", "value":"example", "consumers":["demo"]});
+            let call = rpc("tools/call", json!({"name":name,"arguments":args}));
+            let (err, message) = tool_text(&f.post(headers.clone(), call).await);
+            assert!(err && message.contains("unknown tool"), "{name}: {message}");
+        }
+        for value in [json!(true), json!(false), json!("yes"), Value::Null] {
+            let args = json!({"function_id":"demo::read", "void":value});
+            let call = rpc("tools/call", json!({"name":"iii_call","arguments":args}));
+            let (err, message) = tool_text(&f.post(json!({}), call).await);
+            assert!(err && message.contains("void"), "{message}");
+        }
+        assert!(f.engine.bus.calls().is_empty());
+        assert!(f.engine.observed.lock().unwrap().is_empty());
+
+        let args = json!({"function_id":"demo::read", "payload":{"void":true}});
+        let call = rpc("tools/call", json!({"name":"iii_call","arguments":args}));
+        let (err, message) = tool_text(&f.post(headers, call).await);
+        assert!(!err, "{message}");
+        assert_eq!(
+            f.engine.bus.calls(),
+            vec![("demo::read".to_string(), json!({"void":true}))]
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_tools_disable_all_gateway_calls_and_keep_the_rbac_warning() {
+        let mut f = Fixture::new(FakeBus::new());
+        f.cfg = serde_yaml_ng::from_str("tools: []").unwrap();
+        f.mode = RbacMode::Dangerous;
+        let init = f.post(json!({}), rpc("initialize", json!({}))).await;
+        let instructions = result(&init)["instructions"].as_str().unwrap().to_owned();
+        assert!(instructions.starts_with(DANGEROUS_NOTICE));
+        assert!(!instructions.contains("iii_call"));
+        let list = result(&f.post(json!({}), rpc("tools/list", json!({}))).await);
+        assert_eq!(list["tools"], json!([]));
+        let call = rpc(
+            "tools/call",
+            json!({"name":"iii_call","arguments":{"function_id":"demo::read"}}),
+        );
+        let (err, message) = tool_text(&f.post(json!({}), call).await);
+        assert!(err && message.contains("tools/list"), "{message}");
+        assert!(f.engine.bus.calls().is_empty());
     }
 
     #[tokio::test]

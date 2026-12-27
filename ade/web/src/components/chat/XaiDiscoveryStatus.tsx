@@ -46,10 +46,14 @@ export function XaiDiscoveryStatus({
   status,
   onRetry,
   unavailable,
+  flat = false,
 }: {
   status: DiscoveryStatus
   onRetry?: () => Promise<void>
   unavailable?: boolean
+  /** In a flat search list: no provider section holds xAI's rows, so a
+   *  successful re-check focuses the first xAI model in the whole list. */
+  flat?: boolean
 }) {
   const [pending, setPending] = useState(false)
   const [retryFailed, setRetryFailed] = useState(false)
@@ -68,16 +72,20 @@ export function XaiDiscoveryStatus({
           : 'xAI lookup complete: no chat models available.',
       )
       if (retryOrigin.current && status.outcome === 'success') {
-        container.current
-          ?.closest('section')
+        const scope = flat
+          ? container.current?.closest('[role="menu"], [role="dialog"]')
+          : container.current?.closest('section')
+        scope
           ?.querySelector<HTMLButtonElement>(
-            '[data-model-option]:not(:disabled)',
+            flat
+              ? '[data-model-option^="xai::"]:not(:disabled)'
+              : '[data-model-option]:not(:disabled)',
           )
           ?.focus()
       }
     }
     previousOutcome.current = status.outcome
-  }, [status.outcome, announce])
+  }, [status.outcome, announce, flat])
 
   async function retry() {
     if (pending || !onRetry) return

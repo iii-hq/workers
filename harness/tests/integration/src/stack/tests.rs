@@ -51,6 +51,8 @@ fn directory_seed_separates_agent_and_skill_roots() {
         let path = PathBuf::from(seed[key].as_str().expect("isolated directory root"));
         assert!(path.is_absolute() && path.starts_with(&layout.root));
     }
+    // Nor may a skill that comes from the network while the stack starts.
+    assert_eq!(seed["auto_download"], serde_json::json!(false));
 }
 
 #[test]

@@ -21,7 +21,10 @@ use futures_util::stream::StreamExt;
 use tokio_tungstenite::tungstenite::Message as TungMessage;
 
 use crate::endpoints::{endpoint_exposed, upstream_url};
-use crate::proxy::{ActiveGuard, axum_to_tungstenite, tungstenite_to_axum};
+use crate::proxy::{
+    ActiveGuard, SESSION_EXPIRED_CLOSE_CODE, SESSION_EXPIRED_REASON, axum_to_tungstenite,
+    session_expired, tungstenite_to_axum,
+};
 use crate::server::ProxyState;
 
 /// Relay a channel socket to the engine's `/ws/channels/{channel_id}` with
@@ -34,7 +37,16 @@ pub async fn channel(
     query: Option<String>,
 ) {
     let target = upstream_url(&engine_url, &path, query.as_deref());
-    relay(client, state, path, target, "engine channel dial failed").await
+    // No age bound: the engine checks a channel's access key, not the proxy.
+    relay(
+        client,
+        state,
+        path,
+        target,
+        "engine channel dial failed",
+        None,
+    )
+    .await
 }
 
 /// How long a relay waits to close both sockets once it ends. A client that
@@ -67,16 +79,29 @@ async fn unexposed(state: &ProxyState, path: &str) {
     }
 }
 
+/// Why a relay ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// Either side closed.
+    Closed,
+    /// A reload stopped exposing the path (close 1008).
+    Withdrawn,
+    /// The session reached `rbac.session_max_age_ms` (close 4001).
+    Expired,
+}
+
 /// Dial `target` on the engine and pass frames 1:1 both ways until either
-/// side closes, or a reload stops exposing `path` (close 1008). The socket
-/// counts in `active_connections` while it lasts. A failed dial closes the
-/// client with 1011 and `dial_failed` as the reason.
+/// side closes, a reload stops exposing `path` (close 1008), or `deadline`
+/// passes (close [`SESSION_EXPIRED_CLOSE_CODE`]). The socket counts in
+/// `active_connections` while it lasts. A failed dial closes the client with
+/// 1011 and `dial_failed` as the reason.
 pub async fn relay(
     client: WebSocket,
     state: ProxyState,
     path: String,
     target: String,
     dial_failed: &'static str,
+    deadline: Option<tokio::time::Instant>,
 ) {
     let (engine, _resp) =
         match tokio_tungstenite::connect_async_with_config(&target, None, true).await {
@@ -115,7 +140,7 @@ pub async fn relay(
                 break;
             }
         }
-        false
+        End::Closed
     };
 
     let engine_to_client = async {
@@ -130,23 +155,45 @@ pub async fn relay(
                 break;
             }
         }
-        false
+        End::Closed
     };
 
-    let withdrawn = tokio::select! {
-        w = client_to_engine => w,
-        w = engine_to_client => w,
-        _ = unexposed(&state, &path) => true,
+    // As without a bound: whichever ends first, in no fixed order.
+    let relayed = async {
+        tokio::select! {
+            end = client_to_engine => end,
+            end = engine_to_client => end,
+            _ = unexposed(&state, &path) => End::Withdrawn,
+        }
     };
-    if withdrawn {
-        tracing::info!(path = %path, "endpoint no longer exposed; closing its relay");
-    }
+    // The expiry is looked at first on every wake, so neither direction can hold it off.
+    let end = tokio::select! {
+        biased;
+        _ = session_expired(deadline) => End::Expired,
+        end = relayed => end,
+    };
+    let close = match end {
+        End::Closed => None,
+        End::Withdrawn => {
+            tracing::info!(path = %path, "endpoint no longer exposed; closing its relay");
+            Some((1008, "endpoint no longer exposed"))
+        }
+        End::Expired => {
+            tracing::info!(path = %path, "the session reached rbac.session_max_age_ms; closing its relay");
+            Some((SESSION_EXPIRED_CLOSE_CODE, SESSION_EXPIRED_REASON))
+        }
+    };
     let cleanup = async {
-        if withdrawn {
+        // An expired session's engine side goes first: a client that stops
+        // reading must not hold it open.
+        if end == End::Expired {
+            let _ = engine_tx.close().await;
+        }
+        if let Some((code, reason)) = close {
             let _ = client_tx
                 .send(AxumMessage::Close(Some(CloseFrame {
-                    code: 1008,
-                    reason: "endpoint no longer exposed".into(),
+                    code,
+                    reason: reason.into(),
                 })))
                 .await;
         }

@@ -176,7 +176,7 @@ export function resultPictures(output: unknown): Attachment[] {
   return blocks.map((block, i) => imageBlockAttachment(block, i + 1))
 }
 
-/** A tool result's pictures as thumbnails, above its request and response. */
+/** A function result's pictures as thumbnails, above its request and response. */
 export function ResultPictures({
   output,
   sessionId,

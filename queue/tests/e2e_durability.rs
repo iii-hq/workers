@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use futures::{SinkExt, StreamExt};
 use iii_queue::adapter::QueueAdapter;
 use iii_queue::adapter::SwappableAdapter;
 use iii_queue::adapters::builtin::BuiltinAdapter;
@@ -19,7 +20,7 @@ use iii_sdk::errors::Error;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{
     CallAction, CallRequest, IIIClient, InitOptions, ObserverHandle, RegisterFunction, Source,
-    WorkerIdentityMode,
+    WorkerIdentityMode, register_worker,
 };
 use serde_json::{Value, json};
 use serial_test::serial;
@@ -343,6 +344,282 @@ async fn provider_functions_and_enqueue_use_the_worker_namespace() {
     iii.shutdown_async().await;
 }
 
+/// Who may publish or change a dead letter names no function to run, and a
+/// step of `fp::pipe` can't use this worker's own names, whatever fp knows.
+#[tokio::test]
+#[serial]
+async fn a_named_queue_runs_only_the_calls_sent_to_it_connect_or_skip() {
+    let suffix = Uuid::new_v4();
+    let namespace = format!("queue-e2e-{suffix}");
+    let options = |name: &str| InitOptions {
+        metadata: Some(WorkerMetadata {
+            name: name.to_string(),
+            ..WorkerMetadata::default()
+        }),
+        namespace: Some(namespace.clone()),
+        identity: WorkerIdentityMode::Explicit,
+        ..InitOptions::default()
+    };
+    let name = format!("queue-e2e-{suffix}");
+    let Some(iii) = engine::connect_fresh_with_options(options(&name)).await else {
+        return;
+    };
+    let queue = format!("jobs-{suffix}");
+    let later = format!("later-{suffix}");
+    let dir = temp_store_dir();
+    let mut config = file_config(&dir);
+    config
+        .queue_configs
+        .insert(queue.clone(), Default::default());
+    let boot = iii_queue::boot::start(iii.clone(), config)
+        .await
+        .expect("queue worker should boot");
+
+    let fires = Arc::new(AtomicUsize::new(0));
+    let target = format!("queue::e2e::{}", suffix.simple());
+    register_counting_function(&iii, &target, fires.clone(), Arc::default());
+    wait_for_function(&iii, &target, &namespace).await;
+    wait_for_function(&iii, "queue::waiting", &namespace).await;
+    let outside = engine::connect_fresh_with_options(options("outside"))
+        .await
+        .expect("a second connection");
+    let steps = engine::connect_fresh_with_options(options("fp"))
+        .await
+        .expect("a third connection");
+    let ask = |iii: &Arc<IIIClient>, function_id: &str, payload: Value| {
+        let (iii, function_id) = (iii.clone(), function_id.to_string());
+        async move {
+            let answer = iii.call(CallRequest {
+                function_id,
+                payload,
+                action: None,
+                timeout_ms: Some(5_000),
+            });
+            answer.await.map_err(|error| error.to_string())
+        }
+    };
+    let forged = json!({
+        "function_id": target, "data": {}, "message_id": "m1", "max_retries": 1, "backoff_ms": 1,
+    });
+
+    for id in [PUBLISH_FN_ID, "queue::publish"] {
+        for data in [&forged, &json!({"to": "x"})] {
+            let refused = ask(&outside, id, json!({"topic": queue, "data": data})).await;
+            assert!(refused.unwrap_err().contains("not a topic"), "{id}");
+        }
+    }
+    // Before it is a queue it is a topic, that nobody listens to.
+    ask(
+        &outside,
+        PUBLISH_FN_ID,
+        json!({"topic": later, "data": forged}),
+    )
+    .await
+    .unwrap();
+    boot.adapter
+        .setup_function_queue(&later, &Default::default())
+        .await
+        .unwrap();
+    let mut receiver = boot
+        .adapter
+        .consume_function_queue(&later, 1)
+        .await
+        .unwrap();
+    wait_for_adapter_dlq(&boot.adapter, &later).await;
+    assert!(receiver.try_recv().is_err());
+
+    // Called fp, then something else: it still has what runs the steps. The
+    // same names from `outside`, which has not, do what they say.
+    register_counting_function(&steps, "fp::batch", Arc::default(), Arc::default());
+    wait_for_function(&steps, "fp::batch", &namespace).await;
+    let own = [
+        ("queue::publish", json!({"topic": "t", "data": {}})),
+        ("queue::waiting", json!({"queue": queue})),
+        ("queue::redrive", json!({"queue": queue})),
+        (
+            "queue::redrive-message",
+            json!({"queue": queue, "message_id": "m"}),
+        ),
+        (
+            "queue::redrive-messages",
+            json!({"queue": queue, "message_ids": ["m"]}),
+        ),
+        ("queue::discard", json!({"queue": queue, "message_id": "m"})),
+        (
+            "queue::discard-messages",
+            json!({"queue": queue, "message_ids": ["m"]}),
+        ),
+        (
+            "queue::replace",
+            json!({"queue": queue, "message_id": "m", "changes": [{"path": [], "value": 1}]}),
+        ),
+    ];
+    for name in ["fp", "helper", "outside-2"] {
+        let renamed = json!({"name": name, "namespace": namespace});
+        ask(&steps, "engine::workers::register", renamed)
+            .await
+            .unwrap();
+        for (id, payload) in &own {
+            let refused = ask(&steps, id, payload.clone()).await.unwrap_err();
+            assert!(refused.contains("not supported as a step"), "{refused}");
+        }
+    }
+    for (id, payload) in own {
+        assert_eq!(ask(&outside, id, payload).await.err(), None, "{id}");
+    }
+
+    // What is sent to it runs, and nothing else did.
+    assert_eq!(fires.load(Ordering::SeqCst), 0);
+    let sent = json!({
+        "queue": queue, "function_id": target, "data": {}, "messageReceiptId": "r1",
+        "namespace": namespace,
+    });
+    call_in_namespace(&iii, ENQUEUE_FUNCTION_FN_ID, sent, &namespace).await;
+    wait_for_fires(&fires, 1).await;
+
+    steps.shutdown_async().await;
+    outside.shutdown_async().await;
+    boot.shutdown().await;
+    iii.shutdown_async().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The first call of whoever has just connected is answered. A step's is not,
+/// whenever its connection comes or goes. Many of each, as what the engine knows
+/// of a connection changes from one moment to the next.
+#[tokio::test]
+#[serial]
+async fn who_calls_is_told_from_the_first_call_to_the_last_connect_or_skip() {
+    let suffix = Uuid::new_v4();
+    let namespace = format!("queue-e2e-{suffix}");
+    let options = |name: String, namespace: String| InitOptions {
+        metadata: Some(WorkerMetadata {
+            name,
+            ..WorkerMetadata::default()
+        }),
+        namespace: Some(namespace),
+        identity: WorkerIdentityMode::Explicit,
+        ..InitOptions::default()
+    };
+    let own = options(format!("queue-e2e-{suffix}"), namespace.clone());
+    let Some(iii) = engine::connect_fresh_with_options(own).await else {
+        return;
+    };
+    let url = engine::ws_url().expect("an engine that answers has a url");
+    let dir = temp_store_dir();
+    let boot = iii_queue::boot::start(iii.clone(), file_config(&dir))
+        .await
+        .expect("queue worker should boot");
+    wait_for_function(&iii, "queue::publish", &namespace).await;
+    let publish = |topic: &str| {
+        CallRequest::new("queue::publish", json!({"topic": topic, "data": {}}))
+            .namespace(namespace.as_str())
+            .timeout(Duration::from_secs(5))
+    };
+    let (people, steps) = (format!("people-{suffix}"), format!("steps-{suffix}"));
+
+    let mut calls = tokio::task::JoinSet::new();
+    for n in 0..60 {
+        let phone = register_worker(&url, options(format!("phone-{n}"), namespace.clone()));
+        let request = publish(&people);
+        calls.spawn(async move {
+            let answer = phone.call(request).await.map_err(|error| error.to_string());
+            phone.shutdown_async().await;
+            answer.err()
+        });
+    }
+    while let Some(refused) = calls.join_next().await {
+        assert_eq!(refused.unwrap(), None);
+    }
+    for n in 0..60 {
+        let own = options(format!("helper-{n}"), format!("{namespace}-{n}"));
+        let step = Arc::new(register_worker(&url, own));
+        register_counting_function(&step, "fp::batch", Arc::default(), Arc::default());
+        let (request, last) = (publish(&steps), publish(&steps).action(CallAction::Void));
+        calls.spawn(async move {
+            let answer = step.call(request).await.map_err(|error| error.to_string());
+            for _ in 0..3 {
+                let _ = step.call(last.clone()).await;
+            }
+            step.shutdown_async().await;
+            answer.err()
+        });
+    }
+    while let Some(refused) = calls.join_next().await {
+        let refused = refused.unwrap().expect("a step is not answered");
+        assert!(refused.contains("not supported as a step"), "{refused}");
+    }
+    let frame = |function_id: &str, namespace: &str, data: Value| {
+        json!({
+            "type": "invokefunction", "invocation_id": Uuid::new_v4(), "namespace": namespace,
+            "function_id": function_id, "data": data,
+        })
+    };
+    let sent = |topic: &str| {
+        let message = json!({"topic": topic, "data": {}});
+        frame("queue::publish", &namespace, message)
+    };
+    // Without a process, as a page says it.
+    let named = |name: String, namespace: &str| {
+        let who = json!({"name": name, "namespace": namespace, "runtime": "browser"});
+        frame("engine::workers::register", "default", who)
+    };
+    // Sends the frames, and gives what `awaited` is answered.
+    let connect = |frames: Vec<Value>, awaited: Option<Value>| {
+        let url = url.clone();
+        async move {
+            let (mut socket, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+            for frame in frames {
+                socket.send(frame.to_string().into()).await.unwrap();
+            }
+            while let Some(id) = &awaited {
+                let said = socket.next().await.expect("an answer").unwrap();
+                let said: Value = serde_json::from_slice(&said.into_data()).unwrap_or_default();
+                if said["invocation_id"] == *id {
+                    return said.get("error").map(|error| error.to_string());
+                }
+            }
+            socket
+                .close(None)
+                .await
+                .err()
+                .map(|error| error.to_string())
+        }
+    };
+    // A page that calls as it opens, before it says its name.
+    for n in 0..20 {
+        let call = sent(&people);
+        let id = call["invocation_id"].clone();
+        let frames = vec![call, named(format!("page-{n}"), &namespace)];
+        calls.spawn(connect(frames, Some(id)));
+    }
+    while let Some(refused) = calls.join_next().await {
+        assert_eq!(refused.unwrap(), None);
+    }
+    // Back, with the calls that waited, and gone again: before it says its name,
+    // or once a step gave it one.
+    for n in 0..60 {
+        let mut frames = vec![json!({"type": "registerfunction", "id": "fp::batch"})];
+        frames.extend((0..3).map(|_| sent(&steps)));
+        let name = (n % 2 == 0).then(|| named(format!("gone-{n}"), &format!("gone-{n}")));
+        let id = name.as_ref().map(|name| name["invocation_id"].clone());
+        frames.extend(name);
+        calls.spawn(connect(frames, id));
+    }
+    while let Some(failed) = calls.join_next().await {
+        assert_eq!(failed.unwrap(), None);
+    }
+    // As long as it takes to give up on a caller that is gone.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    for (topic, depth) in [(&people, 80), (&steps, 0)] {
+        assert_eq!(boot.adapter.topic_stats(topic).await.unwrap().depth, depth);
+    }
+
+    boot.shutdown().await;
+    iii.shutdown_async().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A function-queue delivery whose target is not registered yet is held —
 /// without spending retry budget — and released by the engine's registry
 /// change events (`engine::on-workers-changed` / `engine::on-functions-changed`,
@@ -399,7 +676,7 @@ async fn held_delivery_runs_once_its_target_worker_registers() {
     // The target's worker registers its function before announcing itself,
     // so the engine's worker announcement already sees it.
     let target = Arc::new(iii_sdk::register_worker(
-        &engine::ws_url(),
+        &engine::ws_url().expect("this test has an engine"),
         worker_options("target"),
     ));
     let fires = Arc::new(AtomicUsize::new(0));

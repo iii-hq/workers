@@ -1,0 +1,89 @@
+{
+  "description": "Internal: for a switch of the global account that waits (harness-hub D394), which the harness calls with set_default's now: in this worker's conversations named in conversations (the ones the person was shown) whose Claude Code runs in the account's folder, stops what holds the switch (the answer under way, as the person's Stop ends it, and sub-agents); their Claude Code and its background commands go on, and each moves with its next message. Never anything this worker does not run. Answers { conversations: [{ session_id, stopped: { answer, sub_agents, commands: 0 } }] } for the conversations it stopped something in.",
+  "function_id": "claude-code::accounts::stop-holders",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "`claude-code::accounts::stop-holders`' request.",
+    "properties": {
+      "account": {
+        "description": "The account becoming global: its folder's conversations.",
+        "type": "string"
+      },
+      "conversations": {
+        "description": "The conversations (session ids) the person was shown as holding the switch: only these are stopped.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "account",
+      "conversations"
+    ],
+    "title": "StopHoldersRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Stopped": {
+        "description": "What \"Switch now\" stopped (D393).",
+        "properties": {
+          "answer": {
+            "description": "The answer under way was stopped.",
+            "type": "boolean"
+          },
+          "commands": {
+            "description": "Background commands and monitors that ended with Claude Code.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "sub_agents": {
+            "description": "Sub-agents stopped.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "answer",
+          "commands",
+          "sub_agents"
+        ],
+        "type": "object"
+      },
+      "StoppedIn": {
+        "description": "One conversation `stop-holders` stopped something in.",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "stopped": {
+            "$ref": "#/definitions/Stopped"
+          }
+        },
+        "required": [
+          "session_id",
+          "stopped"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`claude-code::accounts::stop-holders`' answer.",
+    "properties": {
+      "conversations": {
+        "items": {
+          "$ref": "#/definitions/StoppedIn"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "conversations"
+    ],
+    "title": "StopHoldersAnswer",
+    "type": "object"
+  }
+}

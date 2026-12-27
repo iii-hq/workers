@@ -65,9 +65,39 @@ export interface HarnessStatus {
   turn_id?: string | null
   status: string
   children: Array<{ session_id: string }>
-  expects_wake: boolean
+  /** Whether the session is observing: an active observer will notify it. */
+  observing?: boolean
+  /**
+   * Deprecated alias of `observing`, still emitted by the harness for workers
+   * built before the rename. Read through `isObserving`.
+   */
+  expects_wake?: boolean
   open_asks: number
-  armed_wakes?: Array<{ created_at: number; expires_at?: number | null }>
+  /** The session's active observers (omitted when it has none). */
+  observers?: ActiveObserver[]
+  /**
+   * Deprecated alias of `observers`, still emitted by the harness for workers
+   * built before the rename. Read through `activeObservers`.
+   */
+  armed_wakes?: ActiveObserver[]
+}
+
+/** One active observer that will notify its session, as `harness::status` lists it. */
+export interface ActiveObserver {
+  created_at: number
+  expires_at?: number | null
+}
+
+/** Whether a status says the session is observing, from either harness generation. */
+export function isObserving(status: Pick<HarnessStatus, 'observing' | 'expects_wake'>): boolean {
+  return Boolean(status.observing ?? status.expects_wake)
+}
+
+/** A status's active observers, from either harness generation. */
+export function activeObservers(
+  status: Pick<HarnessStatus, 'observers' | 'armed_wakes'>,
+): ActiveObserver[] | undefined {
+  return status.observers ?? status.armed_wakes
 }
 
 export interface AskOption {
@@ -80,7 +110,10 @@ export interface AskQuestion {
   header: string
   question: string
   multi_select?: boolean
+  /** None on a worker card's free-text question. */
   options: AskOption[]
+  /** `false` on a worker card's question that takes only its options. */
+  free_text?: boolean
 }
 
 export interface AskAbout {
@@ -225,7 +258,7 @@ export interface QuestionNeed extends NeedBase {
 export interface StalledNeed extends NeedBase {
   kind: 'stalled'
   lastProgress: number
-  armedWakes: HarnessStatus['armed_wakes']
+  observers: HarnessStatus['observers']
 }
 
 /** A board card marked as waiting on a person: the "needs you" pill or a configured label. */
@@ -336,8 +369,8 @@ export interface StallFacts {
   status: string
   runningChildren: number
   openQuestions: number
-  expectsWake: boolean
-  armedWakes?: Array<{ expires_at?: number | null }>
+  observing: boolean
+  observers?: Array<{ expires_at?: number | null }>
   lastProgress: number
 }
 
@@ -346,14 +379,14 @@ export function isStalled(
   now = Date.now(),
   stallAfterMin = 30,
 ): boolean {
-  const wakes = run.armedWakes ?? []
+  const observers = run.observers ?? []
   return (
     run.status === 'done' &&
     run.runningChildren === 0 &&
     run.openQuestions === 0 &&
-    run.expectsWake &&
-    !wakes.some((wake) =>
-      typeof wake.expires_at === 'number' ? wake.expires_at > now : false,
+    run.observing &&
+    !observers.some((observer) =>
+      typeof observer.expires_at === 'number' ? observer.expires_at > now : false,
     ) &&
     now - run.lastProgress >= stallAfterMin * 60_000
   )

@@ -10,6 +10,7 @@ import {
   Button,
   Column,
   createEffect,
+  createMemo,
   createSignal,
   EmptyState,
   IconButton,
@@ -27,7 +28,21 @@ import {
 import { hostOf, isWebUrl, tabTitle } from '../address'
 import { browser, EVENT, forSession, type HandoffRequested, type HandoffResolved, listen, WIRE } from '../api'
 import { readable, stamp } from '../format'
-import { closeTab, framed, type Handoff, history, navigate, type OpenTab, openTab, select, sessionOf } from '../state'
+import {
+  answerHandoff,
+  closeTab,
+  framed,
+  type Handoff,
+  handoffOf,
+  heardHandoff,
+  history,
+  navigate,
+  type OpenTab,
+  openTab,
+  refresh,
+  select,
+  sessionOf,
+} from '../state'
 import { Bars } from './bars'
 
 /** Why a tab stopped, in words (own entries only: a reason is the worker's text). */
@@ -47,25 +62,27 @@ export function TabPage(props: { id: string }) {
   const [viewError, setViewError] = createSignal<string | null>(null)
   let menuButton: NodeRef | undefined
 
-  // A handoff is for the person looking at the tab: observed while it is on screen.
+  // A handoff is for the person looking at the tab: observed while it is on
+  // screen, then one read for what was asked, or ended, before that.
   createEffect(() => {
     if (!iii.env.visible) return
     const source = forSession(tab.id)
     const offs = [
       listen<HandoffRequested>(EVENT.handoffRequested, source, (p) => {
         if (p.session_id !== tab.id || !p.handoff_id) return
-        tab.setHandoffs((queue) =>
-          queue.some((h) => h.id === p.handoff_id)
-            ? queue
-            : [...queue, { id: p.handoff_id, instructions: p.instructions ?? '' }],
-        )
+        heardHandoff(tab, (queue) => (queue.some((h) => h.id === p.handoff_id) ? queue : [...queue, handoffOf(p)]))
       }),
       listen<HandoffResolved>(EVENT.handoffResolved, source, (p) => {
-        if (p.session_id === tab.id) tab.setHandoffs((queue) => queue.filter((h) => h.id !== p.handoff_id))
+        if (p.session_id === tab.id) heardHandoff(tab, (queue) => queue.filter((h) => h.id !== p.handoff_id))
       }),
     ]
+    let bound = true
     onCleanup(() => {
+      bound = false
       for (const off of offs) off()
+    })
+    void Promise.all(offs.map((off) => off.ready)).then(() => {
+      if (bound) void refresh()
     })
   })
 
@@ -75,9 +92,26 @@ export function TabPage(props: { id: string }) {
   })
 
   const handoff = () => tab.handoffs()[0] ?? null
+  // A request that takes another one's place, whoever ended that, must not be
+  // answered unread by a tap meant for the first.
+  // Only another front request counts, not every change of the queue behind it.
+  const front = createMemo(() => handoff()?.id)
+  let last: string | null = null
+  let unread = false
+  createEffect(() => {
+    const id = front()
+    if (!id || id === last) return
+    unread = last !== null
+    last = id
+    if (!unread) return
+    const timer = setTimeout(() => {
+      unread = false
+    }, 600)
+    onCleanup(() => clearTimeout(timer))
+  })
   const done = (id: string) => {
-    tab.setHandoffs((queue) => queue.filter((h) => h.id !== id))
-    browser.handoffDone(tab.id, id).catch((err) => iii.ui.toast(readable(err), 'error'))
+    if (unread) return
+    void answerHandoff(tab, id)
   }
 
   // The live view stopped: the person can try again (enabled off, then on).
@@ -236,11 +270,11 @@ export function TabPage(props: { id: string }) {
                 testTag="handoff"
                 variant="warn"
                 headline="The agent needs you"
-                detail={h().instructions || 'Finish the step on the page, then tap I’m done.'}
+                detail={h().instructions || `Finish the step on the page, then tap ${h().label}.`}
                 padding={[8, 12]}
                 action={
                   <Button testTag="handoff-done" small kind="primary" onPress={() => done(h().id)}>
-                    I'm done
+                    {h().label}
                   </Button>
                 }
               />

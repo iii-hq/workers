@@ -1,0 +1,105 @@
+{
+  "description": "Commit whole files to a branch, without a checkout: one commit that adds, replaces and deletes any number of them. Refused with `head_moved` when the branch no longer ends at `head_sha`, so it never overwrites what somebody pushed, and with `default_branch` on the repository's default branch: open a pull request instead (github::pr::create). A file that is replaced stays executable if it was; a new one never is. Returns the new commit, the `head_sha` of the next one.",
+  "function_id": "github::commit::create",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Encoding": {
+        "description": "How the content of a file is written in the call.",
+        "enum": [
+          "text",
+          "base64"
+        ],
+        "type": "string"
+      },
+      "NewFile": {
+        "properties": {
+          "content": {
+            "description": "All of the file, not a patch.",
+            "type": "string"
+          },
+          "encoding": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Encoding"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How `content` is written: as text (the default), or in base64 for a file that is not text."
+          },
+          "path": {
+            "description": "Its path from the root of the repository.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "content",
+          "path"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "branch": {
+        "description": "The branch to commit to, which has to exist (github::branch::create).",
+        "type": "string"
+      },
+      "delete": {
+        "default": [],
+        "description": "Paths to delete. That of a folder takes all that is in it, but for what `files` writes there.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "files": {
+        "description": "The files to add or to replace.",
+        "items": {
+          "$ref": "#/definitions/NewFile"
+        },
+        "type": "array"
+      },
+      "head_sha": {
+        "description": "The commit the branch ended at when you read it, by its whole id. With another one there nothing is written.",
+        "type": "string"
+      },
+      "message": {
+        "description": "The commit's message: its first line is the headline.",
+        "type": "string"
+      },
+      "repo": {
+        "description": "Target repository, \"owner/name\".",
+        "type": "string"
+      }
+    },
+    "required": [
+      "branch",
+      "head_sha",
+      "message",
+      "repo"
+    ],
+    "title": "CommitRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "head_sha": {
+        "description": "The new commit, by its whole id: the branch ends there now.",
+        "type": "string"
+      },
+      "url": {
+        "description": "Its address on GitHub.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "head_sha",
+      "url"
+    ],
+    "title": "CommitResponse",
+    "type": "object"
+  }
+}

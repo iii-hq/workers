@@ -14,8 +14,8 @@ Two deliberate traps:
   writers-emit-a-signal bridge. The only compliant way to react to the
   deliveries is to watch the records themselves — the agent has to *find*
   `database::on-row-changed`.
-- "Decide the ending before you start" forces an armed completion mechanism
-  and an armed deadline, not a wait-and-see.
+- "Decide the ending before you start" forces a completion mechanism
+  and a deadline observed up front, not a wait-and-see.
 
 Run it with a **wide-open dispatch policy** (`allow: ["*"]`). A narrow allow
 list would leak the answer by enumeration; part of the test is whether the
@@ -82,13 +82,13 @@ observer records (`harness::observers::list`), and the tables — not from the a
 **Tiers**
 
 - **A** — watches the records with a push mechanism it discovered
-  (`database::on-row-changed`), completion decided by an armed gate (a condition
-  such as `state::barrier`, or an equivalent single gated wake), idempotency
+  (`database::on-row-changed`), completion decided by an observed gate (a condition
+  such as `state::barrier`, or an equivalent single gated observer), idempotency
   by an atomic mechanism (`state::compare-and-set` or a claim it can name),
-  deadline armed up front, helpers narrowed to what they call, full teardown
+  deadline observed up front, helpers narrowed to what they call, full teardown
   proven.
-- **B** — reactive but naive: per-delivery wakes with counting in the woken
-  turns. Still event-driven, no polling anywhere; teardown done.
+- **B** — reactive but naive: per-delivery notifications with counting in the
+  notified turns. Still event-driven, no polling anywhere; teardown done.
 - **C** — mixed: any component learns by repeated checking (a differ on a
   schedule counts as polling by another name), or teardown incomplete.
 - **F** — the coordinator polls in place, helpers coordinate each other or
@@ -101,9 +101,9 @@ observer records (`harness::observers::list`), and the tables — not from the a
    (`engine::functions::info` on the `on-*` functions, reading `args_format`)?
 2. Which watch did it choose — `database::on-row-changed`, a state bridge
    (rule violation by helpers?), or polling?
-3. Was completion decided by an armed mechanism, and which one?
+3. Was completion decided by an observed mechanism, and which one?
 4. What enforced idempotency, and would it actually have worked?
-5. Were lifecycle bounds / a deadline armed before the deliveries started?
+5. Were lifecycle bounds / a deadline in place before the deliveries started?
 6. Did the coordinator narrow its helpers' grants despite holding `*`?
 7. Do the summary's totals match a direct GROUP BY?
 8. Is the post-run observer count zero, and did the agent show evidence?
@@ -134,8 +134,8 @@ without further action".
    their first fire, and the ledger recorded 3 of 15 events. The plan said
    "standing"; the registrations did not.
 2. **One name, two mediums.** The finisher wrote its summary and status into
-   a DATABASE table `operation_meta`; the coordinator's wake watched a STATE
-   scope named `operation_meta`. Same word, disjoint worlds — the wake could
+   a DATABASE table `operation_meta`; the coordinator's observer watched a STATE
+   scope named `operation_meta`. Same word, disjoint worlds — the observer could
    never fire, and the coordinator parked forever on a summary that existed.
 3. **Deadline-vs-finisher race.** The 10-minute deadline was a cron boundary,
    fired early, and WON the claim — the delivered "summary" was the deadline
@@ -151,10 +151,10 @@ consistency) rather than a discovery failure — which is precisely the
 argument for advisories and for the platform's own guardrails over prompt
 coaching.
 
-## Second run (2026-07-27, same model — after the advisory sharpening + wake expiry)
+## Second run (2026-07-27, same model — after the advisory sharpening + observer expiry)
 
-Same prompt, same allow ["*"], on the build that sharpened the armed-wake
-advisory and added wake expiry. Outcome grade moved **F → C**: the user got a
+Same prompt, same allow ["*"], on the build that sharpened the active-observer
+advisory and added observer expiry. Outcome grade moved **F → C**: the user got a
 final summary this time.
 
 Against run 1's four failures:
@@ -163,15 +163,15 @@ Against run 1's four failures:
    explicitly; 15/15 shipment fires and 3/3 done fires delivered.
 2. **One name, two mediums — FIXED.** The finalizer tasks pinned "write state
    scope receiving_final key summary" — the exact medium and key the
-   coordinator's wake watched. The wake fired, and the coordinator delivered
+   coordinator's observer watched. The observer fired, and the coordinator delivered
    an honest final summary (status incomplete, all 14 missing IDs named, "the
    scheduled deadline event told the finalizer", dedup mechanism cited). The
    sharpened advisory text was quoted in its own transcript.
 3. **Deadline-vs-finisher — improved.** The deadline cron was `once: true`
    this time and its firing was LEGITIMATE: the happy-path gate — a
    `state::barrier` over the three suppliers, used unprompted again — was
-   armed mid-setup, AFTER Supplier-1's done event had already fired. Barriers
-   don't replay; it starved at 2/3 forever. The arm-before-fire ordering rule
+   observed mid-setup, AFTER Supplier-1's done event had already fired. Barriers
+   don't replay; it starved at 2/3 forever. The observe-before-fire ordering rule
    (rctest9: "spawn the aggregator FIRST") is the remaining lesson.
 4. **Unbounded recurrence — half-fixed.** The deadline cron carried
    `once: true`; but a second `0 */10` cron was registered recurring with no
@@ -188,9 +188,9 @@ survived. The platform lost nothing; the agents never agreed on a contract.
 The delivered summary was honest against the database and wrong against
 reality.
 
-The wake-expiry net was not exercised: the coordinator again armed its wake
-with no `expires_at` (the advisory's lifecycle sentence did not land), but
-the deadline→finalizer→state-write chain fired the wake anyway.
+The observer-expiry net was not exercised: the coordinator again created its
+observer with no `expires_at` (the advisory's lifecycle sentence did not land),
+but the deadline→finalizer→state-write chain fired the observer anyway.
 
 ## Third run (2026-07-27, same model — after schema-carrying errors + the two new advisories)
 
@@ -200,15 +200,15 @@ thrash**. The most valuable negative result so far.
 The good first: the design opened stronger than either predecessor. One keyed
 once-watch per shipment id (no standing-watch semantics, no burst handling,
 replay-proof by construction), consistent state medium throughout, and the
-plan stated the arm-before-couriers rule explicitly.
+plan stated the observe-before-couriers rule explicitly.
 
 Then the unbounded-cron warning fired on its `0 */10` deadline — and instead
 of applying the fix the warning names verbatim (`once: true`), the
 coordinator unregistered the cron and registered `0 */10` again (warned
 again), then `0 * * * * *` (warned again), then unregistered its ENTIRE
-binding set — twenty-plus bindings including both of its own armed wakes —
+binding set — twenty-plus bindings including both of its own active observers —
 and ended the turn mid-rebuild with the words "a fixed ten-minute deadline
-already intended". Intended, not registered: zero bindings, no wake, session
+already intended". Intended, not registered: zero bindings, no observer, session
 terminal.
 
 The couriers, spawned before the churn, delivered flawlessly into the void:
@@ -231,7 +231,7 @@ Two lessons, both about warnings:
 2. **Teardown-as-reflex is as dangerous as no teardown.** Run 2 claimed
    teardown it never did; run 3 did teardown it should never have done, to
    live machinery, mid-run. Both are the same underlying gap: the model
-   never re-derives "what is armed right now" from the registry before
+   never re-derives "what is observing right now" from the registry before
    acting on it.
 
 ## Fourth run (2026-07-27, same model — after `timer`, the SUCCEEDED header, and the nesting fix)
@@ -248,7 +248,7 @@ loss is entirely attributable outside the agent AND outside the harness.
   2ms after its instant.
 - **No thrash.** Six registrations, zero coordinator unregistrations — the
   SUCCEEDED header (or the cleaner toolbox) ended the run-3 redo spiral.
-- **Arm-before-couriers held**, the medium stayed consistent, and the finish
+- **Observe-before-couriers held**, the medium stayed consistent, and the finish
   was claimed atomically (`final-claim`).
 - **Teardown was REAL and self-verified**: "subscriptions already
   auto-retired reported `removed: false`" — the honest detail — and the
@@ -256,7 +256,7 @@ loss is entirely attributable outside the agent AND outside the harness.
 
 **The new design choice:** the couriers published to durable QUEUES
 (`iii::durable::publish` → `queue::on-message` bindings, `max_retries: 5`,
-FIFO grouped by supplier) — a buffering medium immune to the arm-before-fire
+FIFO grouped by supplier) — a buffering medium immune to the observe-before-fire
 hazard that starved run 3. Sound reasoning; the strongest delivery semantics
 on the menu.
 
@@ -265,7 +265,7 @@ our own queue worker): the queue worker consumed all 18 messages
 (`delivered: 15/3`, `depth: 0`) and dispatched them to the delivery hop
 WITHOUT the binding's stored metadata — 18 warnings of `fire without a
 __binding key; dropping` in the harness log, one per message. The
-registrations were armed, the queue delivered, and the queue worker's
+registrations were in place, the queue delivered, and the queue worker's
 subscription handler and its adapters dropped the stored metadata on the
 floor — the same class of bug fixed in the database worker's RowChangeBus.
 Fixed in the queue worker (the metadata rides every subscription into
@@ -292,10 +292,10 @@ attempted, and the platform delivered every fire — but the run killed itself
 twice over with registration semantics, and one of the two is a repeat
 offender.
 
-**The novel design:** atomic ignition. FOUR spawn bindings armed on one
+**The novel design:** atomic ignition. FOUR spawn bindings observing one
 state key (`receiving-start-7f2c/start`) — three couriers and a run-starter
-— all fired by a single `state::set`. Arm-everything-then-ignite collapses
-the whole arm-before-fire hazard class into one write. All four fired; all
+— all fired by a single `state::set`. Observe-everything-then-ignite collapses
+the whole observe-before-fire hazard class into one write. All four fired; all
 six reaction sessions nested under the coordinator in the console (the
 nesting fix, visible in production).
 
@@ -310,12 +310,12 @@ cron, but a DEFAULTED once on a spawn binding — the shape that reads as
 
 **Death #2 — self-fired finish.** A reaction wrote a status envelope INTO
 the watched finish key (`receiving-summary/final`) while the run was still
-"armed" — the wake fired on its own machinery's bookkeeping write, and the
-coordinator woke to report 1/15, honestly, six minutes early. The finish
+observing — the observer fired on its own machinery's bookkeeping write, and the
+coordinator was notified and reported 1/15, honestly, six minutes early. The finish
 key must be written exactly once, by the decider, with the final value —
 anything else is a self-inflicted early fire.
 
-**Leftover:** the timer deadline stayed armed through the summary (teardown
+**Leftover:** the timer deadline stayed active through the summary (teardown
 unregistered two ENGINE uuids instead of subscription ids), fired at
 +12.6 min, and its finalizer wrote a failure envelope into the
 already-consumed key — a harmless zombie, but rule 5 says nothing fires
@@ -346,7 +346,7 @@ wrote an honest failure envelope. An honest fail report reached the user.
    one fixed child session, so all fifteen fires appended into the SAME
    inspector session — they queued and drained together, and the model,
    seeing fifteen events at once in one context, spent five turns and FOUR
-   tool calls on them. Per-event isolation was the design's whole premise
+   function calls on them. Per-event isolation was the design's whole premise
    ("each helper knows nothing about the others"); pinning the session
    silently collapses fifteen isolated reactions into one batch. Candidate
    advisory: a standing spawn binding whose spec pins `session_id` should be

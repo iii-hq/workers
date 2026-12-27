@@ -83,7 +83,7 @@ fn result(id: &str, function_id: &str, chars: usize) -> Value {
 }
 
 /// A sub-agent completion as the harness injects it into the parent:
-/// a plain user message (the wake `harness::observer::deliver` sends).
+/// a plain user message (the notification `harness::observer::deliver` sends).
 fn notification(child: &str) -> Value {
     user(&format!(
         "[notification] {child}: {{\"event_type\":\"state:updated\",\"key\":\"{child}\",\"scope\":\"results\"}}"
@@ -287,7 +287,7 @@ async fn compacting_after_an_oversized_turn_brings_the_window_under_budget() {
 }
 
 /// A parent session shaped like the investigated one: one prompt, then a
-/// wake turn per sub-agent notification, each relaying a large report.
+/// turn per sub-agent notification, each relaying a large report.
 /// Compaction must summarise most of it and keep a small recent tail.
 #[tokio::test]
 async fn an_orchestrator_session_with_many_child_notifications_compacts_to_a_small_tail() {

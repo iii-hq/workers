@@ -1,5 +1,7 @@
 # lsp
 
+> **Deprecated:** this worker is no longer maintained. Its code stays here, but it has no CI checks of its own and gets no new releases. Published versions remain installable.
+
 Language Server Protocol implementation for the [iii engine](https://github.com/iii-hq/iii). Provides autocompletion, hover documentation, and diagnostics for iii function calls and observers directly inside any LSP-capable editor.
 
 The server connects to a running iii engine over WebSocket, snapshots the live registry of functions (`engine::functions::list`, with each function's `args_format`, `private`, `observable` and `observer_count`) and observers (`engine::observers::list`), and serves that catalog back to the editor as completions and hover. Because the catalog is dynamic, completions reflect whatever workers are currently connected — no hand-maintained type stubs.

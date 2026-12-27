@@ -42,10 +42,18 @@ and costs nothing).
   channel write (caller gone / `router::abort`) drops the SSE receiver and
   aborts the in-flight HTTP request.
 - **Errors:** 401/403 → `auth_expired`, 429 → `rate_limited` (except
-  `insufficient_quota`, a billing wall → `permanent`),
+  `insufficient_quota`, a billing wall → `permanent`; `usage_limit_reached`
+  stays `rate_limited` but is not retried, see below),
   `context_length_exceeded` → `context_overflow`, 5xx/network → `transient`,
   other 4xx → `permanent`. No transport retries here — the router owns
   retry policy.
+- **Usage limits:** a ChatGPT subscription's used-up plan arrives as a 429
+  whose error `type` is `usage_limit_reached`, with `resets_at` or
+  `resets_in_seconds`; this provider sees it when `api_url` points at a
+  gateway that forwards a subscription account's answer. It stays
+  `rate_limited` but carries `error_details {usage_limit, resets_at_ms?}`,
+  so the router does not retry it (see llm-router's README). Other 429s are
+  read as listed under Errors.
 - **Structured output:** native. A `response_format` with a schema maps to
   strict `json_schema` mode; without one, `json_object` mode (the caller
   must mention "JSON" in the prompt per OpenAI's rules). Every curated
@@ -87,9 +95,11 @@ and costs nothing).
   [official model specifications](https://developers.openai.com/api/docs/models)
   when OpenAI ships new models — discovery only supplies bare ids.
   GPT-5.4 / Pro, GPT-5.5 / Pro, GPT-5.6 / Sol / Terra / Luna,
-  GPT-6 Astra / Sol / Luna, GPT-6.1 Sol and GPT-6.2 Sol have 1,050,000-token
+  GPT-6 Astra / Sol / Luna, GPT-6.1 Sol / Terra, GPT-6.2 Astra / Sol and
+  GPT-6.3 Astra have 1,050,000-token context windows; their healthcare
+  configurations share the base model's limits.
+  GPT-5.2 Pro, GPT-5.3 Codex and GPT-5.4 Mini / Nano have 400,000-token
   context windows.
-  GPT-5.3 Codex and GPT-5.4 Mini / Nano have 400,000-token context windows.
   All of these models have 128,000-token output ceilings. Context-tiered
   pricing is intentionally omitted from the flat-rate catalog fields.
 
@@ -148,6 +158,32 @@ counted twice there, content + details) or `variant: "full"`. Anything
 outside `data/provider-openai/images/` is refused, symlinks included. For
 one-shot use, `generate` also accepts `inline: "preview" | "full"` to embed
 the picture in its own result.
+
+## Talking with GPT-Live
+
+`provider::openai::talk` holds a talk with a GPT-Live model (`gpt-live-1.2`
+unless named) for `router::talk`, whose page describes the two streams
+([llm-router, Talking](https://github.com/iii-hq/workers/tree/main/llm-router#talking)).
+It is one WebSocket to `/v1/live/sessions` beside the configured `api_url`, with
+the key in its header: no other worker, app, log or trace sees the key, and an
+error that repeats it comes without it.
+
+- What GPT-Live cannot answer by itself comes to the caller (`asks`): sessions
+  start with client delegation, so OpenAI runs no other model and no tool.
+- Sessions start with `store: false`, so OpenAI keeps no recording to fetch.
+- OpenAI bills each minute that the session is open ($0.05 on 25 December
+  2026), silence and a muted microphone too. The session closes when the caller
+  ends its stream or stops reading, and after an hour. The reply waits up to 15
+  seconds for OpenAI's own count of the seconds; without it, `confirmed` is
+  `false`.
+- A lost connection ends the talk (`reason: "connection_lost"`). The caller
+  decides on another, because it costs money.
+
+`provider::openai::talk_options` tells whether the key is there and has the
+model, by `GET /v1/models/<id>`, which is free, with the models, their price a
+minute and the voices. The price and the voices come from OpenAI's pages: no
+endpoint lists them. `gpt-live-*` models are not chat models, so they stay out
+of the catalog.
 
 ## Tests
 

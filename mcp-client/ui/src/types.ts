@@ -81,6 +81,7 @@ export interface LoginInfo {
 }
 
 export interface Server {
+  manual?: boolean
   name: string
   transport: 'http' | 'stdio'
   target: string

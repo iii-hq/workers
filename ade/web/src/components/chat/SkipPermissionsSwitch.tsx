@@ -12,7 +12,6 @@ import {
   SKIP_SUBTITLE,
   SKIP_TITLE,
 } from '@/lib/skip-permissions'
-import { SkipFlagText } from './SkipFlagText'
 
 export interface SkipPermissionsSetting {
   /** D8 holds: the switch shows. */
@@ -68,7 +67,7 @@ export function useSkipPermissionsSetting(): SkipPermissionsSetting {
 
   return {
     visible: skip.visible,
-    description: shownRefusal ?? <SkipFlagText text={SKIP_SUBTITLE} />,
+    description: shownRefusal ?? SKIP_SUBTITLE,
     control: (
       <>
         <Switch

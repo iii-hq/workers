@@ -1,0 +1,44 @@
+{
+  "description": "Who is signed in to GitHub Copilot: signed_in, the GitHub login, its public email and the Copilot plan. Never returns a token.",
+  "function_id": "provider::github-copilot::auth::status",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "AuthStatusRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "email": {
+        "description": "The account's public email, when it has one.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "login": {
+        "description": "GitHub username.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "plan": {
+        "description": "Copilot plan as GitHub names it (`individual`, `business`, `free`).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "signed_in": {
+        "description": "A credential is present. Whether GitHub still accepts it shows on the next call.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "signed_in"
+    ],
+    "title": "AuthStatusResponse",
+    "type": "object"
+  }
+}

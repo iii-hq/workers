@@ -10,6 +10,8 @@ import { catalog, checkValue, propOf, readableValue, slotName, slotSpec, typesBy
 
 const TEXT_FIELD = typesByName.get('TextField').tag
 const LIST = typesByName.get('List').tag
+const DATA_GRID = typesByName.get('DataGrid').tag
+const COUNTDOWN = typesByName.get('Countdown').tag
 const BINDING = catalog.binding.key
 
 export class HostTree {
@@ -23,6 +25,8 @@ export class HostTree {
     /** Writes into a TextField the host dropped (the person typed after the script's count). */
     this.droppedWrites = []
     this.touched = new Set()
+    /** The ids of the Countdown nodes there are: what the fake clock has to watch. */
+    this.countdowns = new Set()
   }
 
   node(id, op) {
@@ -43,7 +47,8 @@ export class HostTree {
           n.text = ''
           n.count = 0
         }
-        if (type === LIST) n.items = []
+        if (type === LIST || type === DATA_GRID) n.items = []
+        if (type === COUNTDOWN) this.countdowns.add(id)
         this.nodes.set(id, n)
         this.touched.add(id)
         return
@@ -136,7 +141,7 @@ export class HostTree {
         const [, id, start, deleteCount, items] = e
         const n = this.node(id, 'listSplice')
         if (!n) return
-        if (n.type !== LIST) return this.violation(`listSplice: node ${id} is not a List`)
+        if (!n.items) return this.violation(`listSplice: node ${id} is not a List or a DataGrid`)
         if (!Array.isArray(items)) return this.violation('listSplice: items is not an array')
         if (!(start >= 0 && start <= n.items.length && deleteCount >= 0 && start + deleteCount <= n.items.length)) {
           return this.violation(`listSplice: ${start}+${deleteCount} out of range (${n.items.length})`)
@@ -145,10 +150,13 @@ export class HostTree {
           return this.violation('listSplice: every item is a JSON object')
         }
         n.items.splice(start, deleteCount, ...items)
-        const keyField = n.props.get(16) ?? 'key'
+        const keyField = this.keyField(n)
         const keys = n.items.map((it) => it[keyField])
-        if (new Set(keys).size !== keys.length) this.violation(`listSplice: duplicate keys in List ${id}`)
-        this.checkBound(n, items, keyField)
+        if (new Set(keys).size !== keys.length) {
+          this.violation(`listSplice: duplicate keys in ${n.type === LIST ? 'List' : 'DataGrid'} ${id}`)
+        }
+        if (n.type === DATA_GRID) this.checkRows(n, items)
+        else this.checkBound(n, items, keyField)
         return
       }
       default:
@@ -170,6 +178,27 @@ export class HostTree {
       }
     }
     this.touched.clear()
+  }
+
+  /** The item field with the key: what the List says, and always `key` in a DataGrid. */
+  keyField(n) {
+    return (n.type === LIST && n.props.get(16)) || 'key'
+  }
+
+  /** A DataGrid's rows are `{key, cells}`, a cell a scalar or null, and `tones` when a cell has one. */
+  checkRows(n, rows) {
+    for (const row of rows) {
+      const scalars = Array.isArray(row.cells) && row.cells.every((c) => c === null || typeof c !== 'object')
+      const tones =
+        row.tones === undefined ||
+        (Array.isArray(row.tones) &&
+          row.tones.length === row.cells?.length &&
+          row.tones.some((t) => t !== null) &&
+          row.tones.every((t) => t === null || typeof t === 'string'))
+      if ((typeof row.key === 'string' || typeof row.key === 'number') && scalars && tones) continue
+      const shape = '{key, cells: [scalar, …], tones?: [tone or null, …]}'
+      this.violation(`listSplice: a row of DataGrid ${n.id} is not ${shape}: ${JSON.stringify(row)}`)
+    }
   }
 
   /**
@@ -236,6 +265,7 @@ export class HostTree {
 
   free(n) {
     this.nodes.delete(n.id)
+    this.countdowns.delete(n.id)
     if (n.parent) {
       const list = this.nodes.get(n.parent.id)?.slots.get(n.parent.slot)
       if (list) list.splice(list.indexOf(n.id), 1)

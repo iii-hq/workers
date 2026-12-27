@@ -3,6 +3,7 @@ run-name: 'Test · database_e2e · ${{ github.event_name }}'
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'database/**'
       - '.github/workflows/database-e2e.yml'
@@ -17,6 +18,7 @@ env:
 jobs:
   e2e:
     name: Harness (sqlite + postgres + mysql) · ${{ matrix.engine }}
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -30,6 +32,11 @@ jobs:
     env:
       III_RELEASE_TAG: ${{ matrix.engine }}
     steps:
+      - name: Reserve the fixed ports
+        run: |
+          sudo sysctl -w net.ipv4.ip_local_reserved_ports=49134,49200,49234,49271,49771
+          sudo ss -Htanp 'sport = :49134'
+
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false

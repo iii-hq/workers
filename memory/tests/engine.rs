@@ -1,9 +1,8 @@
 //! The memory worker against a real engine: how `memory::on-item-changed`
 //! and `memory::on-bank-changed` register, that a write reaches observers
 //! filtered on its bank, and that `memory::rest` answers the http worker's
-//! request shape. Connects to `III_ENGINE_WS_URL` (default
-//! `ws://127.0.0.1:49134`); skips when no engine answers, and fails instead
-//! with `III_E2E_REQUIRE=1`.
+//! request shape. Connects to `III_ENGINE_WS_URL`; skips when it is unset or
+//! no engine answers there, and fails instead with `III_E2E_REQUIRE=1`.
 //!
 //! One test: the worker's functions have one host per engine, so the
 //! checks share one registration.
@@ -30,8 +29,19 @@ use tokio::time::{sleep, timeout};
 const ON_ITEM_TARGET: &str = "memory-engine-test::on-item";
 const ON_BANK_TARGET: &str = "memory-engine-test::on-bank";
 
-fn ws_url() -> String {
-    std::env::var("III_ENGINE_WS_URL").unwrap_or_else(|_| "ws://127.0.0.1:49134".to_string())
+/// The engine to test against; `None` (skip) when `III_ENGINE_WS_URL` names
+/// none. There is no default: the usual port is somebody's own engine.
+fn ws_url() -> Option<String> {
+    let url = std::env::var("III_ENGINE_WS_URL").ok();
+    let url = url.filter(|url| !url.is_empty());
+    if url.is_none() {
+        assert!(
+            std::env::var("III_E2E_REQUIRE").as_deref() != Ok("1"),
+            "III_E2E_REQUIRE=1 but III_ENGINE_WS_URL names no engine"
+        );
+        eprintln!("skipping: III_ENGINE_WS_URL names no engine to test against");
+    }
+    url
 }
 
 /// A client named `name` once the engine answers `engine::workers::list`, or
@@ -66,7 +76,7 @@ async fn connect(url: &str, name: &str) -> Option<Arc<IIIClient>> {
         std::env::var("III_E2E_REQUIRE").as_deref() != Ok("1"),
         "III_E2E_REQUIRE=1 but no engine answers at {url}"
     );
-    eprintln!("skipping: no iii engine at {url}; set III_ENGINE_WS_URL");
+    eprintln!("skipping: no iii engine at {url}");
     None
 }
 
@@ -129,7 +139,7 @@ fn forward_to_channel(probe: &IIIClient, id: &str) -> mpsc::UnboundedReceiver<Va
 
 #[tokio::test]
 async fn change_functions_register_private_and_deliver_writes_to_bank_filtered_observers() {
-    let url = ws_url();
+    let Some(url) = ws_url() else { return };
     let Some(worker) = connect(&url, "memory-engine-test").await else {
         return;
     };

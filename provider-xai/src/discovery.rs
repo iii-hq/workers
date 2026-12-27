@@ -10,6 +10,7 @@ use crate::{router_client, state};
 use futures::future::BoxFuture;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
+use llm_router::provider_scaffold::endpoint_count::sibling_url;
 use llm_router::types::model::Model;
 use llm_router::types::router::{
     DiscoveryCode, DiscoveryOutcome, DiscoveryRefreshResponse, DiscoveryReport,
@@ -20,11 +21,10 @@ use std::collections::HashSet;
 
 /// Derive the models endpoint from the configured completions endpoint
 /// (`…/v1/chat/completions` → `…/v1/models`).
-pub fn models_url(api_url: &str) -> String {
-    match api_url.strip_suffix("/chat/completions") {
-        Some(base) => format!("{base}/models"),
-        None => "https://api.x.ai/v1/models".to_string(),
-    }
+/// `None` for any other shape: guessing a host would send the operator's key
+/// somewhere they did not configure.
+pub fn models_url(api_url: &str) -> Option<String> {
+    sibling_url(api_url, &["/chat/completions"], "models")
 }
 
 /// Substrings marking a non-chat modality. Applied to xAI's catalog AND
@@ -246,8 +246,23 @@ pub async fn refresh_models(
     let token = state::load_token(iii).await;
     let (resolved, attempt) = router_client::begin_discovery(iii, token.as_deref()).await?;
     let fetched = if let Some(credential) = resolved.credential {
-        let url = models_url(resolved.api_url.as_deref().unwrap_or(DEFAULT_API_URL));
-        fetch_live_models(http, &url, crate::config::credential_parts(&credential)).await
+        let api_url = resolved
+            .api_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_API_URL);
+        match models_url(api_url) {
+            Some(url) => {
+                fetch_live_models(http, &url, crate::config::credential_parts(&credential)).await
+            }
+            None => {
+                eprintln!(
+                    "[provider-xai] no models endpoint for the configured api_url: it must end in /chat/completions"
+                );
+                FetchOutcome::failure(DiscoveryOutcome::Unavailable, None, None)
+            }
+        }
     } else {
         FetchOutcome::failure(DiscoveryOutcome::NotConfigured, None, None)
     };
@@ -410,17 +425,30 @@ mod tests {
     fn models_url_derives_from_completions_endpoint() {
         assert_eq!(
             models_url("https://api.x.ai/v1/chat/completions"),
-            "https://api.x.ai/v1/models"
+            Some("https://api.x.ai/v1/models".into())
         );
         assert_eq!(
             models_url("http://127.0.0.1:9999/v1/chat/completions"),
-            "http://127.0.0.1:9999/v1/models"
+            Some("http://127.0.0.1:9999/v1/models".into())
         );
-        // unrecognized shape falls back to the public endpoint
         assert_eq!(
-            models_url("https://proxy.example/custom"),
-            "https://api.x.ai/v1/models"
+            models_url("https://proxy.example/v1/chat/completions/"),
+            Some("https://proxy.example/v1/models".into())
         );
+        assert_eq!(
+            models_url("https://proxy.example/v1/chat/completions?beta=true"),
+            Some("https://proxy.example/v1/models".into())
+        );
+        // Never another host: the request carries the operator's key.
+        for api_url in [
+            "https://proxy.example/custom",
+            "https://proxy.example/custom#/chat/completions",
+            "https://proxy.example/v1",
+            "https://chat/completions",
+            "",
+        ] {
+            assert_eq!(models_url(api_url), None, "{api_url}");
+        }
     }
 
     #[test]

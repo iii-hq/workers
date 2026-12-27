@@ -1,0 +1,154 @@
+//! A stand-in for what the admin API functions talk to: the admin API itself
+//! (a `wiremock` server on loopback) and the engine functions they call
+//! (`auth::get_token`, `secrets::*`, `state::*`), kept in memory.
+#![allow(dead_code)]
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+use tailscale::api::{Api, EngineCall};
+use tailscale::config::{ApiConfig, WorkerConfig};
+use wiremock::MockServer;
+
+#[derive(Default)]
+pub struct Engine {
+    /// What `auth::get_token` answers; `None` means no worker serves it.
+    pub token_hook: Option<Value>,
+    /// Vault secrets: name -> (value, consumers).
+    pub secrets: HashMap<String, (String, Vec<String>)>,
+    /// `state`: (scope, key) -> value.
+    pub state: HashMap<(String, String), Value>,
+    /// Scopes claimed by a worker (`state::claim-namespace`).
+    pub claimed: Vec<String>,
+    /// Every call made, in order: (function id, payload).
+    pub calls: Vec<(String, Value)>,
+}
+
+pub type Shared = Arc<Mutex<Engine>>;
+
+pub fn engine(shared: Shared) -> EngineCall {
+    Arc::new(move |function_id: String, payload: Value| {
+        let shared = shared.clone();
+        Box::pin(async move { answer(&shared, &function_id, payload) })
+    })
+}
+
+fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, String> {
+    let mut engine = shared.lock().unwrap();
+    engine
+        .calls
+        .push((function_id.to_string(), payload.clone()));
+    let text = |field: &str| payload[field].as_str().unwrap_or_default().to_string();
+    match function_id {
+        "engine::functions::list" => Ok(json!({ "functions": if engine.token_hook.is_some() {
+            json!([{ "function_id": "auth::get_token" }])
+        } else {
+            json!([])
+        }})),
+        "auth::get_token" => engine
+            .token_hook
+            .clone()
+            .ok_or_else(|| "remote error (function_not_found): auth::get_token".to_string()),
+        "secrets::resolve" => {
+            let reference = text("ref");
+            let name = reference.trim_start_matches("secret://");
+            match engine.secrets.get(name) {
+                Some((value, consumers)) if consumers.iter().any(|c| c == "tailscale") => {
+                    Ok(json!({ "name": name, "value": value }))
+                }
+                Some(_) => Err("remote error (SECRET_FORBIDDEN): not a consumer".to_string()),
+                None => Err("remote error (SECRET_NOT_FOUND): no such secret".to_string()),
+            }
+        }
+        "secrets::get" => match engine.secrets.get(&text("name")) {
+            Some((_, consumers)) => {
+                Ok(json!({ "ref": format!("secret://{}", text("name")), "consumers": consumers }))
+            }
+            None => Err("remote error (SECRET_NOT_FOUND): no such secret".to_string()),
+        },
+        "secrets::compare-and-set" => {
+            let name = text("name");
+            if engine.secrets.contains_key(&name) {
+                return Ok(json!({ "swapped": false }));
+            }
+            let consumers: Vec<String> =
+                serde_json::from_value(payload["consumers"].clone()).unwrap_or_default();
+            if !consumers.iter().any(|c| c == "tailscale") {
+                return Err(
+                    "remote error (INVALID_REQUEST): consumers must include the caller".to_string(),
+                );
+            }
+            engine.secrets.insert(name, (text("value"), consumers));
+            Ok(json!({ "swapped": true }))
+        }
+        "state::claim-namespace" => {
+            for scope in payload["scopes"].as_array().into_iter().flatten() {
+                engine.claimed.push(scope.as_str().unwrap().to_string());
+            }
+            Ok(json!({ "claimed": true }))
+        }
+        "tailscale::state::get" => {
+            let key = (text("scope"), text("key"));
+            if !engine.claimed.contains(&key.0) {
+                return Err("remote error (FORBIDDEN): scope not claimed".to_string());
+            }
+            Ok(engine.state.get(&key).cloned().unwrap_or(Value::Null))
+        }
+        "tailscale::state::compare-and-set" => {
+            let key = (text("scope"), text("key"));
+            if !engine.claimed.contains(&key.0) {
+                return Err("remote error (FORBIDDEN): scope not claimed".to_string());
+            }
+            let current = engine.state.get(&key).cloned();
+            let matches = match payload.get("expected") {
+                None => current.is_none(),
+                Some(expected) => current.as_ref() == Some(expected),
+            };
+            if !matches {
+                return Ok(json!({ "swapped": false, "current": current }));
+            }
+            engine.state.insert(key, payload["value"].clone());
+            Ok(json!({ "swapped": true }))
+        }
+        other => Err(format!("remote error (function_not_found): {other}")),
+    }
+}
+
+pub struct World {
+    pub server: MockServer,
+    pub engine: Shared,
+    pub api: Api,
+}
+
+/// A stand-in API and engine. `token_hook` is what `auth::get_token` answers.
+pub async fn world(token_hook: Option<Value>, configure: impl FnOnce(&mut ApiConfig)) -> World {
+    allow_loopback();
+    let server = MockServer::start().await;
+    let engine: Shared = Arc::new(Mutex::new(Engine {
+        token_hook,
+        ..Engine::default()
+    }));
+    let mut config = WorkerConfig::default();
+    config.api.base_url = server.uri();
+    configure(&mut config.api);
+    config.validate().expect("test configuration is valid");
+    let api = Api::new(config.into_shared(), self::engine(engine.clone()));
+    World {
+        server,
+        engine,
+        api,
+    }
+}
+
+/// The stand-in API listens on loopback, which the worker accepts only with this opt-in.
+pub fn allow_loopback() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    // SAFETY: set once, before any test thread reads it, to the same value every time.
+    ONCE.call_once(|| unsafe { std::env::set_var(tailscale::config::LOOPBACK_ENV, "1") });
+}
+
+/// A token from `auth::get_token`, as a credential vault would answer.
+pub fn hook_token() -> Option<Value> {
+    Some(json!({ "access_token": "hook-token", "expires_at": 4_102_444_800u64 }))
+}

@@ -105,7 +105,7 @@ export function latestLink(links: ValidationLink[]): { latest: ValidationLink; e
   return { latest, earlier: links.length - 1 }
 }
 
-/** Runs of the link whose report the E2E service did not return, and why. */
+/** Runs of the link whose report the E2E worker did not return, and why. */
 export function reportProblem(link: ValidationLink): { ids: string[]; errors: string[] } | null {
   const runs = [link.baseline, link.candidate]
   const broken = runs.filter((run) => !run.reports_available || run.evidence_error)
@@ -369,10 +369,10 @@ export function planHint(scenarioId: string | null): string {
     : 'This plan needs a new E2E case. Pick two runs of the same scenarios and model: the baseline without this change, the candidate with it.'
 }
 
-/** The E2E service listed no executions at all. */
+/** The E2E worker listed no executions at all. */
 export function noRunsNotice(scenarioId: string | null): { headline: string; detail: string } {
   return {
     headline: 'No E2E runs yet',
-    detail: `The E2E service has no executions to attach. Run ${scenarioId ?? 'the case'} twice there, baseline first, then come back.`,
+    detail: `The E2E worker has no executions to attach. Run ${scenarioId ?? 'the case'} twice there, baseline first, then come back.`,
   }
 }

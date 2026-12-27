@@ -35,6 +35,8 @@ pub struct ErrorEvent {
     pub session_id: Option<String>,
     pub turn_id: Option<String>,
     pub worker_version: Option<String>,
+    /// See [`crate::lifecycle::Seen::never_versioned`].
+    pub never_versioned: bool,
     pub namespace_ambiguous: bool,
     pub evidence: Option<EvidenceBundleV1>,
 }

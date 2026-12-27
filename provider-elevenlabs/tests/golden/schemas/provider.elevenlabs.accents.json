@@ -1,0 +1,64 @@
+{
+  "description": "The countries whose accent speak can ask for with voice_settings.accent, and which of the named models are told it. Calls nobody and spends nothing.",
+  "function_id": "provider::elevenlabs::accents",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "models": {
+        "default": [],
+        "description": "Text-to-speech models to tell of; none when omitted.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "title": "AccentsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Accent": {
+        "description": "A country whose accent can be asked for.",
+        "properties": {
+          "tag": {
+            "description": "BCP-47: what `voice_settings.accent` of `speak` takes.",
+            "type": "string"
+          },
+          "words": {
+            "description": "How the models are told, in English.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tag",
+          "words"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "accents": {
+        "description": "The countries, those of one language together.",
+        "items": {
+          "$ref": "#/definitions/Accent"
+        },
+        "type": "array"
+      },
+      "told": {
+        "description": "Of the `models` asked about, those that are told the accent. With the others the voice alone decides, and `speak` leaves it out.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "accents",
+      "told"
+    ],
+    "title": "AccentsResponse",
+    "type": "object"
+  }
+}

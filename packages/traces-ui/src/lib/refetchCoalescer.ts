@@ -47,6 +47,11 @@ export interface RefetchCoalescer {
   request(): void
   /** True while a refetch is running. */
   readonly inFlight: boolean
+  /** Give up on the refetch in flight and start a fresh one now (subject to
+   *  `shouldRun`). For a reconnect: a call sent on the dropped socket only
+   *  settles at its timeout, and waiting for it would hold every later
+   *  refetch back that long. The abandoned refetch's settling is ignored. */
+  restart(): void
   /** Drop the armed timer and any pending rerun; an in-flight refetch still
    *  settles on its own but nothing follows it. */
   dispose(): void
@@ -69,6 +74,8 @@ export function createRefetchCoalescer(
   let rerun = false
   let disposed = false
   let lastStart = Number.NEGATIVE_INFINITY
+  /** Bumped by `restart`, so an abandoned refetch's settle is a no-op. */
+  let epoch = 0
 
   const settle = () => {
     inFlight = false
@@ -88,7 +95,11 @@ export function createRefetchCoalescer(
     }
     // A failed refetch must not wedge the slot — the next notification
     // simply tries again.
-    promise.then(settle, settle)
+    const started = epoch
+    const settleThis = () => {
+      if (started === epoch) settle()
+    }
+    promise.then(settleThis, settleThis)
   }
 
   const arm = () => {
@@ -117,6 +128,18 @@ export function createRefetchCoalescer(
     },
     get inFlight() {
       return inFlight
+    },
+    restart() {
+      if (disposed) return
+      epoch++
+      inFlight = false
+      rerun = false
+      if (timer !== undefined) {
+        cancel(timer)
+        timer = undefined
+      }
+      if (options.shouldRun && !options.shouldRun()) return
+      start()
     },
     dispose() {
       disposed = true

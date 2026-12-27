@@ -1,14 +1,15 @@
 //! `auth::token`: hands the current Codex access token to the workers named in
 //! `TOKEN_CONSUMERS`. Kept apart from `login.rs`, whose responses are all
 //! token-free. Never returns the refresh or id token.
+use crate::accounts::CodexAuth;
+use crate::auth::Person;
 use crate::config::extract_access_token;
-use crate::session::{AuthManager, CredentialSource, SessionError};
+use crate::session::{CredentialSource, SessionError};
 use crate::surface;
 use iii_sdk::{CallRequest, IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::sync::Arc;
 
 /// Worker names allowed to read the access token.
 const TOKEN_CONSUMERS: &[&str] = &["judge-openai"];
@@ -21,7 +22,8 @@ const DEFAULT_NAMESPACE: &str = "default";
 pub struct TokenRequest {
     /// The access token an upstream call just rejected with HTTP 401. When it
     /// is still the current ChatGPT sign-in token, the session is refreshed
-    /// once. Ignored for vault and Codex CLI credentials.
+    /// once; vault and Codex CLI credentials are not. When the current sign-in
+    /// is another person's, the answer is `provider/account_changed`.
     #[serde(default)]
     pub rejected_token: Option<String>,
     #[serde(rename = "_caller_worker_id", default)]
@@ -36,7 +38,7 @@ pub struct TokenResponse {
 }
 
 pub async fn token(
-    auth: &Arc<AuthManager>,
+    auth: &CodexAuth,
     caller: Option<&str>,
     rejected: Option<&str>,
 ) -> Result<TokenResponse, SessionError> {
@@ -46,13 +48,24 @@ pub async fn token(
             "Only judge-openai in this namespace may read the Codex access token.",
         ));
     }
-    let mut resolved = auth.resolve(None).await?;
+    let auth = auth.on(None).await?;
+    let mut resolved = match auth.resolve(None).await {
+        // Signed out, or as good as that to who asks for a token.
+        Err(error) if matches!(error.code.as_str(), "not_signed_in" | SessionError::KEYRING) => {
+            None
+        }
+        resolved => resolved?,
+    };
     if let (Some(rejected), Some(current)) = (rejected, resolved.as_ref()) {
+        let token = extract_access_token(&current.value).unwrap_or_default();
+        // What the rejected one was for would go on as somebody else.
+        let same = || Person::of_token(rejected).goes_on_as(&Person::of_token(&token));
+        if token != rejected && !same() {
+            return Err(SessionError::another_person());
+        }
         // Vault and CLI credentials cannot be refreshed here; resolve(Some)
         // would mark them rejected for the provider's own streams too.
-        if current.source == CredentialSource::Managed
-            && extract_access_token(&current.value).as_deref() == Some(rejected)
-        {
+        if current.source == CredentialSource::Managed && token == rejected {
             resolved = auth.resolve(Some(rejected)).await?;
         }
     }
@@ -103,7 +116,7 @@ async fn caller_name(iii: &IIIClient, id: Option<&str>) -> Result<Option<String>
     Ok(caller_in(&list, id, &own_namespace))
 }
 
-pub fn register(iii: &IIIClient, auth: Arc<AuthManager>) {
+pub fn register(iii: &IIIClient, auth: CodexAuth) {
     let client = iii.clone();
     iii.register_function(
         surface::AUTH_TOKEN_ID,
@@ -126,6 +139,7 @@ pub fn register(iii: &IIIClient, auth: Arc<AuthManager>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::tests::jwt_with;
     use crate::credential_store::SessionRecord;
     use crate::session::tests::{credential, setup};
     use iii_sdk::errors::Error;
@@ -144,7 +158,7 @@ mod tests {
     async fn judge_gets_only_the_access_token() {
         let (manager, store, _, _) = setup();
         *store.value.lock().await = Some(SessionRecord::connected(credential("account", 3600)));
-        let response = token(&manager, JUDGE, None).await.unwrap();
+        let response = token(&manager.clone().into(), JUDGE, None).await.unwrap();
         assert_eq!(
             serde_json::to_value(&response).unwrap(),
             json!({"access_token": "secret-account"})
@@ -155,7 +169,10 @@ mod tests {
     async fn other_callers_are_forbidden_before_any_resolve() {
         let (manager, _, oauth, legacy) = setup();
         for caller in [None, Some(""), Some("llm-router"), Some("judge-openai-x")] {
-            let err = token(&manager, caller, None).await.err().unwrap();
+            let err = token(&manager.clone().into(), caller, None)
+                .await
+                .err()
+                .unwrap();
             assert_eq!(bus_code(err), "provider/forbidden");
         }
         assert_eq!(legacy.reads.load(Ordering::SeqCst), 0);
@@ -179,13 +196,20 @@ mod tests {
     #[tokio::test]
     async fn rejected_managed_token_forces_exactly_one_refresh() {
         let (manager, store, oauth, _) = setup();
-        *store.value.lock().await = Some(SessionRecord::connected(credential("account", 3600)));
-        let stale = token(&manager, JUDGE, Some("an-older-token"))
+        let of_account = |exp: i64| jwt_with(json!({ "account_id": "account", "exp": exp }));
+        let mut current = credential("account", 3600);
+        current.access_token = of_account(2);
+        *store.value.lock().await = Some(SessionRecord::connected(current));
+        let stale = token(&manager.clone().into(), JUDGE, Some(&of_account(1)))
             .await
             .unwrap();
-        assert_eq!(stale.access_token.as_deref(), Some("secret-account"));
+        assert_eq!(stale.access_token, Some(of_account(2)));
+        // One that says nothing may be anybody's.
+        let nobody = token(&manager.clone().into(), JUDGE, Some("an-older-token")).await;
+        assert_eq!(bus_code(nobody.err().unwrap()), "provider/account_changed");
         assert_eq!(oauth.refreshes.load(Ordering::SeqCst), 0);
-        let renewed = token(&manager, JUDGE, Some("secret-account"))
+        *store.value.lock().await = Some(SessionRecord::connected(credential("account", 3600)));
+        let renewed = token(&manager.clone().into(), JUDGE, Some("secret-account"))
             .await
             .unwrap();
         assert_eq!(renewed.access_token.as_deref(), Some("rotated-access"));
@@ -195,7 +219,9 @@ mod tests {
     #[tokio::test]
     async fn rejected_legacy_token_is_ignored() {
         let (manager, _, oauth, _) = setup();
-        let response = token(&manager, JUDGE, Some("secret-legacy")).await.unwrap();
+        let response = token(&manager.clone().into(), JUDGE, Some("secret-legacy"))
+            .await
+            .unwrap();
         assert_eq!(response.access_token.as_deref(), Some("secret-legacy"));
         assert_eq!(oauth.refreshes.load(Ordering::SeqCst), 0);
         // The provider's own streams still see the credential as valid.
@@ -206,7 +232,7 @@ mod tests {
     async fn signed_out_is_null() {
         let (manager, store, _, _) = setup();
         *store.value.lock().await = Some(SessionRecord::logged_out());
-        let response = token(&manager, JUDGE, None).await.unwrap();
+        let response = token(&manager.clone().into(), JUDGE, None).await.unwrap();
         assert_eq!(
             serde_json::to_value(&response).unwrap(),
             json!({"access_token": null})
@@ -219,7 +245,10 @@ mod tests {
         let mut record = SessionRecord::connected(credential("account", 3600));
         record.needs_login = true;
         *store.value.lock().await = Some(record);
-        let err = token(&manager, JUDGE, None).await.err().unwrap();
+        let err = token(&manager.clone().into(), JUDGE, None)
+            .await
+            .err()
+            .unwrap();
         assert_eq!(bus_code(err), "provider/auth_expired");
     }
 

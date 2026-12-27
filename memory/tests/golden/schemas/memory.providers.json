@@ -1,0 +1,328 @@
+{
+  "description": "Where extraction and embeddings send data: for each, the provider and model used, why that one, whether it runs on this machine (local, remote or unknown), what blocks it and its latest failure, plus the providers `embedding_provider` can name and the other workers that send memories to a model, which local-only mode does not cover. Reads the live configuration, or a draft of it given as fields. Calls no provider.",
+  "function_id": "memory::providers",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "A draft to look at. A field left out is read from the live configuration.",
+    "properties": {
+      "embedding_model": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "embedding_provider": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "embeddings_enabled": {
+        "default": null,
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "extraction_enabled": {
+        "default": null,
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "extraction_model": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "local_only": {
+        "default": null,
+        "type": [
+          "boolean",
+          "null"
+        ]
+      }
+    },
+    "title": "ProvidersRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "EmbeddingChoice": {
+        "description": "A provider `embedding_provider` can name.",
+        "properties": {
+          "configured": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "locality": {
+            "$ref": "#/definitions/Locality"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "configured",
+          "id",
+          "locality",
+          "name"
+        ],
+        "type": "object"
+      },
+      "FeatureState": {
+        "oneOf": [
+          {
+            "description": "Turned off in the configuration.",
+            "enum": [
+              "off"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The provider named here gets the calls. With `detail` the router did not say who does: take it as leaving this machine.",
+            "enum": [
+              "ready"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Local-only mode stops every call: nothing suitable runs on this machine.",
+            "enum": [
+              "blocked"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "No provider can serve the calls now.",
+            "enum": [
+              "unavailable"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "FeatureStatus": {
+        "description": "Where one feature sends its calls.",
+        "properties": {
+          "backfill_error": {
+            "description": "Embeddings only: why memories still wait for a vector. Recall matches those by words, the others as usual.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "confirmed": {
+            "description": "Embeddings only: whether this provider has answered for this choice since the worker started. Until then nobody knows that it serves `embedding_model`.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "detail": {
+            "description": "What is wrong, when `state` is `blocked` or `unavailable`; why nobody can tell who gets the calls, when it is `ready`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_error": {
+            "description": "The latest failure of the live configuration's calls, until one succeeds (an exhausted quota, say).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "locality": {
+            "$ref": "#/definitions/Locality"
+          },
+          "model": {
+            "description": "The model called. For embeddings with no model configured, the one the provider last reported; absent until it has answered once.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/PickReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/definitions/FeatureState"
+          },
+          "waiting": {
+            "description": "The providers that are down and get the calls, instead of the one named here if there is one, once they are back.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "locality",
+          "state"
+        ],
+        "type": "object"
+      },
+      "Locality": {
+        "description": "Where a provider runs the requests it gets.",
+        "oneOf": [
+          {
+            "description": "On this machine.",
+            "enum": [
+              "local"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Somewhere else.",
+            "enum": [
+              "remote"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The router cannot tell. Treat it as remote.",
+            "enum": [
+              "unknown"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "OtherSender": {
+        "description": "Another worker that sends memories to a model, by its own settings: local-only mode does not cover it.",
+        "properties": {
+          "state": {
+            "$ref": "#/definitions/SenderState"
+          },
+          "worker": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "worker"
+        ],
+        "type": "object"
+      },
+      "PickReason": {
+        "description": "Why a provider is the one used.",
+        "oneOf": [
+          {
+            "description": "The configuration names it.",
+            "enum": [
+              "pinned"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The default model of the first usable provider by id.",
+            "enum": [
+              "provider_default"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The first chat model a usable provider lists.",
+            "enum": [
+              "first_listed_model"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The first configured provider that embeds: OpenAI, then by id.",
+            "enum": [
+              "first_embedder"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "No registered provider can embed, so an embed-only worker does.",
+            "enum": [
+              "embed_only_fallback"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "SenderState": {
+        "oneOf": [
+          {
+            "enum": [
+              "connected"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The engine did not say whether it is connected.",
+            "enum": [
+              "unknown"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "embedding_choices": {
+        "description": "Empty when the router does not list them.",
+        "items": {
+          "$ref": "#/definitions/EmbeddingChoice"
+        },
+        "type": "array"
+      },
+      "embeddings": {
+        "$ref": "#/definitions/FeatureStatus"
+      },
+      "extraction": {
+        "$ref": "#/definitions/FeatureStatus"
+      },
+      "local_only": {
+        "type": "boolean"
+      },
+      "other_senders": {
+        "description": "Other workers that send memories to a model, which local-only mode does not cover.",
+        "items": {
+          "$ref": "#/definitions/OtherSender"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "embedding_choices",
+      "embeddings",
+      "extraction",
+      "local_only",
+      "other_senders"
+    ],
+    "title": "ProvidersResponse",
+    "type": "object"
+  }
+}

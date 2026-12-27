@@ -1,5 +1,5 @@
 {
-  "description": "The page's own: write the values the person chose to iii cloud, one by one, and the run's .env where the compose file reads `${NAME}`. Agents never call it.",
+  "description": "The page's own: write the values the person chose to iii cloud, one by one, in the environment `environment_id` names (what is in use stays), and the .env of a run here of that environment, where the compose file reads `${NAME}`. Agents never call it.",
   "function_id": "iii-cloud::values::save",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -135,7 +135,7 @@
     "description": "`iii-cloud::values::save` input: the page's own. No `Debug`.",
     "properties": {
       "environment_id": {
-        "description": "The selected environment, as a guard (`ENVIRONMENT_CHANGED`).",
+        "description": "The environment the values are for, whichever is in use; what is in use stays.",
         "type": "string"
       },
       "items": {

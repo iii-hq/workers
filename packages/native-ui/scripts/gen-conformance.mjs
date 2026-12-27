@@ -99,6 +99,25 @@ const HOST = { host: 'android 0.1.0', engine: 'quickjs-ng 0.17.0' }
 /** The host of the §5.7 strings: an app of catalogue 1, as the design writes its `init`. */
 const DESIGN_HOST = { ...HOST, catalog: 1 }
 
+/** Friday 18 December 2026, 14:26 UTC: the clock of the catalogue 5 flows, the NOW of their apps. */
+const NOW = Date.UTC(2026, 11, 18, 14, 26)
+
+/** What demo::file answers in the catalogue 7 flows: a part of one file, as catalog.json › media.file. */
+const CATALOG7_FILES = {
+  'demo::file': ({ path, offset, length }) => {
+    const mime = { 'pay.png': 'image/png', 'pay.html': 'text/html' }[path]
+    if (!mime) throw Object.assign(new Error(`There is no ${path}`), { code: 'not_found' })
+    const bytes = mime === 'image/png' ? PNG : Buffer.from('<!DOCTYPE html><title>Payment</title><p>R$ 407')
+    return { data: bytes.subarray(offset, offset + length).toString('base64'), size: bytes.length, mime }
+  },
+}
+
+/** A picture of one px. */
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+)
+
 /** The flows; each runs on a fresh host with the app built from conformance/apps/<app>.tsx. */
 export const FLOWS = [
   {
@@ -337,6 +356,269 @@ export const FLOWS = [
     },
   },
   {
+    name: 'catalog5-time',
+    app: 'catalog5-time',
+    description:
+      'Catalogue 5, time: Countdown (80) of each kind, Slider (27), TimePicker (28), Sentence (29), Timeline (81), Dial (82) and HeatGrid (83). The host clock starts at 1797603960000 and the env says America/Sao_Paulo. 8 s later the bar Countdown gets to zero: end (17, no arguments), once; "late" was already past and sends nothing. The person drags the jitter Slider over 15 and 25 and lets go (change, change, commit 18): the script sets value and label. "stubborn" only listens to change, and its script ignores it: the SDK subscribes to commit too and sends 0.25 again after it. Then a tap on the Sentence\'s time slot, 09:30 in the TimePicker, a Timeline mark ([track, mark]) and a lane off its marks ([track, null]), the Dial\'s hand let go on 570 (only commit), one of its marks, and the HeatGrid cell 1, 3, an empty one.',
+    host: { ns: 'demo', ...HOST, now: NOW, env: { timeZone: 'America/Sao_Paulo' } },
+    async run(h) {
+      await h.mount('root')
+      await h.tick(8000)
+      await h.slide('jitter', [15, 25])
+      await h.slide('stubborn', 0.75)
+      await h.select('sentence', 'time')
+      await h.pick('time', '09:30')
+      await h.select('timeline', 'nightly-report', 'r1')
+      await h.select('timeline', 'sync-orders', null)
+      await h.slide('dial', 570)
+      await h.select('dial', 'backup')
+      await h.select('week', 1, 3)
+    },
+  },
+  {
+    name: 'catalog5-values',
+    app: 'catalog5-values',
+    description:
+      'Catalogue 5, ValueView (84) and Diff (85), whose value, base, before and after travel in a box of one element ([v], the value type "value"): {"$item": "not a binding"} and the JSON null are data in it, an absent prop is not set. The value nested 40 levels deep has its 33rd level on as one string (limits.maxValueDepth 32). The person edits a choice, a number, a time, a null whose hint says text, an item of a list and a key with a dot (edit 19, [path, value], the path an array): the script puts each in the draft, and the Diffs follow. "stubborn" takes no edit, so the SDK sends its value again. Reset puts the old document back.',
+    host: { ns: 'demo', ...HOST, now: NOW },
+    async run(h) {
+      await h.mount('root')
+      await h.edit('editor', ['status'], 'packed')
+      await h.edit('editor', ['total'], 175.5)
+      await h.edit('editor', ['updated_at'], 1797607206000)
+      await h.edit('editor', ['note'], 'Leave it at the door')
+      await h.edit('editor', ['items', 1, 'gift'], false)
+      await h.edit('editor', ['tax.rate'], 0.18)
+      await h.edit('stubborn', ['on'], true)
+      await h.press('reset')
+    },
+  },
+  {
+    name: 'catalog5-grid',
+    app: 'catalog5-grid',
+    description:
+      'Catalogue 5, DataGrid (34) in a wide window: rows {key, cells} by listSplice (8), one cell per column in order: a list as its length, an object as its keys in one line, a missing number as null. Columns carry a summary of each kind (split, bars, text). Titles sort (20, [column]): the script answers with the sort prop and the rows in the new order; a tap on the split\'s "paid" filters (21, [column, value]) and the summary says selected 1; again, and it is back. A row is selected by its key, the end loads a fifth order, and an observed event changes one row: one splice of one row.',
+    host: { ns: 'demo', ...HOST, now: NOW, env: { windowClass: 'wide' } },
+    async run(h) {
+      await h.mount('root')
+      await h.sort('grid', 'total')
+      await h.filter('grid', 'status', 'paid')
+      await h.filter('grid', 'status', 'paid')
+      await h.select('grid', 'order_1041')
+      await h.emit('grid', 'endReached')
+      await h.emitObserved('demo::on-order-changed', {
+        key: 'order_1040',
+        status: 'shipped',
+        total: 149.9,
+        paid: true,
+        updated: NOW,
+        items: [{ sku: 'SKU-0', qty: 1 }],
+        customer: { name: 'Ana Lima', city: 'Recife', since: 2024, vip: false },
+      })
+    },
+  },
+  {
+    name: 'catalog5-maps',
+    app: 'catalog5-maps',
+    description:
+      'Catalogue 5, Treemap (86) and Flow (87): a tap on a tile selects it, then opens it (22, [id]): the script shows the keys inside. "empty" has value 0, so it has no tile and stays for the screen reader. A tap on a Flow node selects it.',
+    host: { ns: 'demo', ...HOST, now: NOW },
+    async run(h) {
+      await h.mount('root')
+      await h.select('space', 'orders')
+      await h.open('space', 'orders')
+      await h.select('flow', 's:orders')
+    },
+  },
+  {
+    name: 'catalog5-variants',
+    app: 'catalog5-variants',
+    description:
+      'What catalogue 5 added to older types: Chart tones (27), selected (28), stack opposed (29) and live (30, {at, every}); Stat with a Switch in its control slot (1) and a Slider in its footer (2); ListRow time (24, epoch ms), hue (25), depth (26), expandable (27), expanded (28), zone (29), timeTone (30) around a Divider with now (18) and zone (19); Meter selected (22) with select. The person picks a bar, turns the sampling off and on, drags it to 40, opens the folder row and picks a segment twice. An observed event gives the live chart a new series and a later at, in one message; 20 s later, with nothing sent meanwhile, the host shows the points 2 to 6 of it and the person picks the last, one the host added (index 6 of a series of 5).',
+    host: { ns: 'demo', ...HOST, now: NOW },
+    async run(h) {
+      await h.mount('root')
+      await h.select('runs', 3)
+      await h.toggle('sampling-on')
+      await h.toggle('sampling-on')
+      await h.slide('sampling-share', 40)
+      await h.press('folder')
+      await h.select('kinds', 1)
+      await h.select('kinds', 1)
+      await h.emitObserved('demo::on-calls', { series: [5, 4, 8, 2, 1], at: NOW })
+      await h.tick(20_000)
+      await h.select('live', 6)
+    },
+  },
+  {
+    name: 'catalog5-feed',
+    app: 'catalog5-feed',
+    description:
+      "Catalogue 5 inside a List template: ListRow time, hue and depth, a Countdown's until, a Diff's before and after and a ValueView's value, each bound to a field. The fields bound to a Diff or a ValueView hold a box in the items ([v]; a missing field stays missing: not set), the hue its index. 5 s later the first item's Countdown gets to zero: itemEvent end with its key, and the script removes it.",
+    host: { ns: 'demo', ...HOST, now: NOW },
+    async run(h) {
+      await h.mount('root')
+      await h.tick(5000)
+    },
+  },
+  {
+    name: 'catalog6-pictures',
+    app: 'catalog6-pictures',
+    description:
+      'Catalogue 6, pictures. Image: file (19, {fn, payload, key}) with src, aspect (20), region (21, [x, y, w, h]), point (22) and zoom (23). A press has where, in fractions of the whole picture (1, [x, y]): the script puts the region around it, moved to stay inside. region (25, [x, y, w, h]) is what the person sees now; the script leaves its own region, so nothing goes back. RemoteScreen: zoom (24), region (25), point (26) and the same event. Markdown: images (19) by the address in the text, one with file, one with src and play, one still loading; open (22, [address]). In a List template file, region and point are bound to the item, and the press has the place too. Last, the file fails: error (11).',
+    host: { ns: 'demo', ...HOST, now: NOW },
+    async run(h) {
+      await h.mount('root')
+      await h.press('screen', 0.95, 0.2)
+      await h.region('screen', [0.25, 0.25, 0.5, 0.5])
+      await h.region('remote', [0, 0, 0.5, 1])
+      await h.open('text', 'b.png')
+      await h.itemEmit('clicks', 'c2', undefined, 'press', [0.5, 0.25])
+      await h.emit('screen', 'error', ['not_found: There is no delivery.jpg'])
+    },
+  },
+  {
+    name: 'catalog6-rows',
+    app: 'catalog6-rows',
+    description:
+      "Catalogue 6, data, in a wide window. Diff kind words (2) with role (21). DataGrid checked (19): the person marks m4 and then m1 (26, [keys], every key marked, in the order of the rows); the script keeps them and leaves only the receipts, so m2 is hidden and still marked: marking m3 sends the visible ones first and m2 last. The header's box unmarks all the visible ones. The second grid keeps its own: the SDK sends checked again. Chart ahead (31): a tap on the second planned bar selects 4, after the three of series. ListRow subtitleTone (31): danger under a name, and back to the default when the bar is selected; the next row's subtitle is a path, in mono. CodeView numbers (23): a patch of two hunks with the file's own lines, null at the hunks' titles; a tap on its last line selects 6, the position, not the 1039 it shows. Timestamp size (20): 12:34 in digits of 64 dp, counting up. A Timeline track muted: its failed mark tall and not red; the next one's detail in danger (detailTone), and Today in now's chip (nowLabel, 25). With the bar selected the second grid gets a new array of columns: the columns go out as they were, without the function, and only m4's row again, with tones beside its cells. The last ones: Text size (23), Image anchor (24) top, ListRow titleLines (32), TextField role (31), Button keys (23), Meter tones (23), Chart zeros (32) with a tick only in the last slot, a step's end, a hint's tone.",
+    host: { ns: 'demo', ...HOST, now: NOW, env: { windowClass: 'wide' } },
+    async run(h) {
+      await h.mount('root')
+      await h.check('grid', 'm4')
+      await h.check('grid', 'm1')
+      await h.check('grid', 'm3')
+      await h.checkAll('grid')
+      await h.check('one', 'm4')
+      await h.select('hours', 4)
+      await h.select('patch', 6)
+    },
+  },
+  {
+    name: 'catalog6-gestures',
+    app: 'catalog6-gestures',
+    description:
+      "Catalogue 6, gestures. Button and IconButton hold (23, [phase] by name): held, out, back, let go; held on the other, out and let go there (cancel); a short press is a press. Page shortcuts (20) with shortcut (24, [id]): j moves the script's at, mod+enter says send; the third has keys no host has, and is skipped. Scroll snap center (19) and at (20): the person's drag comes to rest at 3 (select, [3]), the script sets the same at, and nothing moves.",
+    host: { ns: 'demo', ...HOST },
+    async run(h) {
+      await h.mount('root')
+      await h.hold('talk', ['start', 'out', 'back', 'release'])
+      await h.hold('talk-icon', ['start', 'out', 'cancel'])
+      await h.press('talk')
+      await h.shortcut('j')
+      await h.shortcut('mod+enter')
+      await h.select('pictures', 3)
+    },
+  },
+  {
+    name: 'catalog6-media',
+    app: 'catalog6-media',
+    description:
+      'Catalogue 6, the new types. Video (65): src, poster, label, seconds, aspect, marks, at, loop. It is ready, plays (27, [seconds, playing]), the script sends at 2.5 and it goes on from there, then it stops. HtmlView (66) with html, whose link (14) comes with its address as the page means it (&amp; is &), and with src: ready (13), then an error (11, [code: words]).',
+    host: { ns: 'demo', ...HOST },
+    async run(h) {
+      await h.mount('root')
+      await h.emit('video', 'ready')
+      await h.time('video', 0.5)
+      await h.press('off')
+      await h.time('video', 2.5)
+      await h.time('video', 3, false)
+      await h.link('report', 'https://acme.test/482?a=1&b=2')
+      await h.emit('report-file', 'ready')
+      await h.emit('report-file', 'error', ['stopped: the page stopped answering'])
+    },
+  },
+  {
+    name: 'catalog6-voice',
+    app: 'catalog6-voice',
+    description:
+      "Catalogue 6, the app's functions. micStart (36, {seconds, chunkMs}) answers {id, rate}; the script asks for the end at once (micDone 39), then says where the sound goes (micSend 37: {id, to: {fn, args}}, $seq, $pcm and $last still in them: the host fills them, and the script never gets the sound). After 1.2 s micStop (38): it and micDone answer when the last chunk was answered. The person says no the first time, which is denied, and yes the second. chatStart (34, {text}) and chatOpen (35, {session}) answer {opened}. Waveform source mic (20) has nothing else to say.",
+    host: { ns: 'demo', ...HOST },
+    calls: { 'demo::sound': null },
+    ui: { mic: (_, host) => host.requests.length > 1, chat: (asked) => 'text' in asked },
+    async run(h) {
+      await h.mount('root')
+      await h.press('record')
+      await h.press('record')
+      await h.speak(1200)
+      await h.press('stop')
+      await h.press('ask')
+      await h.press('open')
+    },
+  },
+  {
+    name: 'catalog7-surface',
+    app: 'catalog7-surface',
+    description:
+      "Catalogue 7, Canvas (67) with everything it takes. boards (17): one with two files, one drawing, one planned and dim, and one whose x is null (a number JSON doesn't have), which has no place. A tap is press (1, [board, x, y], in fractions of the board, to 1/10000) and selects; a tap on no board is [null, x, y] in units of the surface; a long press (2), a label (select, 5) and a pin (open, 22) send theirs. view (22) goes out again each time the script sets it: Closer twice is the same {by: 1.35} twice. region (25, [x, y, w, h, zoom]) is where the surface came to rest: the script leaves view, so nothing goes back. Play sets playing (24): ready (13), a link (14) with its address as the page has it, then dismiss (7), Escape or a tap beside it, and the script stops it. The arrow in Cart's title is play (28, [board]), and the script plays it again. It arrives: one board of the list has a file and another state, and boards goes out whole.",
+    host: { ns: 'demo', ...HOST, env: { windowClass: 'wide' } },
+    async run(h) {
+      await h.mount('root')
+      await h.press('canvas', 'cart', 0.5, 0.25)
+      await h.press('canvas', null, 430.5, -20)
+      await h.longPress('canvas', 'pay', 0.1234, 1)
+      await h.select('canvas', 'way')
+      await h.open('canvas', 'n2')
+      await h.press('both')
+      await h.press('closer')
+      await h.press('closer')
+      await h.region('canvas', [-120.5, 0, 900, 640, 0.75])
+      await h.press('point')
+      await h.press('play')
+      await h.pageSays('canvas', 'ready')
+      await h.link('canvas', 'pay.html?from=cart')
+      await h.escape('canvas')
+      await h.play('canvas', 'cart')
+      await h.press('arrive')
+      await h.emit('canvas', 'error', ['not_found: There is no pay-780.webp'])
+    },
+  },
+  {
+    name: 'catalog7-pieces',
+    app: 'catalog7-pieces',
+    description:
+      "Catalogue 7, Compare (68), Blocks (79) and Pin (88), and the same in a List template and in a widget. Compare: before, after, their labels, aspect, at, fold, fit, height, radius and pins, one of them only on the picture after; Next goes from wipe to side to hold (mode, 22), at goes back to its default, and region (28) is a part of both in side, then null again. Blocks: items as they were given, a line then a tile. Pin: a number, a state, a hue. In the List a Pin's n and state, a Blocks' items and a Compare's after are bound to fields; the press of a row changes its state, one listSplice. The widget has a Compare and a Blocks and nothing that takes a touch.",
+    host: { ns: 'demo', ...HOST },
+    async run(h) {
+      await h.mount('root')
+      await h.press('next')
+      await h.press('next')
+      const row = h.findAll({ type: 'ListRow' }, { templates: true })[0]
+      await h.itemPress('notes', 'n2', row.id)
+      await h.mountWidget('round', {}, { size: 'M', w: 358, h: 120 })
+    },
+  },
+  {
+    name: 'catalog7-page',
+    app: 'catalog7-page',
+    description:
+      'Catalogue 7, HtmlView with page (19), resize (20), fold (21) and cover (22), on a Fold that opens. The person drags the handle: frame (10, [w, h, scale]) while it moves, end (17, [w, h]) at the stop it is let go on; the script leaves page, so nothing goes back. The three buttons set page to a phone, to a computer with no height, and to null (the page is as wide as its box). The env brings hinge ({at, size}), then its place changes, then it is null.',
+    host: { ns: 'demo', ...HOST, env: { windowClass: 'medium', posture: 'flat' } },
+    async run(h) {
+      await h.mount('root')
+      await h.emit('page', 'ready')
+      await h.resize('page', 845, { scale: 0.5 })
+      await h.press('phone')
+      await h.env({ posture: 'book', hinge: { at: 426, size: 0 } })
+      await h.press('tall')
+      await h.env({ hinge: { at: 420, size: 12 } })
+      await h.press('box')
+      await h.env({ posture: 'flat', hinge: null })
+    },
+  },
+  {
+    name: 'catalog7-out',
+    app: 'catalog7-out',
+    description:
+      "Catalogue 7, files that go out. clipboardWrite (30) with {file, as} instead of {text}: the host reads the file from the worker and answers when it is on the clipboard; one that isn't there fails with the worker's code. Two in one tap: the first is cancelled and the second wins. share (32) and saveFile (33) with {file, filename} instead of the bytes: the host reads the file itself, and the answers are the ones they always had.",
+    host: { ns: 'demo', ...HOST },
+    calls: CATALOG7_FILES,
+    async run(h) {
+      await h.mount('root')
+      for (const tag of ['image', 'html', 'gone', 'twice', 'share', 'save']) await h.press(tag)
+    },
+  },
+  {
     name: 'toast-action',
     app: 'toast-action',
     description:
@@ -366,9 +648,8 @@ export function formatJson(value, indent = '') {
   const inner = `${indent}  `
   if (Array.isArray(value)) {
     if (value.length === 0) return '[]'
-    const flat = value.every((v) => v === null || typeof v !== 'object' || (Array.isArray(v) && isFlat(v)))
-    if (flat) {
-      const line = `[${value.map((v) => formatJson(v, inner)).join(', ')}]`
+    if (isFlat(value)) {
+      const line = oneLine(value)
       if (indent.length + line.length <= 116) return line
     }
     return `[\n${value.map((v) => inner + formatJson(v, inner)).join(',\n')}\n${indent}]`
@@ -381,7 +662,9 @@ export function formatJson(value, indent = '') {
   return JSON.stringify(value)
 }
 
-const isFlat = (a) => a.every((v) => v === null || typeof v !== 'object' || (Array.isArray(v) && isFlat(v)))
+const isFlat = (a) =>
+  a.every((v) => v === null || typeof v !== 'object' || (Array.isArray(v) ? isFlat(v) : !Object.keys(v).length))
+const oneLine = (v) => (Array.isArray(v) ? `[${v.map(oneLine).join(', ')}]` : JSON.stringify(v))
 
 async function buildApps(names) {
   const dir = mkdtempSync(join(tmpdir(), 'native-ui-conformance-'))

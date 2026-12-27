@@ -5,6 +5,8 @@
 //! traffic there with the conversation's mapper and writer code. The
 //! parent's transcript gets one `agent::subagent` call per child, whose
 //! result is the child's reply: the agent hides its own Agent tool call.
+//! An agent without the capability shows a sub-agent only as a tool call,
+//! which [`crate::launch`] turns into the same updates.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -14,6 +16,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::host::Host;
+use crate::launch::{Launches, Read, TurnEnd};
 use crate::permission::single_line;
 use crate::transcript::{End, Mapper, StopReason, Write, sanitize, stop_reason};
 use crate::writer::{TranscriptWriter, WRITE_TIMEOUT_MS};
@@ -22,7 +25,7 @@ pub const SUBAGENT: &str = "agent::subagent";
 /// A session title is one line of this many characters at most.
 const TITLE_CHARS: usize = 60;
 /// The sidebar's sub-agent name.
-const NAME_CHARS: usize = 48;
+pub(crate) const NAME_CHARS: usize = 48;
 const REASON_CHARS: usize = 200;
 /// A status nobody writes again leaves a child `working` for good.
 const STATUS_ATTEMPTS: u32 = 3;
@@ -159,6 +162,15 @@ struct Message {
     seq: u64,
 }
 
+/// A child whose session could not be made, until an update tries again: it
+/// may say neither its title nor its description again.
+struct Unannounced {
+    /// `session::ensure` itself failed, and may have made it.
+    made: bool,
+    title: Option<String>,
+    description: Option<String>,
+}
+
 /// The children of one agent process, by their ACP session id.
 pub struct Subagents {
     host: Arc<dyn Host>,
@@ -173,13 +185,14 @@ pub struct Subagents {
     messages: HashMap<(String, String), Message>,
     /// The messages seen so far.
     seen: u64,
-    /// The children whose session could not be made yet: true once
-    /// `session::ensure` itself failed, and may have made it.
-    unannounced: HashMap<String, bool>,
+    /// The children whose session could not be made yet.
+    unannounced: HashMap<String, Unannounced>,
     /// The card results `end` handed a caller that has not called `settled`
     /// yet, with the ACP parent whose transcript holds the card: a caller
     /// cut off before it wrote them leaves them to `lose`.
     unsettled: Vec<(Option<String>, Write)>,
+    /// The tool calls that stand for a child, of an agent without the capability.
+    launches: Launches,
 }
 
 impl Subagents {
@@ -195,7 +208,53 @@ impl Subagents {
             seen: 0,
             unannounced: HashMap::new(),
             unsettled: Vec::new(),
+            launches: Launches::default(),
         }
+    }
+
+    /// An update on the conversation's own session, before anything else
+    /// reads it: `None` when it was a tool call that stands for a child, whose
+    /// writes for the conversation's transcript are in `writes`. `mapper`
+    /// and `turn` are as in `conversation`; `written` is a call that already
+    /// has an ordinary card, and `cancelled` a turn being stopped.
+    pub async fn launched(
+        &mut self,
+        update: Value,
+        (written, cancelled): (bool, bool),
+        turn: Option<&str>,
+        mapper: &mut Mapper,
+        writes: &mut Vec<Write>,
+    ) -> Option<Value> {
+        let scope = mapper.id().to_string();
+        let updates = match self.launches.read(update, written, &scope, cancelled) {
+            Read::Other(update) => return Some(update),
+            Read::Nothing => return None,
+            Read::Subagent(updates) => updates,
+            Read::Step {
+                child,
+                first,
+                update,
+            } => {
+                if let Some(first) = first {
+                    writes.extend(self.conversation(&first, turn, mapper).await);
+                }
+                self.child(Some(&child), &update, turn).await;
+                return None;
+            }
+        };
+        for update in updates {
+            writes.extend(self.conversation(&update, turn, mapper).await);
+        }
+        None
+    }
+
+    /// The turn `turn` is over: the writes for the children that ended with it.
+    pub async fn turn_over(&mut self, end: TurnEnd, turn: &str, mapper: &mut Mapper) -> Vec<Write> {
+        let mut writes = Vec::new();
+        for update in self.launches.end_turn(end) {
+            writes.extend(self.conversation(&update, Some(turn), mapper).await);
+        }
+        writes
     }
 
     /// The children's writers too: a child can outlive the turn it began in.
@@ -386,6 +445,7 @@ impl Subagents {
                 };
                 self.children.insert(id.to_string(), child);
                 if retried {
+                    self.replay_tasks(parent, id).await;
                     out.extend(self.replay_reply(parent, id).await);
                 }
             }
@@ -484,7 +544,12 @@ impl Subagents {
             reply: None,
             tasks: HashSet::new(),
         };
+        if let Some(earlier) = &earlier {
+            child.title = earlier.title.clone();
+            child.description = earlier.description.clone();
+        }
         child.describe(update);
+        let earlier = earlier.map(|earlier| earlier.made);
         // A child of a session that is not this worker's is not either.
         let Some((parent_session, _)) = up else {
             return Some(child);
@@ -494,8 +559,12 @@ impl Subagents {
             Ok(None) => return Some(child),
             Err(made) => {
                 // Once ensure may have made the session, a later failed read does not undo that.
-                self.unannounced
-                    .insert(id.to_string(), made || earlier == Some(true));
+                let unannounced = Unannounced {
+                    made: made || earlier == Some(true),
+                    title: child.title,
+                    description: child.description,
+                };
+                self.unannounced.insert(id.to_string(), unannounced);
                 return None;
             }
         };
@@ -602,6 +671,22 @@ impl Subagents {
                 tracing::warn!(%session_id, %error, "could not create a sub-agent's session; its next update tries again");
                 Err(true)
             }
+        }
+    }
+
+    /// The tasks `id` was given while it was not known, kept unwritten until now.
+    async fn replay_tasks(&mut self, parent: Option<&str>, id: &str) {
+        let on = parent.unwrap_or_default();
+        let given = self.messages.iter().filter(|((key, _), m)| {
+            key == on && m.recipient.as_deref() == Some(id) && m.written.is_none()
+        });
+        let mut given: Vec<(u64, String)> =
+            given.map(|((_, mid), m)| (m.seq, mid.clone())).collect();
+        given.sort();
+        for (_, message_id) in given {
+            let replay = json!({"sessionUpdate": "session_message", "messageId": message_id});
+            // It goes to the child's own transcript.
+            self.message(parent, &replay).await;
         }
     }
 

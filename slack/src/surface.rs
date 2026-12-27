@@ -10,14 +10,17 @@
 use schemars::JsonSchema;
 use schemars::schema::RootSchema;
 
+use crate::functions::Routed;
 use crate::functions::admin::{ConfigStatus, ConfigStatusReq};
 use crate::functions::bindings::BindingAck;
+use crate::functions::download::{DownloadReq, DownloadResponse};
 use crate::functions::files::{UploadReq, UploadResponse};
 use crate::functions::notify::{NotifyRequest, NotifyResponse};
+use crate::functions::read::{ReadReq, ReadResponse};
 use crate::response::SlackResponse;
 use crate::types::{
     MessageAddedEvent, MessageUpdatedEvent, PendingApprovalRecord, PendingResolvedEvent,
-    TurnCompletedEvent,
+    TurnCompletedEvent, TurnStartedEvent,
 };
 
 pub struct FunctionSpec {
@@ -33,8 +36,14 @@ fn schema_of<T: JsonSchema>() -> RootSchema {
         .into_root_schema_for::<T>()
 }
 
-/// A `slack::*` Web API method: typed request, `SlackResponse` response.
+/// A typed `slack::*` Web API method: the method's request with the routing
+/// fields merged in ([`Routed`]), `SlackResponse` response.
 fn api<Req: JsonSchema>(function_id: &'static str, description: &'static str) -> FunctionSpec {
+    raw::<Routed<Req>>(function_id, description)
+}
+
+/// A Web API function whose request carries its own routing fields.
+fn raw<Req: JsonSchema>(function_id: &'static str, description: &'static str) -> FunctionSpec {
     FunctionSpec {
         function_id,
         description,
@@ -87,8 +96,14 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<UploadReq, UploadResponse>("slack::files::upload", "Upload a file."),
         api::<crate::functions::files::InfoReq>("slack::files::info", "Get file info."),
         api::<crate::functions::files::ListReq>("slack::files::list", "List files."),
+        spec::<DownloadReq, DownloadResponse>("slack::files::download", "Download a file."),
+        spec::<ReadReq, ReadResponse>("slack::files::read", "Read a file."),
         // users
         api::<users::ListReq>("slack::users::list", "List users."),
+        api::<users::ConversationsReq>(
+            "slack::users::conversations",
+            "List a user's conversations.",
+        ),
         api::<users::InfoReq>("slack::users::info", "Get user info."),
         api::<users::LookupByEmailReq>("slack::users::lookup-by-email", "Find a user by email."),
         api::<users::ProfileGetReq>("slack::users::profile-get", "Get a user profile."),
@@ -102,7 +117,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         api::<pins::PinsListReq>("slack::pins::list", "List pins."),
         api::<pins::BookmarkAddReq>("slack::bookmarks::add", "Add a bookmark."),
         // search
-        api::<crate::functions::search::MessagesReq>("slack::search::messages", "Search messages."),
+        raw::<crate::functions::InWorkspace<crate::functions::search::MessagesReq>>(
+            "slack::search::messages",
+            "Search messages.",
+        ),
         // assistant
         api::<crate::functions::assistant::SetStatusReq>(
             "slack::assistant::set-status",
@@ -119,11 +137,13 @@ pub fn catalog() -> Vec<FunctionSpec> {
         // admin / escape hatch
         api::<crate::functions::admin::AuthTestReq>("slack::auth::test", "Auth test."),
         spec::<ConfigStatusReq, ConfigStatus>("slack::config-status", "Config + identity status."),
-        api::<crate::functions::call::CallReq>("slack::call", "Call any Slack method."),
+        raw::<crate::functions::call::CallReq>("slack::call", "Call any Slack method."),
         // bridge
+        spec::<crate::usage::UsageReq, crate::usage::UsageResponse>("slack::usage", "Usage."),
         spec::<NotifyRequest, NotifyResponse>("slack::notify", "Out-of-band session send."),
         spec::<MessageAddedEvent, BindingAck>("slack::on-message-added", "Stream binding."),
         spec::<MessageUpdatedEvent, BindingAck>("slack::on-message-updated", "Stream binding."),
+        spec::<TurnStartedEvent, BindingAck>("slack::on-turn-started", "Turn binding."),
         spec::<TurnCompletedEvent, BindingAck>("slack::on-turn-completed", "Finalize binding."),
         spec::<PendingApprovalRecord, BindingAck>("slack::on-pending-created", "Approval binding."),
         spec::<PendingResolvedEvent, BindingAck>("slack::on-pending-resolved", "Approval binding."),

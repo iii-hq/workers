@@ -6,7 +6,7 @@
     "properties": {
       "rejected_token": {
         "default": null,
-        "description": "The access token an upstream call just rejected with HTTP 401. When it is still the current ChatGPT sign-in token, the session is refreshed once. Ignored for vault and Codex CLI credentials.",
+        "description": "The access token an upstream call just rejected with HTTP 401. When it is still the current ChatGPT sign-in token, the session is refreshed once; vault and Codex CLI credentials are not. When the current sign-in is another person's, the answer is `provider/account_changed`.",
         "type": [
           "string",
           "null"

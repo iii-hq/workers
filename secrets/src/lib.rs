@@ -22,6 +22,7 @@ pub mod events;
 pub mod fsutil;
 pub mod functions;
 pub mod keys;
+pub mod manager;
 pub mod names;
 pub mod secret;
 pub mod store;

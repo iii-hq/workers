@@ -208,6 +208,11 @@ iii call harness::harnesses::list
 `state` is `install` when the `claude` binary is missing or too old to have
 background sessions; `detail` says which.
 
+The conversation takes the name Claude Code gives its session, and Claude
+Code's one-line summary of the work as its description
+(`harness::agent-named`), as they change. A name or a description the person
+typed stays, and so does a sub-agent's name.
+
 ```bash
 # A conversation in a project folder.
 iii call harness::send --json '{"harness":"claude-code","message":"What does this project do? Two lines.","options":{"metadata":{"fs_scope":{"root":"/home/me/projects/app"}}}}'
@@ -217,8 +222,11 @@ iii call claude-code::sessions::list
 ```
 
 ```json
-{"sessions": [{"session_id": "s_…", "cwd": "/home/me/projects/app", "background_id": "1a2b3c4d", "attach": "claude attach 1a2b3c4d", "running": true, …}]}
+{"sessions": [{"session_id": "s_…", "cwd": "/home/me/projects/app", "background_id": "1a2b3c4d", "attach": "claude attach 1a2b3c4d", "running": true, "sub_agents": 0, "commands": 1, …}]}
 ```
+
+`sub_agents` and `commands` count what runs in it now: its sub-agents, and
+its background shells and monitors (what a move to another account stops).
 
 The first time Claude Code opens in a folder it asks whether to trust it; the
 Chat shows that question as a card, and the answer is kept for the folder, as
@@ -250,6 +258,20 @@ What the Chat gets:
 - **Model and effort.** The models are this provider's (`claude-code/…`). A
   switch restarts the session as a copy that carries the whole conversation
   (Claude Code keeps the options a background session started with).
+- **What is typed is the message.** Control characters never reach the
+  terminal, and neither do the characters nobody sees that Claude Code takes
+  out by itself, such as the marks around a phone number copied on a phone:
+  it could wait for a second Enter then, and the turn never began. An emoji
+  made of several and letters that join (Persian, Hindi) stay whole. The
+  Enter always sends it as written: a message that ends in `\`, `:tada` or
+  `@./src` gets a space after it, or Claude Code would go on to a new line or
+  pick from a list, and a `/name` that is no command is answered as unknown,
+  not run as the one most like it (`/ex` closed Claude Code). For a plugin's
+  command that means its whole name, `/plugin:name`. A `!` runs in the shell
+  only as the message's own first character, not once an unseen one before it
+  is gone, and a `/` with no name after it is text, as is a `!` alone. A
+  message that is only `exit`, `quit`, `:q` or `:wq` gets a full stop, so
+  Claude Code answers it instead of closing.
 - **Messages while it works.** A message sent while Claude Code works goes
   into the running turn, as in Claude Code's terminal: it is typed into the
   session at once, Claude Code queues it and its model reads it at its next
@@ -261,11 +283,11 @@ What the Chat gets:
   While a card waits for its answer, while Claude Code starts or shows a
   dialog, before the turn's own message has reached it and during a slash
   command, the message waits in the harness's queue for the turn to end
-  instead (a card's answer then arrives as a turn of its own). A slash
-  command always runs as a turn of its own. Messages on their way are saved
-  with the conversation, so a restart of the worker does not show them
-  twice; one that cannot reach Claude Code any more (it started again, the
-  worker stopped before typing it) is said in the Chat.
+  instead (a card's answer then arrives as a turn of its own). A message
+  that starts with `/` or `!` always runs as a turn of its own. Messages on
+  their way are saved with the conversation, so a restart of the worker does
+  not show them twice; one that cannot reach Claude Code any more (it started
+  again, the worker stopped before typing it) is said in the Chat.
 - **Stop** presses Escape. Slash commands Claude Code runs from a prompt work
   from the Chat; a command that only opens a screen (such as `/status`) comes
   back as that screen's text.
@@ -282,6 +304,76 @@ What the Chat gets:
 A background session stops by itself after about an hour without use; the
 next message starts it again on the same conversation. Deleting the
 conversation in the Chat stops and removes its background session.
+
+### iii functions in a session
+
+A session can call iii functions from its shell with the `iii` command line
+tool. The worker gives it three things:
+
+- **The engine address.** `III_URL` holds the address of the engine this
+  worker is connected to, so `iii call` reaches that engine by default. When
+  the worker's own engine URL has a user name, a password, a path, a query
+  string or a fragment, sessions get no address and no note: their `iii` tool
+  then uses an `III_URL` of your own if there is one (your shell profile,
+  your Claude Code settings), else the project's compose file or the local
+  default engine. The
+  worker logs one warning at startup that does not show the URL. A secret in
+  the host name cannot be recognised: set `iii_cli: false` there.
+- **Which conversation it is.** `III_SESSION_ID` holds the iii session id of
+  its conversation and `III_HARNESS_ID` its harness, `claude-code`, as
+  [`acp-client`](../acp-client/) gives its agents. A function that asks for a
+  conversation takes the first: `iii call harness::observe
+  session_id=$III_SESSION_ID …`. A session that already ran when you updated
+  the worker may have another conversation's; see below.
+- **A short note**, added to the system prompt with `--append-system-prompt`:
+  how to call and find iii functions, what not to run, and to link each file
+  a reply names by its absolute path, which the console opens on a click. It
+  is sent only when `iii` is on the PATH the worker gives `claude`. Your own
+  `--append-system-prompt` in `claude_args` keeps its text and the note
+  follows it. With `--append-system-prompt-file` there, no note is sent.
+
+A conversation that started before the note existed may go on without it:
+Claude Code keeps the system prompt a conversation began with.
+
+The session's `III_URL` replaces one from your shell or your Claude Code
+settings: the worker's settings file takes precedence over the user, project
+and local ones. To reach another engine for one call, use
+`iii call --engine <url>`. To start another project's own engine, run
+`env -u III_URL iii compose --up`: with `III_URL` set, `iii compose --up`
+joins the engine it names and starts none.
+
+Set `iii_cli: false` in the `harness` block to turn the address and the note
+off; the ids stay. The worker stops setting `III_URL` as soon as it restarts
+with the key off. A conversation that already has the note keeps it until it is
+compacted or you start a new one.
+
+The ids belong to the conversation. They are the same after Claude Code stops
+and starts again, after a change of model, which goes on in a copy with a new
+Claude session id, and after a move to another account. Claude Code's own
+sub-agents run in the same process and have the same ids; a conversation an iii
+agent started with `harness::spawn` has its own. Each conversation starts on a
+settings file of its own, because Claude Code's daemon hands its own
+environment to every session, and that may be another conversation's shell. It
+is `claude-settings/<session id>.json` in the worker's state folder, named by a
+hash of the id when that is empty, over 100 characters, or has anything but
+lowercase letters, digits, `_` and `-`. It is deleted with the conversation, or,
+while Claude Code still lists a session of it (one in a git worktree of its own,
+say), when the worker next starts after that session is gone.
+
+A conversation that already runs when you update the worker gets its ids the
+next time Claude Code starts for it. Until then it has none, or, when Claude
+Code's daemon was started from another conversation's shell, may have that
+conversation's: a function called with them would act on the other one. Its note
+doesn't mention them. One that works in a git worktree of its own gets its ids
+with its next change of model, effort or account.
+
+Unless permission questions are off, Claude Code asks before every command with
+a variable in it, even one that a rule allows. So the note tells the session to
+read the id once, with `printenv III_SESSION_ID`, and to write it out.
+
+This is not an access policy. A session has a shell on this computer, so it
+can reach any engine this computer can connect to and call any function there.
+The only limit is Claude Code's own permissions.
 
 ### Permission cards and rules
 
@@ -326,15 +418,31 @@ The worker reports how the answer reached Claude Code with
 the terminal (`claude-code::permissions::retry-relay` tries again, on that
 same dialog only). The terminal answer goes only to the dialog that raised
 the card (shown when the answer came), compared whole (an option row's
-selection marker aside); with none seen then, the relay fails. When it is an
+selection marker aside); with none seen then (as after a restart of the worker),
+the relay says what the terminal shows, and a dialog still on the screen gets a
+card of its own. The dialog of a command, a file or a fetch is known by what it shows, so
+one of another call's (a sub-agent's) is never taken for the card's. A failed
+relay that an earlier worker left is closed when the worker starts. When it is an
 Always for the project, the worker writes the rule into
 `.claude/settings.local.json` itself (the terminal's "Yes" allows once). A
 dialog that closes with no outcome on the screen is `closed_in_terminal`; a
 failed relay whose dialog went with a Stop is withdrawn `turn_stopped`. An
 answer given in Claude Code's terminal instead withdraws the card
-(`answered_in_terminal`); a dialog Claude Code waits on with no card opens a
-`cc_term_` card after 3 s ("Done", "Stop the turn"; Stop presses Escape only
-on that same dialog, drawn whole), withdrawn (`answered_in_terminal`) when
+(`answered_in_terminal`). So does the call's result in the transcript: a call
+Claude Code refused by itself (its safety check waits two minutes, also with
+permissions skipped) is `hook_gone`. A dialog Claude Code waits on with no card gets one
+after 3 s, also while other calls' cards wait, when it is surely about none of
+them. A card that opens while another waits goes to that one's Chat turn. When it is a plain list of up to six options (the question about
+resuming an old session, a project's MCP server, a permission with no hook), the card is a question
+(`cc_q_term_`) with those options, and the worker chooses the person's in the
+terminal. The turn that asked ends when the card opens, as for any card (the
+apps send the answer as the next message); what it still had to type is saved
+with the conversation and typed after the answer, across a restart of the
+worker too. A message sent beside the card that names none of its options
+waits behind it as well, and the card opens again below that message. Stop
+drops the messages that wait, and the Chat says so. Any other dialog, or one whose option could not be chosen, gets a
+`cc_term_` card ("Done", "Stop the turn"; Stop presses Escape only on that
+same dialog, drawn whole). Both are withdrawn (`answered_in_terminal`) when
 two looks in a row, a second apart, find the dialog closed or another in its
 place. A dialog reads from its frame down (the blinking "● Calling …" above
 it is no part of it), and a hint Claude Code draws in place of its footer
@@ -398,8 +506,22 @@ people run it in a terminal: it edits files, runs commands and uses tools
 without asking (claude-code-skip-permissions). The harness worker resolves
 the setting for each turn (the conversation's project when it is set to Skip
 or Ask, else the global switch on the Claude Code screen) and names it in the
-turn, `skip_permissions {on, source}`; a turn without that key (an older
-harness) changes nothing.
+turn, `skip_permissions {on, source}`.
+
+**The rule.** Every start the worker builds with flags takes the bypass
+flag only from what is configured now (the turn's explicit Chat setting,
+`on: true`, or `harness.claude_args`), never from an earlier start's record
+or a transcript. A plain resume, where the daemon still holds the session
+(`--bg --resume` with no flag), keeps the options the daemon saved, the
+flag included, as in 0.9.1. Consent comes only from the Chat's setting: for
+`on: true` the worker accepts Claude Code's Bypass Permissions warning
+(below), never for `claude_args` alone nor for a turn without the key. A
+turn without the key (an older harness, or a prompt typed in Claude Code's
+terminal that runs again after a sign-in error) asks nothing: a start with
+flags (another folder, model or effort, or a session its daemon no longer
+lists or forgot) passes the bypass flag only when `claude_args` hold it,
+and records what it started with, so the next turn that says `on: true`
+restarts Claude Code once, at an idle moment.
 
 - **The flag.** A conversation whose turn says `on: true` starts Claude Code
   with `--dangerously-skip-permissions` after `--settings <file>` and
@@ -415,6 +537,26 @@ harness) changes nothing.
   flags under the same Claude session id (a daemon that still knew it would
   start a copy under another id). A turn that only follows what already
   runs (a card's answer, a prompt typed in the terminal) starts nothing.
+  Once a daemon forgot the session (for such a restart, or a move to
+  another account's folder), the conversation's record says so (its
+  `launch.version` is 0, which every provider since the Chat harness reads
+  as a start that no longer fits, a provider rolled back to included)
+  until Claude Code starts again: when that start does
+  not happen (a Stop, a restart on its sign-in that held), the next one
+  passes every flag, even for a turn that asks what the old start
+  recorded, since no daemon keeps those options any more (resumed with no
+  flag, Claude Code would run without the worker's settings). So does a
+  session its daemon no longer lists at all (the person ran `claude rm`,
+  or the daemon lost it), as the launch's lookup reads it: the one
+  `claude agents --json --all` that already says whether the session runs
+  (no other call, no other wait). A row about it that lookup cannot read
+  says nothing: a session whose start fits resumes with no flag, as in
+  0.9.1, and a lookup that fails fails the turn, as in 0.9.1. A restart on its sign-in reads it too, from its
+  one listing (with ended sessions, within its wait): a row there that
+  may be the session's, of a running process, that cannot be read holds
+  the restart, as before; an unreadable row of one that ended holds
+  nothing. A row of another session (another id) never makes the listing
+  unreadable.
 - **Never while Claude Code is busy.** No restart (for this setting, an
   account move, a model or an effort) happens while Claude Code works on a
   turn (`claude agents` lists it `busy`), waits on the person (a permission,
@@ -432,7 +574,8 @@ harness) changes nothing.
   An interactive `claude` open in the same folder (listed with no `id`)
   changes nothing.
   Its background shells and monitors may run for ever, so they do not hold
-  it, nor the restart that drops removed permission rules: they end with the
+  it (a sub-agent that runs beside them does: the job's
+  `jobs/<id>/state.json` lists a `local_agent`), nor the restart that drops removed permission rules: they end with the
   restart (the worker logs it). A stop that fails leaves the session as it
   is too: no copy starts beside a session that may still run, the message
   goes to it, and a later idle turn restarts it.
@@ -497,9 +640,10 @@ harness) changes nothing.
   Ask) sends it. A remote managed policy that turns bypass off cannot be read
   here: Claude Code then keeps asking, with cards. A refusal of a flag that
   only `harness.claude_args` add is no `harness.skip_permissions_refused`: the
-  start fails as before, and says to accept the warning once in that folder
-  (`claude --dangerously-skip-permissions` in a terminal, with its
-  `CLAUDE_CONFIG_DIR`) or to remove the flag from `claude_args`.
+  start fails as before; for a warning never accepted it says to turn Skip
+  permission prompts on (which accepts the warning for the person: the
+  worker never does for `claude_args` alone) or to remove the flag from
+  `claude_args`, never to run anything in a terminal.
 - **The rules screen** (`claude-code::permissions::list`) reports
   `mode: "bypassPermissions"` for a conversation whose Claude Code started
   with the flag. For one started before the setting (nothing recorded), only
@@ -513,6 +657,69 @@ harness) changes nothing.
 
 What Claude Code still asks in bypass mode (a folder it does not trust yet, a
 tool that asks every time) stays a card, as before.
+
+### What its side chat may do
+
+The side chat of a conversation is an iii session (chat-harnesses H34): Claude
+Code never sees its calls. The harness puts each one to
+`claude-code::permissions::check { session_id, tool, input, allow? }` first,
+with `tool` one of `Bash`, `Read`, `Grep`, `Glob`, `Edit` and `WebFetch` and
+`allow` the rules the person gave that side chat. A command comes as the words
+that will run (`argv`), never as a line. The answer is `{ decision: allow | deny
+| ask, reads, reason?, card?, rule?, leaves_out?, runs? }`. When there is a
+`runs`, those words run in place of the command's own, or nothing does: they are
+what was judged.
+
+It reads the rules of the conversation, the folder (`.claude/settings.json`,
+and `settings.local.json` at the root of the repository), the account's folder
+and the organization's managed settings, and the mode: what the rules screen
+shows or the mode of the transcript's last prompt, whichever is stricter. Then:
+
+- a deny rule refuses, an ask rule asks, also for a command that another one runs
+  (`env`, `xargs`, `sh -c`, `find -exec`);
+- a deny rule on a file holds for every way to read or change it: a command that
+  names it, has it in an option, goes through its folder, or asks git for it. A
+  `Grep` over its folder gets it in `leaves_out`, and `grep -r`, `rg`, `diff -r`
+  and git's comparisons get options that leave it out, in `runs`. When a program
+  this does not know could reach one, it asks, also in `bypassPermissions`;
+- a deny or ask rule on `Grep` or `Glob` holds for what searches files and what
+  lists them. A command that does the same is then no read that needs no rule: a
+  rule on `Bash`, the mode or the person decides;
+- a command runs when a rule allows it, and what it runs, or when it only reads, in
+  the conversation's folders. What only reads is a short list, with the options
+  of each that are known (`src/cli/check/reads.rs`). What cannot be told from
+  the words asks, and so do more than 500 words or 32 KB of them;
+- a read runs nothing that a file names. Git runs without its hooks, `fsmonitor`,
+  pager, external diff, `textconv`, signature programs and index refresh (the
+  options are in `src/cli/check/git.rs`), `rg` without its configuration file.
+  Git has no option against a `clean` or `process` filter, nor against what the
+  settings of a repository inside this one say: `git status`, `diff`, `blame` and
+  `ls-files` ask there. Git LFS's own filter is let run;
+- a refusal knows a file by every name a Mac's disk has for it: in other letters
+  (`cat .ENV`, `SECRETS/x`, an accent written either way) and through
+  `/System/Volumes/Data`. By `/.vol`, `/.nofollow` or `/.resolve`, which do not
+  say which file they open, it asks. It is so on every system; a rule that
+  allows is for the very name;
+- what goes through `/proc` asks, in every mode and whatever the rules allow, and
+  so does what goes through `/dev`, but for `null`, `zero`, `full`, `random`,
+  `urandom` and `shm`: a path in the arguments or in the words of a command, the
+  folder it runs in, a link on the way, and a search of the whole of `/`.
+  `/proc/self/cwd` and `/dev/fd` are others to the command than to the worker that
+  judges it, and `/proc/<pid>` tells of another process. A refusal stays one;
+- the folder of `core.hooksPath` is as protected as `.git`;
+- an edit of a whole folder asks, or is refused when something in it may not be
+  changed;
+- `acceptEdits` and `auto` allow edits in the folders. `auto`'s classifier
+  cannot be asked from outside: what it would judge asks;
+- `plan` refuses edits, `dontAsk` refuses what would ask, and
+  `bypassPermissions` runs all but deny rules, ask rules and the removal of a
+  critical path;
+- a write to a protected path (`.git`, `.claude`, shell start-up files), a tool
+  with a `PreToolUse` or `PermissionRequest` hook, a settings file that cannot
+  be read, and permission flags in `harness.claude_args` ask.
+
+It is stricter than Claude Code where the two may differ: it asks once too
+often rather than allow what the conversation could not do.
 
 ### A sub-agent's conversation
 
@@ -528,8 +735,8 @@ permission than the person's own conversations:
   `.claude/settings.json`, then the account's), become
   `--permission-mode default`; any other mode stays. The Chat's Skip
   permission prompts never applies to it, whatever its turns say.
-- It starts on its own settings file (`claude-settings-delegated.json` in
-  `state_dir`), the hooks' file plus `permissions.disableBypassPermissionsMode:
+- Its settings file (`claude-settings/<session id>.json` in `state_dir`) is the
+  one of any conversation plus `permissions.disableBypassPermissionsMode:
   "disable"`, and the rules screen never shows it in bypass. `--settings` and
   `--setting-sources` in `claude_args` are dropped for it.
 - Its permission questions are the same Chat cards, answered by the person
@@ -537,10 +744,10 @@ permission than the person's own conversations:
   would answer the card), and so is a delegated turn for a conversation the
   person already started, before anything of the conversation changes.
 - What is typed into it is a message: a turn whose text starts with a
-  character Claude Code reads as a command (`!` runs a shell command with no
-  permission question, `/` a command or skill, `&` a background task, `#` a
-  memory entry before 2.0.70), or that holds a control character (the
-  terminal reads it as a key), is refused, and a message that reaches the
+  character Claude Code reads as a command, behind one nobody sees or not (`!`
+  runs a shell command with no permission question, `/` a command or skill,
+  `&` a background task, `#` a memory entry before 2.0.70), or that holds a
+  control character (the terminal reads it as a key), is refused, and a message that reaches the
   terminal anyway (a retry's) fails the turn instead of being typed. A
   person who needs one of those types it in the terminal.
 - It starts only in the folder the harness checked: the harness passes it
@@ -550,6 +757,116 @@ permission than the person's own conversations:
 The description declares `capabilities.delegation: true` for this: the
 harness starts a sub-agent only in a harness that declares it (and
 `permissions`), so an older worker is never handed one.
+
+### Messages from other sessions
+
+Claude Code sessions of the same computer can write to each other
+(`SendMessage`). When the two have different permission modes, Claude Code
+holds the message and asks in the receiver's terminal, "Held message from
+another session". The worker asks in the Chat instead, on a `cc_msg_` card
+whose request carries `held_message` (held-messages contract §1): who sent
+it, the text, and Deliver, Always deliver in this conversation, Always deliver
+in every conversation, Decline.
+
+- **The sender** is the session whose `sessions/<pid>.json`, in any Claude
+  Code folder the worker knows, names the process Claude Code verified, its
+  socket and its start time. It gets its iii conversation's title and link
+  when the daemon's own list (`daemon/roster.json`) names that process for
+  the conversation (`replPid`): any process of the same user can write a
+  session file, and `claude agents` repeats what it says. When the list names
+  another live process, the sender is `where: unknown`. When it says neither
+  (the list is not there or cannot be read, or the session was stopped and
+  goes on in a terminal), the sender is a session of this computer, by the
+  name Claude Code gives it and with no conversation. Any other sender is
+  `where: unknown` too (its process ended, it is not of this computer, or two
+  processes say they are the same session), and "in this conversation" is not
+  offered for it.
+- **The text** is whole (`complete`) when the dialog draws all of it, or when
+  exactly one text the sender sent within 2 seconds of the hold has the
+  dialog's characters, lines and start of each line. Else the card has the
+  dialog's own lines.
+- **Hidden characters** (zero-width, bidi controls, tags, control characters)
+  are marked where they are, `⟦3 hidden characters⟧`, on the card and in the
+  conversation, and counted in `hidden_chars`: Claude reads them and nobody
+  sees them. An emoji's own joiners and selectors, the tags of the three flags
+  that have them, and the joiners of the scripts that use them stay. When only
+  the dialog's own lines are known, what it left out cannot be counted.
+- **The answer** is given in the dialog, each key from a screen that shows
+  that message whole, and is `applied` once the transcript says what became
+  of it: `delivered`, `declined`, or `dropped` when Claude Code dropped a
+  message the person let through (it repeats the one before it, or too many
+  came at once). An answer that could not be given is `failed`, and Try again
+  gives it (`claude-code::permissions::retry-relay`), never pressing Enter
+  twice. How it went is kept until the harness has it, over a restart too:
+  Try again then sends that, and presses nothing. It says "Always deliver"
+  only where that stands, and "Deliver" of a message that was only delivered.
+  A dialog answered in the
+  terminal, or out of time (`expired`), withdraws the card.
+- **Claude goes on** while the card waits, and so does its turn. A Stop
+  meanwhile leaves the message: Escape would decline it. Claude is stopped at
+  its next tool call instead, by the PreToolUse gate, or as soon as the message
+  is answered. The Stop is for the turn of Claude Code's own that ran then,
+  known by the `prompt_id` its hooks carry: the next prompt it reads, the
+  delivered message included, is not stopped. It is owed until Escape is
+  pressed, over a restart too; while the worker is down nothing refuses a call.
+  A message the person sends waits until the card is answered, and the card
+  opens again below it. It answers the card only when all it says is
+  `Message: ` and a choice, as `Message: Decline`: a bare "Decline" is a
+  message for Claude.
+- **What Claude read** is in the conversation: one entry per message, held
+  first or not, with `origin.peer_message` (who sent it, and `how`: `person`,
+  `rule`, `setting` or `direct`), once across restarts. A sub-agent's report
+  to the main agent is none. An entry the Chat did not take goes again, and
+  those of later messages wait behind it: for as long as the Chat is out of
+  reach, and for 100 rounds where it answers with an error.
+- **"In this conversation"** is a rule of the conversation's ledger, of kind
+  `peer_messages`: it delivers what a session found on this computer sends,
+  with no card. `claude-code::permissions::remove` drops it at once.
+- **"In every conversation"** is Claude Code's own setting,
+  `crossSessionInbound: "accept"`, which `claude-code::inbox::get` and `::set`
+  (internal) read and write in the user settings of every Claude Code folder
+  the worker knows. When the accounts cannot be listed, or a file cannot be
+  read, both fail. On is written in every file or in none; off takes out every
+  `accept` it can, only those, and fails when a file may still have one, or
+  when the worker cannot save that no earlier answer turns it on again.
+  `always` is false and `value` is `accept` where some accept and some do not.
+  No other byte of a file changes; a link is written at its target. Open
+  sessions take the setting within about a second, and turning it on releases
+  what they hold. It is left out of a card where a stricter setting (the
+  project's, `--settings` in `harness.claude_args`) would override it, and
+  `locked` where managed settings decide.
+- **What is kept for later messages** (that rule, that setting) is written once
+  for an answer. A restart or Try again only delivers the message: what the
+  person took back since stays so.
+- **The deadline.** Claude Code drops a held message nobody answers in 5
+  minutes. The sessions the worker starts wait 24 hours: each start writes
+  `CLAUDE_CODE_USER_DIALOG_TIMEOUT_MS` in the conversation's settings file
+  (the worker's own environment may set another value). Where the person's or
+  the managed settings choose one, it is theirs: the same value for that
+  variable in `env` (an empty one would win over it), and empty for
+  `dialogExpiry` (`60s`, `5m`, `10m`, `never`). Claude Code reads neither from
+  a project's settings. 0 or less waits for good. The card says when a message
+  expires, except for the worker's 24 hours and what waits for good. A session
+  that still starts on the settings file all shared before waits Claude Code's 5
+  minutes. The same deadline is that of Claude Code's other dialogs of this
+  kind, as the one that asks to go on with usage credits: it waits longer too.
+
+A dialog that cannot be read whole gets the terminal card of any other
+dialog.
+
+### What only the terminal could answer
+
+Nobody should have to open Claude Code's terminal. Each time it waits on the
+person outside its hooks, the worker writes one record to
+`terminal-needs.jsonl` in its folder (`harness.state_dir`; readable by its
+owner only, the newest kept, up to 1 MiB): what Claude Code showed, its version, and
+how it ended. `answer_in` says whether the Chat had the options (`chat`) or
+the person needed the terminal (`terminal`); the second kind is also a `WARN`
+line in the log. List those to see what is left to handle:
+
+```sh
+iii call claude-code::terminal::needs --json '{"answer_in":"terminal"}'
+```
 
 ### Background shells and monitors
 
@@ -647,10 +964,109 @@ as `<id>.jsonl.diverged-<time>`. A step that fails (the old session still
 running, a copy that cannot be written) fails the turn and leaves the
 conversation where it was, to move at the next one.
 
-Claude Code is never stopped while it is busy in the session (working, or
-waiting on a question or a permission): neither a move nor another model or
-effort restarts it then. The message goes to the running session as it is,
-and the restart waits for a turn that finds it idle.
+Claude Code is never stopped while it is at work in the session: an answer
+under way, sub-agents that run, or a question or a permission waiting on the
+person (harness-hub D392). Neither a move nor another model or effort
+restarts it then. The message goes to the running session as it is, and the
+restart waits for a turn that finds it idle. Background commands and
+monitors alone never hold it: they end with the restart, and its notice
+names them. Claude Code 2.1.353 lists a session with only those left as
+`busy`; the worker reads the status its process records in
+`<folder>/sessions/<pid>.json` (`shell`) to tell the two apart, and a record
+that is missing, cannot be read or names another session counts as at work.
+A `shell` session is at work while its job (`<folder>/jobs/<id>/state.json`)
+lists a sub-agent (`local_agent` in `inFlight.kinds`), and also when that
+file is missing, cannot be read or lists no `inFlight.kinds`: only a job that
+says no sub-agent runs lets it move.
+
+A move that waits says so once in the Chat, naming the account it runs on,
+the one it goes to, and what holds it: "Still on Work: it moves to Personal
+when 1 sub-agent finishes." (or "when you answer what Claude Code asks",
+"when its answer ends"). Another choice while it waits says it again; a
+choice back to the account it runs on says "Stays on Work." and nothing
+restarts. Done, the move says "Now on Personal." and what ended with it:
+"Ended with the move: 1 background command (Wait for the review)." Claude
+Code tells the model itself, as it resumes, which commands did not finish.
+
+The conversation's metadata names the account its Claude Code runs on
+(`account_in_use`, harness-hub D390): an account id, or `global` for
+`~/.claude`. The worker writes it with `session::patch-meta` (`touch:
+false`, so the Chat's list keeps its order) each time Claude Code starts,
+moves or starts again, and when it sees Claude Code running for a
+conversation that has none yet (one from before this field, at the worker's
+start or the next turn). A write that fails (an older session-manager
+without `session::patch-meta`, one that is away) is tried again, later and
+later, up to every 10 minutes, and kept in the worker's state across
+restarts. Nothing is written for a sub-agent, nor for a conversation that
+runs in a `harness.config_dir` of its own whose folder no account owns.
+tmux that cannot name a folder's account keeps the last value written, and
+is asked again a few times while Claude Code stays in that folder. A lookup
+that ends after a later start of Claude Code, or a move, writes nothing: the
+later one's account stays.
+
+"Switch now" (harness-hub D393, `claude-code::accounts::switch-now`, which
+the harness calls; internal, denied to agents) moves a conversation at once.
+It checks the target account first, again once an earlier "Switch now"
+of the conversation is done, and again right before it stops anything
+(after a launch under way): tmux lists it (`unknown_target`), it is
+signed in (`not_signed_in`), and no switch of the global account or sign-in
+of it is under way (`busy`, retry). Right before the stop, Claude Code's
+daemon must answer and say whether it runs the session (else `failed`,
+retry, nothing stopped). The account chosen is written to the worker's
+state before anything stops (a write that fails stops nothing: `failed`,
+retry). Then it stops, in order, the answer
+under way (as the person's Stop does), the sub-agents (with Claude Code's
+own stop of background agents, ctrl+x ctrl+k twice: stopped only with
+Claude Code, they start again by themselves at the resume), and Claude Code
+with its background commands; it starts Claude Code on the account, idle,
+and answers `{state: moved | unchanged, account, stopped: {answer,
+sub_agents, commands}}`; `moved` only when Claude Code runs on the account
+then, and `unchanged` only when it runs there already (stopped there, it
+starts there, idle), or when this worker never ran the conversation: then
+nothing starts, and its first message starts Claude Code on the account, so
+`unchanged` alone does not say Claude Code runs there. Two at once make one move. A sub-agent that does not
+say it stopped (within a few seconds of the keys, or a terminal that does
+not open) stops nothing more: Claude Code is not stopped, the conversation
+stays on its account (`failed`, retry), and the answer says what stopped. A
+message to the conversation that comes during the stop starts Claude Code
+itself: `moved` once it runs on the account, else `busy` (retry). A start that keeps Claude Code where it
+was (still at work there: its stop did not take) answers `busy` (retry)
+and says the move waits for it. A stop that fails leaves the conversation
+on its account (`failed`, retry), and says what it stopped before. A start
+that fails answers `failed`: the conversation is on the account, Claude
+Code stopped, and the next message (or "Switch now" again) starts it there;
+one that fails because the account was signed out meanwhile answers
+`not_signed_in`, and the conversation stays on the account it ran on (its
+next message moves it back there first). A worker that restarts between the
+stop and the start finishes the start when it starts, and again after a
+restart during that start. While a switch runs, only what its stop causes opens no Chat
+turn: the end of the sub-agents and commands it stops (also when Claude
+Code tells it after the switch, for up to 30 s), and Claude Code's output
+once the stop typed into it (Escape, its stop of sub-agents). Anything else
+that has Claude Code go on by itself (a command that ends by itself, a
+question, output when the stop typed nothing) is kept, every reason, and
+opens one Chat turn once the switch is done.
+`claude-code::accounts::stop-holders {account, conversations}` (D394, for
+`set_default {now}`) stops only what holds a switch of the global account
+(their answer and sub-agents) in the conversations named (the ones the
+person was shown) that run on that account's folder, one conversation at a
+time after any "Switch now" of it; their Claude Code goes on and moves with
+its next message. It answers only what said it stopped (a sub-agent still
+running holds the switch still), and the later end of their background
+commands, which go on, opens its Chat turn as usual.
+
+A conversation idle on an account's folder whose sign-in moved to
+`~/.claude` (the account became the global one) gets "Not logged in" from
+Claude Code when a background command ends and Claude Code goes on by
+itself, with no end of the turn after it. The worker ends that turn at once and has it run again in
+`~/.claude` (harness-hub D396): the Chat shows no error, Claude Code there
+is typed `continue` (the command's task notification alone does not start
+it again), a notice says it was asked to continue what it was doing, and
+nothing runs twice (the refused request never left). A restart for another
+setting or a sign-in names the background commands that ended with it. The notes Claude Code writes as it resumes a session
+whose commands or sub-agents its last process left ("… before the previous
+session ended", after the task's quoted description) open no turn. A turn
+that gets "Not logged in" again after it ran again ends then.
 
 Claude Code keeps one background service per folder, so a conversation on
 an account opens in a terminal with that folder too
@@ -675,15 +1091,215 @@ one signed out, fails the turn before Claude Code starts.
 tmux (0.4.0 and later) does not switch the global account to an account
 while one of its conversations works on that account's folder: the switch
 waits for it. One that is idle stays there, and moves to `~/.claude` at its
-next message. Should Claude Code still say "Not logged in" on that folder
-(its sign-in moved to `~/.claude` while it ran: an older tmux, or a session
-that went on by itself), and tmux, asked anew, says that account is global
-and signed in on `~/.claude`, the turn fails saying so and that the next
-message continues the conversation there, instead of asking for `/login`.
-tmux is asked where the turn ends on that error (Claude Code ends it right
-after), not while the entry is read, and for at most 3 seconds; when it does
-not answer by then, Claude Code's words stand. Other sign-in errors
-("Invalid API key", a revoked token) keep Claude Code's words.
+next message.
+
+No conversation asks for `/login`. When a turn ends on one of Claude Code's
+sign-in errors ("Not logged in", "Invalid API key", a revoked OAuth token,
+any `authentication_failed`, a 401 "Invalid bearer token", "Please run
+/login"), or Claude Code did not even start on one (`claude --bg` answered
+"Not logged in · Please run /login"), and the turn was not stopped, the
+worker asks `tmux::accounts::list` anew (never a cached token, for at most
+3 seconds) where the conversation's account keeps its sign-in now: a pinned
+account's folder, or `~/.claude` when it is the global one; the global
+account's `~/.claude` for a conversation that follows it. Signed in there,
+Claude Code restarts there (moved first, as any move, when that is another
+folder) and the same turn runs again, as `harness::retry` runs one, behind
+one notice in the Chat, written once Claude Code restarted and naming the
+account it restarted on. This covers a sign-in that moved with a switch of
+the global account and a token swapped under a running Claude Code. For a
+conversation that follows the global account, the restart asks tmux again
+which account is global and that it is signed in (once more when tmux does
+not answer in time; a conversation with no account at all follows the
+global one), so a switch while the turn waited restarts it on the new
+global account (or, signed out, fails the turn saying so) and never names
+the old one; for a pinned one, it asks tmux again for that account's
+folder and sign-in. A conversation that runs
+in a `harness.config_dir` of its own (not `~/.claude`) is not restarted on
+`~/.claude`'s sign-in, which it does not read, nor in its own folder
+(a pinned account that became global meanwhile runs there, and so does
+one whose folder `harness.config_dir` names, by its path or as the same
+folder on disk): the turn
+fails, before anything stops, saying which
+folder's sign-in was refused, and to point `harness.config_dir` at a
+signed-in Claude Code folder or remove it so conversations follow Claude
+Code accounts in the iii app or the ADE.
+Nothing is ever typed into the Claude Code that refused the sign-in: the
+worker waits up to 10 seconds for its daemon to list the session idle (each
+`claude agents` bounded by what is left of them), as Claude Code 2.1.348
+lists one that refused its sign-in, its prompt under its error line ("Once
+fixed, resend your message"), once its terminal shows its prompt with no
+choice of the person's (a permission dialog, or any other dialog, holds it
+even listed idle, and so does one whose footer a hint such as "ctrl+d
+again to cancel" took, its options numbered or not (the account question's
+"❯ Go Back" is no prompt: only a prompt whose box closes under it, right
+under it or under more lines of a draft (several lines, or one a narrow
+pane wraps) when the box's frame is right over it, Claude Code's mode and
+status lines below, is; a trade-off: a draft whose `❯` is on a numbered
+line with another numbered line in the box, such as "❯ 1. Fix the login
+page" over "2. Run the tests", holds the restart as a dialog framed the
+same way does, since the two cannot be told apart, and holding is the
+safe side), or Claude Code at work (work that began after the listing):
+its running spinner over the prompt's box, its glyph at the line's
+start, or indented with one of its own glyphs (never "*") and its clock
+or "esc to interrupt" right after the "…" (a code block's "* item…" or
+"* step… (5s)" in a reply is no spinner), tips under it
+("✶ Lollygagging…", "✻ Harmonizing… (16m 46s · ↓ 110.0k tokens)"; a
+finished turn's "✻ Sautéed for 0s" is none), or "esc to interrupt" in
+the footer under the box, which a narrow pane may cut (a line of the
+transcript, or a draft, that quotes those words is neither); a terminal
+that shows nothing yet, or
+cannot be read, is looked at again; its sub-agents are counted again
+after the terminal is read: those Claude Code reported started, not one it
+is still setting up, and that wrote to their transcript within the last
+10 minutes);
+one gone (no terminal client, no session
+listed) starts again at once. One listed waiting restarts all the same when its terminal shows it
+waits only on its sign-in (a dialog titled with its "Select login method"
+choice, the question about the account a session belongs to, or its
+prompt under its sign-in error line), as long as its daemon still
+lists it so when the restart is decided, under the launch's lock. One that
+waits on a permission prompt (its row says `"permission prompt"`, or its
+terminal shows one), or on any other choice of the person's, is at work. The
+launch looks again while those 10 seconds last (each listing, and the
+check that the session still runs, bounded by what is left of them), so a
+Claude Code still ending the refused turn as it looks is not taken for one
+at work; a session the daemon does not list is not taken for an idle one,
+and nothing read after the 10 seconds restarts anything.
+One still at work at the end (a running sub-agent, a turn of its own, back
+at work after its dialog, a permission prompt) is never cut: the turn
+fails, retryable, saying so
+("…could not restart on the account's sign-in yet: retry this conversation
+once it finishes."); one its daemon did not answer about in time (with
+nothing seen at work before), or did not list, fails saying that ("…Claude Code's background service did not
+say in time what this conversation's session is doing (it did not answer,
+or did not list the session)…: retry this conversation."), and one that
+could not be stopped says so (`claude stop` given only what is left of
+the 10 seconds, not its 30 seconds under the launch's lock: given up then,
+the session may still stop, or not; and its daemon asked whether it ended
+only within what is left of them, not for minutes); one listed idle whose
+terminal never showed
+in time what it does (nothing drawn, or no client attached) says that
+("…its terminal did not show in time what this conversation's session is
+doing…: retry this conversation."). A Stop meanwhile, even one that comes
+just before the restart, while tmux is asked (for the account, or for its
+folder at the start of any turn, the one after a trust card included,
+whether tmux answers or not), while the launch waits for another of the
+conversation's, while Claude Code's daemon is asked (by the restart:
+whether the session is idle yet, whether it runs, what it does, whether
+it ended; by any launch: whether the session runs) or its terminal is
+read, while Claude Code stops (for the restart, or for any turn's:
+another model, another folder) or while the restart moves the
+conversation to its account's folder, ends the turn cancelled at once
+(not after the Stop's 8-second grace; each of those steps still runs to
+its end, and one that fails after the Stop does not fail the turn) and
+starts nothing. The session is left as those steps left it: running when
+the Stop came before Claude Code was stopped, or when its `claude stop`
+failed; stopped once that stop went through, and the next turn starts
+Claude Code again as any. A Stop after the daemon forgot the stopped
+session (`claude rm`, to change its permission flags) leaves no Claude Code
+running and no daemon keeping its old options: the next message starts it
+with every flag (`launch.version` 0, above); nothing waits on the old
+options after a Stop. The turn is checked again before anything of
+the session changes, right before the conversation moves (last, after
+tmux said where the account's sign-in is) and right before Claude Code
+starts. Where a pinned account runs is asked of tmux only then, under
+the launch's lock and within the 10 seconds, never with tmux's ordinary
+15-second question before it; a daemon's answer read after the 10
+seconds, while the restart waits for Claude Code to be idle, decides
+nothing (the last one in time stands). A
+restart with no session to stop that gets to Claude Code's start only
+after the 10 seconds (another launch of the conversation, or tmux, held
+it) starts nothing ("…it could not start again within the wait that
+follows the error…: retry this conversation."), and so does one whose
+launch gets to the restart only after them (tmux not asked then) or
+whose question to tmux about the account gets no answer within them
+(tmux not asked once more after them). A restart that moves the
+conversation to its account's folder (a pinned account no longer the
+global one: from `~/.claude` to its own folder; a conversation that
+follows the global account: into `~/.claude`) first has the old folder's
+daemon say that the session ended, within what is left of the 10
+seconds (no answer, or still listed, and it holds, nothing moved); a Stop
+or a limit that comes once it moved leaves it in that folder, its
+account's, where its next turn runs. A pinned account that is the global
+one restarts in `~/.claude`, the conversation moved there from the
+account's own folder when it ran there (making an account the global one
+takes its sign-in out of that folder); one that is not restarts in its
+own folder, moved there from `~/.claude` when it ran there. Its sign-in
+must stay where the turn's end found it: found elsewhere by the launch
+(the account made global since, or another account made global), the
+turn fails before anything changes, the conversation left where it ran
+("…while Claude Code was restarting on it the account became the global
+one or stopped being it, so Claude Code did not restart on it: retry
+this conversation."; the next message finds the account where it is
+then). tmux is asked again right before the conversation moves (after
+the old folder's daemon said the session ended) and right before the
+start, for either folder, within what is left of the 10 seconds and only
+within them (no answer by then, or one after them, and it holds as
+late): the sign-in elsewhere by then holds it the same way, the
+conversation left where it ran when the change came before the move.
+Those answers are what holds: a switch tmux makes during the move leaves
+the conversation copied into the folder it moved to (a move copies, it
+never deletes), and its next turn moves it to where its account's
+sign-in is then; one after the last answer, before Claude Code reads the
+folder's sign-in, is not seen, as at the start of any turn (the stream
+proxy still decides each Messages API request's sign-in by the
+conversation's account). A new message
+meanwhile ends it failed ("…a new message came before this turn ran again:
+the new message runs instead.") and runs; a message sent into the turn
+meanwhile waits in the harness's queue. A usage limit or an account
+failure the proxy saw while tmux was asked, at the turn's end or at the
+restart, ends the turn on it instead, and nothing restarts. An account
+with no folder fails only the turn that asked for it, never one that
+replaced it meanwhile, and the account question Claude Code asks after a
+turn's message, or while a launch waits for the turn's prompt, is settled
+for that turn only: once another replaced it (before its folder is
+asked, or while it is), nothing is recorded, typed or stopped for it. A launch is its turn's, with that
+turn's model, effort and permission mode (the turn's own, or the one that
+answered a trust card): a turn replaced before its launch began, or while
+the folder was trusted, starts nothing with its settings; nor does a
+trust card answered on the card (no turn runs then) once a message's turn
+runs, nor one whose answer comes while a turn with a message of its own
+runs: that turn starts Claude Code with its own. An agent's sub-agent's
+trust card, answered on the card while the turn that asked runs on,
+starts Claude Code for that turn.
+The worker's words for a turn that does not run again (it held, or its
+account has no sign-in, found at the turn's end or at the restart) stay
+as written, with their reason and what to do, whatever the account's
+name quotes: an account named "Invalid API Key Lab" does not make them a
+sign-in error to be worded again.
+Once per turn: a second sign-in error, or an account with no sign-in there,
+fails the turn (`llm.generation_failed`, retryable) saying where to sign
+the account in: "The Claude Code account Work is signed out. Sign it in
+from Claude Code accounts in the iii app or the ADE, then retry this
+conversation." (the global account's words say it is the global one, "The
+global Claude Code account (default) is signed out…", an account named
+"Claude Code" going by its id; with tmux not answering, or not running on
+the engine, that the accounts couldn't be checked and why). A pinned
+account tmux no longer lists fails as any account that is gone does
+(`harness.unknown_account`, not retryable as it is): "There is no Claude
+Code account "…". Choose another account, then try again." Claude Code's
+own words never reach the Chat, the harness or an agent: not the turn's
+report or row, and, where they appear in Claude Code's own phrasing (a
+"/login" suggestion, "Not logged in ·", "Invalid API key ·", "OAuth token
+revoked ·"), not a notice, a command's output, a wake or any text of an
+`Agent` sub-agent's failed result. An `Agent` sub-agent's result keeps
+every line but Claude Code's own sign-in error lines: one of its errors
+opens the line, or follows a label that ends in ": " ("Not logged in ·",
+"Invalid API key ·", "OAuth token revoked ·", "Login expired ·", "Please
+run /login · API Error: 401 …", "Failed to authenticate. API Error: 401
+…", a 401 "API Error" about the sign-in, "Agent terminated early … error
+type authentication_failed"). In a failed one (`is_error`, as Claude Code
+2.1.348 ends a foreground sub-agent whose sign-in failed: "Agent
+terminated early due to an API error: Failed to authenticate. API Error:
+401 …") each such line says its sign-in was refused, and what it did
+before stays; otherwise each such line is left out with a line that says
+so and claims nothing failed. A run of such lines says it once, and every
+line keeps its ending. A
+line that only mentions "/login" (a page, a route, "Step 2 · Please run
+/login first") stays. Other text that names a sign-in ("gh: not logged in (HTTP
+500)" from a background task) stays as it is. An iii agent's sub-agent
+gets the same; the agent retries it, once its account is signed in, with a
+`harness::spawn` into the same `session_id`.
 
 When an account reaches its usage limit (a 429 the subscription backend
 rejected), the turn fails with `llm.usage_limit` and the account, and the
@@ -711,10 +1327,11 @@ harness:
   claude: ~/.local/bin/claude
   claude_args: []          # e.g. ["--permission-mode", "manual"] (background sessions start in auto); a --dangerously-skip-permissions here applies whatever the Chat's setting says
   config_dir: ~/.claude    # Claude Code's folder for the global account; when set, also passed as CLAUDE_CONFIG_DIR
-  state_dir: ~/.local/state/provider-claude-code
+  state_dir: ~/.local/state/provider-claude-code  # one running worker per folder: a worker on a second engine needs its own state_dir and proxy_port
   stream: true             # false: the transcript only, no proxy (a conversation pinned to another account fails)
   proxy_port: 47392
   compact: true            # false: the harness refuses the Chat's /compact (/claude-compact still works)
+  iii_cli: true            # false: sessions get no III_URL and no note on calling iii functions (iii functions, above)
   permissions:
     others_content_patterns: [comment, message, mail, inbox, chat, issue, ticket, thread, channel, review]
                            # MCP tool name parts that read other people's words (others_content)
@@ -729,10 +1346,11 @@ capability away, and the harness then refuses `/compact` with
 either way.
 
 The harness leaves the person's Claude Code settings untouched: each
-background session starts with `--settings <state_dir>/claude-settings.json`,
+background session starts with `--settings <state_dir>/claude-settings/<session id>.json`,
 which Claude Code merges with them, carrying the hooks for the cards and for
 a background task the person stopped (UserPromptSubmit, 10 s, never held
-through a restart), and the proxy's environment. On Windows the worker is the provider alone.
+through a restart), the proxy's environment, `III_URL` and the conversation's
+ids. On Windows the worker is the provider alone.
 
 ## Running
 
@@ -774,16 +1392,16 @@ Regenerate the wire-schema goldens with `UPDATE_GOLDENS=1 cargo test`.
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `not configured: sign in with Claude Code …` | no vault credential and no local `claude` credential (`~/.claude/.credentials.json`, or the Keychain on macOS) | run the `oauth-claude-code` sign-in, or `claude` (login) |
+| `not configured: sign a Claude Code account in …` | no tmux worker holding the accounts, no vault credential and no local Claude Code credential (`~/.claude/.credentials.json`, or the Keychain on macOS) | run the tmux worker and sign an account in from Claude Code accounts in the iii app or the ADE, or run the `oauth-claude-code` sign-in |
 | local fallback is used on each request | `auth-credentials` vault not running | start the vault for shared/refreshing credentials, or keep relying on the local `claude` credential fallback |
 | `requires a Claude Pro/Max OAuth login … API keys belong on provider-anthropic` | credential is an API key | this provider is OAuth-only; use `provider-anthropic` for keys |
-| `Your Claude Code sign-in has expired …` | the local `claude` token expired and no refresh worker is registered | run `claude` once to refresh it, or register the `oauth-claude-code` refresh flow |
-| `The Claude Code account "…" is not signed in …` / `… has expired and could not be renewed …` | the tmux worker holds the accounts and that one has no usable sign-in | sign in to that account again through the tmux worker |
+| `Your Claude Code sign-in has expired …` | the sign-in read without the tmux worker (the vault, or `~/.claude`) expired and no refresh worker is registered | sign the account in again from Claude Code accounts in the iii app or the ADE (they need the tmux worker on this engine), or register the `oauth-claude-code` refresh flow |
+| `The Claude Code account "…" is not signed in …` / `… has expired and could not be renewed …` | the tmux worker holds the accounts and that one has no usable sign-in | sign in to that account again from Claude Code accounts in the iii app or the ADE |
 | `The Claude Code account "…" is busy renewing its sign-in …` | tmux was renewing that account's token | nothing: the router retries; send again if it gave up |
 | `This Claude Code account has reached its usage limit.` | the account's five-hour or weekly subscription limit (`error_details.usage_limit`) | wait for `resets_at_ms`, or switch the turn to another account |
 | `The Claude Code accounts could not be read (the tmux worker that holds the account "…" is not running) …` | a turn pinned to an account, with the tmux worker stopped (or its function list unreadable) | start the tmux worker; the router retries meanwhile |
 | the vault is never consulted | the tmux worker registers `tmux::accounts::credential`, so it holds the accounts | expected while the tmux worker runs; without it the provider is back on the vault / `~/.claude` path within 30 s |
-| `Claude Code rejected the current sign-in …` | Anthropic answered 401: the token was revoked, replaced, or is corrupted | run `claude` and `/login` again |
+| `Claude Code rejected the current sign-in …` | Anthropic answered 401 on the sign-in read without the tmux worker: the token was revoked, replaced, or is corrupted | sign the account in again from Claude Code accounts in the iii app or the ADE (they need the tmux worker on this engine) |
 | `Anthropic refused this request for the current Claude Code sign-in …` | Anthropic answered 403: the token is valid but not allowed this request | signing in again does not help; check the reason in parentheses, such as the plan's access to the model |
 | catalog shows only the curated fallback models | `GET /v1/models` refused the OAuth bearer (403), or returned nothing | expected — streaming still works, and the live list returns once the endpoint accepts the token |
 | upstream 401 despite a valid token | the request no longer resembles Claude Code | keep the identity system block first and the `anthropic-beta: oauth-2025-04-20` header; a future backend change may require a `user-agent` compat header |
@@ -791,13 +1409,16 @@ Regenerate the wire-schema goldens with `UPDATE_GOLDENS=1 cargo test`.
 | the `claude-code` harness is `install` | no `claude` at `harness.claude`, or one without background sessions | install or update Claude Code, or set `harness.claude` |
 | a `claude-code` turn fails with `Claude Code refuses --dangerously-skip-permissions when it runs as root …` (`harness.skip_permissions_refused`) | Skip permission prompts is on for the conversation, and the worker runs as root | turn it off, or set the project's permission prompts to Ask; in a container, run the worker with `IS_SANDBOX=1` |
 | a `claude-code` turn fails with `Claude Code's settings turn bypass mode off (… sets permissions.disableBypassPermissionsMode) …` | a settings file Claude Code reads there turns bypass mode off: it would ignore the flag | remove that setting, or set the project's permission prompts to Ask |
-| a `claude-code` turn fails with `Claude Code refused --dangerously-skip-permissions, which harness.claude_args add: …` | `harness.claude_args` hold the flag, and Claude Code's Bypass Permissions warning was never accepted in that folder (or it runs as root) | run the command the message gives in a terminal once and choose "Yes, I accept", or remove the flag from `claude_args` |
-| a `claude-code` turn fails with `Claude Code kept showing its Bypass Permissions warning …` | the warning came back after "Yes, I accept" was chosen twice in the session's terminal | open the terminal with the `claude attach` command the message gives, answer it there, and send the message again |
+| a `claude-code` turn fails with `Claude Code refused --dangerously-skip-permissions, which harness.claude_args add: …` | `harness.claude_args` hold the flag, and Claude Code's Bypass Permissions warning was never accepted in that folder (or it runs as root) | turn Skip permission prompts on for the project or on the Claude Code screen (the worker then accepts the warning), or remove the flag from `claude_args` |
+| a `claude-code` turn fails with `Claude Code kept showing its Bypass Permissions warning …` | the warning came back after "Yes, I accept" was chosen twice in the session's terminal | send the message again, or turn Skip permission prompts off |
 | the worker logs `the background session is left in the daemon's list: claude rm could delete what it holds`, and a restart continues the conversation under a new id | the session entered a git worktree of its own (EnterWorktree), ran in another folder, or something about it could not be read (the daemon's listing, its job record, its transcript): `claude rm` could delete that worktree, so the worker leaves the stopped session listed | nothing to do; to clear the list, check the worktree its job names (`<folder>/jobs/<id>/state.json`, `worktreePath`), then run `env CLAUDE_CONFIG_DIR=<folder> claude agents --all` and `env CLAUDE_CONFIG_DIR=<folder> claude rm <id>` by hand (`<folder>`: `~/.claude` or the account's folder named in the log); `claude rm` also deletes that worktree when it is clean |
 | the Chat says "Claude Code is still working in the background; the new settings apply when it finishes." | a setting changed (skip permission prompts, account, model, effort) while Claude Code works, waits on a question or a dialog, or runs a sub-agent: the restart waits | answer what it waits on (in the Chat, or in its terminal with `claude attach <id>`); the next message after it is idle restarts it. A sub-agent quiet for 10 minutes stops holding it |
 | a `claude-code` conversation fails with `The folder was not trusted.` | the folder-trust card was refused or dismissed | send again and choose **Trust** on the card |
 | a `claude-code` turn fails with `The Claude Code account for this turn could not be decided.` | the harness asked tmux (or the projects) twice for the turn's account, with no answer | start the tmux worker, then try again |
-| a conversation pinned to an account fails with `The Claude Code account "…" is not signed in …` (or another account error) | tmux has no sign-in for that account (when the turn started, or when Claude Code sent a request) | sign in to the account again through the tmux worker, then try again |
+| a conversation pinned to an account fails with `The Claude Code account "…" is not signed in …` (or `The sign-in of the Claude Code account "…" has expired …`) | tmux has no sign-in for that account (when the turn started, or when Claude Code sent a request) | sign in to the account again from Claude Code accounts in the iii app or the ADE, then try again |
+| a conversation pinned to an account fails with `There is no Claude Code account "…". Choose another account …` (`harness.unknown_account`) | tmux no longer lists the account (it was removed) | choose an account that exists for the conversation or its project, then try again; there is nothing to sign in |
+| a turn fails with `The Claude Code account … is signed out …` or `Claude Code refused the sign-in of the Claude Code account … again …` | Claude Code refused its sign-in, and the account has none where it runs (or refused it again after a restart on it) | sign the account in from Claude Code accounts in the iii app or the ADE, then retry the conversation |
+| a turn fails with `Claude Code refused the sign-in in …, the folder the worker's harness.config_dir names …` | `harness.config_dir` names a folder of its own, where the conversations on the global account run; its sign-in is not one of tmux's accounts, and Claude Code refused it | point `harness.config_dir` at a signed-in Claude Code folder, or remove it so conversations follow Claude Code accounts in the iii app or the ADE, then retry |
 | a conversation pinned to an account fails with `The stream proxy that signs requests for the Claude Code account "…" is …` | the stream proxy is off (`harness.stream: false`) or could not start (its port taken, say; the log says `stream proxy off`): without it nothing would keep the account's requests on it while its folder does not hold it | turn the stream back on, or free `harness.proxy_port`, then restart the worker |
 | a file `<id>.jsonl.diverged-<time>` beside a conversation in a Claude Code account's folder | the conversation moved there while that folder had a copy of it that went another way (a `claude --resume` there, or an older worker); the Chat's copy took its place | nothing to do; it holds the other copy whole, to read or delete |
 | a conversation that changed account fails with `… could not be moved out of …` | Claude Code still ran its background session in the old folder after it was stopped, or could not list it | try again; the conversation stays where it was until it moves |

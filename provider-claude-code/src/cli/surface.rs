@@ -99,8 +99,21 @@ pub const PERMISSIONS_LIST_DESC: &str = "Internal: the permission rules that app
      ends; state active | removing), local (This project · this machine: \
      .claude/settings.local.json), team (.claude/settings.json, read-only) and global (the \
      conversation's Claude Code folder's settings.json, read-only). Each rule: { id, text, \
-     plain, behavior: allow | deny | ask, state?, by?, at_ms?, outside_app? }. Also mode (the \
+     plain, behavior: allow | deny | ask, state?, by?, at_ms?, outside_app?, kind? \
+     (peer_messages: other conversations' messages, held-messages §3) }. Also mode (the \
      conversation's Claude Code permission mode) and directories (its added folders).";
+
+pub const PERMISSIONS_CHECK_ID: &str = "claude-code::permissions::check";
+pub const PERMISSIONS_CHECK_DESC: &str = "Internal, read-only: whether a claude-code conversation \
+     could make a call now without asking (chat-harnesses H38), for the iii side chat that consults \
+     it. { session_id, tool: Bash | Read | Grep | Glob | Edit | WebFetch, input: Bash { argv: the \
+     words the program gets, cwd? }, Read, Grep, Glob and Edit { file_path }, WebFetch { url }, \
+     allow?: rules the person gave that side chat } answers { decision: allow | deny | ask, reads: \
+     it changes nothing, reason?, card?: the permission object of a card (ask), rule?: the rule \
+     that would allow this call alone from now on (ask), leaves_out?: files and folders (`…/`) a \
+     Grep must leave out, runs?: the words a Bash must run in place of its own }. In Claude Code's \
+     order (deny, ask, allow, mode); what it cannot tell, a hook's answer or the auto mode's \
+     classifier, is ask.";
 
 pub const PERMISSIONS_REMOVE_ID: &str = "claude-code::permissions::remove";
 pub const PERMISSIONS_REMOVE_DESC: &str = "Internal: removes a permission rule that \
@@ -118,11 +131,187 @@ pub const PERMISSIONS_RETRY_RELAY_DESC: &str = "Internal: gives a permission car
      state: applied | failed }; the card's relay state follows through harness::ask::relay. \
      Error not_found when no answer to that card waits to be given.";
 
+pub const INBOX_GET_ID: &str = "claude-code::inbox::get";
+pub const INBOX_GET_DESC: &str = "Internal: whether what other Claude Code sessions send reaches \
+     Claude without the person's review (held-messages §4), in every conversation of this \
+     computer: Claude Code's own crossSessionInbound setting, read in the user settings of every \
+     Claude Code folder known here (the main one and each account's). Answers { v, always: all \
+     of them accept, value: accept | hold | refuse | null (accept with always false: some \
+     accept and some do not), locked: null | { text } (the organization's settings decide) }. \
+     Error invocation_failed when one of the files cannot be read.";
+
+pub const INBOX_SET_ID: &str = "claude-code::inbox::set";
+pub const INBOX_SET_DESC: &str = "Internal: turns claude-code::inbox::get's always on (writes \
+     accept in each of those files, or in none when one cannot be written; Claude Code delivers \
+     what it holds at once) or off (removes the key where it is accept; a hold or refuse the \
+     person wrote stays). Every other byte of a file stays, and a link is written at its target. \
+     Answers the state read back. Errors: locked, and invocation_failed when a file could not be \
+     read or written (after off, that one may still accept).";
+
+pub const TERMINAL_NEEDS_ID: &str = "claude-code::terminal::needs";
+pub const TERMINAL_NEEDS_DESC: &str = "Internal: each time Claude Code waited on the person \
+     outside its hooks, newest first: what it showed, the Claude Code version, whether the Chat \
+     could answer it (answer_in: chat, a card with the dialog's options | terminal) and how it \
+     ended. answer_in: terminal lists the cases that sent the person to Claude Code's terminal, \
+     for the worker to learn. total counts the ones that fit; file holds them all, one JSON \
+     object a line (a later line of the same id replaces it).";
+
+pub const SWITCH_NOW_ID: &str = "claude-code::accounts::switch-now";
+pub const SWITCH_NOW_DESC: &str = "Internal: \"Switch now\" for one claude-code conversation \
+     (harness-hub D393), which the harness calls: moves its Claude Code to the chosen account \
+     at once instead of with the next message that finds it idle. The target account (account, \
+     as a turn names it; default: the last turn's) is checked first: tmux lists it \
+     (unknown_target), signed in (not_signed_in), with no switch of the global account or \
+     sign-in of it under way (busy). Only then does it stop the answer under way (ended as \
+     the person's Stop ends it), its sub-agents (Claude Code's own stop of background agents) \
+     and the background commands and monitors that end with Claude Code, and starts Claude \
+     Code on that account, idle: the conversation goes on with the person's next message, and \
+     its metadata.account_in_use says the account. Answers { state: moved | unchanged, \
+     account (an account id, or global for the default account's place), stopped: { answer, \
+     sub_agents, commands } }; unchanged when it already runs there. Errors are one JSON \
+     object { code, message, retry? }: those above, and failed (nothing moved; or Claude Code \
+     stopped and did not start on the account: the message says so, and the person's next \
+     message starts it there). Two at once make one move; the second gets the first's answer.";
+
+pub const STOP_HOLDERS_ID: &str = "claude-code::accounts::stop-holders";
+pub const STOP_HOLDERS_DESC: &str = "Internal: for a switch of the global account that waits \
+     (harness-hub D394), which the harness calls with set_default's now: in this worker's \
+     conversations named in conversations (the ones the person was shown) whose Claude Code \
+     runs in the account's folder, stops what holds the switch (the answer under way, as the \
+     person's Stop ends it, and sub-agents); their Claude Code \
+     and its background commands go on, and each moves with its next message. Never anything \
+     this worker does not run. Answers { conversations: [{ session_id, stopped: { answer, \
+     sub_agents, commands: 0 } }] } for the conversations it stopped something in.";
+
+/// What "Switch now" stopped (D393).
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Stopped {
+    /// The answer under way was stopped.
+    pub answer: bool,
+    /// Sub-agents stopped.
+    pub sub_agents: u32,
+    /// Background commands and monitors that ended with Claude Code.
+    pub commands: u32,
+}
+
+/// `claude-code::accounts::switch-now`'s request.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SwitchNowRequest {
+    /// The conversation's iii session.
+    pub session_id: String,
+    /// The account it is to run on, as a turn names it (`{ id, source }`);
+    /// default: the one its last turn named.
+    #[serde(default)]
+    pub account: Option<SessAccount>,
+}
+
+/// `claude-code::accounts::switch-now`'s answer.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SwitchNowAnswer {
+    /// moved | unchanged
+    pub state: String,
+    /// The account in use now: an account id, or `global`.
+    pub account: Option<String>,
+    pub stopped: Stopped,
+}
+
+/// `claude-code::accounts::stop-holders`' request.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StopHoldersRequest {
+    /// The account becoming global: its folder's conversations.
+    pub account: String,
+    /// The conversations (session ids) the person was shown as holding the
+    /// switch: only these are stopped.
+    pub conversations: Vec<String>,
+}
+
+/// One conversation `stop-holders` stopped something in.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct StoppedIn {
+    pub session_id: String,
+    pub stopped: Stopped,
+}
+
+/// `claude-code::accounts::stop-holders`' answer.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct StopHoldersAnswer {
+    pub conversations: Vec<StoppedIn>,
+}
+
+/// `claude-code::terminal::needs`'s request.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct NeedsRequest {
+    /// Only this conversation's (its iii session).
+    pub session_id: Option<String>,
+    /// Only these: chat | terminal.
+    pub answer_in: Option<String>,
+    /// At most this many (default 50).
+    pub limit: Option<u32>,
+}
+
+/// `claude-code::terminal::needs`'s answer.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct NeedsAnswer {
+    pub needs: Vec<crate::cli::needs::Need>,
+    pub total: u32,
+    pub file: String,
+}
+
+/// `claude-code::inbox::set`'s request.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct InboxSetRequest {
+    /// Messages from other conversations reach Claude without the person's
+    /// review.
+    pub always: bool,
+}
+
+/// The answer of `claude-code::inbox::*`, for the schemas the functions
+/// register (built as JSON by `inbox.rs`).
+pub mod inbox_shape {
+    #![allow(dead_code)]
+
+    use schemars::JsonSchema;
+
+    #[derive(JsonSchema)]
+    pub struct Locked {
+        /// Why it cannot change, for the person.
+        pub text: String,
+    }
+
+    #[derive(JsonSchema)]
+    pub struct InboxAnswer {
+        /// 1
+        pub v: u32,
+        pub always: bool,
+        /// accept | hold | refuse
+        pub value: Option<String>,
+        pub locked: Option<Locked>,
+    }
+}
+
 /// `claude-code::permissions::list`'s request.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct PermissionsListRequest {
     /// The conversation's iii session (a sub-agent's names its parent's rules).
     pub session_id: String,
+}
+
+/// `claude-code::permissions::check`'s request.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PermissionsCheckRequest {
+    /// The conversation's iii session.
+    pub session_id: String,
+    /// Bash | Read | Grep | Glob | Edit | WebFetch
+    pub tool: String,
+    /// The tool's input: `{ argv, cwd? }` (the words the program gets, with
+    /// no shell between), `{ file_path }` or `{ url }` (a plain GET that
+    /// follows no redirect).
+    pub input: Value,
+    /// Rules the person gave the asker, beside the conversation's
+    /// (`Bash(npm test)`).
+    #[serde(default)]
+    pub allow: Vec<String>,
 }
 
 /// `claude-code::permissions::remove`'s request.
@@ -162,6 +351,10 @@ pub mod permissions_shape {
         pub at_ms: Option<u64>,
         /// A local rule the Chat did not add.
         pub outside_app: Option<bool>,
+        /// A conversation rule that is no permission: peer_messages (what
+        /// other conversations of this computer send is delivered without
+        /// the person's review; removed at once).
+        pub kind: Option<String>,
     }
 
     #[derive(JsonSchema)]
@@ -183,6 +376,26 @@ pub mod permissions_shape {
         /// default | acceptEdits | plan | auto | bypassPermissions
         pub mode: String,
         pub directories: Vec<String>,
+    }
+
+    #[derive(JsonSchema)]
+    pub struct CheckAnswer {
+        /// allow | deny | ask
+        pub decision: String,
+        /// It changes nothing.
+        pub reads: bool,
+        /// Why not allow.
+        pub reason: Option<String>,
+        /// ask: the permission object of a card.
+        pub card: Option<serde_json::Value>,
+        /// ask: the rule that would allow this call alone from now on.
+        pub rule: Option<String>,
+        /// Grep: files and folders (`…/`) under the folder that the
+        /// conversation may not read. The search runs only without them.
+        pub leaves_out: Option<Vec<String>>,
+        /// Bash: the words that must run in place of its own: the same
+        /// command, with what it would read or run besides turned off.
+        pub runs: Option<Vec<String>>,
     }
 
     #[derive(JsonSchema)]
@@ -250,6 +463,10 @@ pub struct Capabilities {
     /// person's own conversations (`cli/delegated.rs`). The harness starts a
     /// sub-agent only in a harness that declares it.
     pub delegation: bool,
+    /// Its conversations have side chats, iii sessions that may do what the
+    /// conversation may (`claude-code::permissions::check`, chat-harnesses
+    /// H34, H38).
+    pub side_chats: bool,
 }
 
 /// One Chat turn, as the harness hands it over.
@@ -412,6 +629,12 @@ pub struct SessionRow {
     /// `env CLAUDE_CONFIG_DIR=<folder>` when it runs in a Claude Code
     /// account's folder (or the harness's `config_dir`).
     pub attach: Option<String>,
+    /// Its sub-agents that run now (harness-hub D395: what "Switch now"
+    /// would stop).
+    pub sub_agents: u32,
+    /// Its background shells and monitors that run now (D395: they end
+    /// with a move).
+    pub commands: u32,
 }
 
 /// `claude-code::background::list`'s request.
@@ -699,6 +922,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
             PERMISSIONS_LIST_ID,
             PERMISSIONS_LIST_DESC,
         ),
+        spec::<PermissionsCheckRequest, permissions_shape::CheckAnswer>(
+            PERMISSIONS_CHECK_ID,
+            PERMISSIONS_CHECK_DESC,
+        ),
         spec::<PermissionsRemoveRequest, permissions_shape::RemoveAnswer>(
             PERMISSIONS_REMOVE_ID,
             PERMISSIONS_REMOVE_DESC,
@@ -707,6 +934,11 @@ pub fn catalog() -> Vec<FunctionSpec> {
             PERMISSIONS_RETRY_RELAY_ID,
             PERMISSIONS_RETRY_RELAY_DESC,
         ),
+        spec::<NoInput, inbox_shape::InboxAnswer>(INBOX_GET_ID, INBOX_GET_DESC),
+        spec::<InboxSetRequest, inbox_shape::InboxAnswer>(INBOX_SET_ID, INBOX_SET_DESC),
+        spec::<NeedsRequest, NeedsAnswer>(TERMINAL_NEEDS_ID, TERMINAL_NEEDS_DESC),
+        spec::<SwitchNowRequest, SwitchNowAnswer>(SWITCH_NOW_ID, SWITCH_NOW_DESC),
+        spec::<StopHoldersRequest, StopHoldersAnswer>(STOP_HOLDERS_ID, STOP_HOLDERS_DESC),
     ]
 }
 

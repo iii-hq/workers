@@ -1,3 +1,5 @@
+import { formatDateTime } from '@iii-dev/console-ui/format'
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { ChevronRight, EyeOff } from '@iii-workers/icons'
 import type { TraceListItem } from '../hooks/useTraceData'
 import { getWorkerColor } from '../lib/traceColors'
@@ -9,11 +11,15 @@ function formatTime(timestamp: number): string {
   const ms = timestamp > 4_102_444_800_000 ? timestamp / 1_000_000 : timestamp
   const date = new Date(ms)
   if (Number.isNaN(date.getTime())) return '—'
-  return date.toLocaleTimeString('en-US', {
-    hour12: false,
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
+  return formatDateTime(date, {
+    locale: 'en-US',
+    date: false,
+    time: {
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    },
   })
 }
 
@@ -35,6 +41,11 @@ interface TraceListRowProps {
    * pending root does, per `isTraceLive`.
    */
   isLive?: boolean
+  /**
+   * The row's tab stop. The flat list roves one stop between its rows
+   * (arrows, j/k): every row but the current one passes -1.
+   */
+  tabIndex?: number
 }
 
 /**
@@ -51,7 +62,9 @@ export function TraceListRow({
   label,
   onHideFunction,
   isLive,
+  tabIndex,
 }: TraceListRowProps) {
+  useDateTimeFormat()
   const resolved = resolveRowLabel(trace, label)
   const canHide = !!onHideFunction && !!trace.functionId
   const pending = trace.status === 'pending' || isLive
@@ -62,6 +75,8 @@ export function TraceListRow({
   return (
     <button
       type="button"
+      tabIndex={tabIndex}
+      data-trace-row-button
       data-trace-status={trace.status}
       data-trace-function={trace.functionId}
       onClick={onSelect}
@@ -94,7 +109,12 @@ export function TraceListRow({
       />
       <span className="flex min-w-0 items-center gap-2">
         {resolved.prefix ? (
-          <span className="shrink-0 text-[11px] text-muted-foreground">
+          <span
+            className={cn(
+              'shrink-0 text-[11px] text-muted-foreground',
+              resolved.prefixOptional && 'hidden @md:inline',
+            )}
+          >
             {resolved.prefix}
           </span>
         ) : null}
@@ -113,7 +133,7 @@ export function TraceListRow({
           // biome-ignore lint/a11y/useSemanticElements: nested interactive inside the row button
           <span
             role="button"
-            tabIndex={0}
+            tabIndex={tabIndex ?? 0}
             title={`hide ${trace.functionId} from the list`}
             aria-label={`hide ${trace.functionId} from the list`}
             onClick={(e) => {

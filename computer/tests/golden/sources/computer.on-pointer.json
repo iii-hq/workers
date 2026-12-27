@@ -1,0 +1,54 @@
+{
+  "args_format": null,
+  "description": "A person who uses the live picture as a trackpad moved the pointer: where it is now, up to 30 times a second. For the app that draws it; an agent's observer is refused. No args; filter on input.session_id.",
+  "event_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "What `computer::on-pointer` returns: the pixel it is on, of a screen of that size.",
+    "properties": {
+      "height": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "moves": {
+        "description": "How often it was moved: the greater one is the newer place.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "timestamp": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "width": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "x": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "y": {
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "height",
+      "moves",
+      "session_id",
+      "timestamp",
+      "width",
+      "x",
+      "y"
+    ],
+    "title": "PointerEvent",
+    "type": "object"
+  },
+  "function_id": "computer::on-pointer",
+  "private": true
+}

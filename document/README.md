@@ -186,18 +186,42 @@ document is what makes the cache self-correcting: a page that rendered badly
 hashes differently once the render is fixed, so bad entries fall out instead of
 being served forever. A hit still re-renders — that is a second of local
 Chromium — and skips the model call, which is the part that costs money. The
-images themselves are never stored, and exist only in flight between the browser
-and the model.
+OCR cache stores text only. When tracing is enabled, the
+[Rust SDK](https://docs.rs/crate/iii-sdk/0.27.0/source/src/dispatch.rs)
+can record invocation payloads, including PDF bytes, page images and text.
+Set `III_DISABLE_TRACE_PAYLOADS=1` in the environments of both `document` and
+`browser` to disable their SDK payload events. Other workers, the engine
+and model providers have their own tracing and retention policies.
 
 For scale: one rendered page of a text PDF measured about 1,400 input tokens on
 `claude-haiku-4-5`, or roughly $0.0016 a page.
 
-Rendering a PDF needs the file on disk (`path`, not `bytes_base64`) and the
-`browser` worker allowed to open it: its Behavior settings carry an allowed
-URL schemes list that ships as `http, https`, and a local PDF needs `file`
-added. It hot-applies on save. That list is deliberately narrow — the browser
-does not check a path against the session's filesystem scope the way this
-worker does, so widening it widens what any caller can read.
+This worker reads the PDF itself, with the same filesystem scope check as
+every other function here, and hands its bytes to
+`browser::render-pdf-page` one page at a time. The browser draws them in a
+separate context without navigating to a file. PDFs can come from
+`bytes_base64` or `path`, and the browser's allowed URL schemes need not
+include `file`.
+
+An explicit `pages` list preserves order and duplicates up to `max_ocr_pages`.
+Without it, OCR stops when two consecutive captures match. This detects
+Chromium repeating the last page past the end, but adjacent identical pages
+can also stop the scan early.
+
+PDF OCR accepts up to 47 MiB decoded (49,283,072 bytes), even when the
+general document size limit is higher. Base64 and the call envelope must
+fit the [SDK's 64 MiB JSON message limit](https://docs.rs/crate/iii-sdk/0.27.0/source/src/iii.rs).
+A lower document limit or browser `render_pdf_max_bytes` still applies.
+Split larger PDFs before calling OCR. A size error never triggers a retry
+over `file://`.
+
+Only a lookup failure naming `browser::render-pdf-page` on the first call
+selects the older browser's fallback. It opens `path` over a `file://` URL,
+so it cannot use `bytes_base64` and needs
+`file` in the browser's allowed URL schemes (its Behavior settings, or
+`allowed_schemes`). The browser does not check that path against the caller's
+filesystem scope the way this worker does, which is why the bytes path is
+preferred.
 
 ## Response caps
 
@@ -222,7 +246,7 @@ max_assets_total_bytes: 33554432  # total asset payload one response may carry
 ocr_model:                  # vision model document::ocr reads with; unset = every call chooses
 max_ocr_pages: 20           # pages one document::ocr call transcribes
 ocr_timeout_ms: 120000      # budget for one render or one model read
-ocr_render_settle_ms: 2000  # let a rendered page paint before capturing it
+ocr_render_settle_ms: 2000  # how long the browser lets a page paint before capturing it
 ocr_cache: true             # cache page transcriptions in the state worker
 ```
 

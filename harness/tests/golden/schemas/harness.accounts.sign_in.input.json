@@ -1,0 +1,361 @@
+{
+  "function_id": "harness::accounts::sign_in::input",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "InputAs": {
+        "description": "What a value passed to a sign-in is.",
+        "enum": [
+          "code",
+          "page_address",
+          "key",
+          "choice",
+          "terminal"
+        ],
+        "type": "string"
+      }
+    },
+    "description": "Carries a code or a key: no `Debug`, never logged or kept.",
+    "properties": {
+      "as": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/InputAs"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Defaults from the sign-in's shape."
+      },
+      "harness": {
+        "type": "string"
+      },
+      "login_id": {
+        "type": "string"
+      },
+      "secret_value": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "harness",
+      "login_id",
+      "secret_value"
+    ],
+    "title": "SignInInputRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Browser": {
+        "description": "Who may open the sign-in page on the engine's computer.",
+        "enum": [
+          "none",
+          "host"
+        ],
+        "type": "string"
+      },
+      "Choice": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "description",
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "Problem": {
+        "description": "`unreadable` comes with a sign-in that is `done`: the CLI says so, and this computer can't tell who it is.",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "retry": {
+            "$ref": "#/definitions/RetryHint"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "retry"
+        ],
+        "type": "object"
+      },
+      "RetryHint": {
+        "description": "How a client offers to go on after a problem.",
+        "oneOf": [
+          {
+            "enum": [
+              "none"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The sign-in still waits: send another value.",
+            "enum": [
+              "input"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Start again for the same account (\"Get a new link\").",
+            "enum": [
+              "new_link"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Shape": {
+        "description": "How a person signs in. The first a family lists is its default.",
+        "enum": [
+          "paste_code",
+          "device_code",
+          "page_address",
+          "api_key",
+          "terminal"
+        ],
+        "type": "string"
+      },
+      "SignInResult": {
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "created": {
+            "description": "The account was made for this sign-in.",
+            "type": "boolean"
+          },
+          "default": {
+            "description": "It is the default account now.",
+            "type": "boolean"
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "organization": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plan": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "account",
+          "created",
+          "default",
+          "name"
+        ],
+        "type": "object"
+      },
+      "SignInState": {
+        "description": "One sign-in state machine.",
+        "enum": [
+          "starting",
+          "choosing",
+          "waiting",
+          "checking",
+          "done",
+          "failed",
+          "expired",
+          "cancelled"
+        ],
+        "type": "string"
+      },
+      "TerminalOutput": {
+        "properties": {
+          "cols": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "output": {
+            "type": "string"
+          },
+          "output_start": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "rows": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "output",
+          "output_start"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "One sign-in, for the client that started it. It carries the page's link: no `Debug`, never logged, never in `list` or the event.",
+    "properties": {
+      "account": {
+        "description": "The account signing in (a new one's id from the start).",
+        "type": "string"
+      },
+      "browser": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Browser"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "browser_url": {
+        "description": "The link opened on the engine's computer (`browser: host`): only in `sign_in::start`'s answer.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "choices": {
+        "items": {
+          "$ref": "#/definitions/Choice"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "email": {
+        "description": "The email the page is filled with (signing in again).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "expires_at_ms": {
+        "description": "When the link or code stops working.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "harness": {
+        "type": "string"
+      },
+      "interval_s": {
+        "description": "device_code: how often the owner asks.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "login_id": {
+        "type": "string"
+      },
+      "new": {
+        "description": "Made for this sign-in; removed when it ends without `done`.",
+        "type": "boolean"
+      },
+      "problem": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Problem"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "result": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/SignInResult"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "State `done`: the account signed in."
+      },
+      "shape": {
+        "$ref": "#/definitions/Shape"
+      },
+      "state": {
+        "$ref": "#/definitions/SignInState"
+      },
+      "terminal": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/TerminalOutput"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "url": {
+        "description": "The page to open.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "user_code": {
+        "description": "device_code: what to type on that page.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "version": {
+        "description": "Grows with every change.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "account",
+      "expires_at_ms",
+      "harness",
+      "login_id",
+      "new",
+      "shape",
+      "state",
+      "version"
+    ],
+    "title": "SignIn",
+    "type": "object"
+  }
+}

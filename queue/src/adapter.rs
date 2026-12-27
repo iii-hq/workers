@@ -18,9 +18,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{RwLock, mpsc};
 
-use crate::store::TopicStats;
+use crate::store::{Look, TopicStats, Waiting};
 use crate::subscriber_config::SubscriberQueueConfig;
 use crate::subscribers::Subscriber;
+use crate::tries::Try;
 
 /// Summary of a known queue topic, returned by [`QueueAdapter::list_topics`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54,6 +55,19 @@ pub struct QueueMessage {
     /// Target namespace captured at enqueue. `None` identifies a legacy
     /// namespace-less message, which the consumer resolves in `default`.
     pub namespace: Option<String>,
+}
+
+/// Where a delivery is, from when [`QueueAdapter::consume_function_queue`]
+/// hands it out until it is settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// It waits for the ones before it in its group.
+    Behind,
+    /// Nobody runs its function now: it waits until somebody does.
+    Held,
+    /// Its function is called. What a transport takes a delivery for that it
+    /// was told nothing about.
+    Runs,
 }
 
 pub const DEFAULT_FUNCTION_QUEUE_TIMEOUT_MS: u64 = 30 * 60 * 1_000;
@@ -181,6 +195,61 @@ impl FunctionQueueConfig {
     }
 }
 
+/// What a transport can tell of its queues, and do to a dead letter. A screen
+/// shows what this one can and says the rest.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Abilities {
+    /// It retries, and keeps the messages that gave up.
+    pub dead: bool,
+    /// `delivered` and `failed` count; otherwise both are always zero.
+    pub totals: bool,
+    /// It can say what waits without taking it (`queue::waiting`).
+    pub waiting: bool,
+    /// It can put a dead letter back with other data in one step
+    /// (`queue::replace`).
+    pub replace: bool,
+}
+
+/// A store queue that still holds messages of `topic` and that nothing takes
+/// from: its subscriber is gone, or its named queue is not set up now. The
+/// adapter's calls take `queue` in place of a topic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftBehind {
+    pub topic: String,
+    pub queue: String,
+}
+
+/// How long a search by id looks when nobody says.
+pub const LOOK: Duration = Duration::from_secs(10);
+
+/// How far a search came that ended before the list did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LookedAt {
+    pub looked_at: u64,
+    /// About how many there are.
+    pub of: u64,
+}
+
+/// What a search by id found. A transport that gives its messages from their
+/// head only can run out of time: then `short` says how far it came, and the
+/// ones that are not in `found` may still be there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found<T> {
+    pub found: Vec<T>,
+    pub short: Option<LookedAt>,
+}
+
+impl<T> From<Vec<T>> for Found<T> {
+    fn from(found: Vec<T>) -> Self {
+        Self { found, short: None }
+    }
+}
+
+/// Makes a dead letter's new data of the one it has: what the function gets,
+/// without the envelope of a named queue. An error refuses, and nothing
+/// changes.
+pub type FixData<'a> = dyn Fn(&Value) -> anyhow::Result<Value> + Send + Sync + 'a;
+
 /// Transport abstraction implemented by every queue backend adapter
 /// (builtin in-process store, RabbitMQ, SQS, ...).
 ///
@@ -234,6 +303,102 @@ pub trait QueueAdapter: Send + Sync + 'static {
     /// Discard a single dead-lettered message by ID. Returns `true` if the
     /// message was found and discarded.
     async fn discard_dlq_message(&self, topic: &str, message_id: &str) -> anyhow::Result<bool>;
+
+    /// Redrive the dead-lettered messages with these ids, in this order, once
+    /// found: a search that takes time ends `within` this. Answers the ones
+    /// that were there.
+    async fn redrive_dlq_messages(
+        &self,
+        topic: &str,
+        message_ids: &[String],
+        _within: Duration,
+    ) -> anyhow::Result<Found<String>> {
+        let mut found = Vec::new();
+        for message_id in message_ids {
+            if self.redrive_dlq_message(topic, message_id).await? {
+                found.push(message_id.clone());
+            }
+        }
+        Ok(found.into())
+    }
+
+    /// As [`Self::redrive_dlq_messages`], discarding them.
+    async fn discard_dlq_messages(
+        &self,
+        topic: &str,
+        message_ids: &[String],
+        _within: Duration,
+    ) -> anyhow::Result<Found<String>> {
+        let mut found = Vec::new();
+        for message_id in message_ids {
+            if self.discard_dlq_message(topic, message_id).await? {
+                found.push(message_id.clone());
+            }
+        }
+        Ok(found.into())
+    }
+
+    /// The dead letters with these ids that are there, wherever they are in
+    /// the list, as [`Self::dlq_peek`] shows them. `within` as in
+    /// [`Self::redrive_dlq_messages`].
+    async fn dlq_find(
+        &self,
+        topic: &str,
+        message_ids: &[String],
+        _within: Duration,
+    ) -> anyhow::Result<Found<Value>> {
+        let all = self.dlq_peek(topic, 0, u64::MAX).await?;
+        let asked = |message: &Value| {
+            let id = message.get("id").and_then(Value::as_str);
+            id.is_some_and(|id| message_ids.iter().any(|asked| asked == id))
+        };
+        Ok(all.into_iter().filter(asked).collect::<Vec<_>>().into())
+    }
+
+    /// What the store still holds that [`Self::list_topics`] and the calls by
+    /// topic leave out. Empty when the transport cannot tell.
+    async fn left_behind(&self) -> anyhow::Result<Vec<LeftBehind>> {
+        Ok(Vec::new())
+    }
+
+    /// What this transport can tell and do.
+    async fn abilities(&self) -> Abilities {
+        Abilities {
+            dead: true,
+            ..Abilities::default()
+        }
+    }
+
+    /// Put a dead letter back on the live queue with the data `fixed` makes of
+    /// its own, in one step: it never exists twice. `false` when it is gone.
+    async fn replace_dlq_message(
+        &self,
+        _topic: &str,
+        _message_id: &str,
+        _fixed: &FixData<'_>,
+    ) -> anyhow::Result<bool> {
+        anyhow::bail!("this queue adapter cannot replace a dead-lettered message in one step")
+    }
+
+    /// What waits on `topic`, with the messages `look` asks for. `None` when
+    /// the transport cannot look without taking them.
+    async fn waiting(&self, _topic: &str, _look: Look<'_>) -> anyhow::Result<Option<Waiting>> {
+        Ok(None)
+    }
+
+    /// Whether what is published to `topic` could only end in the named queue
+    /// of that name, where it runs nothing: nobody listens to the topic.
+    async fn is_only_a_queue(&self, _topic: &str) -> bool {
+        false
+    }
+
+    /// Why a delivery failed, told before the [`Self::nack_function_queue`]
+    /// that settles it, for a transport that keeps it with the message.
+    async fn note_failures(&self, _queue_name: &str, _delivery_id: u64, _failed: Vec<Try>) {}
+
+    /// Where a delivery is now, for a transport that counts what waits: one
+    /// that was handed out waits all the same until its function is called.
+    async fn note_stage(&self, _queue_name: &str, _delivery_id: u64, _stage: Stage) {}
 
     /// Count of messages currently in `topic`'s dead-letter queue.
     async fn dlq_count(&self, topic: &str) -> anyhow::Result<u64>;
@@ -452,6 +617,84 @@ impl QueueAdapter for SwappableAdapter {
             .await
             .discard_dlq_message(topic, message_id)
             .await
+    }
+
+    async fn abilities(&self) -> Abilities {
+        self.current().await.abilities().await
+    }
+
+    async fn replace_dlq_message(
+        &self,
+        topic: &str,
+        message_id: &str,
+        fixed: &FixData<'_>,
+    ) -> anyhow::Result<bool> {
+        self.current()
+            .await
+            .replace_dlq_message(topic, message_id, fixed)
+            .await
+    }
+
+    async fn redrive_dlq_messages(
+        &self,
+        topic: &str,
+        message_ids: &[String],
+        within: Duration,
+    ) -> anyhow::Result<Found<String>> {
+        self.current()
+            .await
+            .redrive_dlq_messages(topic, message_ids, within)
+            .await
+    }
+
+    async fn discard_dlq_messages(
+        &self,
+        topic: &str,
+        message_ids: &[String],
+        within: Duration,
+    ) -> anyhow::Result<Found<String>> {
+        self.current()
+            .await
+            .discard_dlq_messages(topic, message_ids, within)
+            .await
+    }
+
+    async fn dlq_find(
+        &self,
+        topic: &str,
+        message_ids: &[String],
+        within: Duration,
+    ) -> anyhow::Result<Found<Value>> {
+        self.current()
+            .await
+            .dlq_find(topic, message_ids, within)
+            .await
+    }
+
+    async fn left_behind(&self) -> anyhow::Result<Vec<LeftBehind>> {
+        self.current().await.left_behind().await
+    }
+
+    async fn waiting(&self, topic: &str, look: Look<'_>) -> anyhow::Result<Option<Waiting>> {
+        self.current().await.waiting(topic, look).await
+    }
+
+    async fn is_only_a_queue(&self, topic: &str) -> bool {
+        self.current().await.is_only_a_queue(topic).await
+    }
+
+    async fn note_failures(&self, queue_name: &str, delivery_id: u64, failed: Vec<Try>) {
+        self.current()
+            .await
+            .note_failures(queue_name, delivery_id, failed)
+            .await;
+    }
+
+    async fn note_stage(&self, queue_name: &str, delivery_id: u64, stage: Stage) {
+        self.current()
+            .await
+            .note_stage(queue_name, delivery_id, stage)
+            .await;
     }
 
     async fn dlq_count(&self, topic: &str) -> anyhow::Result<u64> {

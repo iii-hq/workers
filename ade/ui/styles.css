@@ -236,6 +236,17 @@
   flex-direction: column;
   min-width: 0;
 }
+/* Memory's data flow: one fact per line under what the feature sends. */
+[data-iii-ui="console"] .console-worker-config-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+[data-iii-ui="console"] .console-worker-config-flow-problem {
+  color: var(--color-warn-strong);
+}
 /* A status under its row, aligned with the row's own padding. */
 [data-iii-ui="console"] .console-worker-config-notice {
   padding: 0 var(--settings-row-inset, 16px) 14px;

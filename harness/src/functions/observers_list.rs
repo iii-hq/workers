@@ -12,7 +12,7 @@
 //!
 //! Teardown goes through `dispose` rather than `engine::observers::dispose`:
 //! the engine-side removal alone would orphan the durable record, leaving
-//! `expects_wake` armed forever on a wake that can no longer fire.
+//! `observing` true forever on an observer that can no longer fire.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -30,7 +30,7 @@ pub const OBSERVERS_LIST_DESC: &str = "List the observers a session created with
 
 pub const OBSERVERS_DISPOSE_ID: &str = "harness::observers::dispose";
 pub const OBSERVERS_DISPOSE_DESC: &str = "Remove one observer a session created, by observer id (the engine observer and the \
-     durable record); a still-armed wake notifies its parked owner. `session_id` must name \
+     durable record); removing an active observer that notifies its parked owner tells the owner. `session_id` must name \
      the owner; in-turn calls may omit it.";
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -56,7 +56,7 @@ pub struct ObserverRow {
     pub args: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filters: Option<Value>,
-    /// The function a delivery calls. Absent for a wake — the delivery
+    /// The function a delivery calls. Absent for an observer that notifies — the delivery
     /// notifies the owner session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
@@ -131,20 +131,20 @@ fn row_from(binding: &Binding) -> ObserverRow {
 }
 
 pub const OBSERVERS_WAITING_ID: &str = "harness::observers::waiting";
-pub const OBSERVERS_WAITING_DESC: &str = "Every session that a live observer will wake (a notify delivery that has not \
+pub const OBSERVERS_WAITING_DESC: &str = "Every session that a live observer will notify (a notify delivery that has not \
      spent its fires), with how many and their labels. The console's chat list reads it to show \
      a finished chat as waiting on an observation rather than idle.";
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct ObserversWaitingRequest {}
 
-/// One session a live observer will wake.
+/// One session a live observer will notify.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct WaitingSession {
-    /// The session the wake delivers into (the owner, unless the observer
+    /// The session the observer delivers into (the owner, unless the observer
     /// names another).
     pub session_id: String,
-    /// How many live observers will wake it.
+    /// How many live observers will notify it.
     pub observers: usize,
     /// Their event text (`action`), else their label, in creation order;
     /// observers with neither are only counted.
@@ -167,10 +167,10 @@ pub async fn waiting(
     })
 }
 
-/// Group the live wakes by the session they deliver into. Pure — the store
-/// read is the only I/O. A wake past its deadline still counts: until the
-/// expiry pass retires it, it owes its session the expiry notice, which wakes
-/// it all the same (`bindings::is_armed_wake`).
+/// Group the live notifying observers by the session they deliver into. Pure —
+/// the store read is the only I/O. An observer past its deadline still counts:
+/// until the expiry pass retires it, it owes its session the expiry notice,
+/// which notifies it all the same (`bindings::is_active_observer`).
 fn waiting_sessions(mut bindings: Vec<Binding>) -> Vec<WaitingSession> {
     bindings.sort_by_key(|b| b.created_at);
     let mut sessions: Vec<WaitingSession> = Vec::new();
@@ -178,7 +178,7 @@ fn waiting_sessions(mut bindings: Vec<Binding>) -> Vec<WaitingSession> {
         if binding.target.function_id != crate::functions::SEND_ID || binding.is_spent() {
             continue;
         }
-        let session_id = crate::bindings::expiry::wake_session(binding);
+        let session_id = crate::bindings::expiry::notified_session(binding);
         let label = binding
             .event_action()
             .or_else(|| binding_label(binding))
@@ -207,7 +207,7 @@ fn waiting_sessions(mut bindings: Vec<Binding>) -> Vec<WaitingSession> {
 pub struct ObserversDisposeRequest {
     /// The observer to remove (`id` is accepted as an alias).
     // The agent's `harness::unobserve` calls this field `id` and models carry
-    // that name over — verify-wake-fix-1 postmortem: the first teardown of
+    // that name over — a verification-run postmortem: the first teardown of
     // the run failed on a raw serde "missing field" for exactly this.
     #[serde(alias = "id")]
     pub observer_id: String,
@@ -238,23 +238,24 @@ pub async fn dispose(
             binding.id, binding.owner.session_id, session_id
         )));
     }
-    let was_armed_wake = crate::bindings::expiry::is_unfired_wake(&binding);
+    let was_active_observer = crate::bindings::expiry::is_unfired_observer(&binding);
     if binding.observer_id.is_some() {
         crate::bindings::dispose_observer(deps, &binding.id).await;
     }
     store.delete(&binding.id).await?;
-    // Removing a still-armed wake from outside the owner's own turn strands
+    // Removing an active observer from outside the owner's own turn strands
     // the parked owner silently — tell it, same as an expiry would.
-    if was_armed_wake {
-        crate::bindings::expiry::report_wake_removed(deps, &binding, OBSERVERS_DISPOSE_ID).await;
+    if was_active_observer {
+        crate::bindings::expiry::report_observer_removed(deps, &binding, OBSERVERS_DISPOSE_ID)
+            .await;
     } else {
         record_disposed(deps, &binding).await;
     }
     Ok(ObserversDisposeResponse { removed: true })
 }
 
-/// Persist the explicit removal for bindings that do not warrant waking a
-/// parked session. The armed, unfired wake branch above keeps its
+/// Persist the explicit removal for bindings that do not warrant notifying a
+/// parked session. The active, unfired observer branch above keeps its
 /// notification + custom-record pair; every other shape gets only this
 /// model-invisible lifecycle record.
 async fn record_disposed(deps: &Deps, binding: &Binding) {
@@ -311,7 +312,7 @@ mod tests {
     fn binding(id: &str, target_fn: &str, created_at: i64) -> Binding {
         let mut target = BindingTarget::new(target_fn);
         if target_fn == crate::functions::SEND_ID {
-            target.payload = Some(json!({ "session_id": "s_owner", "label": "wake-label" }));
+            target.payload = Some(json!({ "session_id": "s_owner", "label": "notify-label" }));
         }
         Binding {
             id: id.into(),
@@ -349,7 +350,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wake_row_has_no_target_and_reads_what_is_observed() {
+    fn a_notify_row_has_no_target_and_reads_what_is_observed() {
         let row = row_from(&binding("sub_a", crate::functions::SEND_ID, 10));
         assert_eq!(row.observer_id, "sub_a");
         assert_eq!(row.function_id.as_deref(), Some("state::on-changed"));
@@ -361,7 +362,7 @@ mod tests {
         assert!(row.args.is_none());
         assert!(
             row.target.is_none(),
-            "a wake delivers to nobody but the owner"
+            "an observer that notifies delivers to nobody but the owner"
         );
         assert_eq!(row.label.as_deref(), Some("dedup-label"));
         assert_eq!(row.action.as_deref(), Some("run completion received"));
@@ -382,7 +383,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wake_label_falls_back_to_the_target_payload() {
+    fn a_notify_label_falls_back_to_the_target_payload() {
         let mut b = binding("sub_c", crate::functions::SEND_ID, 30);
         b.dedup_key = Some(json!({ "function_id": "harness::on-timer" }));
         b.source = Some(SourceSpec {
@@ -392,7 +393,7 @@ mod tests {
             filters: None,
         });
         let row = row_from(&b);
-        assert_eq!(row.label.as_deref(), Some("wake-label"));
+        assert_eq!(row.label.as_deref(), Some("notify-label"));
         assert_eq!(row.function_id.as_deref(), Some("harness::on-timer"));
         assert_eq!(row.args, Some(json!({ "at": 1 })));
     }
@@ -405,7 +406,7 @@ mod tests {
         b.fires = 4;
 
         assert!(
-            !crate::bindings::expiry::is_unfired_wake(&b),
+            !crate::bindings::expiry::is_unfired_observer(&b),
             "a call must take the custom-only branch"
         );
         let record = serde_json::to_value(disposed_record(&b, 42)).unwrap();
@@ -440,7 +441,7 @@ mod tests {
     }
 
     #[test]
-    fn waiting_groups_live_wakes_by_the_session_they_wake() {
+    fn waiting_groups_live_observers_by_the_session_they_notify() {
         let mut other = live(binding("w_other", crate::functions::SEND_ID, 3));
         other.target.payload = Some(json!({ "session_id": "s_parent" }));
         other.dedup_key = None;
@@ -471,7 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn waiting_skips_reactions_and_spent_wakes() {
+    fn waiting_skips_reactions_and_spent_observers() {
         let spent = binding("w_spent", crate::functions::SEND_ID, 1);
         assert!(spent.is_spent());
         let reaction = live(binding("r_call", "state::set", 2));

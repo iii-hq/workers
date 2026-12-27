@@ -78,7 +78,7 @@ function err(code, message) {
 
 // Agents (especially via the harness) routinely guess parameter names — wiki_id
 // for id, query for q, path for slug. The engine does not validate request_format
-// on agent tool calls, so a wrong name reaches the handler and dies with a cryptic
+// on agents' function calls, so a wrong name reaches the handler and dies with a cryptic
 // state::get error. Resolve the common aliases up front and fail with a clear,
 // self-correcting message instead.
 function wikiIdOf(a) {
@@ -454,7 +454,7 @@ async function runGeneration(wikiId, { repoUrl, model, ref, steer }) {
     const content_hash = await store.computeContentHash(wikiId);
     // Preserve the auto-refresh cadence across a (re)generation (this saveWiki
     // rebuilds meta from scratch), defaulting a brand-new wiki to the config
-    // default. Then (re)arm its cron observer.
+    // default. Then create its cron observer again.
     const prior = await store.getWiki(wikiId);
     const refresh_schedule = prior?.refresh_schedule || cfg.refresh_default || 'off';
     await store.saveWiki(wikiId, {
@@ -829,7 +829,7 @@ worker.registerFunction(
   },
 );
 
-// ---------- Scoped source readers (the harness's exploration tools) ----------
+// ---------- Scoped source readers (the harness's exploration functions) ----------
 // Each is jailed to one wiki's clone; the page-writer harness calls these via
 // agent_call to explore the repo and cite exact line ranges.
 
@@ -1357,7 +1357,7 @@ worker.registerFunction(
   },
 );
 
-// Set (or clear) a wiki's auto-refresh cadence and (re)arm its cron observer.
+// Set (or clear) a wiki's auto-refresh cadence and replace its cron observer.
 worker.registerFunction(
   'openwiki::set-schedule',
   async (a) => {

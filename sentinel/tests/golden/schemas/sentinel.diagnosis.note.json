@@ -1,0 +1,39 @@
+{
+  "description": "Leave one short sentence for the person waiting on an investigation: what was just ruled out, or found. Called by the agent from inside its own investigation while its first pass runs; the session's identity comes from the invocation, never from the payload. At most 20 per investigation.",
+  "function_id": "sentinel::diagnosis::note",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "Like the diagnosis, it names no investigation: that comes from the invocation's baggage.",
+    "properties": {
+      "text": {
+        "description": "One short sentence, at most 300 characters.",
+        "maxLength": 300,
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "text"
+    ],
+    "title": "DiagnosisNoteRequestV1",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "left": {
+        "description": "How many more notes this investigation takes.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "left"
+    ],
+    "title": "DiagnosisNoteResponseV1",
+    "type": "object"
+  }
+}

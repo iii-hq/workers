@@ -41,7 +41,7 @@ as `iii-node` prescribes, before any domain code:
   `src/`, and `iii.worker.yaml`.
 - The compose declaration, made through `compose::add` as a container
   object with `scripts: { run: "pnpm dev" }` and `start_after` the console
-  container, under a `compose::on-operation-progress` wake, exactly as
+  container, under a `compose::on-operation-progress` observer, exactly as
   `iii-node` describes. Never by editing `worker-compose.yaml`: a
   hand-written entry makes the daemon answer `changed: false` and start
   nothing.

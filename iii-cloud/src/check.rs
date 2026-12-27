@@ -160,6 +160,12 @@ pub fn plan_problems(plan: &Value) -> Vec<Problem> {
             });
             let detail = crate::problems::plan_detail(issue);
             let kind = issue.get("kind").and_then(Value::as_str);
+            // A YAML path identifies the same finding when edits above it move the line.
+            // Without one, keep the location so separate occurrences stay separate.
+            let path = issue
+                .pointer("/location/path")
+                .and_then(Value::as_str)
+                .filter(|p| !p.is_empty());
             let mut problem = Problem {
                 skipped: false,
                 variable: crate::problems::issue_variable(issue).map(str::to_owned),
@@ -167,8 +173,8 @@ pub fn plan_problems(plan: &Value) -> Vec<Problem> {
                     Source::CloudPlan,
                     &code,
                     file.as_deref(),
-                    line,
-                    detail.as_deref().unwrap_or(""),
+                    line.filter(|_| path.is_none()),
+                    path.or(detail.as_deref()).unwrap_or(""),
                 ),
                 source: Source::CloudPlan,
                 owner: owner_for(&code, kind, severity),
@@ -943,8 +949,12 @@ pub struct Selected {
 
 /// The selected environment, its workspace and team.
 pub fn selected(ctx: &Ctx) -> Res<Selected> {
-    let cfg_conn = ctx.store.read(|s| s.project.clone());
-    let project = cfg_conn.ok_or_else(CloudError::no_project)?;
+    let project = ctx.store.read(|s| s.project.clone());
+    selected_of(ctx, &project.ok_or_else(CloudError::no_project)?)
+}
+
+/// The same of a project that was read already.
+pub fn selected_of(ctx: &Ctx, project: &crate::types::Project) -> Res<Selected> {
     let (Some(ws), Some(env)) = (project.workspace.clone(), project.environment.clone()) else {
         return Err(CloudError::no_project());
     };
@@ -968,7 +978,7 @@ pub fn selected(ctx: &Ctx) -> Res<Selected> {
     })
 }
 
-/// The environment, worktree and team an agent tool acts on: the hand-off the
+/// The environment, worktree and team an agent's call acts on: the hand-off the
 /// caller names (its own, whatever the page has selected now), else the global
 /// selection. A hand-off whose worktree is on another branch is `WRONG_WORKTREE`.
 pub async fn selected_for(ctx: &Ctx, handoff_id: Option<&str>) -> Res<Selected> {
@@ -980,6 +990,10 @@ pub async fn selected_for(ctx: &Ctx, handoff_id: Option<&str>) -> Res<Selected> 
         .read(|s| s.handoffs.iter().find(|h| h.is(id)).cloned())
         .ok_or_else(|| CloudError::invalid("no such hand-off"))?;
     let (Some(env), false) = (h.env.clone(), h.workspace_path.is_empty()) else {
+        // It knows its own project, and that project's code is not here: never the selection's.
+        if let Some(home) = &h.live.home {
+            return Err(crate::home::no_folder(home));
+        }
         // A hand-off made before it recorded its worktree: the global selection.
         return selected(ctx);
     };
@@ -1036,7 +1050,8 @@ async fn copies_of_the_folders_changes(ws: &Path, folder: &Path) -> Option<Vec<S
     for p in &mine {
         // A copy is a file both sides can read, with the same bytes: a deletion
         // on both sides, or a directory, is not.
-        let same = match (std::fs::read(ws.join(p)), std::fs::read(folder.join(p))) {
+        let read = |of: &Path| crate::bounded::plain(&of.join(p), crate::bounded::LONG);
+        let same = match (read(ws), read(folder)) {
             (Ok(a), Ok(b)) => a == b,
             _ => false,
         };
@@ -1213,6 +1228,8 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     // The harness drops a call at 300 s: every wait of this one ends by then,
     // counted from the start (the fetch and the plan read take from it too).
     let deadline = started + crate::run::call_wait(ctx);
+    // A check pushes the fix branch: a hand-off the person only asked a question on makes none.
+    crate::handoff::authorized(ctx, request.handoff_id.as_deref())?;
     if request
         .manifest
         .as_deref()
@@ -1225,9 +1242,21 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     // The person's check is of what they committed since: the copy takes it first. An agent's (a hand-off) or a
     // named commit is checked as it is.
     if request.from_page && request.handoff_id.is_none() && request.commit.is_none() {
-        crate::project::follow_checkout(ctx).await?;
+        crate::project::follow_checkout(ctx, request.expected_environment_id.as_deref()).await?;
     }
+    // The execution snapshot is read after `follow_checkout` may replace the
+    // worktree, and guarded again in case the selection moved meanwhile.
     let mut sel = selected_for(ctx, request.handoff_id.as_deref()).await?;
+    if request
+        .expected_environment_id
+        .as_deref()
+        .is_some_and(|expected| expected != sel.env.id)
+    {
+        return Err(CloudError::new(
+            "ENVIRONMENT_CHANGED",
+            "Another environment is selected now: read it again.",
+        ));
+    }
     // What this check is made for, read before anything slow: a `use` that lands meanwhile is not its source.
     let made_for = ctx.store.read(|s| s.checked_for_now(&sel.env.id));
     // Without a credential the checks on this machine still run; the plan is
@@ -1392,6 +1421,9 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     made_for.compose = env_manifest.clone();
     let manifest_path = asked.clone().or(env_manifest);
 
+    // The check's time is taken before iii cloud is asked for the plan: a value saved while the plan is read may be
+    // missing from it, so it counts as saved after this check (`values_changed_since`).
+    let checked_at = now();
     let mut plan_value: Option<Value> = None;
     let (plan, mut problems, plan_workers) = if !is_pushed {
         (empty_plan(PlanStatus::NotPushed, None), vec![], None)
@@ -1453,10 +1485,8 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     let manifest = Manifest::load(&sel.workspace, manifest_path.as_deref());
     // The names the run here fills from the person's env files count as set
     // (`LOCAL_VARIABLE_UNSET` is what is left after the fill); their values are dropped here.
-    let checkout = ctx
-        .store
-        .read(|s| s.project.as_ref().map(|p| PathBuf::from(&p.path)))
-        .unwrap_or_else(|| sel.workspace.clone());
+    let checkout =
+        crate::home::checkout_of(ctx, &sel.workspace).unwrap_or_else(|| sel.workspace.clone());
     // What iii cloud will resolve at deploy: the plan just fetched, so no round trip of its own.
     let cloud_set = crate::values::cloud_has(ctx, &sel.env.id, plan_value.as_ref());
     let from_files = crate::values::here_values(
@@ -1473,10 +1503,12 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         // A name skipped for now runs here with an empty value.
         .chain(skipped.iter().cloned())
         .collect();
+    let unread = crate::values::pipe_unread(&checkout, manifest_path.as_deref(), &sel.env);
     let here_problems = local_checks(&LocalInput {
         workspace: &sel.workspace,
         manifest: manifest.as_ref(),
         filled: &filled,
+        unread: unread.as_deref(),
         cloud_set: &cloud_set,
         settings: &settings,
         matrix: matrix.as_ref(),
@@ -1484,6 +1516,23 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         plan_workers: plan_workers.as_deref(),
     });
     let mut here_problems = here_problems;
+    // A compose file that is there and isn't read: nothing of it was looked at.
+    let file = manifest_path.as_deref().unwrap_or("worker-compose.yaml");
+    if manifest.is_none()
+        && let Some(why) = Manifest::left_out(&sel.workspace, file)
+    {
+        let mut unread = crate::local::here(
+            "COMPOSE_FILE_NOT_READ",
+            "The compose file was not checked here".into(),
+            Some(format!(
+                "{why} So it isn't checked here, and the run here can't start. iii cloud reads it by itself."
+            )),
+            Owner::Agent,
+            Some(file.to_string()),
+        );
+        unread.severity = Severity::Warn;
+        here_problems.push(unread);
+    }
     // Why the local `iii` is missing, with the setting that fixes it.
     if let Err(why) = &iii_probe
         && let Some(p) = here_problems
@@ -1646,11 +1695,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     let dirty = own_changes.as_ref().is_none_or(|p| !p.is_empty());
     // After the split (which clears the mark once the worktree is clean).
     let interrupted = crate::run::unrecorded(ctx, &sel.workspace);
-    let folder = ctx.store.read(|s| {
-        s.project
-            .as_ref()
-            .map(|p| std::path::PathBuf::from(&p.path))
-    });
+    let folder = crate::home::checkout_of(ctx, &sel.workspace);
     let copies = match &folder {
         Some(f) if request.commit.is_none() && dirty && !run_going && *f != sel.workspace => {
             copies_of_the_folders_changes(&sel.workspace, f).await
@@ -1826,7 +1871,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         environment_id: sel.env.id.clone(),
         commit: commit.clone(),
         base,
-        checked_at: now(),
+        checked_at,
         duration_ms: started.elapsed().as_millis() as u64,
         report: report(&commit, &plan, None),
         ready: false,
@@ -1919,7 +1964,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
                 Ok(run) => run,
                 Err(e) => {
                     // A gate's refusal (a value is missing) still ended the check:
-                    // an agent that waits on a wake hears of what it found.
+                    // an agent that is observing hears of what it found.
                     if request.from_page && request.handoff_id.is_none() {
                         crate::handoff::person_check_ended(ctx, &check, &sel.workspace);
                     }
@@ -1957,10 +2002,15 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         // nothing new). Never starts one; the newest run of this commit stays the check's: one
         // going is followed (its Stop stays), a failed one keeps its reason and Run again, a
         // passed one counts only when made from the same inputs on a clean tree.
+        // Of the same compose file: another file's run on this commit says nothing about this one.
         let newest = ctx.store.read(|s| {
             s.checks
                 .iter()
-                .filter(|c| c.environment_id == check.environment_id && c.id != check.id)
+                .filter(|c| {
+                    c.environment_id == check.environment_id
+                        && c.id != check.id
+                        && c.manifest == check.manifest
+                })
                 .filter_map(|c| c.run.as_ref())
                 .find(|r| r.commit.trim_end_matches("+dirty") == check.commit)
                 .cloned()
@@ -2028,7 +2078,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             check = c;
         }
     }
-    // A check the person started on a hand-off's worktree: an agent that waits on a wake hears of it.
+    // A check the person started on a hand-off's worktree: an agent that is observing hears of it.
     if request.from_page && request.handoff_id.is_none() {
         crate::handoff::person_check_ended(ctx, &check, &sel.workspace);
     }
@@ -2098,17 +2148,16 @@ pub async fn run_key(
 
 /// The passed run made from `key` on a clean `head`, from a check the store still keeps. `head`
 /// is the check's own commit: the key holds the HEAD it read, so a commit that landed during the
-/// check matches no run, and the check is never answered by a run of another commit.
+/// check matches no run, and the check is never answered by a run of another commit. Only the
+/// newest run of that key counts: one that failed after an older success (a forced run again) is
+/// the answer, never the success before it.
 fn passed_run(ctx: &Ctx, key: &str, head: &str) -> Option<Run> {
     ctx.store.read(|s| {
         s.checks
             .iter()
             .filter_map(|c| c.run.as_ref())
-            .find(|r| {
-                r.status == RunStatus::Passed
-                    && r.commit == head
-                    && s.run_keys.get(&r.id).is_some_and(|k| k == key)
-            })
+            .find(|r| r.commit == head && s.run_keys.get(&r.id).is_some_and(|k| k == key))
+            .filter(|r| r.status == RunStatus::Passed)
             .cloned()
     })
 }

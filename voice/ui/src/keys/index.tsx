@@ -1,13 +1,14 @@
 /**
  * Dictation from the keyboard, anywhere in the console, the way Wispr Flow
- * works: hold fn (or the right Option key), talk, let go, and the words are
+ * works: hold fn (or the dictation key, the right Option key unless chosen
+ * otherwise on the Voice page), talk, let go, and the words are
  * typed where your cursor is — the IDE's editor or terminal, a search box —
  * or into the chat composer when no field has focus. A quick tap starts
  * hands-free dictation and a second tap finishes it.
  *
  * Installed once by `setup`, so it works whatever is on screen, chat or
  * not. fn is heard by the worker (`voice::on-hotkey`; browsers never see a bare
- * fn), right Option by the page. While a key dictation runs and the
+ * fn), the dictation key by the page. While a key dictation runs and the
  * composer's own recording bar is not on screen, a small pill at the bottom
  * of the window shows it listening.
  */
@@ -16,8 +17,10 @@ import type { Host } from '@iii-dev/console-ui'
 import { useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { doctor } from '../lib/client'
+import type { AsSaid } from '../lib/as-said'
 import { type DictationController, useDictation } from '../lib/dictation'
 import { createDictationKeyGesture, createHoldGesture } from '../lib/dictation-key'
+import { readDictationKey } from '../lib/dictation-key-setting'
 import { deepActiveElement, editableTarget } from '../lib/focus-target'
 import { LiveWaveform } from '../lib/live-waveform'
 import { deliverTranscript, toggleDictation } from '../lib/mic'
@@ -26,6 +29,8 @@ import { deliverTranscript, toggleDictation } from '../lib/mic'
     enough that fn+arrow or fn+delete never opens the mic. */
 const FN_HOLD_MS = 180
 const HOTKEY_FN = 'iii::voice-ui::hotkey'
+/** Voice's own dictation controls: a press on them is not a modifier click. */
+const VOICE_CONTROLS = '.voice-composer-action, .voice-recording-bar, .voice-chip-root, .voice-pill, .voice-hero'
 
 interface HotkeyEvent {
   key: string
@@ -42,7 +47,7 @@ export interface DictationKeys {
   subscribeFn(listener: () => void): () => void
 }
 
-export function installDictationKeys(host: Host, controller: DictationController): DictationKeys & { dispose(): void } {
+export function installDictationKeys(host: Host, controller: DictationController, asSaid: AsSaid): DictationKeys & { dispose(): void } {
   /** The field that had focus when the running dictation began. */
   let target: HTMLElement | null = null
   /** The running dictation came from a key: the pill may show it. */
@@ -65,7 +70,10 @@ export function installDictationKeys(host: Host, controller: DictationController
   const finish = (text: string) => {
     const field = target
     target = null
-    void deliverTranscript(host, text, field)
+    const said = controller.lastSaid()
+    void deliverTranscript(host, text, field, (where, typedInto) => {
+      if (said) asSaid.begin(said, where, typedInto)
+    })
   }
   const keyToggle = () => {
     if (isIdle()) {
@@ -75,17 +83,35 @@ export function installDictationKeys(host: Host, controller: DictationController
     void toggleDictation(controller, finish)
   }
 
-  const actions = {
+  /** The hold (fn or the dictation key) that started the running dictation: only it may throw it away. */
+  let heldBy: 'key' | 'fn' | null = null
+  const holdActions = (owner: 'key' | 'fn') => ({
     toggle: keyToggle,
     holdStart: () => {
-      if (!isListening()) keyToggle()
+      if (!isIdle()) return
+      heldBy = owner
+      keyToggle()
     },
     holdEnd: () => {
-      if (isListening()) keyToggle()
+      const owned = heldBy === owner
+      if (owned) heldBy = null
+      // Releasing a hold finishes a dictation a key started (this hold, or a
+      // tap before it), never one the mic or the Voice page started: that one
+      // keeps its own way of finishing and its own destination.
+      if ((owned || fromKey) && isListening()) keyToggle()
     },
-  }
-  const optionKey = createDictationKeyGesture(actions)
-  const fnKey = createHoldGesture(actions, FN_HOLD_MS)
+    holdCancel: () => {
+      // A recording this hold found running (the mic, a tap, the other key) is not its to discard,
+      // nor is one already being finished and kept (Finish was pressed with the key still down).
+      if (heldBy !== owner) return
+      heldBy = null
+      if (!isListening()) return
+      target = null
+      void controller.cancel()
+    },
+  })
+  const optionKey = createDictationKeyGesture(holdActions('key'), undefined, readDictationKey)
+  const fnKey = createHoldGesture(holdActions('fn'), FN_HOLD_MS)
 
   // The worker hears fn in every app; only the window in front dictates.
   const onHotkey = (event: HotkeyEvent) => {
@@ -101,7 +127,7 @@ export function installDictationKeys(host: Host, controller: DictationController
   try {
     offObserver = host.iii.observe('voice::on-hotkey', `${localFn}::${host.iii.browserId}`)
   } catch {
-    // A worker without the fn key: the right Option key still works.
+    // A worker without the fn key: the dictation key still works.
   }
   void doctor(host.iii)
     .then((report) => {
@@ -112,6 +138,12 @@ export function installDictationKeys(host: Host, controller: DictationController
 
   const onKeyDown = (event: KeyboardEvent) => optionKey.keydown(event)
   const onKeyUp = (event: KeyboardEvent) => optionKey.keyup(event)
+  // A click or a scroll with the key down makes it a modifier, not dictation;
+  // Voice's own controls (Finish, Discard, the mic) decide for themselves.
+  const onPointer = (event: Event) => {
+    if (event.target instanceof Element && event.target.closest(VOICE_CONTROLS)) return
+    optionKey.pointer()
+  }
   const onBlur = () => {
     optionKey.blur()
     fnKey.reset()
@@ -119,6 +151,9 @@ export function installDictationKeys(host: Host, controller: DictationController
   window.addEventListener('keydown', onKeyDown, true)
   window.addEventListener('keyup', onKeyUp, true)
   window.addEventListener('blur', onBlur)
+  window.addEventListener('pointerdown', onPointer, true)
+  window.addEventListener('wheel', onPointer, { capture: true, passive: true })
+  window.addEventListener('contextmenu', onPointer, true)
 
   // The pill, in a root of its own under the worker's CSS scope.
   const pillHost = document.createElement('div')
@@ -127,7 +162,11 @@ export function installDictationKeys(host: Host, controller: DictationController
   document.body.appendChild(pillHost)
   const root = createRoot(pillHost)
   const offStatus = controller.subscribe(() => {
-    if (isIdle()) fromKey = false
+    if (isIdle()) {
+      fromKey = false
+      // That dictation is over; a later one is not the hold's.
+      heldBy = null
+    } else asSaid.end()
   })
   root.render(<DictationPill controller={controller} fromKey={() => fromKey} />)
 
@@ -140,9 +179,15 @@ export function installDictationKeys(host: Host, controller: DictationController
       return () => fnListeners.delete(listener)
     },
     dispose: () => {
+      // A press in progress must not start a recording after teardown.
+      optionKey.dispose()
+      fnKey.dispose()
       window.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('keyup', onKeyUp, true)
       window.removeEventListener('blur', onBlur)
+      window.removeEventListener('pointerdown', onPointer, true)
+      window.removeEventListener('wheel', onPointer, true)
+      window.removeEventListener('contextmenu', onPointer, true)
       offObserver?.()
       offHandler()
       offStatus()

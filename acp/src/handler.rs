@@ -1848,8 +1848,8 @@ fn translate_agent_event(event: &Value) -> Option<Vec<Value>> {
     }
 }
 
-// Map iii tool name → ACP ToolKind hint. Best-effort heuristics; default
-// to `other` so unknown tools still surface.
+// Map an iii function id → ACP ToolKind hint. Best-effort heuristics;
+// default to `other` so unknown functions still surface.
 fn tool_kind(name: &str) -> &'static str {
     let n = name.to_ascii_lowercase();
     match n.as_str() {

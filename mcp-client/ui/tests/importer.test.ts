@@ -464,6 +464,13 @@ describe('credentials in any field', () => {
     expect(fields(r)).toEqual(['auth.refresh_token'])
     expect(JSON.stringify(r)).not.toContain(other)
   })
+  it('keeps authorize_params on a page-format oauth auth', () => {
+    const authorize_params = { access_type: 'offline', prompt: 'consent' }
+    const auth = { type: 'oauth', client_id: 'id', authorize_params }
+    const r = parseImport(JSON.stringify({ x: { url: 'https://h.example.com/mcp', auth } }), []).rows[0]
+    expect((r.entry.auth as Record<string, unknown>).authorize_params).toEqual(authorize_params)
+    expect(fields(r)).toEqual([])
+  })
   it('never names a vault name after a secret that follows a secret flag', () => {
     const token = '-tokenSentinel42'
     const args = ['--api-key', token, 'postgres://' + 'u:' + FAKE + '@h/db']

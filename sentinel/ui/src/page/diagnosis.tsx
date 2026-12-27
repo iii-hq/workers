@@ -17,7 +17,7 @@ import { FileCode, MessageSquare, ScanSearch } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import type { Diagnosis, DiagnosisRecord, GroupSummary, Investigation } from '../api'
 import { Dot } from './marks'
-import { ago, codeLocation, versionRange } from './present.js'
+import { ago, codeLocation, patchHint, versionRange } from './present.js'
 
 interface Props {
   group: GroupSummary
@@ -141,7 +141,12 @@ export function DiagnosisTab({
           </Panel>
 
           {shown.valid && shown.diagnosis ? (
-            <Reading diagnosis={shown.diagnosis} host={host} repositoryPath={repositoryPath} />
+            <Reading
+              diagnosis={shown.diagnosis}
+              host={host}
+              repositoryPath={repositoryPath}
+              patch={patchHint(investigation?.mode, running)}
+            />
           ) : (
             <Card>
               <CardHeader>Recorded, unparsable</CardHeader>
@@ -208,10 +213,12 @@ function Reading({
   diagnosis,
   host,
   repositoryPath,
+  patch,
 }: {
   diagnosis: Diagnosis
   host: Host
   repositoryPath: string | null
+  patch: string
 }) {
   const fix = diagnosis.proposed_fix
   const missing = diagnosis.missing_evidence ?? []
@@ -310,10 +317,7 @@ function Reading({
                   ))}
                 </ol>
               ) : null}
-              <p className="sentinel-ui-quiet">
-                Want the patch? Continue in the session — it keeps the transcript, and the read-only policy
-                until you widen it.
-              </p>
+              <p className="sentinel-ui-quiet">{patch}</p>
             </div>
             {fix.files.length > 0 ? (
               <div className="sentinel-ui-fix-files">

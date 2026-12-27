@@ -4,9 +4,9 @@ Feature: lazy transcript readers — open a long session a page at a time
   Contract: `session::messages-tail` returns the NEWEST page of the active
   path and walks backwards from there (`before_entry_id`), counting pages in
   blocks: a plain entry, or one whole *activity run* — assistant messages
-  that call functions, the results answering them, and the observer wakes
-  that led to them. A page never cuts inside a run. Inside a run only the
-  last call, its results and the wakes come back whole; the rest is
+  that call functions, the results answering them, and the observer
+  notifications that led to them. A page never cuts inside a run. Inside a run only the
+  last call, its results and the notifications come back whole; the rest is
   `elided: true` placeholders that keep identity (call ids, function ids,
   text) but drop arguments, result bodies, details and thinking.
   `session::messages-range` brings any of those back in full, by span or by
@@ -56,9 +56,9 @@ Feature: lazy transcript readers — open a long session a page at a time
 
   # Prevents: a page boundary landing between a call and its result, or in
   # the middle of the run a reader collapses as one group.
-  Scenario: a tool run is never split across pages, whatever the limit
+  Scenario: a function-call run is never split across pages, whatever the limit
     Given a user message "go" appended to "s_001"
-    And a tool run of 3 calls named "c" appended to "s_001"
+    And a function-call run of 3 calls named "c" appended to "s_001"
     And a final assistant message "done" appended to "s_001"
     When I call "session::messages-tail" with:
       """
@@ -81,13 +81,13 @@ Feature: lazy transcript readers — open a long session a page at a time
   # a reordering between what the pages add up to and the full read.
   Scenario: paging back to the root reproduces session::messages exactly
     Given a user message "one" appended to "s_001"
-    And a tool run of 4 calls named "a" appended to "s_001"
+    And a function-call run of 4 calls named "a" appended to "s_001"
     And an assistant call "a_5" to "shell::run" saying "almost" appended to "s_001"
     And a function result for "a_5" appended to "s_001"
     And a final assistant message "done" appended to "s_001"
     And a custom entry of type "compaction" appended to "s_001"
     And a user message "two" appended to "s_001"
-    And a tool run of 2 calls named "b" appended to "s_001"
+    And a function-call run of 2 calls named "b" appended to "s_001"
     And a final assistant message "done again" appended to "s_001"
     Then walking "s_001" back through "session::messages-tail" with limit 1 matches "session::messages"
     And walking "s_001" back through "session::messages-tail" with limit 2 matches "session::messages"
@@ -145,7 +145,7 @@ Feature: lazy transcript readers — open a long session a page at a time
   # and a partial answer for a long run with no way to continue.
   Scenario: messages-range returns a span in full, in pages
     Given a user message "q" appended to "s_001"
-    And a tool run of 3 calls named "c" appended to "s_001"
+    And a function-call run of 3 calls named "c" appended to "s_001"
     And a final assistant message "done" appended to "s_001"
     When I call "session::messages-range" with:
       """
@@ -173,7 +173,7 @@ Feature: lazy transcript readers — open a long session a page at a time
   # whole run to get it.
   Scenario: messages-range returns specific entries in path order
     Given a user message "q" appended to "s_001"
-    And a tool run of 3 calls named "c" appended to "s_001"
+    And a function-call run of 3 calls named "c" appended to "s_001"
     When I call "session::messages-range" with:
       """
       { "session_id": "s_001", "entry_ids": ["e_006", "e_002", "e_006"] }
@@ -213,7 +213,7 @@ Feature: lazy transcript readers — open a long session a page at a time
   # trips — one call widens the page until the target is in it.
   Scenario: until_entry_id widens the page back to the target's block
     Given a user message "one" appended to "s_001"
-    And a tool run of 2 calls named "a" appended to "s_001"
+    And a function-call run of 2 calls named "a" appended to "s_001"
     And a final assistant message "done" appended to "s_001"
     And a user message "two" appended to "s_001"
     And a final assistant message "done again" appended to "s_001"

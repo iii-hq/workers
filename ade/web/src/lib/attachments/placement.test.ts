@@ -80,6 +80,11 @@ describe('placeFileBlocks', () => {
       wire('b'),
       { type: 'text', text: '  go' },
     ])
+    expect(placeFileBlocks('', [file('a')])).toEqual({
+      lead: [],
+      rest: [wire('a')],
+    })
+    expect(placeFileBlocks(' ', [])).toEqual({ lead: [], rest: [] })
   })
 })
 

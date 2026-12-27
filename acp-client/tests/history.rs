@@ -15,8 +15,8 @@ use acp_client::turn::{
 };
 use serde_json::{Value, json};
 use support::replays::{
-    agent_chunk, antigravity_replay, opencode_replay, thought_chunk, untimed, untimed_rows,
-    user_chunk,
+    agent_chunk, antigravity_replay, opencode_replay, pi_replay, thought_chunk, untimed,
+    untimed_rows, user_chunk,
 };
 use support::{Started, boot, fast_run};
 
@@ -128,6 +128,38 @@ fn antigravity_replay_becomes_the_same_conversation() {
         ]
     );
     assert_eq!(h.messages, 6);
+}
+
+#[test]
+fn pi_replay_shows_each_shell_commands_output_and_each_tools_text() {
+    let read = json!({"type": "function_call", "id": "call_3", "function_id": "agent::read", "arguments": {
+        "title": "read", "kind": "read", "locations": [{"path": "/work/app/notes.txt"}],
+        "input": {"path": "notes.txt"}}});
+    let shell = |id: &str, command: &str| {
+        json!({"type": "function_call", "id": id, "function_id": "agent::execute",
+               "arguments": {"title": command, "kind": "execute", "input": {"command": command}}})
+    };
+    let output = |id: &str, out: &str, is_error: bool| {
+        json!({"role": "function_result", "function_call_id": id, "function_id": "agent::execute",
+               "content": [text(out)], "details": null, "is_error": is_error, "timestamp": NOW})
+    };
+    let h = history(pi_replay());
+    assert_eq!(
+        h.rows,
+        vec![
+            user("List the files, then run the tests."),
+            reply(
+                json!([text("Listing."), shell("call_1", "ls")]),
+                "function_call"
+            ),
+            output("call_1", "a.txt\nb.txt\n", false),
+            reply(json!([shell("call_2", "make test")]), "function_call"),
+            output("call_2", "boom\n\nCommand exited with code 2", true),
+            reply(json!([read]), "function_call"),
+            result("call_3", "granite", false),
+            reply(json!([text("The tests fail.")]), "end"),
+        ]
+    );
 }
 
 #[test]

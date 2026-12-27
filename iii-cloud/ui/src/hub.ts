@@ -8,6 +8,7 @@ import type {
   Check,
   Connection,
   Deploy,
+  Production,
   Project,
   Run,
   SecretRequest,
@@ -100,6 +101,11 @@ export function forgetHubMemory() {
 const hubs = new WeakMap<Host, Hub>()
 const bySort = (a: Deploy, b: Deploy) => Date.parse(b.created_at) - Date.parse(a.created_at)
 
+/** Whether something is left out of a deployment's lines, or of what quotes them. */
+function hides(d: Deploy): boolean {
+  return !!d.unhidden || JSON.stringify([d.log_tail, d.failure]).includes('[redacted]')
+}
+
 /** Applies one `iii-cloud::on-change` record to the status: upsert by kind and id. */
 export function applyChange(s: Status, ev: ChangeEvent): Status {
   switch (ev.kind) {
@@ -111,6 +117,8 @@ export function applyChange(s: Status, ev: ChangeEvent): Status {
       const c = ev.record as Check
       const env = s.project?.environment?.id
       const current = !s.check || s.check.id === c.id || Date.parse(c.checked_at) >= Date.parse(s.check.checked_at)
+      // `check_values_changed` stays as it is: whether another check is after the saved values is the worker's to say
+      // (the hub reads the status again for it).
       return (!env || c.environment_id === env) && current ? { ...s, check: c } : s
     }
     case 'run': {
@@ -163,6 +171,8 @@ export function applyChange(s: Status, ev: ChangeEvent): Status {
       const d = ev.record as Deploy
       return { ...s, deploys: [d, ...s.deploys.filter((x) => x.id !== d.id)].sort(bySort).slice(0, 20) }
     }
+    case 'production':
+      return { ...s, production: (ev.record as Production).handoffs }
     default:
       return s
   }
@@ -234,7 +244,14 @@ export function hubOf(host: Host): Hub {
       const c = records.get(`check:${r.check_id}`) as Check | undefined
       if (c) remember('check', c.id, { ...c, run: r })
     }
-    set({ status: state.status ? applyChange(state.status, ev) : state.status })
+    const before = state.status
+    const after = before ? applyChange(before, ev) : before
+    set({ status: after })
+    // Another check took the place of one locked by values saved after it: the lock stays until the worker's status
+    // says whether the new check is after them.
+    if (before?.check_values_changed && after?.check && after.check.id !== before.check?.id) void hub.refresh(false)
+    // Anybody hears an event: what an agent may not read is hidden in its lines, and the status has them as they are.
+    if (ev.kind === 'deploy' && hides(ev.record as Deploy)) void hub.refresh(false)
   }
   // One fresh read answers every coalescing `refresh(true, true)` that comes while it goes.
   let inflight: Promise<void> | null = null

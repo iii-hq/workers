@@ -38,9 +38,10 @@ pub(crate) const MAX_RESULT_BYTES: usize = 1 << 20; // 1 MiB
 
 /// Milliseconds between a node's first `harness::status` reply that reads finished
 /// and the confirming poll it settles from. Two harness gaps show a parked node's
-/// parking turn as `completed` with no wake pending: a wake claimed before its turn
-/// is seeded, and a queued wake drained after the parked turn's completed write. By
-/// the second poll the woken turn is running, or finished with its own result.
+/// parking turn as `completed` while not observing: an observer notification claimed
+/// before its turn is seeded, and a queued notification drained after the parked turn's
+/// completed write. By the second poll the turn the notification starts is running, or
+/// finished with its own result.
 const SETTLE_CONFIRM_MS: u64 = 2_000;
 
 /// `Some(len)` if the serialized result exceeds the cap, else `None`. Pure.
@@ -499,9 +500,19 @@ pub fn classify_terminal(
     }
 }
 
-/// The reply's session holds an armed wake, or is about to be reseeded. Pure.
-fn wake_armed(resp: &Value) -> bool {
-    resp["expects_wake"].as_bool().unwrap_or(false)
+/// A `harness::status` reply's `observing` flag, or `None` when it carries neither
+/// key. An older harness reports it only as `expects_wake`, which is read too. Pure.
+pub(crate) fn observing_flag(resp: &Value) -> Option<bool> {
+    match (resp["observing"].as_bool(), resp["expects_wake"].as_bool()) {
+        (None, None) => None,
+        (new, old) => Some(new.unwrap_or(false) || old.unwrap_or(false)),
+    }
+}
+
+/// The reply's session is observing (it holds an observer that notifies it), or is
+/// about to be reseeded. Pure.
+pub(crate) fn session_observing(resp: &Value) -> bool {
+    observing_flag(resp).unwrap_or(false)
 }
 
 /// The outcome a node's `harness::status` reply gives it on a run stopped or not
@@ -511,24 +522,24 @@ pub(crate) fn status_outcome(resp: &Value, abort: bool, submitted: bool) -> Node
     //
     // The node's outcome is the SESSION's terminal turn, not necessarily
     // the turn harness::send started: a one-way agent completes its first
-    // turn as a wiring ack (with a wake armed) and a later
-    // notification-woken turn in the same session carries the real result.
-    // `expects_wake` mirrors the `terminal` flag on turn-completed; while
+    // turn as a wiring ack (while observing) and a later turn started by
+    // the observer's notification in the same session carries the real result.
+    // `observing` mirrors the `terminal` flag on turn-completed; while
     // it holds, the node stays Running whatever the current turn reports.
     // Node sessions are deterministic per-attempt ids (`…@r<n>`), so a
     // later turn in this session is still this node — the old exact
-    // turn-id guard would have skipped the woken turns forever.
+    // turn-id guard would have skipped the notified turns forever.
     // A finished reply is trusted only from the confirming poll
-    // (`settle_outcomes`): in a wake gap the parking turn reads finished.
-    // An attempt that submitted has delivered: its wake is a leftover, so the
+    // (`settle_outcomes`): in a notification gap the parking turn reads finished.
+    // An attempt that submitted has delivered: its observer is a leftover, so the
     // turn's own status settles it, and reconcile then stops its session.
-    // A turn stopped by the run's budget ledger ends the node, even with a wake
-    // armed: no later turn of the session could generate.
+    // A turn stopped by the run's budget ledger ends the node, even while it is
+    // observing: no later turn of the session could generate.
     if resp["status"] == "failed" && resp["failure"]["code"] == crate::budget::EXCEEDED_CODE {
         let error = resp["result_error"].as_str().unwrap_or("failed");
         return NodeOutcome::Failed(format!("{}{error}", crate::budget::EXCEEDED_PREFIX));
     }
-    if resp.is_null() || (!submitted && wake_armed(resp)) {
+    if resp.is_null() || (!submitted && session_observing(resp)) {
         return NodeOutcome::StillRunning;
     }
     let status = resp["status"].as_str().unwrap_or("running");
@@ -591,11 +602,11 @@ fn pollable(record: &WorkflowRunRecord) -> Vec<(String, String, bool)> {
 /// For each `Running` checkpoint that has a `session_id`, poll
 /// `harness::status` and advance the checkpoint to its terminal state (Done /
 /// Failed / Cancelled).  Skips unknown sessions (null response) and sessions
-/// still awaiting a wake (`expects_wake` — the run's outcome arrives on a
+/// still observing (`observing` — the run's outcome arrives on a
 /// later turn in the same session). A finished reply is trusted only from the
 /// confirming poll `SETTLE_CONFIRM_MS` later (`settle_outcomes`). An attempt that
-/// submitted its result settles despite an armed wake; a node settled that way
-/// has the run written, then its session stopped so the wake never runs. A
+/// submitted its result settles despite an active observer; a node settled that way
+/// has the run written, then its session stopped so the observer never fires. A
 /// tolerant node cancelled by a stop of the caller's turn aborts the run
 /// (`caller_to_check`); a failed caller poll defers that cancel to the next pass.
 /// A read-only node whose turn failed transiently waits for its continue
@@ -645,10 +656,10 @@ pub async fn reconcile_run(
     // Read after the confirm, so node durations include it.
     let now = deps.now_ms();
     let mut cancelled = Vec::new();
-    // Sessions of nodes settled while a wake was still armed.
+    // Sessions of nodes settled while still observing.
     let mut leftover = Vec::new();
 
-    for (uid, outcome, armed) in outcomes {
+    for (uid, outcome, observing) in outcomes {
         let outcome = match outcome {
             NodeOutcome::Done(res) => match submitted_result(deps, record, &uid).await {
                 Err(_) => NodeOutcome::StillRunning,
@@ -679,8 +690,8 @@ pub async fn reconcile_run(
             }
             other => other,
         };
-        // Left armed, the wake would run a turn in the session of a settled node.
-        if armed && outcome != NodeOutcome::StillRunning {
+        // Left active, the observer would run a turn in the session of a settled node.
+        if observing && outcome != NodeOutcome::StillRunning {
             leftover.extend(record.nodes.get(&uid).and_then(|cp| cp.session_id.clone()));
         }
         match outcome {
@@ -774,7 +785,7 @@ fn defer_tolerant_cancels(def: &WorkflowDef, record: &mut WorkflowRunRecord, can
 }
 
 /// Each polled node's outcome, from `running` (uid, session_id, submitted), and
-/// whether the reply it settled from had a wake armed. A node whose first `poll`
+/// whether the reply it settled from was observing. A node whose first `poll`
 /// reply reads finished is polled again after `confirm` and settles from that
 /// reply only; all such nodes share one `confirm`. Under `abort` the run is
 /// cancelled whatever the nodes read, so the first reply settles. A failed poll
@@ -799,7 +810,7 @@ where
         };
         match status_outcome(&resp, abort, submitted) {
             NodeOutcome::StillRunning => {}
-            outcome if abort => outcomes.push((uid, outcome, wake_armed(&resp))),
+            outcome if abort => outcomes.push((uid, outcome, session_observing(&resp))),
             _ => settling.push((uid, session_id, submitted)),
         }
     }
@@ -812,7 +823,7 @@ where
             outcomes.push((
                 uid,
                 status_outcome(&resp, abort, submitted),
-                wake_armed(&resp),
+                session_observing(&resp),
             ));
         }
     }
@@ -1156,7 +1167,7 @@ mod tests {
         (outcomes, polled.into_inner(), confirms.get())
     }
 
-    /// [`settle_nodes`] for nodes that submitted nothing, without the wake flag.
+    /// [`settle_nodes`] for nodes that submitted nothing, without the observing flag.
     async fn settle(
         replies: Vec<(&str, Vec<Option<Value>>)>,
         abort: bool,
@@ -1174,18 +1185,18 @@ mod tests {
     }
 
     fn completed(result: Value) -> Option<Value> {
-        Some(json!({"status": "completed", "result": result, "expects_wake": false}))
+        Some(json!({"status": "completed", "result": result, "observing": false}))
     }
 
     fn running() -> Option<Value> {
-        Some(json!({"status": "running", "expects_wake": false}))
+        Some(json!({"status": "running", "observing": false}))
     }
 
     #[tokio::test]
-    async fn wiring_ack_in_the_wake_gap_does_not_settle() {
-        // The parking turn reads finished while its wake is claimed but not yet a turn
-        // (or queued behind the completed write); by the confirm the woken turn runs.
-        let parked = Some(json!({"status": "completed", "result": "ack", "expects_wake": true}));
+    async fn wiring_ack_in_the_notification_gap_does_not_settle() {
+        // The parking turn reads finished while its observer's notification is claimed but
+        // not yet a turn (or queued behind the completed write); by the confirm that turn runs.
+        let parked = Some(json!({"status": "completed", "result": "ack", "observing": true}));
         let (outcomes, polled, confirms) = settle(
             vec![
                 ("a", vec![completed(json!("wired; waiting")), running()]),
@@ -1206,7 +1217,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn woken_turn_finished_within_the_delay_settles_its_own_result() {
+    async fn notified_turn_finished_within_the_delay_settles_its_own_result() {
         let (outcomes, _, confirms) = settle(
             vec![(
                 "a",
@@ -1249,7 +1260,7 @@ mod tests {
 
     #[tokio::test]
     async fn running_and_parked_nodes_skip_the_confirming_poll() {
-        let parked = Some(json!({"status": "completed", "result": "ack", "expects_wake": true}));
+        let parked = Some(json!({"status": "completed", "result": "ack", "observing": true}));
         let (outcomes, polled, confirms) = settle(
             vec![
                 ("running", vec![running()]),
@@ -1283,7 +1294,7 @@ mod tests {
             vec![
                 ("a", vec![cancelled(), cancelled()]),
                 ("b", vec![failed(), failed()]),
-                // A cancel read once and then a woken turn: the second reply rules.
+                // A cancel read once and then a notified turn: the second reply rules.
                 ("c", vec![cancelled(), running()]),
             ],
             false,
@@ -1318,11 +1329,11 @@ mod tests {
     }
 
     fn parked() -> Value {
-        json!({"status": "completed", "result": "ack", "expects_wake": true})
+        json!({"status": "completed", "result": "ack", "observing": true})
     }
 
     #[test]
-    fn submitted_reply_ignores_the_armed_wake() {
+    fn submitted_reply_ignores_the_active_observer() {
         // Not submitted: the wiring ack of a one-way agent keeps waiting.
         assert_eq!(
             status_outcome(&parked(), false, false),
@@ -1337,12 +1348,12 @@ mod tests {
             status_outcome(&parked(), true, true),
             NodeOutcome::StillRunning
         );
-        let busy = json!({"status": "running", "expects_wake": true});
+        let busy = json!({"status": "running", "observing": true});
         assert_eq!(
             status_outcome(&busy, false, true),
             NodeOutcome::StillRunning
         );
-        let failed = json!({"status": "failed", "result_error": "boom", "expects_wake": true});
+        let failed = json!({"status": "failed", "result_error": "boom", "observing": true});
         assert_eq!(
             status_outcome(&failed, false, true),
             NodeOutcome::Failed("boom".into())
@@ -1354,10 +1365,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn submitted_node_settles_with_a_wake_still_armed() {
-        let failed_armed =
-            || Some(json!({"status": "failed", "result_error": "boom", "expects_wake": true}));
-        let cancelled_armed = || Some(json!({"status": "cancelled", "expects_wake": true}));
+    async fn submitted_node_settles_while_still_observing() {
+        let failed_observing =
+            || Some(json!({"status": "failed", "result_error": "boom", "observing": true}));
+        let cancelled_observing = || Some(json!({"status": "cancelled", "observing": true}));
         let (outcomes, polled, confirms) = settle_nodes(
             vec![
                 ("sub", true, vec![Some(parked()), Some(parked())]),
@@ -1367,8 +1378,12 @@ mod tests {
                     false,
                     vec![completed(json!("x")), completed(json!("x"))],
                 ),
-                ("fail", true, vec![failed_armed(), failed_armed()]),
-                ("cancel", true, vec![cancelled_armed(), cancelled_armed()]),
+                ("fail", true, vec![failed_observing(), failed_observing()]),
+                (
+                    "cancel",
+                    true,
+                    vec![cancelled_observing(), cancelled_observing()],
+                ),
             ],
             false,
         )
@@ -1394,7 +1409,7 @@ mod tests {
     fn transient() -> Value {
         json!({"status": "failed", "result_error": "The provider temporarily failed.",
                "failure": {"code": "router/provider_transient", "retryable": true},
-               "expects_wake": false})
+               "observing": false})
     }
 
     #[test]
@@ -1424,27 +1439,46 @@ mod tests {
             status_outcome(&completed, false, false),
             NodeOutcome::Failed(err())
         );
-        // A parked node keeps waiting on its wake.
-        let mut armed = transient();
-        armed["expects_wake"] = json!(true);
+        // A parked node keeps waiting on its observer.
+        let mut observing = transient();
+        observing["observing"] = json!(true);
         assert_eq!(
-            status_outcome(&armed, false, false),
+            status_outcome(&observing, false, false),
             NodeOutcome::StillRunning
         );
+    }
+
+    #[test]
+    fn an_older_harness_reply_is_read_by_its_expects_wake_key() {
+        // A harness built before the rename reports `observing` only as `expects_wake`.
+        let old = json!({"status": "completed", "result": "ack", "expects_wake": true});
+        assert!(session_observing(&old));
+        assert_eq!(
+            status_outcome(&old, false, false),
+            NodeOutcome::StillRunning
+        );
+        // A current harness sends both keys with one value.
+        let both = json!({"status": "completed", "result": "ack", "observing": true, "expects_wake": true});
+        assert!(session_observing(&both));
+        assert_eq!(
+            observing_flag(&json!({"status": "completed", "expects_wake": false})),
+            Some(false)
+        );
+        assert_eq!(observing_flag(&json!({"status": "completed"})), None);
     }
 
     #[test]
     fn a_turn_stopped_by_the_run_budget_fails_the_node() {
         let err = "generation requires up to 24000 tokens, but only 12656 remain in the shared \
                    200000-token budget";
-        let reply = |armed: bool| {
-            json!({"status": "failed", "result_error": err, "expects_wake": armed,
+        let reply = |observing: bool| {
+            json!({"status": "failed", "result_error": err, "observing": observing,
                    "failure": {"code": "harness.budget_exceeded", "retryable": false}})
         };
-        // Also with a wake armed: no later turn of the session could generate.
-        for armed in [false, true] {
+        // Also while observing: no later turn of the session could generate.
+        for observing in [false, true] {
             assert_eq!(
-                status_outcome(&reply(armed), false, false),
+                status_outcome(&reply(observing), false, false),
                 NodeOutcome::Failed(format!("run budget exceeded: {err}"))
             );
         }
@@ -1828,24 +1862,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn submitted_node_still_working_or_woken_stays_running() {
+    async fn submitted_node_still_working_or_observing_stays_running() {
         let (outcomes, polled, confirms) = settle_nodes(
             vec![
                 (
                     "busy",
                     true,
-                    vec![Some(json!({"status": "running", "expects_wake": true}))],
+                    vec![Some(json!({"status": "running", "observing": true}))],
                 ),
-                ("woken", true, vec![Some(parked()), running()]),
+                ("observing", true, vec![Some(parked()), running()]),
             ],
             false,
         )
         .await;
         assert_eq!(confirms, 1);
-        assert_eq!(polled, ["busy", "woken", "woken"]);
+        assert_eq!(polled, ["busy", "observing", "observing"]);
         assert_eq!(
             outcomes,
-            [("woken".to_string(), NodeOutcome::StillRunning, false)]
+            [("observing".to_string(), NodeOutcome::StillRunning, false)]
         );
     }
 }

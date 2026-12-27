@@ -83,6 +83,7 @@ pub enum BucketConfig {
     Gcs(GcsBucketConfig),
     R2(R2BucketConfig),
     Local(LocalBucketConfig),
+    Worker(WorkerBucketConfig),
 }
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
@@ -110,6 +111,9 @@ pub struct S3BucketConfig {
     /// How clients draw the bucket (UI only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<BucketDisplay>,
+    /// Refuse every write through the worker (`BUCKET_READ_ONLY`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 impl std::fmt::Debug for S3BucketConfig {
@@ -133,6 +137,7 @@ impl std::fmt::Debug for S3BucketConfig {
             .field("force_path_style", &self.force_path_style)
             .field("notifications", &self.notifications)
             .field("display", &self.display)
+            .field("read_only", &self.read_only)
             .finish()
     }
 }
@@ -160,6 +165,9 @@ pub struct GcsBucketConfig {
     /// How clients draw the bucket (UI only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<BucketDisplay>,
+    /// Refuse every write through the worker (`BUCKET_READ_ONLY`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 impl std::fmt::Debug for GcsBucketConfig {
@@ -177,6 +185,7 @@ impl std::fmt::Debug for GcsBucketConfig {
             )
             .field("notifications", &self.notifications)
             .field("display", &self.display)
+            .field("read_only", &self.read_only)
             .finish()
     }
 }
@@ -204,6 +213,9 @@ pub struct R2BucketConfig {
     /// How clients draw the bucket (UI only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<BucketDisplay>,
+    /// Refuse every write through the worker (`BUCKET_READ_ONLY`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 impl std::fmt::Debug for R2BucketConfig {
@@ -219,6 +231,7 @@ impl std::fmt::Debug for R2BucketConfig {
             )
             .field("notifications", &self.notifications)
             .field("display", &self.display)
+            .field("read_only", &self.read_only)
             .finish()
     }
 }
@@ -245,6 +258,48 @@ pub struct LocalBucketConfig {
     /// How clients draw the bucket (UI only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<BucketDisplay>,
+    /// Refuse every write through the worker (`BUCKET_READ_ONLY`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
+}
+
+/// A bucket served by another worker: every object call is forwarded to its
+/// `<worker>::storage::*` functions (see `crate::backend::worker`). It holds
+/// no credentials; the serving worker keeps its own.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+pub struct WorkerBucketConfig {
+    /// The worker that serves the bucket: storage calls
+    /// `<worker>::storage::putObject` and the rest of the provider contract.
+    #[schemars(regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"))]
+    pub worker: String,
+    /// The provider-side bucket, sent as `bucket` in every call (default:
+    /// the worker-facing name). What it means is up to the serving worker.
+    pub bucket: Option<String>,
+    /// How long one forwarded call may take, in milliseconds (default
+    /// 25000, 1000 to 600000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1000, max = 600000))]
+    pub timeout_ms: Option<u64>,
+    /// How clients draw the bucket (UI only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<BucketDisplay>,
+    /// Refuse every write through storage (`BUCKET_READ_ONLY`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
+}
+
+/// Bounds of a worker bucket's `timeout_ms`.
+pub const WORKER_TIMEOUT_MS_RANGE: std::ops::RangeInclusive<u64> = 1_000..=600_000;
+
+/// A worker name a function id can start with: letters, digits, `-`, `_`
+/// and `.`, at most 128, starting with a letter or digit.
+pub fn valid_worker_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 /// How clients draw a bucket. Never read by the worker itself.
@@ -314,6 +369,7 @@ pub fn entry_keys(provider: &str) -> Option<&'static [&'static str]> {
             "force_path_style",
             "notifications",
             "display",
+            "read_only",
         ],
         "r2" => &[
             "provider",
@@ -324,6 +380,7 @@ pub fn entry_keys(provider: &str) -> Option<&'static [&'static str]> {
             "endpoint_url",
             "notifications",
             "display",
+            "read_only",
         ],
         "gcs" => &[
             "provider",
@@ -333,8 +390,17 @@ pub fn entry_keys(provider: &str) -> Option<&'static [&'static str]> {
             "endpoint_url",
             "notifications",
             "display",
+            "read_only",
         ],
-        "local" => &["provider", "bucket", "display"],
+        "local" => &["provider", "bucket", "display", "read_only"],
+        "worker" => &[
+            "provider",
+            "worker",
+            "bucket",
+            "timeout_ms",
+            "display",
+            "read_only",
+        ],
         _ => return None,
     })
 }
@@ -388,13 +454,14 @@ pub fn unknown_entry_keys(entry: &Value) -> Vec<String> {
 }
 
 impl BucketConfig {
-    /// `s3` | `r2` | `gcs` | `local`.
+    /// `s3` | `r2` | `gcs` | `local` | `worker`.
     pub fn provider(&self) -> &'static str {
         match self {
             Self::S3(_) => "s3",
             Self::Gcs(_) => "gcs",
             Self::R2(_) => "r2",
             Self::Local(_) => "local",
+            Self::Worker(_) => "worker",
         }
     }
 
@@ -405,11 +472,23 @@ impl BucketConfig {
             Self::Gcs(v) => v.bucket.as_deref(),
             Self::R2(v) => v.bucket.as_deref(),
             Self::Local(v) => v.bucket.as_deref(),
+            Self::Worker(v) => v.bucket.as_deref(),
         };
         explicit
             .filter(|value| !value.is_empty())
             .unwrap_or(name)
             .to_string()
+    }
+
+    /// `read_only: true`: the worker refuses writes to the bucket.
+    pub fn read_only(&self) -> bool {
+        match self {
+            Self::S3(v) => v.read_only,
+            Self::Gcs(v) => v.read_only,
+            Self::R2(v) => v.read_only,
+            Self::Local(v) => v.read_only,
+            Self::Worker(v) => v.read_only,
+        }
     }
 
     pub fn display(&self) -> Option<&BucketDisplay> {
@@ -418,6 +497,7 @@ impl BucketConfig {
             Self::Gcs(v) => v.display.as_ref(),
             Self::R2(v) => v.display.as_ref(),
             Self::Local(v) => v.display.as_ref(),
+            Self::Worker(v) => v.display.as_ref(),
         }
     }
 
@@ -426,7 +506,7 @@ impl BucketConfig {
             Self::S3(v) => v.endpoint_url.as_deref(),
             Self::Gcs(v) => v.endpoint_url.as_deref(),
             Self::R2(v) => v.endpoint_url.as_deref(),
-            Self::Local(_) => None,
+            Self::Local(_) | Self::Worker(_) => None,
         }
     }
 
@@ -450,7 +530,7 @@ impl BucketConfig {
                 ),
             ],
             Self::Gcs(v) => vec![("credentials_json", v.credentials_json.as_deref())],
-            Self::Local(_) => Vec::new(),
+            Self::Local(_) | Self::Worker(_) => Vec::new(),
         };
         fields
             .into_iter()
@@ -474,6 +554,22 @@ impl BucketConfig {
         {
             validate_bucket_name(underlying)
                 .map_err(|e| format!("bucket `{name}` local bucket `{underlying}`: {e}"))?;
+        }
+        if let Self::Worker(worker) = self {
+            if !valid_worker_name(&worker.worker) {
+                return Err(format!(
+                    "bucket `{name}`: `worker` must be a worker name (letters, digits, `-`, `_`, `.`; at most 128)"
+                ));
+            }
+            if let Some(timeout) = worker.timeout_ms
+                && !WORKER_TIMEOUT_MS_RANGE.contains(&timeout)
+            {
+                return Err(format!(
+                    "bucket `{name}`: `timeout_ms` must be between {} and {}",
+                    WORKER_TIMEOUT_MS_RANGE.start(),
+                    WORKER_TIMEOUT_MS_RANGE.end()
+                ));
+            }
         }
         for (field, value) in self.credential_fields() {
             if value.trim() == REDACTED {
@@ -596,6 +692,39 @@ impl WorkerConfig {
             }
         }
         Ok(())
+    }
+
+    /// Local buckets that cannot be served: a writable bucket on the same
+    /// directory as a `read_only` one (two names, one `bucket:`) would write
+    /// where the read-only one promises nothing changes. By bucket, why.
+    pub fn local_read_only_conflicts(&self) -> HashMap<String, String> {
+        let mut by_dir: BTreeMap<String, Vec<(&String, bool)>> = BTreeMap::new();
+        for (name, bucket) in &self.buckets {
+            if let BucketConfig::Local(_) = bucket {
+                by_dir
+                    .entry(bucket.underlying(name))
+                    .or_default()
+                    .push((name, bucket.read_only()));
+            }
+        }
+        let mut conflicts = HashMap::new();
+        for (dir, buckets) in by_dir {
+            let Some((read_only, _)) = buckets.iter().find(|(_, read_only)| *read_only) else {
+                continue;
+            };
+            for (name, flag) in &buckets {
+                if !flag {
+                    conflicts.insert(
+                        (*name).clone(),
+                        format!(
+                            "bucket `{name}`: local bucket `{dir}` is also bucket `{read_only}`, \
+                             which is read_only; set read_only on both or use another bucket"
+                        ),
+                    );
+                }
+            }
+        }
+        conflicts
     }
 
     /// Parse a config from a JSON value already env-expanded by the
@@ -1062,6 +1191,19 @@ buckets:
             "got: {err}"
         );
         assert!(err.contains("not set"), "got: {err}");
+    }
+
+    #[test]
+    fn a_writable_alias_of_a_read_only_local_bucket_is_a_conflict() {
+        let cfg = WorkerConfig::from_yaml(
+            "buckets:\n  archive:\n    provider: local\n    bucket: shared\n    read_only: true\n  \
+             inbox:\n    provider: local\n    bucket: shared\n  both:\n    provider: local\n    \
+             bucket: other\n  other:\n    provider: local\n",
+        )
+        .unwrap();
+        let conflicts = cfg.local_read_only_conflicts();
+        assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+        assert!(conflicts["inbox"].contains("archive"), "{conflicts:?}");
     }
 
     #[test]

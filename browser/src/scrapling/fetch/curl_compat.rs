@@ -1,12 +1,12 @@
 use std::collections::HashMap;
-use std::ffi::{CStr, CString, c_char, c_long, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_long, c_void};
 use std::ptr;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use curl_impersonate_sys as curl;
 use serde_json::{Map, Value};
 
-use super::{Body, HttpOptions, charset_of_raw, python_scalar};
+use super::{Body, HttpOptions, REDIRECT_REFUSED, RedirectCheck, charset_of_raw, python_scalar};
 use crate::scrapling::page::PageData;
 
 static GLOBAL: OnceLock<Result<(), String>> = OnceLock::new();
@@ -145,6 +145,38 @@ unsafe extern "C" fn write_header(
     };
     transfer.headers.extend_from_slice(chunk);
     length
+}
+
+/// CURLOPT_PREREQDATA. libcurl calls `prereq` before every request of a
+/// transfer, redirect hops included, once connected and before sending.
+struct Prereq<'a> {
+    easy: *mut curl::CURL,
+    check: &'a RedirectCheck,
+    refused: Option<String>,
+}
+
+unsafe extern "C" fn prereq(
+    data: *mut c_void,
+    _primary_ip: *mut c_char,
+    _local_ip: *mut c_char,
+    _primary_port: c_int,
+    _local_port: c_int,
+) -> c_int {
+    // SAFETY: curl passes back the `Prereq` registered as this callback's data,
+    // which outlives the transfer, and the URL it reports is valid for the call.
+    let prereq = unsafe { &mut *data.cast::<Prereq>() };
+    let mut url: *mut c_char = ptr::null_mut();
+    unsafe { curl::curl_easy_getinfo(prereq.easy, curl::CURLINFO_EFFECTIVE_URL, &mut url) };
+    if url.is_null() {
+        return curl::CURL_PREREQFUNC_OK;
+    }
+    let url = unsafe { CStr::from_ptr(url) }.to_string_lossy();
+    if (prereq.check.0)(&url) {
+        curl::CURL_PREREQFUNC_OK
+    } else {
+        prereq.refused = Some(url.into_owned());
+        curl::CURL_PREREQFUNC_ABORT
+    }
 }
 
 unsafe fn set_long(easy: &Easy, option: curl::CURLoption, value: c_long) -> Result<(), String> {
@@ -423,6 +455,28 @@ fn one_attempt(
             write_header as unsafe extern "C" fn(*mut c_char, usize, usize, *mut c_void) -> usize,
         ))?;
     }
+    let mut prereq_data = options.redirect_check.as_ref().map(|check| Prereq {
+        easy: easy.0,
+        check,
+        refused: None,
+    });
+    if let Some(data) = prereq_data.as_mut() {
+        unsafe {
+            set_ptr(easy, curl::CURLOPT_PREREQDATA, (data as *mut Prereq).cast())?;
+            code(curl::curl_easy_setopt(
+                easy.0,
+                curl::CURLOPT_PREREQFUNCTION,
+                prereq
+                    as unsafe extern "C" fn(
+                        *mut c_void,
+                        *mut c_char,
+                        *mut c_char,
+                        c_int,
+                        c_int,
+                    ) -> c_int,
+            ))?;
+        }
+    }
 
     let empty = CString::new("").unwrap();
     let clear = CString::new("ALL").unwrap();
@@ -560,6 +614,16 @@ fn one_attempt(
         apply_cookie_changes(&mut session.cookies, changes);
     }
     drop((body, method, header_values, keepalive));
+    if let Some(mut data) = prereq_data {
+        // A hop that could not connect never reached the callback.
+        if result != curl::CURLE_OK && data.refused.is_none() {
+            let data = (&raw mut data).cast();
+            unsafe { prereq(data, ptr::null_mut(), ptr::null_mut(), 0, 0) };
+        }
+        if let Some(url) = data.refused {
+            return Err(format!("{REDIRECT_REFUSED}{url}"));
+        }
+    }
     if result != curl::CURLE_OK {
         let detail = error_buffer
             .split(|byte| *byte == 0)
@@ -608,6 +672,8 @@ fn one_attempt(
         cookies: response_cookies(&transfer.headers),
         encoding,
         html,
+        raw: None,
+        document_markdown: None,
         captured_xhr: vec![],
     })
 }
@@ -625,6 +691,7 @@ fn blocking_fetch_in_session(
     for attempt in 0..attempts {
         match one_attempt(url, options, session) {
             Ok(page) => return Ok(page),
+            Err(error) if error.starts_with(REDIRECT_REFUSED) => return Err(error),
             Err(error) => {
                 last = error;
                 if attempt + 1 < attempts && !options.retry_delay.is_zero() {
@@ -746,6 +813,55 @@ mod tests {
             }
         });
         (format!("http://{address}"), receiver)
+    }
+
+    #[test]
+    fn a_refused_redirect_target_is_never_requested_nor_retried() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (sender, requests) = mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut chunk = [0u8; 4096];
+                let read = stream.read(&mut chunk).unwrap_or(0);
+                let request = String::from_utf8_lossy(&chunk[..read]).to_string();
+                let line = request.lines().next().unwrap_or_default().to_string();
+                let to = if line.contains("/dead") {
+                    "http://127.0.0.1:1"
+                } else {
+                    ""
+                };
+                let _ = sender.send(line);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 302 Found\r\nLocation: {to}/private\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        // CURLFOLLOW_SAFE, the default, refuses a loopback hop by itself.
+        let mut options = HttpOptions::from_payload_for_mode(
+            &json!({"follow_redirects": true, "retries": 3, "retry_delay": 0}),
+            HttpMode::Compat,
+        )
+        .unwrap();
+        options.redirect_check = Some(RedirectCheck(std::sync::Arc::new(|url: &str| {
+            !url.ends_with("/private")
+        })));
+        // Nothing listens on the second target: refused all the same, not a connection error.
+        for (path, target) in [
+            ("/r", format!("{address}")),
+            ("/dead", "127.0.0.1:1".into()),
+        ] {
+            let error = blocking_fetch(&format!("http://{address}{path}"), &options).unwrap_err();
+            assert_eq!(error, format!("{REDIRECT_REFUSED}http://{target}/private"));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let lines: Vec<String> = requests
+                .try_iter()
+                .filter(|line| !line.is_empty())
+                .collect();
+            assert_eq!(lines, [format!("GET {path} HTTP/1.1")]);
+        }
     }
 
     #[tokio::test]

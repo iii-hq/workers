@@ -1178,7 +1178,7 @@ fn the_comment_filter_narrows_by_ticket_author_and_thread() {
             &json!({ "ticket_id": "KAN-7", "author": "console-ui" }),
             &from_user
         ),
-        "an agent watching its own comments is not woken by a human comment"
+        "an agent watching its own comments is not notified by a human comment"
     );
     assert!(matches_comment(
         &json!({ "ticket_id": "KAN-7", "exclude_author": "console-ui" }),

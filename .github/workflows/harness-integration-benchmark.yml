@@ -36,5 +36,6 @@ jobs:
     with:
       runner: ${{ inputs.runner }}
       source_ref: ${{ inputs.source-ref }}
-      save-cache: ${{ inputs.cache-mode == 'warm' }}
-      cache-key-suffix: ${{ inputs.cache-mode == 'cold' && format('cold-{0}', github.run_id) || '' }}
+      profile: ci
+      use-cache: ${{ inputs.cache-mode == 'warm' }}
+    secrets: inherit

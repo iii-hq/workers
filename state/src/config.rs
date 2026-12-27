@@ -162,6 +162,16 @@ pub struct KvAdapterConfig {
     pub save_interval_ms: Option<u64>,
 }
 
+/// `host:port` of a Redis URL, for a log or an error: never the user or the
+/// password.
+pub(crate) fn broker_address(url: &str) -> String {
+    use redis::IntoConnectionInfo;
+    url.into_connection_info().map_or_else(
+        |_| "the configured address".to_string(),
+        |info| info.addr().to_string(),
+    )
+}
+
 /// Configuration for the built-in `redis` storage adapter.
 #[derive(Serialize, Deserialize, Debug, Clone, JsonSchema, PartialEq, Default)]
 #[serde(deny_unknown_fields)]

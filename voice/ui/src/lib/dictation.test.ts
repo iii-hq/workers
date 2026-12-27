@@ -55,6 +55,15 @@ describe('reduceTranscriptEvent', () => {
     expect(state.error).toBe('mic lost')
   })
 
+  it('keeps what the person should know while the dictation goes on', () => {
+    const message = 'Live words stopped. Your words now come when each sentence ends.'
+    let state = reduceTranscriptEvent(initialDictationReduceState, event({ seq: 1, text: 'Ask me' }))
+    state = reduceTranscriptEvent(state, event({ seq: 2, problem: { code: 'live_words_stopped', message } }))
+    expect([state.status, state.partial, state.notice]).toEqual(['listening', '', message])
+    state = reduceTranscriptEvent(state, event({ seq: 3, kind: 'final', text: 'Ask me which.' }))
+    expect([state.committed, state.notice, state.error]).toEqual([['Ask me which.'], message, undefined])
+  })
+
   it('falls back to a generic message when an error event has no reason', () => {
     const state = reduceTranscriptEvent(initialDictationReduceState, event({ seq: 1, kind: 'error' }))
     expect(state.error).toBe('dictation error')

@@ -407,11 +407,11 @@ fn retirement_reason(trigger_type: Option<&str>) -> &'static str {
              assets change, observe ade::ui::on-assets-changed through harness::observe."
         }
         Some(other) if other.starts_with("harness::") => {
-            "an agent observes no harness function except harness::on-timer. Watch the work \
+            "an agent observes no harness function except harness::on-timer. Observe the work \
              itself (the state, stream or function it writes) with harness::observe."
         }
         _ => {
-            "nothing observable replaces what it watched. Find the function that emits the \
+            "nothing observable replaces what it observed. Find the function that emits the \
              event with engine::functions::list and observe it with harness::observe."
         }
     }
@@ -898,7 +898,7 @@ mod tests {
         );
     }
 
-    /// A stored console asset binding (here a wake) becomes no observer: the
+    /// A stored console asset binding (here one that notifies its session) becomes no observer: the
     /// ADE would call its target for the asset's content on every boot,
     /// firing the binding each time. The owner is told what to observe for
     /// asset changes.

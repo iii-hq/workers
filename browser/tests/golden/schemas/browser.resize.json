@@ -71,7 +71,7 @@
         "minimum": 0.0
       },
       "mobile": {
-        "description": "The emulation now in force: true for a phone, false for the desktop browser. A fit that was refused or only grown (several viewers) keeps the mode the tab had.",
+        "description": "The emulation now in force: true for a phone, false for the desktop browser.",
         "type": "boolean"
       },
       "mode_changed": {

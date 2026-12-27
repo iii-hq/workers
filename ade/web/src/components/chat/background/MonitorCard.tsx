@@ -1,3 +1,4 @@
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import {
   Activity,
   ArrowDown,
@@ -36,6 +37,7 @@ function plural(n: number, word: string): string {
 
 /** One event: its time in the reader's clock, then the line. */
 export function MonitorEventRow({ event }: { event: MonitorEvent }) {
+  useDateTimeFormat()
   return (
     <li
       className="background-terminal__line flex min-w-0 gap-2.5 font-mono text-xs leading-relaxed"

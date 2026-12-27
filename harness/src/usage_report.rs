@@ -13,7 +13,7 @@
 //!   project, with the default file-backed `state`), reported
 //!   when the count reaches 1, 2, 5, 10, 25 and 50, then every 50.
 //! * `harness_model_calls`: model calls (assistant messages, sub-agents
-//!   included) counted across every session in the same state store, with the tool
+//!   included) counted across every session in the same state store, with the function
 //!   call, token and cost totals that go with them, the sub-agent sessions
 //!   spawned (each counted once, when its root's tree first shows it) and the
 //!   deepest sub-agent level reached, reported on the same milestones of the
@@ -200,7 +200,7 @@ impl ModelUsage {
 
 impl ModelUsage {
     /// One model's share of a session, filled the same way as
-    /// [`ModelUsage::observed`]. Tool call errors are not split by model.
+    /// [`ModelUsage::observed`]. Function call errors are not split by model.
     fn observed_model(u: &ModelUsageV1, prev: &ModelUsage) -> Self {
         Self {
             model_calls: u.turns,
@@ -841,7 +841,7 @@ fn user_turns_payload(ns: &str, reached: u64, m: &MachineRow, delta: &Tally) -> 
 /// `harness_model_calls`: the store's model calls and everything that goes
 /// with them. Every counter has a `*_delta` since the previous report of
 /// this event, summable the same way. `by_model` splits the usage by the
-/// model that generated each call (tool call errors are not split by model).
+/// model that generated each call (function call errors are not split by model).
 fn model_calls_payload(ns: &str, reached: u64, m: &MachineRow, delta: &Tally) -> Value {
     let u = &m.usage;
     let d = &delta.usage;

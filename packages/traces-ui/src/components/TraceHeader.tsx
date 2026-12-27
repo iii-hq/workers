@@ -6,13 +6,16 @@
  * the header gives the timeline below as much of the pane as it can.
  *
  * Everything shown is derived from the spans already loaded: duration,
- * span and worker counts, the longest span, how many are still running
+ * span and worker counts, the span with the most self time (the same span
+ * the Waterfall tags — the old "Longest span" was always the root, i.e.
+ * the duration again, and disagreed with that tag), how many are running
  * (the Live badge breathes while any are) and how many failed.
  */
 
 import { Check, Copy, LocateFixed, X } from '@iii-workers/icons'
-import { useMemo } from 'react'
-import { formatSpanLabel } from '../lib/spanLabel'
+import { useEffect, useMemo, useRef } from 'react'
+import { slowestBySelfTime } from '../lib/selfTime'
+import { formatSpanLabel, isEngineRoutingSpan } from '../lib/spanLabel'
 import type { TraceChatLink } from '../lib/traceChatLink'
 import { getWorkerColor } from '../lib/traceColors'
 import type { VisualizationSpan, WaterfallData } from '../lib/traceTransform'
@@ -85,16 +88,47 @@ export function TraceHeader({
   const stats = useMemo(() => {
     let errors = 0
     let running = 0
-    let longest: VisualizationSpan | null = null
     const workers = new Set<string>()
     for (const span of data.spans) {
       if (span.status === 'error') errors++
       if (span.pending) running++
       workers.add(getWorkerName(span))
-      if (!longest || span.duration_ms > longest.duration_ms) longest = span
     }
-    return { errors, running, longest, workers: workers.size }
-  }, [data.spans])
+    const top = slowestBySelfTime(
+      data.spans,
+      data.total_duration_ms || 1,
+      (s) => !isEngineRoutingSpan(s),
+    )
+    const selfTime = top
+      ? {
+          span: data.spans.find((s) => s.span_id === top.spanId) ?? null,
+          ms: top.selfMs,
+        }
+      : null
+    return { errors, running, selfTime, workers: workers.size }
+  }, [data.spans, data.total_duration_ms])
+
+  // Closing the detail hands focus back to its row in the list, when the
+  // close took focus with it (the ✕, or Escape from inside the detail).
+  // Only once the row says it collapsed: a reload swapping this header for
+  // the skeleton must not pull focus away.
+  const traceIdRef = useRef(traceId)
+  traceIdRef.current = traceId
+  useEffect(
+    () => () => {
+      const id = traceIdRef.current
+      requestAnimationFrame(() => {
+        const active = document.activeElement
+        if (active && active !== document.body) return
+        document
+          .querySelector<HTMLElement>(
+            `[data-trace-row-id="${CSS.escape(id)}"] button[aria-expanded="false"]`,
+          )
+          ?.focus()
+      })
+    },
+    [],
+  )
 
   const live = stats.running > 0 || loadingSpans !== null
   const spanCount = loadingSpans
@@ -106,9 +140,11 @@ export function TraceHeader({
     { label: 'Spans', value: spanCount },
     { label: 'Workers', value: String(stats.workers) },
     {
-      label: 'Longest span',
-      value: stats.longest ? formatDuration(stats.longest.duration_ms) : '—',
-      title: stats.longest ? formatSpanLabel(stats.longest) : undefined,
+      label: 'Most self time',
+      value: stats.selfTime ? formatDuration(stats.selfTime.ms) : '—',
+      title: stats.selfTime?.span
+        ? `${formatSpanLabel(stats.selfTime.span)}: time in the span itself, not counting its children`
+        : undefined,
     },
     { label: 'Running', value: String(stats.running) },
     { label: 'Errors', value: String(stats.errors), tone: 'alert' },
@@ -126,15 +162,21 @@ export function TraceHeader({
           className="size-2 shrink-0 rounded-full"
           style={{ backgroundColor: getWorkerColor(rootWorker) }}
         />
-        <h2
-          className="min-w-0 flex-1 truncate text-[13px] font-semibold text-foreground"
+        {/* The heading is the span alone; the worker beside it is its own
+            text, so a screen reader doesn't run them into one word
+            ("shop::checkoutiii-node"). */}
+        <div
+          className="min-w-0 flex-1 truncate"
           title={rootSpan?.name ?? 'Trace details'}
         >
-          {title}
-          <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+          <h2 className="inline text-[13px] font-semibold text-foreground">
+            {title}
+          </h2>{' '}
+          <span className="ml-1 text-xs font-normal text-muted-foreground">
+            <span className="sr-only">on </span>
             {rootWorker}
           </span>
-        </h2>
+        </div>
         <dl
           aria-label="trace stats"
           className="order-last flex basis-full flex-wrap items-baseline gap-x-4 gap-y-0.5 pt-0.5 pl-4 @5xl:order-none @5xl:shrink-0 @5xl:basis-auto @5xl:flex-nowrap @5xl:pt-0 @5xl:pr-2 @5xl:pl-0"

@@ -1,0 +1,63 @@
+{
+  "description": "A part of a kept picture of a computer's screen, before or after an act: { data (base64), size, mime }. `not_found` once it is no longer kept. Read-only. For people: a conversation is refused, and uses computer::screenshot.",
+  "function_id": "computer::journal::picture",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "id": {
+        "description": "The `id` of an act's `before` or `after`, or of the picture `computer::look` answered.",
+        "type": "string"
+      },
+      "length": {
+        "default": null,
+        "description": "Most bytes wanted (at most 1 MiB, the default).",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "offset": {
+        "default": null,
+        "description": "First byte wanted. Default 0.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "title": "PictureInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "data": {
+        "description": "Those bytes, in base64.",
+        "type": "string"
+      },
+      "mime": {
+        "type": "string"
+      },
+      "size": {
+        "description": "Bytes of the whole picture.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "data",
+      "mime",
+      "size"
+    ],
+    "title": "PictureOutput",
+    "type": "object"
+  }
+}

@@ -96,7 +96,7 @@ fn default_prompt_enforces_efficiency_discipline() {
     assert!(out.contains("After the required deliverable exists"));
     assert!(out.contains("do not replay successful work"));
     assert!(
-        out.len() <= 27_000,
+        out.len() <= 27_040,
         "default prompt grew to {} bytes",
         out.len()
     );
@@ -281,7 +281,7 @@ fn registry_flow() {
 }
 
 #[test]
-fn observable_compose_mutations_observe_a_terminal_wake_before_starting() {
+fn observable_compose_mutations_observe_the_terminal_event_before_starting() {
     let out = default_prompt();
     let registration = out
         .find("harness::observe { function_id: \"compose::on-operation-progress\"")
@@ -313,13 +313,13 @@ fn observable_compose_mutations_observe_a_terminal_wake_before_starting() {
         "compose::remove { workers: [\"<name>\", \"<name>\"], operation_id: \"<operation-id>\" }"
     ));
     assert!(out.contains("applies only to `add`, `update`, and `remove`"));
-    assert!(out.contains("unobserve the wake by its observer id"));
+    assert!(out.contains("unobserve it by its observer id"));
     assert!(out.contains("compose::operation { operation_id: \"<operation-id>\" }"));
     assert!(out.contains(
-        "[if the snapshot is terminal, unobserve the wake by its observer id and process the result]"
+        "[if the snapshot is terminal, unobserve it by its observer id and process the result]"
     ));
     assert!(out.contains(
-        "[otherwise end the turn; the terminal `compose::on-operation-progress` event wakes this session]"
+        "[otherwise end the turn; the terminal `compose::on-operation-progress` event notifies this session]"
     ));
     assert!(out.contains("Do not poll"));
     assert!(out.contains("terminal: true"));
@@ -365,6 +365,7 @@ fn sdk_doc_gate() {
         "https://iii.dev/docs/reference/sdk-node",
         "https://iii.dev/docs/reference/sdk-python",
         "https://iii.dev/docs/reference/sdk-rust",
+        "https://iii.dev/docs/reference/sdk-go",
         "https://iii.dev/docs/reference/sdk-browser",
         "https://iii.dev/docs/reference/engine-protocol",
     ] {
@@ -433,7 +434,7 @@ fn progress_updates_are_phase_scoped_and_keep_descriptions_and_final_text() {
 /// The reactive surface the prompt teaches must be the one the harness
 /// actually accepts: `harness::spawn` is the only subscription target, and
 /// Spawn targets, join barriers, and the fire-rate gate no longer exist, and
-/// bindings have exactly TWO shapes: wake the owner, or call a plain
+/// bindings have exactly TWO shapes: notify the owner, or call a plain
 /// function. A prompt naming a removed shape sends every agent into a
 /// registration error; a prompt prescribing a topology re-imports the removed
 /// doctrine.
@@ -459,7 +460,7 @@ fn default_variant_teaches_only_the_two_binding_shapes() {
             "default prompt must not mention {gone}"
         );
     }
-    // The wake shape: omitted target, and no observer on turn events.
+    // The notify shape: omitted target, and no observer on turn events.
     assert!(out.contains("omit `target`"));
     assert!(out.contains("cannot observe the turn events"));
     // The call shape: the target names the function and its template, and
@@ -469,7 +470,7 @@ fn default_variant_teaches_only_the_two_binding_shapes() {
     assert!(out.contains("result is DISCARDED"));
     // The by-shape once defaults, the barrier condition (fan-in as data, not
     // doctrine), and the leaf default's escape hatch.
-    assert!(out.contains("a wake is once, a call is standing"));
+    assert!(out.contains("Notify me is once and Call a function is standing"));
     assert!(out.contains("state::barrier"));
     assert!(out.contains("orchestrator: true"));
     // The prompt must name no worker the agent is meant to DISCOVER. `fp::*`

@@ -1,5 +1,5 @@
 {
-  "description": "Merge a pull request with merge, squash, or rebase. auto enables auto-merge once requirements pass.",
+  "description": "Merge a pull request with merge, squash, or rebase. auto enables auto-merge once requirements pass. head_sha is the commit that was read: with a newer one the call fails with head_moved, and with another branch than base with base_moved, and nothing is merged.",
   "function_id": "github::pr::merge",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -22,10 +22,24 @@
           "null"
         ]
       },
+      "base": {
+        "description": "The branch the caller saw it go into: when it goes into another one by now, the call fails with the code `base_moved` and nothing is merged.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "delete_branch": {
-        "description": "Delete the head branch after merging.",
+        "description": "Delete the head branch after merging. Not for a branch with a merge queue, where gh refuses it, and nothing with `auto`.",
         "type": [
           "boolean",
+          "null"
+        ]
+      },
+      "head_sha": {
+        "description": "The newest commit the caller saw, by its whole id: with a newer one the call fails with the code `head_moved` and nothing is merged.",
+        "type": [
+          "string",
           "null"
         ]
       },
@@ -60,13 +74,25 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "description": "Trimmed stdout of a mutating gh command (gh prints the created/updated URL or a confirmation line; some commands print nothing).",
     "properties": {
+      "note": {
+        "description": "What gh warned about although it ended well, e.g. \"Pull request acme/shop#482 was already merged\".",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "output": {
         "description": "gh's stdout, trimmed.",
         "type": "string"
+      },
+      "unchanged": {
+        "description": "True when this call changed nothing, since it was so already: `note` says what. A comment sent with it is not on GitHub.",
+        "type": "boolean"
       }
     },
     "required": [
-      "output"
+      "output",
+      "unchanged"
     ],
     "title": "TextResponse",
     "type": "object"

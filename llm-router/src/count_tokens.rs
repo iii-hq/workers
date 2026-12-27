@@ -103,6 +103,22 @@ pub fn make_count_tokens(
                 )
                 .into());
             }
+            // As router::chat: no audio, video or document block reaches a
+            // provider's counter, which may send it on to a counting endpoint.
+            let Ok(messages) = serde_json::to_value(&req.messages) else {
+                return Err(RouterError::new(
+                    RouterCode::InvalidRequest,
+                    "messages could not be read for the media check",
+                )
+                .into());
+            };
+            if let Some(refusal) =
+                crate::provider_scaffold::inputs::undeclared_media(&messages, &[])
+            {
+                return Err(
+                    RouterError::new(RouterCode::InvalidRequest, refusal.to_string()).into(),
+                );
+            }
             let model = req.model.clone().unwrap_or_default();
             if model.is_empty() && req.provider.is_none() {
                 return Err(RouterError::new(

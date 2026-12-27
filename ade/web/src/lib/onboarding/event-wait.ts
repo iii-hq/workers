@@ -4,13 +4,13 @@
  * observes the functions that announce the change, reads the state
  * once, and reads it again only when one of those events arrives:
  *
- *   1. arm the observers (before the work they follow is started, so
+ *   1. create the observers (before the work they follow is started, so
  *      nothing is missed),
  *   2. run `start` (kick off the work), then one `check` that covers the
  *      instant before the observers were active,
  *   3. one `check` per relevant event (serialized; a burst coalesces),
  *   4. at most one `check` after `silenceMs` without a relevant event — the
- *      safety net for a missed delivery, re-armed only by the next event,
+ *      safety net for a missed delivery, restarted only by the next event,
  *   5. `onTimeout` at the overall deadline.
  *
  * Nothing here re-reads on a timer: a quiet system costs no requests.
@@ -18,8 +18,8 @@
 
 import { subscribeObserved } from '@/lib/observe-events'
 
-/** A function whose calls wake the wait, with the observer's args and filters. */
-export interface WakeSource {
+/** A function whose calls notify the wait, with the observer's args and filters. */
+export interface ObservedSource {
   /** e.g. `compose::on-operation-progress` or `engine::on-workers-changed`. */
   function_id: string
   args?: Record<string, unknown>
@@ -38,7 +38,7 @@ export interface Done<T> {
 
 /**
  * What an event means: `check` reads the state again, `progress` only proves
- * the work is alive (it re-arms the silence check), `ignore` is someone
+ * the work is alive (it restarts the silence check), `ignore` is someone
  * else's event.
  */
 export type EventVerdict = 'check' | 'progress' | 'ignore'
@@ -46,13 +46,13 @@ export type EventVerdict = 'check' | 'progress' | 'ignore'
 export interface WaitOptions<T> {
   /** Base for the browser-local handler ids (`iii::console::<what>`). */
   handler: string
-  /** Observers armed before `start` and the first check. */
-  sources: readonly WakeSource[]
+  /** Observers created before `start` and the first check. */
+  sources: readonly ObservedSource[]
   /**
-   * Runs once the observers are armed: start the work being followed. `arm`
-   * adds an observer (an operation id known only once started).
+   * Runs once the observers are active: start the work being followed.
+   * `observe` adds an observer (an operation id known only once started).
    */
-  start?: (arm: (source: WakeSource) => Promise<void>) => Promise<void>
+  start?: (observe: (source: ObservedSource) => Promise<void>) => Promise<void>
   /** Classify one event; synchronous. Defaults to `check`. A throw fails the wait. */
   onEvent?: (payload: unknown, functionId: string) => EventVerdict
   /** Read the state once: `{ value }` finishes, `null` keeps waiting, a throw fails. */
@@ -124,7 +124,7 @@ export function waitForEvents<T>(options: WaitOptions<T>): Promise<T> {
       }, options.silenceMs)
     }
 
-    const arm = async (source: WakeSource): Promise<void> => {
+    const observe = async (source: ObservedSource): Promise<void> => {
       if (settled) return
       try {
         const off = await subscribeObserved(
@@ -176,9 +176,9 @@ export function waitForEvents<T>(options: WaitOptions<T>): Promise<T> {
     disposers.push(onCancel(options.signal, cancelled))
 
     void (async () => {
-      await Promise.all(options.sources.map(arm))
+      await Promise.all(options.sources.map(observe))
       try {
-        await options.start?.(arm)
+        await options.start?.(observe)
       } catch (error) {
         finish({ error })
         return

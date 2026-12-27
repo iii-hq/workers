@@ -24,12 +24,12 @@ Use the first two turns for this, and read nothing else first:
 1. Take the worker name from the prompt, or derive one from the domain if there is none. Either way it must be lowercase kebab, 1–63 chars, `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` (`"a todo app"` → `todo-app`, `"Expense Tracker"` → `expense-tracker`). State it in one line.
 2. Call `compose::status` once. If a container with that name exists, add the first suffix no container has (`todo-app-2`, then `-3`).
 3. In one turn:
-   - arm the operation wake: `harness::observe` of `compose::on-operation-progress` with `filters` on `input.operation_id` (`"<session-id>:add-<name>"` with your session id, since operation ids are global to Compose and never reusable) and `input.terminal` (`true`), `once: true`, `lifecycle.expires_in_ms: 600000`;
-   - call `coder::scaffold-worker { "template": "worker-node-ade", "name": "<name>", "operation_id": "<id>" }` with no `start_after`, so the app keeps running when the ADE exits;
+   - observe the operation: `harness::observe` of `compose::on-operation-progress` with `filters` on `input.operation_id` (`"<session-id>:add-<name>"` with your session id, since operation ids are global to Compose and never reusable) and `input.terminal` (`true`), `once: true`, `lifecycle.expires_in_ms: 600000`;
+   - call `coder::scaffold-worker { "template": "worker-node-ade", "name": "<name>", "operation_id": "<id>" }` with no `start_after`, so the worker keeps running when the ADE exits;
    - write a plan of at most five lines: the functions (public or internal), the `state` scope that stores the data, any extra HTTP route, and what the public page and the admin page show. Mark guesses `Assumed:`.
-4. If the scaffold result has a `start_error` or a `[harness] Not started` note, only the files were written: the worker is not in the stack and no terminal event will come. In the next turn, declare it with `compose::add` under the same `operation_id`, its `workers` built as `iii-node` › Declare the worker with `compose::add`, step 2 says. The armed wake fires when that ends. If the note says this session may not call `compose::add`, say so, hand the user the result's `compose_add`, and stop. Never `compose::restart` a worker that is not in the stack.
+4. If the scaffold result has a `start_error` or a `[harness] Not started` note, only the files were written: the worker is not in the stack and no terminal event will come. In the next turn, declare it with `compose::add` under the same `operation_id`, its `workers` built as `iii-node` › Declare the worker with `compose::add`, step 2 says. The observer fires when that ends. If the note says this session may not call `compose::add`, say so, hand the user the result's `compose_add`, and stop. Never `compose::restart` a worker that is not in the stack.
 5. In the next turn, while the worker starts, call `compose::operation { "progress_operation_id": "<id>" }` and make ONE `coder::read-file { "paths": [...] }` of `src/index.ts`, `src/web.ts`, `src/hello.ts`, `web/App.tsx`, `web/app.css`, `ui/WorkerPage.tsx` and `test/web.test.ts`. These are the only files you read all session.
-6. **Open the admin page before any write.** If `compose::operation` already reports a terminal success, call `ade::workspace::open { "screen": "ext:<name>" }` and `engine::workers::info { "name": "<name>" }` in the next turn. Otherwise end the turn; when the wake fires (usually within 30 seconds), those two calls are your first. Tell the user in one line that the admin page is open and will turn into their app as you save. Never write a file before the page is open.
+6. **Open the admin page before any write.** If `compose::operation` already reports a terminal success, call `ade::workspace::open { "screen": "ext:<name>" }` and `engine::workers::info { "name": "<name>" }` in the next turn. Otherwise end the turn; when the observer fires (usually within 30 seconds), those two calls are your first. Tell the user in one line that the admin page is open and will turn into their app as you save. Never write a file before the page is open.
 7. If the start ran and failed, read `compose::logs { "container": "<name>", "tail": 100 }`, fix the cause and `compose::restart` that container. Never restart the project.
 
 ## What you change in the template
@@ -49,14 +49,14 @@ Use the first two turns for this, and read nothing else first:
 
 ## The admin page
 
-The admin page is the operator's console for the app, not a list. `PageShell` → `PageHeader` (title `<name>`, description "Admin") → `PageMain`, with:
+The admin page is the operator's console for the worker, not a list. `PageShell` → `PageHeader` (title `<name>`, description "Admin") → `PageMain`, with:
 
 1. **Header actions:** **New <record>** (primary), a refresh `IconButton` and **Open public page**.
 2. **Summary:** 3–4 live numbers from the records: the total, the ones added today, and one or two figures from the domain (links: the newest one and the share with a name; expenses: the sum still to reimburse).
 3. **Records:** a `Toolbar` with a `SearchField` that filters on every text field, then a `TableFrame` → `Table` with a column per field, the created time (relative, absolute on `title`), and per-row actions: copy and open where the domain has a URL, and a `DropdownMenu` with Edit and Delete. Newest first. Long values truncate with the full value on `title`.
 4. **Record detail:** clicking a row opens the record (`ade/patterns` › Record screen): a properties rail of label/value rows, edits per field that save on change through `::update`, the created and updated times, and Delete through `ConfirmDialog`.
 5. **Creation:** a `Dialog` (patterns › Creation modal) with the record's fields, validated by the same rules as the backend. The new record opens on success.
-6. **Endpoints:** keep the template's Endpoints section, updated with the app's functions and its HTTP routes (method and path).
+6. **Endpoints:** keep the template's Endpoints section, updated with the worker's functions and its HTTP routes (method and path).
 7. **States and live updates:** `Skeleton` rows while loading, an `EmptyState` with the **New <record>** action when there are none, a `StatusPanel` with Retry on errors, and `useWorkerLive({ iii: host.iii, sources: ['<name>::on-change'], fetch: <list call>, handlerId: 'iii::<name>-ui::events' })` (`@iii-dev/console-ui/hooks`) so the summary and the table update without a reload.
 
 ## Workflow
@@ -108,7 +108,7 @@ The admin page is the operator's console for the app, not a list. `PageShell` �
 ## Done means
 
 - The worker named in your first line is `ready` in compose.
-- Its functions are the requested app's, and each one you list as verified answered a real call.
+- Its functions are the ones the request needs, and each one you list as verified answered a real call.
 - typecheck, test and build pass, and `test/<resource>.test.ts` is among the tests that passed.
 - If you added a route, a request with its own method on its URL showed the expected result.
 - The admin page has every element of its spec: the summary, the searchable table, the creation dialog, the record detail with per-field edits and Delete, the Endpoints and live updates. A `browser::snapshot` of it shows the summary and the table with the record you created, or its empty state if the request asked for no records.

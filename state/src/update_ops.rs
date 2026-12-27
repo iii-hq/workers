@@ -9,6 +9,15 @@ pub(crate) const MAX_SEGMENT_BYTES: usize = 256;
 pub(crate) const MAX_VALUE_DEPTH: usize = 16;
 pub(crate) const MAX_VALUE_KEYS: usize = 1024;
 
+/// How deep a stored value can be nested, as a job's data in `queue`: the scope
+/// file and the replies put up to four levels around it, and their readers take
+/// 127.
+pub const MAX_STORED_DEPTH: usize = 122;
+
+/// serde_json, with its `raw_value` feature, does not read an object that
+/// begins with this key as an object.
+pub(crate) const RESERVED_KEY: &str = "$serde_json::private::RawValue";
+
 // Segments and merge-value top-level keys matching any of these are
 // rejected. They are JS prototype-pollution sinks reachable through
 // any consumer that does `Object.assign(obj, mergedValue)` or similar
@@ -143,6 +152,38 @@ fn json_depth(value: &Value) -> usize {
         Value::Array(items) => 1 + items.iter().map(json_depth).max().unwrap_or(0),
         _ => 0,
     }
+}
+
+/// Refuses a value that could not be read back after a restart; its whole scope
+/// would be lost with it. Every write asks about the value it is about to store,
+/// an update after its last op. The Redis update script has a copy of the rule.
+pub(crate) fn check_stored(value: &Value) -> anyhow::Result<()> {
+    let depth = checked_depth(value)?;
+    anyhow::ensure!(
+        depth <= MAX_STORED_DEPTH,
+        "value is nested {depth} levels deep; state stores at most {MAX_STORED_DEPTH}"
+    );
+    Ok(())
+}
+
+/// [`json_depth`], and an error for the reserved key, in one walk.
+fn checked_depth(value: &Value) -> anyhow::Result<usize> {
+    let mut inside = 0;
+    match value {
+        Value::Object(map) => {
+            for (key, value) in map {
+                anyhow::ensure!(key != RESERVED_KEY, "the key `{RESERVED_KEY}` is reserved");
+                inside = inside.max(checked_depth(value)?);
+            }
+        }
+        Value::Array(items) => {
+            for value in items {
+                inside = inside.max(checked_depth(value)?);
+            }
+        }
+        _ => return Ok(0),
+    }
+    Ok(1 + inside)
 }
 
 fn validate_merge_value(op_index: usize, value: &Value, errors: &mut Vec<UpdateOpError>) -> bool {
@@ -650,7 +691,7 @@ mod tests {
     use iii_helpers::stream::{MergePath, UpdateOp};
     use serde_json::{Number, json};
 
-    use super::apply_update_ops;
+    use super::{MAX_STORED_DEPTH, RESERVED_KEY, apply_update_ops, check_stored};
 
     /// Asserts no errors and returns the resulting value. Most tests
     /// don't expect errors; the ones that do call `apply_update_ops`
@@ -659,6 +700,32 @@ mod tests {
         let (value, errors) = apply_update_ops(old_value, ops);
         assert!(errors.is_empty(), "expected no errors, got: {errors:?}");
         value
+    }
+
+    #[test]
+    fn a_stored_value_has_a_limit_of_nesting() {
+        let nested = |depth| (0..depth).fold(json!(1), |inner, _| json!([{ "a": inner }]));
+        check_stored(&nested(MAX_STORED_DEPTH / 2)).unwrap();
+        let refused = check_stored(&json!([nested(MAX_STORED_DEPTH / 2)])).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "value is nested 123 levels deep; state stores at most 122"
+        );
+    }
+
+    #[test]
+    fn a_stored_value_has_no_reserved_key() {
+        for value in [
+            json!({ RESERVED_KEY: 1 }),
+            json!([{ "!": { "a": 1, RESERVED_KEY: "1" } }]),
+        ] {
+            let refused = check_stored(&value).unwrap_err().to_string();
+            assert!(refused.contains(RESERVED_KEY), "{refused}");
+        }
+        check_stored(&json!({ "a": RESERVED_KEY, "$serde_json": 1 })).unwrap();
+        // It is the name that serde_json has now.
+        let text = json!({ RESERVED_KEY: 1 }).to_string();
+        assert!(serde_json::from_str::<serde_json::Value>(&text).is_err());
     }
 
     #[test]

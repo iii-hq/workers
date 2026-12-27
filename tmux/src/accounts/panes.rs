@@ -9,23 +9,64 @@ use super::registry::Registry;
 use super::slot::Place;
 use super::{Accounts, GLOBAL};
 use crate::activity::ClaudeRecord;
-use crate::model::{Follow, PaneClaude};
+use crate::model::{Follow, PaneClaude, PinnedBy};
 use crate::procs::{ProcInfo, ProcTable};
+
+/// Who pinned a pane to its account, as its `@iii_account_from` says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PinnedFrom {
+    /// Someone chose the account for this window.
+    Window,
+    /// The project its folder is in, by id: pinned when the window opened.
+    Project(String),
+}
+
+impl PinnedFrom {
+    /// `window` or `project:<id>`; `None` for anything else.
+    pub fn parse(mark: &str) -> Option<Self> {
+        let mark = mark.trim();
+        match mark.strip_prefix("project:") {
+            Some(id) => Some(Self::Project(id.to_string())),
+            None => (mark == "window").then_some(Self::Window),
+        }
+    }
+
+    pub fn mark(&self) -> String {
+        match self {
+            Self::Window => "window".to_string(),
+            Self::Project(id) => format!("project:{id}"),
+        }
+    }
+
+    /// As the wire says it: who, and the project when one did.
+    pub fn wire(&self) -> (PinnedBy, Option<String>) {
+        match self {
+            Self::Window => (PinnedBy::Window, None),
+            Self::Project(id) => (
+                PinnedBy::Project,
+                Some(id.clone()).filter(|id| !id.is_empty()),
+            ),
+        }
+    }
+}
 
 /// The account marks a pane carries (tmux user options, D4).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Marks {
     /// `global` or an account id.
     pub account: Option<String>,
+    /// Who pinned it. A pin an older worker made doesn't say.
+    pub from: Option<PinnedFrom>,
     pub skip: bool,
     pub pending: Option<String>,
 }
 
 impl Marks {
-    pub fn from_raw(account: &str, skip: bool, pending: &str) -> Self {
+    pub fn from_raw(account: &str, from: &str, skip: bool, pending: &str) -> Self {
         let text = |value: &str| Some(value.trim().to_string()).filter(|v| !v.is_empty());
         Self {
             account: text(account),
+            from: PinnedFrom::parse(from),
             skip,
             pending: text(pending),
         }
@@ -51,6 +92,16 @@ impl Marks {
     /// Pinned to an account (not `global`).
     pub fn pinned(&self) -> Option<&str> {
         self.account.as_deref().filter(|mark| *mark != GLOBAL)
+    }
+
+    /// Who pinned it, and the project when one did: nothing unless it is
+    /// pinned. Before projects could, only someone choosing did.
+    fn pinned_by(&self) -> (Option<PinnedBy>, Option<String>) {
+        if self.pinned().is_none() {
+            return (None, None);
+        }
+        let (by, project_id) = self.from.as_ref().unwrap_or(&PinnedFrom::Window).wire();
+        (Some(by), project_id)
     }
 }
 
@@ -228,14 +279,21 @@ pub fn pane_claude(
     marks: &Marks,
     claude: Option<ClaudeProc<'_>>,
 ) -> Option<(PaneClaude, Option<Place>)> {
+    let (pinned_by, project_id) = marks.pinned_by();
     let Some(claude) = claude else {
         if marks.is_empty() {
             return None;
         }
         let info = PaneClaude {
-            account: None,
+            // Pinned, it still says to which account.
+            account: marks
+                .pinned()
+                .filter(|id| registry.has(id))
+                .map(str::to_string),
             config_dir: None,
             follow: marks.follow(None),
+            pinned_by,
+            project_id,
             pending: marks.pending.clone(),
             skip_permissions: marks.skip,
             session_id: None,
@@ -266,6 +324,8 @@ pub fn pane_claude(
         account,
         config_dir: config_dir.map(|dir| display(accounts, dir)),
         follow: marks.follow(place.as_ref()),
+        pinned_by,
+        project_id,
         pending: marks.pending.clone(),
         // From the process alone: a mark left by an earlier Claude Code in
         // this pane (respawned since with a plain command) must never make
@@ -383,7 +443,7 @@ mod tests {
                 &["claude", "--dangerously-skip-permissions"],
             ),
         ]);
-        let marks = Marks::from_raw("global", true, "");
+        let marks = Marks::from_raw("global", "", true, "");
         let info = |pid: u32| {
             pane_claude(
                 &accounts,
@@ -427,21 +487,44 @@ mod tests {
     #[test]
     fn marks_and_the_place_say_how_a_pane_follows() {
         let folder = Place::Folder("personal".into());
-        let unmarked = Marks::from_raw("", false, "");
+        let unmarked = Marks::from_raw("", "", false, "");
         // Started by hand: on the slot it follows, on a folder it is manual.
         assert_eq!(unmarked.follow(Some(&Place::Slot)), Follow::Global);
         assert_eq!(unmarked.follow(Some(&folder)), Follow::Manual);
         assert_eq!(unmarked.follow(None), Follow::Manual);
-        assert!(Marks::from_raw(" ", false, "").is_empty());
+        assert!(Marks::from_raw(" ", "", false, "").is_empty());
         assert_eq!(
-            Marks::from_raw("global", false, "").follow(Some(&folder)),
+            Marks::from_raw("global", "", false, "").follow(Some(&folder)),
             Follow::Global
         );
-        let pinned = Marks::from_raw("personal", true, "work");
+        let pinned = Marks::from_raw("personal", "", true, "work");
         assert_eq!(pinned.follow(Some(&Place::Slot)), Follow::Pinned);
         assert_eq!(pinned.pinned(), Some("personal"));
-        assert_eq!(Marks::from_raw("global", false, "").pinned(), None);
+        assert_eq!(Marks::from_raw("global", "", false, "").pinned(), None);
         assert_eq!(pinned.pending.as_deref(), Some("work"));
+    }
+
+    #[test]
+    fn a_pin_says_who_made_it() {
+        let by = |account: &str, from: &str| Marks::from_raw(account, from, false, "").pinned_by();
+        assert_eq!(by("personal", "window"), (Some(PinnedBy::Window), None));
+        assert_eq!(
+            by("personal", "project:acme-api"),
+            (Some(PinnedBy::Project), Some("acme-api".into()))
+        );
+        // Pinned by a worker that didn't say: someone chose it.
+        assert_eq!(by("personal", ""), (Some(PinnedBy::Window), None));
+        assert_eq!(by("personal", "later"), (Some(PinnedBy::Window), None));
+        // Nobody pinned a pane that follows.
+        assert_eq!(by("global", "project:acme-api"), (None, None));
+        assert_eq!(by("", "window"), (None, None));
+        for from in [
+            PinnedFrom::Window,
+            PinnedFrom::Project("a:b".into()),
+            PinnedFrom::Project(String::new()),
+        ] {
+            assert_eq!(PinnedFrom::parse(&from.mark()), Some(from));
+        }
     }
 
     #[test]
@@ -461,7 +544,7 @@ mod tests {
             status: Some("idle".into()),
             cwd: Some("/w".into()),
         };
-        let marks = Marks::from_raw("global", false, "");
+        let marks = Marks::from_raw("global", "", false, "");
         let pane = pane_claude(
             &accounts,
             &registry,
@@ -528,5 +611,20 @@ mod tests {
             .unwrap()
             .0;
         assert!(!dead.movable);
+        assert_eq!(dead.account, None, "it follows: no account of its own");
+        // Pinned, it still names its account and who pinned it.
+        let ended = |account: &str| {
+            let marks = Marks::from_raw(account, "project:acme-api", true, "");
+            pane_claude(&accounts, &registry, &table, 99, &marks, None)
+                .unwrap()
+                .0
+        };
+        let pinned = ended("default");
+        assert_eq!(pinned.account.as_deref(), Some("default"));
+        assert_eq!(pinned.follow, Follow::Pinned);
+        assert_eq!(pinned.pinned_by, Some(PinnedBy::Project));
+        assert_eq!(pinned.project_id.as_deref(), Some("acme-api"));
+        assert_eq!(pinned.not_movable_reason.as_deref(), Some(NOT_RUNNING));
+        assert_eq!(ended("removed").account, None, "no account here any more");
     }
 }

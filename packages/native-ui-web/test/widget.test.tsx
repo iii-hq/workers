@@ -12,7 +12,8 @@ import { type Rendered, renderApp } from './render-helpers'
 
 const APP = `
 import {
-  createEffect, createList, defineApp, defineWidget, For, List, Page, param, Row, Scroll, Stat, Text, useWidget, Widget,
+  createEffect, createList, defineApp, defineWidget, For, iii, List, Page, param, Row, Scroll, Stat, Text, useWidget,
+  Widget,
 } from '@iii-dev/native-ui'
 
 const load = defineWidget({
@@ -26,6 +27,14 @@ const load = defineWidget({
   view: () => {
     const w = useWidget<typeof load>()
     const rows = createList<{ key: string; name: string }>({ key: 'key' })
+    iii.on('test::on-ask', {}, () => {
+      iii.ui.confirm({ title: 'Clear it?', confirm: 'Clear' }).catch(() => {})
+      iii.ui.actionMenu(null, { actions: [{ label: 'Clear' }] }).catch(() => {})
+      iii.ui.prompt({ title: 'A name', confirm: 'Save' }).catch(() => {})
+      iii.openUrl('https://acme.test/load').catch(() => {})
+      iii.share({ text: '42 %' }).catch(() => {})
+      iii.saveFile({ data: 'NDI=', mime: 'text/plain', filename: 'load.txt' }).catch(() => {})
+    })
     createEffect(() => rows.set(Array.from({ length: w.params().rows }, (_, i) => ({ key: 'r' + i, name: 'Row ' + i }))))
     return (
       <Widget subtitle={w.size() + ' ' + w.box().w} badge={String(w.params().rows)} tone="attention" open="detail" openParams={{ from: 'widget' }} testTag="load">
@@ -56,18 +65,19 @@ afterEach(() => {
 const toVm = (host: WebHost) => host.wire.filter((w) => w.dir === 'toVm').flatMap((w) => JSON.parse(w.text))
 
 describe('a widget in its cell', () => {
+  // The cell is the Home's; the script hears of the body, what the frame and its header leave.
   it('mounts with a surface, and draws the frame, the header and the body in the cell', async () => {
     r = await renderApp(APP, { widget: { id: 'load' } })
     const { host } = r
     expect(host.getState().deck).toEqual([])
     expect(host.getState().widget).toMatchObject({ inst: 1, size: 'M', w: 352, h: 170, params: {} })
-    expect(toVm(host)).toContainEqual([6, 1, 'load', {}, { kind: 'widget', size: 'M', w: 352, h: 170 }])
+    expect(toVm(host)).toContainEqual([6, 1, 'load', {}, { kind: 'widget', size: 'M', w: 320, h: 112 }])
     const cell = r.container.querySelector<HTMLElement>('.nui-widget-cell')!
     expect(cell.style.width).toBe('352px')
     expect(cell.style.height).toBe('170px')
     const widget = r.byTag('load')
     expect(widget.className).toContain('nui-widget')
-    expect(widget.querySelector('.nui-widget-titles')?.textContent).toBe('LoadM 352')
+    expect(widget.querySelector('.nui-widget-titles')?.textContent).toBe('LoadM 320')
     expect(widget.querySelector('.nui-widget-badge')?.textContent).toBe('8')
     expect(widget.style.borderColor).toContain('--nui-attention')
     expect(r.byTag('stats').children).toHaveLength(2)
@@ -83,7 +93,7 @@ describe('a widget in its cell', () => {
     expect(r.byTag('stats').children).toHaveLength(1)
     await act(async () => host.resizeWidget('L'))
     await r.settle()
-    expect(toVm(host)).toContainEqual([10, 1, { size: 'L', w: 352, h: 352 }])
+    expect(toVm(host)).toContainEqual([10, 1, { size: 'L', w: 320, h: 294 }])
     expect(host.getState().roots.get(1)).toBe(root)
     expect(r.byTag('stats').children).toHaveLength(2)
     expect(r.container.querySelector<HTMLElement>('.nui-widget-cell')!.style.height).toBe('352px')
@@ -109,6 +119,18 @@ describe('a widget in its cell', () => {
     expect(r.host.getState().deck).toEqual([])
     expect(toVm(r.host)).toContainEqual([7, 2])
     expect(r.byTag('load')).toBeTruthy()
+  })
+
+  it('refuses a question at once, as the iii app does', async () => {
+    let ask = (_event: null) => {}
+    const observers = { 'test::on-ask': (emit: typeof ask) => void (ask = emit) }
+    r = await renderApp(APP, { widget: { id: 'load' }, observers })
+    await act(async () => ask(null))
+    await r.settle()
+    expect(r.host.getState().dialog).toBeNull()
+    expect(toVm(r.host).filter(([kind, , ok, error]) => kind === 8 && !ok && error.code === 'forbidden')).toHaveLength(
+      6,
+    )
   })
 
   it('fits the List: the rows that fit, then "+N more"', async () => {

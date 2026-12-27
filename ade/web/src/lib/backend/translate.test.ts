@@ -292,7 +292,7 @@ describe('translateTurnSource — turn-completed', () => {
     ).toBe(false)
   })
 
-  it('keeps streaming past a non-terminal completion (armed wake)', () => {
+  it('keeps streaming past a non-terminal completion (still observing)', () => {
     expect(
       isTerminalSource(completed({ status: 'completed', terminal: false })),
     ).toBe(false)

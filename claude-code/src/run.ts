@@ -420,7 +420,7 @@ export async function executeRun(
     throw err;
   } finally {
     if (live.get(session_id) === handle) live.delete(session_id);
-    // Last, after the final status and the slot: an observer woken by it can
+    // Last, after the final status and the slot: an observer that fires on it can
     // start the next turn on this session at once.
     await recordTurn(iii, {
       id: session_id,
@@ -510,7 +510,7 @@ async function runReserved(
         // the iii context teaches discovery through the CLI; the matching
         // allow rule is what lets those calls run headless
         ...(iiiContext ? ['Bash(iii *)'] : []),
-        // With mcp-server, the iii tools run without a prompt nobody would
+        // With mcp-server, the iii MCP tools run without a prompt nobody would
         // answer: rbac-proxy is what bounds them.
         ...(iiiContext && withMcp ? headlessTools(cfg.approval_gate) : []),
       ],
@@ -759,7 +759,7 @@ export function register(
     },
     {
       description:
-        'Start a Claude Code turn and return immediately with {session_id, turn_id}; observe claude::on-agent-event with args { session_id } for progress. To be woken when it ends: choose a session_id and a turn_id, observe state::on-changed with filters { "input.scope": { "$eq": "claude_turns" }, "input.key": { "$eq": session_id }, "input.new_value.turn_id": { "$eq": turn_id } } BEFORE calling, then pass both ids here. An id you leave out is minted, and that observer never fires. The event\'s new_value is the settle: status, result, error.',
+        'Start a Claude Code turn and return immediately with {session_id, turn_id}; observe claude::on-agent-event with args { session_id } for progress. To be notified when it ends: choose a session_id and a turn_id, observe state::on-changed with filters { "input.scope": { "$eq": "claude_turns" }, "input.key": { "$eq": session_id }, "input.new_value.turn_id": { "$eq": turn_id } } BEFORE calling, then pass both ids here. An id you leave out is minted, and that observer never fires. The event\'s new_value is the settle: status, result, error.',
       request_format: RUN_REQUEST_FORMAT,
       response_format: START_RESPONSE_FORMAT,
     },
@@ -793,7 +793,7 @@ export function register(
       // Fire-and-forget, and REACTIVE: the caller is not held open for the
       // length of an agent run. When the task settles, its outcome is written
       // to state under `agent_tasks/<session id>`, which is what an
-      // orchestrator observes (`state::on-changed`) and gets woken by — the same
+      // orchestrator observes (`state::on-changed`) and is notified by — the same
       // shape a harness sub-agent uses, with no polling and no blocking call.
       // The transcript itself is persisted by executeRun, like any linked run.
       const refusal = refuse(parsed.session_id, parsed.options);
@@ -836,7 +836,7 @@ export function register(
     },
     {
       description:
-        'Delegate one task to Claude Code and return its session id and turn id immediately — the sub-agent shape: it never parks the caller. To be woken when it ends: choose a session_id and a turn_id, observe state::on-changed with filters { "input.scope": { "$eq": "claude_turns" }, "input.key": { "$eq": session_id }, "input.new_value.turn_id": { "$eq": turn_id } } BEFORE calling, then pass both ids here with the task. An id you leave out is minted, and that observer never fires. The event\'s new_value is the settle: status, result, error; a worker restart settles it too. Progress arrives on claude::on-agent-event (observe with args { session_id }). Pass `parent_session_id` to nest the child under the session that delegated it.',
+        'Delegate one task to Claude Code and return its session id and turn id immediately — the sub-agent shape: it never parks the caller. To be notified when it ends: choose a session_id and a turn_id, observe state::on-changed with filters { "input.scope": { "$eq": "claude_turns" }, "input.key": { "$eq": session_id }, "input.new_value.turn_id": { "$eq": turn_id } } BEFORE calling, then pass both ids here with the task. An id you leave out is minted, and that observer never fires. The event\'s new_value is the settle: status, result, error; a worker restart settles it too. Progress arrives on claude::on-agent-event (observe with args { session_id }). Pass `parent_session_id` to nest the child under the session that delegated it.',
       request_format: TASK_REQUEST_FORMAT,
       response_format: START_RESPONSE_FORMAT,
     },

@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::scheduler::{Scheduler, Ticker};
+use crate::titles;
 
 pub const ON_TICK_FN: &str = "cron::on-tick";
 
@@ -69,8 +70,11 @@ pub struct CronTick {
 
 /// Sets the hooks of [`ON_TICK_FN`] over `scheduler` by id, then registers
 /// it, so the hooks run for every observer.
-pub fn register(iii: &IIIClient, scheduler: Arc<Scheduler>) -> FunctionRef {
-    let hooks = OnTickHooks { scheduler };
+///
+/// `changed` hears of each observer, by its id, once it is added (`true`) or
+/// removed.
+pub fn register(iii: &IIIClient, scheduler: Arc<Scheduler>, changed: Changed) -> FunctionRef {
+    let hooks = OnTickHooks { scheduler, changed };
     iii.on_observer_added_for(ON_TICK_FN, hooks.clone());
     iii.on_observer_removed_for(ON_TICK_FN, hooks);
     // Each tick goes to the observers of its expression.
@@ -83,6 +87,7 @@ pub fn register(iii: &IIIClient, scheduler: Arc<Scheduler>) -> FunctionRef {
         ON_TICK_FN,
         RegisterFunction::new(on_tick)
             .description(ON_TICK_DESCRIPTION)
+            .metadata(titles::metadata(ON_TICK_FN))
             .args_format::<CronArgs>()
             .private(),
     )
@@ -110,10 +115,14 @@ fn same_expression(args: &Value, input: &Value) -> bool {
     expression(args).is_some_and(|wanted| expression(input) == Some(wanted))
 }
 
+/// Hears of an observer added (`true`) or removed.
+pub type Changed = Arc<dyn Fn(&str, bool) + Send + Sync>;
+
 /// The hooks of [`ON_TICK_FN`]: one retained job per observer's expression.
 #[derive(Clone)]
 pub struct OnTickHooks {
     scheduler: Arc<Scheduler>,
+    changed: Changed,
 }
 
 impl AddedHook for OnTickHooks {
@@ -124,6 +133,7 @@ impl AddedHook for OnTickHooks {
         // active reaches it.
         admit(&self.scheduler, obs.id(), &expression).await?;
         tracing::info!(observer = %obs.id(), target = %obs.target(), expression = %expression, "cron::on-tick observer added");
+        (self.changed)(obs.id(), true);
         Ok(())
     }
 }
@@ -132,6 +142,7 @@ impl RemovedHook for OnTickHooks {
     async fn on_removed(&self, obs: Observer) {
         self.scheduler.release(obs.id()).await;
         tracing::info!(observer = %obs.id(), "cron::on-tick observer removed");
+        (self.changed)(obs.id(), false);
     }
 }
 
@@ -162,20 +173,20 @@ impl OnTickCaller {
 }
 
 impl Ticker for OnTickCaller {
-    fn tick(&self, tick: CronTick) {
+    fn tick(&self, tick: CronTick) -> bool {
         // A tick while the connection is down would wait in the SDK's report
         // buffer and reach its observers with every other one at reconnect:
         // it is skipped, like a fire while the worker is stopped.
         if !self.iii.is_observed(ON_TICK_FN)
             || self.iii.get_connection_state() != IIIConnectionState::Connected
         {
-            return;
+            return false;
         }
         let input = match serde_json::to_value(&tick) {
             Ok(input) => input,
             Err(error) => {
                 tracing::error!(expression = %tick.expression, %error, "cron tick did not serialize");
-                return;
+                return false;
             }
         };
         let iii = self.iii.clone();
@@ -188,6 +199,7 @@ impl Ticker for OnTickCaller {
                 tracing::warn!(expression = %tick.expression, %error, "cron::on-tick call failed");
             }
         });
+        true
     }
 }
 

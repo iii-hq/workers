@@ -38,6 +38,11 @@ pub fn content_block_to_wire(b: &ContentBlock) -> Option<Value> {
         })),
         // Attachment references are stripped by the harness; ignore stray references.
         ContentBlock::File { .. } => None,
+        // Refused before mapping (`provider_scaffold::inputs::undeclared_media`):
+        // this build declares none of these, so none reaches the wire.
+        ContentBlock::Audio { .. } | ContentBlock::Video { .. } | ContentBlock::Document { .. } => {
+            None
+        }
         ContentBlock::FunctionCall {
             id,
             function_id,
@@ -628,5 +633,14 @@ mod tests {
         ]);
         assert_eq!(wire.len(), 1);
         assert_eq!(wire[0]["role"], "user");
+    }
+
+    /// What the stream function declares it maps is what the wire carries
+    /// (see `llm_router::provider_scaffold::inputs`).
+    #[test]
+    fn the_declared_inputs_are_what_the_wire_carries() {
+        use llm_router::provider_scaffold::inputs::probe;
+        let wire = serde_json::Value::Array(to_wire_messages(&probe::messages()));
+        probe::assert_matches("messages", crate::surface::INPUTS, &wire, &[]);
     }
 }

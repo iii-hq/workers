@@ -1,6 +1,6 @@
 /**
  * Ordered renderer registry for `FunctionCallCard` — replaces the
- * hand-chained `??` dispatch across the first-party ToolView families,
+ * hand-chained `??` dispatch across the first-party FunctionView families,
  * and prepends runtime-injected renderers (injectable UI's
  * `host.functionCalls.register`).
  *
@@ -10,21 +10,30 @@
  */
 
 import { useMemo } from 'react'
-import { CoderFunctionIdLabel, CoderToolView } from '@/components/chat/coder'
+import {
+  CoderFunctionIdLabel,
+  CoderFunctionView,
+} from '@/components/chat/coder'
 import {
   EngineFunctionIdLabel,
-  EngineToolView,
-  ObserveToolView,
+  EngineFunctionView,
+  ObserveFunctionView,
 } from '@/components/chat/engine'
-import { FpFunctionIdLabel, FpToolView } from '@/components/chat/fp'
+import { FpFunctionIdLabel, FpFunctionView } from '@/components/chat/fp'
 import {
   HarnessFunctionIdLabel,
-  HarnessSpawnToolView,
-  HarnessToolView,
+  HarnessFunctionView,
+  HarnessSpawnFunctionView,
 } from '@/components/chat/harness'
-import { RouterFunctionIdLabel, RouterToolView } from '@/components/chat/router'
-import { StateFunctionIdLabel, StateToolView } from '@/components/chat/state'
-import { WebFunctionIdLabel, WebToolView } from '@/components/chat/web'
+import {
+  RouterFunctionIdLabel,
+  RouterFunctionView,
+} from '@/components/chat/router'
+import {
+  StateFunctionIdLabel,
+  StateFunctionView,
+} from '@/components/chat/state'
+import { WebFunctionIdLabel, WebFunctionView } from '@/components/chat/web'
 import { normalizeRowSummary } from '@/components/function-call/row-summary'
 import { ExtErrorChip, ScopedExtension } from '@/lib/ui-loader'
 import { type RegisteredRenderer, useExtRenderers } from '@/lib/ui-slots'
@@ -45,36 +54,36 @@ export const FIRST_PARTY_RENDERERS: readonly FunctionCallRenderer[] = [
   // worker ships it as injected UI (sandbox-code-runner/ui/src/sandbox-family).
   {
     id: 'first-party/observe',
-    isMatch: ObserveToolView.isObserveFunction,
-    tryRender: ObserveToolView.tryRender,
-    tryRenderRunning: ObserveToolView.tryRenderRunning,
-    tryRenderDisplay: ObserveToolView.tryRenderDisplay,
+    isMatch: ObserveFunctionView.isObserveFunction,
+    tryRender: ObserveFunctionView.tryRender,
+    tryRenderRunning: ObserveFunctionView.tryRenderRunning,
+    tryRenderDisplay: ObserveFunctionView.tryRenderDisplay,
     FunctionIdLabel: HarnessFunctionIdLabel,
   },
   {
     id: 'first-party/engine',
-    isMatch: EngineToolView.isEngineListFunction,
-    tryRender: EngineToolView.tryRender,
-    tryRenderRunning: EngineToolView.tryRenderRunning,
-    tryRenderPreview: EngineToolView.tryRenderPreview,
+    isMatch: EngineFunctionView.isEngineListFunction,
+    tryRender: EngineFunctionView.tryRender,
+    tryRenderRunning: EngineFunctionView.tryRenderRunning,
+    tryRenderPreview: EngineFunctionView.tryRenderPreview,
     FunctionIdLabel: EngineFunctionIdLabel,
   },
   // directory::* rendering is no longer first-party: the iii-directory
   // worker ships it as injected UI (iii-directory/ui/src/function-call).
   {
     id: 'first-party/web',
-    isMatch: WebToolView.isWebFunction,
-    tryRender: WebToolView.tryRender,
-    tryRenderRunning: WebToolView.tryRenderRunning,
-    tryRenderPreview: WebToolView.tryRenderPreview,
+    isMatch: WebFunctionView.isWebFunction,
+    tryRender: WebFunctionView.tryRender,
+    tryRenderRunning: WebFunctionView.tryRenderRunning,
+    tryRenderPreview: WebFunctionView.tryRenderPreview,
     FunctionIdLabel: WebFunctionIdLabel,
   },
   {
     id: 'first-party/coder',
-    isMatch: CoderToolView.isCoderFunction,
-    tryRender: CoderToolView.tryRender,
-    tryRenderRunning: CoderToolView.tryRenderRunning,
-    tryRenderPreview: CoderToolView.tryRenderPreview,
+    isMatch: CoderFunctionView.isCoderFunction,
+    tryRender: CoderFunctionView.tryRender,
+    tryRenderRunning: CoderFunctionView.tryRenderRunning,
+    tryRenderPreview: CoderFunctionView.tryRenderPreview,
     FunctionIdLabel: CoderFunctionIdLabel,
   },
   // shell::* rendering is no longer first-party: the shell worker ships
@@ -83,10 +92,10 @@ export const FIRST_PARTY_RENDERERS: readonly FunctionCallRenderer[] = [
   // ships it as injected UI (workflow/ui/src/function-call-message).
   {
     id: 'first-party/router',
-    isMatch: RouterToolView.isRouterFunction,
-    tryRender: RouterToolView.tryRender,
-    tryRenderRunning: RouterToolView.tryRenderRunning,
-    tryRenderPreview: RouterToolView.tryRenderPreview,
+    isMatch: RouterFunctionView.isRouterFunction,
+    tryRender: RouterFunctionView.tryRender,
+    tryRenderRunning: RouterFunctionView.tryRenderRunning,
+    tryRenderPreview: RouterFunctionView.tryRenderPreview,
     FunctionIdLabel: RouterFunctionIdLabel,
   },
   // `harness::spawn` is the one first-party call with a prominent display:
@@ -96,34 +105,34 @@ export const FIRST_PARTY_RENDERERS: readonly FunctionCallRenderer[] = [
   // only spawn gets the treatment.
   {
     id: 'first-party/harness-spawn',
-    isMatch: HarnessSpawnToolView.isHarnessSpawnFunction,
-    tryRender: HarnessSpawnToolView.tryRender,
-    tryRenderRunning: HarnessSpawnToolView.tryRenderRunning,
-    tryRenderDisplay: HarnessSpawnToolView.tryRenderDisplay,
+    isMatch: HarnessSpawnFunctionView.isHarnessSpawnFunction,
+    tryRender: HarnessSpawnFunctionView.tryRender,
+    tryRenderRunning: HarnessSpawnFunctionView.tryRenderRunning,
+    tryRenderDisplay: HarnessSpawnFunctionView.tryRenderDisplay,
     FunctionIdLabel: HarnessFunctionIdLabel,
     metadata: { display: true },
   },
   {
     id: 'first-party/harness',
-    isMatch: HarnessToolView.isHarnessFunction,
-    tryRender: HarnessToolView.tryRender,
-    tryRenderRunning: HarnessToolView.tryRenderRunning,
+    isMatch: HarnessFunctionView.isHarnessFunction,
+    tryRender: HarnessFunctionView.tryRender,
+    tryRenderRunning: HarnessFunctionView.tryRenderRunning,
     FunctionIdLabel: HarnessFunctionIdLabel,
   },
   {
     id: 'first-party/fp',
-    isMatch: FpToolView.isFpFunction,
-    tryRender: FpToolView.tryRender,
-    tryRenderRunning: FpToolView.tryRenderRunning,
-    tryRenderPreview: FpToolView.tryRenderPreview,
+    isMatch: FpFunctionView.isFpFunction,
+    tryRender: FpFunctionView.tryRender,
+    tryRenderRunning: FpFunctionView.tryRenderRunning,
+    tryRenderPreview: FpFunctionView.tryRenderPreview,
     FunctionIdLabel: FpFunctionIdLabel,
   },
   {
     id: 'first-party/state',
-    isMatch: StateToolView.isStateFunction,
-    tryRender: StateToolView.tryRender,
-    tryRenderRunning: StateToolView.tryRenderRunning,
-    tryRenderPreview: StateToolView.tryRenderPreview,
+    isMatch: StateFunctionView.isStateFunction,
+    tryRender: StateFunctionView.tryRender,
+    tryRenderRunning: StateFunctionView.tryRenderRunning,
+    tryRenderPreview: StateFunctionView.tryRenderPreview,
     FunctionIdLabel: StateFunctionIdLabel,
   },
 ]

@@ -4,6 +4,8 @@ import type { TimelineSpan } from '../components/timeline/layout'
 import type { SpanFilterSelection } from '../lib/spanFilters'
 import {
   type CompositionReadState,
+  countFilterHiddenRows,
+  countWaitingRows,
   FETCH_RETRY_MS,
   mergeFetchedVerdicts,
   pendingTraceIds,
@@ -567,5 +569,74 @@ describe('showsWithoutProbe', () => {
 
   it('does not promise a hidden-rooted settled row', () => {
     expect(showsWithoutProbe(row('t-4', 'harness::turn'), sel)).toBe(false)
+  })
+})
+
+describe('countFilterHiddenRows', () => {
+  // The user hid `fn`; the producer hides `noise` by default, and internal
+  // families hide by default.
+  const defaults = selection({ hiddenGroups: new Set(['noise']) })
+  const internal = { 'iii.tag.hidden': 'harness state' }
+  const rows = [
+    row('shown'),
+    row('user-hidden'),
+    row('probing'),
+    row('undecided'),
+    row('internal', 'fn', { attributes: { function_id: 'fn', ...internal } }),
+    row('internal-with-work', 'fn', {
+      attributes: { function_id: 'fn', ...internal },
+    }),
+    row('producer-hidden', 'noise'),
+  ]
+  const visible = [rows[0] as TraceListItem]
+  const verdicts = new Map<string, boolean>([
+    ['shown', true],
+    ['user-hidden', false],
+    ['probing', false],
+    ['internal', false],
+    ['internal-with-work', false],
+    ['producer-hidden', false],
+  ])
+  const reads = new Map<string, CompositionReadState>([
+    ['probing', { kind: 'inflight' }],
+  ])
+  const bars = [
+    bar({ id: 'b1', traceId: 'internal-with-work', groupKey: 'other' }),
+  ]
+
+  it('counts only decided rows the defaults would show', () => {
+    expect(
+      countFilterHiddenRows(rows, visible, verdicts, reads, bars, defaults),
+    ).toBe(2)
+  })
+
+  it('is 0 when nothing is hidden', () => {
+    expect(
+      countFilterHiddenRows(visible, visible, verdicts, reads, bars, defaults),
+    ).toBe(0)
+  })
+
+  it('counts every decided row without defaults', () => {
+    expect(
+      countFilterHiddenRows(rows, visible, verdicts, reads, bars, undefined),
+    ).toBe(4)
+  })
+})
+
+describe('countWaitingRows', () => {
+  it('counts hidden rows with no verdict or a read in flight', () => {
+    const rows = [row('shown'), row('new'), row('reading'), row('decided')]
+    const verdicts = new Map<string, boolean>([
+      ['shown', true],
+      ['reading', false],
+      ['decided', false],
+    ])
+    const reads = new Map<string, CompositionReadState>([
+      ['reading', { kind: 'inflight' }],
+    ])
+    expect(
+      countWaitingRows(rows, [rows[0] as TraceListItem], verdicts, reads),
+    ).toBe(2)
+    expect(countWaitingRows(rows, rows, verdicts, reads)).toBe(0)
   })
 })

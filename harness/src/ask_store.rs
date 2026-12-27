@@ -58,7 +58,8 @@ pub struct Relay {
     /// The command that opens the agent's terminal, on `failed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attach: Option<String>,
-    /// `allowed`, `denied`, `answered_in_terminal`, or the worker's words.
+    /// `allowed`, `denied`, `answered_in_terminal`, `delivered` or `declined`
+    /// for a held message, or the worker's words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
@@ -73,6 +74,9 @@ pub enum WithdrawReason {
     TurnStopped,
     /// The agent stopped asking (it exited or restarted).
     HookGone,
+    /// Nobody answered before the agent's own deadline, and it went on
+    /// without an answer (a held message it dropped).
+    Expired,
     /// A reason this harness does not know, kept so the card still closes.
     #[serde(other)]
     Other,
@@ -83,7 +87,8 @@ pub enum WithdrawReason {
 pub struct Withdrawal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<WithdrawReason>,
-    /// `allowed` or `denied` for `answered_in_terminal`, when known.
+    /// `allowed` or `denied` for `answered_in_terminal` (`delivered` or
+    /// `declined` for a held message), when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
@@ -237,10 +242,12 @@ pub struct WithdrawRequest {
     pub session_id: String,
     pub question_id: String,
     /// Why a harness worker withdraws its card: `answered_in_terminal`,
-    /// `turn_stopped` or `hook_gone`. Kept on the entry as `withdraw`.
+    /// `turn_stopped`, `hook_gone` or `expired`. Kept on the entry as
+    /// `withdraw`.
     #[serde(default)]
     pub reason: Option<WithdrawReason>,
-    /// `allowed` or `denied` with `answered_in_terminal`, when known.
+    /// `allowed` or `denied` with `answered_in_terminal` (`delivered` or
+    /// `declined` for a held message), when known.
     #[serde(default)]
     pub detail: Option<String>,
 }
@@ -528,6 +535,12 @@ fn answer_text(entry: &Entry, answers: &[Answer]) -> Result<String, HarnessError
             }
             let other = a.other.as_deref().unwrap_or("").trim();
             let picks = a.choices.as_deref().unwrap_or_default();
+            if !q.free_text && !other.is_empty() {
+                return Err(invalid(format!(
+                    "{:?} takes one of its options, not other text",
+                    q.header
+                )));
+            }
             if a.skipped == Some(true) {
                 if a.choice.is_some() || a.choices.is_some() || a.other.is_some() {
                     return Err(invalid("skipped cannot be combined with an answer"));
@@ -692,6 +705,10 @@ async fn deliver(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> {
 async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> {
     let block = entry.outcome.is_none();
     let delivered = match entry.deliver_to.as_deref() {
+        // A side chat's own card: its call is held here.
+        Some(crate::side_chat::consult::judge::DELIVER_TO) => {
+            crate::side_chat::consult::judge::answered(deps, &entry).await
+        }
         Some(namespace) => answer_worker(deps, &entry, namespace).await,
         None => send_answer(deps, &entry, block).await?,
     };
@@ -1062,7 +1079,7 @@ fn relay_watch_id(entry: &Entry) -> String {
 /// so the card stops spinning and the person is told. Any other state
 /// ends the watch. The caller holds the card's relay lock
 /// ([`relay_watch_id`]) from the write `entry` is through this call.
-// ponytail: in-process, re-armed from the store at boot (recover).
+// ponytail: in-process, armed again from the store at boot (recover).
 fn watch_relay(deps: &Deps, entry: &Entry) {
     let id = relay_watch_id(entry);
     let Some(since) = entry
@@ -1928,6 +1945,20 @@ pub async fn open_count(deps: &Deps, session_id: &str) -> Result<usize, HarnessE
         .count())
 }
 
+/// Whether a card the worker of `namespace` opened in the session waits for
+/// the person (or its answer is on its way to that worker).
+pub(crate) async fn waits_on_worker(
+    deps: &Deps,
+    session_id: &str,
+    namespace: &str,
+) -> Result<bool, HarnessError> {
+    Ok(all(deps).await?.iter().any(|entry| {
+        entry.session_id == session_id
+            && entry.deliver_to.as_deref() == Some(namespace)
+            && (entry.is_open() || entry.state == AskState::Answering)
+    }))
+}
+
 /// The person's answer to each settled card of the session, by question id.
 pub async fn answer_texts(
     deps: &Deps,
@@ -2120,7 +2151,7 @@ fn retry(deps: &Deps, entry: &Entry, delay_secs: u64) {
                 Err(error) => tracing::warn!(%error, "ask delivery retry failed"),
             }
             // ponytail: retries live in-process, capped at 60s with no attempt limit;
-            // boot recovery re-arms them; use a durable scheduler for worker downtime.
+            // boot recovery arms them again; use a durable scheduler for worker downtime.
             retry(&worker, &entry, (delay_secs * 2).min(60));
         },
     );
@@ -2139,7 +2170,7 @@ fn arm(deps: &Deps, entry: &Entry) {
     {
         return;
     }
-    // ponytail: in-process deadlines, re-armed from state at boot; use a
+    // ponytail: in-process deadlines, armed again from state at boot; use a
     // durable scheduler if expiry must run while every harness is down.
     let worker = deps.clone();
     let entry = entry.clone();

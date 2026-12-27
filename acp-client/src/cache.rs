@@ -3,9 +3,10 @@
 //! come, and answers the agent's model, effort and mode options from them.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::describe::EFFORTS;
+use crate::options::{AgentOption, Choice, Kind, OptionValue};
 use crate::permission::single_line;
 
 pub const SCOPE: &str = "acp_client_agent";
@@ -39,6 +40,13 @@ pub struct AgentCaps {
     /// cache stored before this reads false.
     #[serde(default)]
     pub additional_directories: bool,
+    /// `session/new`, `load` and `resume` take a `systemPrompt` to append; a
+    /// cache stored before this reads false.
+    #[serde(default)]
+    pub system_prompt: bool,
+    /// v1 `auth.logout`; v2 has no such marker. A cache stored before this reads false.
+    #[serde(default)]
+    pub logout: bool,
     /// The agent deletes a session on `session/delete`; a cache stored
     /// before this reads false.
     #[serde(default)]
@@ -93,6 +101,10 @@ pub struct AgentCache {
     /// v1; a cache stored before this reads false.
     #[serde(default)]
     pub v2_refused: bool,
+    /// The legacy `modes` were dropped as thinking levels; a cache stored
+    /// before this reads false.
+    #[serde(default)]
+    pub modes_were_thinking_levels: bool,
 }
 
 /// An agent's slash command as the menu can show and send it: a name that
@@ -141,8 +153,11 @@ fn advertised(v: Option<&Value>) -> bool {
     v.is_some_and(|v| v != &Value::Bool(false))
 }
 
-/// "Run `<line>` in a terminal" for a terminal sign-in method, or None when
-/// it is not one or its command cannot be shown on one line. Neither the
+/// What to do for a terminal sign-in method: sign in from Settings, where
+/// the app runs it, or run its command; only the command where the app
+/// cannot run it (on Windows, or a method the sign-in cannot read).
+/// The command stays named: a chat can be read outside the ADE. None when it
+/// is not one or its command cannot be shown on one line. Neither the
 /// method's `env` nor the entry's is shown: they may hold keys.
 fn terminal_sign_in(method: &Value, command: &str, args: &[String]) -> Option<String> {
     if method.get("type").and_then(Value::as_str) != Some("terminal") {
@@ -168,7 +183,12 @@ fn terminal_sign_in(method: &Value, command: &str, args: &[String]) -> Option<St
     if line.chars().count() > MAX_SIGN_IN_LINE_CHARS {
         return None;
     }
-    let mut text = format!("Run `{line}` in a terminal");
+    let runs = !crate::sign_in::usable(std::slice::from_ref(method), &[]).is_empty();
+    let mut text = if runs {
+        format!("Sign in from Settings › Harnesses in the ADE, or run `{line}` in a terminal")
+    } else {
+        format!("Run `{line}` in a terminal")
+    };
     let description = method
         .get("description")
         .and_then(Value::as_str)
@@ -190,16 +210,50 @@ fn shell_word(word: &str) -> String {
     }
 }
 
+/// The option kinds whose pick makes a chat ask, by category or id.
+pub(crate) const PERMISSION_OPTIONS: [&str; 2] = ["mode", "collaboration_mode"];
+
+/// The choice `value` of `item`, with its name and description.
+fn choice(item: &Value, value: &str) -> Choice {
+    let words = |key| item.get(key).and_then(Value::as_str).map(str::to_string);
+    Choice {
+        value: value.to_string(),
+        name: words("name").unwrap_or_else(|| value.to_string()),
+        description: words("description"),
+    }
+}
+
 /// Option values, with grouped options (`{group, name, options}`) flattened.
-fn flatten(options: &[Value], out: &mut Vec<(String, String)>) {
+fn choices(options: &[Value], out: &mut Vec<Choice>) {
     for option in options {
         if let Some(group) = option.get("options").and_then(Value::as_array) {
-            flatten(group, out);
+            choices(group, out);
         } else if let Some(value) = option.get("value").and_then(Value::as_str) {
-            let name = option.get("name").and_then(Value::as_str).unwrap_or(value);
-            out.push((value.to_string(), name.to_string()));
+            out.push(choice(option, value));
         }
     }
+}
+
+/// The values of the raw option's `options`.
+fn option_choices(option: &Value) -> Vec<Choice> {
+    let mut out = Vec::new();
+    let options = option.get("options").and_then(Value::as_array);
+    choices(options.map_or(&[], Vec::as_slice), &mut out);
+    out
+}
+
+fn pairs(choices: Vec<Choice>) -> Vec<(String, String)> {
+    choices.into_iter().map(|c| (c.value, c.name)).collect()
+}
+
+/// The items of a legacy `models` or `modes` field; each key pair is (camel, snake).
+fn legacy_choices(raw: &Value, available: (&str, &str), item_id: (&str, &str)) -> Vec<Choice> {
+    field(raw, available.0, available.1)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| Some(choice(item, &text(item, item_id.0, item_id.1)?)))
+        .collect()
 }
 
 /// A legacy `models` or `modes` field read as a select; each key pair is (camel, snake).
@@ -210,25 +264,38 @@ fn legacy(
     current: (&str, &str),
     item_id: (&str, &str),
 ) -> SelectOption {
-    let values = field(raw, available.0, available.1)
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|item| {
-            let value = text(item, item_id.0, item_id.1)?;
-            let name = item
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or(&value)
-                .to_string();
-            Some((value, name))
-        })
-        .collect();
     SelectOption {
         id: id.to_string(),
         current: text(raw, current.0, current.1),
-        values,
+        values: pairs(legacy_choices(raw, available, item_id)),
     }
+}
+
+/// A config option a chat can pick: a select of two values or more, or a switch.
+fn chat_option(raw: &Value) -> Option<AgentOption> {
+    let id = raw.get("id")?.as_str()?;
+    let kind = match raw.get("type")?.as_str()? {
+        "boolean" => Kind::Boolean,
+        "select" => match option_choices(raw) {
+            values if values.len() >= 2 => Kind::Select(values),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let category = raw.get("category").and_then(Value::as_str);
+    let words = |key| raw.get(key).and_then(Value::as_str).map(str::to_string);
+    Some(AgentOption {
+        id: id.to_string(),
+        name: words("name").unwrap_or_else(|| id.to_string()),
+        description: words("description"),
+        kind,
+        permission: [category, Some(id)]
+            .into_iter()
+            .flatten()
+            .any(|tag| PERMISSION_OPTIONS.contains(&tag)),
+        current: field(raw, "currentValue", "current_value")
+            .and_then(|v| serde_json::from_value(v.clone()).ok()),
+    })
 }
 
 impl AgentCache {
@@ -248,6 +315,7 @@ impl AgentCache {
             probed_at_ms: 0,
             available_commands: None,
             v2_refused: false,
+            modes_were_thinking_levels: false,
         }
     }
 
@@ -295,6 +363,9 @@ impl AgentCache {
                     .or_else(|| session.get("additional_directories"))
                     .filter(|v| !v.is_null()),
             ),
+            system_prompt: advertised(
+                field(session, "systemPrompt", "system_prompt").filter(|v| !v.is_null()),
+            ),
             prompt_image: prompt.get("image") == Some(&Value::Bool(true)),
             delete: advertised(session.get("delete").filter(|v| !v.is_null())),
             // `advertised` counts `null` as present, so it is dropped first.
@@ -302,6 +373,12 @@ impl AgentCache {
                 agent
                     .get("auth")
                     .and_then(|a| a.get("status"))
+                    .filter(|v| !v.is_null()),
+            ),
+            logout: advertised(
+                agent
+                    .get("auth")
+                    .and_then(|a| a.get("logout"))
                     .filter(|v| !v.is_null()),
             ),
         };
@@ -320,6 +397,8 @@ impl AgentCache {
             prompt_image: marked("/session/prompt/image"),
             auth_status: marked("/auth/status"),
             additional_directories: marked("/session/additionalDirectories"),
+            system_prompt: marked("/session/systemPrompt"),
+            logout: false,
             delete: marked("/session/delete"),
         };
     }
@@ -332,7 +411,26 @@ impl AgentCache {
             self.legacy_models = Some(models.clone());
         }
         if let Some(modes) = result.get("modes").filter(|v| !v.is_null()) {
-            self.legacy_modes = Some(modes.clone());
+            self.modes_were_thinking_levels = self.thinking_levels(modes);
+            self.legacy_modes = (!self.modes_were_thinking_levels).then(|| modes.clone());
+        }
+    }
+
+    /// Drops legacy `modes` that are thinking levels: a cache an earlier
+    /// version stored kept them. A model change may have left other effort
+    /// values beside them since, so here the level names decide too.
+    pub fn drop_thinking_level_modes(&mut self) {
+        let Some(modes) = self.legacy_modes.as_ref() else {
+            return;
+        };
+        let ids = legacy_choices(modes, ("availableModes", "available_modes"), ("id", "id"));
+        // `max` is pi's highest level, which the harness has no name for.
+        let level = |id: &str| id == "max" || EFFORTS.contains(&id);
+        let named =
+            self.effort().is_some() && !ids.is_empty() && ids.iter().all(|c| level(&c.value));
+        if named || self.thinking_levels(modes) {
+            self.modes_were_thinking_levels = true;
+            self.legacy_modes = None;
         }
     }
 
@@ -439,6 +537,136 @@ impl AgentCache {
         }
     }
 
+    /// Every option but the model and the effort, the permission ones
+    /// first, `mode` before the others. An agent on v1 that lists only the
+    /// legacy `modes` has them as the option `mode`: v2 cannot set them.
+    pub fn chat_options(&self) -> Vec<AgentOption> {
+        let skip = [self.option_index("model"), self.effort_index()];
+        let mode = self.option_index("mode");
+        let mut options: Vec<(bool, AgentOption)> = (self.config_options.iter().enumerate())
+            .filter(|(i, _)| !skip.contains(&Some(*i)))
+            .filter_map(|(i, raw)| Some((Some(i) != mode, chat_option(raw)?)))
+            .collect();
+        let legacy = self.legacy_modes.as_ref().filter(|_| mode.is_none());
+        if let Some(raw) = legacy.filter(|_| self.protocol_version != Some(2)) {
+            let values = legacy_choices(raw, ("availableModes", "available_modes"), ("id", "id"));
+            if values.len() >= 2 {
+                let current = text(raw, "currentModeId", "current_mode_id");
+                options.push((
+                    false,
+                    AgentOption {
+                        id: "mode".into(),
+                        name: "Mode".into(),
+                        description: None,
+                        kind: Kind::Select(values),
+                        permission: true,
+                        current: current.map(OptionValue::Text),
+                    },
+                ));
+            }
+        }
+        // An id names one option: the first of several with it wins.
+        let mut seen = std::collections::HashSet::new();
+        options.retain(|(_, o)| seen.insert(o.id.clone()));
+        options.sort_by_key(|(not_mode, o)| (*not_mode, !o.permission));
+        options.into_iter().map(|(_, o)| o).collect()
+    }
+
+    /// Records `value` as the current one of the chat option `id`.
+    pub fn set_option(&mut self, id: &str, value: &OptionValue) {
+        let raw = self.config_options.iter_mut().find(|o| o["id"] == id);
+        if let Some(option) = raw.and_then(Value::as_object_mut) {
+            option.remove("current_value");
+            option.insert("currentValue".into(), json!(value));
+        } else if let (Some(Value::Object(modes)), "mode", OptionValue::Text(value)) =
+            (&mut self.legacy_modes, id, value)
+        {
+            modes.remove("current_mode_id");
+            modes.insert("currentModeId".into(), Value::String(value.clone()));
+        }
+    }
+
+    /// The id of the chat option the entry's `mode` sets: the config option
+    /// `mode()` reads, else the legacy modes.
+    pub fn mode_id(&self) -> Option<String> {
+        match self.option_index("mode") {
+            Some(i) => self.config_options[i]["id"].as_str().map(str::to_string),
+            None => self.legacy_modes.as_ref().map(|_| "mode".to_string()),
+        }
+    }
+
+    /// True when each id of the legacy `modes` is a value of the effort
+    /// option: they are thinking levels (pi-acp's), no mode. Asked only of
+    /// the answer that brings both, as a later model change narrows the
+    /// effort option alone.
+    fn thinking_levels(&self, modes: &Value) -> bool {
+        let efforts = self.effort().map(|e| e.values).unwrap_or_default();
+        let ids = legacy_choices(modes, ("availableModes", "available_modes"), ("id", "id"));
+        !efforts.is_empty()
+            && (ids.iter()).all(|c| efforts.iter().any(|(value, _)| *value == c.value))
+    }
+
+    /// Runs `f`, then puts back each chat option's current value that is still offered.
+    pub fn keeping_currents(&mut self, f: impl FnOnce(&mut AgentCache)) {
+        let before = self.chat_options();
+        f(self);
+        for option in self.chat_options() {
+            let old = before.iter().find(|o| o.id == option.id);
+            if let Some(old) = old.and_then(|o| o.current.as_ref())
+                && option.offers(old)
+            {
+                self.set_option(&option.id, old);
+            }
+        }
+    }
+
+    /// Copies the chat option `id` from `from`, with no current value.
+    pub fn take_option(&mut self, from: &AgentCache, id: &str) {
+        if let Some(raw) = from.config_options.iter().find(|o| o["id"] == id) {
+            self.config_options.push(raw.clone());
+        } else if id == "mode" {
+            self.legacy_modes = from.legacy_modes.clone();
+        }
+        self.forget_option(id);
+    }
+
+    /// Drops the current value of the chat option `id`.
+    pub fn forget_option(&mut self, id: &str) {
+        let option = self.config_options.iter_mut().find(|o| o["id"] == id);
+        let (raw, keys) = match option {
+            Some(raw) => (Some(raw), ["currentValue", "current_value"]),
+            None => (
+                self.legacy_modes.as_mut().filter(|_| id == "mode"),
+                ["currentModeId", "current_mode_id"],
+            ),
+        };
+        if let Some(raw) = raw.and_then(Value::as_object_mut) {
+            raw.retain(|key, _| !keys.contains(&key.as_str()));
+        }
+    }
+
+    /// `reported`, by the config options alone.
+    pub fn listed(&self, id: &str) -> Option<(String, Option<OptionValue>)> {
+        let raw = self.config_options.iter().find(|o| o["id"] == id)?;
+        let name = raw["name"].as_str().unwrap_or(id).to_string();
+        let now = field(raw, "currentValue", "current_value");
+        Some((
+            name,
+            now.and_then(|v| serde_json::from_value(v.clone()).ok()),
+        ))
+    }
+
+    /// The name of the option `id` and the value the agent reports for it,
+    /// also when it is no chat option (fewer than two values).
+    pub fn reported(&self, id: &str) -> Option<(String, Option<OptionValue>)> {
+        if let Some(listed) = self.listed(id) {
+            return Some(listed);
+        }
+        let modes = self.legacy_modes.as_ref().filter(|_| id == "mode")?;
+        let now = text(modes, "currentModeId", "current_mode_id");
+        Some(("Mode".into(), now.map(OptionValue::Text)))
+    }
+
     /// True when `id` names one of the agent's config options, which are set
     /// with `session/set_config_option`.
     pub fn is_config_option(&self, id: &str) -> bool {
@@ -456,6 +684,14 @@ impl AgentCache {
             .find_map(|m| terminal_sign_in(m, command, args))
         {
             return text;
+        }
+        if let Some(method) = crate::sign_in::usable(&self.auth_methods, &[]).first() {
+            let hint = [&method.description, &method.name, &method.id]
+                .map(|text| single_line(text, MAX_SIGN_IN_DESCRIPTION_CHARS))
+                .into_iter()
+                .find(|text| !text.is_empty())
+                .unwrap_or_default();
+            return format!("Sign in from Settings › Harnesses in the ADE ({hint})");
         }
         let first = self.auth_methods.first();
         let nonempty = |key| {
@@ -497,14 +733,11 @@ impl AgentCache {
     fn effort_index(&self) -> Option<usize> {
         self.option_index("thought_level").or_else(|| {
             self.config_options.iter().position(|o| {
-                let mut values = Vec::new();
-                let options = o.get("options").and_then(Value::as_array);
-                flatten(options.map_or(&[], Vec::as_slice), &mut values);
                 o.get("category").and_then(Value::as_str) == Some("thinking")
                     && o.get("type").and_then(Value::as_str) == Some("select")
-                    && values
+                    && option_choices(o)
                         .iter()
-                        .any(|(v, _)| v != "off" && EFFORTS.contains(&v.as_str()))
+                        .any(|c| c.value != "off" && EFFORTS.contains(&c.value.as_str()))
             })
         })
     }
@@ -516,14 +749,6 @@ impl AgentCache {
     /// The option at `index`; `fallback` is its id when it has none.
     fn select_at(&self, index: usize, fallback: &str) -> Option<SelectOption> {
         let option = &self.config_options[index];
-        let mut values = Vec::new();
-        flatten(
-            option
-                .get("options")
-                .and_then(Value::as_array)
-                .map_or(&[], Vec::as_slice),
-            &mut values,
-        );
         Some(SelectOption {
             id: option
                 .get("id")
@@ -531,7 +756,7 @@ impl AgentCache {
                 .unwrap_or(fallback)
                 .to_string(),
             current: text(option, "currentValue", "current_value"),
-            values,
+            values: pairs(option_choices(option)),
         })
     }
 }
@@ -584,6 +809,8 @@ mod tests {
                 prompt_image: true,
                 auth_status: false,
                 additional_directories: false,
+                system_prompt: false,
+                logout: false,
                 delete: false,
             }
         );
@@ -622,6 +849,8 @@ mod tests {
                 prompt_image: false,
                 auth_status: false,
                 additional_directories: false,
+                system_prompt: false,
+                logout: false,
                 delete: true,
             }
         );
@@ -680,6 +909,8 @@ mod tests {
                 prompt_image: true,
                 auth_status: true,
                 additional_directories: true,
+                system_prompt: false,
+                logout: false,
                 delete: true,
             }
         );
@@ -741,6 +972,28 @@ mod tests {
         let back: AgentCache = serde_json::from_value(stored).unwrap();
         assert!(!back.caps.auth_status);
         assert!(!back.caps.delete);
+    }
+
+    #[test]
+    fn logout_is_read_from_v1_auth_only() {
+        let logout = |answer: Value| {
+            let mut cache = AgentCache::new("fp");
+            cache.absorb_initialize(&answer);
+            cache.caps.logout
+        };
+        let v1 = |auth: Value| json!({"protocolVersion": 1, "agentCapabilities": {"auth": auth}});
+        assert!(logout(v1(json!({"logout": {}}))));
+        assert!(!logout(v1(json!({"logout": null}))));
+        assert!(!logout(v1(json!({"logout": false}))));
+        assert!(!logout(v1(json!({}))));
+        assert!(!logout(
+            json!({"protocolVersion": 2, "capabilities": {"auth": {"logout": {}}}})
+        ));
+
+        let mut stored = serde_json::to_value(AgentCache::new("fp")).unwrap();
+        stored["caps"].as_object_mut().unwrap().remove("logout");
+        let back: AgentCache = serde_json::from_value(stored).unwrap();
+        assert!(!back.caps.logout);
     }
 
     #[test]
@@ -960,6 +1213,237 @@ mod tests {
         assert_eq!(cache.mode(), None);
     }
 
+    fn ids(cache: &AgentCache) -> Vec<String> {
+        cache.chat_options().into_iter().map(|o| o.id).collect()
+    }
+
+    fn two(a: &str, b: &str) -> Value {
+        json!([{"value": a, "name": a}, {"value": b, "name": b}])
+    }
+
+    #[test]
+    fn chat_options_leave_out_model_and_effort() {
+        let mut cache = AgentCache::new("fp");
+        cache.absorb_session(&json!({"configOptions": [
+            select("model", "model", "a", two("a", "b")),
+            select("effort", "thought_level", "low", two("low", "high")),
+            {"id": "style", "name": "Style", "type": "select", "currentValue": "x", "options": two("x", "y")},
+            {"id": "fast", "name": "Fast", "type": "boolean", "currentValue": false},
+            select("mode", "mode", "default", two("default", "auto")),
+        ]}));
+        assert_eq!(ids(&cache), ["mode", "style", "fast"]);
+        let options = cache.chat_options();
+        assert_eq!(
+            options[0].current,
+            Some(OptionValue::Text("default".into()))
+        );
+        assert!(options[0].permission && !options[1].permission);
+        assert_eq!(options[2].current, Some(OptionValue::Bool(false)));
+    }
+
+    #[test]
+    fn chat_options_keep_the_first_of_one_id() {
+        let mut cache = AgentCache::new("fp");
+        cache.absorb_session(&json!({"configOptions": [
+            {"id": "style", "name": "Style", "type": "select", "currentValue": "x", "options": two("x", "y")},
+            {"id": "style", "name": "Again", "type": "boolean", "currentValue": true},
+        ]}));
+        let options = cache.chat_options();
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].name, "Style");
+    }
+
+    #[test]
+    fn codex_lists_two_permission_options() {
+        let mut cache = AgentCache::new("fp");
+        cache.absorb_session(&json!({"configOptions": [
+            select("model", "model", "gpt-5", two("gpt-5", "gpt-5-mini")),
+            {"id": "fast-mode", "name": "Fast mode", "type": "boolean", "currentValue": false},
+            {"id": "collaboration_mode", "name": "Collaboration", "type": "select", "currentValue": "default", "options": two("default", "plan")},
+            select("mode", "mode", "agent", two("read-only", "agent")),
+        ]}));
+        let options = cache.chat_options();
+        assert_eq!(ids(&cache), ["mode", "collaboration_mode", "fast-mode"]);
+        assert!(options[0].permission && options[1].permission);
+        assert!(!options[2].permission);
+        assert_eq!(options[2].kind, Kind::Boolean);
+    }
+
+    #[test]
+    fn a_select_with_one_value_is_left_out() {
+        let mut cache = AgentCache::new("fp");
+        cache.absorb_session(&json!({"configOptions": [
+            {"id": "lonely", "name": "Lonely", "type": "select", "currentValue": "x", "options": [{"value": "x"}]},
+            {"id": "text", "name": "Text", "type": "text", "currentValue": "x"},
+            {"id": "style", "name": "Style", "description": "How it writes", "type": "select", "currentValue": "b", "options": [
+                {"group": "g1", "name": "G1", "options": [{"value": "a", "name": "A", "description": "First"}]},
+                {"group": "g2", "name": "G2", "options": [{"value": "b"}]},
+            ]},
+        ]}));
+        let options = cache.chat_options();
+        assert_eq!(ids(&cache), ["style"]);
+        assert_eq!(options[0].name, "Style");
+        assert_eq!(options[0].description.as_deref(), Some("How it writes"));
+        let choice = |value: &str, name: &str, description: Option<&str>| Choice {
+            value: value.into(),
+            name: name.into(),
+            description: description.map(str::to_string),
+        };
+        assert_eq!(
+            options[0].kind,
+            Kind::Select(vec![
+                choice("a", "A", Some("First")),
+                choice("b", "b", None)
+            ])
+        );
+    }
+
+    #[test]
+    fn legacy_modes_are_the_mode_option_on_v1_only() {
+        let modes = json!({"availableModes": [
+            {"id": "default", "name": "Default", "description": "Asks first"},
+            {"id": "plan", "name": "Plan"},
+        ], "currentModeId": "default"});
+        let mut cache = AgentCache::new("fp");
+        cache.protocol_version = Some(1);
+        cache.absorb_session(&json!({"modes": modes}));
+        let options = cache.chat_options();
+        assert_eq!(ids(&cache), ["mode"]);
+        assert!(options[0].permission);
+        assert_eq!(
+            options[0].current,
+            Some(OptionValue::Text("default".into()))
+        );
+        let Kind::Select(values) = &options[0].kind else {
+            panic!("a select")
+        };
+        assert_eq!(values[0].description.as_deref(), Some("Asks first"));
+
+        cache.protocol_version = Some(2);
+        assert!(cache.chat_options().is_empty());
+    }
+
+    /// A pi-acp `session/new` answer: its legacy `modes` and its
+    /// `thought_level` option are both pi's thinking levels.
+    fn pi_session() -> Value {
+        let levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+        let modes: Vec<Value> = levels
+            .iter()
+            .map(|id| json!({"id": id, "name": format!("Thinking: {id}"), "description": null}))
+            .collect();
+        let values: Vec<Value> = levels
+            .iter()
+            .map(|id| json!({"value": id, "name": format!("Thinking: {id}"), "description": null}))
+            .collect();
+        json!({
+            "sessionId": "s",
+            "configOptions": [
+                {"type": "select", "id": "model", "category": "model", "name": "Model",
+                    "currentValue": "anthropic/a", "options": two("anthropic/a", "openai/b")},
+                {"type": "select", "id": "thought_level", "category": "thought_level", "name": "Thinking",
+                    "currentValue": "medium", "options": values},
+            ],
+            "models": {"currentModelId": "anthropic/a", "availableModels": [
+                {"modelId": "anthropic/a", "name": "a", "description": null},
+                {"modelId": "openai/b", "name": "b", "description": null},
+            ]},
+            "modes": {"currentModeId": "medium", "availableModes": modes},
+        })
+    }
+
+    #[test]
+    fn thinking_levels_sent_as_legacy_modes_are_no_mode() {
+        let mut cache = AgentCache::new("fp");
+        cache.protocol_version = Some(1);
+        cache.absorb_session(&pi_session());
+        assert!(cache.chat_options().is_empty());
+        assert!(cache.modes_were_thinking_levels);
+        assert_eq!(cache.mode(), None);
+        assert_eq!(cache.mode_id(), None);
+        assert_eq!(cache.effort().map(|e| e.id), Some("thought_level".into()));
+    }
+
+    #[test]
+    fn thinking_levels_stay_no_mode_after_a_model_with_fewer_levels() {
+        let mut cache = AgentCache::new("fp");
+        cache.protocol_version = Some(1);
+        cache.absorb_session(&pi_session());
+        let narrower = json!({"configOptions": [
+            select("model", "model", "openai/b", two("anthropic/a", "openai/b")),
+            select("thought_level", "thought_level", "off", json!([{"value": "off", "name": "off"}])),
+        ]});
+        assert!(cache.absorb_config_answer(&narrower));
+        assert!(cache.chat_options().is_empty());
+        assert_eq!(cache.mode_id(), None);
+    }
+
+    #[test]
+    fn legacy_modes_beside_an_effort_option_stay_the_mode() {
+        let mut cache = AgentCache::new("fp");
+        cache.protocol_version = Some(1);
+        cache.absorb_session(&json!({
+            "configOptions": [select("effort", "thought_level", "low", two("low", "high"))],
+            "modes": {"availableModes": [{"id": "default"}, {"id": "plan"}, {"id": "acceptEdits"}],
+                "currentModeId": "default"},
+        }));
+        let options = cache.chat_options();
+        assert_eq!(ids(&cache), ["mode"]);
+        assert!(options[0].permission);
+        assert_eq!(cache.mode_id().as_deref(), Some("mode"));
+        assert_eq!(cache.mode().map(|m| m.values.len()), Some(3));
+    }
+
+    #[test]
+    fn set_option_moves_the_config_option_or_the_legacy_mode() {
+        let mut cache = AgentCache::new("fp");
+        cache.protocol_version = Some(1);
+        cache.absorb_session(&json!({
+            "configOptions": [{"id": "fast", "name": "Fast", "type": "boolean", "current_value": false}],
+            "modes": {"availableModes": [{"id": "default"}, {"id": "plan"}], "current_mode_id": "default"},
+        }));
+        cache.set_option("fast", &OptionValue::Bool(true));
+        cache.set_option("mode", &OptionValue::Text("plan".into()));
+        let options = cache.chat_options();
+        assert_eq!(options[0].current, Some(OptionValue::Text("plan".into())));
+        assert_eq!(options[1].current, Some(OptionValue::Bool(true)));
+        assert_eq!(cache.mode().and_then(|m| m.current), Some("plan".into()));
+    }
+
+    #[test]
+    fn keeping_currents_keeps_the_mode_and_takes_the_list() {
+        let three = json!([{"value": "default"}, {"value": "auto"}, {"value": "plan"}]);
+        let mut cache = AgentCache::new("fp");
+        cache.absorb_session(&json!({"configOptions": [
+            select("model", "model", "a", two("a", "b")),
+            select("effort", "thought_level", "low", two("low", "high")),
+            select("mode", "mode", "auto", two("default", "auto")),
+            {"id": "style", "name": "Style", "type": "select", "currentValue": "x", "options": two("x", "y")},
+        ]}));
+        let new = json!({"configOptions": [
+            select("model", "model", "b", two("a", "b")),
+            select("effort", "thought_level", "high", two("low", "high")),
+            select("mode", "mode", "plan", three.clone()),
+            {"id": "style", "name": "Style", "type": "select", "currentValue": "z", "options": two("z", "w")},
+            {"id": "fast", "name": "Fast", "type": "boolean", "currentValue": true},
+        ]});
+        cache.keeping_currents(|c| {
+            c.absorb_config_answer(&new);
+        });
+        assert_eq!(ids(&cache), ["mode", "style", "fast"]);
+        let options = cache.chat_options();
+        assert_eq!(
+            options[0].kind,
+            Kind::Select(option_choices(&new["configOptions"][2]))
+        );
+        let text = |v: &str| Some(OptionValue::Text(v.into()));
+        // `auto` is still offered and stays; `x` is not, and `z` comes in.
+        assert_eq!(options[0].current, text("auto"));
+        assert_eq!(options[1].current, text("z"));
+        assert_eq!(options[2].current, Some(OptionValue::Bool(true)));
+        assert_eq!(cache.model().and_then(|m| m.current), Some("b".into()));
+        assert_eq!(cache.effort().and_then(|e| e.current), Some("high".into()));
+    }
+
     #[test]
     fn effort_falls_back_to_a_thinking_select_without_a_thought_level_option() {
         let levels = json!([{"value": "off"}, {"value": "low"}, {"value": "high"}]);
@@ -1007,24 +1491,25 @@ mod tests {
     }
 
     #[test]
-    fn sign_in_detail_uses_the_first_auth_methods_description() {
-        let mut cache = AgentCache::new("fp");
+    fn sign_in_detail_names_settings_and_a_method_it_can_run() {
+        let detail = |methods| with_methods(methods).sign_in_detail("fake", &[]);
+        assert_eq!(detail(json!([])), "Sign in to the agent in a terminal");
         assert_eq!(
-            cache.sign_in_detail("fake", &[]),
-            "Sign in to the agent in a terminal"
+            detail(json!([{"id": "login", "name": "Login with opencode"}])),
+            "Sign in from Settings › Harnesses in the ADE (Login with opencode)"
         );
-        cache.auth_methods = vec![json!({"id": "login", "name": "Login with opencode"})];
+        // A key is not asked for there, so its words are not the hint.
+        let key = json!({"id": "key", "name": "API key", "description": "Use a key", "_meta": {"api-key": {}}});
         assert_eq!(
-            cache.sign_in_detail("fake", &[]),
-            "Sign in: Login with opencode"
+            detail(
+                json!([key, {"id": "login", "name": "Log in", "description": "Use\nyour account"}])
+            ),
+            "Sign in from Settings › Harnesses in the ADE (Use your account)"
         );
-        cache.auth_methods = vec![
-            json!({"id": "login", "name": "Login with opencode", "description": "Run `opencode auth login` in the terminal"}),
-            json!({"id": "key", "name": "API key", "description": "Use a key"}),
-        ];
+        assert_eq!(detail(json!([key])), "Use a key");
         assert_eq!(
-            cache.sign_in_detail("fake", &[]),
-            "Run `opencode auth login` in the terminal"
+            detail(json!([{"id": "key", "name": "API key", "type": "env_var"}])),
+            "Sign in: API key"
         );
     }
 
@@ -1038,6 +1523,15 @@ mod tests {
         words.iter().map(|w| w.to_string()).collect()
     }
 
+    /// What a signed-out agent says of a terminal method that runs `line`.
+    fn run(line: &str) -> String {
+        if cfg!(unix) {
+            format!("Sign in from Settings › Harnesses in the ADE, or run `{line}` in a terminal")
+        } else {
+            format!("Run `{line}` in a terminal")
+        }
+    }
+
     #[test]
     fn sign_in_detail_prefers_a_terminal_method_run_with_the_agents_command() {
         let cache = with_methods(json!([
@@ -1048,7 +1542,7 @@ mod tests {
         let args = strings(&["-y", "@example/agent-acp"]);
         assert_eq!(
             cache.sign_in_detail("npx", &args),
-            "Run `npx -y @example/agent-acp --cli auth login --subscription` in a terminal"
+            run("npx -y @example/agent-acp --cli auth login --subscription")
         );
     }
 
@@ -1057,7 +1551,7 @@ mod tests {
         let cache = with_methods(json!([{"id": "t", "type": "terminal", "args": ["it's", ""]}]));
         assert_eq!(
             cache.sign_in_detail("/opt/my agent/acp", &[]),
-            r"Run `'/opt/my agent/acp' 'it'\''s' ''` in a terminal"
+            run(r"'/opt/my agent/acp' 'it'\''s' ''")
         );
     }
 
@@ -1069,16 +1563,19 @@ mod tests {
         };
         assert_eq!(
             method("Run `example /login` in the terminal"),
-            "Run `example-agent-acp --cli` in a terminal (Run `example /login` in the terminal)"
+            format!(
+                "{} (Run `example /login` in the terminal)",
+                run("example-agent-acp --cli")
+            )
         );
-        assert_eq!(method("  "), "Run `example-agent-acp --cli` in a terminal");
+        assert_eq!(method("  "), run("example-agent-acp --cli"));
 
         let long = format!("{}\n{}", "a".repeat(100), "b".repeat(199));
         let shown = format!("{} {}", "a".repeat(100), "b".repeat(99));
         assert_eq!(shown.chars().count(), 200);
         assert_eq!(
             method(&long),
-            format!("Run `example-agent-acp --cli` in a terminal ({shown})")
+            format!("{} ({shown})", run("example-agent-acp --cli"))
         );
     }
 
@@ -1095,13 +1592,29 @@ mod tests {
             let cache = with_methods(json!([first, unusable]));
             assert_eq!(
                 cache.sign_in_detail("fake", &[]),
-                "Use Console",
+                "Sign in from Settings › Harnesses in the ADE (Use Console)",
                 "{unusable}"
             );
         }
         // 300 characters is still shown.
         let cache = with_methods(json!([first, terminal(json!(["x".repeat(295)]))]));
-        assert!(cache.sign_in_detail("fake", &[]).starts_with("Run `fake x"));
+        let shown = run(&format!("fake {}", "x".repeat(295)));
+        assert_eq!(cache.sign_in_detail("fake", &[]), shown);
+    }
+
+    #[test]
+    fn a_terminal_method_the_app_cannot_run_names_only_its_command() {
+        for method in [
+            json!({"id": "t", "type": "terminal", "env": "A=1"}),
+            json!({"type": "terminal"}),
+        ] {
+            let cache = with_methods(json!([method]));
+            assert_eq!(
+                cache.sign_in_detail("fake", &[]),
+                "Run `fake` in a terminal",
+                "{method}"
+            );
+        }
     }
 
     #[test]

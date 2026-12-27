@@ -137,7 +137,7 @@ export function isLiveRow(flat: FlatTimelineRow): boolean {
 
 /**
  * Every transcript entry id to the row showing it. A batch shows its calls, and
- * a call that absorbed its wake notification shows that entry too.
+ * a call that absorbed its observer notification shows that entry too.
  */
 export function rowIndexByEntryId(
   flatRows: readonly FlatTimelineRow[],

@@ -10,7 +10,7 @@ import {
 } from './model'
 
 describe('observer activity model', () => {
-  it('names an observer by its action, then a known wake, then its label', () => {
+  it('names an observer by its action, then a known observed function, then its label', () => {
     expect(
       observerDisplayName({
         action: '  Workflow finished: Fix login  ',
@@ -247,7 +247,7 @@ describe('observer activity model', () => {
     })
   })
 
-  it('only parses the canonical successful wake envelope', () => {
+  it('only parses the canonical successful notification envelope', () => {
     expect(parseNotification('[notification] ready: {"id":1}')).toEqual({
       name: 'ready',
       payload: { id: 1 },

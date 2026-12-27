@@ -120,7 +120,7 @@ function tryRenderPreview(
   return null
 }
 
-export const EngineToolView = {
+export const EngineFunctionView = {
   isEngineListFunction,
   tryRender,
   tryRenderRunning: tryRender,
@@ -164,7 +164,7 @@ function tryRenderObserve(
 
 /** Focused entry registered ahead of the engine family so an agent's observe
  * gets a compact prominent receipt without promoting every engine function. */
-export const ObserveToolView = {
+export const ObserveFunctionView = {
   isObserveFunction,
   tryRender: tryRenderObserve,
   tryRenderRunning: tryRenderObserve,

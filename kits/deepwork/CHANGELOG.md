@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.3
+
+- **The agents speak of observers, not wakes.** The orchestrator, lead and verifier prompts now say observe, observer, observing and notify, the words iii uses, where they said arm a wake, an armed wake or the session wakes. Every rule keeps its conditions. They read `observing` from `harness::status` (`completed` with `observing:true` is a parked session), match the renamed notices `[notification] observer expired without firing:` and `[notification] observer removed:`, and a removed observer is created again under `<id>-again<n>`. The kit requires harness 1.23.6, the first release that reports `observing` and sends those notices.
+- **Function calls, not tool calls.** The orchestrator and worker prompts say function calls and function results where they said tool calls and tool results; the rules are unchanged.
+
 ## 0.10.2
 
 - **Requires the workers that carry run settings.** The approvals and finish settings need harness 1.11.4 and iii-directory 1.3.14. An older harness sends no `Composer args:` line and an older iii-directory shows no gear, so the settings did nothing and nothing said why. The kit now requires both releases, as iii/workflow 0.1.24 does.

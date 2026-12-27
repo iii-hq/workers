@@ -1,6 +1,8 @@
 //! Thin wrappers over the router's provider-protocol functions. All calls
 //! carry the registration token (identity binding, spec adaptation #1).
 //! `provider_id` is the caller's declared provider id (e.g. "anthropic").
+use std::time::Duration;
+
 use crate::types::credential::Credential;
 use crate::types::model::Model;
 use crate::types::router::{CredentialSource, ProviderResolveResponse};
@@ -11,12 +13,15 @@ use serde_json::{Value, json};
 /// The router's ready event: `RouterReadyEvent {}`, once per router start.
 const ON_READY_FN: &str = "router::on-ready";
 
+/// Budget of one call to the router.
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(15);
+
 pub async fn call(iii: &IIIClient, function_id: &str, payload: Value) -> Result<Value, Error> {
     iii.call(CallRequest {
         function_id: function_id.into(),
         payload,
         action: None,
-        timeout_ms: Some(15_000),
+        timeout_ms: Some(CALL_TIMEOUT.as_millis() as u64),
     })
     .await
 }

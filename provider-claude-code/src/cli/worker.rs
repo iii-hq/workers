@@ -54,6 +54,8 @@ pub struct World {
     pub sessions: HashMap<String, Sess>,
     /// Claude Code agent id -> the sub-agent's Chat session id.
     pub by_agent: HashMap<String, String>,
+    /// The deleted conversations a daemon may still list a session of.
+    pub deleted: Vec<crate::cli::sess::Deleted>,
 }
 
 pub struct Worker {
@@ -71,11 +73,17 @@ pub struct Worker {
     /// Why the boot could not finish (its settings file): turns that would
     /// start Claude Code are refused with it.
     boot_error: std::sync::OnceLock<String>,
+    /// What Claude Code starts with (`hooks::settings`), for each
+    /// conversation's own file. Made at the boot.
+    pub(crate) settings: std::sync::OnceLock<Value>,
     /// A save is due, and one writer (a delayed or retrying save) owns it.
     save_pending: AtomicBool,
     /// Held from the snapshot through the rename: one writer of
     /// `sessions.json` (and its temporary file) at a time.
     saving: Mutex<()>,
+    /// Held while an answer keeps what lets later messages through, or the
+    /// person turns it on or off: the later of the two stands.
+    pub(crate) grants: tokio::sync::Mutex<()>,
     /// The last self-check of Claude Code: (its resolved binary, what is missing).
     check: Mutex<Option<(String, Option<String>)>>,
     checking: AtomicBool,
@@ -83,6 +91,9 @@ pub struct Worker {
     /// since 1970): above every earlier worker's, so a `rev` never goes back
     /// for the same item across a restart (H26).
     pub(crate) bg_base: u64,
+    /// The mode each conversation's transcript last named, for
+    /// `claude-code::permissions::check`.
+    pub(crate) modes_seen: Mutex<HashMap<String, crate::cli::check::Seen>>,
     /// Tests: the engine calls made, each answered `{}` instead of sent
     /// (None: sent, to an engine that is not there).
     #[cfg(test)]
@@ -171,6 +182,7 @@ impl Worker {
             tracing::warn!("sessions.json unreadable; starting without the saved conversations");
             return changed;
         };
+        self.world().deleted = saved.deleted;
         let mut restored = 0;
         for saved in saved.sessions {
             let mut s = Sess::new(&saved.session_id, &saved.cwd);
@@ -183,10 +195,24 @@ impl Worker {
             s.account = saved.account;
             s.config_dir = saved.config_dir;
             s.deleted_children = saved.deleted_children;
+            s.left = saved.left;
             s.delegated = saved.delegated;
-            s.steers = saved.steers;
+            s.steers = saved
+                .steers
+                .into_iter()
+                .map(crate::cli::steer::restored)
+                .collect();
             s.background = saved.background;
             s.background.restore(now_ms());
+            s.in_use = saved.in_use;
+            s.switch_to = saved.switch_to;
+            s.behind = saved.behind;
+            s.held = saved.held;
+            s.let_through = saved.let_through;
+            s.prompt = saved.prompt;
+            s.stop_owed = saved.stop_owed;
+            s.due = saved.due;
+            s.away = saved.away;
             for (call, function) in saved.calls {
                 s.calls.insert(call, function);
             }
@@ -198,11 +224,15 @@ impl Worker {
             // Whatever Claude Code wrote while the worker was away is not
             // replayed; the messages sent into a turn that it ran meanwhile
             // are not on their way any more.
-            self.steers_taken_while_away(&id);
-            for item in self.bg_catch_up(&id) {
-                changed.push((id.clone(), item));
+            // Up to one point for all: what comes after it is read live.
+            if let Some(end) = self.transcript_end(&id) {
+                self.steers_taken_while_away(&id, end);
+                self.peers_while_away(&id, end);
+                for item in self.bg_catch_up(&id, end) {
+                    changed.push((id.clone(), item));
+                }
+                self.skip_to(&id, end);
             }
-            self.skip_to_end(&id).await;
             for child in saved.children {
                 let Some(cid) = self.new_child(&id, &child.agent_id, &child.session_id) else {
                     continue;
@@ -214,7 +244,7 @@ impl Worker {
                     c.seeded = true;
                     c.last_ts = child.last_ts.clone();
                 });
-                self.skip_to_end(&cid).await;
+                self.skip_to_end(&cid);
                 // Its newest line is newer than the one saved: resumed while
                 // the worker was away (`revive_if_resumed`).
                 self.with(&cid, |c| {
@@ -244,6 +274,50 @@ impl Worker {
             // runtime lasts.
             self.spawn_save(SAVE_RETRY_MS);
         }
+    }
+
+    /// Writes the state now and waits for the write: what must be on disk
+    /// before a step goes on (the account a "Switch now" chose, before it
+    /// stops Claude Code). On an error a writer tries again, later and
+    /// later, as after any failed save (it owns the save still due).
+    pub async fn save_now(self: &Arc<Self>) -> Result<(), String> {
+        self.save_pending.store(true, Ordering::SeqCst);
+        let me = self.clone();
+        match tokio::task::spawn_blocking(move || me.write_state_now()).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err((error, owned))) => {
+                if owned {
+                    self.spawn_save(SAVE_RETRY_MS);
+                }
+                Err(error)
+            }
+            Err(error) => {
+                // The write never ran: the save is still due.
+                if !self.save_pending.swap(true, Ordering::SeqCst) {
+                    self.spawn_save(SAVE_RETRY_MS);
+                }
+                Err(error.to_string())
+            }
+        }
+    }
+
+    /// [`Self::write_state`], with its error, and whether the save still
+    /// due is the caller's to try again (no newer save took it over).
+    fn write_state_now(&self) -> Result<(), (String, bool)> {
+        let _writing = self.saving.lock().unwrap_or_else(|p| p.into_inner());
+        self.save_pending.store(false, Ordering::SeqCst);
+        let state = self.snapshot();
+        let file = self.config.state_file();
+        let tmp = file.with_extension("json.tmp");
+        let written = serde_json::to_vec_pretty(&state)
+            .map_err(anyhow::Error::from)
+            .and_then(|text| hooks::write_private(&tmp, &text))
+            .and_then(|_| Ok(std::fs::rename(&tmp, &file)?));
+        written.map_err(|error| {
+            tracing::warn!(%error, "saving sessions.json failed; trying again later");
+            let owned = !self.save_pending.swap(true, Ordering::SeqCst);
+            (format!("{error:#}"), owned)
+        })
     }
 
     /// The writer of a due save: after `delay`, and again, later and later,
@@ -319,7 +393,8 @@ impl Worker {
                 cwd: s.cwd.clone(),
                 bg: s.bg.clone(),
                 claude_session_id: s.claude_session_id.clone(),
-                offset: s.offset,
+                // A line half read is read whole after a restart.
+                offset: s.offset.saturating_sub(s.partial.len() as u64),
                 started: s.started,
                 calls: s
                     .calls
@@ -333,12 +408,25 @@ impl Worker {
                 config_dir: s.config_dir.clone(),
                 children,
                 deleted_children: s.deleted_children.clone(),
+                left: s.left.clone(),
                 delegated: s.delegated,
                 steers: s.steers.clone(),
                 background: s.background.stored(),
+                in_use: s.in_use.clone(),
+                switch_to: s.switch_to.clone(),
+                behind: crate::cli::behind::saved(s),
+                held: s.held.clone(),
+                let_through: s.let_through.clone(),
+                prompt: s.prompt.clone(),
+                stop_owed: s.stop_owed.clone(),
+                due: s.due.clone(),
+                away: s.away.clone(),
             });
         }
-        SavedState { sessions }
+        SavedState {
+            sessions,
+            deleted: w.deleted.clone(),
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -403,6 +491,9 @@ impl Worker {
                 // never bypass, its own settings, cards only the person
                 // answers (`delegated.rs`, H32).
                 delegation: true,
+                // An iii side chat of the conversation may do what it may:
+                // `claude-code::permissions::check` (`check.rs`, H38).
+                side_chats: true,
             },
         };
         serde_json::to_value(description).unwrap_or_default()
@@ -495,6 +586,15 @@ impl Worker {
                 me.terminal_tick().await;
             }
         });
+        // The account in use, written again where a write failed (D400).
+        let me = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                tick.tick().await;
+                me.in_use_tick();
+            }
+        });
         // The background shells' and monitors' files (H26).
         let me = self.clone();
         tokio::spawn(async move {
@@ -584,8 +684,11 @@ impl Worker {
             stream_on: AtomicBool::new(false),
             resumed,
             boot_error: std::sync::OnceLock::new(),
+            modes_seen: Mutex::default(),
+            settings: std::sync::OnceLock::new(),
             save_pending: AtomicBool::new(false),
             saving: Mutex::new(()),
+            grants: Default::default(),
             check: Mutex::new(None),
             checking: AtomicBool::new(false),
             bg_base: now_ms(),
@@ -596,7 +699,7 @@ impl Worker {
         })
     }
 
-    async fn boot(self: &Arc<Self>) -> Result<()> {
+    pub(crate) async fn boot(self: &Arc<Self>) -> Result<()> {
         let config = self.config.clone();
         let changed = self.load_state().await;
         // The background items that ended while the worker was away are
@@ -670,20 +773,20 @@ impl Worker {
         let settings = std::env::current_exe()
             .map_err(anyhow::Error::from)
             .and_then(|exe| {
-                hooks::write_settings(
-                    &config.settings_file(),
+                let mut settings = hooks::settings(
                     &exe,
                     socket.as_deref(),
                     proxy_env.as_ref(),
-                )
-            })
-            // An agent's sub-agents start on their own copy (`delegated.rs`).
-            .and_then(|()| {
-                crate::cli::delegated::write_settings(
-                    &config.settings_file(),
-                    &config.delegated_settings_file(),
-                )
+                    config.engine_url.as_deref(),
+                );
+                let _ = self.settings.set(settings.clone());
+                hooks::write_settings(&config.settings_file(), &settings)?;
+                // An agent's sub-agents never skip permission questions
+                // (`delegated.rs`).
+                crate::cli::delegated::restrict(&mut settings);
+                hooks::write_settings(&config.delegated_settings_file(), &settings)
             });
+        self.refresh_conversation_settings();
         // Without its settings file a new session would start on stale ones
         // (another proxy or hook socket, or none): turns that start Claude
         // Code are refused, while the sessions already running are still
@@ -695,8 +798,15 @@ impl Worker {
         }
 
         self.resume_turns().await;
+        // A "Switch now" the last run stopped Claude Code for, and the
+        // account in use of the conversations still running (D390).
+        self.finish_switches().await;
         self.resumed.send_replace(true);
         self.spawn_loops();
+        let me = self.clone();
+        tokio::spawn(async move { me.in_use_after_boot().await });
+        let me = self.clone();
+        tokio::spawn(async move { me.sweep_conversation_settings().await });
         settings?;
         tracing::info!(claude = %config.claude_bin.display(), "the Claude Code harness is ready");
         Ok(())
@@ -911,6 +1021,48 @@ fn register(worker: &Arc<Worker>) {
 
     register_background(worker);
     register_permissions(worker);
+    register_accounts(worker);
+}
+
+/// `claude-code::accounts::*` (harness-hub D393, D394): what the harness's
+/// "Switch now" and `set_default { now }` ask of this worker. Internal, and
+/// denied to agents with the rest of `claude-code::*`.
+fn register_accounts(worker: &Arc<Worker>) {
+    let iii = &worker.iii;
+    let w = worker.clone();
+    iii.register_function(
+        surface::SWITCH_NOW_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::SwitchNowRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not a switch-now request: {e}")))?;
+                    w.wait_resumed().await;
+                    w.switch_now(request).await.map_err(|e| e.into_error())
+                }
+            }),
+            surface::SWITCH_NOW_ID,
+        )
+        .metadata(internal()),
+    );
+    let w = worker.clone();
+    iii.register_function(
+        surface::STOP_HOLDERS_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::StopHoldersRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not a stop-holders request: {e}")))?;
+                    w.wait_resumed().await;
+                    w.stop_holders(request).await.map_err(|e| e.into_error())
+                }
+            }),
+            surface::STOP_HOLDERS_ID,
+        )
+        .metadata(internal()),
+    );
 }
 
 /// `claude-code::background::*` (H26): the conversations' background shells
@@ -937,6 +1089,22 @@ fn register_permissions(worker: &Arc<Worker>) {
                 }
             }),
             surface::PERMISSIONS_LIST_ID,
+        )
+        .metadata(internal()),
+    );
+    let w = worker.clone();
+    iii.register_function(
+        surface::PERMISSIONS_CHECK_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::PermissionsCheckRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not a check request: {e}")))?;
+                    crate::cli::check::answer(w, request).await
+                }
+            }),
+            surface::PERMISSIONS_CHECK_ID,
         )
         .metadata(internal()),
     );
@@ -976,10 +1144,52 @@ fn register_permissions(worker: &Arc<Worker>) {
         )
         .metadata(internal()),
     );
+    let w = worker.clone();
+    iii.register_function(
+        surface::INBOX_GET_ID,
+        typed(
+            RegisterFunction::new_async(move |_: Value| {
+                let w = w.clone();
+                async move { w.inbox_get().await }
+            }),
+            surface::INBOX_GET_ID,
+        )
+        .metadata(internal()),
+    );
+    let w = worker.clone();
+    iii.register_function(
+        surface::INBOX_SET_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::InboxSetRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not a set request: {e}")))?;
+                    w.inbox_set(request.always).await
+                }
+            }),
+            surface::INBOX_SET_ID,
+        )
+        .metadata(internal()),
+    );
 }
 
 fn register_background(worker: &Arc<Worker>) {
     let iii = &worker.iii;
+    let w = worker.clone();
+    iii.register_function(
+        surface::TERMINAL_NEEDS_ID,
+        typed(
+            RegisterFunction::new(move |payload: Value| {
+                let request: surface::NeedsRequest = serde_json::from_value(payload)
+                    .map_err(|e| Error::Handler(format!("Not a list request: {e}")))?;
+                Ok::<Value, Error>(w.needs_list(&request))
+            }),
+            surface::TERMINAL_NEEDS_ID,
+        )
+        .metadata(internal()),
+    );
+
     iii.register_function(
         surface::BACKGROUND_ON_CHANGED_ID,
         typed(
@@ -1060,7 +1270,7 @@ fn typed(function: RegisterFunction, id: &str) -> RegisterFunction {
 }
 
 impl Worker {
-    fn sessions_list(&self) -> Value {
+    pub(crate) fn sessions_list(&self) -> Value {
         let w = self.world();
         let sessions = w
             .sessions
@@ -1077,6 +1287,12 @@ impl Worker {
                     let env_dir = self.config.on(s.config_dir.as_deref()).config_dir_env;
                     crate::cli::folder::attach_command(env_dir.as_deref(), bg)
                 }),
+                sub_agents: s
+                    .children
+                    .iter()
+                    .filter(|(_, cid)| w.sessions.get(cid).is_some_and(|c| c.ready && !c.done))
+                    .count() as u32,
+                commands: s.background.live_labels().len() as u32,
             })
             .collect();
         serde_json::to_value(SessionList { sessions }).unwrap_or_default()
@@ -1104,6 +1320,7 @@ pub(crate) mod tests_support {
             compact: false,
             debug: false,
             others_content: Vec::new(),
+            engine_url: None,
         };
         Worker::new(IIIClient::new("ws://127.0.0.1:9"), config)
     }
@@ -1114,7 +1331,9 @@ pub(crate) mod tests_support {
     }
 
     /// From now on `w`'s recorded calls to `function` answer `reply(payload)`
-    /// (an answer with `__error` fails the call with it).
+    /// (an answer with `__error` fails the call with it; one with
+    /// `__wait_ms` comes that much later, and is then recorded as a call to
+    /// `<function>#answered`).
     pub fn reply(
         w: &Worker,
         function: &str,
@@ -1167,6 +1386,40 @@ mod tests {
     use super::*;
     use crate::cli::accounts::{ACCOUNT_UNAVAILABLE_CODE, Failure, SessAccount};
 
+    // Prevents: a write that "Switch now" waited for, failed, leaving the
+    // save due with no writer (PR #2476 review): every later save returned
+    // at once, and nothing reached the disk until the worker stopped. A
+    // writer tries again, and a later change is written once the disk
+    // takes it.
+    #[tokio::test]
+    async fn a_failed_save_now_leaves_a_writer_that_tries_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        w.world()
+            .sessions
+            .insert("c1".into(), crate::cli::sess::Sess::new("c1", "/w"));
+        let file = w.config.state_file();
+        let blocked = file.with_extension("json.tmp");
+        std::fs::create_dir_all(&blocked).unwrap();
+        assert!(w.save_now().await.is_err());
+        // The disk takes it again; a change made after that is saved as
+        // any is, with no other save_now.
+        std::fs::remove_dir(&blocked).unwrap();
+        w.with("c1", |s| {
+            s.claude_session_id = Some("0b1c2d3e-0000-4000-8000-000000000000".into())
+        });
+        w.save_state();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let saved = std::fs::read_to_string(&file).unwrap_or_default();
+            if saved.contains("0b1c2d3e-0000-4000-8000-000000000000") {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "never saved: {saved}");
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+
     // Prevents: a message sent into a turn that the worker typed, then
     // restarted (a deploy) before Claude Code ran it, shown twice: Claude
     // Code runs it as its next prompt, and a worker that forgot it took it
@@ -1192,7 +1445,8 @@ mod tests {
         s.offset = before.len() as u64;
         for (entry, text) in [
             ("e1", Some("end with BANANA")),
-            ("e2", Some("taken while away")),
+            // With a joiner, as a version before this one saved it.
+            ("e2", Some("taken while away 👩\u{200d}🚀")),
             ("e3", None),
         ] {
             s.steers.push(crate::cli::sess::Steer {
@@ -1206,7 +1460,7 @@ mod tests {
         w.save_pending.store(true, Ordering::SeqCst);
         w.write_state();
         // While the worker is away, Claude Code takes one of them.
-        let away = "{\"type\":\"attachment\",\"uuid\":\"a1\",\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"taken while away\",\"commandMode\":\"prompt\"}}\n";
+        let away = "{\"type\":\"attachment\",\"uuid\":\"a1\",\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"taken while away 👩\u{200d}🚀\",\"commandMode\":\"prompt\"}}\n";
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&transcript)
@@ -1240,6 +1494,22 @@ mod tests {
         });
         assert_eq!(again.on_steered_prompt("s1", "end with BANANA").await, None);
         assert!(again.with("s1", |s| s.external.is_empty()).unwrap());
+    }
+
+    #[tokio::test]
+    async fn the_settings_file_carries_the_engine_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            stream: false,
+            engine_url: Some("ws://127.0.0.1:2".into()),
+            ..worker(dir.path()).config.clone()
+        };
+        let w = Worker::new(IIIClient::new("ws://127.0.0.1:9"), config);
+        super::tests_support::record_calls(&w);
+        w.boot().await.unwrap();
+        let settings = std::fs::read(w.config.settings_file()).unwrap();
+        let settings: Value = serde_json::from_slice(&settings).unwrap();
+        assert_eq!(settings["env"]["III_URL"], "ws://127.0.0.1:2");
     }
 
     fn add(w: &Worker, id: &str, account: Option<(&str, &str)>) {
@@ -1497,20 +1767,19 @@ mod tests {
         assert_eq!(w.account_folder("global").await.unwrap(), None);
         assert_eq!(w.account_folder("on-the-global").await.unwrap(), None);
         assert_eq!(w.account_folder("none").await.unwrap(), None);
-        // An account tmux does not know, or one signed out: the turn fails
-        // with the account's failure card, as before.
-        let reason = w.account_folder("gone").await.unwrap_err();
-        assert!(reason.contains("\"nobody\""), "{reason}");
-        let failure = w.with("gone", |s| s.failure.clone()).flatten().unwrap();
+        // An account tmux does not know, or one signed out: the account's
+        // failure, for the turn that asked to fail on (its card, as
+        // before); the lookup itself writes nothing on the session.
+        let failure = w.account_folder("gone").await.unwrap_err();
+        assert!(failure.reason().contains("\"nobody\""), "{failure:?}");
         assert_eq!(failure.code(), crate::cli::accounts::UNKNOWN_ACCOUNT_CODE);
-        assert!(w.account_folder("signed-out").await.is_err());
-        let failure = w
-            .with("signed-out", |s| s.failure.clone())
-            .flatten()
-            .unwrap();
+        let failure = w.account_folder("signed-out").await.unwrap_err();
         assert!(
             matches!(failure, Failure::Account { ref account, unknown: false, .. } if account == "old")
         );
+        for id in ["gone", "signed-out"] {
+            assert_eq!(w.with(id, |s| s.failure.clone()).flatten(), None);
+        }
 
         // The account `pinned` runs on became global: the slot now.
         let w = worker_with_accounts(dir.path(), "personal");
@@ -1570,6 +1839,8 @@ mod tests {
                 skip_permissions: None,
                 skip_seen: None,
                 mode_reset: false,
+                waits_ms: None,
+                own_settings: true,
             });
         });
         w.save_state();

@@ -163,6 +163,8 @@ consoles: feature-detect them.
 navigation on the outer edge); `tabId` and `paneId?` (key persisted UI state
 and per-instance resources on `paneId` — the same page can be open in two
 columns of one tab — falling back to `tabId` on older consoles);
+`visible?` (dismiss portals when `false`, including behind another pane tab
+or in a hidden mobile column, and handle browser visibility separately);
 `onRequestClose?` (wire to `PageHeader.onClose`); `workingDir?` (the active
 conversation's live directory, for filesystem-shaped pages only);
 `panelContext?` and `conversationId?`; `setDirty?` (report unsaved work) and
@@ -367,7 +369,7 @@ Six specifiers stay external because the console's import map serves them:
 externalize `@iii-dev/console-ui/format` and `/hooks`, which must bundle.
 Everything else bundles in. Only those six exist in the import map: a
 dependency importing another bare react-family specifier (`react-dom/server`)
-fails at `import()` time. A custom pipeline (`canvas`) imports
+fails at `import()` time. A custom pipeline imports
 `workerUiExternals`, `assertScoped`, `checkTokens` and, from
 `@iii-dev/console-ui/lint-worker-ui`, `lintWorkerUi`/`formatLint`, and runs
 the same checks; dropping the `react` external there bundles a second React

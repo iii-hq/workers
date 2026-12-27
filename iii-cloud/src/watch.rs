@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::check::selected;
 use crate::cloud::Req;
 use crate::ctx::{Ctx, now, short};
-use crate::error::{CloudError, Res};
+use crate::error::{CloudError, Res, diagnostic_lines};
 use crate::types::*;
 
 fn s(v: &Value, k: &str) -> Option<String> {
@@ -147,6 +147,7 @@ pub fn to_deploy(
         },
         error,
         log_tail: prev.map(|p| p.log_tail.clone()).unwrap_or_default(),
+        unhidden: prev.and_then(|p| p.unhidden.clone()),
         pr: prev.and_then(|p| p.pr),
         approved_by_worker: prev.is_some_and(|p| p.approved_by_worker),
         checked_ready: prev.is_some_and(|p| p.checked_ready),
@@ -156,6 +157,7 @@ pub fn to_deploy(
         console_url: console_url(cloud_url, names.0, names.1, names.2, number),
         from_console: false,
         check_id: prev.and_then(|p| p.check_id.clone()),
+        by: prev.and_then(|p| p.by.clone()),
         stages,
         status,
     })
@@ -277,7 +279,7 @@ fn set_origin(
 
 /// The console's names for a deploy's URL: where it was made from, else the selection when the deployment is one of
 /// the selected project's environments (never for another project's).
-fn names_for(ctx: &Ctx, id: &str) -> (Option<String>, Option<String>, String) {
+pub(crate) fn names_for(ctx: &Ctx, id: &str) -> (Option<String>, Option<String>, String) {
     // An origin learned without its slugs gets them once its project is the selected one.
     let env = ctx.store.read(|st| {
         st.deploys
@@ -336,18 +338,18 @@ fn names_for(ctx: &Ctx, id: &str) -> (Option<String>, Option<String>, String) {
         })
 }
 
-/// Store a deployment record and emit it. The wake-ups: a deployment that
+/// Store a deployment record and emit it. The notifications: a deployment that
 /// ends (`terminal: true`), and one that starts waiting for action (once).
 /// `replaced` is not terminal: the confirmed deployment that replaced it is
 /// the one to follow.
-pub fn record(ctx: &Ctx, deploy: &Deploy) {
+pub fn record(ctx: &Arc<Ctx>, deploy: &Deploy) {
     record_with(ctx, deploy, false, None);
 }
 
 /// `only_new`: only when the store has no record of it yet, checked in the same store update, so a discovery
 /// (`learn`) never replaces what another writer stored after it looked.
 fn record_with(
-    ctx: &Ctx,
+    ctx: &Arc<Ctx>,
     deploy: &Deploy,
     only_new: bool,
     at: Option<(&str, &crate::alerts::Place)>,
@@ -378,8 +380,8 @@ fn record_with(
         return;
     };
     crate::alerts::on_deploy(ctx, deploy, prev_status.as_deref());
-    let wakes = deploy.status == "needs_action" && prev_status.as_deref() != Some("needs_action");
-    // A deployment replaced by one this worker did not make ends for us: wake
+    let ends = deploy.status == "needs_action" && prev_status.as_deref() != Some("needs_action");
+    // A deployment replaced by one this worker did not make ends for us: notify
     // the agent. One replaced by the confirmed deployment we created does not.
     let replaced_by_other = deploy.outcome == Outcome::Replaced
         && deploy.replaced_by.as_deref().is_some_and(|succ| {
@@ -389,7 +391,7 @@ fn record_with(
                     .any(|d| d.id == succ && d.approved_by_worker)
             })
         });
-    let terminal = wakes
+    let terminal = ends
         || replaced_by_other
         || !matches!(deploy.outcome, Outcome::Running | Outcome::Replaced);
     let summary = match (&deploy.outcome, &deploy.error) {
@@ -405,7 +407,7 @@ fn record_with(
         ),
         (o, None) => format!("deploy {} {:?}", short(&deploy.commit.sha), o).to_lowercase(),
     };
-    let summary = if wakes {
+    let summary = if ends {
         format!("deploy {} needs your action", short(&deploy.commit.sha))
     } else {
         summary
@@ -414,11 +416,23 @@ fn record_with(
     // (the stored record is compared with the cloud's, so it keeps its own value).
     let mut event = deploy.clone();
     event.from_console = ctx.store.read(|s| s.from_console(deploy));
+    crate::agent_log::told(ctx, &mut event);
     ctx.emit(EventKind::Deploy, &deploy.id, terminal, summary, &event);
+    crate::power::deployment_moved(ctx, deploy);
+    crate::verify::landed(ctx, deploy);
+}
+
+/// What is hidden in the lines of an environment's log that are kept with a deployment, and what couldn't be. Nobody asks
+/// for them: it opens no pipe that nobody asked to open.
+fn hidden(ctx: &Ctx, env: &str) -> (Vec<String>, Option<String>) {
+    let here = crate::place::here_known(ctx, env);
+    let hidden = crate::place::hidden(ctx, &here, crate::pipe::Look::by_itself());
+    let own = crate::handoff::env_values(ctx);
+    ([own, hidden.values].concat(), hidden.unread)
 }
 
 /// The last 20 log lines of a deployment, oldest first.
-async fn log_tail(ctx: &Ctx, team: &str, env: &str, id: &str) -> Vec<String> {
+async fn log_tail(ctx: &Ctx, team: &str, env: &str, id: &str, secrets: &[String]) -> Vec<String> {
     let req = Req::get(format!("/teams/{team}/environments/{env}/logs")).query("deployment_id", id);
     let body = ctx.call(&req).await.unwrap_or(Value::Null);
     let mut lines: Vec<String> = body
@@ -428,6 +442,7 @@ async fn log_tail(ctx: &Ctx, team: &str, env: &str, id: &str) -> Vec<String> {
         .flatten()
         .take(20)
         .filter_map(|l| s(l, "message"))
+        .map(|l| crate::run::redact(&crate::run::redact_urls(&l), secrets))
         .collect();
     lines.reverse();
     lines
@@ -494,7 +509,8 @@ pub fn health_lines(health: &Value) -> Vec<String> {
 
 /// Make the terminal evidence: the log tail, and the no-route verdict.
 pub async fn finish(ctx: &Ctx, team: &str, env: &str, mut deploy: Deploy) -> Deploy {
-    deploy.log_tail = log_tail(ctx, team, env, &deploy.id).await;
+    let (secrets, unread) = hidden(ctx, env);
+    deploy.log_tail = log_tail(ctx, team, env, &deploy.id, &secrets).await;
     if deploy.status == "ready"
         && let Some(line) = no_route_line(ctx, team, env, &deploy.id).await
     {
@@ -516,6 +532,9 @@ pub async fn finish(ctx: &Ctx, team: &str, env: &str, mut deploy: Deploy) -> Dep
     if matches!(deploy.outcome, Outcome::Failed | Outcome::NoRoute) && deploy.error.is_some() {
         deploy.failure = failure_of(ctx, team, env, &deploy).await;
     }
+    let failed = deploy.failure.as_ref();
+    let none = deploy.log_tail.is_empty() && failed.is_none_or(|f| f.log_tail.is_empty());
+    deploy.unhidden = unread.filter(|_| !none);
     deploy
 }
 
@@ -600,33 +619,60 @@ async fn release_command(ctx: &Ctx, team: &str, env: &str) -> Option<String> {
     manifest.cloud_release().map(|r| r.command)
 }
 
-/// The failing stage's last lines, oldest first, cut and redacted.
+/// The failing stage's diagnostic lines, oldest first, cut and redacted.
 async fn stage_log(
     ctx: &Ctx,
     team: &str,
     env: &str,
     id: &str,
     source: Option<&str>,
+    secrets: &[String],
 ) -> Vec<String> {
-    let mut req =
-        Req::get(format!("/teams/{team}/environments/{env}/logs")).query("deployment_id", id);
-    if let Some(source) = source {
-        req = req.query("source", source);
+    let mut lines = vec![];
+    let mut cursor = None;
+    // Four API pages cover 4,000 newest-first lines while bounding a failure read.
+    for _ in 0..4 {
+        let mut req =
+            Req::get(format!("/teams/{team}/environments/{env}/logs")).query("deployment_id", id);
+        if let Some(source) = source {
+            req = req.query("source", source);
+        }
+        if let Some(cursor) = &cursor {
+            req = req.query("cursor", cursor);
+        }
+        let body = ctx.call(&req).await.unwrap_or(Value::Null);
+        lines.extend(
+            body.get("lines")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|line| {
+                    let worker = s(line, "worker");
+                    let line_source = s(line, "source");
+                    let origin = worker.clone().or_else(|| line_source.clone());
+                    let message = s(line, "message")?;
+                    let label = worker.as_deref().or_else(|| {
+                        if source.is_none() {
+                            line_source.as_deref()
+                        } else {
+                            None
+                        }
+                    });
+                    let shown =
+                        label.map_or_else(|| message.clone(), |name| format!("[{name}] {message}"));
+                    let redacted = crate::run::redact(&crate::run::redact_urls(&shown), secrets);
+                    Some((origin, crate::error::cut(&redacted, 300)))
+                }),
+        );
+        cursor = body
+            .get("next_cursor")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
     }
-    let body = ctx.call(&req).await.unwrap_or(Value::Null);
-    let secrets = crate::handoff::env_values(ctx);
-    let mut lines: Vec<String> = body
-        .get("lines")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .take(40)
-        .filter_map(|l| s(l, "message"))
-        .map(|l| crate::run::redact(&crate::run::redact_urls(&l), &secrets))
-        .map(|l| crate::error::cut(&l, 300))
-        .collect();
-    lines.reverse();
-    lines
+    diagnostic_lines(&lines, 40)
 }
 
 /// What failed, in plain words, with the failing stage's log.
@@ -642,12 +688,14 @@ pub async fn failure_of(
     } else {
         None
     };
+    let secrets = hidden(ctx, env).0;
     let log_tail = stage_log(
         ctx,
         team,
         env,
         &deploy.id,
         failure_source(&e.code, &e.stage),
+        &secrets,
     )
     .await;
     let silent = silent_exit(&log_tail);
@@ -861,6 +909,15 @@ pub async fn refresh_recent(ctx: &Arc<Ctx>, team_id: &str, env_id: &str, env_nam
     };
     let cfg = ctx.config().await;
     let (team, project) = ctx.store.read(|st| {
+        // An environment a hand-off works on may be of another project than the selected one.
+        let own = st
+            .handoffs
+            .iter()
+            .find(|h| h.environment_id == env_id && h.live.home.is_some())
+            .and_then(|h| crate::home::origin(st, h));
+        if let Some(o) = own {
+            return (o.team_slug, o.project_slug);
+        }
         let p = st.project.as_ref();
         (
             p.and_then(|p| p.team.as_ref()).map(|t| t.slug.clone()),
@@ -887,7 +944,7 @@ pub async fn refresh_recent(ctx: &Arc<Ctx>, team_id: &str, env_id: &str, env_nam
                 .is_some_and(|o| o.project_slug.is_none())
         });
         if prev.as_ref().is_some_and(|p| p.outcome != Outcome::Running) {
-            // Only its origin and link change: no new record, so no wake-up for an end already told.
+            // Only its origin and link change: no new record, so no notification for an end already told.
             if slugless
                 && let Some(fresh) = to_deploy(
                     &cfg.cloud_url,
@@ -932,9 +989,51 @@ pub async fn refresh_recent(ctx: &Arc<Ctx>, team_id: &str, env_id: &str, env_nam
     }
 }
 
+/// A deployment iii cloud just made for an agent: recorded as that agent's, of its own project, and followed.
+pub(crate) async fn made(
+    ctx: &Arc<Ctx>,
+    permit: &crate::power::Permit,
+    body: &Value,
+) -> Res<Deploy> {
+    let unread = || {
+        CloudError::new(
+            "CLOUD_ERROR",
+            "iii cloud made the deployment, and answered with one this worker can't read. See Deployments.",
+        )
+    };
+    let id = s(body, "id").ok_or_else(unread)?;
+    let sel = &permit.sel;
+    crate::home::keep_origin(ctx, Some(&permit.handoff.id), &id);
+    let n = names_for(ctx, &id);
+    let cfg = ctx.config().await;
+    let mut deploy = to_deploy(
+        &cfg.cloud_url,
+        (n.0.as_deref(), n.1.as_deref(), &n.2),
+        body,
+        None,
+        has_release(ctx, &sel.team_id, &sel.env.id).await,
+    )
+    .ok_or_else(unread)?;
+    deploy.by = Some(permit.by());
+    if deploy.environment_id.is_empty() {
+        deploy.environment_id = sel.env.id.clone();
+    }
+    deploy.checked_ready = checked_ready(ctx, &deploy.environment_id, &deploy.commit.sha);
+    ctx.store.update(|st| {
+        if !st.worker_deploys.contains(&deploy.id) {
+            st.worker_deploys.push(deploy.id.clone());
+        }
+    });
+    record(ctx, &deploy);
+    if !is_terminal(&deploy.status) {
+        follow(ctx, deploy.id.clone());
+    }
+    Ok(deploy)
+}
+
 /// `iii-cloud::watch`.
 pub async fn watch(ctx: &Arc<Ctx>, request: WatchRequest) -> Res<Deploy> {
-    let sel = crate::check::selected_for(ctx, request.handoff_id.as_deref()).await?;
+    let sel = crate::home::to_read(ctx, request.handoff_id.as_deref()).await?;
     let cfg = ctx.config().await;
     let base = format!(
         "/teams/{}/environments/{}/deployments",
@@ -961,7 +1060,9 @@ pub async fn watch(ctx: &Arc<Ctx>, request: WatchRequest) -> Res<Deploy> {
         .store
         .read(|st| st.deploys.iter().find(|d| d.id == id).cloned());
     let release = has_release(ctx, &sel.team_id, &sel.env.id).await;
-    let n = names(ctx);
+    // A hand-off's deployment is of its own project, whatever is selected.
+    crate::home::keep_origin(ctx, request.handoff_id.as_deref(), &id);
+    let n = names_for(ctx, &id);
     let mut deploy = to_deploy(
         &cfg.cloud_url,
         (n.0.as_deref(), n.1.as_deref(), &n.2),
@@ -985,7 +1086,7 @@ pub async fn watch(ctx: &Arc<Ctx>, request: WatchRequest) -> Res<Deploy> {
     if !is_terminal(&deploy.status) {
         follow(ctx, deploy.id.clone());
     }
-    Ok(deploy)
+    Ok(crate::agent_log::deploy(ctx, deploy).await)
 }
 
 /// Resume what a restart or a new selection must not drop: every known deploy still moving is followed (of any

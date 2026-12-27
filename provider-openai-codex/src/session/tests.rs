@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[derive(Default)]
 pub(crate) struct MemoryStore {
     pub(crate) value: Mutex<Option<SessionRecord>>,
-    fail: AtomicBool,
+    pub(crate) fail: AtomicBool,
     fail_write: AtomicBool,
     conflict_next_write: AtomicBool,
 }
@@ -138,11 +138,16 @@ pub(crate) struct FakeLegacy {
     pub(crate) reads: AtomicUsize,
     /// `codex login` ran again: the CLI file holds another token.
     signed_in_again: AtomicBool,
+    pub(crate) vault: std::sync::Mutex<Option<Value>>,
 }
 impl LegacySource for FakeLegacy {
     fn resolve(&self) -> BoxFuture<'_, Result<Option<ResolvedCredential>, SessionError>> {
         Box::pin(async {
             self.reads.fetch_add(1, Ordering::SeqCst);
+            if let Some(value) = self.vault.lock().unwrap().clone() {
+                let source = CredentialSource::Vault;
+                return Ok(Some(ResolvedCredential { value, source }));
+            }
             let mut credential = credential("legacy", 3600);
             if self.signed_in_again.load(Ordering::SeqCst) {
                 credential.access_token = "secret-legacy-again".into();
@@ -152,6 +157,10 @@ impl LegacySource for FakeLegacy {
                 source: CredentialSource::Local,
             }))
         })
+    }
+
+    fn vault(&self) -> BoxFuture<'_, Result<Option<Value>, SessionError>> {
+        Box::pin(async { Ok(self.vault.lock().unwrap().clone()) })
     }
 }
 
@@ -289,6 +298,34 @@ async fn logout_wins_over_an_inflight_refresh() {
         manager.status().await.unwrap().status,
         AuthStatus::SignedOut
     );
+}
+
+/// Who signed in last is told by it.
+#[tokio::test]
+async fn a_session_says_when_its_person_signed_in() {
+    let (manager, store, oauth, _) = setup();
+    let since = || async { store.value.lock().await.as_ref().unwrap().signed_in_ms };
+    let before = crate::now_ms() as u64;
+    let mut changed = manager.subscribe();
+    manager.start().await.unwrap();
+    changed.changed().await.unwrap();
+    let signed_in = since().await;
+    assert!(signed_in.is_some_and(|at| (before..=crate::now_ms() as u64).contains(&at)));
+    // Renewed, and signed out: they still signed in then.
+    let renewed = manager.resolve(Some("secret-new-account")).await;
+    assert_eq!(
+        renewed.unwrap().unwrap().value["access_token"],
+        "rotated-access"
+    );
+    assert_eq!(oauth.refreshes.load(Ordering::SeqCst), 1);
+    assert_eq!(since().await, signed_in);
+    manager.logout().await.unwrap();
+    assert_eq!(since().await, signed_in);
+    // One of an earlier version says nothing, and stays as it was written.
+    let earlier = serde_json::json!({ "revision": "a", "credential": null, "needs_login": false });
+    let record: SessionRecord = serde_json::from_value(earlier.clone()).unwrap();
+    assert_eq!(record.signed_in_ms, None);
+    assert_eq!(serde_json::to_value(record).unwrap(), earlier);
 }
 
 #[tokio::test]
@@ -514,22 +551,21 @@ async fn a_forced_refresh_reuses_a_token_already_rotated_by_another_request() {
     assert_eq!(oauth.refreshes.load(Ordering::SeqCst), 1);
 }
 
-const STREAM_OK: &str = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n";
-const UNAUTHORIZED: &str = "HTTP/1.1 401 Unauthorized\r\nconnection: close\r\n\r\n{}";
+pub(crate) const STREAM_OK: &str = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n";
+pub(crate) const UNAUTHORIZED: &str = "HTTP/1.1 401 Unauthorized\r\nconnection: close\r\n\r\n{}";
 
-async fn stream_requests(
-    manager: Arc<AuthManager>,
+/// A stand-in for OpenAI that gives these replies: where it is, and what it is
+/// asked. `meanwhile` is what happens before each.
+pub(crate) async fn openai(
     replies: Vec<&'static str>,
-) -> (
-    Vec<llm_router::types::events::AssistantMessageEvent>,
-    Vec<String>,
-) {
+    meanwhile: impl Fn() + Send + 'static,
+) -> (String, Arc<Mutex<Vec<String>>>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let requests = Arc::new(Mutex::new(Vec::new()));
     let seen = requests.clone();
-    let server = tokio::spawn(async move {
+    tokio::spawn(async move {
         for reply in replies {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = Vec::new();
@@ -545,12 +581,24 @@ async fn stream_requests(
                 }
             }
             seen.lock().await.push(String::from_utf8(request).unwrap());
+            meanwhile();
             socket.write_all(reply.as_bytes()).await.unwrap();
             socket.shutdown().await.unwrap();
         }
     });
+    (format!("http://{addr}/responses"), requests)
+}
+
+pub(crate) async fn stream_requests(
+    auth: impl Into<crate::accounts::CallAuth>,
+    replies: Vec<&'static str>,
+) -> (
+    Vec<llm_router::types::events::AssistantMessageEvent>,
+    Vec<String>,
+) {
+    let (api_url, requests) = openai(replies, || {}).await;
     let args = crate::upstream::UpstreamArgs {
-        api_url: format!("http://{addr}/responses"),
+        api_url,
         model: "codex/test".into(),
         body: serde_json::json!({"stream":true}),
         warnings: vec![],
@@ -560,7 +608,7 @@ async fn stream_requests(
             ("chatgpt-account-id", "account".into()),
         ],
     };
-    let mut rx = crate::upstream::spawn_upstream(reqwest::Client::new(), args, Some(manager));
+    let mut rx = crate::upstream::spawn_upstream(reqwest::Client::new(), args, Some(auth.into()));
     let mut events = Vec::new();
     while let Some(event) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
@@ -568,7 +616,6 @@ async fn stream_requests(
     {
         events.push(event);
     }
-    server.abort();
     let requests = requests.lock().await.clone();
     (events, requests)
 }
@@ -629,8 +676,13 @@ async fn streaming_auth_error_is_not_replayed_after_content() {
 #[tokio::test]
 async fn unauthorized_never_replays_a_request_under_a_replacement_account() {
     let (manager, store, oauth, _) = setup();
-    *store.value.lock().await = Some(SessionRecord::connected(credential("replacement", 3600)));
-    let (events, requests) = stream_requests(manager, vec![UNAUTHORIZED]).await;
+    let call: crate::accounts::CallAuth = manager.into();
+    for account in ["account", "replacement"] {
+        *store.value.lock().await = Some(SessionRecord::connected(credential(account, 3600)));
+        let began = call.resolve(None).await;
+        assert_eq!(began.is_ok(), account == "account");
+    }
+    let (events, requests) = stream_requests(call, vec![UNAUTHORIZED]).await;
     assert_eq!(requests.len(), 1);
     assert_eq!(oauth.refreshes.load(Ordering::SeqCst), 0);
     let output = serde_json::to_string(&events).unwrap();

@@ -92,7 +92,7 @@ pub(crate) fn check_result(output: &Value, result: &Value) -> Result<(), String>
 pub async fn handle(deps: &Deps, req: SubmitRequest) -> Result<SubmitResponse, Error> {
     let session_id = req
         .caller_session_id
-        .filter(|s| crate::functions::wake::is_workflow_session(s))
+        .filter(|s| crate::functions::advance::is_workflow_session(s))
         .ok_or_else(|| refuse("call it from the turn of a workflow node session"))?;
     let run_id = crate::state::run_id_for_session(&deps.iii, &session_id)
         .await?

@@ -1,20 +1,22 @@
 //! `<ns>::task`: another agent hands this agent one task. The task is sent
 //! with `harness::send`, so the harness owns its session and transcript as
 //! for a person's message, and the end of the turn it runs in is written to
-//! state scope `agent_tasks`, where the delegating agent is woken by it, as
+//! state scope `agent_tasks`, where an observer notifies the delegating agent of it, as
 //! `claude::task` and `pi::task` do.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::config::AgentEntry;
 use crate::host::state_set;
 use crate::manager::Manager;
+use crate::permission::single_line;
 use crate::report::{Report, TurnOutcome};
 use crate::runtime::lock;
+use crate::subagents::NAME_CHARS;
 
 pub const TASK_SCOPE: &str = "agent_tasks";
 const SEND_FN: &str = "harness::send";
@@ -38,6 +40,51 @@ pub struct TaskRequest {
     pub cwd: Option<String>,
     /// A model of this agent, as its harness lists them.
     pub model: Option<String>,
+    /// How the person sees a new child session, as `harness::spawn` takes it.
+    /// Give it a name: without one it is named by the start of its task.
+    pub display: Option<TaskDisplay>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct TaskDisplay {
+    /// Two or three words, such as `Test reviewer`; cut to 48 characters.
+    #[serde(default)]
+    pub name: String,
+    /// `agent`, `code`, `search`, `terminal`, `database`, `test`, `review`,
+    /// `docs` or `design`; another one is dropped.
+    pub icon: Option<String>,
+    /// `neutral`, `blue`, `purple`, `teal`, `green`, `amber` or `rose`;
+    /// another one is dropped.
+    pub color: Option<String>,
+}
+
+/// The closed tokens `harness::spawn` records in `subagent_display`.
+const ICONS: [&str; 9] = [
+    "agent", "code", "search", "terminal", "database", "test", "review", "docs", "design",
+];
+const COLORS: [&str; 7] = [
+    "neutral", "blue", "purple", "teal", "green", "amber", "rose",
+];
+
+/// The child's `subagent_display`: the name it was given, else the start of
+/// its task's first line.
+fn display(given: Option<TaskDisplay>, task: &str) -> Value {
+    let given = given.unwrap_or_default();
+    let markdown = |c: char| c.is_whitespace() || "#*->`_".contains(c);
+    let line = task.lines().map(|l| l.trim_matches(markdown));
+    let first = line.into_iter().find(|l| !l.is_empty()).unwrap_or(task);
+    let name = Some(given.name.trim()).filter(|n| !n.is_empty());
+    let mut display = json!({"name": single_line(name.unwrap_or(first), NAME_CHARS)});
+    let known = |value: Option<String>, tokens: &[&str]| {
+        value.filter(|value| tokens.contains(&value.as_str()))
+    };
+    if let Some(icon) = known(given.icon, &ICONS) {
+        display["icon"] = json!(icon);
+    }
+    if let Some(color) = known(given.color, &COLORS) {
+        display["color"] = json!(color);
+    }
+    display
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -63,8 +110,8 @@ pub(crate) struct Task {
 pub fn description(entry: &AgentEntry) -> String {
     format!(
         "Delegate one task to {name} through ACP and return its session id immediately: the sub-agent shape, it never parks the caller. \
-         The task runs as one turn of the {ns} harness in that session; pass `parent_session_id` to nest it under the session that delegated it. \
-         To be woken when it ends: choose a session_id, observe state::on-changed with filters {{ \"input.scope\": {{ \"$eq\": \"{TASK_SCOPE}\" }}, \"input.key\": {{ \"$eq\": session_id }} }} BEFORE calling, then pass that session_id here with the task. \
+         The task runs as one turn of the {ns} harness in that session; pass `parent_session_id` to nest it under the session that delegated it, and `display.name` (two or three words) to name it for the person. \
+         To be notified when it ends: choose a session_id, observe state::on-changed with filters {{ \"input.scope\": {{ \"$eq\": \"{TASK_SCOPE}\" }}, \"input.key\": {{ \"$eq\": session_id }} }} BEFORE calling, then pass that session_id here with the task. \
          A session_id you leave out is minted, and that observer never fires. \
          The event's new_value is the outcome: session_id, parent_session_id, agent, task, status (done or error), result (the agent's last reply), error. \
          A child whose worker restarts writes no outcome: set lifecycle.expires_in_ms on the observer.",
@@ -118,11 +165,15 @@ impl Manager {
         if let Some(cwd) = req.cwd {
             payload["options"] = json!({"metadata": {"fs_scope": {"root": cwd}}});
         }
-        // As `claude::task` links its child.
-        if let Some(parent) = req.parent_session_id {
-            payload["session"] =
-                json!({"metadata": {"parent_session_id": parent, "spawned_by": "agent"}});
-        }
+        // The harness writes it only on a session this send creates.
+        let display = display(req.display, &req.task);
+        let title = &display["name"];
+        payload["session"] = match req.parent_session_id {
+            // As `claude::task` links its child, named as `harness::spawn` names it.
+            Some(parent) => json!({"title": title, "metadata": {"parent_session_id": parent,
+                "spawned_by": "agent", "subagent_display": display}}),
+            None => json!({"title": title}),
+        };
         // The task's turn binds it, inside the send or later from the queue.
         // A task whose turn started inside the send has its end written,
         // bound or settled already.

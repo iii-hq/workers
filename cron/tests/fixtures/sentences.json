@@ -1,0 +1,474 @@
+{
+  "comment": "What the app writes for a sentence (cron/native-ui/src/model/sentence.ts) and what this worker says of it: checked on both sides, so neither dialect drifts from the other. `now` is the present both are asked at; descriptions are for a viewer in the schedule's own timezone.",
+  "now": 1797787608000,
+  "cases": [
+    {
+      "form": {
+        "kind": "every",
+        "every": 1000
+      },
+      "timezone": "UTC",
+      "expression": "* * * * * *",
+      "description": {
+        "kind": "every",
+        "every_ms": 1000,
+        "phase_ms": 0
+      }
+    },
+    {
+      "form": {
+        "kind": "every",
+        "every": 10000
+      },
+      "timezone": "UTC",
+      "expression": "*/10 * * * * *",
+      "description": {
+        "kind": "every",
+        "every_ms": 10000,
+        "phase_ms": 0
+      }
+    },
+    {
+      "form": {
+        "kind": "every",
+        "every": 30000
+      },
+      "timezone": "UTC",
+      "expression": "*/30 * * * * *",
+      "description": {
+        "kind": "every",
+        "every_ms": 30000,
+        "phase_ms": 0
+      }
+    },
+    {
+      "form": {
+        "kind": "every",
+        "every": 60000
+      },
+      "timezone": "UTC",
+      "expression": "0 * * * * *",
+      "description": {
+        "kind": "every",
+        "every_ms": 60000,
+        "phase_ms": 0
+      }
+    },
+    {
+      "form": {
+        "kind": "every",
+        "every": 900000
+      },
+      "timezone": "America/Sao_Paulo",
+      "expression": "0 */15 * * * *",
+      "description": {
+        "kind": "every",
+        "every_ms": 900000,
+        "phase_ms": 0
+      }
+    },
+    {
+      "form": {
+        "kind": "every",
+        "every": 3600000
+      },
+      "timezone": "America/Sao_Paulo",
+      "expression": "0 0 * * * *",
+      "description": {
+        "kind": "every",
+        "every_ms": 3600000,
+        "phase_ms": 0
+      }
+    },
+    {
+      "form": {
+        "kind": "every",
+        "every": 21600000
+      },
+      "timezone": "UTC",
+      "expression": "0 0 */6 * * *",
+      "description": {
+        "kind": "every",
+        "every_ms": 21600000,
+        "phase_ms": 0
+      }
+    },
+    {
+      "form": {
+        "kind": "every",
+        "every": 21600000
+      },
+      "timezone": "America/Sao_Paulo",
+      "expression": "0 0 */6 * * *",
+      "description": {
+        "kind": "every",
+        "every_ms": 21600000,
+        "phase_ms": 10800000
+      }
+    },
+    {
+      "form": {
+        "kind": "every",
+        "every": 43200000
+      },
+      "timezone": "America/Sao_Paulo",
+      "expression": "0 0 */12 * * *",
+      "description": {
+        "kind": "every",
+        "every_ms": 43200000,
+        "phase_ms": 10800000
+      }
+    },
+    {
+      "form": {
+        "kind": "days",
+        "days": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "times": [
+          "09:00"
+        ]
+      },
+      "timezone": "America/Sao_Paulo",
+      "expression": "0 0 9 * * *",
+      "description": {
+        "kind": "daily",
+        "times": [
+          "09:00"
+        ],
+        "timezone": "America/Sao_Paulo"
+      }
+    },
+    {
+      "form": {
+        "kind": "days",
+        "days": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "times": [
+          "00:00"
+        ]
+      },
+      "timezone": "America/Sao_Paulo",
+      "expression": "0 0 0 * * *",
+      "description": {
+        "kind": "daily",
+        "times": [
+          "00:00"
+        ],
+        "timezone": "America/Sao_Paulo"
+      }
+    },
+    {
+      "form": {
+        "kind": "days",
+        "days": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "times": [
+          "09:00"
+        ]
+      },
+      "timezone": "America/Sao_Paulo",
+      "expression": "0 0 9 * * Mon-Fri",
+      "description": {
+        "kind": "weekdays",
+        "times": [
+          "09:00"
+        ],
+        "timezone": "America/Sao_Paulo"
+      }
+    },
+    {
+      "form": {
+        "kind": "days",
+        "days": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "times": [
+          "09:00",
+          "17:00"
+        ]
+      },
+      "timezone": "America/Sao_Paulo",
+      "expression": "0 0 9,17 * * Mon-Fri",
+      "description": {
+        "kind": "weekdays",
+        "times": [
+          "09:00",
+          "17:00"
+        ],
+        "timezone": "America/Sao_Paulo"
+      }
+    },
+    {
+      "form": {
+        "kind": "days",
+        "days": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "times": [
+          "09:00",
+          "09:30",
+          "17:00",
+          "17:30"
+        ]
+      },
+      "timezone": "America/Sao_Paulo",
+      "expression": "0 0,30 9,17 * * Mon-Fri",
+      "description": {
+        "kind": "weekdays",
+        "times": [
+          "09:00",
+          "09:30",
+          "17:00",
+          "17:30"
+        ],
+        "timezone": "America/Sao_Paulo"
+      }
+    },
+    {
+      "form": {
+        "kind": "days",
+        "days": [
+          5,
+          6
+        ],
+        "times": [
+          "10:15"
+        ]
+      },
+      "timezone": "America/Sao_Paulo",
+      "expression": "0 15 10 * * Sat,Sun",
+      "description": {
+        "kind": "weekly",
+        "days": [
+          "Sat",
+          "Sun"
+        ],
+        "times": [
+          "10:15"
+        ],
+        "timezone": "America/Sao_Paulo"
+      }
+    },
+    {
+      "form": {
+        "kind": "days",
+        "days": [
+          0
+        ],
+        "times": [
+          "08:00"
+        ]
+      },
+      "timezone": "America/Sao_Paulo",
+      "expression": "0 0 8 * * Mon",
+      "description": {
+        "kind": "weekly",
+        "days": [
+          "Mon"
+        ],
+        "times": [
+          "08:00"
+        ],
+        "timezone": "America/Sao_Paulo"
+      }
+    },
+    {
+      "form": {
+        "kind": "days",
+        "days": [
+          6
+        ],
+        "times": [
+          "23:59"
+        ]
+      },
+      "timezone": "America/Sao_Paulo",
+      "expression": "0 59 23 * * Sun",
+      "description": {
+        "kind": "weekly",
+        "days": [
+          "Sun"
+        ],
+        "times": [
+          "23:59"
+        ],
+        "timezone": "America/Sao_Paulo"
+      }
+    },
+    {
+      "form": {
+        "kind": "days",
+        "days": [
+          0,
+          2,
+          4
+        ],
+        "times": [
+          "09:00"
+        ]
+      },
+      "timezone": "America/Sao_Paulo",
+      "expression": "0 0 9 * * Mon,Wed,Fri",
+      "description": {
+        "kind": "weekly",
+        "days": [
+          "Mon",
+          "Wed",
+          "Fri"
+        ],
+        "times": [
+          "09:00"
+        ],
+        "timezone": "America/Sao_Paulo"
+      }
+    },
+    {
+      "form": {
+        "kind": "days",
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "times": [
+          "09:00"
+        ]
+      },
+      "timezone": "America/Sao_Paulo",
+      "expression": "0 0 9 * * Tue-Sat",
+      "description": {
+        "kind": "weekly",
+        "days": [
+          "Tue",
+          "Wed",
+          "Thu",
+          "Fri",
+          "Sat"
+        ],
+        "times": [
+          "09:00"
+        ],
+        "timezone": "America/Sao_Paulo"
+      }
+    },
+    {
+      "form": {
+        "kind": "days",
+        "days": [
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "times": [
+          "09:00"
+        ]
+      },
+      "timezone": "America/Sao_Paulo",
+      "expression": "0 0 9 * * Wed,Thu,Fri,Sat,Sun",
+      "description": {
+        "kind": "weekly",
+        "days": [
+          "Wed",
+          "Thu",
+          "Fri",
+          "Sat",
+          "Sun"
+        ],
+        "times": [
+          "09:00"
+        ],
+        "timezone": "America/Sao_Paulo"
+      }
+    },
+    {
+      "form": {
+        "kind": "days",
+        "days": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "times": [
+          "09:00"
+        ]
+      },
+      "timezone": "Europe/Lisbon",
+      "expression": "0 0 9 * * Mon-Sat",
+      "description": {
+        "kind": "weekly",
+        "days": [
+          "Mon",
+          "Tue",
+          "Wed",
+          "Thu",
+          "Fri",
+          "Sat"
+        ],
+        "times": [
+          "09:00"
+        ],
+        "timezone": "Europe/Lisbon"
+      }
+    },
+    {
+      "form": {
+        "kind": "once",
+        "date": "2026-12-24",
+        "time": "16:00"
+      },
+      "timezone": "America/Sao_Paulo",
+      "expression": "0 0 16 24 12 * 2026",
+      "description": {
+        "kind": "once",
+        "at": 1798138800000
+      }
+    },
+    {
+      "form": {
+        "kind": "once",
+        "date": "2027-03-01",
+        "time": "00:05"
+      },
+      "timezone": "America/Sao_Paulo",
+      "expression": "0 5 0 1 3 * 2027",
+      "description": {
+        "kind": "once",
+        "at": 1803870300000
+      }
+    }
+  ]
+}

@@ -89,6 +89,26 @@ impl TopologyManager {
             )
             .await?;
 
+        let mut retry_args = FieldTable::default();
+        retry_args.insert(
+            "x-dead-letter-exchange".into(),
+            AMQPValue::LongString("".into()),
+        );
+        retry_args.insert(
+            "x-dead-letter-routing-key".into(),
+            AMQPValue::LongString(queue_name.as_str().into()),
+        );
+        self.channel
+            .queue_declare(
+                &names.subscriber_retry(subscription_id),
+                QueueDeclareOptions {
+                    durable: true,
+                    ..Default::default()
+                },
+                retry_args,
+            )
+            .await?;
+
         let mut queue_args = FieldTable::default();
         with_max_priority(&mut queue_args, max_priority);
 

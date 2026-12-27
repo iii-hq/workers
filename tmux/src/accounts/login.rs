@@ -385,15 +385,27 @@ pub struct Plan {
     pub before: Option<String>,
 }
 
+/// Where the sign-in went.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum Landed {
+    /// Nowhere (yet).
+    #[default]
+    Nowhere,
+    /// With `done`, on this account (on the slot, the global account once a
+    /// sign-in to another one was taken in, G6).
+    On(String),
+    /// With `failed`, on the slot, which the worker can't take in yet, or
+    /// in a folder no longer its account's.
+    Untold,
+}
+
 /// Where a login is, as its waiters see it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Status {
     state: LoginState,
     error: Option<LoginError>,
     ended_at_ms: Option<u64>,
-    /// With `done`: the account the sign-in landed on (on the slot, the
-    /// global account once a sign-in to another one was taken in, G6).
-    signed_in_as: Option<String>,
+    landed: Landed,
     /// Lines Claude Code refused for their shape since the start.
     shapeless: u32,
 }
@@ -523,12 +535,7 @@ impl Login {
 
     /// Ends it with `state` and `error` unless it ended already; returns
     /// whether this did.
-    fn end(
-        &self,
-        state: LoginState,
-        error: Option<LoginError>,
-        signed_in_as: Option<String>,
-    ) -> bool {
+    fn end(&self, state: LoginState, error: Option<LoginError>, landed: Landed) -> bool {
         let mut ended = false;
         self.status.send_if_modified(|status| {
             if status.ended_at_ms.is_some() {
@@ -536,7 +543,7 @@ impl Login {
             }
             status.state = state;
             status.error = error;
-            status.signed_in_as = signed_in_as;
+            status.landed = landed;
             status.ended_at_ms = Some(now_ms());
             ended = true;
             true
@@ -584,6 +591,11 @@ impl Login {
             login_id: self.id.clone(),
             account: self.account.clone(),
             state: status.state,
+            unreadable: status.landed == Landed::Untold,
+            landed_on: match status.landed {
+                Landed::On(account) => Some(account),
+                _ => None,
+            },
             url: self.url.clone(),
             expires_at_ms: self.expires_at_ms,
             browser: self.browser,
@@ -865,7 +877,7 @@ impl Logins {
             return false;
         };
         let checking = login.checking();
-        let ended = login.end(LoginState::Failed, Some(why), None);
+        let ended = login.end(LoginState::Failed, Some(why), Landed::Nowhere);
         // A code being checked: Claude Code may be saving the sign-in, and
         // gets the time to finish that first (a switch still waits for
         // it, [`Logins::under_way_on`]).
@@ -1018,7 +1030,7 @@ impl Logins {
             state: LoginState::WaitingCode,
             error: None,
             ended_at_ms: None,
-            signed_in_as: None,
+            landed: Landed::Nowhere,
             shapeless: 0,
         });
         let login = Arc::new(Login {
@@ -1077,7 +1089,7 @@ impl Logins {
         };
         drop(reservation);
         if let Some(why) = refused {
-            login.end(LoginState::Failed, Some(why.clone()), None);
+            login.end(LoginState::Failed, Some(why.clone()), Landed::Nowhere);
             login.stop_claude(Duration::ZERO);
             let _ = std::fs::remove_dir_all(&login.folder);
             return Err(why);
@@ -1199,8 +1211,8 @@ impl Logins {
 
 /// The answer for a login that ended (or `gone`).
 fn finished(status: &Status) -> Result<String, LoginError> {
-    match (status.state, &status.signed_in_as, &status.error) {
-        (LoginState::Done, Some(account), _) => Ok(account.clone()),
+    match (status.state, &status.landed, &status.error) {
+        (LoginState::Done, Landed::On(account), _) => Ok(account.clone()),
         (_, _, Some(error)) => Err(error.clone()),
         (LoginState::Expired, _, _) => Err(expired(LINK_TTL_MS)),
         _ => Err(gone()),
@@ -1513,7 +1525,7 @@ async fn supervise(login: Arc<Login>, accounts: Arc<Accounts>, poke: Poke) {
                     ending = Some((LoginState::Failed, error));
                     deadline = tokio::time::Instant::now() + CHECK_GRACE;
                 } else {
-                    if login.end(LoginState::Failed, Some(error), None) {
+                    if login.end(LoginState::Failed, Some(error), Landed::Nowhere) {
                         login.stop_claude(Duration::ZERO);
                     }
                     break;
@@ -1541,7 +1553,7 @@ async fn supervise(login: Arc<Login>, accounts: Arc<Accounts>, poke: Poke) {
                         (LoginState::Expired, expired)
                     }
                 };
-                if login.end(state, Some(error), None) {
+                if login.end(state, Some(error), Landed::Nowhere) {
                     tracing::info!(login = %login.id, state = ?state, "sign-in stopped");
                     login.stop_claude(Duration::ZERO);
                 }
@@ -1599,11 +1611,11 @@ async fn settle(login: &Login, accounts: &Arc<Accounts>, status: Option<i32>) {
         Outcome::Done => match signed_in_as(login, accounts).await {
             Ok(account) => {
                 tracing::info!(login = %login.id, account = %account, "signed in");
-                login.end(LoginState::Done, None, Some(account));
+                login.end(LoginState::Done, None, Landed::On(account));
             }
-            Err(error) => {
+            Err((error, landed)) => {
                 tracing::info!(login = %login.id, why = %error.message, "Claude Code ended, the sign-in is not there");
-                login.end(LoginState::Failed, Some(error), None);
+                login.end(LoginState::Failed, Some(error), landed);
             }
         },
         Outcome::Rejected(message) => {
@@ -1611,7 +1623,7 @@ async fn settle(login: &Login, accounts: &Arc<Accounts>, status: Option<i32>) {
             login.end(
                 LoginState::Failed,
                 Some(login_error("rejected", message)),
-                None,
+                Landed::Nowhere,
             );
         }
         Outcome::Failed(message) => {
@@ -1619,7 +1631,7 @@ async fn settle(login: &Login, accounts: &Arc<Accounts>, status: Option<i32>) {
             login.end(
                 LoginState::Failed,
                 Some(login_error("failed", message)),
-                None,
+                Landed::Nowhere,
             );
         }
     }
@@ -1628,19 +1640,26 @@ async fn settle(login: &Login, accounts: &Arc<Accounts>, status: Option<i32>) {
 /// The account a sign-in Claude Code reported landed on, once it is where
 /// it should be: a sign-in other than the one there before the login
 /// ([`Plan::before`]: one Claude Code said it saved and didn't is no
-/// proof), on the account's folder, or on the slot taken in by the worker
+/// proof), on the account's folder (the account's, whoever it was that
+/// signed in, while the folder is where it signs in), or on the slot taken
+/// in by the worker
 /// (a sign-in to another account makes that one global, G6: here rather
 /// than at the next tick). Looked for a few times, a second apart: a store
 /// (the Keychain) may show a sign-in a moment late. Whoever signed in
 /// stands, even someone other than the email the page was filled with:
 /// the answer carries the account as it reads now.
-async fn signed_in_as(login: &Login, accounts: &Arc<Accounts>) -> Result<String, LoginError> {
+async fn signed_in_as(
+    login: &Login,
+    accounts: &Arc<Accounts>,
+) -> Result<String, (LoginError, Landed)> {
     let place = if login.on_slot {
         Place::Slot
     } else {
         Place::Folder(login.account.clone())
     };
-    let mut landed = false;
+    // Whether any look saw a new sign-in: one a later read can't see is
+    // still there, somewhere nobody can tell.
+    let mut seen = false;
     for attempt in 1..=TAKE_IN_TRIES {
         let mark = {
             let accounts = accounts.clone();
@@ -1649,8 +1668,23 @@ async fn signed_in_as(login: &Login, accounts: &Arc<Accounts>) -> Result<String,
                 .await
                 .unwrap_or(None)
         };
-        landed = mark.is_some() && mark != login.before;
+        let landed = mark.is_some() && mark != login.before;
+        seen |= landed;
         if landed && !login.on_slot {
+            // Another worker, or someone, may have changed the accounts.
+            let still_its = {
+                let _gate = accounts.gate().await;
+                let registry = accounts.registry();
+                registry.has(&login.account)
+                    && Accounts::place_of(&registry, &login.account) == place
+            };
+            if !still_its {
+                let error = login_error(
+                    "failed",
+                    "Signed in, but the account was taken off the list or became the default one meanwhile; look at the accounts again.",
+                );
+                return Err((error, Landed::Untold));
+            }
             accounts.reread_credentials(&login.account);
             accounts
                 .load_accounts_now(vec![login.account.clone()])
@@ -1658,18 +1692,20 @@ async fn signed_in_as(login: &Login, accounts: &Arc<Accounts>) -> Result<String,
             return Ok(login.account.clone());
         }
         if landed {
-            {
+            // Taken in and named with no switch in between.
+            let taken = {
                 let _gate = accounts.gate().await;
                 accounts.watch_slot().await;
-            }
-            let taken = {
                 let accounts = accounts.clone();
-                tokio::task::spawn_blocking(move || accounts.slot_is_global())
-                    .await
-                    .unwrap_or(false)
+                tokio::task::spawn_blocking(move || {
+                    accounts
+                        .slot_is_global()
+                        .then(|| accounts.registry().global)
+                })
+                .await
+                .unwrap_or(None)
             };
-            if taken {
-                let global = accounts.registry().global;
+            if let Some(global) = taken {
                 accounts.reread_credentials(&global);
                 accounts.load_now().await;
                 return Ok(global);
@@ -1679,13 +1715,14 @@ async fn signed_in_as(login: &Login, accounts: &Arc<Accounts>) -> Result<String,
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
-    if landed {
-        return Err(login_error(
+    if seen {
+        let error = login_error(
             "failed",
             "Signed in on ~/.claude, but the worker could not take that sign-in in yet (a switch left half-way is being settled); the accounts show it within seconds.",
-        ));
+        );
+        return Err((error, Landed::Untold));
     }
-    Err(login_error(
+    let error = login_error(
         "failed",
         format!(
             "Claude Code ended as if signed in, but {} holds no new sign-in (on macOS the login Keychain may be locked: the worker has to run in the person's logged-in session).",
@@ -1695,7 +1732,8 @@ async fn signed_in_as(login: &Login, accounts: &Arc<Accounts>) -> Result<String,
                 "the account's folder"
             }
         ),
-    ))
+    );
+    Err((error, Landed::Nowhere))
 }
 
 #[cfg(test)]

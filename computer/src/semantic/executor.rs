@@ -16,7 +16,8 @@ use tokio::sync::{Mutex, oneshot};
 
 use super::engine::Engine;
 use super::{
-    ACT_DEADLINE, Code, ProviderFactory, Query, SemanticError, SnapshotOut, Verb, WALK_DEADLINE,
+    ACT_DEADLINE, Code, ProviderFactory, Query, SemanticError, SnapshotOut, Target, Verb,
+    WALK_DEADLINE,
 };
 
 /// Slack the async side gives the executor past the command's own deadline.
@@ -33,7 +34,7 @@ enum Cmd {
         r: String,
         verb: Verb,
         text: Option<String>,
-        reply: oneshot::Sender<Result<String, SemanticError>>,
+        reply: oneshot::Sender<Result<(String, Target), SemanticError>>,
     },
 }
 
@@ -163,6 +164,16 @@ impl SemanticSession {
         verb: Verb,
         text: Option<String>,
     ) -> Result<String, SemanticError> {
+        self.act_on(r, verb, text).await.map(|(detail, _)| detail)
+    }
+
+    /// Act once on the element of `r`; what was done, and on what.
+    pub async fn act_on(
+        &self,
+        r: String,
+        verb: Verb,
+        text: Option<String>,
+    ) -> Result<(String, Target), SemanticError> {
         let _op = self.op.try_lock().map_err(|_| busy())?;
         let deadline = Instant::now() + self.act_deadline;
         let (reply, rx) = oneshot::channel();
@@ -236,7 +247,7 @@ impl SemanticSession {
                             reply,
                         } => {
                             if !reply.is_closed() {
-                                let _ = reply.send(engine.act(&r, verb, text.as_deref()));
+                                let _ = reply.send(engine.act_on(&r, verb, text.as_deref()));
                             }
                         }
                     }

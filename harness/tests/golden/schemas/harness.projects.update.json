@@ -12,6 +12,18 @@
           "null"
         ]
       },
+      "accounts": {
+        "additionalProperties": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "default": null,
+        "description": "Its accounts in other families (harness-hub D112), by family id, each as `account`. A family left out keeps the one it has.",
+        "type": [
+          "object",
+          "null"
+        ]
+      },
       "autocompact": {
         "additionalProperties": true,
         "default": null,
@@ -86,6 +98,14 @@
             },
             "description": "The project's Claude Code account (phase 4); `{mode: \"global\"}` until then. Kept whole, whatever fields it carries.",
             "type": "object"
+          },
+          "accounts": {
+            "additionalProperties": true,
+            "description": "Its account in every other family that pins it, by family id, as `account` (harness-hub D112): `{codex: {mode: \"pinned\", account_id}}`. Absent while it follows each one's default account.",
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "autocompact": {
             "additionalProperties": true,

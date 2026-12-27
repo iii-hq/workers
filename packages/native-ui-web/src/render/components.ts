@@ -9,8 +9,12 @@ import { DATA_COMPONENTS } from './data'
 import { INPUTS_COMPONENTS } from './inputs'
 import { LAYOUT_COMPONENTS } from './layout'
 import type { NodeComponent } from './node'
+import { PAGE_COMPONENTS } from './page'
+import { PIECES_COMPONENTS } from './pieces'
 import { RICH_COMPONENTS } from './rich'
+import { SURFACE_COMPONENTS } from './surface'
 
+/** The catalogue's types this host draws, by name. */
 export const ALL_COMPONENTS: Record<string, NodeComponent> = {
   ...LAYOUT_COMPONENTS,
   ...CONTENT_COMPONENTS,
@@ -19,4 +23,7 @@ export const ALL_COMPONENTS: Record<string, NodeComponent> = {
   ...RICH_COMPONENTS,
   ...DATA_COMPONENTS,
   ...CHROME_COMPONENTS,
+  ...PAGE_COMPONENTS,
+  ...PIECES_COMPONENTS,
+  ...SURFACE_COMPONENTS,
 }

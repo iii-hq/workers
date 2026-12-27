@@ -9,14 +9,17 @@ export type PlaybackState =
   | { phase: 'speaking' }
   | { phase: 'error'; message: string }
 
+/** Audio to play: the bytes, or the address of a sample the service hosts. */
+export type Playable = Pick<SpeakResponse, 'audio_base64' | 'mime'> & { url?: string }
+
 /** One instance per read-aloud control; stopping it cannot stop another client. */
 export class BrowserPlayback {
   private state: PlaybackState = { phase: 'idle' }
   private audio: HTMLAudioElement | null = null
   private operation = 0
   private working = false
-  private queue: Array<() => Promise<SpeakResponse>> = []
-  private next: Promise<{ response: SpeakResponse } | { error: unknown }> | null = null
+  private queue: Array<() => Promise<Playable>> = []
+  private next: Promise<{ response: Playable } | { error: unknown }> | null = null
   private readonly listeners = new Set<() => void>()
 
   getState = () => this.state
@@ -50,13 +53,13 @@ export class BrowserPlayback {
     this.set({ phase: 'idle' })
   }
 
-  play = async (synthesize: () => Promise<SpeakResponse>): Promise<void> => {
+  play = async (synthesize: () => Promise<Playable>): Promise<void> => {
     this.stop()
     return this.start(synthesize, this.operation)
   }
 
   /** Append without interrupting the current clip; only one clip is prefetched. */
-  enqueue = (synthesize: () => Promise<SpeakResponse>) => {
+  enqueue = (synthesize: () => Promise<Playable>) => {
     if (this.state.phase === 'error') return
     if (this.queue.length >= 128) {
       this.stop()
@@ -92,17 +95,17 @@ export class BrowserPlayback {
     }, this.operation)
   }
 
-  private async start(synthesize: () => Promise<SpeakResponse>, operation: number): Promise<void> {
+  private async start(synthesize: () => Promise<Playable>, operation: number): Promise<void> {
     this.working = true
     this.set({ phase: 'loading' })
     let audio: HTMLAudioElement | null = null
     try {
       const response = await synthesize()
       if (operation !== this.operation) return
-      if (!response.audio_base64) throw new Error('The voice worker returned no audio. Update it to enable browser playback.')
+      if (!response.audio_base64 && !response.url) throw new Error('The voice worker returned no audio. Update it to enable browser playback.')
       const mime = response.mime ?? 'audio/mpeg'
       if (!/^audio\/[a-z0-9.+-]+$/i.test(mime)) throw new Error('The voice worker returned an unsupported audio type.')
-      audio = new Audio(`data:${mime};base64,${response.audio_base64}`)
+      audio = new Audio(response.url ?? `data:${mime};base64,${response.audio_base64}`)
       this.audio = audio
       audio.onended = () => {
         if (operation !== this.operation || this.audio !== audio) return

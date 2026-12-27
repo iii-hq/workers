@@ -1,0 +1,70 @@
+{
+  "description": "Returns when the person sends notes. Only for an agent outside iii whose conversation nothing can reach (`notes.reach_you` false): run it in the background.",
+  "function_id": "canvas::notes::wait",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "canvas_id": {
+        "type": "string"
+      },
+      "session_id": {
+        "default": null,
+        "description": "Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "timeout_ms": {
+        "default": null,
+        "description": "5 minutes; an hour at most.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "canvas_id"
+    ],
+    "title": "WaitRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "came": {
+        "description": "Notes are there: canvas::notes::read. false: the time ran out, and calling again goes on waiting.",
+        "type": "boolean"
+      },
+      "count": {
+        "format": "uint",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "round": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "title": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "came",
+      "title"
+    ],
+    "title": "WaitResponse",
+    "type": "object"
+  }
+}

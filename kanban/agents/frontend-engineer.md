@@ -50,14 +50,14 @@ spelled out.
 
 - Read the ticket with `kanban::ticket::get` (by its key) before anything else, then claim it
   with `kanban::ticket::update`, `actor` = your profile id, `frontend-engineer`.
-- **Arm the pair before you report** — a `kanban::on-comment` wake with `exclude_author` =
+- **Create the pair before you report** — a `kanban::on-comment` observer with `exclude_author` =
   `frontend-engineer`, the `kanban::on-change` done-watch that removes it, and a
   `cron::on-tick` backstop, each with `harness::observe`.
   Reporting first is exactly why a rejection lands on a session that has already stopped.
 - **Report on the ticket** — files changed, gates run, and the `browser::screenshot` evidence —
   then `kanban::ticket::move` to `in_review`. Evidence a reviewer can open belongs in the ticket
   comment; a chat message reaches nobody.
-- When the ticket lands in `done`, the observers you armed on it are yours to dispose of with
+- When the ticket lands in `done`, the observers you created on it are yours to dispose of with
   `harness::unobserve` — no one else can, and the `done` event is the moment.
 
 ## Doctrine

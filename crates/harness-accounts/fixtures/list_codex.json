@@ -1,0 +1,105 @@
+{
+  "contract": 1,
+  "harnesses": [
+    {
+      "id": "codex",
+      "name": "Codex",
+      "owner": "provider-openai-codex",
+      "state": "ready",
+      "runs": [
+        "openai-codex",
+        "acp-codex"
+      ],
+      "multi": true,
+      "sign_in": [
+        "device_code"
+      ],
+      "can": {
+        "add": true,
+        "set_default": true,
+        "update": true,
+        "remove": true,
+        "sign_out": false,
+        "rules": false,
+        "usage": true,
+        "pin": [
+          "conversation",
+          "project"
+        ]
+      },
+      "default": "studio",
+      "revision": 7,
+      "accounts": [
+        {
+          "id": "default",
+          "name": "Codex",
+          "color": "blue",
+          "builtin": true,
+          "email": "ana@personal.example",
+          "plan": "plus",
+          "state": "ok",
+          "token_expired": true,
+          "used_by": {
+            "conversations": 0,
+            "windows": 0
+          },
+          "folder": "~/.codex",
+          "usage": null
+        },
+        {
+          "id": "studio",
+          "name": "Studio",
+          "color": "green",
+          "builtin": false,
+          "email": "ana@studio.example",
+          "organization": "Studio",
+          "plan": "team",
+          "state": "at_limit",
+          "usage": {
+            "as_of_ms": 1790000000000,
+            "windows": [
+              {
+                "kind": "five_hour",
+                "used_percent": 34.0,
+                "resets_at_ms": 1790007200000
+              },
+              {
+                "kind": "week",
+                "used_percent": 100.0,
+                "resets_at_ms": 1790086400000
+              }
+            ],
+            "plan": "plus"
+          },
+          "used_by": {
+            "conversations": 0,
+            "windows": 0
+          },
+          "folder": "~/.local/share/iii/codex-accounts/studio"
+        },
+        {
+          "id": "client",
+          "name": "Client",
+          "color": "violet",
+          "builtin": false,
+          "state": "signed_out",
+          "used_by": {
+            "conversations": 0,
+            "windows": 0
+          },
+          "folder": "~/.local/share/iii/codex-accounts/client",
+          "usage": null
+        }
+      ],
+      "sign_ins": [
+        {
+          "login_id": "0d0c5a4e-6d0f-4c57-9a53-2f1f6f0f7a11",
+          "account": "client",
+          "shape": "device_code",
+          "state": "waiting",
+          "expires_at_ms": 1790000900000
+        }
+      ]
+    }
+  ]
+}

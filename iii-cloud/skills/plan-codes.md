@@ -73,7 +73,7 @@ directory and fixes the path, and asks the person only when no such directory ex
 | `QUEUE_ADAPTER_MISSING` | block | fix_in_repo | agent | Edit the queue worker's config: declare the adapter explicitly. Verify: `check` again. |
 | `QUEUE_TOPOLOGY_IMMUTABLE` | block | fix_in_repo | agent | Edit: restore the queue names and settings the environment already has. A new topology needs a new environment: ask the person. Verify: `check` again. |
 | `STATE_ADAPTER_UNSUPPORTED` | block | fix_in_repo | agent | Edit the state worker's config: use an adapter the cloud supports (the message names them). Verify: `check` again. |
-| `LITERAL_CREDENTIAL` | block | fix_in_repo | person | Edit the file at the issue's line: replace the whole line by its number (`sed -i.bak -E '<N>s|^([[:space:]-]*<KEY>[:=][[:space:]]*).*|\1${NAME}|' <file> && rm <file>.bak`; check the line now reads `${NAME}` and the file parses), then call `iii-cloud::secret` for that one name (the only case where you still ask). Never put the value in a tool input, chat, a commit message or the pull request body. Tell the person to rotate the value if it was real. Verify: `check` again. |
+| `LITERAL_CREDENTIAL` | block | fix_in_repo | person | Edit the file at the issue's line: replace the whole line by its number (`sed -i.bak -E '<N>s#^([[:space:]-]*<KEY>[:=][[:space:]]*).*#\1${NAME}#' <file> && rm <file>.bak`; check the line now reads `${NAME}` and the file parses), then call `iii-cloud::secret` for that one name (the only case where you still ask). Never put the value in a call's input, chat, a commit message or the pull request body. Tell the person to rotate the value if it was real. Verify: `check` again. |
 | `SECRET_MISSING` | block | resolve_here | person | The page asks for it where it is set: do not ask for it or list it. Say in one sentence that the page waits for values. Verify: `status` shows the secret as `set`. |
 | `LIMIT_EXCEEDED` | block | resolve_here | person | Person decides: a plan limit is reached. Reduce what the file asks for, or the person changes the plan on iii cloud's website. Verify: `check` again. |
 | `LOCAL_CONFIG_NOT_SET` | warn | resolve_here | person | Tell the person: a worker setting has no value in the cloud. Set it in the compose file's `config`, or on iii cloud's website. Verify: `check` again. |
@@ -107,6 +107,7 @@ These come from the checks on this machine. All block, except where noted. Ready
 |---|---|---|
 | `LOCAL_ENGINE_VERSION` | person | Install the iii version the cloud runs (`GET /support-matrix`, field `engine`) and set `iii_bin` to it. Verify: `<iii_bin> --version` prints it. iii 0.26 also refuses the `cloud:` block. |
 | `ENGINE_VERSION_NOT_COMPARED` | none | Info only. iii cloud's engine version could not be read, so it was not compared with the iii here. Nothing to do. |
+| `COMPOSE_FILE_NOT_READ` | agent | A warning. The compose file is in the folder and isn't read here: the detail names the limit it is over, or says that it is not a plain file. Nothing of it was checked here, the run here can't start, and a value saved now isn't written to its `.env`. iii cloud reads the file by itself, so its plan still holds. Make the file smaller, or a plain file. Verify: `check` again shows no such problem. |
 | `GH_NOT_LOGGED_IN` | person | `gh` is not logged in, and the pull request needs it. Tell the person to run `gh auth login` in a terminal. Verify: check again. |
 | `SDK_TOO_OLD` | agent | Raise `iii-sdk` to the cloud's `minimum_sdk` or newer in the worker's manifest, refresh its lockfile, and commit both. The raise can remove APIs the app uses (in 0.26, `registerTrigger` is gone and the app crashes on its first route): after it, type-check the worker, then start its entry point once and read the first error in its output; fix each until it starts. Verify: `check` again, then `check {run: true}`. |
 | `COMMAND_PRINTS_ENVIRONMENT` | agent | A run, build or release command of the compose file runs `env`, `printenv`, `set` alone or `export -p`: it prints every variable, secrets included, into the log. Take it out. To see why a command fails, read the whole redacted log of the run with `iii-cloud::check::read`; never change a command to print the environment or to write a connection string or a secret to a file. Verify: `check` again. |
@@ -134,8 +135,10 @@ These come from the checks on this machine. All block, except where noted. Ready
 ## Local run failures
 
 A failed `check {run: true}` has `run.error {stage, code, message}` and `run.log_tail`
-(the last 40 lines of the run's log; after a compose or workers failure it also holds
-the compose output). Read the stage, then the log, then fix. The stages, in order:
+(up to 40 diagnostic lines; for a workers failure it preserves error-shaped lines
+from each named worker, then the newest lines, and also holds compose output).
+Read every named worker's cause; use `check::read` for the whole redacted log when
+one is absent. Read the stage, then the log, then fix. The stages, in order:
 `install`, `build`, `release`, `compose_up`, `workers`, `routes`, `healthcheck`.
 The cloud table above also lists `BUILD_FAILED`, `RELEASE_FAILED`,
 `ROUTE_OUTSIDE_HTTP_GROUP` and `HEALTHCHECK_FAILED`; here they are read from the run.
@@ -176,10 +179,16 @@ Besides problems, a call can fail with a code:
 - `NOW_PRODUCTION`: the environment became production after it was read: it deploys by pull request now, and nothing was pushed. Check again.
 - `NOT_FILLED`: `iii-cloud::auto::fill` stopped part way. The message names the names already written (they are marked on the page) and why it stopped: the environment became production, the person set a name meanwhile, or iii cloud or the run's `.env` did not take a write. Do not fill the rest; say it in your report.
 - `NOT_TEST_MODE`, `ALREADY_SET`, `RESERVED_NAME`, `NOT_READ_BY_FILE`: `iii-cloud::auto::fill` refuses the whole call (nothing is written) when the person did not choose test mode, a name already has a value (the person's stays), a name is iii's own, or the compose file does not read it.
+- `HANDOFF_ENDED` after you were done: what you could do ended with it, whatever started your turn. Say what you would do and ask with `harness::ask`.
+- `NOT_KEPT`: the worker can't write down what it does, and in production it does nothing it can't write down. Nothing was sent. Tell the person: this machine's disk may be full.
+- `CHAT_CANT_ACT`: the person asked for `production`, and this hand-off's chat can't use it (it runs in Claude Code or another agent, or nobody can say that it is theirs). Prepare everything; production stays the person's.
+- `CONFIRM_AGAIN`: the page's or the app's second call for `production` came too late, or the hand-off changed meanwhile. Nothing changed. It is the person's to press again, never yours.
+- `NOT_YOUR_HANDOFF`, `MOVED_ON`, `ASK_THE_PERSON`, `PR_CHECKS`, `NOT_PUSHED`, `SECRET_IS_THE_PERSONS`: `iii-cloud::auto::*` refuses another chat's hand-off (the whole `handoff_id` of your own brief is what works, and only from a chat in iii's own agent), what you decided on a version that no longer serves (read again), what the person has to say themselves (ask with `harness::ask`, and never do it another way), a pull request whose checks failed or still run, a commit that is not on GitHub yet, and a variable that is a secret or reads like one.
 - `OWN_BRANCH_TAKEN`: GitHub already has `iii-cloud/<env>` with other commits, so the first assisted deploy stopped before changing anything. The person deletes that branch or sets the environment's branch in iii cloud.
 - `BRANCH_NOT_MOVED`: the environment could not be pointed at its own branch (the message says what iii cloud answered). Nothing was deployed; deploying again retries without pushing again.
 - `PR_HEAD_CHANGED`: the pull request's head moved after the check. Check again.
 - `SOURCE_CHANGED`: the environment's source or compose file changed after the check (the workspace was selected again for another one). Check again.
+- `VALUES_CHANGED`: values were saved for the environment after the check, and iii cloud's plan reads which names are set: a deployment of that check would be cancelled at validation. Nothing was pushed. Check again, then deploy.
 - `WORKTREE_FAILED`: `git worktree add` failed. Read the message.
 - `KEY_SIGN_IN_UNAVAILABLE`: this iii cloud has no API key sign-in yet (and no team and environment ids were sent). Call `iii-cloud::connect {method: "browser"}`, or send `team_id` and `environment_id` with the key.
 - `IDEMPOTENCY_KEY_REUSED`: the key was used for another request. Use a new key.

@@ -73,6 +73,7 @@ import {
   SettingsSection,
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
+import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 
@@ -338,6 +339,7 @@ export function ConsoleSettingsTab({
               </Select>
             }
           />
+          <DateTimeRows />
         </SettingsList>
       </SettingsSection>
 

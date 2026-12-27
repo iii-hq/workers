@@ -47,6 +47,10 @@ pub(super) fn scenario() -> ScenarioFixture {
     // The side chat is not the tracked session: its turn completes where no
     // observer of the run listens, so the run waits on the router instead.
     .await_generations()
+    // The browser opens up to five side chats in one run and stops it when it
+    // is done: the default 25 s ended the run under it on a slow CI machine.
+    // Playwright bounds each of its steps, and the test, by itself.
+    .scenario_timeout_ms(60_000)
     .verify(verify_side_chat)
     .build()
 }
@@ -66,6 +70,7 @@ mod tests {
         // The Console sends in the side chat: no probe does it for it.
         assert!(fixture.probe_actions.is_empty());
         assert!(fixture.await_generations);
+        assert_eq!(fixture.scenario.deadlines.scenario_ms, 60_000);
         // One tracked turn: the side chat's completes in its own session.
         assert_eq!(fixture.expected_terminal_turns, 1);
         assert_eq!(fixture.expected_traces(), 1);

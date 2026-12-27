@@ -746,7 +746,7 @@ Never write the worker's entry into `worker-compose.yaml` by hand. A running dae
 
 `compose::add` is asynchronous. Fetch its contract and `compose::operation`'s once (`engine::functions::info { "function_ids": ["compose::add", "compose::operation"] }`), then use this exact order:
 
-1. Arm the wake, with an operation id you choose (`add-<worker-name>-<suffix>`):
+1. Observe the operation, with an operation id you choose (`add-<worker-name>-<suffix>`):
 
    ```json
    harness::observe {
@@ -782,7 +782,7 @@ Never write the worker's entry into `worker-compose.yaml` by hand. A running dae
    - `scripts.run: pnpm dev` runs the coordinated loop from `scripts/dev.mjs` instead of the production `start` script; it is what gives the worker hot reload under compose.
    - The response `{ operation_id, requested, status }` is an acceptance, not readiness.
 
-3. Read `compose::operation { "operation_id": "add-issue-board-7f3a" }` once. If `last_event.terminal` is true, remove the wake with `harness::unobserve { "id": "<observer_id>" }` and read the result; otherwise end the turn and let the terminal event wake you. Do not poll.
+3. Read `compose::operation { "operation_id": "add-issue-board-7f3a" }` once. If `last_event.terminal` is true, remove the observer with `harness::unobserve { "id": "<observer_id>" }` and read the result; otherwise end the turn and let the terminal event notify you. Do not poll.
 
 4. On the terminal event, confirm: `compose::status` shows the container `ready`, and `engine::workers::info { "name": "<worker-name>" }` lists its functions and the observers it created. On `failed`, `compose::logs { "container": "<container key>", "tail": 100 }` has the real error. The container runs the worker's own install and start scripts, so the first run installs dependencies and restarts once or twice while the watchers write `dist/`; that is expected.
 
@@ -801,7 +801,7 @@ A container that is already declared is left as it is by `compose::add`; if it i
 9. Add worker-side asset delivery and its `ade::ui::asset` observers.
 10. Add the coordinated `scripts/dev.mjs` loop.
 11. Add or update `iii.worker.yaml`.
-12. Declare the worker through `compose::add` under a `compose::on-operation-progress` wake, then confirm with `compose::status` and `engine::workers::info`.
+12. Declare the worker through `compose::add` under a `compose::on-operation-progress` observer, then confirm with `compose::status` and `engine::workers::info`.
 13. Validate static builds, runtime registration, asset delivery, hot reload, and real rendering. Drive the real Console through the `browser` worker (`browser::sessions::start` on the console URL, then `browser::snapshot`, `browser::act`, `browser::evaluate`, `browser::screenshot`) so both light and dark themes, narrow and wide panes, and the chat renderer are checked with screenshots, not assumptions.
 
 ## Validation checklist

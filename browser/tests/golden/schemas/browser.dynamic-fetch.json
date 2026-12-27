@@ -140,6 +140,14 @@
       "include_html": {
         "type": "boolean"
       },
+      "include_metadata": {
+        "type": "boolean",
+        "description": "add `metadata`: title, description, language, canonical_url and og:* tags of the page"
+      },
+      "include_links": {
+        "type": "boolean",
+        "description": "add `links`: the page's <a href> targets as absolute http(s) URLs, no fragment, no duplicates"
+      },
       "format": {
         "type": "string",
         "enum": [
@@ -194,6 +202,17 @@
       },
       "format": {
         "type": "string"
+      },
+      "metadata": {
+        "type": "object",
+        "description": "with include_metadata: title, description, language, canonical_url (string or null) and og (og:* tags without the prefix, at most 64); a string is cut at 2048 bytes, and a longer canonical_url or a value over the safe-mode budget is null"
+      },
+      "links": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "with include_links: absolute http(s) URLs; safe mode keeps only the whole URLs that fit"
       },
       "captured_xhr": {
         "type": "array",

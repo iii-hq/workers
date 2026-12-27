@@ -107,7 +107,7 @@ function tryRenderPreview(
   }
 }
 
-export const CoderToolView = {
+export const CoderFunctionView = {
   isCoderFunction,
   isCoderMutateFunction,
   tryRender,

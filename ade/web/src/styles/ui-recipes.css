@@ -345,7 +345,7 @@ a.iii-ui-tree-item {
 
 /* A row without children keeps the caret's column empty when its list has
    carets, so timestamps and actions line up down the list. */
-.iii-ui-tree-item__caret[data-slot] {
+.iii-ui-tree-item__caret[data-caret-placeholder] {
   cursor: inherit;
   pointer-events: none;
 }

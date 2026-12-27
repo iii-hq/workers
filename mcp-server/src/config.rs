@@ -1,13 +1,20 @@
-//! `config.yaml`: the endpoint path, its middleware, the Origin allow-list,
-//! and session and observe limits. Unknown keys (e.g. `tools`, `hidden_prefixes`,
-//! `require_expose` from mcp <= 0.6, `max_buffered_events` from 0.7
-//! previews) are ignored.
+//! Endpoint, gateway tools, Origin allow-list and session limits. Reject
+//! unknown keys so an unsupported restriction cannot silently do nothing.
 
 use anyhow::Result;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de};
+
+use crate::gateway::TOOL_NAMES;
 
 #[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct McpConfig {
+    /// Exact gateway tool names. Omitted means all, an empty list means none.
+    #[serde(default = "default_tools", deserialize_with = "parse_tools")]
+    pub tools: Vec<String>,
+    /// Permit the top-level `void` argument of `iii_call`.
+    #[serde(default = "default_allow_void")]
+    pub allow_void: bool,
     /// HTTP path of the endpoint (POST, GET for the session's stream, DELETE
     /// to end a session). Several mcp-server workers share one http worker on
     /// different paths.
@@ -46,6 +53,10 @@ pub struct McpConfig {
 }
 
 impl McpConfig {
+    pub fn allows_tool(&self, name: &str) -> bool {
+        self.tools.iter().any(|tool| tool == name)
+    }
+
     pub fn session_limits(&self) -> crate::sessions::SessionLimits {
         crate::sessions::SessionLimits {
             max_sessions: self.max_sessions,
@@ -54,6 +65,27 @@ impl McpConfig {
             idle_ttl: std::time::Duration::from_secs(self.session_idle_ttl_secs),
         }
     }
+}
+
+fn default_tools() -> Vec<String> {
+    TOOL_NAMES.into_iter().map(String::from).collect()
+}
+
+fn parse_tools<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let tools = Vec::<String>::deserialize(d)?;
+    for (index, name) in tools.iter().enumerate() {
+        if !TOOL_NAMES.contains(&name.as_str()) {
+            return Err(de::Error::custom(format!("unknown gateway tool: {name}")));
+        }
+        if tools[..index].contains(name) {
+            return Err(de::Error::custom(format!("duplicate gateway tool: {name}")));
+        }
+    }
+    Ok(tools)
+}
+
+fn default_allow_void() -> bool {
+    true
 }
 
 fn default_api_path() -> String {
@@ -79,6 +111,8 @@ fn default_max_buffered_observations() -> usize {
 impl Default for McpConfig {
     fn default() -> Self {
         Self {
+            tools: default_tools(),
+            allow_void: default_allow_void(),
             api_path: default_api_path(),
             middleware_function_ids: Vec::new(),
             allowed_origins: Vec::new(),
@@ -166,6 +200,8 @@ mod tests {
     #[test]
     fn defaults_from_empty_yaml() {
         let cfg: McpConfig = serde_yaml_ng::from_str("{}").unwrap();
+        assert_eq!(cfg.tools, TOOL_NAMES);
+        assert!(cfg.allow_void);
         assert_eq!(cfg.api_path, "/mcp");
         assert!(cfg.middleware_function_ids.is_empty());
         assert!(cfg.allowed_origins.is_empty());
@@ -205,6 +241,8 @@ mod tests {
                 d.max_buffered_observations
             )
         );
+        assert_eq!(cfg.tools, d.tools);
+        assert_eq!(cfg.allow_void, d.allow_void);
         assert!(!include_str!("../config.yaml").contains("event"));
     }
 
@@ -232,15 +270,23 @@ mod tests {
     }
 
     #[test]
-    fn keys_from_the_per_function_era_are_ignored() {
-        // A config.yaml written for mcp <= 0.6 still loads.
-        let cfg: McpConfig = serde_yaml_ng::from_str(
-            "tools: functions\nhidden_prefixes: [\"engine::\"]\nrequire_expose: true\nmax_buffered_events: 3\n",
-        )
-        .unwrap();
-        assert_eq!(cfg.api_path, "/mcp");
-        // Renamed: max_buffered_observations.
-        assert_eq!(cfg.max_buffered_observations, 500);
+    fn invalid_or_obsolete_restrictions_cannot_fall_back_to_defaults() {
+        for yaml in [
+            "tools: functions",
+            "tools: null",
+            "tools: [iii_call, iii_call]",
+            "tools: [iii_call, iii_typo]",
+            "tools: ['*']",
+            "hidden_prefixes: ['engine::']",
+            "require_expose: true",
+            "allow_void: 'false'",
+            "allow_viod: false",
+        ] {
+            assert!(
+                serde_yaml_ng::from_str::<McpConfig>(yaml).is_err(),
+                "{yaml}"
+            );
+        }
     }
 
     #[test]

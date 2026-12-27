@@ -1,9 +1,10 @@
 import type { Conversation, Message } from '@/types/chat'
 
 /**
- * Session status covers model wait/reasoning/answering, tools and approvals,
- * including subagents and sessions in other workspace panels. Never infer
- * liveness from old transcript flags, armed observers or a connected socket.
+ * Session status covers model wait/reasoning/answering, function calls and
+ * approvals, including subagents and sessions in other workspace panels. Never
+ * infer liveness from old transcript flags, active observers or a connected
+ * socket.
  */
 export function hasWorkingConversation(
   conversations: readonly Pick<Conversation, 'status'>[],
@@ -32,7 +33,7 @@ export function isAwaitingAnswer(
 }
 
 /**
- * Whether the session finished its turn and a live observer will wake it
+ * Whether the session finished its turn and a live observer will notify it
  * (`harness::observers::waiting`): it waits on an observation, it is not
  * idle. A working, failed or question-asking chat says that instead.
  */

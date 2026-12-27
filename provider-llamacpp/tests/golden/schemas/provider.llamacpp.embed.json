@@ -13,6 +13,11 @@
         "minItems": 1,
         "type": "array"
       },
+      "local_only": {
+        "default": false,
+        "description": "Refuse the call when the endpoint is not on this machine.",
+        "type": "boolean"
+      },
       "model": {
         "default": null,
         "description": "Forwarded only when set (a llama-server in router mode selects by it). Unset, the server answers with its loaded model and names it, so the reply reports the real model and a model swap on the server is visible to callers that key vectors by model.",

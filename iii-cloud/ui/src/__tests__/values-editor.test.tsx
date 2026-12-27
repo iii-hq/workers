@@ -1,6 +1,6 @@
 // The values editor (VALUES-PLAN §3.1): the names a compose file reads, where each value comes from, one Save
 // through `values::save`. Typed values stay in the component: never in a payload but the save, storage or the page.
-import { act } from 'react'
+import { act, useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 // The shared cases the worker's Rust parser reads too.
 import envCases from '../../../tests/fixtures/env-parse.json'
@@ -9,7 +9,15 @@ import { rcFixing, TEST_ENV } from '../fixtures/check'
 import { devValues, RC_PROD, RC_URL, rcValues, valueItem } from '../fixtures/values'
 import { Destinations } from '../SecretEntry'
 import type { Status, Values } from '../types'
-import { isVariableName, parseEnv, runFiles, ValuesDialog, ValuesEditor, type ValuesEditorProps } from '../ValuesEditor'
+import {
+  isVariableName,
+  parseEnv,
+  runFiles,
+  useValues,
+  ValuesDialog,
+  ValuesEditor,
+  type ValuesEditorProps,
+} from '../ValuesEditor'
 import { type Call, fakeHost } from './host'
 import { btn, byText, click, el, flush, root, text, type, ui, usePage } from './util'
 
@@ -275,6 +283,38 @@ describe('the groups', () => {
   })
 })
 
+describe('an env file that is a pipe (1Password asks the person when it is opened)', () => {
+  function Page({ host, status }: Pick<ValuesEditorProps, 'host' | 'status'>) {
+    const read = useValues(host, status, {})
+    const [open, setOpen] = useState(false)
+    if (open) return <ValuesEditor host={host} status={status} narrow={false} read={read} />
+    return (
+      <button type="button" onClick={() => setOpen(true)}>
+        Set values
+      </button>
+    )
+  }
+  it('a page that opens leaves it closed; the person who opens the values opens it, once', async () => {
+    const s = selecting(rcValues)
+    const h = fakeHost(s, {
+      'iii-cloud::values': (p: Record<string, unknown>) =>
+        p.unasked ? { ...rcValues, unopened: ['.env.local'] } : rcValues,
+    })
+    const read = () => of(h.calls, 'iii-cloud::values')
+    await act(async () => root.render(<Page host={h.host} status={s} />))
+    await flush()
+    expect(read()).toEqual([{ unasked: true }])
+    await click(btn('Set values'))
+    await flush()
+    expect(read()).toEqual([{ unasked: true }, {}])
+    expect(names().length).toBeGreaterThan(0)
+  })
+  it('the editor by itself is the person', async () => {
+    const h = await editor(rcValues)
+    expect(of(h.calls, 'iii-cloud::values')).toEqual([{}])
+  })
+})
+
 describe('Save', () => {
   it('counts what is chosen, says what it is, and nothing is written before Save', async () => {
     const h = await editor(rcValues, {}, { after: 'and check again' })
@@ -412,7 +452,7 @@ describe('Save', () => {
     await type(input('SESSION_SECRET'), 'kept-value')
     await click(btn('Save 13'))
     await flush()
-    expect(text()).toContain('Another environment was selected while you chose. Nothing was saved')
+    expect(text()).toContain('Another environment is selected now. Nothing was changed')
     expect(input('SESSION_SECRET').value).toBe('kept-value')
     expect(btn('Save 13')).toBeTruthy()
   })
@@ -720,6 +760,49 @@ describe('what the dialog does with a name', () => {
     expect(rowOf('GH_ORG')?.textContent).not.toContain('needed for the local run')
   })
 
+  it('a name read through the secrets worker says so and is never needed for the local run', async () => {
+    const v = {
+      ...rcValues,
+      items: [
+        valueItem('DEEPKEY_SECRET_KEY', {
+          need: 'required',
+          default: null,
+          in_cloud: 'unset',
+          here: 'not_needed',
+          vault: 'secret://DEEPKEY_SECRET_KEY',
+        }),
+      ],
+    }
+    await editor(v)
+    expect(names()).toEqual(['DEEPKEY_SECRET_KEY'])
+    expect(rowOf('DEEPKEY_SECRET_KEY')?.textContent).toContain(
+      'read through the secrets worker (secret://DEEPKEY_SECRET_KEY)',
+    )
+    expect(rowOf('DEEPKEY_SECRET_KEY')?.textContent).not.toContain('needed for the local run')
+  })
+
+  it('a copy says the local run needs the value typed only when the run reads it from its .env', async () => {
+    const copy = { source: 'copy', environment_id: RC_PROD.id, environment: RC_PROD.name, preselect: false } as const
+    const v = {
+      ...rcValues,
+      items: [
+        valueItem('VAULT_KEY', {
+          need: 'required',
+          default: null,
+          here: 'not_needed',
+          vault: 'secret://VAULT_KEY',
+          suggestions: [copy],
+        }),
+        valueItem('RUN_KEY', { need: 'required', default: null, here: 'unset', suggestions: [copy] }),
+      ],
+    }
+    await editor(v)
+    await pick('VAULT_KEY', `copy:${RC_PROD.id}`)
+    await pick('RUN_KEY', `copy:${RC_PROD.id}`)
+    expect(rowOf('VAULT_KEY')?.textContent).not.toContain('the local run needs it typed')
+    expect(rowOf('RUN_KEY')?.textContent).toContain('iii cloud only; the local run needs it typed.')
+  })
+
   it('a name iii cloud could not read says so, is not preselected from a file, and writes nothing', async () => {
     const v = {
       ...rcValues,
@@ -941,6 +1024,25 @@ describe('Paste a .env: what it says (GP-06)', () => {
     await click(btn('Use these 1'))
     expect(input('SESSION_SECRET').value).toBe('')
     expect(input('GH_ORG').value).toBe('iii-hq')
+  })
+
+  it('a set name the run here does not read (an env file example, the vault) can be replaced; only a run-read one waits for this machine', async () => {
+    const set = { need: 'required', default: null, in_cloud: 'set' } as const
+    await editor({
+      ...rcValues,
+      items: [
+        valueItem('EXAMPLE_KEY', { ...set, here: 'not_needed' }),
+        valueItem('RUN_KEY', { ...set, here: 'unset' }),
+      ],
+    })
+    await click(btn('Paste a .env'))
+    await typeArea(el.querySelector('.iii-cloud-val-paste textarea'), 'EXAMPLE_KEY=new-value-1\nRUN_KEY=new-value-2\n')
+    expect(steps()).toContain('RUN_KEY')
+    expect(steps()).toContain('set in iii cloud, missing on this machine')
+    await click(btn('Use these 1'))
+    expect(input('EXAMPLE_KEY').value).toBe('new-value-1')
+    expect(rowOf('EXAMPLE_KEY')?.textContent).not.toContain('missing on this machine')
+    expect([...select('EXAMPLE_KEY').options].map((o) => o.textContent)).toContain('Replace')
   })
 
   it('names that are lower case or not read are listed with why, and no line says every name is a secret', async () => {

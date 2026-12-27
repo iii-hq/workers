@@ -156,7 +156,9 @@ async fn the_probe_asks_auth_status_on_v2_and_a_signed_out_answer_is_sign_in() {
             // The v2 `authMethods` entry's description.
             assert_eq!(
                 cache.detail.as_deref(),
-                Some("Run `fake login` in the terminal")
+                Some(
+                    "Sign in from Settings › Harnesses in the ADE (Run `fake login` in the terminal)"
+                )
             );
         }
     }
@@ -192,7 +194,9 @@ async fn an_unknown_auth_status_then_a_signed_out_notification_is_sign_in() {
         if status == acp_client::cache::ProbeStatus::SignIn {
             assert_eq!(
                 cache.detail.as_deref(),
-                Some("Run `fake login` in the terminal")
+                Some(
+                    "Sign in from Settings › Harnesses in the ADE (Run `fake login` in the terminal)"
+                )
             );
         }
         // A `session/new` refused for another reason: the notice still decides.
@@ -277,7 +281,7 @@ async fn a_v2_sign_in_notice_before_the_session_answer_is_sign_in_without_the_wa
     );
     assert_eq!(
         cache.detail.as_deref(),
-        Some("Run `fake login` in the terminal")
+        Some("Sign in from Settings › Harnesses in the ADE (Run `fake login` in the terminal)")
     );
     assert!(agent.log().iter().any(|f| f["method"] == "session/close"));
     assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
@@ -1380,6 +1384,25 @@ async fn a_steer_is_refused_for_a_message_it_cannot_carry() {
     steer_refused(&steer(&s, "t1", file).await, "file");
     // Another turn of the same chat.
     steer_refused(&steer(&s, "t2", says("x")).await, "no turn");
+    assert_eq!(logged(&s, "session/prompt").len(), 1);
+}
+
+#[tokio::test]
+async fn a_steer_is_refused_while_a_change_of_the_chats_options_waits() {
+    let steps = json!([{"updates": [msg("before")], "then": "stall"}]);
+    let s = boot(v2_steps(steps), wants_v2(), fast_run()).await;
+    let pick = json!({"session_id": "s1", "id": "mode", "value": "auto"});
+    let options = |what: &str| format!("acp-fake::harness::options::{what}");
+    s.host.invoke(&options("set"), pick.clone()).await.unwrap();
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    first_reply(&s).await;
+    // The turn took the pick; a reset drops it, and waits for the next turn.
+    let reset = json!({"session_id": "s1"});
+    s.host.invoke(&options("reset"), reset).await.unwrap();
+    let waits = "an option picked in the chat waits for the next turn";
+    steer_refused(&steer(&s, "t1", says("also")).await, waits);
+    s.host.invoke(&options("set"), pick).await.unwrap();
+    steer_refused(&steer(&s, "t1", says("also")).await, waits);
     assert_eq!(logged(&s, "session/prompt").len(), 1);
 }
 

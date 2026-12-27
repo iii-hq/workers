@@ -110,6 +110,7 @@ const PAGE_AUTH_KEYS = new Set([
   'scope',
   'scopes',
   'client_metadata_url',
+  'authorize_params',
 ])
 const CALLBACK = new Set(['callbackPort', 'callback_port', 'redirectUri', 'callback_url'])
 const NOTES = new Map([

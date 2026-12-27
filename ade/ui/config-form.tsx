@@ -31,7 +31,6 @@ export default function setup(host: Host) {
   host.configForms.register('acp-client', configurationForm('acp-client'))
   host.configForms.register('approval-gate', configurationForm('approval-gate'))
   host.configForms.register('bridge', configurationForm('bridge'))
-  host.configForms.register('canvas', configurationForm('canvas'))
   host.configForms.register('claude-code', configurationForm('claude-code'))
   host.configForms.register('codex', configurationForm('codex'))
   host.configForms.register('computer', configurationForm('computer'))

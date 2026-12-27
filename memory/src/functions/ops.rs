@@ -113,7 +113,11 @@ pub async fn doctor(deps: &Deps, _req: DoctorRequest) -> Result<DoctorResponse, 
 
     // 8. Advisory: the model extraction calls, and why that one.
     let model = if cfg.extraction_enabled {
-        Some(crate::extract::resolve_model(&deps.iii, &cfg.extraction_model, 3_000).await)
+        Some(
+            crate::extract::resolve_model(&deps.iii, &cfg, 3_000)
+                .await
+                .map_err(String::from),
+        )
     } else {
         None
     };

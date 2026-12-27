@@ -1,133 +1,153 @@
 {
-  "description": "Create a new canvas from mermaid text or an excalidraw scene JSON. Returns the stored record, including the minted stable id and, for mermaid, the diagram family derived from the source.",
+  "description": "Starts a canvas: a surface where the person sees the screens you draw, plays them and writes notes on them. Name in `boards` the screens to come: their outlines are there at once and the first round is open. Then draw each with canvas::board::write. `notes.reach_you` says whether the person's notes come to this conversation by themselves.",
   "function_id": "canvas::create",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
     "definitions": {
-      "CanvasFormat": {
-        "description": "Diagram format a canvas holds.",
-        "oneOf": [
-          {
-            "description": "Mermaid text — rendered from source by the console.",
-            "enum": [
-              "mermaid"
-            ],
+      "BoardPlan": {
+        "additionalProperties": false,
+        "description": "A screen to come.",
+        "properties": {
+          "board": {
+            "description": "Its id, and its file's name: \"payment\" is `boards/payment.html`. Small letters, digits and hyphens.",
             "type": "string"
           },
-          {
-            "description": "A freeform whiteboard — the source is an excalidraw scene JSON.",
-            "enum": [
-              "freeform"
-            ],
-            "type": "string"
+          "h": {
+            "default": null,
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "section": {
+            "default": null,
+            "description": "The title of its group: \"When it goes wrong\". Made when there is none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "default": null,
+            "description": "What a person calls it. Missing: made from the id.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "w": {
+            "default": null,
+            "description": "Points. Missing: a phone, 390 by 844. A screen that is drawn keeps the size it has, whatever is said here.",
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
           }
-        ]
+        },
+        "required": [
+          "board"
+        ],
+        "type": "object"
       }
     },
     "properties": {
-      "format": {
-        "anyOf": [
-          {
-            "$ref": "#/definitions/CanvasFormat"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "default": null,
-        "description": "Diagram format: `mermaid` or `freeform`. Defaults to `mermaid`."
+      "boards": {
+        "description": "The screens to come, in order, as in canvas::plan.",
+        "items": {
+          "$ref": "#/definitions/BoardPlan"
+        },
+        "type": "array"
       },
-      "name": {
+      "project": {
         "default": null,
-        "description": "Human-readable canvas name. Omit for a name derived from the detected diagram family (`Untitled flowchart`, `Untitled whiteboard`, …).",
+        "description": "The project it belongs to, by the name a person gives it.",
         "type": [
           "string",
           "null"
         ]
       },
-      "source": {
-        "description": "The editable source: mermaid text for `mermaid`, an excalidraw scene JSON string for `freeform`.",
+      "session_id": {
+        "default": null,
+        "description": "Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "tags": {
+        "default": [],
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "title": {
+        "description": "What it is about, in a few words: \"Checkout in one page\".",
         "type": "string"
       }
     },
     "required": [
-      "source"
+      "title"
     ],
-    "title": "Request",
+    "title": "CreateRequest",
     "type": "object"
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
-      "CanvasFormat": {
-        "description": "Diagram format a canvas holds.",
-        "oneOf": [
-          {
-            "description": "Mermaid text — rendered from source by the console.",
-            "enum": [
-              "mermaid"
-            ],
-            "type": "string"
+      "Reach": {
+        "description": "Whether the person's notes reach the agent.",
+        "properties": {
+          "reach_you": {
+            "type": "boolean"
           },
-          {
-            "description": "A freeform whiteboard — the source is an excalidraw scene JSON.",
-            "enum": [
-              "freeform"
-            ],
-            "type": "string"
+          "why_not": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
-        ]
+        },
+        "required": [
+          "reach_you"
+        ],
+        "type": "object"
       }
     },
-    "description": "One stored canvas. The id is a stable 8-character slug that never changes across updates; `source` is always the editable source of truth (mermaid text, or the excalidraw scene JSON for freeform).",
     "properties": {
-      "created_at": {
-        "description": "Creation time, unix seconds.",
-        "format": "int64",
-        "type": "integer"
+      "canvas_id": {
+        "type": "string"
       },
-      "family": {
-        "description": "Mermaid diagram family (`flowchart`, `sequenceDiagram`, …), derived from the source. `null` for a freeform canvas.",
+      "folder": {
+        "description": "Where its files are: `boards/<id>.html` can be edited with any tool.",
+        "type": "string"
+      },
+      "notes": {
+        "$ref": "#/definitions/Reach"
+      },
+      "round": {
+        "description": "The round being drawn, when screens were planned.",
+        "format": "uint32",
+        "minimum": 0.0,
         "type": [
-          "string",
+          "integer",
           "null"
         ]
       },
-      "format": {
-        "allOf": [
-          {
-            "$ref": "#/definitions/CanvasFormat"
-          }
-        ],
-        "description": "Diagram format: `mermaid` or `freeform`."
-      },
-      "id": {
-        "description": "Stable 8-character slug identifying this canvas. Never changes across updates.",
+      "title": {
         "type": "string"
-      },
-      "name": {
-        "description": "Human-readable canvas name.",
-        "type": "string"
-      },
-      "source": {
-        "description": "The editable source of truth: mermaid text for `mermaid`, the excalidraw scene JSON for `freeform`.",
-        "type": "string"
-      },
-      "updated_at": {
-        "description": "Last update time, unix seconds.",
-        "format": "int64",
-        "type": "integer"
       }
     },
     "required": [
-      "created_at",
-      "format",
-      "id",
-      "name",
-      "source",
-      "updated_at"
+      "canvas_id",
+      "folder",
+      "notes",
+      "title"
     ],
-    "title": "CanvasRecord",
+    "title": "CreateResponse",
     "type": "object"
   }
 }

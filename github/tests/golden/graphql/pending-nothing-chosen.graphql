@@ -1,0 +1,10 @@
+query {
+  viewer { ...Who url repositoriesContributedTo(first: 8, includeUserRepositories: true, contributionTypes: [COMMIT, PULL_REQUEST, PULL_REQUEST_REVIEW], orderBy: { field: PUSHED_AT, direction: DESC }) { nodes { isArchived ...Counts } } }
+  rateLimit { limit remaining resetAt }
+}
+fragment Who on Actor { __typename login ... on User { name } }
+fragment Counts on Repository {
+  nameWithOwner
+  pullRequests(states: OPEN) { totalCount }
+  issues(states: OPEN) { totalCount }
+}

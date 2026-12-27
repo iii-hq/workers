@@ -632,7 +632,7 @@ export function ChatPanel({
   // With no active conversation the list is the only meaningful page.
   const showList =
     !pinned && (!narrow || narrowView === 'list' || !displayedConversation)
-  // A finished chat a live observer will wake reads as waiting, not idle.
+  // A finished chat a live observer will notify reads as waiting, not idle.
   const observerWaiting = useObserverWaiting(backend, showList)
   const listedConversations = useConversationsWithWaiting(
     conversations,

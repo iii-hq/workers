@@ -716,7 +716,7 @@ describe("the project's Permission prompts (claude-code-skip-permissions §5)", 
     expect(section()).toBeNull()
   })
 
-  it("has the contract's title, three choices and help, Default naming Ask", () => {
+  it("has the contract's title and three choices, Default naming Ask", () => {
     engineWith()
     render()
     expect(section()?.tagName).toBe('FIELDSET')
@@ -730,12 +730,9 @@ describe("the project's Permission prompts (claude-code-skip-permissions §5)", 
       'Ask',
     ])
     expect(new Set(radios().map((r) => r.name)).size).toBe(1)
-    expect(section()?.textContent).toContain(
-      "Skip runs Claude Code with --dangerously-skip-permissions in this project's conversations.",
-    )
-    expect(section()?.querySelector('code')?.textContent).toBe(
-      '--dangerously-skip-permissions',
-    )
+    // The choices speak for themselves: no help line under them.
+    expect(section()?.querySelector('p')).toBeNull()
+    expect(section()?.hasAttribute('aria-describedby')).toBe(false)
     // A new project follows the global switch.
     expect(checked()).toBe('inherit')
   })
@@ -901,12 +898,6 @@ describe("the project's Permission prompts (claude-code-skip-permissions §5)", 
     })
     const alert = section()?.querySelector('[role="alert"]')
     expect(alert?.textContent).toBe('Choose inherit, on or off.')
-    // The group keeps its hint and adds the error.
-    const described = section()?.getAttribute('aria-describedby')?.split(' ')
-    expect(described).toHaveLength(2)
-    expect(described?.[1]).toBe(alert?.id)
-    expect(document.getElementById(described?.[0] ?? '')?.textContent).toBe(
-      "Skip runs Claude Code with --dangerously-skip-permissions in this project's conversations.",
-    )
+    expect(section()?.getAttribute('aria-describedby')).toBe(alert?.id)
   })
 })

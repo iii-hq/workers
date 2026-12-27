@@ -226,11 +226,12 @@ impl SourceSpec {
     }
 }
 
-/// An armed wake: a one-shot self-delivery binding whose record still exists,
-/// claimed or not. Which of the session's turns it parks is [`parks_turn`]. A
-/// record whose claimer died is retired by the binding pass (`expiry::sweep`).
-pub fn is_armed_wake(binding: &Binding, _now_ms: i64) -> bool {
-    // Deliberately NOT gated on `is_exhausted`: a past-deadline unfired wake
+/// An active observer that notifies its session: a one-shot self-delivery
+/// binding whose record still exists, claimed or not. Which of the session's
+/// turns it parks is [`parks_turn`]. A record whose claimer died is retired
+/// by the binding pass (`expiry::sweep`).
+pub fn is_active_observer(binding: &Binding, _now_ms: i64) -> bool {
+    // Deliberately NOT gated on `is_exhausted`: a past-deadline unfired observer
     // still OWES its owner the expiry notice (bindings::expiry). Retirement
     // deletes the record before notifying, so the flag flips exactly when
     // the notice is on its way — checking the clock here instead opened a
@@ -240,62 +241,62 @@ pub fn is_armed_wake(binding: &Binding, _now_ms: i64) -> bool {
     // and the notice was lost with the teardown).
     binding.lifecycle.once
         && binding.target.function_id == crate::functions::SEND_ID
-        // A failures-only child report is a conditional notice: the parent waits on its own wake.
+        // A failures-only child report is a conditional notice: the parent waits on its own observer.
         && crate::child_report::mode(binding) != Some(crate::child_report::Mode::Failures)
 }
 
 /// Whether `binding` parks the session's turn created at `turn_created_at`. An
-/// unclaimed wake parks every turn; a claimed one only a turn that predates the
+/// unclaimed observer parks every turn; a claimed one only a turn that predates the
 /// claim, because its delivery seeds or steers a later one, which consumes it,
-/// and not a turn that took it itself (`took_wakes`).
-pub fn parks_turn(binding: &Binding, turn_created_at: i64, took_wakes: &[String]) -> bool {
-    is_armed_wake(binding, 0)
+/// and not a turn that took it itself (`fired_observers`).
+pub fn parks_turn(binding: &Binding, turn_created_at: i64, fired_observers: &[String]) -> bool {
+    is_active_observer(binding, 0)
         && (binding.fires == 0
             || (binding.claimed_at.is_some_and(|at| turn_created_at < at)
-                && !took_wakes.contains(&binding.id)))
+                && !fired_observers.contains(&binding.id)))
 }
 
 /// Record on `turn` that it took the message delivered as `entry_id` with
-/// `origin`, when that message is a wake's fire: the turn consumes it whether
+/// `origin`, when that message is an observer's notification: the turn consumes it whether
 /// or not the claimed record is gone yet (see [`parks_turn`]). True when the
-/// wake was new to the turn.
-pub fn note_took_wake(turn: &mut TurnRecord, entry_id: &str, origin: Option<&Value>) -> bool {
+/// observer was new to the turn.
+pub fn note_fired_observer(turn: &mut TurnRecord, entry_id: &str, origin: Option<&Value>) -> bool {
     let Some(binding) = origin
         .and_then(|o| o["binding"].as_str())
         .filter(|_| entry_id.starts_with("e_fire_"))
     else {
         return false;
     };
-    if turn.took_wakes.iter().any(|id| id == binding) {
+    if turn.fired_observers.iter().any(|id| id == binding) {
         return false;
     }
-    turn.took_wakes.push(binding.to_string());
+    turn.fired_observers.push(binding.to_string());
     true
 }
 
-/// Whether the session's turn created at `turn_created_at` is parked on a wake
-/// that has not yet seeded it — a one-shot binding that delivers back into the
-/// session itself. A turn completing with one armed is NOT terminal: the run
-/// continues when the wake fires.
+/// Whether the session's turn created at `turn_created_at` is parked on an
+/// observer that has not yet seeded it — a one-shot binding that delivers back
+/// into the session itself. A turn completing while the session is observing
+/// is NOT terminal: the run continues when the observer fires.
 ///
 /// Reads the durable store, not an in-memory flag: the flag did not survive a
 /// harness restart, so every parked session came back looking terminal.
-pub async fn session_expects_wake(deps: &Deps, turn: &TurnRecord) -> bool {
+pub async fn session_observing(deps: &Deps, turn: &TurnRecord) -> bool {
     match deps.bindings().await.list_for_owner(&turn.session_id).await {
         Ok(bindings) => bindings
             .iter()
-            .any(|b| parks_turn(b, turn.created_at, &turn.took_wakes)),
-        // Fail CLOSED on an unreadable store: reporting "no wake" would mark a
+            .any(|b| parks_turn(b, turn.created_at, &turn.fired_observers)),
+        // Fail CLOSED on an unreadable store: reporting "not observing" would mark a
         // parked run terminal and finalize an exchange that is still going.
         Err(_) => true,
     }
 }
 
-/// One armed wake as `harness::status` reports it — enough for a console or a
+/// One active observer as `harness::status` reports it — enough for a console or a
 /// poller to say "parked on state operation_meta/status since T, deadline T2"
 /// instead of showing a session that just looks quietly done.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct ArmedWake {
+pub struct ActiveObserver {
     pub observer_id: String,
     /// The observed function and the observer's args and filters. Absent on
     /// records without a source.
@@ -310,10 +311,10 @@ pub struct ArmedWake {
     pub expires_at: Option<i64>,
 }
 
-/// The session's armed wakes that park `turn`, in detail. `None` when the
+/// The session's active observers that park `turn`, in detail. `None` when the
 /// store is unreadable — callers deciding terminality must fail closed on it,
-/// exactly like [`session_expects_wake`] does.
-pub async fn armed_wakes(deps: &Deps, turn: &TurnRecord) -> Option<Vec<ArmedWake>> {
+/// exactly like [`session_observing`] does.
+pub async fn active_observers(deps: &Deps, turn: &TurnRecord) -> Option<Vec<ActiveObserver>> {
     let bindings = deps
         .bindings()
         .await
@@ -323,8 +324,8 @@ pub async fn armed_wakes(deps: &Deps, turn: &TurnRecord) -> Option<Vec<ArmedWake
     Some(
         bindings
             .iter()
-            .filter(|b| parks_turn(b, turn.created_at, &turn.took_wakes))
-            .map(|b| ArmedWake {
+            .filter(|b| parks_turn(b, turn.created_at, &turn.fired_observers))
+            .map(|b| ActiveObserver {
                 observer_id: b.id.clone(),
                 function_id: b.source.as_ref().map(|s| s.function_id.clone()),
                 args: b.source.as_ref().and_then(|s| s.args.clone()),
@@ -337,7 +338,7 @@ pub async fn armed_wakes(deps: &Deps, turn: &TurnRecord) -> Option<Vec<ArmedWake
 }
 
 /// Who registered a binding. The session is the unregister-ownership check and
-/// the delivery destination for a wake; the root is console nesting.
+/// the delivery destination for an observer that notifies; the root is console nesting.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OwnerScope {
     pub session_id: String,
@@ -346,7 +347,7 @@ pub struct OwnerScope {
 }
 
 /// What a delivery dispatches. `function_id` is any iii function —
-/// `harness::send` for a wake, anything else for a mechanical reaction.
+/// `harness::send` for an observer that notifies the session, anything else for a mechanical reaction.
 /// Strict: an unknown key (sub-agent fields such as `task`) is refused when
 /// the agent observes, never silently dropped.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -438,7 +439,7 @@ pub struct Binding {
     #[serde(default)]
     pub fires: u64,
     /// When the last fire was claimed (`BindingStore::claim_fire`): orders a
-    /// claimed wake against its session's turns, see [`parks_turn`].
+    /// claimed observer against its session's turns, see [`parks_turn`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claimed_at: Option<i64>,
     pub created_at: i64,
@@ -632,55 +633,58 @@ mod tests {
         assert!(!plain.is_exhausted(i64::MAX));
     }
 
-    /// The parked-forever hole: before wake expiry, an expired never-fired
-    /// wake still counted as "expects wake", so lifecycle on a wake protected
+    /// The parked-forever hole: before observer expiry, an expired never-fired
+    /// observer still counted as "observing", so lifecycle on an observer protected
     /// nothing — the session stayed non-terminal next to a deadline that had
     /// already passed.
     #[test]
-    fn an_expired_wake_stays_armed_until_its_retirement_deletes_it() {
+    fn an_expired_observer_stays_active_until_its_retirement_deletes_it() {
         let mut b = binding();
         b.lifecycle.once = true;
-        assert!(is_armed_wake(&b, 0), "a live once-wake parks its session");
+        assert!(
+            is_active_observer(&b, 0),
+            "a live once-observer parks its session"
+        );
         b.lifecycle.expires_at = Some(100);
-        assert!(is_armed_wake(&b, 99));
-        // Past the deadline the wake cannot FIRE — but the owner is still
+        assert!(is_active_observer(&b, 99));
+        // Past the deadline the observer cannot FIRE — but the owner is still
         // owed the expiry notice, so the session must keep reporting an
-        // armed wake until retirement deletes the record (and delivers the
+        // active observer until retirement deletes the record (and delivers the
         // notice). Flipping on the clock opened a window where a parked
         // session looked quietly terminal.
         assert!(
-            is_armed_wake(&b, 100),
+            is_active_observer(&b, 100),
             "the expiry notice is still owed; the session is still parked"
         );
-        // A claimed wake stays armed while its record exists: the delivery
-        // seeds the woken turn before `retire` deletes it, and a session that
+        // A claimed observer stays active while its record exists: the delivery
+        // seeds the notified turn before `retire` deletes it, and a session that
         // read as unparked in between was settled on by its pollers.
         let mut claimed = binding();
         claimed.lifecycle.once = true;
         claimed.fires = 1;
         assert!(
-            is_armed_wake(&claimed, 0),
-            "a claimed wake parks its session until retirement deletes it"
+            is_active_observer(&claimed, 0),
+            "a claimed observer parks its session until retirement deletes it"
         );
-        // A non-wake target never arms.
+        // A call target never parks the session.
         let mut call = binding();
         call.lifecycle.once = true;
         call.target = BindingTarget::new("state::set");
-        assert!(!is_armed_wake(&call, 0));
+        assert!(!is_active_observer(&call, 0));
         // A standing notify (once: false) is not a park either.
-        assert!(!is_armed_wake(&binding(), 0));
+        assert!(!is_active_observer(&binding(), 0));
     }
 
-    /// A claimed wake's delivery seeds or steers a turn created after the
+    /// A claimed observer's delivery seeds or steers a turn created after the
     /// claim; that turn and every later one must not wait on it again, or the
-    /// woken turn finalizes non-terminally while the record lingers.
+    /// notified turn finalizes non-terminally while the record lingers.
     #[test]
-    fn a_claimed_wake_parks_only_the_turns_that_predate_its_claim() {
+    fn a_claimed_observer_parks_only_the_turns_that_predate_its_claim() {
         let mut unclaimed = binding();
         unclaimed.lifecycle.once = true;
         assert!(
             parks_turn(&unclaimed, i64::MAX, &[]),
-            "an unclaimed wake parks every turn"
+            "an unclaimed observer parks every turn"
         );
 
         let mut claimed = unclaimed.clone();
@@ -688,20 +692,20 @@ mod tests {
         claimed.claimed_at = Some(100);
         assert!(
             parks_turn(&claimed, 99, &[]),
-            "the parked turn keeps waiting while its wake is delivered"
+            "the parked turn keeps waiting while its notification is delivered"
         );
         assert!(
             !parks_turn(&claimed, 100, &[]),
-            "the turn seeded in the claim's millisecond is the woken one"
+            "the turn seeded in the claim's millisecond is the notified one"
         );
         assert!(!parks_turn(&claimed, 101, &[]));
         assert!(
             !parks_turn(&claimed, 99, &[claimed.id.clone()]),
-            "a turn that drained the wake from its queue took it"
+            "a turn that drained the notification from its queue took it"
         );
         assert!(
             parks_turn(&unclaimed, 99, &[unclaimed.id.clone()]),
-            "an unfired wake still owes its fire"
+            "an unfired observer still owes its fire"
         );
 
         claimed.claimed_at = None;
@@ -758,10 +762,10 @@ mod tests {
         use crate::child_report::{Mode, tests::report_binding};
         let all = report_binding("cr_a", "p", "c", Mode::All);
         let failures = report_binding("cr_f", "p", "c", Mode::Failures);
-        assert!(is_armed_wake(&all, 0) && parks_turn(&all, 0, &[]));
-        assert!(!is_armed_wake(&failures, 0) && !parks_turn(&failures, 0, &[]));
-        assert!(!expiry::is_unfired_wake(&failures));
-        assert!(expiry::is_unfired_wake(&all));
+        assert!(is_active_observer(&all, 0) && parks_turn(&all, 0, &[]));
+        assert!(!is_active_observer(&failures, 0) && !parks_turn(&failures, 0, &[]));
+        assert!(!expiry::is_unfired_observer(&failures));
+        assert!(expiry::is_unfired_observer(&all));
     }
 
     #[test]

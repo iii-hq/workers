@@ -1,0 +1,151 @@
+{
+  "function_id": "harness::accounts::on-changed",
+  "request_format": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ChangeKind": {
+        "description": "What changed (the event's `change`). In order: of several changes that go out as one event, the first names it.",
+        "enum": [
+          "accounts",
+          "default",
+          "sign_in",
+          "pins",
+          "rules",
+          "usage"
+        ],
+        "type": "string"
+      },
+      "SignInState": {
+        "description": "One sign-in state machine.",
+        "enum": [
+          "starting",
+          "choosing",
+          "waiting",
+          "checking",
+          "done",
+          "failed",
+          "expired",
+          "cancelled"
+        ],
+        "type": "string"
+      }
+    },
+    "description": "`harness::accounts::on-changed`: a hint to read `list` again. Never a link, a code or a key: every observer gets it.",
+    "properties": {
+      "account": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "change": {
+        "$ref": "#/definitions/ChangeKind"
+      },
+      "harness": {
+        "type": "string"
+      },
+      "login_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "revision": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "state": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/SignInState"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "change",
+      "harness",
+      "revision"
+    ],
+    "title": "ChangedEvent",
+    "type": "object"
+  },
+  "response_format": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ChangeKind": {
+        "description": "What changed (the event's `change`). In order: of several changes that go out as one event, the first names it.",
+        "enum": [
+          "accounts",
+          "default",
+          "sign_in",
+          "pins",
+          "rules",
+          "usage"
+        ],
+        "type": "string"
+      },
+      "SignInState": {
+        "description": "One sign-in state machine.",
+        "enum": [
+          "starting",
+          "choosing",
+          "waiting",
+          "checking",
+          "done",
+          "failed",
+          "expired",
+          "cancelled"
+        ],
+        "type": "string"
+      }
+    },
+    "description": "`harness::accounts::on-changed`: a hint to read `list` again. Never a link, a code or a key: every observer gets it.",
+    "properties": {
+      "account": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "change": {
+        "$ref": "#/definitions/ChangeKind"
+      },
+      "harness": {
+        "type": "string"
+      },
+      "login_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "revision": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "state": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/SignInState"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "change",
+      "harness",
+      "revision"
+    ],
+    "title": "ChangedEvent",
+    "type": "object"
+  }
+}

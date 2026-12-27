@@ -92,14 +92,14 @@ mod tests {
 
     #[test]
     fn plain_chain_stops_below_html() {
-        let d = dom::parse(HTML);
+        let d = dom::parse(HTML).unwrap();
         assert_eq!(css_selector(first(&d, "a")), "body > ul > li > a");
         assert_eq!(xpath_selector(first(&d, "a")), "//body/ul/li/a");
     }
 
     #[test]
     fn nth_of_type_only_when_index_gt_1() {
-        let d = dom::parse(HTML);
+        let d = dom::parse(HTML).unwrap();
         let second_li = matches(&d, "li")[1];
         assert_eq!(css_selector(second_li), "body > ul > li:nth-of-type(2)");
         assert_eq!(xpath_selector(second_li), "//body/ul/li[2]");
@@ -107,7 +107,8 @@ mod tests {
 
     #[test]
     fn id_short_circuits_short_variants() {
-        let d = dom::parse(r#"<html><body><div id="main"><p>x</p><p>y</p></div></body></html>"#);
+        let d = dom::parse(r#"<html><body><div id="main"><p>x</p><p>y</p></div></body></html>"#)
+            .unwrap();
         let p2 = matches(&d, "p")[1];
         assert_eq!(css_selector(p2), "#main > p:nth-of-type(2)");
         assert_eq!(xpath_selector(p2), "//*[@id='main']/p[2]");
@@ -118,7 +119,7 @@ mod tests {
 
     #[test]
     fn html_element_yields_empty() {
-        let d = dom::parse(HTML);
+        let d = dom::parse(HTML).unwrap();
         assert_eq!(css_selector(d.root()), "");
     }
 
@@ -127,7 +128,8 @@ mod tests {
         // Python's `if target.attrib.get("id"):` is a truthiness check, so
         // `id=""` must NOT take the id branch (verified against scrapling
         // 0.4.9: same output for short and full variants).
-        let d = dom::parse(r#"<html><body><div id=""><p>x</p><p>y</p></div></body></html>"#);
+        let d =
+            dom::parse(r#"<html><body><div id=""><p>x</p><p>y</p></div></body></html>"#).unwrap();
         let p2 = matches(&d, "p")[1];
         assert_eq!(css_selector(p2), "body > div > p:nth-of-type(2)");
         assert_eq!(xpath_selector(p2), "//body/div/p[2]");
@@ -140,7 +142,7 @@ mod tests {
         // css stays "" (no guard needed), but xpath's unconditional
         // "//" + parts.join("/") naturally yields "//" for an empty parts
         // list (verified against scrapling 0.4.9).
-        let d = dom::parse(HTML);
+        let d = dom::parse(HTML).unwrap();
         assert_eq!(css_selector(d.root()), "");
         assert_eq!(xpath_selector(d.root()), "//");
         assert_eq!(full_css_selector(d.root()), "");

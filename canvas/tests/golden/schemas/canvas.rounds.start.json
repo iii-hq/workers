@@ -1,0 +1,58 @@
+{
+  "description": "Begins a round for something the person asked in the conversation, so that what you change now is kept together, with what was asked. A round that is open and has nothing drawn yet, as after canvas::create with `boards`, takes these words and goes on. Not for notes: canvas::notes::read begins theirs.",
+  "function_id": "canvas::rounds::start",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "about": {
+        "description": "What the person asked for, in their words.",
+        "type": "string"
+      },
+      "canvas_id": {
+        "type": "string"
+      },
+      "session_id": {
+        "default": null,
+        "description": "Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "title": {
+        "default": null,
+        "description": "Two or three words for it: \"A tip step\". Missing: the beginning of `about`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "about",
+      "canvas_id"
+    ],
+    "title": "StartRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "round": {
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "title": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "round",
+      "title"
+    ],
+    "title": "StartResponse",
+    "type": "object"
+  }
+}

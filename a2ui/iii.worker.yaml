@@ -7,7 +7,7 @@ manifest: Cargo.toml
 license: Apache-2.0
 bin: a2ui
 tags: [a2ui, generative-ui, agent-ui, console, harness]
-description: Compose, validate, persist, and render A2UI v0.9.1 surfaces for Harness sessions in chat and on an injectable Console page.
+description: "Deprecated, no longer maintained. Compose, validate, persist, and render A2UI v0.9.1 surfaces for Harness sessions in chat and on an injectable Console page."
 
 dependencies:
   state: "latest"

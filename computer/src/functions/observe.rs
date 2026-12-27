@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::invalid;
 use super::screenshot::ContentBlock;
-use crate::driver::Screen;
+use crate::driver::{Screen, Shot};
 use crate::semantic::{Code, DEFAULT_MAX_DEPTH, MAX_DEPTH, MAX_NODES, Query, Scope, SemanticError};
 use crate::session::Session;
 
@@ -156,12 +156,13 @@ pub(crate) async fn handle(
     } else {
         None
     };
+    let size = |shot: &Shot| shot.size.unwrap_or_else(|| session.screen());
     let mut text = match &shot {
         Some(shot) => format!(
             "Desktop of session {} ({}x{}, {} bytes)",
             session.id,
-            session.screen.width,
-            session.screen.height,
+            size(shot).width,
+            size(shot).height,
             shot.byte_len()
         ),
         None => format!("Accessibility tree of session {}", session.id),
@@ -210,8 +211,8 @@ pub(crate) async fn handle(
         content,
         details: ObserveDetails {
             session_id: session.id.clone(),
-            screen: session.screen,
-            mime: shot.map(|s| s.mime),
+            screen: shot.as_deref().map_or_else(|| session.screen(), size),
+            mime: shot.map(|s| s.mime.clone()),
             truncated,
         },
     })

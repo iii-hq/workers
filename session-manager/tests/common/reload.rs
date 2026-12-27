@@ -28,6 +28,7 @@ fn fs_config(data_dir: &Path) -> WorkerConfig {
     WorkerConfig {
         adapter: StorageAdapter::Fs(FsBackendConfig {
             data_dir: data_dir.display().to_string(),
+            ..FsBackendConfig::default()
         }),
         ..WorkerConfig::default()
     }

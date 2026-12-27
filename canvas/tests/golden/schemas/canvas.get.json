@@ -1,92 +1,1119 @@
 {
-  "description": "Read one canvas by its stable 8-character id. Returns the full stored record, including the editable source. Errors when the id is unknown.",
+  "description": "All that is on a canvas: its screens, sections, notes not sent, the round being drawn and the last ones. With `round`, the screens as they were after it. To read a screen's HTML there is canvas::board::read, and to see it canvas::look.",
   "function_id": "canvas::get",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
     "properties": {
-      "id": {
-        "description": "Stable 8-character canvas id, as returned by `canvas::create` and `canvas::list`.",
+      "canvas_id": {
         "type": "string"
-      }
-    },
-    "required": [
-      "id"
-    ],
-    "title": "Request",
-    "type": "object"
-  },
-  "response_schema": {
-    "$schema": "http://json-schema.org/draft-07/schema#",
-    "definitions": {
-      "CanvasFormat": {
-        "description": "Diagram format a canvas holds.",
-        "oneOf": [
-          {
-            "description": "Mermaid text — rendered from source by the console.",
-            "enum": [
-              "mermaid"
-            ],
-            "type": "string"
-          },
-          {
-            "description": "A freeform whiteboard — the source is an excalidraw scene JSON.",
-            "enum": [
-              "freeform"
-            ],
-            "type": "string"
-          }
-        ]
-      }
-    },
-    "description": "One stored canvas. The id is a stable 8-character slug that never changes across updates; `source` is always the editable source of truth (mermaid text, or the excalidraw scene JSON for freeform).",
-    "properties": {
-      "created_at": {
-        "description": "Creation time, unix seconds.",
-        "format": "int64",
-        "type": "integer"
       },
-      "family": {
-        "description": "Mermaid diagram family (`flowchart`, `sequenceDiagram`, …), derived from the source. `null` for a freeform canvas.",
+      "round": {
+        "default": null,
+        "description": "The screens as they were after this round, or as they are so far while it is open. 0: before the first one.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "session_id": {
+        "default": null,
+        "description": "Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.",
         "type": [
           "string",
           "null"
         ]
       },
-      "format": {
-        "allOf": [
-          {
-            "$ref": "#/definitions/CanvasFormat"
-          }
-        ],
-        "description": "Diagram format: `mermaid` or `freeform`."
-      },
-      "id": {
-        "description": "Stable 8-character slug identifying this canvas. Never changes across updates.",
-        "type": "string"
-      },
-      "name": {
-        "description": "Human-readable canvas name.",
-        "type": "string"
-      },
-      "source": {
-        "description": "The editable source of truth: mermaid text for `mermaid`, the excalidraw scene JSON for `freeform`.",
-        "type": "string"
-      },
-      "updated_at": {
-        "description": "Last update time, unix seconds.",
-        "format": "int64",
-        "type": "integer"
+      "viewer_timezone": {
+        "default": null,
+        "description": "An IANA timezone, such as America/Sao_Paulo: the answer has its `clock`.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [
-      "created_at",
-      "format",
-      "id",
-      "name",
-      "source",
-      "updated_at"
+      "canvas_id"
     ],
-    "title": "CanvasRecord",
+    "title": "GetRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "AgentView": {
+        "properties": {
+          "harness": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "harness_name": {
+            "description": "What people call the harness: \"Claude Code\".",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "type": "object"
+      },
+      "BoardKind": {
+        "oneOf": [
+          {
+            "description": "A page: it can be played.",
+            "enum": [
+              "live"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A picture.",
+            "enum": [
+              "still"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "BoardState": {
+        "description": "How far a screen is, in the words of `Canvas.boards[].state`.",
+        "oneOf": [
+          {
+            "enum": [
+              "ready"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Only its outline: it isn't drawn yet.",
+            "enum": [
+              "planned"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It is being drawn now.",
+            "enum": [
+              "drawing"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "BoardView": {
+        "description": "A screen on the canvas.",
+        "properties": {
+          "change": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ChangeKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the round shown, or the last one, did to it."
+          },
+          "drawn_at": {
+            "description": "When it was last drawn.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "files": {
+            "description": "Its picture at growing widths. Empty while it isn't drawn.",
+            "items": {
+              "$ref": "#/definitions/PictureRef"
+            },
+            "type": "array"
+          },
+          "h": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/definitions/BoardKind"
+          },
+          "links": {
+            "description": "Where its links go: what `HtmlView` says of a press, and the screen.",
+            "items": {
+              "$ref": "#/definitions/LinkTo"
+            },
+            "type": "array"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/FileRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The page whole, for `HtmlView.src`. Of a live screen."
+          },
+          "section": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/definitions/BoardState"
+          },
+          "title": {
+            "type": "string"
+          },
+          "trouble": {
+            "description": "Why its file can't be shown.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "description": "Changes whenever the screen looks different.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "w": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "x": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "y": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "h",
+          "id",
+          "kind",
+          "state",
+          "title",
+          "w",
+          "x",
+          "y"
+        ],
+        "type": "object"
+      },
+      "Brought": {
+        "description": "What a round brought back.",
+        "properties": {
+          "boards": {
+            "description": "The screens it took. Missing: all of them.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "round": {
+            "description": "The round it is as after. 0: before the first one.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "round"
+        ],
+        "type": "object"
+      },
+      "By": {
+        "description": "Who wrote something.",
+        "properties": {
+          "name": {
+            "description": "The conversation's title, or a person's name when they aren't the one at this engine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "who": {
+            "$ref": "#/definitions/Who"
+          }
+        },
+        "required": [
+          "who"
+        ],
+        "type": "object"
+      },
+      "Change": {
+        "properties": {
+          "board": {
+            "type": "string"
+          },
+          "what": {
+            "$ref": "#/definitions/ChangeKind"
+          }
+        },
+        "required": [
+          "board",
+          "what"
+        ],
+        "type": "object"
+      },
+      "ChangeKind": {
+        "oneOf": [
+          {
+            "enum": [
+              "new",
+              "changed",
+              "gone"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Drawn the same, somewhere else.",
+            "enum": [
+              "moved"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Clock": {
+        "description": "A timezone's clock over the times of an answer: local time = the time + the offset of the last entry that starts at or before it.",
+        "properties": {
+          "now": {
+            "description": "The worker's time when it answered, epoch ms.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "offsets": {
+            "description": "In order; the first covers the earliest time of the answer.",
+            "items": {
+              "$ref": "#/definitions/ClockOffset"
+            },
+            "type": "array"
+          },
+          "timezone": {
+            "description": "The IANA name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "now",
+          "offsets",
+          "timezone"
+        ],
+        "type": "object"
+      },
+      "ClockOffset": {
+        "description": "A stretch during which a zone's clock keeps one offset.",
+        "properties": {
+          "from": {
+            "description": "Where it starts, epoch ms. It ends where the next one starts.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "seconds": {
+            "description": "Seconds to add to UTC to read the clock.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from",
+          "seconds"
+        ],
+        "type": "object"
+      },
+      "FileOf": {
+        "description": "Which bytes of a canvas.",
+        "properties": {
+          "canvas_id": {
+            "type": "string"
+          },
+          "export": {
+            "description": "A file `canvas::export` made.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "description": "A screen as it was at one moment.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "width": {
+            "description": "Pixels. Missing: the page itself, or the picture that a still screen is.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "canvas_id"
+        ],
+        "type": "object"
+      },
+      "FileRef": {
+        "description": "Bytes the iii app asks for in parts (`media.file`).",
+        "properties": {
+          "fn": {
+            "description": "Always `canvas::file`.",
+            "type": "string"
+          },
+          "key": {
+            "description": "Names the content: the same key is always the same bytes.",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/definitions/FileOf"
+          }
+        },
+        "required": [
+          "fn",
+          "key",
+          "payload"
+        ],
+        "type": "object"
+      },
+      "Head": {
+        "description": "A canvas without its screens.",
+        "properties": {
+          "agent": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AgentView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The conversation that hears its notes. Missing: nobody does."
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "canvas_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "folder": {
+            "description": "Where its files are on the engine's machine.",
+            "type": "string"
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "canvas_id",
+          "created_at",
+          "folder",
+          "title",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "Kind": {
+        "description": "Where a round came from.",
+        "oneOf": [
+          {
+            "description": "Notes sent together.",
+            "enum": [
+              "notes"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Asked for in words, and begun with `canvas::rounds::start`.",
+            "enum": [
+              "asked"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "An agent drew without saying that a round began.",
+            "enum": [
+              "conversation"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "An earlier round, brought back.",
+            "enum": [
+              "brought"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "LinkTo": {
+        "properties": {
+          "board": {
+            "description": "The screen it opens.",
+            "type": "string"
+          },
+          "href": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "board",
+          "href"
+        ],
+        "type": "object"
+      },
+      "News": {
+        "description": "What the person hasn't seen: canvas::update `{seen_round}` says they did.",
+        "properties": {
+          "boards": {
+            "description": "Screens they drew or changed.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "questions": {
+            "description": "Questions the agent asks.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "round": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "rounds": {
+            "description": "Rounds that ended since, and the last of them.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "boards",
+          "round",
+          "rounds"
+        ],
+        "type": "object"
+      },
+      "NoPictures": {
+        "description": "Why there are no pictures of the screens now.",
+        "properties": {
+          "code": {
+            "description": "`chromium_missing`: canvas::pictures brings it.",
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "why"
+        ],
+        "type": "object"
+      },
+      "NoteState": {
+        "oneOf": [
+          {
+            "enum": [
+              "done"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Not sent yet.",
+            "enum": [
+              "draft"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Sent, and its turn hasn't come.",
+            "enum": [
+              "waiting"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent is on it.",
+            "enum": [
+              "doing"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent asked something back, and the person hasn't answered. It may have done a part of it already: then there is an `answer` too.",
+            "enum": [
+              "asked"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Its round ended without an answer.",
+            "enum": [
+              "not_answered"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "NoteView": {
+        "description": "Something said about a screen.",
+        "properties": {
+          "answer": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SaidView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "board": {
+            "description": "The screen. Missing: it is about the whole canvas.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "board_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "by": {
+            "$ref": "#/definitions/By"
+          },
+          "id": {
+            "type": "string"
+          },
+          "n": {
+            "description": "Its number on the canvas: in its round, or among those not sent.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "question": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SaidView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reply_to": {
+            "description": "The note whose question it answers.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/definitions/NoteState"
+          },
+          "words": {
+            "type": "string"
+          },
+          "x": {
+            "description": "The place, in fractions of the screen. Missing: all of it.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "y": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "at",
+          "by",
+          "id",
+          "n",
+          "state",
+          "words"
+        ],
+        "type": "object"
+      },
+      "OpenRound": {
+        "properties": {
+          "notes": {
+            "items": {
+              "$ref": "#/definitions/NoteView"
+            },
+            "type": "array"
+          },
+          "round": {
+            "$ref": "#/definitions/RoundHead"
+          }
+        },
+        "required": [
+          "notes",
+          "round"
+        ],
+        "type": "object"
+      },
+      "PictureRef": {
+        "description": "One of a picture's sizes, for `Canvas.boards[].files` and `Image`.",
+        "properties": {
+          "fn": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/definitions/FileOf"
+          },
+          "w": {
+            "description": "How many pixels wide it is.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "fn",
+          "key",
+          "payload",
+          "w"
+        ],
+        "type": "object"
+      },
+      "RoundHead": {
+        "description": "A round in a line of the strip.",
+        "properties": {
+          "about": {
+            "description": "What was asked in words.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "answered": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "brought": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Brought"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "busy_since": {
+            "description": "When it waits for an agent that is busy with something else: since when that one is, as far as was seen.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "by": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/By"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "changed": {
+            "description": "What it changed, once it is over.",
+            "items": {
+              "$ref": "#/definitions/Change"
+            },
+            "type": "array"
+          },
+          "changes": {
+            "description": "How many it changed: `changed` names 60 at most.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "done_at": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/definitions/Kind"
+          },
+          "notes": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "round": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/definitions/Status"
+          },
+          "steps": {
+            "description": "How far the screens it has to draw are, for `Blocks`: what was planned, what its notes are on, and what was drawn besides. A drawn screen that is `waiting` is going to change. Once it is over, what it did.",
+            "items": {
+              "$ref": "#/definitions/Step"
+            },
+            "type": "array"
+          },
+          "stuck": {
+            "description": "No answer came for long enough to say so.",
+            "type": "boolean"
+          },
+          "summary": {
+            "description": "What the agent said when it ended.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "why_stuck": {
+            "description": "Why, in a sentence for the person.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "answered",
+          "changes",
+          "created_at",
+          "kind",
+          "notes",
+          "round",
+          "status",
+          "title"
+        ],
+        "type": "object"
+      },
+      "SaidView": {
+        "properties": {
+          "at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "text"
+        ],
+        "type": "object"
+      },
+      "SectionView": {
+        "description": "A group of screens, and where its name stands.",
+        "properties": {
+          "boards": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "x": {
+            "description": "The left and the top of its screens.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "y": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "boards",
+          "id",
+          "title",
+          "x",
+          "y"
+        ],
+        "type": "object"
+      },
+      "Status": {
+        "oneOf": [
+          {
+            "enum": [
+              "drawing",
+              "done"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The notes were sent, and no agent read them yet.",
+            "enum": [
+              "sent"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Another agent has the canvas now.",
+            "enum": [
+              "stopped"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Step": {
+        "properties": {
+          "board": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/definitions/StepState"
+          }
+        },
+        "required": [
+          "board",
+          "state"
+        ],
+        "type": "object"
+      },
+      "StepState": {
+        "description": "How far a screen of a round is.",
+        "oneOf": [
+          {
+            "enum": [
+              "waiting",
+              "done"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The one being drawn now.",
+            "enum": [
+              "drawing"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Who": {
+        "enum": [
+          "person",
+          "agent"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "agreed": {
+        "description": "Lines in agreed.md: canvas::agreed::read.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "boards": {
+        "items": {
+          "$ref": "#/definitions/BoardView"
+        },
+        "type": "array"
+      },
+      "canvas": {
+        "$ref": "#/definitions/Head"
+      },
+      "clock": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Clock"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "For its times, when `viewer_timezone` was given."
+      },
+      "disk_trouble": {
+        "description": "Nothing can be written to the engine's disk, and why: this is how the canvas was the last time something could.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "drawing": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/OpenRound"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The round being drawn, with its notes and how far it is."
+      },
+      "history_bytes": {
+        "description": "Bytes its old versions and pictures take on disk, once they are over 500 MB. They go as rounds grow old: `keep_days` of canvas::settings.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "more_rounds": {
+        "description": "There are older ones: canvas::rounds::list.",
+        "type": "boolean"
+      },
+      "news": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/News"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "no_pictures": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/NoPictures"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "notes": {
+        "description": "The notes not sent yet.",
+        "items": {
+          "$ref": "#/definitions/NoteView"
+        },
+        "type": "array"
+      },
+      "rounds": {
+        "description": "The last rounds, the newest first: 30 at most.",
+        "items": {
+          "$ref": "#/definitions/RoundHead"
+        },
+        "type": "array"
+      },
+      "sections": {
+        "items": {
+          "$ref": "#/definitions/SectionView"
+        },
+        "type": "array"
+      },
+      "shown": {
+        "description": "The round whose screens these are, when one was asked for.",
+        "format": "uint32",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "waiting": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/OpenRound"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Notes sent that no agent read yet."
+      }
+    },
+    "required": [
+      "agreed",
+      "boards",
+      "canvas",
+      "more_rounds",
+      "notes",
+      "rounds",
+      "sections"
+    ],
+    "title": "GetResponse",
     "type": "object"
   }
 }

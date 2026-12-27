@@ -32,11 +32,13 @@ pub fn declaration() -> ProviderDeclaration {
         }),
         config_schema: None,
         supports_model_listing: Some(true),
+        supports_voice_listing: None,
         // Local, user-supplied models: nothing to recommend.
         default_models: None,
         default_thinking_level: None,
         context_overflow_hint: None,
         credential_optional: None,
+        locality: None,
         models: None,
         worker_id: Some("provider-command-code".into()),
         // The mark the console paints beside this provider's models; the
@@ -113,7 +115,7 @@ fn read_timeout() -> Duration {
 
 pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     let cache = ScaffoldCache::new();
-    let http = reqwest::Client::builder()
+    let http = llm_router::provider_scaffold::http::client_builder()
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(read_timeout())
         .build()
@@ -121,9 +123,11 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     let aborts = StreamAborts::new();
     iii.register_function(
         surface::STREAM_ID,
-        typed_async_with_bad_request(
+        llm_router::provider_scaffold::registration::typed_async_with_inputs(
             make_stream(iii.clone(), http.clone(), cache.clone(), aborts.clone()),
             invalid_request_from_serde,
+            invalid_request_from_serde,
+            &[],
         )
         .description(surface::STREAM_DESC)
         .metadata(json!({ "internal": true })),

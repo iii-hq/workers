@@ -9,8 +9,10 @@
 pub mod banks;
 pub mod correct;
 pub mod items;
+pub mod journal;
 pub mod ops;
 pub mod preview;
+pub mod providers;
 pub mod recall;
 pub mod rest;
 pub mod rules;
@@ -28,6 +30,7 @@ use serde_json::{Value, json};
 use crate::deps::Deps;
 use crate::error::MemoryError;
 use crate::extract::past;
+use crate::request::Fits;
 
 pub const BANK_CREATE_ID: &str = "memory::bank::create";
 pub const BANK_CREATE_DESC: &str = "Create a named memory bank: an isolated scope of rules and memories, e.g. one per \
@@ -36,7 +39,8 @@ pub const BANK_CREATE_DESC: &str = "Create a named memory bank: an isolated scop
 
 pub const BANK_LIST_ID: &str = "memory::bank::list";
 pub const BANK_LIST_DESC: &str = "List every memory bank with memory/vector/rule/pin counts, its largest \
-     entity and how many entities pass 5 and 4 x recall_limit live memories.";
+     entity and how many entities pass 5 and 4 x recall_limit live memories; with the default \
+     bank, how many pinned memories a chat is told, and whether recall goes by meaning too.";
 
 pub const BANK_DELETE_ID: &str = "memory::bank::delete";
 pub const BANK_DELETE_DESC: &str =
@@ -60,13 +64,15 @@ pub const GET_DESC: &str = "Fetch one memory by id, including superseded/tombsto
 
 pub const LIST_ID: &str = "memory::list";
 pub const LIST_DESC: &str = "List a bank's memories page by page, newest first. `include_superseded` shows history \
-     too.";
+     too, `titles` names the conversations they came from (outside a turn), and `until` says \
+     when those that run out stop being told.";
 
 pub const UPDATE_ID: &str = "memory::update";
 pub const UPDATE_DESC: &str = "Revise a memory's text, entities, or pin flag in place (same id, bumped revision; the \
      prior revision stays in the on-disk log). A retired memory is refused with \
      `memory_retired`, naming the memory that replaced it. From a turn: only a note saved \
-     from a turn, in the turn's own bank, never a pinned one, never the pin flag.";
+     from a turn, in the turn's own bank, never a pinned one, never the pin flag. `again` is a \
+     person saying it once more: the count goes up, and a forgotten one is told again.";
 
 pub const DELETE_ID: &str = "memory::delete";
 pub const DELETE_DESC: &str = "Delete a memory (tombstone: sets invalid_at). It leaves recall immediately but stays \
@@ -83,6 +89,16 @@ pub const SUPERSEDE_DESC: &str = "Retire one memory in favor of another: tombsto
      plain delete. The consolidation seam; pinned memories cannot be superseded. reinforce \
      makes it a merge (the non-pinned survivor absorbs the retired record's observations); \
      reason is carried on the memory::on-item-changed events.";
+
+pub const RESTORE_ID: &str = "memory::restore";
+pub const RESTORE_DESC: &str = "Internal: take a change back. Each memory named returns to an earlier revision, its count, \
+     pin and dates included, or is forgotten when the change made it; refused (`changed`) when \
+     one of them changed since. A person's undo, refused from inside a turn.";
+
+pub const MOVE_ID: &str = "memory::move";
+pub const MOVE_DESC: &str = "Internal: take a memory to another bank, its count, pin, dates and source kept, and retire \
+     it where it was: another set of chats is told it. Into the default bank it is told in every \
+     repository. A person's choice, refused from inside a turn.";
 
 pub const TAGS_ID: &str = "memory::tags";
 pub const TAGS_DESC: &str = "List the tags across a bank's live memories with usage counts, most used first — the \
@@ -107,12 +123,14 @@ pub const CONVERSATIONS_ID: &str = "memory::conversations";
 pub const CONVERSATIONS_DESC: &str = "Search a bank's past conversations for what was said (session-manager's word search; \
      no LLM): the user's and the agent's messages of the top-level user sessions whose turns \
      ran in that bank, never the calling session, a sub-agent, an automation or test session, \
-     or tool output. Every query word must match (as a word's start or a typo away) \
+     or function results. Every query word must match (as a word's start or a typo away) \
      somewhere in the session's messages of that bank; one line per session, its best message, which may hold only some of the words, redacted, past 1,000 \
-     characters cut around the query's longest word. Lines are quotes, not memories: verify \
-     them, and memory::save what should be kept. From a turn: only the turn's own bank, and \
+     characters cut around the query's longest word, with the date it was written. When that line \
+     does not hold the answer, call again with its session_id and entry_id: the conversation \
+     around it comes back, the user's messages first, 500 characters each and 12,000 in all. \
+     Lines are quotes, not memories: verify them, and memory::save what should be kept. From a turn: only the turn's own bank, and \
      never from an automation or test session. A bank created again under a deleted bank's \
-     name finds only messages written after its latest deletion. retrieval \
+     name finds only messages written after its latest deletion, and reads around none. retrieval \
      session-search-unavailable (no lines, NOT \"no match\") means session-manager did not \
      answer or cannot filter by bank.";
 
@@ -135,19 +153,31 @@ pub const DOCTOR_DESC: &str = "Self-test memory end to end: data-dir writability
      calls, tokens, the router's cost) and wrote since boot. Reports degraded states explicitly, not \
      a bare process-up health.";
 
+pub const PROVIDERS_ID: &str = "memory::providers";
+pub const PROVIDERS_DESC: &str = "Where extraction and embeddings send data: for each, the provider and model used, why that \
+     one, whether it runs on this machine (local, remote or unknown), what blocks it and its \
+     latest failure, plus the providers `embedding_provider` can name and the other workers \
+     that send memories to a model, which local-only mode does not cover. Reads the live \
+     configuration, or a draft of it given as fields. Calls no provider.";
+
+pub const LOCAL_ONLY_ID: &str = "memory::local-only";
+pub const LOCAL_ONLY_DESC: &str = "Internal: turn local-only mode on or off and leave the rest of the configuration as it \
+     is stored; in force once this answers. `memory::providers` says of a draft where the text \
+     would go. A person's choice, refused from inside a turn.";
+
 pub const RELOAD_ID: &str = "memory::reload";
 pub const RELOAD_DESC: &str = "Drop all in-RAM state and reload every bank from disk — the recovery hatch after editing \
      bank files by hand.";
 
 /// Register one typed handler under `id`, mapping `MemoryError` into the
-/// bus error shape (`code: message`). `internal` hides plumbing functions
-/// from the discoverable list.
+/// bus error shape (`code: message`). `title` is what a person calls it;
+/// without one it is plumbing, hidden from the discoverable list.
 fn register<Req, Resp, F, Fut>(
     iii: &Arc<IIIClient>,
     deps: &Arc<Deps>,
     id: &str,
     description: &str,
-    internal: bool,
+    title: Option<&str>,
     handler: F,
 ) where
     Req: DeserializeOwned + JsonSchema + Send + 'static,
@@ -156,18 +186,17 @@ fn register<Req, Resp, F, Fut>(
     Fut: Future<Output = Result<Resp, MemoryError>> + Send + 'static,
 {
     let deps = deps.clone();
-    let reg = RegisterFunction::new_async(move |req: Req| {
+    let reg = RegisterFunction::new_async(move |req: Fits<Req>| {
         let deps = deps.clone();
         let handler = handler.clone();
-        async move { handler(deps, req).await.map_err(Error::from) }
+        async move { handler(deps, req.get()?).await.map_err(Error::from) }
     })
     .description(description);
-    let reg = if internal {
-        reg.metadata(json!({ "internal": true, "trace_hidden": true }))
-    } else {
-        reg
+    let metadata = match title {
+        Some(title) => json!({ "title": title }),
+        None => json!({ "internal": true, "trace_hidden": true }),
     };
-    iii.register_function(id, reg);
+    iii.register_function(id, reg.metadata(metadata));
 }
 
 pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
@@ -176,7 +205,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         BANK_CREATE_ID,
         BANK_CREATE_DESC,
-        false,
+        Some("Make a new place for memories"),
         |d, r| async move { banks::create(&d, r).await },
     );
     register(
@@ -184,7 +213,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         BANK_LIST_ID,
         BANK_LIST_DESC,
-        false,
+        Some("List the places that hold memories"),
         |d, r| async move { banks::list(&d, r).await },
     );
     register(
@@ -192,24 +221,39 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         BANK_DELETE_ID,
         BANK_DELETE_DESC,
-        false,
+        Some("Delete a place and what it holds"),
         |d, r| async move { banks::delete(&d, r).await },
     );
-    register(iii, deps, SAVE_ID, SAVE_DESC, false, |d, r| async move {
-        items::save(&d, r).await
-    });
-    register(iii, deps, GET_ID, GET_DESC, false, |d, r| async move {
-        items::get(&d, r).await
-    });
-    register(iii, deps, LIST_ID, LIST_DESC, false, |d, r| async move {
-        items::list(&d, r).await
-    });
+    register(
+        iii,
+        deps,
+        SAVE_ID,
+        SAVE_DESC,
+        Some("Save something to remember"),
+        |d, r| async move { items::save(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        GET_ID,
+        GET_DESC,
+        Some("See one memory, even a forgotten one"),
+        |d, r| async move { items::get(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        LIST_ID,
+        LIST_DESC,
+        Some("List a place's memories, newest first"),
+        |d, r| async move { items::list(&d, r).await },
+    );
     register(
         iii,
         deps,
         UPDATE_ID,
         UPDATE_DESC,
-        false,
+        Some("Change what a memory says"),
         |d, r| async move { items::update(&d, r).await },
     );
     register(
@@ -217,29 +261,39 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         DELETE_ID,
         DELETE_DESC,
-        false,
+        Some("Forget a memory"),
         |d, r| async move { items::delete(&d, r).await },
     );
-    register(iii, deps, PIN_ID, PIN_DESC, false, |d, r| async move {
-        items::pin(&d, r).await
-    });
+    register(
+        iii,
+        deps,
+        PIN_ID,
+        PIN_DESC,
+        Some("Pin a memory for every chat"),
+        |d, r| async move { items::pin(&d, r).await },
+    );
     register(
         iii,
         deps,
         SUPERSEDE_ID,
         SUPERSEDE_DESC,
-        false,
+        Some("Replace one memory with another"),
         |d, r| async move { items::supersede(&d, r).await },
     );
-    register(iii, deps, TAGS_ID, TAGS_DESC, false, |d, r| async move {
-        items::tags(&d, r).await
-    });
+    register(
+        iii,
+        deps,
+        TAGS_ID,
+        TAGS_DESC,
+        Some("List the tags, most used first"),
+        |d, r| async move { items::tags(&d, r).await },
+    );
     register(
         iii,
         deps,
         PREVIEW_ID,
         PREVIEW_DESC,
-        false,
+        Some("See what a chat would be told"),
         |d, r| async move { preview::preview(&d, r).await },
     );
     register(
@@ -247,7 +301,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         RECALL_ID,
         RECALL_DESC,
-        false,
+        Some("Find the memories that fit a question"),
         |d, r| async move { recall::recall(&d, r).await },
     );
     register(
@@ -255,7 +309,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         CONVERSATIONS_ID,
         CONVERSATIONS_DESC,
-        false,
+        Some("Search what was said in past chats"),
         |d, r| async move { past::conversations(&d, r).await },
     );
     register(
@@ -263,7 +317,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         RULE_LIST_ID,
         RULE_LIST_DESC,
-        false,
+        Some("Read the rules chats are given"),
         |d, r| async move { rules::list(&d, r).await },
     );
     register(
@@ -271,7 +325,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         RULE_SET_ID,
         RULE_SET_DESC,
-        false,
+        Some("Write or remove a rule"),
         |d, r| async move { rules::set(&d, r).await },
     );
     register(
@@ -279,15 +333,23 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         DOCTOR_ID,
         DOCTOR_DESC,
-        false,
+        Some("Check that remembering works"),
         |d, r| async move { ops::doctor(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        PROVIDERS_ID,
+        PROVIDERS_DESC,
+        Some("See where the memory's text goes"),
+        |d, r| async move { providers::providers(&d, r).await },
     );
     register(
         iii,
         deps,
         RELOAD_ID,
         RELOAD_DESC,
-        false,
+        Some("Read memories again from their files"),
         |d, r| async move { ops::reload(&d, r).await },
     );
     // The verify tier's seams: internal, out of `catalog()` and `call_json`.
@@ -296,7 +358,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         correct::TRANSCRIPT_ID,
         correct::TRANSCRIPT_DESC,
-        true,
+        None,
         |d, r| async move { correct::transcript(&d, r).await },
     );
     register(
@@ -304,8 +366,37 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         correct::CORRECT_ID,
         correct::CORRECT_DESC,
-        true,
+        None,
         |d, r| async move { correct::correct(&d, r).await },
+    );
+    // A person's pages: what changed, a new place, undo, and where the text
+    // may go. As above.
+    register(
+        iii,
+        deps,
+        journal::JOURNAL_ID,
+        journal::JOURNAL_DESC,
+        None,
+        |d, r| async move { journal::journal(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        RESTORE_ID,
+        RESTORE_DESC,
+        None,
+        |d, r| async move { items::restore(&d, r).await },
+    );
+    register(iii, deps, MOVE_ID, MOVE_DESC, None, |d, r| async move {
+        items::move_to(&d, r).await
+    });
+    register(
+        iii,
+        deps,
+        LOCAL_ONLY_ID,
+        LOCAL_ONLY_DESC,
+        None,
+        |d, r| async move { providers::set_local_only(&d, r).await },
     );
 
     tracing::info!("all memory::* functions registered");
@@ -338,6 +429,7 @@ pub async fn call_json(
         RULE_LIST_ID => json_call(input, |r| rules::list(deps, r)).await,
         RULE_SET_ID => json_call(input, |r| rules::set(deps, r)).await,
         DOCTOR_ID => json_call(input, |r| ops::doctor(deps, r)).await,
+        PROVIDERS_ID => json_call(input, |r| providers::providers(deps, r)).await,
         RELOAD_ID => json_call(input, |r| ops::reload(deps, r)).await,
         _ => return None,
     };
@@ -351,8 +443,7 @@ where
     F: FnOnce(Req) -> Fut,
     Fut: Future<Output = Result<Resp, MemoryError>>,
 {
-    let request =
-        serde_json::from_value(input).map_err(|e| MemoryError::InvalidInput(e.to_string()))?;
+    let request = crate::request::read(input).map_err(MemoryError::InvalidInput)?;
     let response = handler(request).await?;
     serde_json::to_value(response)
         .map_err(|e| MemoryError::Storage(format!("the response did not serialize: {e}")))
@@ -419,6 +510,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<rules::RuleListRequest, rules::RuleListResponse>(RULE_LIST_ID, RULE_LIST_DESC),
         spec::<rules::RuleSetRequest, rules::RuleSetResponse>(RULE_SET_ID, RULE_SET_DESC),
         spec::<ops::DoctorRequest, ops::DoctorResponse>(DOCTOR_ID, DOCTOR_DESC),
+        spec::<providers::ProvidersRequest, providers::ProvidersResponse>(
+            PROVIDERS_ID,
+            PROVIDERS_DESC,
+        ),
         spec::<ops::ReloadRequest, ops::ReloadResponse>(RELOAD_ID, RELOAD_DESC),
     ]
 }
@@ -550,12 +645,42 @@ mod tests {
                 "updated_at": old.updated_at,
                 "text": old.text,
             }),
+            keep_count: false,
         };
         refused(correct::CORRECT_ID, correct::correct(&deps, req())).await;
         let bank = deps.store().await.bank("blog").await.unwrap();
         assert_eq!(bank.get(&old.id).await, Some(old.clone()));
         let fixed = correct::correct(&deps, req()).await.unwrap();
         assert!(fixed.corrected, "{:?}", fixed.skipped);
+    }
+
+    #[tokio::test]
+    async fn a_persons_pages_are_refused_from_a_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path());
+        let memory = saved(&deps, "The blog deploys on Fridays.").await;
+        let item = json!({ "bank": "blog", "id": memory.id, "revision": 0 });
+        let restore = || serde_json::from_value(json!({ "memories": [item] })).unwrap();
+        let go = json!({
+            "id": memory.id, "from": "blog", "to": "main", "expected_memory": { "revision": 0 },
+        });
+        let go = || serde_json::from_value(go.clone()).unwrap();
+        let read = || serde_json::from_value(json!({ "since": 0 })).unwrap();
+        refused(RESTORE_ID, items::restore(&deps, restore())).await;
+        refused(MOVE_ID, items::move_to(&deps, go())).await;
+        refused(journal::JOURNAL_ID, journal::journal(&deps, read())).await;
+        let off = providers::LocalOnlyRequest { on: false };
+        refused(LOCAL_ONLY_ID, providers::set_local_only(&deps, off)).await;
+        let bank = deps.store().await.bank("blog").await.unwrap();
+        assert_eq!(bank.get(&memory.id).await, Some(memory));
+        assert!(deps.store().await.bank("main").await.is_err());
+        // Outside one each runs, and none is on the public surface.
+        assert_eq!(journal::journal(&deps, read()).await.unwrap().total, 1);
+        assert!(items::move_to(&deps, go()).await.unwrap().moved);
+        for id in [RESTORE_ID, MOVE_ID, journal::JOURNAL_ID, LOCAL_ONLY_ID] {
+            assert!(catalog().iter().all(|spec| spec.function_id != id));
+            assert!(call_json(&deps, id, json!({})).await.is_none());
+        }
     }
 
     #[tokio::test]

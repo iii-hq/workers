@@ -19,6 +19,17 @@
 //!   that started it asks whether to copy it to that account before it takes
 //!   the first message (`owner.rs`); `--fork-session` asks the same. A copy
 //!   of a session resumed as it was runs under a new Claude session id.
+//! - Checked on Claude Code 2.1.348, 2.1.353 and 2.1.354: `claude agents`
+//!   lists `busy` both for a session at work and for one whose turn ended
+//!   with only a command or a monitor left in the background. The process's
+//!   own record, `<folder>/sessions/<pid>.json`, tells them apart: its
+//!   `status` is `busy` for a turn, a sub-agent or a foreground command,
+//!   `waiting` for a permission or a dialog, `idle`, and [`SHELL`] for the
+//!   second one (harness-hub D397). The job's `state.json` is not asked for
+//!   that: a model sums the job up there after each turn (`tempo`, `state`),
+//!   so its words follow the reply's text, not what runs. Only its
+//!   `inFlight.kinds` is read, for a sub-agent: a session that says
+//!   [`SHELL`] while its job lists a `local_agent` is busy, as tmux reads it.
 
 use std::path::Path;
 use std::time::Duration;
@@ -28,6 +39,10 @@ use serde::Deserialize;
 use tokio::process::Command;
 
 use crate::cli::config::{Config, clean_env};
+
+/// The status Claude Code gives a session whose turn ended and that only
+/// has commands or monitors left in the background.
+const SHELL: &str = "shell";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,7 +56,7 @@ pub struct AgentRow {
     pub kind: Option<String>,
     #[serde(default)]
     pub session_id: Option<String>,
-    /// `idle` or `working`.
+    /// `idle`, `busy`, `waiting`, or [`SHELL`] ([`unflatten`]).
     #[serde(default)]
     pub status: Option<String>,
     /// `blocked`, `done`…
@@ -60,11 +75,20 @@ impl AgentRow {
         self.pid.is_some() || self.status.is_some()
     }
 
+    /// Whether the session waits on a question it asks before its process
+    /// starts (a project's MCP server): Claude Code draws it in the client
+    /// that attaches, and with none left lists the session `blocked`, with
+    /// no process. Attaching shows the question again.
+    pub fn asks_to_start(&self) -> bool {
+        !self.running() && self.state.as_deref() == Some("blocked")
+    }
+
     /// Whether Claude Code is busy in the session, for a restart that would
-    /// cut what it does: any status but `idle` (2.1.347 lists `busy` while a
-    /// turn runs, older ones `working`; `waiting` on the person), or
-    /// something it waits for (`waitingFor`, such as a permission prompt or
-    /// `dialog open`). A job `blocked` with an `idle` status and nothing in
+    /// cut what it does: any status but `idle` and [`SHELL`] (2.1.347 lists
+    /// `busy` while a turn runs, older ones `working`; `waiting` on the
+    /// person), or something it waits for (`waitingFor`, such as a
+    /// permission prompt or `dialog open`). A command or a monitor alone
+    /// does not hold a restart (harness-hub D392): one may run for ever. A job `blocked` with an `idle` status and nothing in
     /// `waitingFor` is not: Claude Code 2.1.348 marks a job so when its
     /// reply ends with a question in its text, and the next message is the
     /// person's answer, a turn of theirs a restart may take. A row without
@@ -73,8 +97,32 @@ impl AgentRow {
         // An ended row keeps its job's last state with no pid and no status:
         // never busy, whatever it says.
         self.running()
-            && (self.status.as_deref().is_some_and(|s| s != "idle")
+            && (self
+                .status
+                .as_deref()
+                .is_some_and(|s| s != "idle" && s != SHELL)
                 || self.waiting_for.as_deref().is_some_and(|w| !w.is_empty()))
+    }
+
+    /// What it waits on is a permission prompt: Claude Code 2.1.348 lists
+    /// one as `waitingFor: "permission prompt"` (a dialog such as its login
+    /// choice as `"dialog open"`; a process that refused its sign-in, idle
+    /// with none).
+    pub fn waits_on_permission(&self) -> bool {
+        self.waiting_for
+            .as_deref()
+            .is_some_and(|w| w.trim().eq_ignore_ascii_case("permission prompt"))
+    }
+
+    /// [`Self::busy`] only because it waits on the person (a `waiting`
+    /// status, or something in `waitingFor`: a dialog, a prompt), not
+    /// working on a turn of its own.
+    pub fn only_waits(&self) -> bool {
+        self.busy()
+            && self
+                .status
+                .as_deref()
+                .is_none_or(|s| s == "idle" || s == "waiting" || s == SHELL)
     }
 }
 
@@ -121,7 +169,7 @@ async fn claude(
 
 /// The background sessions the daemon runs (with `all`, also the ended ones).
 pub async fn agents(config: &Config, all: bool) -> Result<Vec<AgentRow>> {
-    Ok(agent_rows(config, all)
+    Ok(agent_rows(config, all, AGENTS_TIMEOUT)
         .await?
         .into_iter()
         .filter_map(|r| serde_json::from_value::<AgentRow>(r).ok())
@@ -129,8 +177,12 @@ pub async fn agents(config: &Config, all: bool) -> Result<Vec<AgentRow>> {
         .collect())
 }
 
-/// `claude agents --json`'s rows, as the daemon printed them.
-async fn agent_rows(config: &Config, all: bool) -> Result<Vec<serde_json::Value>> {
+/// How long `claude agents --json` may take.
+const AGENTS_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// `claude agents --json`'s rows, as the daemon printed them, within
+/// `limit` (the command is killed past it).
+async fn agent_rows(config: &Config, all: bool, limit: Duration) -> Result<Vec<serde_json::Value>> {
     let mut args = vec!["agents".to_string(), "--json".to_string()];
     if all {
         args.push("--all".into());
@@ -142,7 +194,7 @@ async fn agent_rows(config: &Config, all: bool) -> Result<Vec<serde_json::Value>
         .envs(clean_env(config))
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
-    let output = tokio::time::timeout(Duration::from_secs(20), command.output())
+    let output = tokio::time::timeout(limit, command.output())
         .await
         .map_err(|_| anyhow!("claude agents took too long"))??;
     // A listing that failed says nothing about which sessions run, even when
@@ -155,8 +207,67 @@ async fn agent_rows(config: &Config, all: bool) -> Result<Vec<serde_json::Value>
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    serde_json::from_slice(&output.stdout)
-        .context("claude agents --json did not answer a JSON array")
+    let mut rows: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout)
+        .context("claude agents --json did not answer a JSON array")?;
+    for row in &mut rows {
+        unflatten(&config.config_dir, row);
+        // A sub-agent holds it whatever Claude Code calls the rest, and so
+        // does a job that can't tell (what runs is not known).
+        if row["status"] == SHELL
+            && row["kind"] != "interactive"
+            && sub_agent_runs(&config.config_dir, row["id"].as_str().unwrap_or_default())
+                != Some(false)
+        {
+            row["status"] = "busy".into();
+        }
+    }
+    Ok(rows)
+}
+
+/// Whether the job `id` in `folder` has a sub-agent running: its
+/// `jobs/<id>/state.json` lists a `local_agent` among `inFlight.kinds`
+/// (tmux reads it the same way). `None` when that can't be told: no such
+/// file, one that can't be read or has no `inFlight.kinds` list, or an id
+/// that names no job folder.
+fn sub_agent_runs(folder: &Path, id: &str) -> Option<bool> {
+    if id.is_empty() || id.contains(['/', '\\']) || id.starts_with('.') {
+        return None;
+    }
+    let file = folder.join("jobs").join(id).join("state.json");
+    std::fs::read(&file)
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+        .and_then(|job| job["inFlight"]["kinds"].as_array().cloned())
+        .map(|kinds| kinds.iter().any(|kind| kind == "local_agent"))
+}
+
+/// Gives a `busy` row of `claude agents` the status its process recorded in
+/// `folder` when that is [`SHELL`], which the listing flattens into `busy`
+/// (harness-hub D397). The record must be the row's own: its pid's file,
+/// naming the same session. With no such record, one that cannot be read, or
+/// any other word in it, the row stays `busy`: at work.
+fn unflatten(folder: &Path, row: &mut serde_json::Value) {
+    if row["status"] != "busy" {
+        return;
+    }
+    let (Some(pid), Some(session)) = (row["pid"].as_u64(), row["sessionId"].as_str()) else {
+        return;
+    };
+    let file = folder.join("sessions").join(format!("{pid}.json"));
+    let record = match std::fs::read(&file)
+        .map_err(|error| error.to_string())
+        .and_then(|raw| {
+            serde_json::from_slice::<serde_json::Value>(&raw).map_err(|error| error.to_string())
+        }) {
+        Ok(record) => record,
+        Err(error) => {
+            tracing::debug!(file = %file.display(), %error, "a busy session's record could not be read: it counts as at work");
+            return;
+        }
+    };
+    if record["sessionId"] == session && record["status"] == SHELL {
+        row["status"] = SHELL.into();
+    }
 }
 
 /// The background session `id`, when the daemon still runs it.
@@ -167,49 +278,166 @@ pub async fn find(config: &Config, id: &str) -> Result<Option<AgentRow>> {
         .find(|r| r.id == id && r.running()))
 }
 
+/// Whether the background session `id` runs, or asks to start
+/// ([`AgentRow::asks_to_start`]).
+pub async fn runs_or_asks(config: &Config, id: &str) -> Result<bool> {
+    Ok(agents(config, false)
+        .await?
+        .iter()
+        .any(|r| r.id == id && (r.running() || r.asks_to_start())))
+}
+
 /// [`find`], for a decision that drops what the session holds (a removed
 /// permission rule): a row that may be about `id` and cannot be read is an
 /// error, never taken for the session being gone.
 pub async fn find_strict(config: &Config, id: &str) -> Result<Option<AgentRow>> {
-    Ok(pick_strict(agent_rows(config, false).await?, id)?.filter(AgentRow::running))
+    find_strict_within(config, id, AGENTS_TIMEOUT).await
+}
+
+/// [`find_strict`], answered within `limit`: past it, an error.
+pub async fn find_strict_within(
+    config: &Config,
+    id: &str,
+    limit: Duration,
+) -> Result<Option<AgentRow>> {
+    Ok(pick_strict(&agent_rows(config, false, limit).await?, id)?.filter(AgentRow::running))
 }
 
 /// [`find_strict`], also for a session that ended and the daemon still
 /// lists (`claude agents --all`): its row as the daemon keeps it.
 pub async fn find_strict_all(config: &Config, id: &str) -> Result<Option<AgentRow>> {
-    pick_strict(agent_rows(config, true).await?, id)
+    pick_strict(&agent_rows(config, true, AGENTS_TIMEOUT).await?, id)
+}
+
+/// Those of the background sessions `ids` that the daemon of `config`'s
+/// folder no longer lists, not even as ended (`claude agents --all`, one
+/// call). A row that may be about one and cannot be read is no proof.
+pub async fn unlisted(config: &Config, ids: &[String]) -> Result<Vec<String>> {
+    let rows = agent_rows(config, true, AGENTS_TIMEOUT).await?;
+    Ok(ids
+        .iter()
+        .filter(|id| matches!(pick_strict(&rows, id), Ok(None)))
+        .cloned()
+        .collect())
+}
+
+/// [`find`], read from every row the daemon keeps (`claude agents --all`,
+/// one call), with whether it lists the session at all, running or ended
+/// (and its saved options with it): `Some(false)` when no row is about it
+/// (the daemon forgot it, or never ran it), None when a row that may be
+/// about it cannot be read.
+pub async fn find_known(config: &Config, id: &str) -> Result<(Option<AgentRow>, Option<bool>)> {
+    let rows = agent_rows(config, true, AGENTS_TIMEOUT).await?;
+    let known = pick_strict(&rows, id).ok().map(|row| row.is_some());
+    let running = rows
+        .iter()
+        .filter_map(|r| AgentRow::deserialize(r).ok())
+        .filter(|r| r.kind.as_deref() != Some("interactive"))
+        .find(|r| r.id == id && r.running());
+    Ok((running, known))
+}
+
+/// [`find_known`] for a restart on its sign-in, answered within `limit`
+/// (past it, an error), its running row read as strictly as
+/// [`find_strict_within`] reads it: a row that may be about the session and
+/// of a running process, that cannot be read, is an error. Whether the
+/// daemon lists the session: None when only a row that may be about it, of
+/// a process that ended, cannot be read (an old row the daemon keeps holds
+/// no restart).
+pub async fn find_known_within(
+    config: &Config,
+    id: &str,
+    limit: Duration,
+) -> Result<(Option<AgentRow>, Option<bool>)> {
+    running_and_listed(&agent_rows(config, true, limit).await?, id)
+}
+
+/// What [`find_known_within`] reads in `rows`.
+fn running_and_listed(
+    rows: &[serde_json::Value],
+    id: &str,
+) -> Result<(Option<AgentRow>, Option<bool>)> {
+    let reading = read_rows(rows, id);
+    if let Some(why) = reading.unreadable_running {
+        bail!(why);
+    }
+    let listed = match (&reading.row, &reading.unreadable) {
+        (Some(_), _) => Some(true),
+        (None, Some(_)) => None,
+        (None, None) => Some(false),
+    };
+    Ok((reading.row.filter(AgentRow::running), listed))
 }
 
 /// The background row of `id` (running ones first), every row that may be
-/// about it read; an error for one that cannot be. A row of another kind
+/// about it read ([`read_rows`]); an error for one that cannot be.
+fn pick_strict(rows: &[serde_json::Value], id: &str) -> Result<Option<AgentRow>> {
+    let reading = read_rows(rows, id);
+    match reading.unreadable {
+        Some(why) => Err(anyhow!(why)),
+        None => Ok(reading.row),
+    }
+}
+
+/// What the rows a daemon lists say of the background session `id`.
+#[derive(Default)]
+struct Reading {
+    /// Its row, a running one first.
+    row: Option<AgentRow>,
+    /// Why a row that may be about it cannot be read (the first one).
+    unreadable: Option<String>,
+    /// The same, for such a row that may be of a running process: it names
+    /// a pid or a status, as [`AgentRow::running`] reads a row (or it is no
+    /// object at all).
+    unreadable_running: Option<String>,
+}
+
+/// Reads `rows` for the background session `id`. A row with another id is
+/// another session's, whatever else it says, and so is one of another kind
 /// (an interactive `claude` in a terminal: Claude Code 2.1.348 lists those
-/// with no `id`, only a `sessionId`) is never a background session, so it
-/// is passed over; a background row (or one with no kind) without an id
-/// cannot be read.
-fn pick_strict(rows: Vec<serde_json::Value>, id: &str) -> Result<Option<AgentRow>> {
-    let mut found: Option<AgentRow> = None;
+/// with no `id`, only a `sessionId`). Any other row may be the session's:
+/// one without an id (or with one that is no text), of a kind that is no
+/// text, or that does not read as a row, is unreadable.
+fn read_rows(rows: &[serde_json::Value], id: &str) -> Reading {
+    use serde_json::Value;
+    let mut reading = Reading::default();
     for row in rows {
-        match row.get("kind") {
-            None | Some(serde_json::Value::Null) => {}
-            Some(serde_json::Value::String(kind)) if kind == "background" => {}
-            Some(serde_json::Value::String(_)) => continue,
-            Some(_) => {
-                bail!("claude agents --json listed a session of a kind it cannot read: {row}")
+        if let Some(Value::String(other)) = row.get("id")
+            && other != id
+        {
+            continue;
+        }
+        let read = match (row.get("kind"), row.get("id")) {
+            (Some(Value::String(kind)), _) if kind != "background" => continue,
+            (Some(kind), _) if !kind.is_string() && !kind.is_null() => Err(format!(
+                "claude agents --json listed a session of a kind it cannot read: {row}"
+            )),
+            (_, Some(Value::String(_))) => AgentRow::deserialize(row).map_err(|error| {
+                format!("claude agents --json listed {id} in a row it cannot read ({error}): {row}")
+            }),
+            _ => Err(format!(
+                "claude agents --json listed a background session without an id: {row}"
+            )),
+        };
+        match read {
+            Ok(found) => {
+                if reading.row.as_ref().is_none_or(|f| !f.running()) {
+                    reading.row = Some(found);
+                }
+            }
+            Err(why) => {
+                let may_run = !row.is_object()
+                    || ["pid", "status"]
+                        .iter()
+                        .any(|key| row.get(key).is_some_and(|v| !v.is_null()));
+                if may_run && reading.unreadable_running.is_none() {
+                    reading.unreadable_running = Some(why.clone());
+                }
+                reading.unreadable.get_or_insert(why);
             }
         }
-        match row.get("id").and_then(serde_json::Value::as_str) {
-            Some(other) if other != id => continue,
-            Some(_) => {}
-            None => bail!("claude agents --json listed a background session without an id: {row}"),
-        }
-        let row: AgentRow = serde_json::from_value(row.clone()).with_context(|| {
-            format!("claude agents --json listed {id} in a row it cannot read: {row}")
-        })?;
-        if found.as_ref().is_none_or(|f| !f.running()) {
-            found = Some(row);
-        }
     }
-    Ok(found)
+    reading
 }
 
 /// What [`rm_safely`] did with a background session.
@@ -418,11 +646,16 @@ const LISTED_BUDGET: Duration = Duration::from_secs(60);
 
 /// The session UUID of the background session `id`, which the daemon lists
 /// right away, else a moment later. A listing that fails (a timeout, say) is
-/// asked again, as one that does not show it yet. Within `budget` in all:
-/// the Chat turn already runs, and no dispatch timeout ends this wait.
+/// asked again, as one that does not show it yet. So is one that names a UUID
+/// `id` is not the start of while the session has no status: Claude Code
+/// 2.1.357 lists a session it is just starting under an id that no transcript
+/// ever gets, for a second or so. (One copied to another account keeps such
+/// an id, `owner.rs`; it has a status.) Within `budget` in all: the Chat turn
+/// already runs, and no dispatch timeout ends this wait.
 async fn listed(config: &Config, id: &str, delays: &[u64], budget: Duration) -> Result<String> {
     let started = std::time::Instant::now();
     let mut failed = None;
+    let mut other = None;
     for delay in delays {
         let Some(left) = budget
             .checked_sub(started.elapsed())
@@ -432,12 +665,13 @@ async fn listed(config: &Config, id: &str, delays: &[u64], budget: Duration) -> 
         };
         match tokio::time::timeout(left, agents(config, false)).await {
             Ok(Ok(rows)) => {
-                if let Some(session_id) = rows
-                    .into_iter()
-                    .find(|r| r.id == id)
-                    .and_then(|r| r.session_id)
+                if let Some(row) = rows.into_iter().find(|r| r.id == id)
+                    && let Some(session_id) = row.session_id
                 {
-                    return Ok(session_id);
+                    if session_id.starts_with(id) || row.status.is_some() {
+                        return Ok(session_id);
+                    }
+                    other = Some(session_id);
                 }
             }
             Ok(Err(error)) => failed = Some(error),
@@ -448,6 +682,10 @@ async fn listed(config: &Config, id: &str, delays: &[u64], budget: Duration) -> 
         }
         tokio::time::sleep(Duration::from_millis(*delay)).await;
     }
+    if let Some(session_id) = other {
+        tracing::info!(bg = id, claude = %session_id, "the background session is listed under a session id its short id is not the start of");
+        return Ok(session_id);
+    }
     Err(match failed {
         Some(error) => {
             anyhow!("background session {id} started but claude agents failed: {error:#}")
@@ -456,15 +694,42 @@ async fn listed(config: &Config, id: &str, delays: &[u64], budget: Duration) -> 
     })
 }
 
+/// Why [`start`] failed, when the session `id` it launched may still be in
+/// the daemon's list.
+#[derive(Debug)]
+pub struct Unnamed {
+    pub id: String,
+    why: String,
+}
+
+impl Unnamed {
+    pub fn new(id: &str, why: impl Into<String>) -> Self {
+        Self {
+            id: id.to_string(),
+            why: why.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for Unnamed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+impl std::error::Error for Unnamed {}
+
 /// Stops and forgets the session `id`, which `start` launched in `cwd` but
 /// could not name: `error` says why, and also when stopping it failed. It
-/// is forgotten only as [`rm_safely`] allows; else it is left, logged.
+/// is forgotten only as [`rm_safely`] allows; else it is left, logged, and
+/// the error is an [`Unnamed`].
 async fn abandon(config: &Config, id: &str, cwd: &Path, error: anyhow::Error) -> anyhow::Error {
+    let mut removed = false;
     let cleanup = match stop(config, id).await {
         Ok(()) => rm_safely(config, id, &cwd.to_string_lossy(), None, None)
             .await
             .map(|forgot| match forgot {
-                Forgot::Removed => {}
+                Forgot::Removed => removed = true,
                 Forgot::NotListed => {
                     tracing::warn!(bg = id, "the session started but not named is not listed as ended: it is left as it is");
                 }
@@ -474,10 +739,12 @@ async fn abandon(config: &Config, id: &str, cwd: &Path, error: anyhow::Error) ->
             }),
         Err(stop_error) => Err(stop_error),
     };
-    match cleanup {
-        Ok(()) => error,
-        Err(cleanup) => anyhow!("{error:#}; stopping it failed too: {cleanup:#}"),
-    }
+    let why = match cleanup {
+        Ok(()) if removed => return error,
+        Ok(()) => format!("{error:#}"),
+        Err(cleanup) => format!("{error:#}; stopping it failed too: {cleanup:#}"),
+    };
+    anyhow::Error::new(Unnamed::new(id, why))
 }
 
 /// `backgrounded · <id>` in what `claude --bg` printed.
@@ -696,6 +963,20 @@ fn trust_blocking(config: &Config, cwd: &Path) -> Result<bool> {
 mod tests {
     use super::*;
 
+    // Prevents: a session that asks about a project's MCP server before its
+    // process starts taken for one that ended once no client is attached.
+    #[test]
+    fn a_session_that_asks_before_it_starts_did_not_end() {
+        let row = |v: serde_json::Value| serde_json::from_value::<AgentRow>(v).unwrap();
+        let asks =
+            row(serde_json::json!({ "id": "9ed25986", "kind": "background", "state": "blocked" }));
+        assert!(!asks.running());
+        assert!(asks.asks_to_start());
+        let ended =
+            row(serde_json::json!({ "id": "9ed25986", "kind": "background", "state": "done" }));
+        assert!(!ended.asks_to_start());
+    }
+
     #[test]
     fn the_short_id_comes_from_the_backgrounded_line() {
         let out = "note: background session af2c552c keeps its own saved options, so the flags you passed started a copy as 00075732. Without flags, the same command continues af2c552c itself.\nbackgrounded · 00075732 (idle — send a prompt to start)\n  claude agents             list sessions\n";
@@ -713,17 +994,17 @@ mod tests {
             { "id": "other", "pid": 3, "kind": "background" },
             { "id": "ab12cd34", "pid": "7", "kind": "background" },
         ]));
-        assert!(pick_strict(unreadable, "ab12cd34").is_err());
+        assert!(pick_strict(&unreadable, "ab12cd34").is_err());
         let no_id = rows(serde_json::json!([{ "pid": 7, "kind": "background" }]));
-        assert!(pick_strict(no_id, "ab12cd34").is_err());
+        assert!(pick_strict(&no_id, "ab12cd34").is_err());
         // Another session's odd row says nothing about this one.
         let gone = rows(serde_json::json!([{ "id": "other", "pid": "x" }]));
-        assert!(pick_strict(gone, "ab12cd34").unwrap().is_none());
+        assert!(pick_strict(&gone, "ab12cd34").unwrap().is_none());
         // An ended row is the session's as the daemon keeps it (`--all`);
         // `find_strict` keeps only a running one.
         let ended = rows(serde_json::json!([{ "id": "ab12cd34", "kind": "background" }]));
         assert!(
-            pick_strict(ended, "ab12cd34")
+            pick_strict(&ended, "ab12cd34")
                 .unwrap()
                 .is_some_and(|r| !r.running())
         );
@@ -732,7 +1013,7 @@ mod tests {
             { "id": "ab12cd34", "kind": "background", "state": "stopped" },
         ]));
         assert_eq!(
-            pick_strict(running, "ab12cd34").unwrap().unwrap().pid,
+            pick_strict(&running, "ab12cd34").unwrap().unwrap().pid,
             Some(7)
         );
     }
@@ -764,13 +1045,13 @@ mod tests {
                 "name": "ended", "sessionId": "u2", "startedAt": 1765800000002u64, "state": "done",
             },
         ]));
-        let found = pick_strict(listing.clone(), "ab12cd34").unwrap().unwrap();
+        let found = pick_strict(&listing, "ab12cd34").unwrap().unwrap();
         assert!(found.running() && !found.busy());
-        assert!(pick_strict(listing.clone(), "0f9e8d7c").unwrap().is_some());
-        assert!(pick_strict(listing.clone(), "11112222").unwrap().is_none());
+        assert!(pick_strict(&listing, "0f9e8d7c").unwrap().is_some());
+        assert!(pick_strict(&listing, "11112222").unwrap().is_none());
         // Only interactive rows: the session is not listed.
         assert!(
-            pick_strict(rows(serde_json::json!([interactive("idle")])), "ab12cd34")
+            pick_strict(&rows(serde_json::json!([interactive("idle")])), "ab12cd34")
                 .unwrap()
                 .is_none()
         );
@@ -778,10 +1059,76 @@ mod tests {
         // stays unreadable.
         let mut odd = listing.clone();
         odd.push(serde_json::json!({ "kind": "background", "pid": 9, "status": "idle" }));
-        assert!(pick_strict(odd, "ab12cd34").is_err());
+        assert!(pick_strict(&odd, "ab12cd34").is_err());
         let mut odd = listing;
         odd.push(serde_json::json!({ "kind": 3, "pid": 9 }));
-        assert!(pick_strict(odd, "ab12cd34").is_err());
+        assert!(pick_strict(&odd, "ab12cd34").is_err());
+    }
+
+    // Prevents: one row the worker cannot read anywhere in a daemon's list
+    // (another session's, kept with its ended ones) taken as one that may be
+    // this session's: no session would read as not listed any more (PR
+    // #2313 review).
+    #[test]
+    fn another_sessions_odd_row_says_nothing_about_this_one() {
+        let rows = |v: serde_json::Value| v.as_array().unwrap().clone();
+        let odd = rows(serde_json::json!([
+            { "id": "0f9e8d7c", "kind": 7, "pid": 3 },
+            { "id": "11112222", "kind": "background", "pid": "x", "state": [] },
+        ]));
+        assert!(pick_strict(&odd, "ab12cd34").unwrap().is_none());
+        let mut with_it = odd.clone();
+        with_it
+            .push(serde_json::json!({ "id": "ab12cd34", "kind": "background", "state": "done" }));
+        assert!(pick_strict(&with_it, "ab12cd34").unwrap().is_some());
+        // Its own odd row still cannot be read.
+        let mut its_own = odd;
+        its_own.push(serde_json::json!({ "id": "ab12cd34", "kind": 7 }));
+        assert!(pick_strict(&its_own, "ab12cd34").is_err());
+    }
+
+    // Prevents: a restart on its sign-in that cannot tell a session its
+    // daemon no longer lists, which it would resume with no flag; and one
+    // held for good by an old row the daemon keeps and the worker cannot
+    // read (PR #2313 review).
+    #[test]
+    fn a_restarts_lookup_says_whether_the_daemon_lists_the_session() {
+        let rows = |v: serde_json::Value| v.as_array().unwrap().clone();
+        let id = "ab12cd34";
+        let read = |v: serde_json::Value| {
+            running_and_listed(&rows(v), id).map(|(row, listed)| (row.map(|r| r.running()), listed))
+        };
+        // Running, ended, not listed.
+        assert_eq!(
+            read(
+                serde_json::json!([{ "id": id, "kind": "background", "pid": 7, "status": "idle" }])
+            )
+            .unwrap(),
+            (Some(true), Some(true))
+        );
+        assert_eq!(
+            read(serde_json::json!([{ "id": id, "kind": "background", "state": "done" }])).unwrap(),
+            (None, Some(true))
+        );
+        assert_eq!(read(serde_json::json!([])).unwrap(), (None, Some(false)));
+        // A row that may be the session's, of a process that ended, that
+        // cannot be read: not known, nothing held.
+        assert_eq!(
+            read(serde_json::json!([{ "kind": "background", "state": "stopped" }])).unwrap(),
+            (None, None)
+        );
+        assert_eq!(
+            read(serde_json::json!([
+                { "kind": "background", "state": "stopped" },
+                { "id": id, "kind": "background", "state": "done" },
+            ]))
+            .unwrap(),
+            (None, Some(true))
+        );
+        // One that may be of a running process: as strict as ever.
+        assert!(read(serde_json::json!([{ "kind": "background", "pid": 7 }])).is_err());
+        assert!(read(serde_json::json!([{ "id": id, "pid": "7" }])).is_err());
+        assert!(read(serde_json::json!(["?"])).is_err());
     }
 
     fn row(v: serde_json::Value) -> AgentRow {
@@ -820,6 +1167,87 @@ mod tests {
             serde_json::json!({ "id": "a", "state": "blocked", "waitingFor": "dialog open" }),
         ] {
             assert!(!row(idle.clone()).busy(), "{idle}");
+        }
+    }
+
+    /// The table of what makes a session at work, the same file as tmux's
+    /// (harness-hub D392, D397).
+    const AT_WORK: &str = include_str!("../../tests/fixtures/at-work.json");
+
+    // Prevents: a restart (an account the person picked) held for hours by a
+    // command left in the background, which `claude agents` lists as `busy`;
+    // and, the other way, a restart that cuts a turn, a sub-agent or a
+    // permission prompt.
+    #[tokio::test]
+    async fn only_a_turn_a_sub_agent_or_the_person_makes_a_session_busy() {
+        let table: serde_json::Value = serde_json::from_str(AT_WORK).unwrap();
+        let (dir, config) = fake_claude(r#"cat "$OUT/rows""#);
+        let sessions = config.config_dir.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let mut seen = 0;
+        for case in table["cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            // Claude Code in a terminal is never a conversation's session.
+            if case["row"]["kind"] != "background" {
+                continue;
+            }
+            seen += 1;
+            let mut row = case["row"].clone();
+            row["id"] = "5f0c2d1e".into();
+            row["pid"] = 7.into();
+            row["sessionId"] = "5f0c2d1e-0000".into();
+            std::fs::write(
+                dir.path().join("rows"),
+                serde_json::json!([row]).to_string(),
+            )
+            .unwrap();
+            let record = sessions.join("7.json");
+            let _ = std::fs::remove_file(&record);
+            match &case["record"] {
+                serde_json::Value::Null => {}
+                serde_json::Value::String(raw) => std::fs::write(&record, raw).unwrap(),
+                value => {
+                    let mut value = value.clone();
+                    if value["sessionId"].is_null() {
+                        value["sessionId"] = "5f0c2d1e-0000".into();
+                    }
+                    std::fs::write(&record, value.to_string()).unwrap();
+                }
+            }
+            let job = config.config_dir.join("jobs/5f0c2d1e/state.json");
+            std::fs::create_dir_all(job.parent().unwrap()).unwrap();
+            let _ = std::fs::remove_file(&job);
+            match &case["job"] {
+                serde_json::Value::Null => {}
+                serde_json::Value::String(raw) => std::fs::write(&job, raw).unwrap(),
+                value => std::fs::write(&job, value.to_string()).unwrap(),
+            }
+            let row = find_strict(&config, "5f0c2d1e").await.unwrap().unwrap();
+            let expected = !case["at_work"].is_null();
+            assert_eq!(row.busy(), expected, "{name}");
+            assert_eq!(row.only_waits(), case["at_work"] == "waiting", "{name}");
+            // Every way a restart reads the row says the same.
+            let (known, _) = find_known(&config, "5f0c2d1e").await.unwrap();
+            assert_eq!(known.unwrap().busy(), expected, "{name}");
+        }
+        assert!(seen > 20, "{seen}");
+    }
+
+    // Prevents: the table drifting from tmux's: both workers decide by one
+    // rule.
+    #[test]
+    fn the_table_is_tmuxs_too() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let other = root.join("tmux/tests/fixtures/at-work.json");
+        match std::fs::read_to_string(&other) {
+            Ok(other) => assert!(other == AT_WORK, "tests/fixtures/at-work.json differs"),
+            // Only outside the repository (this crate alone, as published)
+            // is there nothing to compare with.
+            Err(error) => assert!(
+                !root.join(".git").exists(),
+                "{} is not in the repository checkout: {error}",
+                other.display()
+            ),
         }
     }
 
@@ -1017,8 +1445,44 @@ case "$1" in agents) cat "$OUT/rows" ;; rm) echo "removed $2" ;; esac"#,
             compact: false,
             debug: false,
             others_content: Vec::new(),
+            engine_url: None,
         };
         (dir, config)
+    }
+
+    // Prevents: an answer never shown and a turn that ran until the person
+    // stopped it: the worker followed the transcript of the id the daemon
+    // listed first, which Claude Code never wrote.
+    #[tokio::test]
+    async fn a_session_listed_under_another_id_as_it_starts_is_asked_again() {
+        let (dir, config) = fake_claude(
+            r#"echo "$@" >> "$OUT/calls"
+if [ "$(grep -c agents "$OUT/calls")" -le "$(cat "$OUT/starting")" ]
+then echo '[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"9f8e7d6c-0000","state":"working"}]'
+else cat "$OUT/started"; fi"#,
+        );
+        let started = |session: &str| {
+            format!(
+                r#"[{{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"{session}","status":"idle"}}]"#
+            )
+        };
+        for (starting, session, asked) in [
+            (2, "ab12cd34-0000", 3),
+            // A copy for another account: its own id, at once.
+            (0, "5a4b3c2d-0000", 1),
+            // Never anything else: better than no session.
+            (9, "9f8e7d6c-0000", 4),
+        ] {
+            std::fs::write(dir.path().join("starting"), starting.to_string()).unwrap();
+            std::fs::write(dir.path().join("started"), started(session)).unwrap();
+            std::fs::write(dir.path().join("calls"), "").unwrap();
+            let named = listed(&config, "ab12cd34", &[10; 4], LISTED_BUDGET)
+                .await
+                .unwrap();
+            assert_eq!(named, session);
+            let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+            assert_eq!(calls.lines().count(), asked, "{calls}");
+        }
     }
 
     #[tokio::test]
@@ -1088,7 +1552,10 @@ case "$1" in agents) if [ "$3" = --all ]; then cat "$OUT/all" 2>/dev/null || ech
             .await
             .unwrap_err();
         let cwd = Path::new("/home/dev/acme-web");
-        let error = abandon(&config, "ab12cd34", cwd, error).await.to_string();
+        let error = abandon(&config, "ab12cd34", cwd, error).await;
+        // The daemon may have it still.
+        assert!(error.is::<Unnamed>());
+        let error = error.to_string();
         assert!(error.contains("claude agents failed"), "{error}");
         assert!(!error.contains("stopping it failed"), "{error}");
         let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
@@ -1110,14 +1577,15 @@ case "$1" in agents) if [ "$3" = --all ]; then cat "$OUT/all" 2>/dev/null || ech
         let job = config.config_dir.join("jobs/ab12cd34/state.json");
         std::fs::create_dir_all(job.parent().unwrap()).unwrap();
         std::fs::write(&job, r#"{"cwd":"/home/dev/acme-web"}"#).unwrap();
-        abandon(&config, "ab12cd34", cwd, anyhow!("not listed")).await;
+        let error = abandon(&config, "ab12cd34", cwd, anyhow!("not listed")).await;
+        assert!(!error.is::<Unnamed>());
         let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
         assert_eq!(calls.lines().last(), Some("rm ab12cd34"));
         // A stop that fails is said too.
         let (_dir, config) = fake_claude(r#"echo 'daemon unreachable'; exit 1"#);
-        let error = abandon(&config, "ab12cd34", cwd, anyhow!("not listed"))
-            .await
-            .to_string();
+        let error = abandon(&config, "ab12cd34", cwd, anyhow!("not listed")).await;
+        assert!(error.is::<Unnamed>());
+        let error = error.to_string();
         assert!(
             error.starts_with(
                 "not listed; stopping it failed too: claude stop ab12cd34: daemon unreachable"

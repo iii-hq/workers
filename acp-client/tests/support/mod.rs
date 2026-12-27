@@ -43,8 +43,18 @@ struct State {
     calls: Vec<(String, Value)>,
     /// Each call's `timeout_ms`, beside `calls`.
     timeouts: Vec<(String, u64)>,
+    /// The scopes `state::claim-namespace` reserved, with their accessors.
+    claimed: Vec<String>,
+    /// A claim came in; its accessors exist once it is stored.
+    claiming: bool,
     /// `state::*` calls made to fail or wait, in order of matching.
     faults: Vec<StateFault>,
+    /// The durable writes still stored on disk before one is not.
+    flushes_left: Option<u32>,
+    /// What that write answers; none: the state worker's flush error.
+    flush_answer: Option<&'static str>,
+    /// A state worker from before a durable write was acknowledged.
+    no_durable_ack: bool,
 }
 
 /// A fault on `function` (`state::get`, …) in `scope`, for `key` or any.
@@ -52,6 +62,8 @@ struct StateFault {
     function: String,
     scope: String,
     key: Option<String>,
+    /// The matching calls it lets through first.
+    skip: u32,
     /// How many calls it still affects.
     times: u32,
     /// Waits this long first; then fails when `fail`.
@@ -212,10 +224,44 @@ impl FakeHost {
             function: function.into(),
             scope: scope.into(),
             key: key.map(str::to_string),
+            skip: 0,
             times,
             delay: Duration::ZERO,
             fail: true,
         });
+    }
+
+    /// As `fail_state` for any key, after the next `skip` such calls.
+    pub fn fail_state_after(&self, function: &str, scope: &str, skip: u32, times: u32) {
+        self.fail_state(function, scope, None, times);
+        self.state().faults.last_mut().unwrap().skip = skip;
+    }
+
+    /// What a restart of the state worker with a volatile store does.
+    pub fn forget_claims(&self) {
+        let mut s = self.state();
+        s.claimed.clear();
+        s.claiming = false;
+    }
+
+    /// From now on the state worker swaps and does not say it stored it, as
+    /// one from before durable writes does.
+    pub fn old_state_worker(&self) {
+        self.state().no_durable_ack = true;
+    }
+
+    /// The durable write after the next `stored` ones is swapped and then
+    /// refused, as the state worker does when its disk fails.
+    pub fn fail_flush_after(&self, stored: u32) {
+        self.state().flushes_left = Some(stored);
+        self.state().flush_answer = None;
+    }
+
+    /// The durable write after the next `stored` ones is stored, and its
+    /// answer never comes: the call times out.
+    pub fn lose_answer_after(&self, stored: u32) {
+        self.state().flushes_left = Some(stored);
+        self.state().flush_answer = Some("invocation timed out");
     }
 
     /// Every injected failure and delay ends.
@@ -229,6 +275,7 @@ impl FakeHost {
             function: function.into(),
             scope: scope.into(),
             key: None,
+            skip: 0,
             times,
             delay,
             fail: false,
@@ -277,6 +324,13 @@ impl Host for FakeHost {
             }
             return answer;
         }
+        if function_id == "state::claim-namespace"
+            && std::mem::replace(&mut self.state().claiming, true)
+        {
+            // As the state worker: owned already, also while the first claim
+            // is still being stored.
+            return Ok(json!({"claimed": false}));
+        }
         let fault = {
             let mut s = self.state();
             let scope = payload["scope"].as_str().unwrap_or_default();
@@ -289,9 +343,13 @@ impl Host for FakeHost {
                         && f.scope == scope
                         && f.key.as_deref().is_none_or(|k| k == key)
                 })
-                .map(|f| {
+                .and_then(|f| {
+                    if f.skip > 0 {
+                        f.skip -= 1;
+                        return None;
+                    }
                     f.times -= 1;
-                    (f.delay, f.fail)
+                    Some((f.delay, f.fail))
                 })
         };
         if let Some((delay, fail)) = fault {
@@ -303,8 +361,49 @@ impl Host for FakeHost {
         let mut s = self.state();
         let scope = payload["scope"].as_str().unwrap_or_default().to_string();
         let key = payload["key"].as_str().unwrap_or_default().to_string();
+        // As the state worker: a claimed scope leaves the public functions,
+        // and the accessors exist once there is a claim.
+        if function_id.starts_with("acp-client::state::") && s.claimed.is_empty() {
+            return Err(format!("function_not_found: {function_id}"));
+        }
+        if function_id.starts_with("state::") && s.claimed.contains(&scope) {
+            return Err(format!("RESERVED_SCOPE: {scope}"));
+        }
         let at = (scope.clone(), key);
         Ok(match function_id {
+            "state::claim-namespace" => {
+                assert_eq!(payload["functions_prefix"], "acp-client");
+                s.claimed = serde_json::from_value(payload["scopes"].clone()).unwrap();
+                json!({"claimed": true})
+            }
+            "acp-client::state::get" => s.store.get(&at).cloned().unwrap_or(Value::Null),
+            "acp-client::state::compare-and-set" => {
+                let current = s.store.get(&at).cloned();
+                // A null `expected` is none: only when the key is absent.
+                let swapped = current.as_ref() == payload.get("expected").filter(|v| !v.is_null());
+                if swapped {
+                    s.store.insert(at, payload["value"].clone());
+                }
+                if payload["durable"] == true {
+                    match s.flushes_left {
+                        Some(0) => {
+                            s.flushes_left = None;
+                            let flush = "FLUSH_ERROR: private state could not be persisted";
+                            return Err(s.flush_answer.unwrap_or(flush).into());
+                        }
+                        Some(left) => s.flushes_left = Some(left - 1),
+                        None => {}
+                    }
+                }
+                let mut answer = match swapped {
+                    true => json!({"swapped": true}),
+                    false => json!({"swapped": false, "current": current}),
+                };
+                if !s.no_durable_ack {
+                    answer["durable"] = json!(payload["durable"] == true);
+                }
+                answer
+            }
             "state::get" => s.store.get(&at).cloned().unwrap_or(Value::Null),
             "state::set" => {
                 let new_value = payload["value"].clone();

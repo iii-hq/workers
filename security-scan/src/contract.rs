@@ -740,7 +740,7 @@ pub struct TurnCompletedEventV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TurnCompletedResponseV1 {
-    pub woke: bool,
+    pub advanced: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<RunStatusV1>,
 }

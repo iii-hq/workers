@@ -19,12 +19,14 @@
 
 use std::sync::Arc;
 
-use iii_sdk::errors::Error;
 use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
+use crate::journal::{Cause, Line};
+use crate::request::Fits;
+use crate::store::Bank;
 use crate::types::Memory;
 
 pub const ON_ITEM_CHANGED_FN: &str = "memory::on-item-changed";
@@ -87,14 +89,16 @@ pub struct BankChangedEvent {
 pub fn register_all(iii: &IIIClient) {
     iii.register_function(
         ON_ITEM_CHANGED_FN,
-        RegisterFunction::new(|event: ItemChangedEvent| Ok::<_, Error>(event))
+        RegisterFunction::new(|event: Fits<ItemChangedEvent>| event.get())
             .description(ON_ITEM_CHANGED_DESC)
+            .metadata(json!({ "title": "A memory was added, changed or forgotten" }))
             .private(),
     );
     iii.register_function(
         ON_BANK_CHANGED_FN,
-        RegisterFunction::new(|event: BankChangedEvent| Ok::<_, Error>(event))
+        RegisterFunction::new(|event: Fits<BankChangedEvent>| event.get())
             .description(ON_BANK_CHANGED_DESC)
+            .metadata(json!({ "title": "A place or its rules changed" }))
             .private(),
     );
     tracing::info!(
@@ -129,23 +133,15 @@ impl Emitter {
         Self { iii }
     }
 
-    pub async fn item(&self, event: ItemEvent, bank: &str, memory: &Memory) {
-        self.item_with(event, bank, memory, None).await;
-    }
-
-    /// `item` plus the why (`memory::supersede`'s `reason`), carried on the
-    /// event so observers can explain automatic changes.
-    pub async fn item_with(
-        &self,
-        event: ItemEvent,
-        bank: &str,
-        memory: &Memory,
-        reason: Option<&str>,
-    ) {
+    /// A change of `memory` in `bank`, already committed: its line in the
+    /// bank's journal, then the event, which carries the `cause`'s reason so
+    /// observers can explain automatic changes.
+    pub async fn item(&self, event: ItemEvent, bank: &Bank, memory: &Memory, cause: Cause<'_>) {
+        bank.journal(Line::of(event, memory, cause)).await;
         if !self.iii.is_observed(ON_ITEM_CHANGED_FN) {
             return;
         }
-        let payload = item_event(event, bank, memory, reason);
+        let payload = item_event(event, &bank.name, memory, cause.reason);
         self.emit(ON_ITEM_CHANGED_FN, serde_json::to_value(payload))
             .await;
     }

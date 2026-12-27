@@ -1,6 +1,6 @@
 //! Memory-owned seam registration. Payload metadata is never identity.
 use crate::observed::{Delivered, delivered_event};
-use crate::{deps::Deps, error::MemoryError, hooks};
+use crate::{deps::Deps, error::MemoryError, hooks, request::Fits};
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::IIIConnectionState;
 use iii_sdk::{
@@ -166,18 +166,22 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     let d = deps.clone();
     iii.register_function(
         hooks::TURN_COMPLETED_FN,
-        RegisterFunction::new_async(move |delivered: Delivered<hooks::TurnCompletedInput>| {
-            let observed = iii_sdk::current_invocation()
-                .is_some_and(|ctx| d.hook_binding.matches(&ctx, &d.iii));
-            let d = d.clone();
-            let input = delivered_event(delivered).unwrap_or_default();
-            async move {
-                if !observed {
-                    return Err(not_delivered(hooks::TURN_COMPLETED_FN));
+        RegisterFunction::new_async(
+            move |delivered: Fits<Delivered<hooks::TurnCompletedInput>>| {
+                let observed = iii_sdk::current_invocation()
+                    .is_some_and(|ctx| d.hook_binding.matches(&ctx, &d.iii));
+                let d = d.clone();
+                let input = delivered
+                    .get()
+                    .map(|d| delivered_event(d).unwrap_or_default());
+                async move {
+                    if !observed {
+                        return Err(not_delivered(hooks::TURN_COMPLETED_FN));
+                    }
+                    hooks::turn_completed(&d, input?).await
                 }
-                hooks::turn_completed(&d, input).await
-            }
-        })
+            },
+        )
         .description(hooks::TURN_COMPLETED_DESC)
         .metadata(json!({ "internal": true })),
     );
@@ -185,11 +189,11 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     let d = deps.clone();
     iii.register_function(
         hooks::EXTRACT_JOB_FN,
-        RegisterFunction::new_async(move |input: hooks::ExtractJobInput| {
+        RegisterFunction::new_async(move |input: Fits<hooks::ExtractJobInput>| {
             // Whoever delivers it (the function queue's worker, the topic
             // observer), it runs only a job this worker queued and holds.
             let d = d.clone();
-            async move { hooks::extract_job(&d, input).await }
+            async move { hooks::extract_job(&d, input.get()?).await }
         })
         .description(hooks::EXTRACT_JOB_DESC)
         .metadata(json!({ "internal": true })),
@@ -198,18 +202,22 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     let d = deps.clone();
     iii.register_function(
         hooks::SESSION_DELETED_FN,
-        RegisterFunction::new_async(move |delivered: Delivered<hooks::SessionDeletedInput>| {
-            let observed = iii_sdk::current_invocation()
-                .is_some_and(|ctx| d.hook_binding.matches(&ctx, &d.iii));
-            let d = d.clone();
-            let input = delivered_event(delivered).unwrap_or_default();
-            async move {
-                if !observed {
-                    return Err(not_delivered(hooks::SESSION_DELETED_FN));
+        RegisterFunction::new_async(
+            move |delivered: Fits<Delivered<hooks::SessionDeletedInput>>| {
+                let observed = iii_sdk::current_invocation()
+                    .is_some_and(|ctx| d.hook_binding.matches(&ctx, &d.iii));
+                let d = d.clone();
+                let input = delivered
+                    .get()
+                    .map(|d| delivered_event(d).unwrap_or_default());
+                async move {
+                    if !observed {
+                        return Err(not_delivered(hooks::SESSION_DELETED_FN));
+                    }
+                    hooks::session_deleted(&d, input?).await
                 }
-                hooks::session_deleted(&d, input).await
-            }
-        })
+            },
+        )
         .description(hooks::SESSION_DELETED_DESC)
         .metadata(json!({ "internal": true, "trace_hidden": true })),
     );
@@ -219,18 +227,20 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     let d = deps.clone();
     iii.register_function(
         hooks::TICKET_CHANGED_FN,
-        RegisterFunction::new_async(move |input: hooks::TicketChangedInput| {
+        RegisterFunction::new_async(move |input: Fits<hooks::TicketChangedInput>| {
             let observed = iii_sdk::current_invocation()
                 .is_some_and(|ctx| d.hook_binding.matches(&ctx, &d.iii));
             let d = d.clone();
             // Typed for the worker interface; `resolved` reads the same fields.
-            let event = serde_json::to_value(&input).unwrap_or_default();
+            let event = input
+                .get()
+                .map(|input| serde_json::to_value(&input).unwrap_or_default());
             async move {
                 if !observed {
                     return Err(not_delivered(hooks::TICKET_CHANGED_FN));
                 }
                 let kanban = |id, payload| crate::resolved::kanban_call(&d.iii, id, payload);
-                d.closed_tickets.changed(&event, kanban).await;
+                d.closed_tickets.changed(&event?, kanban).await;
                 Ok(hooks::AckResponse { ok: true })
             }
         })
@@ -245,10 +255,11 @@ fn register_pre_generate(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     let deps = deps.clone();
     iii.register_function(
         hooks::PRE_GENERATE_FN,
-        RegisterFunction::new_async(move |mut input: hooks::PreGenerateInput| {
+        RegisterFunction::new_async(move |input: Fits<hooks::PreGenerateInput>| {
             let invocation = iii_sdk::current_invocation();
             let deps = deps.clone();
             async move {
+                let mut input = input.get()?;
                 let observed = invocation
                     .as_ref()
                     .is_some_and(|ctx| deps.hook_binding.matches(ctx, &deps.iii));

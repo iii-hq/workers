@@ -1,5 +1,5 @@
 {
-  "description": "List error groups, regressions first. Filters by state, worker, time window and a search over title, message and function id; defaults to the open states.",
+  "description": "List error groups, regressions first. Filters by state, worker, time window and a search over title, message, function id and worker; defaults to the open states.",
   "function_id": "sentinel::groups::list",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -86,7 +86,7 @@
       },
       "search": {
         "default": null,
-        "description": "Matches the title, the message sample and the function id.",
+        "description": "Matches the title, the message sample, the function id and the worker.",
         "type": [
           "string",
           "null"
@@ -118,6 +118,11 @@
           "array",
           "null"
         ]
+      },
+      "with_diagnosis": {
+        "default": false,
+        "description": "Also return each group's diagnosis in short.",
+        "type": "boolean"
       }
     },
     "title": "GroupsListRequestV1",
@@ -127,6 +132,88 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "additionalProperties": false,
     "definitions": {
+      "ConfidenceV1": {
+        "enum": [
+          "high",
+          "medium",
+          "low"
+        ],
+        "type": "string"
+      },
+      "DiagnosisBriefV1": {
+        "additionalProperties": false,
+        "description": "What a list needs of a diagnosis: whether there is a cause, how sure the agent was, and whether something can be done about it.",
+        "properties": {
+          "category": {
+            "$ref": "#/definitions/DiagnosisCategoryV1"
+          },
+          "confidence": {
+            "$ref": "#/definitions/ConfidenceV1"
+          },
+          "created_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "has_fix": {
+            "description": "Whether the agent proposed a fix.",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "investigation_id": {
+            "type": "string"
+          },
+          "related_groups": {
+            "description": "Groups the agent believes share this cause.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "summary": {
+            "description": "Cut at 400 characters.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "category",
+          "confidence",
+          "created_ms",
+          "has_fix",
+          "id",
+          "investigation_id",
+          "summary"
+        ],
+        "type": "object"
+      },
+      "DiagnosisCategoryV1": {
+        "oneOf": [
+          {
+            "enum": [
+              "bug",
+              "configuration",
+              "dependency",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Real, but it went away on its own: a timeout, a restart, a race.",
+            "enum": [
+              "transient"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The failure is the designed behaviour of the code.",
+            "enum": [
+              "expected"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "ErrorSourceV1": {
         "description": "Where an error event came from. Part of the fingerprint: the same text seen as a span and as a log is two groups, because one has a trace to investigate and the other does not.",
         "oneOf": [
@@ -158,6 +245,29 @@
             "type": "string"
           }
         ]
+      },
+      "GroupLinkV1": {
+        "additionalProperties": false,
+        "description": "The fix of a group: a pull request, an issue, a page.",
+        "properties": {
+          "at_ms": {
+            "description": "When it was linked.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at_ms",
+          "title",
+          "url"
+        ],
+        "type": "object"
       },
       "GroupStatusV1": {
         "description": "The lifecycle of a group. `resolved` and `ignored` are human decisions; `regressed` is the one the ingest makes on its own, and the reason the worker exists.",
@@ -191,6 +301,17 @@
         "additionalProperties": false,
         "description": "A group as the list shows it.",
         "properties": {
+          "diagnosis": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/DiagnosisBriefV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The diagnosis in force, in short: only when the request asked for it with `with_diagnosis`. The whole of it is in `sentinel::groups::get`."
+          },
           "exception_type": {
             "type": [
               "string",
@@ -222,6 +343,17 @@
           "id": {
             "type": "string"
           },
+          "ignore_baseline": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/IgnoreBaselineV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the rule counts from: how many occurrences there were, and which version ran, when it was set. `occurrence_count` less the one here is how many came since."
+          },
           "ignore_rule": {
             "anyOf": [
               {
@@ -241,6 +373,17 @@
               "string",
               "null"
             ]
+          },
+          "link": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/GroupLinkV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where its fix is, once somebody linked one."
           },
           "namespace": {
             "type": "string"
@@ -368,6 +511,27 @@
           "confidence",
           "kind",
           "source"
+        ],
+        "type": "object"
+      },
+      "IgnoreBaselineV1": {
+        "additionalProperties": false,
+        "description": "What the ignore rule is measured against, captured when it was set.",
+        "properties": {
+          "occurrence_count": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "worker_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "occurrence_count"
         ],
         "type": "object"
       },

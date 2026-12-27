@@ -14,6 +14,9 @@ Outputs a JSON object to stdout AND (if $GITHUB_OUTPUT is set) writes keys:
     native_ui_docs                : bool, must the native-ui web host + docs site job run
     ade_web                       : bool, must the ADE console's vitest job run
     any                           : bool, any worker or crate change
+
+With --draft (a draft pull request) only changed_workers and source_changed, what
+the light checks read, are filled in; every other key selects nothing.
 """
 from __future__ import annotations
 
@@ -67,6 +70,12 @@ INTEGRATION_DOC_GLOBS = (
     "**/AGENTS-*.md",
 )
 INTEGRATION_INFRA_PATHS = {
+    ".github/actions/harness-stack/action.yml",
+    ".github/actions/sccache/action.yml",
+    ".github/scripts/ci_cache.py",
+    ".github/scripts/harness_stack.mk",
+    ".github/scripts/harness_stack_build.sh",
+    ".github/scripts/harness_stack_bundle.sh",
     ".github/scripts/discover_changed_workers.py",
     ".github/workflows/ci.yml",
     ".github/workflows/_harness-integration.yml",
@@ -135,15 +144,17 @@ SHARED_TEST_SUPPORT = {
     "judge-typesafe/tests/support/": ("judge", "judge-openai"),
     "memory/tests/fixtures/automatic-model-cases.json": ("memory-consolidate",),
     "memory/tests/fixtures/ticket-key-cases.json": ("memory-consolidate",),
-    # a2ui, approval-gate, fp, opengantry (a Node test) and workflow each have a test that
+    # approval-gate, fp, opengantry (a Node test) and workflow each have a test that
     # reads the root file; fp's uses the approval gate's matcher, and fp/Cargo.lock locks
     # the gate's dependencies.
-    "iii-permissions.yaml": ("a2ui", "approval-gate", "fp", "opengantry", "workflow"),
+    "iii-permissions.yaml": ("approval-gate", "fp", "opengantry", "workflow"),
     "approval-gate/Cargo.toml": ("fp",),
     "approval-gate/src/": ("fp",),
     # workflow's orchestration tests run function nodes through fp's transforms,
     # and workflow/Cargo.lock locks fp's dependencies.
     "fp/Cargo.toml": ("workflow",),
+    # iii-directory bundles the base kit's Default as its built-in `default`.
+    "kits/base/agents/default.md": ("iii-directory",),
     "fp/src/": ("workflow",),
 }
 
@@ -200,7 +211,8 @@ NATIVE_UI_DOCS_PATHS = {"biome.json"}
 # The ade-web job (ci.yml) runs the ADE console's vitest suite (ade/web) and
 # ade/ui's tests. That suite reads files outside ade/web: the workspace
 # packages it imports, every worker UI (its design scans walk <worker>/ui/,
-# and it imports ide/ui), provider icons, and fixtures shared with Rust crates.
+# and it imports ide/ui), provider and judge logos, and fixtures shared with Rust
+# crates.
 ADE_WEB_PREFIXES = (
     "ade/web/",
     "packages/traces-ui/",
@@ -208,8 +220,10 @@ ADE_WEB_PREFIXES = (
     "packages/editor-prefs/",
     "packages/terminal-font/",
     "crates/mention-contract/fixtures/",
+    "judge/assets/marks/",
 )
-ADE_WEB_PATHS = {"cursor/src/provider-icon.ts"}
+# The agents that need a logo (logo-conformance.test.tsx).
+ADE_WEB_PATHS = {"acp-client/src/builtin.rs"}
 
 # Docs-only files inside a crate dir. Everything else — including Cargo.toml
 # and Cargo.lock, which change what dependents build against — counts as a
@@ -458,6 +472,11 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help="include a worker even when it did not change (repeatable)",
     )
+    p.add_argument(
+        "--draft",
+        action="store_true",
+        help="select no heavy job: a draft pull request runs only the light checks",
+    )
     args = p.parse_args(argv)
 
     repo_root = pathlib.Path(".").resolve()
@@ -551,6 +570,12 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"::warning::{w} has unknown language={lang}", file=sys.stderr)
 
+    if args.draft:
+        by_language = {lang: [] for lang in by_language}
+        provider_contract, changed_crates = [], []
+        integration_changed = llm_router_integration = False
+        native_ui = traces_ui = native_ui_docs = ade_web = False
+
     payload = {
         "changed_workers": changed,
         "source_changed": source_changed,
@@ -574,7 +599,9 @@ def main(argv: list[str] | None = None) -> int:
             f.write(f"source_changed={json.dumps(source_changed)}\n")
             for lang in ("rust", "go", "node", "python"):
                 f.write(f"{lang}={json.dumps(by_language[lang])}\n")
-            f.write(f"binary={json.dumps(sorted(by_language['rust'] + by_language['go']))}\n")
+            # The rust job boots its own workers, but for Voice.
+            smoke = sorted(by_language["go"] + [w for w in by_language["rust"] if w == "voice"])
+            f.write(f"smoke={json.dumps(smoke)}\n")
             f.write(
                 f"integration_changed={'true' if integration_changed else 'false'}\n"
             )

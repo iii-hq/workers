@@ -30,7 +30,7 @@ runs, `session-manager` and `harness` call their event functions
 **observers** deliver each event to its handler. The render pipeline turns each session entry
 into Telegram output — streaming live via ephemeral **drafts**
 (`sendMessageDraft`) or in-place **edits** (`editMessageText`), then finalizing
-to persistent messages at end of turn. When a tool call needs human approval,
+to persistent messages at end of turn. When a function call needs human approval,
 `approval-gate` calls `approval::on-pending-created`, the bot posts an Approve/Reject/Approve-
 always keyboard, and the button press resolves it. Per-chat mappings (chat ↔
 session, selected model, preferences) and per-entry render bookkeeping are

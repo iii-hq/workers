@@ -1,5 +1,4 @@
 import { type Ref, useId } from 'react'
-import { SkipFlagText } from '@/components/chat/SkipFlagText'
 import { useConfirm } from '@/components/ui/ConfirmDialog'
 import {
   CONFIRM_CANCEL,
@@ -7,7 +6,6 @@ import {
   CONFIRM_TITLE,
   choiceLabel,
   confirmBody,
-  SECTION_HELP,
   SECTION_TITLE,
   type SkipPermissionsMode,
 } from '@/lib/skip-permissions'
@@ -59,7 +57,7 @@ export function ProjectSkipPermissionsSection({
   return (
     <fieldset
       data-project-skip-permissions=""
-      aria-describedby={error ? `${ids}-hint ${ids}-error` : `${ids}-hint`}
+      aria-describedby={error ? `${ids}-error` : undefined}
       className="flex min-w-0 flex-col gap-2"
     >
       <legend className="mb-2 text-sm font-medium text-ink">
@@ -82,9 +80,6 @@ export function ProjectSkipPermissionsSection({
           {error}
         </p>
       ) : null}
-      <p id={`${ids}-hint`} className="text-xs leading-5 text-ink-faint">
-        <SkipFlagText text={SECTION_HELP} />
-      </p>
       {dialog}
     </fieldset>
   )

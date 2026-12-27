@@ -86,7 +86,7 @@ impl Engine {
         let config = root.path().join("engine.yaml");
         std::fs::write(
             &config,
-            format!("workers:\n  - name: iii-worker-manager\n    config:\n      port: {port}\n"),
+            format!("workers:\n  - name: iii-worker-manager\n    config:\n      host: 127.0.0.1\n      port: {port}\n"),
         )
         .unwrap();
         let reports = std::env::temp_dir().join(format!("secrets-e2e-{}", std::process::id()));

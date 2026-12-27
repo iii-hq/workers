@@ -55,6 +55,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "provider::claude-code::refresh_models",
             "provider::claude-code::on_router_ready",
             "provider::claude-code::count_tokens",
+            "provider::claude-code::auth::status",
         ]
     );
 }
@@ -85,8 +86,14 @@ fn the_harness_catalog_lists_its_functions_in_registration_order() {
             "claude-code::background::stop",
             "claude-code::background::on-changed",
             "claude-code::permissions::list",
+            "claude-code::permissions::check",
             "claude-code::permissions::remove",
             "claude-code::permissions::retry-relay",
+            "claude-code::inbox::get",
+            "claude-code::inbox::set",
+            "claude-code::terminal::needs",
+            "claude-code::accounts::switch-now",
+            "claude-code::accounts::stop-holders",
         ]
     );
 }

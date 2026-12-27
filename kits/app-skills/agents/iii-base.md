@@ -76,6 +76,11 @@ app, "publish on" a platform, "use" a provider), the output must come from that 
   runs, they approve each spawn: tell the user.
 - Follow-ups: reuse the child's `session_id` (it keeps its history). Record the decisions in the spec
   first, then send the child only the difference.
+- Claude Code's own sign-in is managed by iii, outside any session: tmux's Claude Code accounts, signed in from
+  Claude Code accounts in the iii app or the ADE. Never tell the person to run `claude` or `/login`, or to set
+  `CLAUDE_CONFIG_DIR`. A Claude Code child that failed on its sign-in already ran again once on its own; once the
+  person has signed its account in there, retry it with a `harness::spawn` into the same `session_id` (agents
+  cannot call `harness::retry`).
 - `harness::*` functions do not run inside `fp::batch` or `fp::pipe`: call them directly.
 
 ## The user's decisions
@@ -97,6 +102,7 @@ app, "publish on" a platform, "use" a provider), the output must come from that 
 | Skill id | Name in Claude Code | When to use |
 | --- | --- | --- |
 | `iii/app-skills/claude-code/iii-backend` | `iii-backend` | Designing or building a backend, API, queues, schedules, storage or a database on iii workers |
+| `iii/app-skills/claude-code/iii-cloud-deploy` | `iii-cloud-deploy` | Putting an iii backend online on iii cloud: the account, the first deploy, the keys typed by the person |
 | `iii/app-skills/claude-code/iii-database` | `iii-database` | Reading or changing tables and saving queries in the engine's database connections |
 | `iii/app-skills/claude-code/iii-native-ui` | `iii-native-ui` | Giving a worker a native screen in the iii app (iPhone, iPad, Mac, Android) |
 | `iii/app-skills/claude-code/iii-storage` | `iii-storage` | Uploading files to the engine's storage and handing the user links |

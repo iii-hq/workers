@@ -61,6 +61,7 @@ address.
 ```bash
 # Find the engine that runs the workers.
 NEED=engine::functions::list
+HERE=$(pwd -P)  # an engine whose compose project holds this folder is the one, when several answer
 probe() {  # prints ok, absent (the engine answers but runs no such function) or why it did not answer
   r=$(iii --no-update-check trigger "$NEED" --engine "$1" --timeout-ms "$2" </dev/null 2>&1 >/dev/null) && { echo ok; return; }
   case "$r" in (*function_not_found*) echo absent; return ;; esac
@@ -76,7 +77,6 @@ elif ! ps=$(iii --no-update-check ps --json </dev/null 2>&1) || ! rows=$(printf 
       | ((.ports // []) | if length == 0 then ["-"] else . end)[] | "\($p)\t\(.)\t\($c)"' 2>/dev/null); then
   echo "error: could not list the engines on this machine (iii ps --json): $(printf '%s\n' "$ps" | head -1 | cut -c1-160)"
 else
-  here=$(pwd -P)
   seen=$(printf '%s\n' "$rows" | while IFS=$'\t' read -r pid port compose; do
       [ -n "$pid" ] || continue
       if [ "$port" = - ]; then r='its port is unknown'
@@ -88,8 +88,8 @@ else
   found=$(printf '%s\n' "$seen" | awk -F'\t' '$4 == "ok"')
   unsure=$(printf '%s\n' "$seen" | awk -F'\t' 'NF && $4 != "ok"')
   mine=$(printf '%s\n' "$found" | while IFS=$'\t' read -r pid port compose r; do
-    [ -n "$pid" ] && [ "$compose" != - ] || continue
-    case "$here/" in ("${compose%/*}/"*) printf '%s\t%s\n' "$port" "$compose" ;; esac
+    [ -n "$HERE" ] && [ -n "$pid" ] && [ "$compose" != - ] || continue
+    case "$HERE/" in ("${compose%/*}/"*) printf '%s\t%s\n' "$port" "$compose" ;; esac
   done)
   if [ -z "$found$unsure" ]; then
     echo "none: no engine on this machine answers $NEED"
@@ -374,11 +374,18 @@ test('a bad entry is skipped and a call that hangs ends in a toast', async () =>
 What the sandbox and the iii app hold every app to (the README's Pitfalls has more):
 
 - `defineApp({ pages: { root, … } })` once; `root` is the page the app opens, the others are pushed with `iii.nav`.
-  An app that uses catalogue 2 (`Markdown`, `Lanes`, `hue`, drag and drop, `listFill`) says `defineApp({ catalog:
-  2, … })` and the worker serves `catalog: 2` (step 4): the same number on both sides.
+  An app that uses a newer catalogue says it in `defineApp({ catalog: N, … })` and the worker serves `catalog: N`
+  (step 4): the same number on both sides, the lowest that holds what the app uses. 2: `Markdown`, `Lanes`, `hue`,
+  drag and drop, `listFill`. 3: `Stat`, `Chart`, `Gauge`, `Meter`, `Timestamp`, `Checkbox`, `CodeView`, `Avatar`,
+  `Steps`, `Waveform`. 4: `Stat.chart` and `Chart.curve` on a page (Home widgets carry their own). 5, time and data:
+  `Countdown`, `Timeline`, `Dial`, `HeatGrid`, `Slider`, `TimePicker`, `Sentence`, `DataGrid`, `ValueView`, `Diff`,
+  `Treemap`, `Flow`. An older iii app shows "Needs a newer iii app" instead of the app.
 - No DOM, network, `fetch`, `URL`, `TextEncoder`, `Intl` or `eval`. Anything outside the screen goes through `iii`,
   and data comes from the worker's functions. Compute the strings a row shows in the worker or the script: the app
-  formats nothing.
+  formats nothing but times.
+- Times go as instants (epoch ms: `Timestamp.at`, `ListRow.time`, `Countdown.until`, a `Timeline`'s marks) and the
+  iii app writes them, in the person's locale and zone, and moves what follows the clock by itself. The VM has no
+  time zones: a day's start or "Friday 09:00" comes from the worker, given `iii.env.timeZone`.
 - Long lists are `List` with `createList` (keys unique: pass repeated data through `lastPerKey`), never a `For` of
   a thousand rows.
 - Every call can fail or hang: pass `timeoutMs`, catch, and leave the screen usable (a toast, the button back).

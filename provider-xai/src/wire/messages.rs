@@ -611,4 +611,24 @@ mod tests {
         );
         assert!(wire.is_empty(), "thinking-only assistant omitted: {wire:?}");
     }
+
+    /// What the stream function declares it maps is what each route's wire
+    /// carries (see `llm_router::provider_scaffold::inputs`). The Responses
+    /// body sends images in the Chat Completions part shape, which nothing
+    /// shows `/v1/responses` accepts, so images stay undeclared there.
+    #[test]
+    fn the_declared_inputs_are_what_each_route_carries() {
+        use llm_router::provider_scaffold::inputs::probe;
+        use llm_router::types::inputs::InputKind;
+        let messages = probe::messages();
+        let chat = serde_json::Value::Array(to_wire_messages(&messages, ""));
+        probe::assert_matches("chat_completions", crate::surface::INPUTS, &chat, &[]);
+        let responses = crate::responses::build_responses_body("m", "", &messages, &[], 16, None);
+        probe::assert_matches(
+            "responses",
+            crate::surface::INPUTS,
+            &responses["input"],
+            &[InputKind::Image],
+        );
+    }
 }
