@@ -80,8 +80,8 @@ export interface ReadingPlaceRestore {
   /** The chat shows. A place not reached yet, because a picture above it has
    *  no size, is still gone to for a moment, until the person moves. */
   release: () => void
-  /** The person, or a jump of theirs, went somewhere else. */
-  moved: () => void
+  /** A jump is about to go somewhere else. */
+  jumps: () => void
   /** Not there any more, also while the chat is still opening. */
   giveUp: () => void
 }
@@ -290,5 +290,10 @@ export function useReadingPlace({
     endLanding()
   }, [endLanding])
 
-  return { start, startAt, takes, release, moved, giveUp }
+  const jumps = useCallback(() => {
+    keeperRef.current?.letGo()
+    moved()
+  }, [moved])
+
+  return { start, startAt, takes, release, jumps, giveUp }
 }
