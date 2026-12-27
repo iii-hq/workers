@@ -758,39 +758,45 @@ async fn a_live_turns_pending_call_stays_verbatim_and_keeps_its_status_line() {
     assert!(world.statuses.is_empty(), "{:?}", world.statuses);
 }
 
-/// What the harness told the model beside the question it is working on stays
-/// with that question, and the question stays word for word.
+/// What the harness told the model beside the question it is working on goes
+/// to context-manager as part of that question, and the tail opens at the
+/// question: while a call is pending and before the reply has begun.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_live_question_stays_verbatim_with_the_notices_beside_it() {
-    for options in [None, forced()] {
-        let mut world = idle_world(ok_reply(None));
+    for (begun, options) in [
+        (true, None),
+        (true, forced()),
+        (false, None),
+        (false, forced()),
+    ] {
+        let mut world = idle_world(ok_reply(Some(6)));
         world.transcript.extend([
             user("e_question", "which day is it?"),
             user("e_notice", "a note for the model"),
             user("e_another", "another note"),
-            call("e_t-live_0_assistant", "c9"),
         ]);
+        let status = if begun {
+            world.transcript.push(call("e_t-live_0_assistant", "c9"));
+            "awaiting_functions"
+        } else {
+            "running"
+        };
         world.state.insert(
             format!("harness_turn/{SESSION}"),
-            turn_record("t-live", "awaiting_functions"),
+            turn_record("t-live", status),
         );
         let Some(stack) = Stack::new(world).await else {
             eprintln!("skipping: iii engine is unavailable");
             return;
         };
-        let force = options.is_some();
         let sent = stack.send_with("/compact", "msg-live", options).await;
         let started = sent.compaction.expect("compaction");
         stack.completions(1).await;
         let world = stack.world();
-        let request = &world.compact_requests[0];
-        assert_eq!(request["messages"].as_array().unwrap().len(), 6);
-        // Forced: the live exchange is the one that stays.
-        let turns = force.then_some(0);
-        assert_eq!(
-            request["options"].get("tail_turns"),
-            turns.map(|n| json!(n)).as_ref()
-        );
+        let messages = world.compact_requests[0]["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 7);
+        let question = messages[6]["content"].as_array().unwrap();
+        assert_eq!(question.len(), 3, "{question:?}");
         let record = custom_of(&world, &format!("e_{}_outcome", started.compaction_id));
         assert_eq!(record["data"]["tail_start_entry_id"], "e_question");
     }
