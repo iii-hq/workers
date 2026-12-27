@@ -151,3 +151,30 @@ it('what the draft is about to become does not come back as the draft', async ()
   expect(row?.draftText).toBe('And the plums')
   expect(api.getDraftText('s-1')).toBeUndefined()
 })
+
+// Prevents: a message lost by a reload while it waits for the harness, by what
+// is typed meanwhile too, and one the composer shows although it was sent.
+it('keeps a message that waits for the harness ahead of the draft', async () => {
+  const file = { id: 'f', name: 'a', size: 1, type: 't', attachmentId: 'att-1' }
+  let sent = () => {}
+  await act(async () => {
+    sent = api.keepUntilSent('s-1', { text: 'M1', attachments: [file] })
+    await vi.advanceTimersByTimeAsync(0)
+  })
+  expect(setSessionDraft).toHaveBeenLastCalledWith('s-1', 'M1', ['att-1'])
+  await act(async () => {
+    api.setDraftText('s-1', 'And the pears')
+    await vi.advanceTimersByTimeAsync(5_000)
+  })
+  expect(setSessionDraft).toHaveBeenLastCalledWith(
+    's-1',
+    'M1\n\nAnd the pears',
+    undefined,
+  )
+  expect(api.getDraftText('s-1')).toBe('And the pears')
+  await act(async () => {
+    sent()
+    await vi.advanceTimersByTimeAsync(0)
+  })
+  expect(setSessionDraft).toHaveBeenLastCalledWith('s-1', 'And the pears', [])
+})

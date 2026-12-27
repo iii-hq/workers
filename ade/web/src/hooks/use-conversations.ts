@@ -35,6 +35,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { normalizeComposerPlaceholder } from '@/components/chat/agent-defaults'
+import { draftWithPulledBack } from '@/components/chat/stop-queued'
 import {
   agentIdFromSystemPrompt,
   DEFAULT_SYSTEM_PROMPT_STATE,
@@ -1992,6 +1993,15 @@ export interface ConversationsApi {
     id: string,
     next?: { text: string; attachments: Attachment[] },
   ) => Promise<boolean>
+  /**
+   * Keeps a message in the saved draft, ahead of what is typed, while it waits
+   * for the harness: a reload would lose it. The composer doesn't show it.
+   * Call the result once it is on its way, or back in the composer.
+   */
+  keepUntilSent: (
+    id: string,
+    message: { text: string; attachments: Attachment[] },
+  ) => () => void
   /**
    * The composer text to seed when (re)opening a conversation: what this tab
    * last recorded via `setDraftText`, else the server-restored
@@ -4749,6 +4759,31 @@ export function useConversations(
     ],
   )
 
+  /** Messages the saved draft keeps besides (`keepUntilSent`), by chat. */
+  const keptRef = useRef(
+    new Map<
+      string,
+      { id: string; text: string; attachments: Attachment[] }[]
+    >(),
+  )
+  const withKept = useCallback((draft: PendingDraft): PendingDraft => {
+    const kept = keptRef.current.get(draft.id) ?? []
+    if (kept.length === 0) return draft
+    const ids = draft.attachmentIds
+    return {
+      id: draft.id,
+      text: draftWithPulledBack(draft.text, kept),
+      ...(ids
+        ? {
+            attachmentIds: [
+              ...kept.flatMap((m) => draftAttachmentIds(m.attachments)),
+              ...ids,
+            ],
+          }
+        : {}),
+    }
+  }, [])
+
   /* Live mirror for the draft callbacks: they fire from debounce timers and
      editor events, where a stale `conversations` closure would misclassify a
      just-materialised session as still-local. */
@@ -4757,9 +4792,10 @@ export function useConversations(
       clearTimeout(draftTimerRef.current)
       draftTimerRef.current = null
     }
-    const pending = pendingDraftRef.current
+    const live = pendingDraftRef.current
     pendingDraftRef.current = null
-    if (!pending) return
+    if (!live) return
+    const pending = withKept(live)
     const chain = draftSaveChainRef.current
     // Not while another save is out: that one may be about to change it.
     if (
@@ -4796,7 +4832,7 @@ export function useConversations(
         if (chain.get(pending.id) === tail) chain.delete(pending.id)
       })
     chain.set(pending.id, tail)
-  }, [])
+  }, [withKept])
 
   /** Queue one debounced save for a server-backed session. Text and list
       changes for the same session fold into one pending write: a keystroke
@@ -4979,7 +5015,7 @@ export function useConversations(
       flushDraft()
       await draftSaveChainRef.current.get(id)
       const saved = lastSavedDraftRef.current.get(id)
-      return draftSaveIsRedundant(saved, { id, ...draft })
+      return draftSaveIsRedundant(saved, withKept({ id, ...draft }))
     },
     [
       serverEnabled,
@@ -4987,7 +5023,23 @@ export function useConversations(
       flushDraft,
       getDraftText,
       getDraftAttachments,
+      withKept,
     ],
+  )
+
+  const keepUntilSent = useCallback(
+    (id: string, message: { text: string; attachments: Attachment[] }) => {
+      const kept = { id: 'kept', ...message }
+      const others = () =>
+        (keptRef.current.get(id) ?? []).filter((other) => other !== kept)
+      keptRef.current.set(id, [...others(), kept])
+      void saveDraftNow(id)
+      return () => {
+        keptRef.current.set(id, others())
+        void saveDraftNow(id)
+      }
+    },
+    [saveDraftNow],
   )
 
   /* A hidden tab may be a refresh in progress — flush the pending save so
@@ -5046,6 +5098,7 @@ export function useConversations(
     ensureSession,
     setDraftText,
     saveDraftNow,
+    keepUntilSent,
     getDraftText,
     setDraftAttachments,
     getDraftAttachments,

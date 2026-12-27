@@ -8,8 +8,8 @@ import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
 import {
   armFreshSession,
+  freshSessionState,
   resetFreshSessionsForTests,
-  startsFreshSession,
 } from '@/lib/fresh-session'
 import {
   ALL_HARNESS_CAPABILITIES,
@@ -42,6 +42,19 @@ vi.mock('@/lib/slash-commands', async (importOriginal) => ({
 vi.mock('./ChatAside', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   ChatAside: () => null,
+}))
+vi.mock('./AgentProfilePicker', () => ({
+  AgentProfilePicker: ({
+    onPickInNewChat,
+  }: {
+    onPickInNewChat?: (profile: { id: string }) => void
+  }) => (
+    <button
+      type="button"
+      aria-label="pick another agent"
+      onClick={() => onPickInNewChat?.({ id: 'reviewer' })}
+    />
+  ),
 }))
 vi.mock('./MessageList', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -81,6 +94,8 @@ let host: HTMLDivElement
 let draft: string | undefined
 let said: Message[]
 let saved: (string | undefined)[]
+/** What the saved draft keeps besides, while it waits for the harness. */
+let kept: string[]
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -104,6 +119,7 @@ beforeEach(() => {
   canClear(true)
   said = []
   saved = []
+  kept = []
   mocks.ctx = {
     conversations: [],
     connectionState: 'connected',
@@ -122,6 +138,12 @@ beforeEach(() => {
     saveDraftNow: async (_id: string, next?: { text: string }) => {
       saved.push(next?.text ?? draft)
       return true
+    },
+    keepUntilSent: (_id: string, { text }: { text: string }) => {
+      kept.push(text)
+      return () => {
+        kept = kept.filter((other) => other !== text)
+      }
     },
     settleUnsentMessage: () => {},
     shellAvailable: false,
@@ -151,6 +173,7 @@ async function open(
   backend: Partial<ChatBackend>,
   over = {},
   side?: ComponentProps<typeof ChatView>['side'],
+  onStartNewChat?: ComponentProps<typeof ChatView>['onStartNewChat'],
 ) {
   const noop = vi.fn()
   await act(async () =>
@@ -162,6 +185,7 @@ async function open(
           modelOptions={[{ id: MODEL, label: 'Astra' }]}
           catalogLoading={false}
           side={side}
+          onStartNewChat={onStartNewChat}
           onUpdateModel={noop}
           onUpdateThinkingLevel={noop}
           onUpdateWorkingDir={noop}
@@ -282,9 +306,18 @@ it('does so in a quiet chat too', async () => {
 it('one press keeps the session', async () => {
   await open(quiet())
   await say('/clear')
+  const focus = vi.spyOn(HTMLElement.prototype, 'focus')
   await press('Keep the current session')
+  // The button is gone, and the focus with it.
+  expect(focus.mock.contexts).toContain(
+    host.querySelector('[contenteditable="true"]'),
+  )
+  focus.mockRestore()
+  expect(document.body.textContent).toContain(
+    'Your next message goes on in the current session.',
+  )
   expect(banner()).toBeNull()
-  expect(startsFreshSession('s-1')).toBe(false)
+  expect(freshSessionState('s-1')).toBeNull()
   await say('What now?')
   expect(sent).toEqual(['What now?'])
 })
@@ -536,6 +569,40 @@ describe('between `/clear` and its message', () => {
     expect(sent).toEqual(['/clear', 'What now?', 'And then?'])
   })
 
+  // Prevents: a message lost by a reload while the harness still lets go.
+  it.each(['accepted', 'refused'])(
+    'it is kept to be found: %s',
+    async (how) => {
+      const clear = later<boolean>()
+      await open(quiet({ clearSession: () => clear.promise }))
+      await say('/clear')
+      await say('What now?')
+      expect(kept).toEqual(['What now?'])
+      expect(editor()).toBe('')
+      if (how === 'accepted') await clear.answer(false)
+      else await clear.refuse('busy')
+      expect(kept).toEqual([])
+    },
+  )
+
+  // Prevents: a second `/clear` forgotten, and its message in the session of
+  // the first.
+  it('a second `/clear` starts one of its own, after that message', async () => {
+    const clear = later<boolean>()
+    const clearSession = vi.fn<Clear>(() => {
+      sent.push('/clear')
+      return clear.promise
+    })
+    await open(quiet({ clearSession }))
+    await say('/clear')
+    await say('What now?')
+    await say('/clear')
+    await say('And then?')
+    expect(sent).toEqual(['/clear'])
+    await clear.answer(false)
+    expect(sent).toEqual(['/clear', 'What now?', '/clear', 'And then?'])
+  })
+
   // Prevents: the second message going to the old session when it is refused.
   it('a second message comes back with the first', async () => {
     const clear = later<boolean>()
@@ -562,7 +629,7 @@ describe('between `/clear` and its message', () => {
     else await clear.refuse('busy')
     expect(sent).toEqual(how === 'accepted' ? ['What now?'] : [])
     expect(draft).toBe(how === 'accepted' ? '' : 'What now?')
-    expect(startsFreshSession('s-1')).toBe(how === 'refused')
+    expect(freshSessionState('s-1')).toBe(how === 'refused' ? 'armed' : null)
   })
 })
 
@@ -783,6 +850,32 @@ it('attaches a skill in full that only the old session had', async () => {
   expect(loaded()).toBeUndefined()
 })
 
+// Prevents: "nothing to summarize" with a Retry that can't help, for the person
+// who picks another agent right after `/clear`.
+it('another agent gets an empty chat when nothing was said since', async () => {
+  const onStartNewChat = vi.fn()
+  const line = {
+    id: 'line',
+    role: 'system' as const,
+    kind: 'compaction' as const,
+    cleared: true,
+    content: 'New session',
+    createdAt: 3,
+  }
+  const over = { messages: [...chat.messages, line] }
+  await open(quiet(), over, undefined, onStartNewChat)
+  await press('pick another agent')
+  expect(document.body.textContent).not.toContain('a summary of this one')
+  const start = [...document.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Start new chat',
+  )
+  await act(async () => start?.click())
+  await settle()
+  expect(onStartNewChat).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ text: '', agentProfile: { id: 'reviewer' } }),
+  )
+})
+
 describe('in a side chat', () => {
   const side = { since: 0, empty: null }
   const inOther = { harness: 'acp-codex' }
@@ -814,6 +907,11 @@ describe('in a side chat', () => {
     harnesses(true)
     await send('/clear')
     expect(banner()).not.toBeNull()
+    // Its composer is not on the page's focus bus.
+    await press('Keep the current session')
+    expect(document.activeElement).toBe(
+      host.querySelector('[contenteditable="true"]'),
+    )
   })
 
   // Prevents: a reason that names the wrong harness.
