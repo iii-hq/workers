@@ -4,6 +4,9 @@
 
 ### Changed
 
+- **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
+  where you put it, a picture as `Image #1`, `Image #2` in the order of the text. One tap on it opens
+  the picture. Before, all chips moved to a row above the words. The same after a reload and in a fork.
 - **Pictures reach the model in the order your sentence names them.** Each picture now goes right
   where its chip stands, and `Image #1` on a chip is the first picture in the text. Before, the
   pictures went after the text in the order you added them: paste one, put another in front of it,

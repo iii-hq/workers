@@ -27,8 +27,9 @@ export function pictureNames(
     .filter(isPicture)
     // Two without a place are equal, which a subtraction would make NaN.
     .sort((a, b) => (place(a) === place(b) ? 0 : place(a) - place(b)))
-    .forEach((a, index) => {
-      names.set(a.id, `Image #${index + 1}`)
+    .forEach(({ id }) => {
+      // A second place of the same picture keeps its name.
+      if (!names.has(id)) names.set(id, `Image #${names.size + 1}`)
     })
   return names
 }

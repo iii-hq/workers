@@ -25,6 +25,7 @@ describe('pictureNames', () => {
       chip('drawing', 2, 'image/svg+xml', 'drawing.svg'),
       chip('first', 5),
       chip('no place either'),
+      chip('first', 30),
     ])
     expect([...names]).toEqual([
       ['first', 'Image #1'],

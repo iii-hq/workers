@@ -33,6 +33,57 @@ const assistantMessage: AssistantMessage = {
   createdAt: 0,
 }
 
+describe('what a person attached', () => {
+  const picture = (id: string, offset?: number) => ({
+    id,
+    name: 'image.png',
+    size: 1,
+    type: 'image/png',
+    ...(offset === undefined ? {} : { offset }),
+  })
+  const draw = (
+    content: string,
+    attachments: UserMessage['attachments'],
+  ): HTMLElement => {
+    const body = document.createElement('div')
+    body.innerHTML = renderToStaticMarkup(
+      <Message
+        message={{ id: 'm', role: 'user', content, attachments, createdAt: 0 }}
+      />,
+    )
+    return body
+  }
+
+  it('stands in the sentence, and above it only without a place', () => {
+    const body = draw('make  look like ', [
+      picture('b', 16),
+      picture('a', 5),
+      picture('no place'),
+    ])
+    expect(body.querySelector('p')?.textContent?.trim()).toBe(
+      'make Image #1 look like Image #2',
+    )
+    expect(
+      body.querySelector('[data-user-attachments]')?.children,
+    ).toHaveLength(1)
+  })
+
+  it('stands above when the words have no room for it', () => {
+    const body = draw('look', [{ ...picture('a', 4), trailing: true }])
+    expect(body.querySelector('p')?.textContent).toBe('look')
+    expect(
+      body.querySelector('[data-user-attachments]')?.children,
+    ).toHaveLength(1)
+  })
+
+  it('stands alone when there are no words', () => {
+    const body = draw('', [picture('a', 0)])
+    expect(
+      body.querySelector('[data-user-attachments]')?.children,
+    ).toHaveLength(1)
+  })
+})
+
 describe('AssistantMessage', () => {
   it('shows the session agent profile name in the message header', () => {
     const html = renderToStaticMarkup(
