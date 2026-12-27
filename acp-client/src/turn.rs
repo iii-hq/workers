@@ -461,6 +461,7 @@ impl Turn {
             self.failure = Some(crate::report::Failure {
                 code: limits::NOT_HELD_CODE.to_string(),
                 retryable: true,
+                details: None,
             });
             return Err(Failure::Other(format!(
                 "Nothing would hold {} to this conversation's limits, so it didn't get the message. {why}",
