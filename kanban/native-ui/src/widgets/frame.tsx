@@ -145,9 +145,11 @@ export const badgeTone = (tone: Tone): Tone => (tone === 'attention' ? 'warning'
 export const briefly = ({ text }: Health, off: number | null): string =>
   off
     ? `${Math.abs(off)}d`
-    : text.includes('milestone')
-      ? 'No date'
-      : text.replace(/^(Done|Quiet) .*/, '$1').replace(' yet', '')
+    : text === 'No open milestone'
+      ? 'None open'
+      : text.includes('milestone')
+        ? 'No date'
+        : text.replace(/^(Done|Quiet) .*/, '$1').replace(' yet', '')
 
 /** What there is room for in one cell. */
 export const shortly = ({ text, short }: Health): string => short ?? text

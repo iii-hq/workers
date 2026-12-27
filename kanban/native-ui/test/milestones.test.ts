@@ -84,7 +84,24 @@ describe('lanes', () => {
     await host.drop('lane:ms:sa', 'ticket-66', 0, 'lane:ms:sp')
     await host.settle()
     expect(keysOf(host, 'ms:sp')).toContain('KAN-66')
-    expect(host.toasts.at(-1)?.text).toBe("KAN-66 hasn't changed. The engine didn't answer in time")
+    expect(host.toasts.at(-1)?.text).toBe("KAN-66 doesn't have the change yet. The engine didn't answer in time")
+  })
+
+  it('one that came with its milestones in another order is not called a failure', async () => {
+    const { host, fake, answers } = await open(byMilestone, {
+      change: (f) => f.get('KAN-66')?.milestone_ids.push('ga'),
+    })
+    answers.confirms.push(true)
+    fake.overrides['ticket::update'] = (p) => {
+      delete fake.overrides['ticket::update']
+      fake.answer('kanban::ticket::update', p)
+      fake.get('KAN-66')?.milestone_ids.reverse()
+      throw unanswered()
+    }
+    await host.drop('lane:ms:sa', 'ticket-66', 0, 'lane:ms:sp')
+    await host.settle()
+    expect(fake.get('KAN-66')?.milestone_ids).toHaveLength(2)
+    expect(host.toasts.at(-1)?.text).toBe('KAN-66 goes with Security audit')
   })
 
   it('a card dropped on another one leaves the first and joins it', async () => {

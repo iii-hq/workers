@@ -25,6 +25,7 @@ import {
   Text,
   TextField,
 } from '@iii-dev/native-ui'
+import type { Project } from '../api'
 import { personOf } from '../derived'
 import {
   activeCount,
@@ -130,11 +131,22 @@ export function FiltersPage() {
     ),
   )
   const labelOptions = () => (allLabelsShown() ? allLabelOptions() : allLabelOptions().slice(0, LABELS_SHOWN))
+  const projectOption = (p: Project) => ({ value: p.id, label: p.name, hue: projectHue(p.color) })
   const projectOptions = createMemo(() =>
     options('projects', [
       { value: '', label: 'No project' },
-      ...projects().map((p) => ({ value: p.id, label: p.name, hue: projectHue(p.color) })),
+      ...projects()
+        .filter((p) => !p.run)
+        .map(projectOption),
     ]),
+  )
+  const runOptions = createMemo(() =>
+    options(
+      'projects',
+      projects()
+        .filter((p) => p.run)
+        .map(projectOption),
+    ),
   )
   const releaseOptions = createMemo(() =>
     options('releases', [
@@ -280,6 +292,7 @@ export function FiltersPage() {
               </Button>
             </Show>
             {facet('Project', 'projects', projectOptions)}
+            {facet('Agent runs', 'projects', runOptions)}
             <Show when={milestones().length > 0}>{facet('Milestone', 'milestones', milestoneOptions)}</Show>
             {facet('Release', 'releases', releaseOptions)}
           </Column>

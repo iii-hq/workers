@@ -267,7 +267,7 @@ describe('pulse of one project', () => {
     doubt(false)
     answers.confirms.push(true)
     await press(host, 'let-agents')
-    expect(host.toasts.at(-1)?.text).toBe("It still has 4 agents. The engine didn't answer in time")
+    expect(host.toasts.at(-1)?.text).toBe("It has 4 agents now. The engine didn't answer in time")
     // The number that was tried is still there to be tried again.
     expect(host.prop('let-agents', 'text')).toBe('Let 5 agents work at once')
     doubt(true)
@@ -414,6 +414,36 @@ describe('pulse when there is little to say', () => {
       expect(host.findAll({ type: 'Spinner' })).toHaveLength(0)
       host.dispose()
     }
+  })
+
+  it('why a project could not be read goes with it: the next one is being read', async () => {
+    const fake = programme()
+    const { host, answers } = await open({ fake, storage: ONE })
+    fake.hold('overview::get')
+    const choose = async (name: string) => {
+      answers.menus.push(name)
+      await press(host, 'project')
+    }
+    // Only the project's own answers: what every project's says of it would be there at once.
+    await choose('Billing migration')
+    fake.waiting('overview::get').at(-1)?.reject(new HostError('timeout', 'timed out'))
+    await host.settle()
+    expect(host.findAll('pulse-error')).toHaveLength(1)
+    await choose('Search v2')
+    expect(host.findAll('pulse-error')).toHaveLength(0)
+    expect(host.findAll('pulse-loading')).toHaveLength(1)
+    fake.waiting('overview::get').at(-1)?.reject(new HostError('timeout', 'timed out'))
+    await host.settle()
+    expect(host.findAll('pulse-loading')).toHaveLength(0)
+    // Asked for again, it says that it is being read.
+    expect(host.prop('pulse-retry', 'loading')).toBe(false)
+    await press(host, 'pulse-retry')
+    expect(host.prop('pulse-retry', 'loading')).toBe(true)
+    const last = fake.waiting('overview::get').at(-1)
+    last?.resolve(fake.answer('kanban::overview::get', last.payload))
+    await host.settle()
+    expect(host.findAll('pulse-error')).toHaveLength(0)
+    expect(host.findAll('project-pulse')).toHaveLength(1)
   })
 
   it('a read that fails says why with Retry; later ones keep what is on screen', async () => {

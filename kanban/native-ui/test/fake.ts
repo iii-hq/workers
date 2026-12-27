@@ -1009,6 +1009,8 @@ export async function back(host: TestHost): Promise<void> {
 
 /** Opens a ticket from its card. */
 export async function openCard(host: TestHost, column: string, id: string): Promise<void> {
+  // On a phone the lanes beside the one on screen get their cards a moment later.
+  await host.tick(5)
   await host.itemPress(`lane:${column}`, id)
   await host.settle()
 }

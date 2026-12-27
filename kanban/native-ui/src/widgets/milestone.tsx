@@ -104,6 +104,7 @@ function MilestoneView() {
               box={w.box()}
               working={(own.answer() ?? all.answer())?.working ?? []}
               why={own.why()}
+              reads={own.answer()?.partial ?? !own.answer()}
             />
           )}
         </Show>
@@ -120,6 +121,7 @@ function Told(props: {
   box: { w: number; h: number }
   working: Overview['working']
   why: string | null
+  reads: boolean
 }) {
   const m = () => props.milestone
   const words = createMemo(() => milestoneSaid(m(), props.when))
@@ -168,15 +170,24 @@ function Told(props: {
           />
         </Show>
         <Show when={large()}>
-          <Pieces milestone={m()} hue={props.hue} working={props.working} why={props.why} />
+          <Pieces milestone={m()} hue={props.hue} working={props.working} why={props.why} reads={props.reads} />
         </Show>
       </Column>
     </Show>
   )
 }
 
-/** The tickets still open, what waits first, and since when somebody works on one. `why`: they couldn't be read. */
-function Pieces(props: { milestone: Milestone; hue: Hue; working: Overview['working']; why: string | null }) {
+/**
+ * The tickets still open, what waits first, and since when somebody works on one. `why`: they couldn't be read;
+ * `reads`: they are still on their way. The answer for its project leaves them out where they are too many for it.
+ */
+function Pieces(props: {
+  milestone: Milestone
+  hue: Hue
+  working: Overview['working']
+  why: string | null
+  reads: boolean
+}) {
   const left = () => props.milestone.counts.total - props.milestone.counts.done
   const rows = listOf(() => {
     const since = new Map(props.working.map((w) => [w.ticket.id, w.since]))
@@ -203,7 +214,7 @@ function Pieces(props: { milestone: Milestone; hue: Hue; working: Overview['work
           >
             <Say
               tag="no-list"
-              words={`${plural(left(), 'ticket')} left. ${props.why ? `Which ones can't be read now: ${props.why}` : 'Reading which ones'}`}
+              words={`${plural(left(), 'ticket')} left${props.why ? `. Which ones can't be read now: ${props.why}` : props.reads ? '. Reading which ones' : ''}`}
             />
           </Show>
         </Show>

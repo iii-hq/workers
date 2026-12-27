@@ -217,6 +217,28 @@ describe('releases and projects', () => {
     expect(titles).toEqual(['Webhooks v2', 'Agent runs', 'Fix the flaky test', 'Archived', 'Old site'])
   })
 
+  it('keeps them apart in the filters too', async () => {
+    const fake = sample()
+    const run = { id: 'dw', name: 'Fix the flaky test', color: null, lead: 'deepwork', archived_at: null }
+    fake.projects.splice(1, 0, run)
+    fake.add({ title: 'One step of it', status: 'todo', project_id: 'dw' })
+    const started = await start({ fake })
+    await openFilters(started)
+    const { host } = started
+    const said = host
+      .findAll({}, { within: host.find(onTop(host, 'filters-page')).id })
+      .flatMap((n) => (n.type === 'Text' || n.type === 'Chip' ? [String(n.props?.text ?? '')] : []))
+    const from = said.indexOf('Project')
+    expect(said.slice(from, from + 6)).toEqual([
+      'Project',
+      expect.stringMatching(/^No project /),
+      expect.stringMatching(/^Webhooks v2 /),
+      'Agent runs',
+      'Fix the flaky test 1',
+      expect.anything(),
+    ])
+  })
+
   it('counts one ticket as one', async () => {
     const fake = new FakeKanban()
     fake.add({ title: 'Alone', status: 'todo' })

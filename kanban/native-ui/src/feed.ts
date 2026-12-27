@@ -6,7 +6,7 @@
  * steps, each a VM turn of its own, so no step comes near the VM's deadline.
  */
 
-import { type createList, untrack } from '@iii-dev/native-ui'
+import { type createList, getOwner, iii, onCleanup, untrack } from '@iii-dev/native-ui'
 import type { TicketRow } from './rows'
 
 type Source = ReturnType<typeof createList<TicketRow>>
@@ -19,8 +19,21 @@ export const FIRST = 50
 export const CHUNK = 80
 /** The pause between steps (ms): each step is a turn of its own, and a touch can come in between. */
 export const FEED_PAUSE = 1
-/** `FIRST` divided between Lists of so many rows: a short one leaves its room to the longer ones. */
-export function firstOf(sizes: readonly number[], room = FIRST): number[] {
+/**
+ * `FIRST` divided between Lists of so many rows: a short one leaves its room to the longer ones, and the one on screen,
+ * where only one is (`seen`), takes what it needs before the others.
+ */
+export function firstOf(sizes: readonly number[], seen = -1, room = FIRST): number[] {
+  if (seen in sizes) {
+    const its = Math.min(sizes[seen], room)
+    const rest = firstOf(
+      sizes.map((size, i) => (i === seen ? 0 : size)),
+      -1,
+      room - its,
+    )
+    rest[seen] = its
+    return rest
+  }
   const shares = sizes.map(() => 0)
   const order = sizes.map((size, i) => ({ size, i })).sort((a, b) => a.size - b.size)
   order.forEach(({ size, i }, n) => {
@@ -82,7 +95,8 @@ export function moves(now: readonly string[], next: readonly string[]): [at: num
 
 /**
  * `feed(source, keys, rowAt, first)`: the source gets a row per key, each made when its step comes; `first`, how many
- * of them at once, is a part of `FIRST` where there are several Lists.
+ * of them at once, is a part of `FIRST` where there are several Lists. A row that can't be made is left out, and said:
+ * the others come. It stops with the page that made it.
  */
 export function createFeeder(): (
   source: Source,
@@ -92,29 +106,58 @@ export function createFeeder(): (
 ) => void {
   /** What each source still misses: makes at most so many rows, and says how many it made and if it has them all. */
   const waiting = new Map<Source, (most: number) => [made: number, all: boolean]>()
-  /** The next step is on its way. */
-  let turning = false
+  /** The next step, on its way. */
+  let next: ReturnType<typeof setTimeout> | undefined
 
   const turn = () => {
+    next = undefined
     let room = CHUNK
     for (const [source, go] of waiting) {
-      const [made, all] = go(room)
-      if (all) waiting.delete(source)
-      room -= made
+      try {
+        const [made, all] = go(room)
+        if (all) waiting.delete(source)
+        room -= made
+      } catch (err) {
+        // One List doesn't stop the others.
+        waiting.delete(source)
+        iii.reportError(err)
+      }
       if (room <= 0) break
     }
-    turning = waiting.size > 0
-    if (turning) setTimeout(turn, FEED_PAUSE)
+    later()
   }
+  const later = () => {
+    if (waiting.size && next === undefined) next = setTimeout(turn, FEED_PAUSE)
+  }
+  if (getOwner())
+    onCleanup(() => {
+      waiting.clear()
+      clearTimeout(next)
+    })
 
-  return (source, keys, rowAt, first = FIRST) => {
+  return function feed(source, all, rowAt, first = FIRST) {
     waiting.delete(source)
     const items = () => untrack(() => source.items())
+    /** The keys that have a row, and which row of the caller's each is once one was left out. */
+    let keys = all
+    let places: number[] | null = null
+    let said = false
+    /** The row of `keys[i]`, or null when it can't be made: then it isn't in `keys` any more. */
+    const make = (i: number): TicketRow | null => {
+      try {
+        return rowAt(places ? places[i] : i)
+      } catch (err) {
+        if (!said) iii.reportError(err)
+        said = true
+        places ??= all.map((_, at) => at)
+        places.splice(i, 1)
+        keys = keys.filter((_, at) => at !== i)
+        return null
+      }
+    }
 
-    // First the places: then the rows it has are the first ones of `keys`.
-    const now = items().map((row) => row.key)
-    const ops = moves(now, keys)
-    if (ops) {
+    /** The rows it has are the first ones of `keys`, each in its place; false: one of them can't be made. */
+    const place = (ops: readonly [at: number, out: boolean][]): boolean => {
       // One splice for what goes and what comes at one place, or near it.
       let at = 0
       let gone = 0
@@ -131,43 +174,70 @@ export function createFeeder(): (
           gone = 0
           come = []
         }
-        if (out) gone += 1
-        else come.push(rowAt(to))
+        const row = out ? null : make(to)
+        if (row) come.push(row)
+        else if (out) gone += 1
+        else return false
       }
       tell()
-    } else {
+      return true
+    }
+
+    // First the places.
+    let ops: ReturnType<typeof moves>
+    do {
+      ops = moves(
+        items().map((row) => row.key),
+        keys,
+      )
+    } while (ops && !place(ops))
+    if (!ops) {
+      const now = items()
       let same = 0
-      while (now[same] === keys[same]) same += 1
+      while (now[same]?.key === keys[same]) same += 1
       const rows: TicketRow[] = []
-      for (let i = same; i < keys.length && rows.length < first; i++) rows.push(rowAt(i))
+      while (same + rows.length < keys.length && rows.length < first) {
+        const row = make(same + rows.length)
+        if (row) rows.push(row)
+      }
       source.splice(same, now.length - same, ...rows)
     }
 
     // Then what each says, and the ones still missing.
     let i = 0
     const go = (most: number): [made: number, all: boolean] => {
-      const shown = items()
-      const end = Math.min(keys.length, i + LOOKS)
+      let shown = items()
+      const end = i + LOOKS
       let made = 0
-      while (i < end && made < most) {
+      while (i < Math.min(end, keys.length) && made < most) {
         const at = i
         const run: TicketRow[] = []
-        while (i < end && made < most) {
-          const row = rowAt(i)
-          if (row === shown[i]) break
+        while (i < Math.min(end, keys.length) && made < most) {
+          const key = keys[i]
+          const row = make(i)
+          if (!row) {
+            made += 1
+            // What it said before goes as well.
+            if (shown[i]?.key === key) {
+              source.splice(i, 1)
+              shown = items()
+            }
+            continue
+          }
+          if (row === shown[i]) {
+            if (!run.length) i += 1
+            break
+          }
           run.push(row)
           made += 1
           i += 1
         }
         if (run.length) source.splice(at, Math.min(run.length, Math.max(0, shown.length - at)), ...run)
-        else i += 1
       }
       return [made, i >= keys.length]
     }
     if (go(ops ? first : 0)[1]) return
     waiting.set(source, go)
-    if (turning) return
-    turning = true
-    setTimeout(turn, FEED_PAUSE)
+    later()
   }
 }

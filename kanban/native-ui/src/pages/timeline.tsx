@@ -671,6 +671,7 @@ function Over(props: { over: readonly Next[]; open: boolean; onOpen: () => void 
                 tone="default"
                 weight={1}
                 maxLines={1}
+                padding={[8, 0]}
                 onPress={() => openMilestone(n.project.id, n.milestone.id)}
               >
                 {n.milestone.name}

@@ -198,6 +198,13 @@ describe('how far it is', () => {
       },
     )
     expect(rows('lines')).toHaveLength(4)
+    host.dispose()
+    const over = programme((o) => {
+      Object.assign(o.projects[0].state, { code: 'none', why: 'no_open_milestone' })
+      Object.assign(o.projects[0], { off_days: null, lands: null })
+    })
+    await widget('far', 'M', {}, { fake: over })
+    expect(rows('lines')[0]).toMatchObject({ name: 'Webhooks v2', text: 'None open' })
   })
 
   it('has a ring for each in the large one, and says how many more there are', async () => {
@@ -365,10 +372,11 @@ describe('a milestone', () => {
       })
     const fake = hollow()
     const { overview } = fake
-    let own: 'hangs' | 'fails' = 'hangs'
+    let own: 'hangs' | 'fails' | 'comes' = 'hangs'
     fake.overview = (p) => {
       if (!p.project) return overview?.(p)
       if (own === 'fails') throw new HostError('timeout', 'timed out')
+      if (own === 'comes') return overview?.(p)
       return new Promise(() => {})
     }
     await widget('milestone', 'L', { milestone: 'sp' }, { fake })
@@ -379,6 +387,11 @@ describe('a milestone', () => {
     await widget('milestone', 'L', { milestone: 'sp' }, { fake })
     expect(host.findAll('all-done')).toHaveLength(0)
     expect(text('no-list')).toBe("5 tickets left. Which ones can't be read now: The engine didn't answer in time")
+    host.dispose()
+    // They don't fit in the project's own answer either: nothing more is on its way.
+    own = 'comes'
+    await widget('milestone', 'L', { milestone: 'sp' }, { fake })
+    expect(text('no-list')).toBe('5 tickets left')
   })
 
   it('says in one cell that some are open again', async () => {

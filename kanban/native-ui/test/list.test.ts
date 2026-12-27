@@ -18,6 +18,7 @@ import {
   T,
   TONE,
   topCard,
+  unanswered,
 } from './fake'
 
 const WIDE = { windowClass: 'wide', width: 1320, platform: 'macos' } as const
@@ -355,6 +356,29 @@ describe('the list when things are not as usual', () => {
     expect(host.findAll('list-loading')).toHaveLength(0)
     expect(listed(host).filter((k) => k.startsWith('KAN-'))).toHaveLength(70)
   })
+
+  it.each([false, true])(
+    'a read that failed is said, with nothing turning under it (overtaken: %s)',
+    async (overtaken) => {
+      const fake = new FakeKanban()
+      // Of the first rows of a column none is open: the list has nothing to show without the rest.
+      for (let i = 0; i < 70; i++) fake.add({ title: `Ticket ${i}`, status: 'done' })
+      const { host } = await start({ fake })
+      fake.hold('board::get')
+      await host.select('views', 3)
+      expect(host.findAll('list-loading')).toHaveLength(1)
+      if (overtaken) {
+        // The projects changed: the board is read again, and that read is the one that counts.
+        await fake.announce('plan.updated')
+        await host.tick(1_500)
+      }
+      fake.waiting('board::get').at(-1)?.reject(unanswered())
+      await host.settle()
+      expect(host.findAll('board-error')).toHaveLength(1)
+      expect(host.findAll('list-loading')).toHaveLength(0)
+      expect(host.findAll('list-empty')).toHaveLength(0)
+    },
+  )
 
   it('everything done: it says so, and shows every ticket by a touch', async () => {
     const fake = new FakeKanban()

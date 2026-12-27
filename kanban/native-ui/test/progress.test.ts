@@ -213,12 +213,71 @@ describe('what done means', () => {
     await host.type(onTop(host, { type: 'TextField' }), `${said.slice(0, 3).join('\n')}\nMine`)
     await host.press(onTop(host, { type: 'Button', kind: 'primary' }))
     await host.settle()
+    expect(host.requests.filter((r) => r.method === 'confirm')).toHaveLength(0)
     expect(callsOf(host, 'ticket::update').at(-1)?.criteria).toEqual([
       ...said.slice(0, 3),
       'Mine',
       'Both keys are in the log',
     ])
     expect(kindOf(host, 'isPoint').map((p) => p.proof)).toEqual(['4 tests', '', '', '', '2 tests'])
+  })
+
+  /** What done means is opened to be written, `words` are put there and saved; answers with what was there. */
+  const writes = async (host: TestHost, words?: string) => {
+    if (topCard(host)?.name !== 'text') {
+      await host.itemEmit('conversation', kindOf(host, 'canEdit')[0].key, 'edit-means', 'press', [])
+      await host.settle()
+    }
+    const field = onTop(host, { type: 'TextField' })
+    const had = host.prop(field, 'value')
+    if (words !== undefined) await host.type(field, words)
+    await host.press(onTop(host, { type: 'Button', kind: 'primary' }))
+    await host.settle()
+    return had
+  }
+
+  it('one with a proof that is taken out, or put in other words, asks first', async () => {
+    const { host, answers } = await openTicket()
+    const rest = 'The old key stops after its time\nThe page says which key is used\nIt is in the docs'
+    const other = `No delivery is lost, ever\n${rest}`
+    answers.confirms.push(false)
+    await writes(host, other)
+    expect(host.requests.filter((r) => r.method === 'confirm').at(-1)?.args).toMatchObject({
+      title: 'Take it back?',
+      message: "No delivery is lost while a key changes. It isn't met any more, and its proof goes: 4 tests.",
+    })
+    expect(callsOf(host, 'ticket::update')).toEqual([])
+    // Not that: what was written is still there.
+    answers.confirms.push(true)
+    expect(await writes(host)).toBe(other)
+    expect(callsOf(host, 'ticket::update').at(-1)?.criteria).toEqual(other.split('\n'))
+    // One the person said was met has no proof to lose.
+    await writes(host, 'It is in the docs')
+    expect(host.requests.filter((r) => r.method === 'confirm')).toHaveLength(2)
+    expect(kindOf(host, 'isPoint')).toHaveLength(1)
+  })
+
+  it('isn’t saved over what can’t be read: the words are there on the next try', async () => {
+    const { host, fake } = await openTicket()
+    const said = (fake.get('KAN-62') as Payload).criteria.map((c: Payload) => c.text).join('\n')
+    fake.overrides['ticket::get'] = () => {
+      throw unanswered()
+    }
+    await writes(host, `${said}\nMine`)
+    expect(callsOf(host, 'ticket::update')).toEqual([])
+    expect(topCard(host)?.name).toBe('ticket')
+    expect(host.toasts.at(-1)).toMatchObject({ kind: 'error', text: expect.stringContaining('Your words are kept') })
+    delete fake.overrides['ticket::get']
+    // Somebody added one meanwhile: it stays, as it would have then.
+    fake.answer('kanban::ticket::update', {
+      id: 'KAN-62',
+      criteria: [...said.split('\n'), 'Theirs'],
+      actor: 'tech-lead',
+    })
+    expect(await writes(host)).toBe(`${said}\nMine`)
+    const saved = callsOf(host, 'ticket::update').at(-1)?.criteria as string[]
+    expect([...saved].sort()).toEqual([...said.split('\n'), 'Mine', 'Theirs'].sort())
+    expect(await writes(host)).toBe(saved.join('\n'))
   })
 
   it('what an agent does while it is open is seen: a point met, a step done', async () => {
@@ -338,10 +397,22 @@ describe('ready for you', () => {
       (t) => Object.assign(t, { criteria: { met: 5, total: 6 } }),
       "KAN-61 isn't ready any more, 5 of 6 is met now",
     ],
+    [
+      'somebody went to work on it',
+      (t) => Object.assign(t, { at_work: 'backend-engineer' }),
+      "KAN-61 isn't ready any more, Backend Engineer is working on it",
+    ],
   ])('approved after %s, nothing changes and it says what did', async (_, change, why) => {
     const { host, fake } = await openTicket('KAN-61', programme(), WIDE)
     // No event said it here.
-    change(fake.get('KAN-61') as Payload)
+    const t = fake.get('KAN-61') as Payload
+    change(t)
+    const { overview } = fake
+    if (t.at_work)
+      fake.overview = (p) => {
+        const o = overview?.(p) as Payload
+        return { ...o, working: [{ ...o.working[0], who: t.at_work, ticket: { ...o.working[0].ticket, id: t.id } }] }
+      }
     await host.press(onTop(host, 'approve'))
     await host.settle()
     expect(callsOf(host, 'ticket::move')).toEqual([])

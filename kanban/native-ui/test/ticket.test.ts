@@ -529,6 +529,41 @@ describe('editing', () => {
     expect(topCard(host)?.name).toBe('ticket')
   })
 
+  it('what it says now can’t be read: nothing is written, and the words are there on the next try', async () => {
+    const started = await openReview()
+    const { host, fake } = started
+    await host.press('title')
+    await host.type(onTop(host, 'text-field'), 'Search index v2')
+    fake.overrides['ticket::get'] = () => {
+      throw unanswered()
+    }
+    await host.press(onTop(host, 'text-save'))
+    await host.settle()
+    expect(callsOf(host, 'ticket::update')).toEqual([])
+    expect(host.toasts.at(-1)?.text).toBe(
+      "Nothing was saved: it couldn't be checked whether it changed meanwhile. Your words are kept for the next try. The engine didn't answer in time",
+    )
+    delete fake.overrides['ticket::get']
+    await host.press('title')
+    expect(host.prop(onTop(host, 'text-field'), 'value')).toBe('Search index v2')
+    await host.press(onTop(host, 'text-save'))
+    await host.settle()
+    expect(callsOf(host, 'ticket::update').at(-1)).toMatchObject({ title: 'Search index v2' })
+    // Saved, or closed without saving, they aren't kept any more.
+    await host.press('title')
+    await host.type(onTop(host, 'text-field'), 'Something else')
+    fake.overrides['ticket::update'] = () => {
+      throw new Error('the board is locked')
+    }
+    await host.press(onTop(host, 'text-save'))
+    await host.settle()
+    await host.press('title')
+    expect(host.prop(onTop(host, 'text-field'), 'value')).toBe('Something else')
+    await host.back()
+    await host.press('title')
+    expect(host.prop(onTop(host, 'text-field'), 'value')).toBe('Search index v2')
+  })
+
   it('edits the title by tapping it; an unchanged or blank title writes nothing', async () => {
     const { host } = await openReview()
     await host.press('title')
@@ -896,6 +931,7 @@ describe('links in Markdown', () => {
     fake.deaf = true
     fake.answer('kanban::ticket::move', { id: 'KAN-60', status: 'done' })
     fake.deaf = false
+    await host.tick(5)
     await host.itemPress('lane:in_review', 't61')
     await host.settle()
     expect(itemOf(host, '@l:t60')).toMatchObject({ stage: 'Done' })

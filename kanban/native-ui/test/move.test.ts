@@ -110,7 +110,10 @@ describe('drag and drop', () => {
     await host.drop('lane:in_progress', 't1', 0, 'lane:todo')
     await host.tick(30_000)
     await host.settle()
-    expect(host.toasts.at(-1)).toEqual({ text: "KAN-1 hasn't moved. The engine didn't answer in time", kind: 'error' })
+    expect(host.toasts.at(-1)).toEqual({
+      text: "KAN-1 is in To do now. The engine didn't answer in time",
+      kind: 'error',
+    })
     expect(keysOf(host, 'todo')).toEqual(['KAN-1', 'KAN-2', 'KAN-3', 'KAN-4', 'KAN-5'])
   })
 

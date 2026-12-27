@@ -79,6 +79,7 @@ import {
   complete,
   filters,
   load,
+  loadError,
   matchContext,
   milestones,
   now,
@@ -336,7 +337,15 @@ export function ListView() {
     })
 
   const empty = (
-    <Show when={complete() && !readingAll()} fallback={<Loading tag="list-loading" />}>
+    <Show
+      when={complete() && !readingAll()}
+      fallback={
+        // Why it isn't all here is said over it.
+        <Show when={readingAll() || !loadError()}>
+          <Loading tag="list-loading" />
+        </Show>
+      }
+    >
       <Blank
         tag="list-empty"
         icon={show() === 'waits' ? 'hand' : 'circle-check'}

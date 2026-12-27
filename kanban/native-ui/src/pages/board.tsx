@@ -177,6 +177,7 @@ function Strip() {
                   testTag="for-you"
                   role="strong"
                   tone="attention"
+                  padding={[8, 0, 4, 0]}
                   onPress={goThrough}
                 >{`${forYou().length} for you`}</Text>
                 <Text testTag="go-through" role="small" tone="secondary" padding={[2, 0, 10, 0]} onPress={goThrough}>
@@ -282,7 +283,10 @@ function Columns(props: { lanes: readonly Lane[] }) {
     const base = rowBase()
     const ctx = { ...rowContext(), acts: !isWide() }
     const elsewhere = grouping() !== 'state'
-    const first = firstOf(props.lanes.map((l) => laneRows(l.id).length))
+    const first = firstOf(
+      props.lanes.map((l) => laneRows(l.id).length),
+      isWide() ? undefined : untrack(index),
+    )
     props.lanes.forEach(({ id }, n) => {
       const rows = laneRows(id)
       const rowOf = cacheOf(id)
@@ -431,7 +435,7 @@ const allDone = () => {
 
 function EmptyLane(props: { lane: Lane }) {
   return (
-    <Show when={loaded() && !readingAll()} fallback={<Spinner padding={24} />}>
+    <Show when={loaded() && !readingAll() && !laneRows(props.lane.id).length} fallback={<Spinner padding={24} />}>
       <Show
         when={!isWide()}
         fallback={

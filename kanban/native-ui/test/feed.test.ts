@@ -1,6 +1,7 @@
 /** What a List is told when its tickets change: a few rows for a small change, steps for a big one. */
+import { createRoot, iii } from '@iii-dev/native-ui'
 import { decodeMessage } from '@iii-dev/native-ui/testing'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createFeeder, firstOf, moves } from '../src/feed'
 import { cards, FakeKanban, keysOf, start } from './fake'
 
@@ -112,6 +113,71 @@ describe('a big board', () => {
     expect(firstOf([3, 40, 2])).toEqual([3, 40, 2])
     expect(firstOf([1, 201, 0, 201, 5])).toEqual([1, 22, 0, 22, 5])
     expect(firstOf([])).toEqual([])
+    // Of the lanes of a phone one is seen: it has what it needs, and the others what that leaves.
+    expect(firstOf([9, 201, 30, 201], 1)).toEqual([0, 50, 0, 0])
+    expect(firstOf([9, 20, 30, 201], 1)).toEqual([9, 20, 10, 11])
+  })
+
+  it('on a phone the lane on screen begins with the first rows whole', async () => {
+    const fake = new FakeKanban()
+    for (const status of ['backlog', 'todo', 'in_progress', 'in_review', 'done'])
+      for (let i = 0; i < 60; i++) fake.add({ title: `${status} ${i}`, status })
+    const { host } = await start({ fake, storage: { lane: 'todo' } })
+    expect(sent(host, 0).find((n) => n > 0)).toBe(50)
+    await host.tick(50)
+    expect(cards(host, 'done')).not.toHaveLength(0)
+  })
+
+  /** A List's rows as a feeder is told to make them; the ones of `bad` can't be. */
+  const list = (bad: ReadonlySet<string>, now: string[] = []) => {
+    const rows = now.map((key) => ({ key, old: true }) as { key: string; old?: boolean })
+    const source = { items: () => rows, splice: (...a: Parameters<typeof rows.splice>) => rows.splice(...a) }
+    const make = (keys: readonly string[]) => (i: number) => {
+      if (bad.has(keys[i])) throw new Error(`no row for ${keys[i]}`)
+      return { key: keys[i] } as never
+    }
+    return { rows, source: source as never, make }
+  }
+  const later = () => new Promise((done) => setTimeout(done, 60))
+
+  it('a row that can’t be made is left out and said, and the others come', async () => {
+    const said = vi.spyOn(iii, 'reportError').mockImplementation(() => {})
+    const all = abc(300)
+    for (const [at, now] of [
+      // In the first step, in a later one, and one that was there before.
+      [['k0', 'k3'], []],
+      [['k120', 'k121', 'k299'], []],
+      [['k5', 'k120'], all],
+      [['k7'], all.filter((k) => k !== 'k7')],
+    ] as [string[], string[]][]) {
+      said.mockClear()
+      const bad = new Set(at)
+      const [one, two] = [list(bad, now), list(new Set())]
+      const feed = createFeeder()
+      feed(one.source, all, one.make(all))
+      feed(two.source, all, two.make(all))
+      await later()
+      expect(one.rows.map((r) => r.key)).toEqual(all.filter((k) => !bad.has(k)))
+      // Each says what it says now.
+      expect(one.rows.some((r) => r.old)).toBe(false)
+      expect(two.rows).toHaveLength(300)
+      expect(said).toHaveBeenCalledTimes(1)
+    }
+    said.mockRestore()
+  })
+
+  it('stops with the page that made it', async () => {
+    const all = abc(300)
+    const { rows, source, make } = list(new Set())
+    const feed = createRoot((gone) => {
+      const feed = createFeeder()
+      feed(source, all, make(all))
+      gone()
+      return feed
+    })
+    await later()
+    expect(rows).toHaveLength(50)
+    expect(feed).toBeTypeOf('function')
   })
 
   it('what goes from one place is one change, and many places close together are one too', () => {
