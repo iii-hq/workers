@@ -5,7 +5,7 @@ use crate::functions::types::{
 use crate::jobs::{self, JobStatus};
 
 pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
-    // A job that still waits for its secret has no record yet. Looked for
+    // A job that is about to start has no record yet. Looked for
     // first: it can only move on into the registry, not back.
     if let Some(killed) = jobs::stop_waiting(&req.job_id).await {
         let reason = if killed {

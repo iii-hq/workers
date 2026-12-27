@@ -160,6 +160,15 @@ impl SecretEnv {
                 identity,
             });
         }
+        #[cfg(target_os = "linux")]
+        if crash_service_gets_dumps() {
+            return refuse(
+                "secret_env can't be used by this worker: its hard limit for core dumps is 0, \
+                 and then Linux hands a crashed program, with its environment, to the system's \
+                 crash service. Start the worker with a hard limit of 1 or more."
+                    .into(),
+            );
+        }
         Ok(Some(Self(wanted)))
     }
 
@@ -301,11 +310,11 @@ impl SecretValues {
 #[cfg(unix)]
 fn no_core_dump(command: &mut Command) {
     // Linux hands dumps to a crash service whatever the limit is, except for a
-    // limit of 1, which is too small for a file as well. Where the hard limit is 0
-    // already it can't be 1, so the program's memory is kept out of any dump too.
+    // limit of 1, which is too small for a file as well. [`SecretEnv::check`]
+    // refuses the call where that is out of reach.
     let size: libc::rlim_t = if cfg!(target_os = "linux") { 1 } else { 0 };
-    // SAFETY: the hook runs in the forked child before exec and only makes
-    // plain system calls on data of its own.
+    // SAFETY: the hook runs in the forked child before exec and only makes two
+    // plain system calls on a struct of its own.
     unsafe {
         command.pre_exec(move || {
             let mut limit = libc::rlimit {
@@ -321,34 +330,38 @@ fn no_core_dump(command: &mut Command) {
             if libc::setrlimit(libc::RLIMIT_CORE, &limit) == -1 {
                 return Err(std::io::Error::last_os_error());
             }
-            #[cfg(target_os = "linux")]
-            if !no_memory_in_dumps() && limit.rlim_max != size {
-                return Err(std::io::Error::from_raw_os_error(libc::EPERM));
-            }
             Ok(())
         });
     }
 }
 
-/// Leaves every mapping out of this process's core dumps, and of those of the
-/// program it becomes.
-///
-/// # Safety
-/// Only system calls, so it may run between fork and exec.
+/// Whether a crash of a program started here would reach a crash service: Linux
+/// hands a dump to a program or a socket for any limit but 1, and the service can
+/// read the environment as well. A hard limit of 0 can't become 1 again, unless
+/// this worker may raise it, which this then does.
 #[cfg(target_os = "linux")]
-unsafe fn no_memory_in_dumps() -> bool {
-    unsafe {
-        let filter = libc::open(
-            c"/proc/self/coredump_filter".as_ptr(),
-            libc::O_WRONLY | libc::O_CLOEXEC,
-        );
-        if filter == -1 {
-            return false;
-        }
-        let written = libc::write(filter, c"0".as_ptr().cast(), 1);
-        libc::close(filter);
-        written == 1
+fn crash_service_gets_dumps() -> bool {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: plain system calls on a struct of its own.
+    if unsafe { libc::getrlimit(libc::RLIMIT_CORE, &mut limit) } == -1 {
+        return true;
     }
+    let pattern = std::fs::read_to_string("/proc/sys/kernel/core_pattern").ok();
+    if !gets_dumps(limit.rlim_max, pattern.as_deref()) {
+        return false;
+    }
+    limit.rlim_max = 1;
+    unsafe { libc::setrlimit(libc::RLIMIT_CORE, &limit) == -1 }
+}
+
+/// [`crash_service_gets_dumps`] for a hard limit and the system's core pattern,
+/// `None` where it can't be read.
+#[cfg(target_os = "linux")]
+fn gets_dumps(hard: libc::rlim_t, pattern: Option<&str>) -> bool {
+    hard == 0 && pattern.is_none_or(|pattern| pattern.starts_with(['|', '@']))
 }
 
 /// The names only.
@@ -406,6 +419,22 @@ mod tests {
                 "var": "NPM_TOKEN",
             })
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_crash_service_gets_no_program_with_a_secret() {
+        for (hard, pattern, gets) in [
+            (0, Some("|/usr/lib/systemd/systemd-coredump %P"), true),
+            (0, Some("@/run/coredump.socket"), true),
+            (0, None, true),
+            // A file is never written with a limit of 0.
+            (0, Some("core.%p"), false),
+            (1, Some("|/usr/lib/systemd/systemd-coredump %P"), false),
+            (libc::RLIM_INFINITY, None, false),
+        ] {
+            assert_eq!(gets_dumps(hard, pattern), gets, "{hard} {pattern:?}");
+        }
     }
 
     #[test]

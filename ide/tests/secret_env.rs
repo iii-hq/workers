@@ -347,7 +347,7 @@ async fn a_job_stopped_while_its_secret_is_read_does_not_start() {
             })
         };
         let secrets = Held::default();
-        let (started, ()) = tokio::join!(start(&secrets, request.clone()), async {
+        let stopping = async {
             secrets.asked.notified().await;
             assert!(stop(&["made-up-other"]).await.killed.is_empty());
             if by_session {
@@ -360,7 +360,11 @@ async fn a_job_stopped_while_its_secret_is_read_does_not_start() {
                 assert_eq!(stopped.reason.as_deref(), Some("stopped before it started"));
             }
             secrets.go_on.notify_one();
-        });
+        };
+        let both = async { tokio::join!(start(&secrets, request.clone()), stopping) };
+        let (started, ()) = tokio::time::timeout(Duration::from_secs(10), both)
+            .await
+            .expect("nothing is read after the stop");
         let answer = started.unwrap_err();
         assert!(answer.contains("stopped before the command"), "{answer}");
         assert!(answer.contains("used up"), "{answer}");
@@ -664,17 +668,6 @@ async fn a_saved_secret_is_not_taken_for_one_of_one_use() {
         "{error}"
     );
     assert!(!marker.exists());
-}
-
-/// Where the limit can't be set to what keeps a crash service away.
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn a_dump_that_is_made_all_the_same_holds_no_memory() {
-    let secrets = Secrets::new(&[(ONCE, Ok(VALUE))]);
-    let out = run(&secrets, script("cat /proc/self/coredump_filter"))
-        .await
-        .unwrap();
-    assert_eq!(out.stdout.trim_start_matches('0'), "\n");
 }
 
 #[tokio::test]
