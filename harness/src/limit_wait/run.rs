@@ -2,10 +2,14 @@
 //!
 //! It sleeps until the first of them is due, or, with none waiting, until a
 //! record changes. The clock on the wall counts: it looks at it at least once
-//! a minute, so a computer that slept, or whose clock was set, is noticed.
+//! a minute, so a computer that slept, or whose clock was set, is noticed. What
+//! holds a due chat back wakes it when it is gone ([`super::LimitWaits::look_again`]);
+//! what tells nobody, like a conversation taken out of the archive, is looked
+//! at again every minute.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use serde_json::{Map, Value};
@@ -39,16 +43,24 @@ enum Look {
     Started,
     /// It does not wait any more, or not for now: its record says so.
     Settled,
-    /// Something holds it that passes: look again in a minute.
+    /// Something holds it that passes: look again in a minute, or once told.
     Later,
 }
 
 /// For the life of the worker, from when the harness is ready.
 pub async fn run(deps: Arc<Deps>) {
+    let waits = &deps.limit_waits;
     let mut later = HashMap::new();
     loop {
+        if waits.freed.swap(false, Ordering::SeqCst) {
+            later.clear();
+        }
         let next = pass(&deps, &mut later).await;
-        sleep_until(&deps.limit_waits.changed, next, AgentMessage::now_ms).await;
+        // Before `holds` said so nobody woke the loop.
+        if waits.holds.load(Ordering::SeqCst) && waits.freed.load(Ordering::SeqCst) {
+            continue;
+        }
+        sleep_until(&waits.changed, next, AgentMessage::now_ms).await;
     }
 }
 
@@ -83,6 +95,8 @@ pub(super) async fn pass(deps: &Deps, later: &mut HashMap<String, Instant>) -> O
         Ok(waits) => waits,
         Err(error) => {
             tracing::warn!(%error, "could not read the chats that wait for a usage limit");
+            // Any of them may be due, once the store is back.
+            deps.limit_waits.holds.store(true, Ordering::SeqCst);
             return Some(now + LOOK_AGAIN_MS);
         }
     };
@@ -115,6 +129,8 @@ pub(super) async fn pass(deps: &Deps, later: &mut HashMap<String, Instant>) -> O
             next = Some(next.map_or(at, |next| next.min(at)));
         }
     }
+    let holds = !later.is_empty();
+    deps.limit_waits.holds.store(holds, Ordering::SeqCst);
     next
 }
 

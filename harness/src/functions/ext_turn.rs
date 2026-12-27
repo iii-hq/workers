@@ -2529,14 +2529,17 @@ pub(crate) async fn stop_within(
         // It may wait for its usage limit. Under the lock, so a turn that was
         // just ending has noted that by now.
         let turn_id = req.turn_id.as_deref();
-        Box::pin(crate::limit_wait::stopped(deps, session_id, turn_id)).await;
+        Box::pin(crate::limit_wait::stopped(deps, session_id, turn_id)).await?;
         return answer(false);
     };
     // Again: the turn may only have started during the wait.
     note();
     // It may be a try of a usage limit. The wait ends with it, as in iii's loop:
     // what the person writes from now on is not held for that limit.
-    Box::pin(crate::limit_wait::stopped(deps, session_id, None)).await;
+    // Should that fail, the turn is stopped all the same: its end ends the wait too.
+    if let Err(error) = Box::pin(crate::limit_wait::stopped(deps, session_id, None)).await {
+        tracing::warn!(session_id, %error, "could not end the wait for the usage limit of a stopped foreign turn");
+    }
     // Before the turn hears of it. The person wants it to stop, whatever becomes of
     // the queue.
     if let Err(error) = crate::held_queue::hold_all(deps, session_id, asked_at).await {

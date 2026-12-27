@@ -33,6 +33,8 @@ pub(crate) struct Data {
     pub(crate) metadata: Value,
     /// A compare-and-set of the foreign turn record answers an error.
     pub(crate) fail_record_swap: bool,
+    /// Writing a chat's wait for its usage limit fails.
+    pub(crate) fail_limit_swap: bool,
     /// `session::append` answers an error.
     pub(crate) fail_append: bool,
     /// Only the entry with this id cannot be appended.
@@ -165,6 +167,11 @@ impl Data {
                 .filter(|(s, _)| s == scope)
                 .map(|(_, key)| key)
                 .collect::<Vec<_>>() })),
+            "harness::state::compare-and-set"
+                if self.fail_limit_swap && scope == crate::limit_wait::SCOPE =>
+            {
+                Err("state unavailable".into())
+            }
             "harness::state::compare-and-set" if self.fail_record_swap && scope == SCOPE => {
                 Err("state unavailable".into())
             }

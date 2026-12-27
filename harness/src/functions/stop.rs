@@ -83,6 +83,7 @@ pub(crate) async fn handle_at(
     // Signal all descendants before waiting for a single busy session lock. A failed read
     // must not return early: the dropped reports' parents still need `close_parked`.
     let mut errors = Vec::new();
+    let mut waits_left = std::collections::BTreeMap::new();
     let mut stopping = false;
     let mut asked = Vec::with_capacity(tree.sessions.len());
     for node in &tree.sessions {
@@ -90,7 +91,11 @@ pub(crate) async fn handle_at(
         deps.cancels.note_stop(&node.session_id, asked_at);
         // One that waits for its usage limit has no turn to stop. After the
         // note: a turn that is just ending into such a wait reads it.
-        Box::pin(crate::limit_wait::stopped(deps, &node.session_id, None)).await;
+        if let Err(error) = Box::pin(crate::limit_wait::stopped(deps, &node.session_id, None)).await
+        {
+            let error = format!("could not end the wait for the usage limit: {error}");
+            waits_left.insert(node.session_id.clone(), error);
+        }
         let read =
             crate::state::get_turn_unhydrated(&deps.iii, &node.session_id, cfg.session_timeout_ms)
                 .await;
@@ -129,6 +134,8 @@ pub(crate) async fn handle_at(
             match super::ext_turn::stop(deps, &foreign, noted_at).await {
                 Ok(Some(answer)) => {
                     stopping |= answer.stopping;
+                    // It ended the wait too, under the lock.
+                    waits_left.remove(&node.session_id);
                     continue;
                 }
                 Ok(None) => {}
@@ -176,6 +183,7 @@ pub(crate) async fn handle_at(
         crate::child_report::close_parked(deps, session_id, reports).await;
     }
     kill_session_jobs(deps, session_ids).await;
+    errors.extend(waits_left.into_values());
     if !errors.is_empty() {
         return Err(HarnessError::Dependency(errors.join("; ")));
     }

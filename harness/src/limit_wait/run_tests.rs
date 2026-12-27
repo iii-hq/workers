@@ -123,6 +123,36 @@ async fn an_archived_chat_or_one_with_an_open_card_starts_after_that() {
     assert_eq!(stack.calls(TURN).len(), 2);
 }
 
+// Prevents: a chat that stands for another minute after its question was answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_card_wakes_the_chat_it_held() {
+    let stack = agent().await;
+    let turn = hit(&stack).await;
+    let ask = json!({ "questions": [{ "header": "Builds", "question": "How?",
+        "options": [{ "label": "Isolate" }, { "label": "Allow-list" }] }] });
+    let ask = serde_json::from_value(ask).unwrap();
+    crate::ask_store::accept(&stack.deps, "s1", &turn, "q1", &ask)
+        .await
+        .unwrap();
+    came(&stack, "s1", 0).await;
+    let until = async |what: &str, is: &dyn Fn() -> bool| {
+        let seen = async {
+            while !is() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let seen = tokio::time::timeout(Duration::from_secs(20), seen).await;
+        seen.unwrap_or_else(|_| panic!("{what}"));
+    };
+    let looping = tokio::spawn(run(Arc::new(stack.deps.clone())));
+    let holds = stack.deps.limit_waits.holds.clone();
+    until("the card holds it", &|| holds.load(Ordering::SeqCst)).await;
+    assert_eq!(stack.calls(TURN).len(), 1);
+    crate::ask_store::purge(&stack.deps, "s1").await.unwrap();
+    until("it starts at once", &|| stack.calls(TURN).len() == 2).await;
+    looping.abort();
+}
+
 // Prevents: a chat that starts days later out of nowhere, or although the
 // setting is off.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

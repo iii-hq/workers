@@ -133,13 +133,16 @@ pub async fn dont_wait(
 /// `harness::stop` on the chat, or on one above it, is the same. The caller
 /// makes sure that no turn is just ending into a wait this would miss. One that
 /// names a turn (`turn_id`) means this wait only when that turn failed into it.
-pub(crate) async fn stopped(deps: &Deps, session_id: &str, turn_id: Option<&str>) {
-    if !deps.limit_waits.has(session_id) {
-        return;
+/// An error: the chat still waits, and would start by itself.
+pub(crate) async fn stopped(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: Option<&str>,
+) -> Result<(), HarnessError> {
+    if deps.limit_waits.has(session_id) {
+        refuse_wait(deps, session_id, turn_id).await?;
     }
-    if let Err(error) = refuse_wait(deps, session_id, turn_id).await {
-        tracing::warn!(session_id, %error, "could not stop a chat's wait for its usage limit");
-    }
+    Ok(())
 }
 
 async fn refuse_wait(

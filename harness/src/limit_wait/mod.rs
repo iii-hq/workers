@@ -23,6 +23,7 @@ mod store;
 mod turns;
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use schemars::JsonSchema;
@@ -209,12 +210,26 @@ pub struct LimitWaits {
     /// compare-and-set, or when it is due.
     known: Arc<Mutex<HashSet<String>>>,
     changed: Arc<tokio::sync::Notify>,
+    /// A chat that is due is held by something that passes, or none could be
+    /// read; and whether anything that may hold one has changed since the
+    /// loop looked.
+    holds: Arc<AtomicBool>,
+    freed: Arc<AtomicBool>,
 }
 
 impl LimitWaits {
     fn has(&self, session_id: &str) -> bool {
         let known = self.known.lock().unwrap_or_else(|p| p.into_inner());
         known.contains(session_id)
+    }
+
+    /// Something that may hold a chat back is gone: a card was answered, or a
+    /// worker's functions are there. Costs nothing while none is held.
+    pub(crate) fn look_again(&self) {
+        self.freed.store(true, Ordering::SeqCst);
+        if self.holds.load(Ordering::SeqCst) {
+            self.changed.notify_one();
+        }
     }
 
     fn note(&self, session_id: &str, exists: bool) {
