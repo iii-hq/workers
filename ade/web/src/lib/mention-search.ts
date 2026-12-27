@@ -49,7 +49,8 @@ export function mentionDetail(candidate: MentionCandidate): string {
   return slash === -1 ? '' : trimmed.slice(0, slash)
 }
 
-function fullText(candidate: MentionCandidate): string {
+/** What a candidate is found by: a function's id, a file's whole path. */
+export function fullText(candidate: MentionCandidate): string {
   return candidate.kind === 'function' ? candidate.id : candidate.path
 }
 
