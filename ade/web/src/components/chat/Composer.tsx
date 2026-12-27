@@ -308,7 +308,8 @@ interface ComposerProps {
    * the backend `approval_settings` scope; ChatView passes the loaded
    * value here. While loading, the picker disables.
    */
-  permissionMode: PermissionMode
+  /** Absent while it isn't known: then none is shown. */
+  permissionMode: PermissionMode | undefined
   permissionModeLoading?: boolean
   /**
    * Whether to render the manual/auto/full permission-mode picker. Hidden when

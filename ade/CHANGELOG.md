@@ -70,6 +70,12 @@
 
 ### Fixed
 
+- **A message sent before the permission mode has loaded waits for it.** The composer names no mode
+  until it knows it; it showed "Manual" until the mode was read, and also when it could not be. A
+  message also waits for a mode you just picked, and the last one picked is the one that holds. When
+  the mode can't be read or set, or the gate doesn't answer within 10 seconds, nothing is sent, the
+  text goes back into the composer and the chat says why; the next message asks again. Without the
+  approval gate nothing changes.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

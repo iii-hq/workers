@@ -2232,6 +2232,7 @@ export function ChatView({
         conversationsCtx.approvalGateAvailable
       : false)
   const approvalSettings = useApprovalSettings(sessionId, approvalEnabled)
+  const { settled: modeSettled } = approvalSettings
 
   const handleApprovalEvent = useCallback(
     (event: ApprovalStreamEvent) => {
@@ -2721,6 +2722,26 @@ export function ChatView({
           )
           return
         }
+      }
+      // Nor in one that is not read yet, or still on its way to the gate. Asked
+      // only now: another one may have been picked during the wait before.
+      const modeHolds = modeSettled()
+      if (modeHolds) {
+        try {
+          await modeHolds
+        } catch (err) {
+          restoreDraft(payload)
+          onAppendMessage(
+            conversationId,
+            makeSystemNotice(
+              `this chat's permission mode could not be read or set, so nothing was sent — ${errText(err)}`,
+              'error',
+            ),
+          )
+          return
+        }
+      }
+      if (optionsChange || modeHolds) {
         if (stopped()) return
         // The rest of this send has the model of the harness it started in.
         if (harnessSendRef.current.harness !== harnessBefore) {
@@ -3667,6 +3688,7 @@ export function ChatView({
       sideLocked,
       sideLockedModel,
       harnessSwitch.followMove,
+      modeSettled,
     ],
   )
 
@@ -5343,8 +5365,8 @@ export function ChatView({
                 onOpenFileMention={
                   workingDirEnabled ? handleOpenFileMention : undefined
                 }
-                permissionMode={approvalSettings.settings.mode}
-                permissionModeLoading={!approvalSettings.loaded}
+                permissionMode={approvalSettings.mode}
+                permissionModeLoading={approvalSettings.loading}
                 showPermissionMode={approvalEnabled}
                 thinkingLevel={thinkingLevel}
                 onThinkingLevelChange={handleThinkingLevelChange}
