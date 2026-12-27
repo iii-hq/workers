@@ -321,10 +321,11 @@ pub fn environ_var(pid: u32, key: &str) -> Option<String> {
 
 /// The variables named in `keys` that `pid` was started with, read now. Only
 /// those are kept: an environment holds passwords, and nothing here logs one.
-/// `None` when this user may not read it. macOS also hides the environment of
-/// the programs that come with it (`/bin/sh`, `/bin/zsh`), which reads as
-/// `None` too, and so does one that a program wrote its title over (nginx,
-/// postgres). `None` never means "without the variable". Blocking.
+/// An empty map when it was started without any, `None` when this user may not
+/// read it. macOS also hides the environment of the programs that come with it
+/// (`/bin/sh`, `/bin/zsh`), which reads as `None` too, and so does an empty one
+/// there. So does one that a program wrote its title over (nginx, postgres).
+/// `None` never means "without the variable". Blocking.
 pub fn environ_vars(pid: u32, keys: &[&str]) -> Option<HashMap<String, String>> {
     #[cfg(target_os = "linux")]
     {
@@ -342,10 +343,10 @@ pub fn environ_vars(pid: u32, keys: &[&str]) -> Option<HashMap<String, String>> 
 }
 
 /// The first entry of each of `keys` among `KEY=value` entries; `None` when
-/// there is no such entry at all, and so no environment.
+/// there are entries and none is of that form: then it is no environment.
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
 fn pick(entries: Vec<String>, keys: &[&str]) -> Option<HashMap<String, String>> {
-    if !entries.iter().any(|entry| entry.contains('=')) {
+    if !entries.is_empty() && !entries.iter().any(|entry| entry.contains('=')) {
         return None;
     }
     let mut out = HashMap::new();
@@ -545,6 +546,7 @@ mod tests {
     fn a_title_written_over_the_environment_is_none() {
         let title = ["worker process", "", ""].map(str::to_string).to_vec();
         assert_eq!(pick(title, &["A"]), None);
+        assert_eq!(pick(Vec::new(), &["A"]), Some(HashMap::new()));
     }
 
     /// `bash -lc 'cd web && exec ./server'`, first seen as the shell.
