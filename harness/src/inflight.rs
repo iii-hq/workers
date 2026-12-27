@@ -78,6 +78,12 @@ impl InflightSteps {
         let map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         map.get(session_id).is_some_and(|n| *n > 0)
     }
+
+    /// Every key that is marked now.
+    pub fn keys(&self) -> Vec<String> {
+        let map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        map.keys().cloned().collect()
+    }
 }
 
 impl Drop for InflightGuard {

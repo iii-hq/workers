@@ -271,6 +271,76 @@ async fn nothing_goes_while_a_message_waits_for_its_turn() {
     assert_eq!(yard.run(NOW + EVERY_MS).await.removed, 1);
 }
 
+// Prevents: a worktree that goes while a message moves a running turn into it.
+// The stored turn and its session both still name the old folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worktree_that_a_running_turn_is_sent_to_stays() {
+    use crate::functions::send;
+    use crate::types::turn::{self, TurnStatus};
+
+    let yard = Yard::new().await;
+    let deps = &yard.stack.deps;
+    let mut asked = session("open", "/w/shop", json!({}));
+    asked["updated_at"] = json!(AgentMessage::now_ms());
+    yard.answer("session::list", json!({ "sessions": [asked] }));
+    let mut active = turn::tests::record();
+    active.session_id = "open".into();
+    active.status = TurnStatus::AwaitingFunctions;
+    active.options.metadata = Some(turn::fs_scope_metadata("/w/shop"));
+    crate::state::put_turn(&deps.iii, &active, 1000)
+        .await
+        .unwrap();
+
+    let step = deps.locks.guard("open").await;
+    let sending = tokio::spawn({
+        let deps = deps.clone();
+        let mut options = active.options.clone();
+        options.metadata = Some(turn::fs_scope_metadata("/w/shop.chat-2"));
+        async move {
+            let cfg = deps.cfg().await;
+            let text = send::MessageInput::Text("go on there".into());
+            let message = send::normalize_message(text).unwrap();
+            let delivery = send::Delivery {
+                channel: send::DeliveryChannel::Direct,
+                continuation_entry_id: None,
+                message: &message,
+                entry_id: None,
+                origin: None,
+                lineage: &Default::default(),
+                caller_holds_session_lock: false,
+                skills_explicit: false,
+                written_at: None,
+                keyed: false,
+                inherits_prompt: false,
+                budget_ledger: None,
+                voice: None,
+            };
+            send::deliver(&deps, &cfg, "open", options, delivery).await
+        }
+    });
+    let waits = async {
+        while deps.arriving.keys().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let waits = tokio::time::timeout(Duration::from_secs(5), waits).await;
+    waits.expect("the message is on its way");
+    let report = yard.run(NOW).await;
+    assert_eq!((report.removed, report.error), (0, None));
+    assert_eq!(report.kept.get("in use"), Some(&2));
+    assert!(yard.stack.calls(REMOVE_FN).is_empty());
+
+    // The turn has it by now, and names the worktree itself.
+    drop(step);
+    let (outcome, _) = sending.await.unwrap().unwrap();
+    assert!(outcome.merged);
+    assert!(deps.arriving.keys().is_empty());
+    let mut turns = LocalTurns::read(deps).await.unwrap();
+    let used = in_use(deps, &mut turns, NOW, None).await.unwrap();
+    assert!(used.folders.contains("/w/shop.chat-2"));
+    assert!(!used.unknown);
+}
+
 // Prevents: a project's folder removed because it became one after the
 // clean-up had read the projects.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

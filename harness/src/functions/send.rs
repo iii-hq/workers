@@ -2143,6 +2143,10 @@ pub(crate) async fn deliver(
     options: TurnOptions,
     d: Delivery<'_>,
 ) -> Result<(StartOutcome, String), HarnessError> {
+    // A running turn names its old folder until the message is merged into it.
+    let _arriving = options
+        .filesystem_root()
+        .map(|root| deps.arriving.enter(root));
     super::delete_session_tree::ensure_live(deps, session_id).await?;
     if d.skills_explicit {
         let active = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)

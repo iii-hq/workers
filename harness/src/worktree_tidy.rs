@@ -473,7 +473,8 @@ async fn repositories(
 
 struct InUse {
     /// Every folder a chat works in: of each session that is not archived, its
-    /// sub-agents and side chats included, and of each running turn.
+    /// sub-agents and side chats included, of each running turn, and of each
+    /// message on its way.
     folders: BTreeSet<String>,
     /// A session got something just now and runs no turn: that can be a message
     /// whose turn is about to be stored, in a folder of its own.
@@ -492,6 +493,8 @@ async fn in_use(
 ) -> Result<InUse, HarnessError> {
     let timeout_ms = deps.cfg().await.session_timeout_ms;
     let sessions = deps.session().await.list_summaries(None).await?;
+    // Before the turns are read: one of these can be in its turn by then.
+    let mut arriving = deps.arriving.keys();
     turns.refresh(deps, &sessions, worktree).await?;
     let mut others = foreign_turns(deps, timeout_ms).await?;
     let runs = |id: &str| {
@@ -510,10 +513,11 @@ async fn in_use(
         folder: None,
     }));
     let turns: Vec<&LastTurn> = turns.turns.values().chain(&others).collect();
-    Ok(InUse {
-        folders: folders_in_use(&sessions, &turns, now),
-        unknown,
-    })
+    let mut folders = folders_in_use(&sessions, &turns, now);
+    // And those that came meanwhile.
+    arriving.extend(deps.arriving.keys());
+    folders.extend(arriving);
+    Ok(InUse { folders, unknown })
 }
 
 fn folders_in_use(sessions: &[SessionSummary], turns: &[&LastTurn], now: i64) -> BTreeSet<String> {
