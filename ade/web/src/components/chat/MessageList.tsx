@@ -1881,7 +1881,13 @@ export function MessageList({
           listPad,
         )}
         onScroll={handleScroll}
-        onClickCapture={pinInteractedRow}
+        onClickCapture={(event) => {
+          pinInteractedRow(event)
+          // To a footnote or a heading: a reply that grows stays where it is.
+          if ((event.target as Element).closest('a[href^="#"]')) {
+            pauseTailFollow()
+          }
+        }}
         onFocusCapture={pinInteractedRow}
         onClick={(event) => {
           if (event.defaultPrevented) return

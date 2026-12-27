@@ -70,6 +70,9 @@
 
 ### Fixed
 
+- A footnote's number in a reply leads to the note and back again, and a link to
+  a heading leads to the heading. Each of them opened a second console in a new
+  tab.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
