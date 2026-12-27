@@ -241,16 +241,16 @@ async fn opencode_that_would_not_ask_is_not_started() {
         ),
         (
             script("1.3.15", own(), listed_with_ours(&[])),
-            "this version doesn't tell all its rules",
+            "this version is too old for it",
         ),
         // Ours are not there, or something after them allows more.
         (
             script("1.19.6", own(), own()),
-            "settings of yours or your organisation's allow more to its agent build",
+            "settings of yours or your organisation's, or a plugin, allow more to its agent build",
         ),
         (
             script("1.19.6", own(), listed_with_ours(&[("bash", "*", "allow")])),
-            "settings of yours or your organisation's allow more to its agent build",
+            "settings of yours or your organisation's, or a plugin, allow more to its agent build",
         ),
     ] {
         let (_dir, s) = opencode(script, json!({}), "manual").await;
@@ -311,4 +311,38 @@ async fn a_stop_ends_the_wait_for_opencodes_rules() {
         .unwrap();
     assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
     assert_eq!(started_with(&s), []);
+}
+
+/// In version 1 one would win over what Plan and the person's rules refuse.
+#[tokio::test]
+async fn a_card_of_opencode_1_offers_no_always() {
+    let mut script = opencode_1();
+    let option = |id: &str, kind: &str| json!({"optionId": id, "name": id, "kind": kind});
+    script["prompts"][0]["permission"] = json!({
+        "toolCall": {"toolCallId": "c1", "title": "bash"},
+        "options": [option("once", "allow_once"), option("always", "allow_always"),
+            option("reject", "reject_once")],
+    });
+    for (chat, wanted) in [("manual", 2), ("full", 0)] {
+        let (_dir, s) = opencode(script.clone(), json!({}), chat).await;
+        support::ask_open_echo(&s.host);
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        let options = || {
+            let calls = s.host.calls().into_iter();
+            let opened = calls.filter(|(id, _)| id == "harness::ask::open");
+            opened
+                .map(|(_, asked)| asked["request"]["questions"][0]["options"].clone())
+                .next()
+        };
+        if wanted == 0 {
+            assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+            assert_eq!(options(), None);
+            continue;
+        }
+        eventually("the card opens", || async { options().is_some() }).await;
+        assert_eq!(
+            options(),
+            Some(json!([{"label": "once"}, {"label": "reject"}]))
+        );
+    }
 }

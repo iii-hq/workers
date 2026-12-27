@@ -608,6 +608,7 @@ impl Turn {
         if let Some((variable, folder)) = &self.placed.home {
             env.insert(variable.to_string(), folder.clone());
         }
+        let mut once_only = false;
         if asks {
             let version = self.manager.agent_version(&self.entry.key);
             let spec = SpawnSpec {
@@ -631,8 +632,9 @@ impl Turn {
                     };
                 }
             };
-            let settings = settings.map_err(|why| self.asks_nobody(&why))?;
-            env.insert(opencode::SETTINGS.to_string(), settings);
+            let given = settings.map_err(|why| self.asks_nobody(&why))?;
+            env.insert(opencode::SETTINGS.to_string(), given.settings);
+            once_only = given.once_only;
         }
         if self.row.asks_by_rules != asks {
             self.row.asks_by_rules = asks;
@@ -730,6 +732,7 @@ impl Turn {
                     placed: self.placed.clone(),
                     in_use_due: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                     asks_by_rules: asks,
+                    once_only,
                     folder,
                     note_in_system,
                     note_owed,
@@ -2286,6 +2289,9 @@ impl Turn {
                     true => self.question(&live.process.rpc, id, params).await,
                     false => {
                         live.asked.complete(&mut params, &live.cwd);
+                        if live.once_only {
+                            opencode::offer_once(&mut params);
+                        }
                         let (rpc, folder) = (&live.process.rpc, live.folder.as_ref());
                         self.permission(rpc, folder, &mut live.named, id, params)
                             .await

@@ -474,6 +474,8 @@ pub(crate) struct Live {
     pub(crate) in_use_due: Arc<std::sync::atomic::AtomicBool>,
     /// It started with rules that ask.
     pub(crate) asks_by_rules: bool,
+    /// Its cards offer no "always".
+    pub(crate) once_only: bool,
     /// The folder `cwd` led to when the process started. What the level
     /// `edits` allows is in it, wherever `cwd` leads later.
     pub(crate) folder: Option<ChatFolder>,
