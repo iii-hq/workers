@@ -414,6 +414,9 @@ pub struct Sess {
     /// Held by a Try again (`permit.rs`): one at a time, so a second waits
     /// for the first's outcome instead of reading one off the screen.
     pub retrying: std::sync::Arc<tokio::sync::Mutex<()>>,
+    /// The Chat was told that fast mode is on and the replies come at normal
+    /// speed: once, until one comes fast (`mirror.rs`).
+    pub slow_said: bool,
     /// Messages sent into the running turn that Claude Code has not shown
     /// in its transcript yet, oldest first.
     pub steers: Vec<Steer>,
@@ -637,6 +640,7 @@ impl Sess {
             typed_entry: None,
             launching: Default::default(),
             retrying: Default::default(),
+            slow_said: false,
             steers: Vec::new(),
             typing: Chain::new(),
             naming: Chain::new(),
