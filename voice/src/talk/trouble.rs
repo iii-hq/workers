@@ -35,6 +35,9 @@ pub enum Why {
     Unknown,
     /// The link broke, and another did not open.
     Lost,
+    /// The engine sent a talk that was open what the service or its provider
+    /// does not take.
+    Broke,
     /// Its safety filter.
     Refused,
     Failed,
@@ -90,14 +93,19 @@ pub fn problem(service: Service, why: Why) -> Problem {
         ),
         Why::Lost => (
             "talk_lost",
-            format!("The connection to {name} was lost. What was said is in the side chat."),
+            format!("The connection to {name} was lost. What was said is in the chat."),
+            &[Again],
+        ),
+        Why::Broke => (
+            "talk_broke",
+            format!(
+                "The engine sent {name} something it does not take, and the talk ended. What was said is in the chat."
+            ),
             &[Again],
         ),
         Why::Refused => (
             "talk_refused",
-            format!(
-                "{name} ended the talk by its safety rules. What was said is in the side chat."
-            ),
+            format!("{name} ended the talk by its safety rules. What was said is in the chat."),
             &[Again],
         ),
         Why::Failed => (
@@ -178,6 +186,8 @@ mod tests {
                 "talk_offline",
                 WayOut::Again,
             ),
+            // Before a talk opened: nothing was said, and none ended.
+            ("provider/invalid_input: x", "talk_failed", WayOut::Again),
             ("boom sk-1", "talk_failed", WayOut::Again),
         ] {
             let told = problem(service("openai", None), why(error));

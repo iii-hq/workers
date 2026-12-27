@@ -1844,6 +1844,23 @@ mod tests {
         assert_eq!(x.limits_detail, None);
     }
 
+    // Prevents: a reason beside a harness that does hold a conversation.
+    #[test]
+    fn why_it_holds_nobody_is_kept_only_while_it_holds_nobody() {
+        for (limits, detail) in [(false, Some("A rule.")), (true, None)] {
+            let list = catalogue(vec![(
+                "x::harness::describe",
+                json!({ "id": "x", "name": "X", "state": "ready", "limits_detail": " A rule. ",
+                        "capabilities": { "limits": limits } }),
+            )]);
+            let x = &list.harnesses[1];
+            assert_eq!(
+                (x.capabilities.limits, x.limits_detail.as_deref()),
+                (limits, detail)
+            );
+        }
+    }
+
     #[test]
     fn only_single_namespace_describe_functions_count() {
         assert!(is_describe_function("codex::harness::describe"));
