@@ -856,6 +856,11 @@ export interface Conversation {
    * Joined onto the list by the chat panel; absent when nothing does.
    */
   needsYou?: ChatNeed
+  /**
+   * When its status changed (epoch ms), as the session says; from a
+   * session-manager without `status_since`, as far as this tab heard it.
+   */
+  statusChangedAt?: number
   /** When the current status began, for a change this tab heard. */
   statusSince?: StatusSince
   /** Local-only until the first send creates the session server-side. */

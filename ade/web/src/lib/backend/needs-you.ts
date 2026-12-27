@@ -34,7 +34,29 @@ const STRENGTH: Record<ChatNeed, number> = {
   approval: 3,
 }
 
+/** One thing a person is asked for. */
+export interface NeedItem {
+  /** Names it and when it was asked: some come again under the id they had. */
+  id: string
+  sessionId: string
+  /** The chat at the top of the session's tree. */
+  rootId: string
+  need: ChatNeed
+  /** The chat at the top shows it too, and can answer it. */
+  inRoot: boolean
+  /** Epoch ms, on the harness's clock. */
+  since: number
+}
+
+/** What each session waits for. */
+export type NeedsYou = Map<string, ChatNeed> & {
+  /** Every item behind it. */
+  items?: readonly NeedItem[]
+}
+
 interface NeedsYouRow {
+  id?: unknown
+  since_ms?: unknown
   session_id?: unknown
   root_session_id?: unknown
   kind?: unknown
@@ -50,7 +72,7 @@ interface NeedsYouRow {
  */
 export async function listNeedsYou(
   client: Pick<IiiClient, 'call'>,
-): Promise<Map<string, ChatNeed>> {
+): Promise<NeedsYou> {
   const response = await client.call<{ items?: NeedsYouRow[] } | null>(
     LIST_FN,
     {},
@@ -58,11 +80,24 @@ export async function listNeedsYou(
     { timeoutMs: READ_TIMEOUT_MS },
   )
   const needs = new Map<string, ChatNeed>()
+  const items: NeedItem[] = []
   for (const item of response?.items ?? []) {
     const { session_id, root_session_id, kind, harness } = item
     const goesOn = kind === 'question' && harness === DEFAULT_HARNESS_ID
     const need = goesOn ? 'question' : NEED_OF_KIND.get(kind)
     if (!need) continue
+    if (typeof session_id === 'string' && typeof item.id === 'string') {
+      const since = typeof item.since_ms === 'number' ? item.since_ms : 0
+      items.push({
+        id: `${item.id}:${since}`,
+        sessionId: session_id,
+        rootId:
+          typeof root_session_id === 'string' ? root_session_id : session_id,
+        need,
+        inRoot: kind === 'approval',
+        since,
+      })
+    }
     const chats =
       kind === 'approval' ? [session_id, root_session_id] : [session_id]
     for (const id of chats) {
@@ -71,7 +106,7 @@ export async function listNeedsYou(
       if (!known || STRENGTH[need] > STRENGTH[known]) needs.set(id, need)
     }
   }
-  return needs
+  return Object.assign(needs, { items })
 }
 
 /**

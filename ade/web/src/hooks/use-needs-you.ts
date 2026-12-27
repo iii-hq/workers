@@ -1,11 +1,18 @@
 import { useEffect, useMemo, useState } from 'react'
+import type { NeedsYou } from '@/lib/backend/needs-you'
 import { serialRefresh } from '@/lib/backend/serial-refresh'
 import type { ChatBackend } from '@/lib/backend/types'
 import { isFunctionNotFound } from '@/lib/errors'
 import { joinedCopies } from '@/lib/joined-copies'
 import type { ChatNeed, Conversation } from '@/types/chat'
 
-const NONE: ReadonlyMap<string, ChatNeed> = new Map()
+/** As the harness gave them, with every item behind them. */
+type Needs = ReadonlyMap<string, ChatNeed> & Pick<NeedsYou, 'items'>
+
+const NONE: Needs = new Map()
+/** A harness without the index was asked. It has nothing to say, which is not
+ *  the same as nothing waiting. */
+const NO_INDEX: NeedsYou = Object.assign(new Map(), { items: [] })
 /** A read that failed is tried again after this, then twice as late each time. */
 const RETRY_MS = 2_000
 const RETRY_AT_MOST_MS = 60_000
@@ -13,29 +20,34 @@ const RETRY_AT_MOST_MS = 60_000
 /**
  * Which sessions wait on the person, kept current by the harness's Needs-you
  * doorbell: one read and one subscription for the whole list. Empty on a
- * backend (or an older harness) that cannot say.
+ * backend (or an older harness) that cannot say; without `items` until the
+ * first answer.
  */
-function useNeedsYou(
+export function useNeedsYou(
   backend: Pick<ChatBackend, 'listNeedsYou' | 'onNeedsYouChanged'>,
   enabled: boolean,
-): ReadonlyMap<string, ChatNeed> {
-  const [needs, setNeeds] = useState(NONE)
+): Needs {
+  const [needs, setNeeds] = useState<Needs>(NONE)
   const { listNeedsYou, onNeedsYouChanged } = backend
   useEffect(() => {
     if (!enabled || !listNeedsYou) return
     let retry: ReturnType<typeof setTimeout> | undefined
     let delay = RETRY_MS
     let over = false
+    let answered = false
     // Without another try a row would keep a word that is over by now.
     const read = async () => {
       clearTimeout(retry)
       try {
         const needs = await listNeedsYou()
         delay = RETRY_MS
+        answered = true
         return needs
       } catch (error) {
         // An older harness has no index, and won't grow one.
-        if (!over && !isFunctionNotFound(error)) {
+        // One that did answer is starting again: what it said last stands.
+        if (isFunctionNotFound(error) && !answered) return NO_INDEX
+        if (!over) {
           retry = setTimeout(() => loader.refresh(), delay)
           delay = Math.min(delay * 2, RETRY_AT_MOST_MS)
         }
@@ -66,7 +78,7 @@ const withNeed = joinedCopies<ChatNeed | undefined>((c, needsYou) => {
 /** Join the needs onto the list, keeping every untouched row's identity. */
 export function withNeedsYou(
   conversations: Conversation[],
-  needs: ReadonlyMap<string, ChatNeed>,
+  needs: Needs,
 ): Conversation[] {
   let changed = false
   const next = conversations.map((c) => {
@@ -81,10 +93,8 @@ export function withNeedsYou(
 /** The list with what each chat needs from the person, while it is shown. */
 export function useConversationsWithNeeds(
   conversations: Conversation[],
-  backend: Pick<ChatBackend, 'listNeedsYou' | 'onNeedsYouChanged'>,
-  enabled: boolean,
+  needs: Needs,
 ): Conversation[] {
-  const needs = useNeedsYou(backend, enabled)
   return useMemo(
     () => withNeedsYou(conversations, needs),
     [conversations, needs],

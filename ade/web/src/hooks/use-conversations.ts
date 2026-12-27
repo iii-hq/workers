@@ -1373,6 +1373,7 @@ function conversationFromMeta(
     status: meta.status,
     statusReason: meta.status_reason,
     statusFailure: statusFailureOf(meta.status_failure),
+    statusChangedAt: meta.status_since,
     hydrated: false,
     createdAt: meta.created_at,
     updatedAt: meta.updated_at,
@@ -1551,6 +1552,11 @@ export function applyConversationStatusEvent(
     awaitedTurn: undefined,
     statusReason: event.status_reason,
     statusFailure: statusFailureOf(event.status_failure),
+    statusChangedAt:
+      event.status_since ??
+      (event.previous_status === event.status
+        ? conversation.statusChangedAt
+        : event.timestamp),
     statusSince: nextStatusSince(conversation.statusSince, event, Date.now()),
     serverMetaUpdatedAt: Math.max(
       conversation.serverMetaUpdatedAt ?? -Infinity,
@@ -1768,9 +1774,17 @@ export function mergeConversationMeta(
     merged.status = existing.status
     merged.statusReason = existing.statusReason
     merged.statusFailure = existing.statusFailure
+    merged.statusChangedAt = existing.statusChangedAt
     merged.awaitedTurn = existing.awaitedTurn
     merged.serverStatusUpdatedAt = existing.serverStatusUpdatedAt
   }
+  // What this tab heard stands in for a session-manager that doesn't say, as
+  // long as nothing was written since: that could be another turn.
+  if (
+    merged.status === existing.status &&
+    meta.updated_at === existing.serverMetaUpdatedAt
+  )
+    merged.statusChangedAt ??= existing.statusChangedAt
   if (existing.statusSince) merged.statusSince = existing.statusSince
   return reconcileLegacySkillMigration(existing, merged)
 }

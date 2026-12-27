@@ -12,6 +12,9 @@ import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
 import { cn } from '@/lib/utils'
 
+export const REVIEW_CHANGES_PROMPT =
+  'Review my current changes and identify issues I should fix.'
+
 export const STARTER_PROMPTS = [
   {
     label: 'Explain this project',
@@ -23,7 +26,7 @@ export const STARTER_PROMPTS = [
   {
     label: 'Review my changes',
     detail: "Find bugs and risky spots in what you've changed.",
-    prompt: 'Review my current changes and identify issues I should fix.',
+    prompt: REVIEW_CHANGES_PROMPT,
     icon: ClipboardCheck,
     tone: 'text-glyph-green',
   },

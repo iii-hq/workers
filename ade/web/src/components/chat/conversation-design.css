@@ -1047,7 +1047,7 @@
 @media (max-height: 34rem) and (pointer: coarse) {
   .conversation-surface
     .composer-shell[data-composer-welcome]
-    .composer-suggestions {
+    :is(.composer-suggestions, .new-chat-rows) {
     display: none;
   }
 }

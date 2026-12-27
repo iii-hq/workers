@@ -52,6 +52,7 @@ import {
   WIDE_HEADER_QUERY,
 } from '@/hooks/use-media-query'
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
+import type { NewChatFacts } from '@/hooks/use-new-chat-rows'
 import { useProviderAccountsValue } from '@/hooks/use-provider-accounts-value'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
 import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
@@ -304,6 +305,7 @@ import { LimitCard } from './LimitCard'
 import { MessageList, resolveEmptyState } from './MessageList'
 import { formatModelLabel } from './model-picker-presentation'
 import type { NewChatDraft } from './NewChatDialog'
+import { NewChatRows } from './NewChatRows'
 import { QuestionNotice } from './QuestionNotice'
 import { QueuedStrip } from './QueuedStrip'
 import type { OffscreenQuestions, QuestionJumps } from './question-jump'
@@ -475,6 +477,13 @@ interface ChatViewProps {
   }
   /** The pane edge the side panel hugs: opposite the conversation list. */
   asideSide?: 'left' | 'right'
+  /**
+   * For an empty new chat of somebody who has used iii: what the rows under
+   * the box are made of. `null` while that isn't known; absent for somebody
+   * new, who gets the first steps.
+   */
+  newChatFacts?: NewChatFacts | null
+  onOpenChat?: (id: string) => void
 }
 
 /** The Judge row while no judge worker's picker is registered. */
@@ -546,6 +555,8 @@ export function ChatView({
   onCompactConversation,
   side,
   asideSide = 'right',
+  newChatFacts,
+  onOpenChat,
 }: ChatViewProps) {
   const readOnly = conversation.sessionMetadata?.read_only === true
   // Beside the title in the header: read-only, or a non-default agent.
@@ -5440,6 +5451,25 @@ export function ChatView({
                   ownModelList ? ownModels.presentProviders : undefined
                 }
                 showSuggestions={welcome}
+                renderSuggestions={
+                  newChatFacts === undefined
+                    ? undefined
+                    : ({ dormant, fill }) =>
+                        newChatFacts && onOpenChat ? (
+                          <NewChatRows
+                            facts={newChatFacts}
+                            chatId={conversation.id}
+                            folder={
+                              workingDirEnabled
+                                ? (conversation.workingDir ?? null)
+                                : null
+                            }
+                            dormant={dormant}
+                            onOpenChat={onOpenChat}
+                            onFill={fill}
+                          />
+                        ) : null
+                }
                 composerControls={composerControls?.footer}
                 projectControls={composerControls?.project}
                 onSubmit={handleSubmit}

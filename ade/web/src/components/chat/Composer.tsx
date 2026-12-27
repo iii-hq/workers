@@ -493,6 +493,12 @@ interface ComposerProps {
   modelProviders?: ProviderListEntry[]
   /** Starter prompts fill this composer without sending. */
   showSuggestions?: boolean
+  /** What stands under the box instead of the starter prompts. */
+  renderSuggestions?: (box: {
+    /** Something is typed or attached. */
+    dormant: boolean
+    fill: (prompt: string) => void
+  }) => ReactNode
   /**
    * Injected per-session settings rendered beside the model picker (the
    * `host.chat.registerComposerControl` slot), already built by the host.
@@ -663,6 +669,7 @@ export function Composer({
   harness,
   modelProviders,
   showSuggestions = false,
+  renderSuggestions,
   composerControls,
   projectControls,
   projectColor,
@@ -1504,6 +1511,22 @@ export function Composer({
      desktop, so its toolbar row keeps room for the agent and the model. */
   const showTray = workingDirShown
 
+  const dormant = hasText || attachments.length > 0
+  const fillFromSuggestion = (prompt: string) => {
+    if (textRef.current.trim()) return
+    const target = lexicalEditorRef.current
+    // Commit the content before focus adds a history-merge tag,
+    // which the editor's draft-change listener deliberately skips.
+    target?.update(
+      () => {
+        $fillComposerMarkdown(prompt)
+        $getRoot().getLastChild()?.selectEnd()
+      },
+      { discrete: true },
+    )
+    target?.focus()
+  }
+
   return (
     <div
       ref={shell}
@@ -1817,23 +1840,11 @@ export function Composer({
       {/* The prompts stay mounted while a draft exists, faded and inert:
           clearing the draft brings them back where they were. */}
       {showSuggestions && !inputDisabled && !isStreaming ? (
-        <StarterPrompts
-          dormant={hasText || attachments.length > 0}
-          onPick={(prompt) => {
-            if (textRef.current.trim()) return
-            const target = lexicalEditorRef.current
-            // Commit the content before focus adds a history-merge tag,
-            // which the editor's draft-change listener deliberately skips.
-            target?.update(
-              () => {
-                $fillComposerMarkdown(prompt)
-                $getRoot().getLastChild()?.selectEnd()
-              },
-              { discrete: true },
-            )
-            target?.focus()
-          }}
-        />
+        renderSuggestions ? (
+          renderSuggestions({ dormant, fill: fillFromSuggestion })
+        ) : (
+          <StarterPrompts dormant={dormant} onPick={fillFromSuggestion} />
+        )
       ) : null}
 
       <ChatSettingsSheet
