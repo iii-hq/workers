@@ -159,6 +159,25 @@ async fn a_stop_holds_it_and_what_waits_behind_it() {
     assert_eq!(turn(&stack).await.status, TurnStatus::Cancelled);
 }
 
+// Prevents: a "yes, go ahead" from before the Stop that waits behind the `/clear` and goes
+// into the new session with what the person writes later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_gives_back_what_was_said_aloud_behind_it() {
+    let stack = waiting(&[("/clear", "clear")]).await;
+    let mut aloud = request("s", "Yes, go ahead", Some("said"), None);
+    aloud.options = serde_json::from_value(json!({ "voice": { "returnable": true } })).unwrap();
+    let sent = Box::pin(handle_call(&stack.deps, aloud)).await.unwrap();
+    assert_eq!(sent.queued, Some(true));
+    write(&stack, "after", "b").await;
+    assert_eq!(queue(&stack).await, ["clear", "said", "b"]);
+
+    assert!(after_a_stop::stop(&stack).await);
+    step(&stack, after_a_stop::FIRST).await;
+
+    assert_eq!(queue(&stack).await, ["[clear]", "[b]"]);
+    assert!(!transcript(&stack).contains(&"said".to_string()));
+}
+
 // Prevents: a fresh session that takes an open card with it, and the message behind a
 // refused one read in the old session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

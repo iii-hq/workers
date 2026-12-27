@@ -215,14 +215,64 @@ async fn any_stop_holds_whatever_waits() {
     assert_eq!(given(&stack)[1..], ["e_idem_k2", "e_idem_k1"]);
 }
 
+/// What went back to those who said it, once there are `count`.
+async fn given_back(stack: &Stack, count: usize) -> Vec<Value> {
+    for _ in 0..400 {
+        let told = stack.calls(crate::events::ON_MESSAGE_RETURNED_FN);
+        if told.len() >= count {
+            return told.iter().map(|event| event["entry_id"].clone()).collect();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    panic!("nobody was told");
+}
+
+// Prevents: a "yes, go ahead" said before the Stop that goes out with what the person
+// writes later, or that the end of the stopped turn starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_gives_back_what_was_said_aloud() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    write(&stack, "running", "k0").await;
+    let aloud = |key: &str| {
+        request(
+            json!({ "session_id": "s1", "message": "Yes, go ahead", "idempotency_key": key,
+            "options": { "voice": { "returnable": true } } }),
+        )
+    };
+    let said = crate::functions::send::handle_call(&stack.deps, aloud("k1")).await;
+    assert_eq!(said.unwrap().queued, Some(true));
+    write(&stack, "typed", "k2").await;
+    let before = stack.deps.cancels.tick(None);
+
+    let stopped = crate::functions::stop::handle(&stack.deps, stop_req(None)).await;
+
+    assert!(stopped.unwrap().stopping);
+    assert_eq!(given_back(&stack, 1).await, ["e_idem_k1"]);
+    assert_eq!(held(&stack).await, 1);
+    // Said before the Stop too, and only here now.
+    deliver_late(&stack, aloud("k3"), before).await;
+    assert_eq!(given_back(&stack, 2).await, ["e_idem_k1", "e_idem_k3"]);
+    end(&stack).await;
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    write(&stack, "second", "k4").await;
+    end(&stack).await;
+    end(&stack).await;
+    assert_eq!(given(&stack)[1..], ["e_idem_k4", "e_idem_k2"]);
+}
+
 /// A message a person wrote at `written_at` that took until now to get here.
 async fn arrives_late(stack: &Stack, text: &str, key: &str, written_at: i64) -> SendResponse {
+    let req = request(json!({ "session_id": "s1", "message": text, "idempotency_key": key }));
+    deliver_late(stack, req, written_at).await
+}
+
+async fn deliver_late(stack: &Stack, req: SendRequest, written_at: i64) -> SendResponse {
     use crate::functions::harnesses::{Route, resolve_route};
     let (route, stored) = resolve_route(&stack.deps, None, Some("s1")).await.unwrap();
     let Route::Foreign(target) = route else {
         panic!("another harness runs it");
     };
-    let req = request(json!({ "session_id": "s1", "message": text, "idempotency_key": key }));
     crate::functions::ext_turn::send(&stack.deps, req, target, stored, true, Some(written_at))
         .await
         .unwrap()
