@@ -5,10 +5,12 @@ import {
   createDraftAttachmentStore,
   draftAttachmentIds,
   draftAttachmentsFromMeta,
+  hasUnstoredDraftAttachments,
   mergeSyncedAttachments,
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
   removedStoredAttachmentIds,
+  restoredDraftAttachment,
 } from './draft-attachments'
 
 function chip(id: string, extra: Partial<Attachment> = {}): Attachment {
@@ -112,6 +114,17 @@ describe('reconcileDraftAttachments', () => {
     expect(next?.map((a) => a.attachmentId)).toEqual(['a_3', 'a_1'])
     expect(next?.[1]).toBe(hydrated)
     expect(reconcileDraftAttachments([hydrated], undefined)).toBeUndefined()
+  })
+})
+
+describe('restoredDraftAttachment', () => {
+  it('forgets the released copy, and only when it can be stored again', () => {
+    const shot = picked('shot', { attachmentId: 'a_shot' })
+    const back = restoredDraftAttachment(shot)
+    expect(back).toEqual(picked('shot', { file: shot.file }))
+    expect(hasUnstoredDraftAttachments([back])).toBe(true)
+    const bare = chip('old', { attachmentId: 'a_old' })
+    expect(restoredDraftAttachment(bare)).toBe(bare)
   })
 })
 
