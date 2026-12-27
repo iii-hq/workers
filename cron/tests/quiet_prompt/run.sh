@@ -80,9 +80,11 @@ result=0
 # The router has the key; the test needs none.
 env -u ANTHROPIC_API_KEY III_URL="$url" III_NAMESPACE=default QUIET_MODEL="$model" \
   "${run[@]}" --ignored --nocapture 2>&1 | tee "$work/said.txt" || result=1
+# No count, no result, however the test ended.
+grep -q 'findings were lost$' "$work/said.txt" || result=1
 {
   echo '## A quiet scheduled run with a real model'
   grep 'findings were lost$' "$work/said.txt" || echo 'It says nothing: the run stopped, or not every call was answered.'
-  sed -En 's/^(LOST|NOT QUIET|NOT ANSWERED) ([^:]*).*/- \2: \1/p' "$work/said.txt" | sort | uniq -c
+  sed -En 's/^(LOST|NOT QUIET|NOT ANSWERED|LOOKS FURTHER) ([^:]*).*/- \2: \1/p' "$work/said.txt" | sort | uniq -c
 } | tee -a "$summary"
 exit "$result"
