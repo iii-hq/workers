@@ -1,5 +1,5 @@
 import { Button, IconButton } from '@iii-dev/console-ui'
-import { errorMessage, formatBytes } from '@iii-dev/console-ui/format'
+import { formatBytes } from '@iii-dev/console-ui/format'
 import { ArrowUp, Check, CircleAlert, LoaderCircle, Lock, Paperclip, X } from '@iii-workers/icons'
 import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Conversation, FileInfo, Message } from './api'
@@ -8,6 +8,7 @@ import { findEmoji } from './emoji'
 import { EmojiPicker } from './emoji-picker'
 import { FileGlyph } from './files'
 import { Smile } from './icons'
+import { say } from './say'
 import { useScreen } from './screen'
 import { upload } from './transfer'
 
@@ -92,6 +93,7 @@ export function Composer({
   const [draft, setDraftState] = useState<Draft>(() => readDraft(key))
   const [edit, setEdit] = useState('')
   const [caret, setCaret] = useState(0)
+  const [goTo, setGoTo] = useState<{ at: number } | null>(null)
   const [chosen, setChosen] = useState(0)
   const [hidden, setHidden] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -110,11 +112,14 @@ export function Composer({
   const place = (next: string, at: number) => {
     setText(next)
     setCaret(at)
-    requestAnimationFrame(() => {
-      field.current?.focus()
-      field.current?.setSelectionRange(at, at)
-    })
+    setGoTo({ at })
   }
+  // Before the next key is read: a caret that is put back later moves under the fingers of who types on.
+  useLayoutEffect(() => {
+    if (!goTo) return
+    field.current?.focus()
+    field.current?.setSelectionRange(goTo.at, goTo.at)
+  }, [goTo])
 
   const editingId = editing?.id
   // biome-ignore lint/correctness/useExhaustiveDependencies: only when another message is edited, not when it changes
@@ -122,10 +127,7 @@ export function Composer({
     if (!editing) return
     setEdit(editing.text)
     setCaret(editing.text.length)
-    requestAnimationFrame(() => {
-      field.current?.focus()
-      field.current?.setSelectionRange(editing.text.length, editing.text.length)
-    })
+    setGoTo({ at: editing.text.length })
   }, [editingId])
 
   // As tall as what is in it; the stylesheet says where it stops.
@@ -154,7 +156,7 @@ export function Composer({
         setDraft((d) => ({ ...d, files: d.files.map((f) => (f.key === id ? { ...f, ...to } : f)) }))
       upload(model, conversation.id, file, (progress) => change({ progress }), stop.signal).then(
         (added) => change({ added, progress: 1 }),
-        (e) => !stop.signal.aborted && change({ error: errorMessage(e) }),
+        (e) => !stop.signal.aborted && change({ error: say(e) }),
       )
     }
     field.current?.focus()

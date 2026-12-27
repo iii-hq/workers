@@ -1,8 +1,8 @@
 import { Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogTitle, Input, SearchField, Switch } from '@iii-dev/console-ui'
-import { errorMessage } from '@iii-dev/console-ui/format'
 import { type FormEvent, type ReactNode, useId, useMemo, useState } from 'react'
 import type { Conversation, Person } from './api'
 import { Avatar } from './bits'
+import { say } from './say'
 import { useScreen } from './screen'
 
 function useSubmit(onDone: () => void) {
@@ -17,7 +17,7 @@ function useSubmit(onDone: () => void) {
       await what()
       onDone()
     } catch (e) {
-      setError(errorMessage(e))
+      setError(say(e))
     } finally {
       setBusy(false)
     }

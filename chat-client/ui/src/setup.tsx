@@ -1,13 +1,14 @@
 /** Everything before the chat can be used on this machine, one question at a time. */
 
 import { Button, Checkbox, Input, Skeleton, StatusPanel } from '@iii-dev/console-ui'
-import { copyText, errorMessage } from '@iii-dev/console-ui/format'
+import { copyText } from '@iii-dev/console-ui/format'
 import { Check, Copy, Download } from '@iii-workers/icons'
 import { type FormEvent, type ReactNode, useState } from 'react'
 import type { Status } from './api'
 import { Field } from './dialogs'
 import { Server } from './invites'
 import type { ChatModel } from './model'
+import { say } from './say'
 import { save } from './transfer'
 
 function Step({ title, children }: { title: string; children: ReactNode }) {
@@ -31,7 +32,7 @@ function useRun() {
     try {
       await what()
     } catch (e) {
-      setError(errorMessage(e))
+      setError(say(e))
     } finally {
       setBusy(null)
     }
@@ -189,7 +190,7 @@ export function Setup({ model, status, recovery }: { model: ChatModel; status: S
 
 const Offline = () => <p className="tc-panel__faint">The team's server cannot be reached now. This goes on by itself when it can.</p>
 
-function Join({ model }: { model: ChatModel }) {
+function InviteForm({ hint, model }: { hint: string; model: ChatModel }) {
   const [invite, setInvite] = useState('')
   const { busy, run, problem } = useRun()
   const submit = (e: FormEvent) => {
@@ -197,28 +198,34 @@ function Join({ model }: { model: ChatModel }) {
     void run('join', () => model.call('team::join', { invite: invite.trim() }))
   }
   return (
+    <form className="tc-form" onSubmit={submit}>
+      <Field hint={hint} label="Your invite">
+        {(id) => (
+          <Input
+            autoCapitalize="none"
+            autoComplete="off"
+            autoFocus
+            id={id}
+            onChange={setInvite}
+            placeholder="wss://team.example.com#idi_…"
+            spellCheck={false}
+            value={invite}
+          />
+        )}
+      </Field>
+      {problem}
+      <Button disabled={busy !== null || !invite.trim()} type="submit" variant="primary">
+        {busy ? 'Joining…' : 'Join'}
+      </Button>
+    </form>
+  )
+}
+
+function Join({ model }: { model: ChatModel }) {
+  return (
     <Step title="Join your team's chat">
       <p>Channels, direct messages and files, only for your team, on a server that is yours.</p>
-      <form className="tc-form" onSubmit={submit}>
-        <Field hint="Whoever set the team up, or an admin, makes one for you. It begins with ws:// or wss://." label="Your invite">
-          {(id) => (
-            <Input
-              autoCapitalize="none"
-              autoComplete="off"
-              autoFocus
-              id={id}
-              onChange={setInvite}
-              placeholder="wss://team.example.com#idi_…"
-              spellCheck={false}
-              value={invite}
-            />
-          )}
-        </Field>
-        {problem}
-        <Button disabled={busy !== null || !invite.trim()} type="submit" variant="primary">
-          {busy ? 'Joining…' : 'Join'}
-        </Button>
-      </form>
+      <InviteForm hint="Whoever set the team up, or an admin, makes one for you. It begins with ws:// or wss://." model={model} />
       <p className="tc-panel__faint">
         Is this the machine the team's chat should live on? Install the <code>chat-server</code> worker here, and this page sets
         the team up.
@@ -345,11 +352,30 @@ function Blocked({ model, status }: { model: ChatModel; status: Status }) {
       </Step>
     )
   }
+  if (error?.code === 'NOT_A_MEMBER') {
+    return (
+      <Step title="You are not on this team any more">
+        <p>
+          Somebody removed you, or this machine, from it. If that was a mistake, ask an admin for a new invite under the same name:
+          your channels, messages and keys are still here.
+        </p>
+        <InviteForm hint="An admin makes one in Team chat, under Team." model={model} />
+        <div className="tc-panel__group">
+          <p className="tc-panel__faint">Or delete what this machine kept of the chat.</p>
+          <div className="tc-panel__actions">
+            <Button disabled={busy !== null} onClick={() => void run('leave', () => model.call('team::leave'))} size="sm" variant="secondary">
+              Leave the team on this machine
+            </Button>
+          </div>
+        </div>
+        {problem}
+      </Step>
+    )
+  }
   const headline: Record<string, string> = {
     NO_IDENTITY_WORKER: 'The identity worker does not answer',
     VAULT_UNAVAILABLE: 'Your keys cannot be read',
     VAULT_BROKEN: 'Your keys cannot be read',
-    NOT_A_MEMBER: 'You are not on this team any more',
   }
   return (
     <Step title={headline[error?.code ?? ''] ?? 'The chat cannot be opened'}>
@@ -359,11 +385,6 @@ function Blocked({ model, status }: { model: ChatModel; status: Status }) {
         <Button disabled={busy !== null} onClick={() => void run('again', model.refresh)} size="sm" variant="secondary">
           Try now
         </Button>
-        {status.team && error?.code === 'NOT_A_MEMBER' ? (
-          <Button disabled={busy !== null} onClick={() => void run('leave', () => model.call('team::leave'))} size="sm" variant="secondary">
-            Leave the team on this machine
-          </Button>
-        ) : null}
       </div>
       {problem}
     </Step>

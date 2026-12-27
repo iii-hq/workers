@@ -1,13 +1,13 @@
 /** Who comes onto the team: the same on the server's own page and for an admin on their machine. */
 
 import { Button, IconButton, Input, Switch, useConfirm } from '@iii-dev/console-ui'
-import { errorMessage } from '@iii-dev/console-ui/format'
 import { Crown, X } from '@iii-workers/icons'
 import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from 'react'
 import type { Invite } from './api'
 import { CopyButton, useWhen } from './bits'
 import { Field } from './dialogs'
 import type { ChatModel } from './model'
+import { say } from './say'
 
 export function Group({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
@@ -98,7 +98,7 @@ export function Invites({
       await what()
       await read()
     } catch (e) {
-      setError(errorMessage(e))
+      setError(say(e))
     } finally {
       setBusy(false)
     }
@@ -193,7 +193,7 @@ export function Server({ model }: { model: ChatModel }) {
       setTeam(await model.identity<TeamList>('team::get'))
       setError(null)
     } catch (e) {
-      setError(errorMessage(e))
+      setError(say(e))
     }
   }, [model])
   useEffect(() => {
@@ -239,7 +239,7 @@ export function Server({ model }: { model: ChatModel }) {
                       await model.identity('member::remove', { who: m.name })
                       await read()
                     } catch (e) {
-                      setError(errorMessage(e))
+                      setError(say(e))
                     }
                   }}
                   size="sm"

@@ -16,7 +16,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use crate::config::ChatClientConfig;
 use crate::core::Core;
 use crate::events::{ChatEvent, ON_EVENT};
-use crate::link::{HERE, Link, Server, ask, plain};
+use crate::link::{HERE, Link, NOT_A_MEMBER, Server, ask, plain};
 use crate::session::{Note, Session, Stage, passing};
 use crate::store::{Store, broken};
 use crate::{now_ms, vault, view};
@@ -55,6 +55,12 @@ struct Outside {
     looked: bool,
     error: Option<ChatError>,
     max_file_bytes: u64,
+}
+
+impl Outside {
+    fn left_out(&self) -> bool {
+        self.error.as_ref().is_some_and(|e| e.code == NOT_A_MEMBER)
+    }
 }
 
 /// Where this machine stands, for a page to show the right screen.
@@ -161,6 +167,7 @@ impl Chat {
         let outside = self.outside();
         let open = self.opened();
         let stage = match &open {
+            Some(_) if outside.left_out() => "blocked",
             Some(open) => match open.session.stage() {
                 Stage::Unknown if outside.error.is_some() => "blocked",
                 Stage::Unknown => "connecting",
@@ -368,8 +375,10 @@ impl Chat {
         if let Err(error) = std::fs::remove_dir_all(&open.folder) {
             tracing::warn!(%error, "the folder of a team this machine left is still there");
         }
+        // Last: until here, a machine that is still on the team could need them.
+        let forgot = vault::forget(&self.iii, &Self::place(&open.server)).await;
         self.wake();
-        Ok(())
+        forgot
     }
 
     /// Keeps the chosen team's chat open and connected.
@@ -378,6 +387,8 @@ impl Chat {
             match self.step().await {
                 Ok(true) => continue,
                 Ok(false) => {}
+                // Who is not on the team any more stays so until the server lets them in: down for a moment, it says nothing.
+                Err(error) if passing(&error) && self.outside().left_out() => {}
                 Err(error) => self.set_error(Some(error)).await,
             }
             tokio::select! {

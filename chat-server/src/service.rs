@@ -305,6 +305,10 @@ impl Inner {
             for sealed in &create.boxes {
                 store.add_box(me, before, sealed)?;
             }
+            // Who starts over asked to be let in before, and does not need it any more.
+            for machine in chain.machines.iter().map(|m| &m.machine) {
+                store.drop_ask(me, &machine.id)?;
+            }
             Ok(())
         })?;
         self.chains.entry(me.to_owned()).or_default().push(chain);

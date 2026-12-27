@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use iii_chat_protocol::api::{CALL, Event, HELLO, Hello, Proof, Welcome, sink};
 use iii_chat_protocol::keys::MachineKeys;
 use iii_chat_protocol::{ChatError, Res};
@@ -19,6 +20,10 @@ use iii_sdk::{
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio_tungstenite::connect_async;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::protocol::Message;
 
 use crate::now_ms;
 use crate::session::{Fut, Remote, offline};
@@ -26,6 +31,10 @@ use crate::session::{Fut, Remote, offline};
 const CALL_TIMEOUT_MS: u64 = 30_000;
 const HELLO_TIMEOUT_MS: u64 = 15_000;
 const REGISTER_WAIT: Duration = Duration::from_secs(15);
+/// A server that lets this machine in has done so by then.
+const ASK_WHY_AFTER: Duration = Duration::from_secs(1);
+
+pub const NOT_A_MEMBER: &str = "NOT_A_MEMBER";
 
 /// A team this machine is on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,6 +137,45 @@ fn dial(url: &str, token: &str) -> IIIClient {
     )
 }
 
+/// Whether the first thing a server says is that this machine is not on its team.
+fn not_a_member(frame: &str) -> bool {
+    let frame: Value = serde_json::from_str(frame).unwrap_or_default();
+    let error = &frame["error"];
+    // The door in front of the engine passes on what `identity` said in its own words.
+    frame["type"] == "error"
+        && [&error["code"], &error["message"]]
+            .iter()
+            .any(|v| v.as_str().is_some_and(|v| v.contains(NOT_A_MEMBER)))
+}
+
+async fn turned_away(url: &str, token: &str) -> bool {
+    let (Ok(mut request), Ok(bearer)) = (
+        url.into_client_request(),
+        HeaderValue::from_str(&format!("Bearer {token}")),
+    ) else {
+        return false;
+    };
+    request.headers_mut().insert("Authorization", bearer);
+    let Ok((mut socket, _)) = connect_async(request).await else {
+        return false;
+    };
+    while let Some(Ok(message)) = socket.next().await {
+        if let Message::Text(text) = message {
+            return not_a_member(&text);
+        }
+    }
+    false
+}
+
+/// Ends only when the server says that this machine is not on its team. The SDK does not tell: it dials again for as
+/// long as it lives, which looks the same as a server that is down.
+async fn left_out(url: &str, token: &str) {
+    tokio::time::sleep(ASK_WHY_AFTER).await;
+    if !turned_away(url, token).await {
+        std::future::pending::<()>().await;
+    }
+}
+
 impl Link {
     /// Connects and says hello. The receiver gives what the server says from then on.
     pub async fn open(
@@ -135,10 +183,11 @@ impl Link {
         server: &Server,
     ) -> Res<(Arc<Self>, Welcome, UnboundedReceiver<Event>)> {
         let here = server.id == HERE;
+        let token = token(iii, server).await?;
         let client = if here {
             iii.clone()
         } else {
-            Arc::new(dial(&server.url, &token(iii, server).await?))
+            Arc::new(dial(&server.url, &token))
         };
         let (send, events) = unbounded_channel();
         let mut link = Self {
@@ -151,18 +200,17 @@ impl Link {
             sink: None,
         };
         let opened = async {
-            link.client
-                .wait_until_registered(REGISTER_WAIT)
-                .await
-                .map_err(|_| {
-                    ChatError::new(
-                        "OFFLINE",
-                        format!(
-                            "{} can't be reached, or this machine is not on its team any more.",
-                            server.id
-                        ),
-                    )
-                })?;
+            tokio::select! {
+                ready = link.client.wait_until_registered(REGISTER_WAIT) => ready.map_err(|_| {
+                    ChatError::new("OFFLINE", format!("{} can't be reached now.", server.id))
+                })?,
+                () = left_out(&server.url, &token), if !here => {
+                    return Err(ChatError::new(
+                        NOT_A_MEMBER,
+                        "Somebody removed you, or this machine, from the team.",
+                    ));
+                }
+            }
             link.sink = Some(
                 link.client.register_function(
                     sink(&link.id).expect("a uuid"),
@@ -265,5 +313,24 @@ impl Remote for Link {
             }
             proved.map(drop)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_server_that_says_so_puts_a_machine_out() {
+        assert!(not_a_member(
+            r#"{"type":"error","error":{"code":"AUTH_ERROR","message":"remote error (NOT_A_MEMBER): this machine is not on the team"}}"#
+        ));
+        for other in [
+            r#"{"type":"error","error":{"code":"AUTH_ERROR","message":"remote error (function_not_found): identity::authenticate"}}"#,
+            r#"{"type":"invokefunction","error":{"message":"NOT_A_MEMBER"}}"#,
+            "NOT_A_MEMBER",
+        ] {
+            assert!(!not_a_member(other), "{other}");
+        }
     }
 }

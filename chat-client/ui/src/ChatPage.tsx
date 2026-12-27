@@ -1,5 +1,4 @@
 import { Button, type Host, IconButton, PageHeader, type PageRenderProps, PageShell, StatusPanel } from '@iii-dev/console-ui'
-import { errorMessage } from '@iii-dev/console-ui/format'
 import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import { Laptop, MessagesSquare, Users, WifiOff, X } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -8,6 +7,7 @@ import { Conversation, Thread } from './conversation'
 import { NewChannel, NewDirect } from './dialogs'
 import { type ChatModel, useChat } from './model'
 import { Details, Machines, PersonPanel, Team } from './panels'
+import { say } from './say'
 import { type Screen, ScreenContext, type Side } from './screen'
 import { Setup } from './setup'
 import { Sidebar } from './sidebar'
@@ -60,7 +60,7 @@ export function ChatPage({
       await what()
       return true
     } catch (error) {
-      setFailure(errorMessage(error))
+      setFailure(say(error))
       return false
     }
   }, [])

@@ -508,6 +508,9 @@ pub fn conversation(core: &Core, talk: &Talk) -> Res<Option<ConversationView>> {
             Some(name) if c.kind.sealed() => {
                 Some(crate::core::changed_key(&core.display_name(name)).message)
             }
+            _ if alone && c.members.len() == 2 => {
+                Some(format!("{} is not on the team any more.", title(core, c)))
+            }
             _ if alone => Some("Everyone else in this conversation left the team.".into()),
             _ => None,
         },

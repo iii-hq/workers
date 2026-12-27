@@ -1,5 +1,4 @@
 import { Button, EmptyState, IconButton, Skeleton, StatusPanel, useConfirm } from '@iii-dev/console-ui'
-import { errorMessage } from '@iii-dev/console-ui/format'
 import {
   ArrowDown,
   ArrowLeft,
@@ -29,6 +28,7 @@ import { Composer, type ComposerHandle } from './composer'
 import { type MessageActions, MessageRow } from './message'
 import { useChat } from './model'
 import { follows, sameDay } from './order'
+import { say } from './say'
 import { useScreen } from './screen'
 
 /** This close to the end counts as being there. */
@@ -268,7 +268,7 @@ export function Conversation({
       await model.more(c.id, side)
       setReading(null)
     } catch (error) {
-      setReading(errorMessage(error))
+      setReading(say(error))
     }
   }
   const onScroll = () => {

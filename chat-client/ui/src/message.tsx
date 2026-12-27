@@ -95,7 +95,8 @@ export const MessageRow = memo(function MessageRow({
             {when.time(m.at).replace(/\s*[ap]\.?m\.?$/i, '')}
           </time>
         ) : (
-          <button aria-label={m.person.display_name} onClick={() => openPerson(m.person.name)} type="button">
+          // The name beside it does the same: one stop for the keyboard, not two.
+          <button aria-hidden onClick={() => openPerson(m.person.name)} tabIndex={-1} type="button">
             <Avatar person={m.person} />
           </button>
         )}

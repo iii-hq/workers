@@ -4,7 +4,7 @@
  */
 
 import type { ExtensionIii } from '@iii-dev/console-ui'
-import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
+import { errorCode } from '@iii-dev/console-ui/format'
 import { useCallback, useSyncExternalStore } from 'react'
 import type {
   Ask,
@@ -18,6 +18,7 @@ import type {
   Status,
 } from './api'
 import { merge, withEvent } from './order'
+import { say } from './say'
 
 const PAGE = 50
 /** Somebody who wrote this long ago is not writing any more. */
@@ -189,7 +190,7 @@ export class ChatModel {
       this.#set({ status, problem: null })
       if (status.stage === 'ready') await this.#ready()
     } catch (error) {
-      this.#set({ problem: errorMessage(error) })
+      this.#set({ problem: say(error) })
     }
   }
 
@@ -255,7 +256,7 @@ export class ChatModel {
           ])
           this.#set({ ...conversations, ...people, ...machines })
         } catch (error) {
-          if (errorCode(error) !== 'NOT_READY') this.#set({ problem: errorMessage(error) })
+          if (errorCode(error) !== 'NOT_READY') this.#set({ problem: say(error) })
         }
       } while (this.#listsAgain)
     }
@@ -343,7 +344,7 @@ export class ChatModel {
         focus,
       })
     } catch (error) {
-      this.#talk(id, { loading: false, error: errorMessage(error) })
+      this.#talk(id, { loading: false, error: say(error) })
     }
   }
 
@@ -397,7 +398,7 @@ export class ChatModel {
       set({ root: message, replies, loading: false, error: null })
     } catch (error) {
       const now = this.#state.threads[id]
-      set({ root: now?.root ?? null, replies: now?.replies ?? [], loading: false, error: errorMessage(error) })
+      set({ root: now?.root ?? null, replies: now?.replies ?? [], loading: false, error: say(error) })
     }
   }
 

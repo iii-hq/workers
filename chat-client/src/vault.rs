@@ -60,13 +60,15 @@ async fn read(iii: &IIIClient) -> Res<Option<String>> {
     }
 }
 
-/// The keys for `place` (a team and a name on it), made on the first call. `renew` makes others in their place.
-pub async fn keys(iii: &IIIClient, place: &str, renew: bool) -> Res<MachineKeys> {
-    // Another copy of this worker may write at the same time.
+type Seeds = BTreeMap<String, String>;
+
+/// Changes what the secret holds. `change` is asked again when another copy of this worker wrote first; it says what
+/// comes of it, and whether there is anything to write.
+async fn change<T>(iii: &IIIClient, change: impl Fn(&mut Seeds) -> Res<(T, bool)>) -> Res<T> {
     for _ in 0..5 {
         let before = read(iii).await?;
-        let mut seeds: BTreeMap<String, String> = match &before {
-            None => BTreeMap::new(),
+        let mut seeds: Seeds = match &before {
+            None => Seeds::new(),
             Some(text) => serde_json::from_str(text).map_err(|_| {
                 ChatError::new(
                     "VAULT_BROKEN",
@@ -74,24 +76,40 @@ pub async fn keys(iii: &IIIClient, place: &str, renew: bool) -> Res<MachineKeys>
                 )
             })?,
         };
-        if let Some(seed) = seeds.get(place).filter(|_| !renew) {
-            return MachineKeys::from_text(seed);
+        let (outcome, write) = change(&mut seeds)?;
+        if !write {
+            return Ok(outcome);
         }
-        let keys = MachineKeys::generate();
-        seeds.insert(place.to_owned(), keys.to_text().to_string());
-        let value = json!(seeds).to_string();
         let swap = json!({
-            "name": SECRET, "expected": before, "value": value, "consumers": [me()],
+            "name": SECRET, "expected": before, "value": json!(seeds).to_string(), "consumers": [me()],
         });
         let answer = ask(iii, "secrets::compare-and-set", swap)
             .await
             .map_err(|e| away(&e))?;
         if answer["swapped"] == true {
-            return Ok(keys);
+            return Ok(outcome);
         }
     }
     Err(ChatError::new(
         "VAULT_UNAVAILABLE",
         "The secrets worker did not keep this machine's keys. Try again.",
     ))
+}
+
+/// The keys for `place` (a team and a name on it), made on the first call. `renew` makes others in their place.
+pub async fn keys(iii: &IIIClient, place: &str, renew: bool) -> Res<MachineKeys> {
+    change(iii, |seeds| {
+        if let Some(seed) = seeds.get(place).filter(|_| !renew) {
+            return Ok((MachineKeys::from_text(seed)?, false));
+        }
+        let keys = MachineKeys::generate();
+        seeds.insert(place.to_owned(), keys.to_text().to_string());
+        Ok((keys, true))
+    })
+    .await
+}
+
+/// Deletes the keys for `place`: nothing on this machine opens what was private there again.
+pub async fn forget(iii: &IIIClient, place: &str) -> Res<()> {
+    change(iii, |seeds| Ok(((), seeds.remove(place).is_some()))).await
 }

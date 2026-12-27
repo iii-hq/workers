@@ -1,5 +1,4 @@
 import { Button, IconButton, SearchField, Skeleton } from '@iii-dev/console-ui'
-import { errorMessage } from '@iii-dev/console-ui/format'
 import { useDebounce } from '@iii-dev/console-ui/hooks'
 import { BellRing, ChevronDown, ChevronRight, Hash, Laptop, Lock, PenLine, Plus, UserPlus, Users, VolumeX, X } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useMemo, useState } from 'react'
@@ -9,6 +8,7 @@ import { hasDraft } from './composer'
 import { useChat } from './model'
 import { askToNotify, canAskToNotify, dismissNotifyHint, useNotifyState } from './notices'
 import { plain } from './parse'
+import { say } from './say'
 import { useScreen } from './screen'
 
 /** With more teammates than this, only the people already talked to are listed. */
@@ -269,7 +269,7 @@ function Results({ query, onDone }: { query: string; onDone: () => void }) {
     let stale = false
     model.call<{ hits: Hit[] }>('message::search', { query: wanted, limit: 40 }).then(
       ({ hits }) => !stale && setFound({ query: wanted, hits, error: null }),
-      (e) => !stale && setFound({ query: wanted, hits: [], error: errorMessage(e) }),
+      (e) => !stale && setFound({ query: wanted, hits: [], error: say(e) }),
     )
     return () => {
       stale = true

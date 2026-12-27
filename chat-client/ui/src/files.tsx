@@ -1,8 +1,9 @@
 import { Button, IconButton, ImageViewer } from '@iii-dev/console-ui'
-import { errorMessage, formatBytes } from '@iii-dev/console-ui/format'
+import { formatBytes } from '@iii-dev/console-ui/format'
 import { Download, File as FileIcon, FileArchive, FileCode, FileText, Film, ImageOff, Music } from '@iii-workers/icons'
 import { useEffect, useRef, useState } from 'react'
 import type { FileInfo, Message } from './api'
+import { say } from './say'
 import { useScreen } from './screen'
 import { content, isPicture, save } from './transfer'
 
@@ -55,7 +56,7 @@ function Picture({ message, file }: { message: Message; file: FileInfo }) {
         setUrl(link)
         setError(null)
       },
-      (e) => !gone && setError(errorMessage(e)),
+      (e) => !gone && setError(say(e)),
     )
     return () => {
       gone = true

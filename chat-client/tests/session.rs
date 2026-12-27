@@ -437,6 +437,11 @@ async fn who_starts_over_is_checked_before_anything_private_is_said() {
     assert_eq!(new.session.enter().await.unwrap(), Stage::NewMachine);
     new.session.create(true).await.unwrap();
     assert_eq!(new.session.stage(), Stage::Ready);
+    new.hear().await;
+    assert!(
+        new.session.core().asks.is_empty(),
+        "it asked before and is in"
+    );
     ana.hear().await;
     assert!(ana.session.core().people["bia"].changed);
     let id = ana.say(&direct, "é você mesma?").await;
