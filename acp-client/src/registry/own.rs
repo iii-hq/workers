@@ -8,6 +8,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use sha2::{Digest, Sha256};
+
 use super::npm::env_with;
 use super::{Agent, Package};
 use crate::process::read_output;
@@ -71,6 +73,11 @@ impl Own {
         }
     }
 
+    /// The one package it loads, as a page names it.
+    pub(super) fn needs(&self) -> String {
+        format!("{}@{}", self.package.0, self.package.1)
+    }
+
     /// Whether the Node an agent would find on `agent_path` can run it. The
     /// error is for the person.
     pub(super) async fn fits(&self, agent_path: Option<&str>) -> Result<(), String> {
@@ -98,15 +105,28 @@ impl Own {
 /// An [`Own::adapter`] and where its file goes.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Adapter {
+    /// Each text has a file of its own: another worker on the same folder can
+    /// bring another version.
     pub(crate) at: PathBuf,
     text: &'static str,
+    /// Why it can't load the library that is installed, for the person.
+    pub(crate) refusal: Option<String>,
 }
 
 impl Adapter {
-    pub(super) fn of(own: &'static Own, agents: &Path) -> Self {
+    /// `installed`: the library's package and version.
+    pub(super) fn of(own: &'static Own, installed: &str, agents: &Path) -> Self {
+        let sum = format!("{:x}", Sha256::digest(own.adapter));
+        let needs = own.needs();
+        let refusal = (installed != needs).then(|| {
+            format!(
+                "It needs {needs} now, and {installed} is installed. Install it again to go on."
+            )
+        });
         Self {
-            at: agents.join(ADAPTERS).join(format!("{}.mjs", own.id)),
+            at: (agents.join(ADAPTERS)).join(format!("{}-{}.mjs", own.id, &sum[..12])),
             text: own.adapter,
+            refusal,
         }
     }
 
@@ -131,7 +151,7 @@ mod tests {
 
     use super::*;
 
-    static MADE_UP: Own = Own {
+    const MADE_UP: Own = Own {
         id: "made-up",
         name: "Made Up",
         description: "",
@@ -144,12 +164,13 @@ mod tests {
         at: "III_MADE_UP",
         notes: &[],
     };
+    static OLD: Own = MADE_UP;
 
     #[tokio::test]
     async fn an_older_node_or_none_is_named() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_str().unwrap();
-        let none = MADE_UP.fits(Some(path)).await.unwrap_err();
+        let none = OLD.fits(Some(path)).await.unwrap_err();
         assert_eq!(
             none,
             "Made Up needs Node.js 22.13 or newer. There is none on this computer."
@@ -165,7 +186,7 @@ mod tests {
             let node = dir.path().join("node");
             std::fs::write(&node, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
             std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let said = MADE_UP.fits(Some(path)).await;
+            let said = OLD.fits(Some(path)).await;
             assert_eq!(said.is_ok(), fits, "{version}: {said:?}");
         }
     }
@@ -173,11 +194,27 @@ mod tests {
     #[test]
     fn a_changed_adapter_is_put_right() {
         let dir = tempfile::tempdir().unwrap();
-        let adapter = Adapter::of(&MADE_UP, dir.path());
+        let adapter = Adapter::of(&OLD, "@made/up@1.0.0", dir.path());
+        assert_eq!(adapter.refusal, None);
         adapter.put().unwrap();
         assert_eq!(std::fs::read(&adapter.at).unwrap(), b"// iii's\n");
         std::fs::write(&adapter.at, "// another\n").unwrap();
         adapter.put().unwrap();
         assert_eq!(std::fs::read(&adapter.at).unwrap(), b"// iii's\n");
+    }
+
+    #[test]
+    fn another_text_and_another_library_are_told_apart() {
+        static NEWER: Own = Own {
+            package: ("@made/up", "1.1.0"),
+            adapter: "// newer\n",
+            ..MADE_UP
+        };
+        let at = Path::new("/agents");
+        let old = Adapter::of(&OLD, "@made/up@1.0.0", at);
+        let new = Adapter::of(&NEWER, "@made/up@1.0.0", at);
+        assert_ne!(old.at, new.at);
+        let refusal = new.refusal.unwrap();
+        assert!(refusal.contains("needs @made/up@1.1.0 now"), "{refusal}");
     }
 }

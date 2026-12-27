@@ -134,6 +134,17 @@ impl Version {
             && self.program.npm == other.program.npm
     }
 
+    fn library(&self) -> &str {
+        self.program.npm.as_ref().map_or("", |npm| &npm.package)
+    }
+
+    /// Whether it can start: a library is of use only to the agent of iii's
+    /// `own` that needs this version of it.
+    pub(super) fn can_start(&self, id: &str, own: &'static [Own]) -> bool {
+        !self.program.command.is_empty()
+            || own::find(own, id).is_some_and(|own| own.needs() == self.library())
+    }
+
     /// The agent's entry, as if the person had written one.
     /// `agents`: the folder of all installed agents. None for a library that
     /// no agent of iii's `own` loads any more.
@@ -144,7 +155,7 @@ impl Version {
             Some((command, args)) => (folder.join(command), args.to_vec(), None),
             None => {
                 let own = own::find(own, id)?;
-                let adapter = Adapter::of(own, agents);
+                let adapter = Adapter::of(own, self.library(), agents);
                 env.insert(own.at.into(), folder.display().to_string());
                 let args = vec![adapter.at.display().to_string()];
                 (PathBuf::from("node"), args, Some(adapter))

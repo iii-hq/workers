@@ -137,17 +137,17 @@ With each version the worker keeps who said yes to its page (`agreed`) and to it
 
 The agent runs with the `node` on the agent PATH, which isn't part of what iii installs or looks at.
 
+- **Updates never come by themselves.** `acp-client::registry::installed` says of each agent whether its files were `changed`, and names another version the list has, and installing it goes through the same page. An open conversation takes the new version with its next message, and goes on in its agent session where the agent can open it again. `acp-client::registry::back {id, fingerprint}` returns to the version before in the same way. Files that were changed are nothing to go back to: after an update or a repair the version before them stays the one. While the files of the version in use can't be read at all, nobody can tell whether they are good: an update that would leave one of two versions behind waits then, and says so.
+- **Before each start** the files in the agent's folder are compared with what was installed. Their content is read again when the disk says that something about one of them changed. An agent whose files are damaged or changed doesn't start and says so. That includes one that updated itself: install it again.
+- **`acp-client::registry::remove {id}`** stops the agent, and an install of it that runs, and removes its files. Its own settings and its sign-in stay, and so do its conversations.
+- An entry of your own under the key `reg-<id>` wins over the installed agent.
+
 **An agent of iii's own** is for a maker who has a library for Node instead of a program. It is listed with the others and installed the same way: its page names the library, its one version and all packages that come along, and after the yes npm brings exactly those. What differs:
 
 - iii doesn't ship the library. The program that loads it is iii's own, comes with the worker and is written to `data/acp-agents/.adapters` before each start. It gets the library's folder in a variable.
 - The page's `command` is empty, and a note says what starts. Nobody is asked about a signature: there is no program that could have one.
 - The page asks `node` for its version, and has a `refusal` when that is older than the library needs or there is none.
-- It needs no list from the registry, and wins over an agent there with the same id. A new version of the library comes with a new version of iii.
-
-- **Updates never come by themselves.** `acp-client::registry::installed` says of each agent whether its files were `changed`, and names another version the list has, and installing it goes through the same page. An open conversation takes the new version with its next message, and goes on in its agent session where the agent can open it again. `acp-client::registry::back {id, fingerprint}` returns to the version before in the same way. Files that were changed are nothing to go back to: after an update or a repair the version before them stays the one. While the files of the version in use can't be read at all, nobody can tell whether they are good: an update that would leave one of two versions behind waits then, and says so.
-- **Before each start** the files in the agent's folder are compared with what was installed. Their content is read again when the disk says that something about one of them changed. An agent whose files are damaged or changed doesn't start and says so. That includes one that updated itself: install it again.
-- **`acp-client::registry::remove {id}`** stops the agent, and an install of it that runs, and removes its files. Its own settings and its sign-in stay, and so do its conversations.
-- An entry of your own under the key `reg-<id>` wins over the installed agent.
+- It needs no list from the registry, and wins over an agent there with the same id. A new version of the library comes with a new version of iii: the one installed before doesn't start any more then, says so, and is installed again through its page. Nor can you go back to it.
 
 ## Built-in agents
 

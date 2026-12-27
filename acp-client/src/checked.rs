@@ -29,6 +29,11 @@ impl Checked {
         let Some(installed) = entry.installed.clone() else {
             return Ok(Checked(()));
         };
+        let name = &entry.name;
+        let adapter = installed.adapter.as_ref();
+        if let Some(why) = adapter.and_then(|adapter| adapter.refusal.as_ref()) {
+            return Err(format!("{name} wasn't started. {why}"));
+        }
         let held = tokio::task::spawn_blocking(move || {
             let holds = installed.seal.holds(&installed.folder)?;
             if let Some(adapter) = installed.adapter.filter(|_| holds) {
@@ -37,7 +42,6 @@ impl Checked {
             Ok::<_, std::io::Error>(holds)
         });
         let held = held.await;
-        let name = &entry.name;
         match held.map_err(std::io::Error::other).flatten() {
             Ok(true) => Ok(Checked(())),
             Ok(false) => Err(format!(
