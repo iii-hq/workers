@@ -1385,12 +1385,16 @@ gate asks `harness::hook::report`, and the harness asks the observers of
   A hook that changes the call refuses it here.
 - The hooks have 50 seconds in all; one still thinking then has failed. A Stop
   meanwhile wins.
-- When the harness or this worker cannot be asked, a conversation with a hook
-  that refuses on failure has its calls refused, as last told by the harness
-  (`hook.hooks.json` beside the socket, which the hook command reads by
-  itself): every call but the question to the person, also those the hook's
-  `functions` leave out. Every other conversation goes on, as does one the harness has not
-  answered for yet.
+- When the harness or this worker cannot be asked, a call goes on only in a
+  conversation the harness has said needs no hook's agreement. In any other,
+  every call but the question to the person is refused: where a hook refuses on
+  failure, also calls its `functions` leave out, and where the harness has not
+  answered yet. The worker keeps what it was told in `hook.hooks.json` beside the
+  socket, for the hook command to read while it is away; a missing entry, or a
+  file that cannot be read, refuses.
+- A harness older than `harness::hook::report` lets calls go on while the engine
+  shows that it runs in the worker's namespace. It is asked anew with every call.
+  A Claude Code you start yourself has no gate, also in a conversation's shell.
 - Not covered: what Claude Code never gives to PreToolUse and `AskUserQuestion`,
   the question to the person. A session that was already running when the worker
   was updated keeps the short gate until it starts again: a hook that takes

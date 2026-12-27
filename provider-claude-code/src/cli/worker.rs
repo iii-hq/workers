@@ -87,8 +87,8 @@ pub struct Worker {
     /// What `claude --version` last said, where the binary's name doesn't
     /// (`needs.rs`).
     pub(crate) version_said: Mutex<Option<String>>,
-    /// The chats whose iii hooks must answer (`iii_hooks.rs`).
-    pub(crate) closed: crate::cli::iii_hooks::Closed,
+    /// What the harness said of the chats' iii hooks (`iii_hooks.rs`).
+    pub(crate) known: crate::cli::iii_hooks::Known,
     /// The last self-check of Claude Code: (its resolved binary, what is missing).
     check: Mutex<Option<(String, Option<String>)>>,
     checking: AtomicBool,
@@ -692,7 +692,7 @@ impl Worker {
         accounts: Arc<dyn AccountSource>,
     ) -> Arc<Self> {
         let (resumed, _) = tokio::sync::watch::channel(false);
-        let closed = crate::cli::iii_hooks::Closed::load(&config.hook_socket());
+        let known = crate::cli::iii_hooks::Known::load(&config.hook_socket());
         Arc::new(Worker {
             iii,
             accounts,
@@ -709,7 +709,7 @@ impl Worker {
             saving: Mutex::new(()),
             grants: Default::default(),
             version_said: Mutex::new(None),
-            closed,
+            known,
             check: Mutex::new(None),
             checking: AtomicBool::new(false),
             bg_base: now_ms(),
@@ -741,12 +741,11 @@ impl Worker {
             tokio::spawn(async move { me.end_children_of_a_gone_process(&id).await });
         }
 
-        let claudes: Vec<String> = {
-            let w = self.world();
-            let ids = w.sessions.values().map(|s| s.claude_session_id.clone());
-            ids.flatten().collect()
-        };
-        self.closed.mend(claudes);
+        // A deleted chat's stays while a session may still start on its file.
+        self.known.retain(|chat| {
+            self.with(chat, |_| ()).is_some()
+                || self.config.conversation_settings_file(chat).exists()
+        });
 
         // Hooks: the dialogs as Chat cards.
         let on_hook: hooks::OnHook = {

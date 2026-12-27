@@ -29,6 +29,8 @@ pub struct CallError {
     text: String,
     /// The function's own answer, not a worker or an engine out of reach.
     pub answered: bool,
+    /// The engine has no such function now.
+    not_found: bool,
 }
 
 impl CallError {
@@ -41,7 +43,14 @@ impl CallError {
         Self {
             text: format!("{function_id}: {error}"),
             answered,
+            not_found: matches!(error, iii_sdk::Error::Remote { code, .. }
+                if code.eq_ignore_ascii_case("function_not_found")),
         }
+    }
+
+    /// The engine has no such function now: its worker is away, or has none.
+    pub fn not_found(&self) -> bool {
+        self.not_found
     }
 }
 

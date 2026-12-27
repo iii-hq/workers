@@ -50,7 +50,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 use tokio::sync::Notify;
 
-use crate::cli::iii_hooks::{HOOKS_ANSWER, WAITING_GATE_TIMEOUT_S, WAITS, closed_file};
+use crate::cli::iii_hooks::{CHAT, HOOKS_ANSWER, WAITING_GATE_TIMEOUT_S, WAITS, known_file};
 
 /// A path as one single-quoted shell word.
 fn shell_word(value: &str) -> String {
@@ -293,7 +293,13 @@ pub const REQUEST_ID: &str = "iii_request_id";
 /// The line that says the answer takes longer, before the answer's own.
 const WAIT_LINE: &str = "{\"iii_wait\":true}\n";
 
-fn with_request_id(input: &str, gate: bool, limited: bool, waits: bool) -> String {
+fn with_request_id(
+    input: &str,
+    gate: bool,
+    limited: bool,
+    waits: bool,
+    chat: Option<&str>,
+) -> String {
     match serde_json::from_str::<Value>(input) {
         Ok(Value::Object(mut event)) => {
             event.insert(
@@ -303,6 +309,9 @@ fn with_request_id(input: &str, gate: bool, limited: bool, waits: bool) -> Strin
             if gate {
                 event.insert(GATE.into(), Value::Bool(true));
                 event.insert(WAITS.into(), Value::Bool(waits));
+                if let Some(chat) = chat {
+                    event.insert(CHAT.into(), Value::String(chat.to_string()));
+                }
             }
             if limited {
                 event.insert(LIMITED.into(), Value::Bool(true));
@@ -387,13 +396,18 @@ pub async fn run_hook_command(socket: &Path, gate: bool, limited: bool) {
     }
     let socket = socket.to_path_buf();
     let waits = std::env::var_os(GATE_WAITS).is_some();
-    let answer =
-        tokio::task::spawn_blocking(move || hook_answer(&socket, &input, gate, limited, waits))
-            .await
-            .unwrap_or_else(|_| match limited {
-                true => crate::cli::limited::refused().to_string(),
-                false => String::new(),
-            });
+    // Which chat its settings file is of ([`for_conversation`]). A Claude Code
+    // the person starts has no gate, whatever its environment says.
+    let chat = std::env::var("III_SESSION_ID").ok();
+    let chat = chat.filter(|chat| !chat.is_empty());
+    let answer = tokio::task::spawn_blocking(move || {
+        hook_answer(&socket, &input, gate, limited, waits, chat.as_deref())
+    })
+    .await
+    .unwrap_or_else(|_| match limited {
+        true => crate::cli::limited::refused().to_string(),
+        false => String::new(),
+    });
     if !answer.trim().is_empty() {
         let mut out = std::io::stdout();
         let _ = out.write_all(answer.as_bytes());
@@ -404,12 +418,19 @@ pub async fn run_hook_command(socket: &Path, gate: bool, limited: bool) {
 /// What the hook command prints for the event `event` (`gate`: the
 /// PreToolUse gate; `limited`: of a conversation with limits; `waits`: it has
 /// the time to wait for iii's hooks).
-fn hook_answer(socket: &Path, event: &str, gate: bool, limited: bool, waits: bool) -> String {
+fn hook_answer(
+    socket: &Path,
+    event: &str,
+    gate: bool,
+    limited: bool,
+    waits: bool,
+    chat: Option<&str>,
+) -> String {
     if limited && let Some(refused) = crate::cli::limited::unread(event) {
         return refused.to_string();
     }
     let held = held(event, gate);
-    let input = with_request_id(event, gate, limited, waits);
+    let input = with_request_id(event, gate, limited, waits, chat);
     let wait = gate.then_some(GATE_ANSWER);
     let mut result = post(socket, &input, wait);
     // Only a worker that took the event and then went away is waited
@@ -428,7 +449,7 @@ fn hook_answer(socket: &Path, event: &str, gate: bool, limited: bool, waits: boo
         // removed rule would still allow asks, and any command of a
         // conversation with limits.
         _ if gate => {
-            let answer = gate_offline(socket, event);
+            let answer = gate_offline(socket, chat, event);
             if answer.is_empty() && limited {
                 return serde_json::from_str(event)
                     .ok()
@@ -443,10 +464,11 @@ fn hook_answer(socket: &Path, event: &str, gate: bool, limited: bool, waits: boo
 }
 
 /// The gate's answer while the worker does not answer, from what it left
-/// beside `socket`: a refusal in a chat whose iii hooks must answer
+/// beside `socket`: a refusal in a chat of iii's whose hooks have to agree, or
+/// may have to
 /// ([`crate::cli::iii_hooks::offline`]), else an ask for a call a removed
 /// rule covers ([`crate::cli::rules::gate_file`]); nothing for any other call.
-fn gate_offline(socket: &Path, event: &str) -> String {
+fn gate_offline(socket: &Path, chat: Option<&str>, event: &str) -> String {
     let Ok(event) = serde_json::from_str::<Value>(event) else {
         return String::new();
     };
@@ -455,7 +477,7 @@ fn gate_offline(socket: &Path, event: &str) -> String {
         let removing = serde_json::from_slice::<Value>(&bytes).ok()?;
         crate::cli::rules::gate_offline(&removing, &event)
     };
-    crate::cli::iii_hooks::offline(&closed_file(socket), &event)
+    crate::cli::iii_hooks::offline(&known_file(socket), chat, &event)
         .or_else(removed)
         .map(|answer| answer.to_string())
         .unwrap_or_default()
@@ -465,19 +487,27 @@ fn gate_offline(socket: &Path, event: &str) -> String {
 mod tests {
     use super::*;
 
+    /// The harness has said that no hook has to agree in the chat `c1`.
+    fn no_hook_has_to_agree(socket: &Path) {
+        std::fs::write(known_file(socket), r#"{"c1":false}"#).unwrap();
+    }
+
     // Prevents: an older worker behind the socket, or an event that can't be
     // read, letting a command of a conversation with limits run.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_worker_that_says_nothing_of_limits_is_no_answer() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("hook.sock");
+        no_hook_has_to_agree(&socket);
         let event =
             json!({ "session_id": "u1", "tool_name": "Bash", "tool_input": { "command": "ls" } });
         let ask = async |event: String, limited: bool| {
             let socket = socket.clone();
-            tokio::task::spawn_blocking(move || hook_answer(&socket, &event, true, limited, true))
-                .await
-                .unwrap()
+            tokio::task::spawn_blocking(move || {
+                hook_answer(&socket, &event, true, limited, true, Some("c1"))
+            })
+            .await
+            .unwrap()
         };
         // An older one: an empty line for every call it has nothing against.
         let older = std::os::unix::net::UnixListener::bind(&socket).unwrap();
@@ -510,17 +540,24 @@ mod tests {
     fn with_no_worker_a_shell_command_of_a_conversation_with_limits_asks() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("hook.sock");
+        no_hook_has_to_agree(&socket);
         let call = |tool: &str| {
             json!({ "session_id": "u1", "tool_name": tool, "tool_input": { "command": "ls" } })
                 .to_string()
         };
         for tool in ["Bash", "Monitor"] {
-            let answer = hook_answer(&socket, &call(tool), true, true, true);
+            let answer = hook_answer(&socket, &call(tool), true, true, true, Some("c1"));
             let answer: Value = serde_json::from_str(&answer).unwrap();
             assert_eq!(answer["hookSpecificOutput"]["permissionDecision"], "ask");
-            assert_eq!(hook_answer(&socket, &call(tool), true, false, true), "");
+            assert_eq!(
+                hook_answer(&socket, &call(tool), true, false, true, Some("c1")),
+                ""
+            );
         }
-        assert_eq!(hook_answer(&socket, &call("Read"), true, true, true), "");
+        assert_eq!(
+            hook_answer(&socket, &call("Read"), true, true, true, Some("c1")),
+            ""
+        );
         // One that takes the call and never answers.
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         let silent = std::thread::spawn(move || {
@@ -528,7 +565,7 @@ mod tests {
             std::thread::sleep(Duration::from_secs(1));
             drop(taken);
         });
-        let answer = hook_answer(&socket, &call("Bash"), true, true, true);
+        let answer = hook_answer(&socket, &call("Bash"), true, true, true, Some("c1"));
         assert!(answer.contains("\"ask\""), "{answer}");
         silent.join().unwrap();
     }
@@ -567,6 +604,7 @@ mod tests {
     fn a_gate_the_worker_does_not_answer_in_time_asks_from_its_file() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("hook.sock");
+        no_hook_has_to_agree(&socket);
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         let hold = std::thread::spawn(move || {
             let (conn, _) = listener.accept().unwrap();
@@ -587,7 +625,7 @@ mod tests {
         })
         .to_string();
         let started = Instant::now();
-        let answer = hook_answer(&socket, &event, true, false, true);
+        let answer = hook_answer(&socket, &event, true, false, true, Some("c1"));
         assert!(
             started.elapsed() < Duration::from_secs(1),
             "{:?}",
@@ -606,6 +644,7 @@ mod tests {
     async fn the_gate_asks_for_removed_rules_while_the_worker_is_away() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("hook.sock");
+        no_hook_has_to_agree(&socket);
         let event = |session: &str, command: &str| {
             serde_json::json!({
                 "hook_event_name": "PreToolUse", "session_id": session, "cwd": "/w",
@@ -614,7 +653,10 @@ mod tests {
             .to_string()
         };
         let file = crate::cli::rules::gate_file(&socket);
-        assert_eq!(gate_offline(&socket, &event("u1", "make all")), "");
+        assert_eq!(
+            gate_offline(&socket, Some("c1"), &event("u1", "make all")),
+            ""
+        );
         std::fs::write(
             &file,
             serde_json::json!({ "u1": [{ "text": "Bash(make *)", "entries": [
@@ -624,10 +666,17 @@ mod tests {
         )
         .unwrap();
         let asked: serde_json::Value =
-            serde_json::from_str(&gate_offline(&socket, &event("u1", "make all"))).unwrap();
+            serde_json::from_str(&gate_offline(&socket, Some("c1"), &event("u1", "make all")))
+                .unwrap();
         assert_eq!(asked["hookSpecificOutput"]["permissionDecision"], "ask");
-        assert_eq!(gate_offline(&socket, &event("u1", "npm test")), "");
-        assert_eq!(gate_offline(&socket, &event("u2", "make all")), "");
+        assert_eq!(
+            gate_offline(&socket, Some("c1"), &event("u1", "npm test")),
+            ""
+        );
+        assert_eq!(
+            gate_offline(&socket, Some("c1"), &event("u2", "make all")),
+            ""
+        );
     }
 
     // Prevents: a hook of iii that thinks longer than the gate's own three
@@ -637,6 +686,7 @@ mod tests {
     async fn the_gate_waits_longer_once_the_worker_says_so() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("hook.sock");
+        no_hook_has_to_agree(&socket);
         let on_hook: OnHook = Arc::new(|event, abort| {
             Box::pin(async move {
                 if event[WAITS] == true {
@@ -649,7 +699,16 @@ mod tests {
         start_server(&socket, on_hook).unwrap();
         let ask = |waits: bool| {
             let socket = socket.clone();
-            let ask = move || hook_answer(&socket, r#"{"tool_name":"Bash"}"#, true, false, waits);
+            let ask = move || {
+                hook_answer(
+                    &socket,
+                    r#"{"tool_name":"Bash"}"#,
+                    true,
+                    false,
+                    waits,
+                    Some("c1"),
+                )
+            };
             tokio::task::spawn_blocking(ask)
         };
         assert_eq!(ask(true).await.unwrap(), r#"{"late":true}"#);
@@ -865,6 +924,7 @@ mod tests {
             false,
             false,
             false,
+            None,
         ))
         .unwrap();
         let b: Value = serde_json::from_str(&with_request_id(
@@ -872,21 +932,27 @@ mod tests {
             false,
             false,
             false,
+            None,
         ))
         .unwrap();
         assert_eq!(a["tool_name"], "Bash");
         assert_eq!(a[REQUEST_ID].as_str().unwrap().len(), 24);
         assert_ne!(a[REQUEST_ID], b[REQUEST_ID]);
         assert!(a.get(GATE).is_none());
-        assert_eq!(with_request_id("not json", false, false, false), "not json");
+        assert_eq!(
+            with_request_id("not json", false, false, false, None),
+            "not json"
+        );
         let g: Value = serde_json::from_str(&with_request_id(
             r#"{"tool_name":"Bash"}"#,
             true,
             false,
             false,
+            Some("c1"),
         ))
         .unwrap();
         assert_eq!(g[GATE], true);
+        assert_eq!(g[CHAT], "c1");
     }
 
     #[tokio::test]

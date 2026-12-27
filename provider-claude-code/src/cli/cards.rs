@@ -819,22 +819,26 @@ impl Worker {
             crate::cli::limited::unanswered(&event).filter(|_| limited)
         };
         let Some(claude) = event["session_id"].as_str() else {
-            return unanswered();
+            let answer = gate.then(|| self.gate_unknown(&event)).flatten();
+            return answer.or_else(unanswered);
         };
+        let by_chat = gate.then(|| self.conversation_of_gate(&event)).flatten();
         // A session no conversation has (its state lost) that the gate's
         // file names is not a copy on its way, whose id nothing has named
         // yet: no hook adopts it, and the gate answers from the file.
-        if !self
-            .world()
-            .sessions
-            .values()
-            .any(|s| s.parent.is_none() && s.claude_session_id.as_deref() == Some(claude))
+        if by_chat.is_none()
+            && !self
+                .world()
+                .sessions
+                .values()
+                .any(|s| s.parent.is_none() && s.claude_session_id.as_deref() == Some(claude))
             && let Some(answer) = self.gate_saved(&event)
         {
             let answer = gate.then(|| self.gate_unknown(&event).or(answer)).flatten();
             return answer.or_else(unanswered);
         }
-        let Some(id) = self.conversation_of_claude(claude, event["cwd"].as_str()) else {
+        let id = by_chat.or_else(|| self.conversation_of_claude(claude, event["cwd"].as_str()));
+        let Some(id) = id else {
             let answer = gate.then(|| self.gate_unknown(&event)).flatten();
             return answer.or_else(unanswered);
         };

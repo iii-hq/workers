@@ -22,9 +22,10 @@
   is asked before a tool call runs, in every permission mode and for sub-agents'
   calls too, and may refuse it with a reason Claude reads. No hook approves a
   call, and one that wants it changed refuses it here. A hook that fails
-  refuses the call unless it says `on_error: "fail_open"`; so does this worker
-  while the harness is away, where it last heard of such a hook. A conversation's limits are asked
-  after the hooks. Needs a harness with `harness::hook::report`. The PreToolUse
+  refuses the call unless it says `on_error: "fail_open"`. While the harness or
+  this worker is away, a call goes on only where the harness has said that no
+  hook has to agree. A conversation's limits are asked after the hooks. Needs
+  a harness with `harness::hook::report`. The PreToolUse
   gate now has 60 seconds instead of 5; a running session gets them when it next
   starts.
 - **What a conversation may do, for its side chat** (chat-harnesses H38).
