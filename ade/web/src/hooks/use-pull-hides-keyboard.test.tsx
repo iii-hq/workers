@@ -13,14 +13,16 @@ let root: Root
 
 let isPulling: () => boolean
 
-function Chat() {
+function Chat({ empty = false }: { empty?: boolean }) {
   const list = useRef<HTMLElement>(null)
   isPulling = usePullHidesKeyboard(list)
   return (
     <>
-      <section ref={list} id="list">
-        <input id="inside" />
-      </section>
+      {empty ? null : (
+        <section ref={list} id="list">
+          <input id="inside" />
+        </section>
+      )}
       <div id="draft" ref={editable} tabIndex={-1}>
         half a message
       </div>
@@ -43,12 +45,13 @@ function touchFirst(matches: boolean) {
 
 type Point = [x: number, y: number]
 
-function touch(type: string, ...points: Point[]) {
+function touch(type: string, first?: Point, second?: Point, on = 'list') {
   const event = new Event(type, { bubbles: true })
+  const points = [first, second].filter((point) => point !== undefined)
   Object.assign(event, {
     touches: points.map(([clientX, clientY]) => ({ clientX, clientY })),
   })
-  byId('list').dispatchEvent(event)
+  byId(on).dispatchEvent(event)
 }
 
 function drag(from: Point, to: Point) {
@@ -112,6 +115,40 @@ describe('pulling the conversation', () => {
     byId('inside').focus()
     drag([100, 200], [100, 260])
     expect(document.activeElement).toBe(byId('inside'))
+  })
+
+  it('works in a chat that was empty at first', async () => {
+    await act(async () => root.render(<Chat key="new" empty />))
+    await act(async () => root.render(<Chat key="new" />))
+    byId('draft').focus()
+    drag([100, 200], [100, 230])
+    expect(typing()).toBe(false)
+  })
+
+  it('leaves a pull that begins outside the conversation', () => {
+    touch('touchstart', [100, 200], undefined, 'draft')
+    touch('touchmove', [100, 260], undefined, 'draft')
+    expect(typing()).toBe(true)
+  })
+
+  it('is over once the finger pushes back up', () => {
+    drag([100, 200], [100, 260])
+    expect(isPulling()).toBe(true)
+    touch('touchmove', [100, 250])
+    expect(isPulling()).toBe(true)
+    touch('touchmove', [100, 240])
+    expect(isPulling()).toBe(false)
+  })
+
+  it('does not last when the end of a pull never came', () => {
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1000)
+    drag([100, 200], [100, 260])
+    now.mockReturnValue(90_000)
+    expect(isPulling()).toBe(true)
+    touch('touchstart', [100, 200])
+    now.mockReturnValue(90_800)
+    expect(isPulling()).toBe(false)
+    now.mockRestore()
   })
 
   it('says so until the page has settled after the finger lifted', () => {

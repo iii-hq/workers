@@ -1401,8 +1401,13 @@ export function MessageList({
         container,
         mouseHeldRef.current,
       )
-      // The keyboard's room brought the end here, not the reader.
-      if (tailStateRef.current === 'paused' && pullsKeyboardAway()) {
+      // The keyboard's room brought the end here, not the reader. With all of
+      // the chat in view there is no scroll left that could follow again.
+      if (
+        tailStateRef.current === 'paused' &&
+        pullsKeyboardAway() &&
+        tailScrollTarget(container) > TAIL_REARM_DISTANCE_PX
+      ) {
         nextState = 'paused'
       }
       if (nextState === 'paused') cancelTailAnimation()

@@ -6,14 +6,17 @@ import { TOUCH_FIRST_QUERY } from './use-media-query'
 /** How far a finger pulls before it means "read back" and not a tap. */
 const PULL_PX = 16
 /** How long after the finger lifts the page may still change its height: the
- *  keyboard slides away, and the message box folds. */
+ *  keyboard slides away, and the message box can get smaller. */
 const SETTLE_MS = 700
+
+/** What brings up a keyboard: no checkbox, button or slider. */
+const TEXT_FIELD =
+  'textarea, input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=range], [type=file], [type=color])'
 
 function isTextField(element: Element | null): element is HTMLElement {
   return (
-    element instanceof HTMLTextAreaElement ||
-    element instanceof HTMLInputElement ||
-    (element instanceof HTMLElement && element.isContentEditable)
+    element instanceof HTMLElement &&
+    (element.isContentEditable || element.matches(TEXT_FIELD))
   )
 }
 
@@ -43,40 +46,60 @@ export function usePullHidesKeyboard(
   /** Until this time (performance.now()); endless while the finger is down. */
   const until = useRef(0)
   useEffect(() => {
-    const list = ref.current
-    if (!list) return
     // The numbers, not the `Touch`: Safari may move that along with the finger.
     let start: { x: number; y: number } | null = null
-    const begin = (event: TouchEvent) => {
-      const [touch, second] = event.touches
-      start = touch && !second ? { x: touch.clientX, y: touch.clientY } : null
-    }
-    const pull = (event: TouchEvent) => {
-      if (!start || event.touches.length !== 1) return
-      const down = event.touches[0].clientY - start.y
-      const across = Math.abs(event.touches[0].clientX - start.x)
-      if (down <= PULL_PX || down <= across) return
-      start = null
-      const field = document.activeElement
-      if (!isTextField(field) || list.contains(field)) return
-      if (!typesOnScreen()) return
-      until.current = Number.POSITIVE_INFINITY
-      field.blur()
-    }
-    const end = (event: TouchEvent) => {
-      if (event.touches.length === 0 && until.current > performance.now()) {
+    let lowest = 0
+    const settle = () => {
+      if (until.current === Number.POSITIVE_INFINITY) {
         until.current = performance.now() + SETTLE_MS
       }
     }
-    list.addEventListener('touchstart', begin, { passive: true })
-    list.addEventListener('touchmove', pull, { passive: true })
-    list.addEventListener('touchend', end, { passive: true })
-    list.addEventListener('touchcancel', end, { passive: true })
+    const begin = (event: TouchEvent) => {
+      const [touch, second] = event.touches
+      start = null
+      if (!touch || second) return
+      // A pull whose end never came here is over by now.
+      settle()
+      lowest = touch.clientY
+      if (event.target instanceof Node && ref.current?.contains(event.target)) {
+        start = { x: touch.clientX, y: touch.clientY }
+      }
+    }
+    const move = (event: TouchEvent) => {
+      const [touch, second] = event.touches
+      if (!touch || second) return
+      lowest = Math.max(lowest, touch.clientY)
+      // Pushed back up: the reader goes to the end themselves.
+      if (lowest - touch.clientY > PULL_PX) until.current = 0
+      if (!start) return
+      const down = touch.clientY - start.y
+      const across = Math.abs(touch.clientX - start.x)
+      if (down <= PULL_PX || down <= across) return
+      start = null
+      const field = document.activeElement
+      if (!isTextField(field) || ref.current?.contains(field)) return
+      if (!typesOnScreen()) return
+      until.current = Number.POSITIVE_INFINITY
+      // A row that goes away under the finger tells nobody else of its end.
+      for (const type of ['touchend', 'touchcancel']) {
+        event.target?.addEventListener(type, settle, { once: true })
+      }
+      field.blur()
+    }
+    const end = (event: TouchEvent) => {
+      if (event.touches.length === 0) settle()
+    }
+    // On the document: a new chat has no list yet, and a list can come anew.
+    const passive = { passive: true }
+    document.addEventListener('touchstart', begin, passive)
+    document.addEventListener('touchmove', move, passive)
+    document.addEventListener('touchend', end, passive)
+    document.addEventListener('touchcancel', end, passive)
     return () => {
-      list.removeEventListener('touchstart', begin)
-      list.removeEventListener('touchmove', pull)
-      list.removeEventListener('touchend', end)
-      list.removeEventListener('touchcancel', end)
+      document.removeEventListener('touchstart', begin)
+      document.removeEventListener('touchmove', move)
+      document.removeEventListener('touchend', end)
+      document.removeEventListener('touchcancel', end)
     }
   }, [ref])
   return useCallback(() => performance.now() < until.current, [])
