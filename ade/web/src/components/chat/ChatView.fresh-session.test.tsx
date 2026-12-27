@@ -976,6 +976,21 @@ describe('/goal', () => {
     expect(queueMessage).not.toHaveBeenCalled()
   })
 
+  // Prevents: a waiting goal shown, and sent anew after an edit, as a message.
+  it('stands in the queue as it was typed', async () => {
+    const queued = [
+      { id: 'e_goal', text: 'All tests pass', queuedAt: 1, channel: 'direct' },
+    ] as const
+    await open(
+      { queueMessage: async () => {}, listQueued: async () => [...queued] },
+      {
+        ...working,
+        sessionMetadata: { goal: { ...goal, message_id: 'e_goal' } },
+      },
+    )
+    await vi.waitFor(() => expect(strip()).toEqual(['/goal All tests pass']))
+  })
+
   it('of the chat a fork came from is not shown', async () => {
     const other = { ...goal, session_id: 'other' }
     await open({}, { sessionMetadata: { goal: other } })
