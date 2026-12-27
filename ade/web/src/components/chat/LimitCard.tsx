@@ -239,7 +239,6 @@ export function LimitCard({
             <X aria-hidden className="size-4" />
           </Button>
         }
-        className="bg-popover px-4 py-3.5"
       >
         {locked ? null : (
           <div className="flex flex-wrap items-center gap-2">
@@ -253,7 +252,11 @@ export function LimitCard({
                 {OTHER}
                 <ChevronDown aria-hidden />
               </DropdownMenuTrigger>
-              <ChatMenuContent align="start" sideOffset={6} className="min-w-64">
+              <ChatMenuContent
+                align="start"
+                sideOffset={6}
+                className="min-w-64"
+              >
                 {others.map((a) => (
                   <ChatMenuItem
                     key={a.id}
@@ -278,7 +281,10 @@ export function LimitCard({
                 </ChatMenuItem>
               </ChatMenuContent>
             </DropdownMenu>
-            {followsGlobal && best && !model.reset && model.kind !== 'unknown' ? (
+            {followsGlobal &&
+            best &&
+            !model.reset &&
+            model.kind !== 'unknown' ? (
               <Button
                 variant="secondary"
                 data-limit-make-global={best.id}
@@ -292,10 +298,7 @@ export function LimitCard({
         )}
 
         {waitingWords && !locked ? (
-          <div
-            role="status"
-            className="flex flex-col gap-1 text-xs text-ink"
-          >
+          <div role="status" className="flex flex-col gap-1 text-xs text-ink">
             <p data-limit-waiting="">{waitingWords.text}</p>
             <WaitingLines lines={waitingWords.lines} />
           </div>

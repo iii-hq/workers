@@ -57,3 +57,9 @@ it('is lifted off the page when it floats', () => {
   expect(card).toContain('bg-popover')
   expect(card).not.toContain('bg-card ')
 })
+
+// Prevents: a card in a card, each with an edge of its own.
+it('leaves fill and edge to the card it stands in', () => {
+  const { className } = draw(<StatusPanel quiet bare headline="Failed" />)
+  expect(className).not.toMatch(/bg-|ring-|rounded/)
+})

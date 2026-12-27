@@ -43,6 +43,8 @@ interface StatusPanelProps extends React.HTMLAttributes<HTMLDivElement> {
   quiet?: boolean
   /** Lies over the page, in a corner: lifted off it, and roomier when it is quiet. */
   floating?: boolean
+  /** In a `Card` that has more in it: that one draws the fill and the edge. */
+  bare?: boolean
   /** Under the words, in line with them: choices, a list, more facts. */
   children?: React.ReactNode
 }
@@ -63,6 +65,7 @@ export function StatusPanel({
   action,
   quiet = false,
   floating = false,
+  bare = false,
   className,
   children,
   ...props
@@ -74,8 +77,8 @@ export function StatusPanel({
   return (
     <div
       className={cn(
-        'flex items-start gap-x-3 rounded-lg px-3.5 py-3 font-inter text-sm ring-1 ring-card-edge',
-        words.fill,
+        'flex items-start gap-x-3 px-3.5 py-3 font-inter text-sm',
+        !bare && ['rounded-lg ring-1 ring-card-edge', words.fill],
         floating && 'shadow-floating',
         floating && quiet && 'bg-popover p-4 ring-popover-edge',
         className,

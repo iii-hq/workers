@@ -285,8 +285,7 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
               </Chip>
             )
           }
-          // The card around it, with the technical details, draws the edge.
-          className="bg-transparent p-4 ring-0 sm:p-3.5"
+          bare
         >
           <p
             data-failure-ownership
