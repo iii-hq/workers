@@ -1245,8 +1245,24 @@ impl Turn {
                 json!({"sessionId": live.acp_session_id, "modelId": value}),
             ),
         };
-        if !self.set(live, method, params, None).await? {
-            live.values.set_current(kind, &value);
+        match self.set(live, method, params, None).await {
+            // It has no options at all: the effort is of an earlier list.
+            Err(Failure::NoMethod(_))
+                if kind == OptionKind::Effort && live.values.lent.contains(&option.id) =>
+            {
+                live.values.give_back(&option.id);
+                let told = format!(
+                    "{} takes no effort as it runs now, so it goes by its own.",
+                    self.entry.name
+                );
+                self.option_notices.push(told);
+                return Ok(());
+            }
+            listed => {
+                if !listed? {
+                    live.values.set_current(kind, &value);
+                }
+            }
         }
         live.written.insert(option.id);
         Ok(())
@@ -1465,12 +1481,16 @@ impl Turn {
                 // picked. That may be older than the set, so it is set again.
                 for _ in 0..2 {
                     let set = self.set(live, method, params.clone(), Some(&id)).await;
-                    // The older engine of an agent that had Autopilot in the
-                    // newer one: it has no options, so none to follow with.
+                    // It has no options at all, such as Kiro's older engine:
+                    // this one is of an earlier list. A permission somebody
+                    // picked, or the agent's own mode, still fails the turn.
                     let no_options = matches!(set, Err(Failure::NoMethod(_)));
-                    if no_options && unlisted && is_ruled && !person && Some(&id) != mode.as_ref() {
+                    let by_chat_alone = is_ruled && !person && Some(&id) != mode.as_ref();
+                    if no_options && unlisted && (!option.permission || by_chat_alone) {
                         live.values.give_back(&id);
-                        self.mode_rule = None;
+                        if is_ruled {
+                            self.mode_rule = None;
+                        }
                         continue 'options;
                     }
                     let listed = set?;

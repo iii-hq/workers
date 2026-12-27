@@ -404,6 +404,28 @@ fn autopilot_forms() -> [(Value, Value); 2] {
     [(list, json!("on")), (switch, json!(true))]
 }
 
+/// Kiro went back to its older engine, which has no options: what is no
+/// permission doesn't stop a message.
+#[tokio::test]
+async fn an_effort_or_a_switch_the_agent_no_longer_has_is_left_out() {
+    let list = json!([{"id": "effort", "value": "max"}, {"id": "fastMode", "value": true}]);
+    for extra in [json!({"reasoning_effort": "max"}), picked(list)] {
+        let s = boot(script(), json!({}), fast_run()).await;
+        let mut older = script();
+        let none = json!({"code": -32601, "message": "Method not found"});
+        older["answers"] = json!({"session/new": {"result": {"sessionId": "fake-2"}},
+            "session/set_config_option": {"error": none}});
+        s.agent.rewrite(older);
+        for turn in ["t1", "t2"] {
+            let done = run(&s, turn, extra.clone()).await;
+            assert_eq!(done["status"], "completed", "{done}");
+        }
+        let told = notices(&s);
+        let says = |told: &String| told.contains("takes no effort");
+        assert!(told.iter().any(says), "{told:?}");
+    }
+}
+
 /// Only a pick in the chat's options switches it on.
 #[cfg(unix)]
 #[tokio::test]
