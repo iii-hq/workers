@@ -51,7 +51,7 @@ async fn opencode(script: Value, env: Value, chat: &str) -> (tempfile::TempDir, 
 
 fn on(s: &Started, chat: &str) {
     let settings = json!({"settings": {"mode": chat}, "source": "stored"});
-    s.host.answer(GATE, settings);
+    s.host.answer_with(GATE, move |_| Ok(settings.clone()));
 }
 
 async fn run(s: &Started, turn: &str) -> Value {
