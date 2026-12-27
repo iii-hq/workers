@@ -81,6 +81,12 @@
 
 ### Fixed
 
+- **Many rows at once no longer leave the chat empty for a moment.** After a reconnect, or in a tab
+  that was away, a chat that follows its end showed a frame or more without any row.
+- **"Action required" lands on its card.** Pressed right after scrolling, it could stop with the card
+  outside of the view.
+- **Older messages that load above no longer move what you read** when the first reply hands its
+  agent's name to an older one.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

@@ -123,7 +123,8 @@ const rowState = (page: Page, key: string) =>
 
 /** Fraction of the viewport covered by rows, the worst frame while `run` goes.
  *  `asShown` looks after the list's own work in each frame, so at what that
- *  frame is about to show, not at what the last one left. */
+ *  frame is about to show, not at what the last one left. The list also works
+ *  when its height changes, which is later than any tick. */
 const worstCoverage = async (
   page: Page,
   run: () => Promise<void>,
@@ -135,7 +136,7 @@ const worstCoverage = async (
     if (!list) throw new Error('no list')
     const state = { min: 1, stop: false }
     ;(window as unknown as { __coverage: typeof state }).__coverage = state
-    const tick = () => {
+    const look = () => {
       const box = list.getBoundingClientRect()
       let covered = 0
       for (const el of list.querySelectorAll(row)) {
@@ -146,6 +147,9 @@ const worstCoverage = async (
         )
       }
       state.min = Math.min(state.min, covered / box.height)
+    }
+    const tick = () => {
+      look()
       if (!state.stop) next()
     }
     // Asked for once the frame is over, the tick comes after the list's own.
@@ -154,6 +158,12 @@ const worstCoverage = async (
         ? setTimeout(() => requestAnimationFrame(tick))
         : requestAnimationFrame(tick)
     next()
+    const stack = list.querySelector('.chat-message-stack')
+    if (asShown && stack) {
+      new ResizeObserver(() => {
+        if (!state.stop) look()
+      }).observe(stack)
+    }
   }, probe)
   await run()
   return page.evaluate(() => {
@@ -323,6 +333,23 @@ test.describe('transcript window', () => {
       async () => {
         await page.evaluate(() => window.__transcript?.append(15))
         await page.waitForTimeout(1200)
+      },
+      true,
+    )
+    expect(worst).toBeGreaterThan(0.5)
+    await expectAtTail(page)
+  })
+
+  test('a burst of rows leaves no empty frame without motion either', async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await open(page, 'turns=60')
+    const worst = await worstCoverage(
+      page,
+      async () => {
+        await page.evaluate(() => window.__transcript?.append(15))
+        await page.waitForTimeout(600)
       },
       true,
     )

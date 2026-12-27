@@ -19,6 +19,7 @@ import {
   useState,
   type WheelEvent,
 } from 'react'
+import { flushSync } from 'react-dom'
 import {
   isErrorOutput,
   resultEnvelope,
@@ -1128,6 +1129,11 @@ export function MessageList({
         nextTailScrollTop(current, nextTarget, elapsed),
         true,
       )
+      // Drawing runs the list's effects, and one of them can stop the glide.
+      if (tailStateRef.current !== 'following') {
+        lastAnimationTimeRef.current = null
+        return
+      }
       // The browser rounds the offset, so a step under a pixel lands nowhere:
       // the glide would spin short of the tail, every frame, until new content.
       if (currentContainer.scrollTop === current) {
@@ -1287,7 +1293,9 @@ export function MessageList({
         transitionTailState('paused')
         return
       }
-      scheduleTailFollow()
+      // Without a glide this goes to the end at once: the rows there are drawn
+      // before the frame is shown.
+      flushSync(scheduleTailFollow)
     })
     observer.observe(container)
     observer.observe(content)
