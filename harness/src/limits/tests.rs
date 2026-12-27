@@ -500,6 +500,7 @@ async fn a_turn_nobody_sent_keeps_the_limits() {
                 written_at: None,
                 voice: None,
                 keyed: false,
+                hold_on_restart: false,
             },
         )
         .await
