@@ -474,8 +474,8 @@ pub(crate) struct Live {
     pub(crate) in_use_due: Arc<std::sync::atomic::AtomicBool>,
     /// It started with what makes it ask.
     pub(crate) asks_from_start: bool,
-    /// The files pi asks with, there as long as it runs.
-    pub(crate) pi_asks: Option<crate::pi::Asks>,
+    /// Only held: the files pi asks with go when this does, with the process.
+    pub(crate) _pi_asks: Option<crate::pi::Asks>,
     /// The folder `cwd` led to when the process started. What the level
     /// `edits` allows is in it, wherever `cwd` leads later.
     pub(crate) folder: Option<ChatFolder>,

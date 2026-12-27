@@ -747,7 +747,7 @@ impl Turn {
                     placed: self.placed.clone(),
                     in_use_due: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                     asks_from_start: asks,
-                    pi_asks,
+                    _pi_asks: pi_asks,
                     folder,
                     note_in_system,
                     note_owed,
