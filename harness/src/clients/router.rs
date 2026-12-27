@@ -40,7 +40,8 @@ use crate::types::model::{AgentFunction, Model, ProviderDefaults, ThinkingLevel}
 /// `function_result` blocks. What a person sent also loses its blank text.
 /// The `Value` twin of
 /// [`crate::types::message::AgentMessage::strip_file_blocks`]: both produce
-/// the same blocks, file for file.
+/// the same notes, file for file. Only that one names the pictures in a
+/// sentence, and a message from the transcript goes through it first.
 pub(crate) fn strip_file_blocks(messages: &mut [Value], session_id: Option<&str>) {
     for message in messages.iter_mut() {
         let sent = matches!(message["role"].as_str(), Some("user" | "custom"));

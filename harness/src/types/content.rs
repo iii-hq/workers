@@ -2,7 +2,7 @@
 //! (README § Content blocks). Wire-identical to `llm-router` and
 //! `session-manager` so messages round-trip across the bus untouched.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -57,6 +57,11 @@ pub enum ContentBlock {
         #[serde(skip_serializing_if = "Option::is_none")]
         is_error: Option<bool>,
     },
+}
+
+/// Whether a file of this type is sent as a picture. SVG is sent as text.
+fn is_picture(mime: &str) -> bool {
+    mime.starts_with("image/") && mime != "image/svg+xml"
 }
 
 /// The function the `<attachment>` block tells the model to call.
@@ -213,8 +218,73 @@ impl ContentBlock {
     /// carries says so. The persisted transcript keeps its references; only
     /// the copy handed to context assembly and the router is rewritten.
     /// No block is dropped, so a non-empty list never becomes empty.
+    ///
+    /// A picture that stands in the sentence gets its name in front, a text
+    /// block `[Image #n]` ([`Self::picture_marks`]): two screenshots are both
+    /// called `image.png`, and some providers send pictures only after the text.
     pub fn strip_files(blocks: &[ContentBlock], session_id: Option<&str>) -> Vec<ContentBlock> {
-        Self::rewrite_files(blocks, session_id, &Self::image_twins(blocks))
+        let rewritten = Self::rewrite_files(blocks, session_id, &Self::image_twins(blocks));
+        let marks = Self::picture_marks(blocks);
+        rewritten
+            .into_iter()
+            .enumerate()
+            .flat_map(|(at, block)| {
+                let mark = marks.get(&at).map(|n| Self::text(format!("[Image #{n}]")));
+                mark.into_iter().chain(std::iter::once(block))
+            })
+            .collect()
+    }
+
+    /// The number of each picture, by the index of the block it stands at: the
+    /// n-th picture of the message, a second place of the same one under the
+    /// same number. The console counts its chips the same way.
+    ///
+    /// Empty unless a picture stands right behind its reference with words or
+    /// another file somewhere after it. Messages sent before pictures had a
+    /// place never look like that, so what a model was already sent stays as
+    /// it was. One picture at the end needs no name.
+    fn picture_marks(blocks: &[ContentBlock]) -> HashMap<usize, usize> {
+        let paired = blocks.windows(2).position(|two| {
+            matches!(two, [
+                Self::File { attachment_id, .. },
+                Self::Image { attachment_id: Some(twin), .. },
+            ] if attachment_id == twin)
+        });
+        let placed = paired.is_some_and(|at| {
+            blocks[at + 2..]
+                .iter()
+                .any(|block| matches!(block, Self::Text { .. } | Self::File { .. }))
+        });
+        let twins = Self::image_twins(blocks);
+        let mut marks = HashMap::new();
+        if !placed {
+            return marks;
+        }
+        let mut known: Vec<Option<&str>> = Vec::new();
+        for (at, block) in blocks.iter().enumerate() {
+            let (id, reference) = match block {
+                Self::File {
+                    attachment_id,
+                    mime,
+                    ..
+                } if twins.contains(attachment_id) || is_picture(mime) => {
+                    (Some(attachment_id.as_str()), true)
+                }
+                Self::Image { attachment_id, .. } => (attachment_id.as_deref(), false),
+                _ => continue,
+            };
+            let n = match known.iter().position(|k| id.is_some() && *k == id) {
+                // The picture itself, behind the reference that was marked.
+                Some(_) if !reference => continue,
+                Some(n) => n + 1,
+                None => {
+                    known.push(id);
+                    known.len()
+                }
+            };
+            marks.insert(at, n);
+        }
+        marks
     }
 
     fn rewrite_files(
@@ -381,6 +451,130 @@ mod tests {
             parsed,
             json!({ "session_id": "s \"odd\"", "attachment_id": "a_1" })
         );
+    }
+
+    fn picture(id: &str) -> [ContentBlock; 2] {
+        [
+            ContentBlock::File {
+                attachment_id: id.into(),
+                name: "image.png".into(),
+                mime: "image/png".into(),
+                size: 1,
+            },
+            ContentBlock::Image {
+                mime: "image/png".into(),
+                data: id.into(),
+                attachment_id: Some(id.into()),
+            },
+        ]
+    }
+
+    /// What the model reads, in short: words and marks as they are, a note as
+    /// `<id>`, a picture as its data.
+    fn read(blocks: &[ContentBlock]) -> Vec<String> {
+        ContentBlock::strip_files(blocks, None)
+            .iter()
+            .map(|block| match block {
+                ContentBlock::Text { text } => match text.strip_prefix("<attachment id=\"") {
+                    Some(note) => format!("<{}>", note.split('"').next().unwrap()),
+                    None => text.clone(),
+                },
+                ContentBlock::Image { data, .. } => format!("picture {data}"),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_picture_in_the_sentence_is_named_where_it_stands() {
+        let text = |s: &str| vec![ContentBlock::text(s)];
+        let [a, a_picture] = picture("a");
+        let [b, b_picture] = picture("b");
+        let sentence = [
+            text("make "),
+            vec![a.clone(), a_picture.clone()],
+            text(" look like "),
+            vec![b.clone(), b_picture.clone()],
+            text(", as in "),
+            // The first one again: its picture is already there.
+            vec![a.clone(), file_block()],
+            text("."),
+            // One the store refused has no reference.
+            vec![ContentBlock::Image {
+                mime: "image/png".into(),
+                data: "c".into(),
+                attachment_id: None,
+            }],
+        ]
+        .concat();
+        assert_eq!(
+            read(&sentence),
+            [
+                "make ",
+                "[Image #1]",
+                "<a>",
+                "picture a",
+                " look like ",
+                "[Image #2]",
+                "<b>",
+                "picture b",
+                ", as in ",
+                "[Image #1]",
+                "<a>",
+                "<a_3f2e>",
+                ".",
+                "[Image #3]",
+                "picture c",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_picture_counts_by_what_it_is_not_by_its_type() {
+        let [_, a_picture] = picture("a");
+        let typed = |id: &str, mime: &str| ContentBlock::File {
+            attachment_id: id.into(),
+            name: "file".into(),
+            mime: mime.into(),
+            size: 1,
+        };
+        let [b, b_picture] = picture("b");
+        assert_eq!(
+            read(&[
+                typed("a", "application/octet-stream"),
+                a_picture,
+                typed("s", "image/svg+xml"),
+                // Refused, so without its picture: it keeps its number.
+                typed("r", "image/png"),
+                b,
+                b_picture,
+            ]),
+            [
+                "[Image #1]",
+                "<a>",
+                "picture a",
+                "<s>",
+                "[Image #2]",
+                "<r>",
+                "[Image #3]",
+                "<b>",
+                "picture b",
+            ]
+        );
+    }
+
+    /// Changing a message the model already got would cost its cached prefix.
+    #[test]
+    fn messages_sent_before_pictures_had_a_place_stay_as_they_were() {
+        let [a, a_picture] = picture("a");
+        let [b, b_picture] = picture("b");
+        let words = || ContentBlock::text("look");
+        assert_eq!(
+            read(&[a.clone(), words(), b, a_picture.clone(), b_picture]),
+            ["<a>", "look", "<b>", "picture a", "picture b"]
+        );
+        // One picture after the words: then and now the same blocks.
+        assert_eq!(read(&[words(), a, a_picture]), ["look", "<a>", "picture a"]);
     }
 
     #[test]

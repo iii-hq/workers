@@ -4,6 +4,10 @@
 
 ### Added
 
+- **The model knows which picture you mean.** A picture that stands in the sentence
+  is named there: `make [Image #1] look like [Image #2]`. Two screenshots were both
+  just `image.png`. The same picture at a second place keeps its number. Earlier
+  messages stay as the model got them.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
