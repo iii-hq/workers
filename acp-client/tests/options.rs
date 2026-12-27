@@ -2163,28 +2163,177 @@ async fn fxs_mode_follows_the_chats_and_is_never_loosened() {
 }
 
 /// From 0.0.14 on fx saves each mode it is given as the person's own, for
-/// their terminal too, and says itself which one counts.
+/// their terminal too: it gets none from the chat's, and no message where it
+/// would ask less than the chat shows.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_later_fx_keeps_the_mode_its_person_saved() {
-    for chat in ["manual", "auto", "full"] {
+async fn a_later_fx_keeps_its_mode_and_runs_only_where_that_asks_enough() {
+    for (chat, saved, runs) in [
+        ("manual", "ask", true),
+        ("manual", "auto", false),
+        ("manual", "full-access", false),
+        ("auto", "ask", true),
+        ("auto", "auto", true),
+        ("auto", "full-access", false),
+        ("full", "full-access", true),
+    ] {
         let (_dir, entry) = as_program("fx");
         let mut script = fx(&FX);
         let session = &mut script["answers"]["session/new"]["result"];
-        let later = select("mode", "auto", &["auto", "ask", "full-access"]);
+        let later = select("mode", saved, &["auto", "ask", "full-access"]);
         session["configOptions"] = json!([later]);
         let s = following(script, entry, chat).await;
-        assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
-        assert_eq!(given(&s), Vec::<String>::new(), "{chat}");
+        let end = run(&s, "s1", "t1").await;
+        let prompts = logged(&s, "session/prompt").len();
+        assert_eq!(prompts, usize::from(runs), "{chat}, {saved}");
+        if !runs {
+            assert_eq!(end["status"], "failed", "{chat}, {saved}");
+            let why = end["reason"].to_string();
+            assert!(
+                why.contains(&format!("work in its mode “{saved}”")),
+                "{end}"
+            );
+        }
+        assert_eq!(given(&s), Vec::<String>::new(), "{chat}, {saved}");
         let view = get(&s, "s1").await;
-        assert_eq!(value(&view, "mode"), "auto");
+        assert_eq!(value(&view, "mode"), saved);
         assert_eq!(view["mode_follows"], false);
-        assert!(!told_to_follow(&s).await, "{chat}");
+        assert!(!told_to_follow(&s).await, "{chat}, {saved}");
         // What the person picks there is theirs to change.
-        set(&s, "s1", "mode", json!("ask")).await.unwrap();
-        run(&s, "s1", "t2").await;
-        assert_eq!(given(&s), ["ask"], "{chat}");
+        let other = if saved == "ask" { "auto" } else { "ask" };
+        set(&s, "s1", "mode", json!(other)).await.unwrap();
+        assert_eq!(run(&s, "s1", "t2").await["status"], "completed");
+        assert_eq!(given(&s), [other], "{chat}, {saved}");
     }
+}
+
+/// The options of a later fx that is in `now`.
+#[cfg(unix)]
+fn later_fx(now: &str) -> Value {
+    json!([select("mode", now, &["auto", "ask", "full-access"])])
+}
+
+/// A later fx whose new sessions start in `saved`, in chats on `chat`.
+#[cfg(unix)]
+async fn later(saved: &str, chat: &str) -> (tempfile::TempDir, Started) {
+    let (dir, entry) = as_program("fx");
+    let mut script = fx(&FX);
+    script["answers"]["session/new"]["result"]["configOptions"] = later_fx(saved);
+    let s = following(script, entry, chat).await;
+    (dir, s)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_reset_gives_a_later_fx_no_mode_that_asks_too_little() {
+    let reset = json!({"session_id": "s1"});
+    let (_dir, s) = later("auto", "manual").await;
+    set(&s, "s1", "mode", json!("ask")).await.unwrap();
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+    s.host.invoke(RESET, reset.clone()).await.unwrap();
+    assert_eq!(run(&s, "s1", "t2").await["status"], "failed");
+    assert_eq!(given(&s), ["ask"]);
+    on(&s, "auto");
+    assert_eq!(run(&s, "s1", "t3").await["status"], "completed");
+    assert_eq!(given(&s), ["ask", "auto"]);
+
+    // The other way round it is what lets the message through.
+    let (_dir, s) = later("ask", "manual").await;
+    set(&s, "s1", "mode", json!("auto")).await.unwrap();
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+    s.host.invoke(RESET, reset).await.unwrap();
+    assert_eq!(run(&s, "s1", "t2").await["status"], "completed");
+    assert_eq!(given(&s), ["auto", "ask"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_picked_mode_a_later_fx_leaves_by_itself_is_set_again() {
+    for by_entry in [false, true] {
+        let (_dir, mut entry) = as_program("fx");
+        if by_entry {
+            entry["mode"] = json!("ask");
+        }
+        let mut script = fx(&FX);
+        script["answers"]["session/new"]["result"]["configOptions"] = later_fx("auto");
+        script["answers"]["session/set_config_option"] =
+            json!({"result": {"configOptions": later_fx("ask")}});
+        let moves = json!({"updates": [msg("ok"), option_update(later_fx("auto"))]});
+        script["prompts"] = json!([moves, {"updates": [msg("ok")]}]);
+        let s = following(script, entry, "manual").await;
+        if !by_entry {
+            set(&s, "s1", "mode", json!("ask")).await.unwrap();
+        }
+        assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+        let view = get(&s, "s1").await;
+        assert_eq!(value(&view, "mode"), "ask", "{by_entry}");
+        assert_eq!(view["asks"], !by_entry);
+        assert_eq!(run(&s, "s1", "t2").await["status"], "completed");
+        assert_eq!(given(&s), ["ask", "ask"], "{by_entry}");
+    }
+
+    // One nobody picked isn't written to a session that says it asks.
+    let (_dir, s) = later("ask", "manual").await;
+    let record = stored(json!({"mode": "auto"}), json!([]));
+    s.host.set_state_value(SCOPE, "s1", record);
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+    assert_eq!(given(&s), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_later_fx_gets_nothing_from_a_chat_put_on_manual_before_the_message_is_out() {
+    let (_dir, s) = later("auto", "full").await;
+    let late = Arc::new(AtomicBool::new(false));
+    let fetched = late.clone();
+    s.host.answer_with("harness::handoff::render", move |_| {
+        fetched.store(true, Ordering::SeqCst);
+        Ok(Value::Null)
+    });
+    s.host.answer_with(GATE, move |_| {
+        let mode = if late.load(Ordering::SeqCst) {
+            "manual"
+        } else {
+            "full"
+        };
+        Ok(json!({"settings": {"mode": mode}, "source": "stored"}))
+    });
+    let end = run(&s, "s1", "t1").await;
+    assert_eq!(end["status"], "failed");
+    // Sent again as it is, it would fail again.
+    let why = end["reason"].to_string();
+    assert!(why.contains("Pick a mode for it in the composer"), "{end}");
+    assert!(logged(&s, "session/prompt").is_empty());
+}
+
+/// The list all chats share is still of fx 0.0.13, whose mode iii sets.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_fx_updated_meanwhile_is_judged_by_its_own_list() {
+    let (_dir, entry) = as_program("fx");
+    let mut script = fx(&FX);
+    script["prompts"][0]["exit_after_end"] = json!(0);
+    script["answers"]["session/load"] = json!({"result": {"configOptions": later_fx("auto")}});
+    let s = following(script, entry, "manual").await;
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+    assert_eq!(given(&s), ["ask"]);
+    assert_eq!(run(&s, "s1", "t2").await["status"], "failed");
+    assert_eq!(given(&s), ["ask"]);
+    assert_eq!(logged(&s, "session/prompt").len(), 1);
+}
+
+/// Settings of the person's decide without the chat's mode, as for any agent.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_later_fx_runs_in_a_mode_its_entry_names() {
+    let (_dir, mut entry) = as_program("fx");
+    entry["mode"] = json!("auto");
+    let mut script = fx(&FX);
+    let session = &mut script["answers"]["session/new"]["result"];
+    let later = select("mode", "auto", &["auto", "ask", "full-access"]);
+    session["configOptions"] = json!([later]);
+    let s = following(script, entry, "manual").await;
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
 }
 
 /// An agent with Kiro's options: `mode` is its list of agents, and a switch,

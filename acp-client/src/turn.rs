@@ -223,6 +223,9 @@ struct Turn {
     waiting: VecDeque<Waiting>,
     /// What gave the agent its mode, where the chat's permission mode may.
     mode_rule: Option<ModeRule>,
+    /// The mode an agent is in that keeps its own, where the chat's only says
+    /// which it may be in.
+    own_mode: Option<Option<String>>,
     /// The turn was stopped, or its agent exited: a permission request is
     /// answered `cancelled` and a question `cancel`, never shown.
     cancelling: bool,
@@ -314,6 +317,7 @@ pub(crate) async fn run(
         question: None,
         waiting: VecDeque::new(),
         mode_rule: None,
+        own_mode: None,
         cancelling: false,
         held_notice: None,
         early_stop: None,
@@ -1397,6 +1401,20 @@ impl Turn {
         Ok(())
     }
 
+    /// Refuses the message where the agent, which keeps its own mode, would ask
+    /// less in `mode` than a chat on `chat` shows.
+    fn asks_enough(&self, chat: Option<ChatMode>, mode: Option<&str>) -> Result<(), Failure> {
+        let habits = Habits::of(&self.entry);
+        if chat.is_none_or(|chat| habits.asks_enough(chat, mode)) {
+            return Ok(());
+        }
+        Err(Failure::Other(format!(
+            "{} would work in its mode “{}”, which asks you less than this chat's permission mode, so it didn't get the message. Pick a mode for it in the composer (it keeps that one for its other new sessions too), or change the chat's permission mode.",
+            self.entry.name,
+            mode.unwrap_or("unknown")
+        )))
+    }
+
     /// The chat's values, else the entry's `mode` for the mode, else for a
     /// reset one what a new session starts with. The mode is what the chat's
     /// permission mode makes it, unless a person picked one or the entry has
@@ -1448,15 +1466,23 @@ impl Turn {
         let start = self.row.start_mode.as_deref();
         let start = start.and_then(|start| modes.value(listed.first(), start));
         let start = start.or_else(|| modes.value(listed.first(), &modes.current(&shared)?));
-        // Read only for an agent whose mode it can set.
-        let follows = listed.into_iter().find(|o| modes.fit(o));
+        // Read only for an agent whose mode it can set. The shared list can be
+        // of the version before, which fx still took a mode in.
+        let first = match habits.keeps_its_mode() {
+            true => 1,
+            false => listed.len(),
+        };
+        let follows = listed.into_iter().take(first).find(|o| modes.fit(o));
         let follows = follows.filter(|_| theirs && !mode_only);
-        let chat = match follows {
-            Some(_) => self.manager.deciding_mode(&session_id).await,
-            None => None,
+        let keeps = follows.is_none() && theirs && !mode_only && habits.keeps_its_mode();
+        let chat = match follows.is_some() || keeps {
+            true => self.manager.deciding_mode(&session_id).await,
+            false => None,
         };
         let setting = self.manager.auto_allow();
         let chat = options::setting_mode(chat, setting, self.row.mode_by_chat);
+        // The chat's mode, where the agent keeps its own and only has to fit.
+        let fits = chat.filter(|_| keeps);
         self.mode_rule = follows.map(|option| ModeRule {
             modes,
             option,
@@ -1511,12 +1537,15 @@ impl Turn {
             let is_ruled = Some(&id) == ruled.as_ref();
             let known = [live.values.chat_options(), shared.chat_options()];
             let known = known.into_iter().flatten().find(|o| o.id == id);
+            // It would save what it is given for each new session, so only what
+            // the person asks for reaches it, no value it once reported itself.
+            let kept = is_ruled && keeps;
             let by_chat = chat
-                .filter(|_| is_ruled && theirs)
+                .filter(|_| is_ruled && theirs && !kept)
                 .and_then(|chat| modes.given(chat, known.as_ref()?, start.as_ref()));
-            let picked = record.values.get(&id).cloned();
+            let picked = record.values.get(&id).cloned().filter(|_| !kept);
             // The chat's permission mode set another before and no longer does.
-            let left = is_ruled && theirs && by_chat.is_none() && self.row.mode_by_chat;
+            let left = is_ruled && theirs && !kept && by_chat.is_none() && self.row.mode_by_chat;
             let back = start.clone().filter(|_| left);
             let by_entry = (Some(&id) == mode.as_ref()).then(|| self.entry.mode.clone());
             let by_entry = by_entry.flatten().map(OptionValue::Text);
@@ -1550,6 +1579,12 @@ impl Turn {
             let Some(mut value) = value else {
                 continue;
             };
+            if kept {
+                let OptionValue::Text(mode) = &value else {
+                    continue;
+                };
+                self.asks_enough(fits, Some(mode))?;
+            }
             let person = record.picks.contains(&id);
             // The entry's own mode is changed in the settings, not the composer.
             let mut again = if picked.is_some() || by_chat.is_some() {
@@ -1681,6 +1716,10 @@ impl Turn {
         if mode_only {
             return Ok(());
         }
+        // Last: setting another option can have moved it too.
+        let own = modes.current(&live.values);
+        self.asks_enough(fits, own.as_deref())?;
+        self.own_mode = keeps.then_some(own);
         // Also when the answer to a set left a picked option with one value, or none.
         for id in record
             .picks
@@ -1936,8 +1975,14 @@ impl Turn {
         match checked {
             Ok(false) => {}
             Ok(true) => {
+                let next = match self.own_mode {
+                    Some(_) => {
+                        "Pick a mode for it in the composer that asks as much, or change the chat's."
+                    }
+                    None => "Send it again.",
+                };
                 return Err(Failure::Other(format!(
-                    "{} didn't get the message: this chat's permission mode changed to one that asks more, or couldn't be read. Send it again.",
+                    "{} didn't get the message: this chat's permission mode changed to one that asks more, or couldn't be read. {next}",
                     self.entry.name
                 )));
             }
@@ -2672,12 +2717,16 @@ impl Turn {
         if !self.row.asks_from_start && self.asks_from_start().await {
             return true;
         }
-        let Some(rule) = &self.mode_rule else {
+        if self.mode_rule.is_none() && self.own_mode.is_none() {
             return false;
-        };
+        }
         let now = self.manager.deciding_mode(&self.req.session_id).await;
         let setting = self.manager.auto_allow();
-        rule.tightened(options::setting_mode(now, setting, self.row.mode_by_chat))
+        let now = options::setting_mode(now, setting, self.row.mode_by_chat);
+        let rule = self.mode_rule.as_ref();
+        let own = self.own_mode.as_ref().map(|mode| mode.as_deref());
+        rule.is_some_and(|rule| rule.tightened(now))
+            || own.is_some_and(|mode| self.asks_enough(now, mode).is_err())
     }
 
     /// Whether the agent's process is to start with what makes it ask.

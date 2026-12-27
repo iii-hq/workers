@@ -34,6 +34,9 @@ pub(crate) struct Habits {
     /// It has no mode that asks. In a chat that asks, its process starts with
     /// something that does.
     asks_at_start: Option<AsksBy>,
+    /// Its modes from the strictest on, where a client can't give it one for a
+    /// chat alone. Then a chat's mode only says which it may be in.
+    keeps_mode: &'static [&'static str],
     pub(crate) modes: Modes,
 }
 
@@ -90,6 +93,7 @@ const NONE: Habits = Habits {
     drops_early_cancel: false,
     ends_with_a_stop: false,
     asks_at_start: None,
+    keeps_mode: &[],
     modes: CODEX,
 };
 
@@ -106,6 +110,8 @@ const ANTIGRAVITY: Habits = Habits {
 /// only what the person picks.
 const FX: Habits = Habits {
     writes: &[OptionKind::Mode],
+    // In `auto` it reviews its own calls, in `full-access` nobody does.
+    keeps_mode: &["ask", "auto"],
     // `code` has fx review its own calls.
     modes: Modes {
         steps: &["ask", "code"],
@@ -170,6 +176,22 @@ impl Habits {
     pub(crate) fn asks_by(entry: &AgentEntry) -> Option<AsksBy> {
         let by = Habits::of(entry).asks_at_start;
         by.filter(|by| *by != AsksBy::Rules || !entry.env.contains_key(opencode::SETTINGS))
+    }
+
+    pub(crate) fn keeps_its_mode(&self) -> bool {
+        !self.keeps_mode.is_empty()
+    }
+
+    /// Whether an agent that keeps its own mode asks at least as much in `mode`
+    /// as a chat on `chat` shows. One it doesn't name counts as asking less.
+    pub(crate) fn asks_enough(&self, chat: ChatMode, mode: Option<&str>) -> bool {
+        let most = match chat {
+            ChatMode::Manual => 1,
+            ChatMode::Auto => 2,
+            ChatMode::Full => return true,
+        };
+        let mut known = self.keeps_mode.iter().take(most);
+        mode.is_some_and(|mode| known.any(|known| *known == mode))
     }
 
     /// The agent's own sentence about a model it can't use.

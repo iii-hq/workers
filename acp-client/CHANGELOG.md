@@ -98,6 +98,15 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   hands on `model_options` or `reasoning_effort`. At `persistent` Codex goes on
   by itself for hours and may sleep up to 12 of them without a word, so a turn
   there is not stopped for its silence before that.
+- **fx 0.0.14 and later take no message where they would ask less than the
+  chat shows.** They keep their own mode, which starts as `auto`, so a chat
+  on Manual says that you have to pick one for fx, or change the chat's.
+- **fx is found when it is installed,** as `fx acp`. Its chats show its models,
+  and the service they come from as an option of its own.
+- **Muse Code is found when it is installed.** The worker starts it as
+  `muse acp`, with `MUSE_EXPERIMENTAL_ACP=on`, as the ACP registry says.
+  Other programs are called `muse` too, so it shows only once the program has
+  answered as an ACP agent.
 - **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
   harness says a conversation asks the person first (`limited`), the built-in
   `codex` runs in `workspace-write` or `read-only`, where a command has no network;

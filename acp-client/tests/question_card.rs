@@ -420,6 +420,32 @@ async fn a_mode_picked_in_a_chat_on_full_still_shows_the_card() {
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
 }
 
+/// fx 0.0.14 and newer can leave a picked mode by themselves: the chat asks on.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_mode_fx_leaves_by_itself_takes_no_card_from_a_chat_that_asks() {
+    let list = |now: &str| {
+        let named = |mode: &str| json!({"value": mode, "name": mode});
+        json!([{"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": now,
+            "options": [named("ask"), named("auto"), named("full-access")]}])
+    };
+    let moved = json!({"sessionUpdate": "config_option_update", "configOptions": list("auto")});
+    let script = json!({
+        "answers": {"session/new": {"result": {"sessionId": "fake-1", "configOptions": list("auto")}}},
+        "prompts": [{"updates": [moved], "permission": permission(allow_reject())}],
+    });
+    let (_dir, fx) = support::fake_agent::as_program("fx");
+    let s = boot_with(script, fx, json!({"auto_allow": null}), fast_run(), None).await;
+    s.host.answer_with(GET_SETTINGS, |_| mode("full"));
+    ask_open_echo(&s.host);
+    let pick = json!({"session_id": "s1", "id": "mode", "value": "ask"});
+    s.host.invoke(SET, pick).await.unwrap();
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    carded(&s).await;
+    assert_eq!(answer(&s, json!({})).await, json!({"delivered": true}));
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+}
+
 #[tokio::test]
 async fn with_auto_allow_on_a_request_with_no_allow_option_keeps_the_card() {
     let rejects = json!([
@@ -490,6 +516,8 @@ async fn a_shell_read_reapply_after_a_failed_reload_keeps_auto_allow_off() {
         protocol: 1,
         moves_sessions: false,
         account_family: None,
+        env: &[],
+        shared_name: false,
         asks_in: &[],
     }];
     let found = Scripted::new(json!({}));
