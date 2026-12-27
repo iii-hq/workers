@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::heard::{background_changes, hear_servers, listen};
+use super::heard::{background_changes, hear_servers, listen, own_subagents};
 use super::{End, Entry, Kind, Part, State, observer_entry_id, tells};
 use crate::bindings::Binding;
 use crate::clients::engine::resolve_namespace;
@@ -110,21 +110,12 @@ pub(super) struct Running {
 
 impl Running {
     /// `ended`: sub-agents that nothing else names any more. What they left running
-    /// goes on in this chat's name. `own`: the sub-agents another harness's agent runs
-    /// itself.
-    pub async fn read(
-        deps: &Deps,
-        session_id: &str,
-        ended: Vec<&str>,
-        own: BTreeSet<String>,
-    ) -> Self {
+    /// goes on in this chat's name.
+    pub async fn read(deps: &Deps, session_id: &str, ended: Vec<&str>) -> Self {
         let sessions: Vec<&str> = std::iter::once(session_id)
             .chain(ended.iter().copied())
             .collect();
         let reading = deps.ears.reading(session_id);
-        if !own.is_empty() {
-            listen(deps, None, STATUS_CHANGED.into(), None);
-        }
         let (shells, background, servers) = tokio::join!(
             shell_jobs(deps, &sessions),
             background_of(deps, session_id),
@@ -142,8 +133,7 @@ impl Running {
         }
         running.background = running.keep(Part::Commands, background);
         let ids = running.jobs.iter().map(|(_, job)| job.job_id.clone());
-        let ends_heard = ids.chain(own).collect();
-        reading.found(ends_heard, !running.background.is_empty());
+        reading.found(ids.collect(), !running.background.is_empty());
         running.servers = running.keep(Part::Servers, servers);
         let servers_change =
             running.may_have_a_server_later() || running.outlived(session_id).next().is_some();
@@ -258,6 +248,8 @@ async fn background_of(
     let Some(harness) = harness.filter(|harness| !harness.is_empty() && harness != III) else {
         return Ok(Vec::new());
     };
+    // Its agent can start a sub-agent at any time, and only the session says so.
+    listen(deps, None, STATUS_CHANGED.into(), Some(own_subagents()));
     let function_id = format!("{harness}{}", BACKGROUND_SUFFIXES[0]);
     if deps.function_known_absent(&function_id).await {
         // Without a turn function its worker is gone, and nobody can say.
