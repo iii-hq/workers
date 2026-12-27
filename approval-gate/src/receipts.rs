@@ -191,7 +191,7 @@ struct Inner {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Consumed {
     /// The receipt for exactly this call, now taken.
-    Taken(Receipt),
+    Taken(Box<Receipt>),
     /// The receipt for these arguments, in this namespace, was taken by an
     /// earlier consume while its release still runs. Once the release ends
     /// the same consume finds `NoAllow`.
@@ -214,7 +214,7 @@ impl Consumed {
     #[cfg(test)]
     fn taken(self) -> Option<Receipt> {
         match self {
-            Self::Taken(receipt) => Some(receipt),
+            Self::Taken(receipt) => Some(*receipt),
             _ => None,
         }
     }
@@ -262,7 +262,7 @@ impl ReceiptStore {
                 inner.held.remove(&key);
             }
             inner.taken.entry(key).or_default().push(taken.clone());
-            return Consumed::Taken(taken);
+            return Consumed::Taken(Box::new(taken));
         }
         if inner
             .taken
