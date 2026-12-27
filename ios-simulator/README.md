@@ -104,8 +104,8 @@ agent can read it.
 does something there, agents of other chats are refused with `in use: the chat
 '…' works on this simulator`, until that chat did nothing there for
 `chat_hold_minutes` or the simulator is shut down. They may still take screenshots. A sub-agent counts
-as its chat, one whose chat can't be looked up waits for nobody, and a person
-never waits for an agent. `used_by` in
+as its chat, one whose chat can't be looked up waits too and reads why, and a
+person never waits for an agent. `used_by` in
 `ios-simulator::devices::list` says which chat it is, and
 `ios-simulator::on-device-changed` tells with `change: "use"` when a chat
 begins. It decides who waits, and is no protection of one chat from another.

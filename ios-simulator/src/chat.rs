@@ -22,7 +22,8 @@ pub struct Chat {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// It is known which chat this is. A session that couldn't be looked up may
-    /// be part of any: it uses no device up, and is kept from none.
+    /// be part of any: it keeps nobody waiting, and waits for whoever uses a
+    /// device.
     #[serde(skip)]
     #[schemars(skip)]
     pub certain: bool,
@@ -92,7 +93,8 @@ impl Chats {
 
     /// The chat of `session`, [`Chat::unknown`] when it can't be looked up.
     pub async fn of(&self, session: String) -> Chat {
-        if let Some((chat, since)) = self.known().get(&session) {
+        let before = self.known().get(&session).cloned();
+        if let Some((chat, since)) = &before {
             let good_for = if chat.certain { KNOWN_FOR } else { FAILED_FOR };
             if since.elapsed() < good_for {
                 return chat.clone();
@@ -105,13 +107,20 @@ impl Chats {
                 action: None,
                 timeout_ms: Some(LOOKUP_WITHIN.as_millis() as u64),
             };
-            self.iii.call(request).await.ok()
+            let answer = self.iii.call(request).await;
+            answer
+                .inspect_err(|error| tracing::warn!(%error, "session::get failed"))
+                .ok()
         };
         let found = tokio::time::timeout(LOOKUP_WITHIN, top_of(&session, lookup)).await;
-        let chat = found
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| Chat::unknown(session.clone()));
+        let chat = found.ok().flatten().unwrap_or_else(|| {
+            tracing::warn!(session, "can't tell which chat an agent's call comes from");
+            // Its name may be another one by now; the chat it is part of isn't.
+            match before {
+                Some((chat, _)) if chat.certain => chat,
+                _ => Chat::unknown(session.clone()),
+            }
+        });
         let mut known = self.known();
         if known.len() >= REMEMBERED {
             known.clear();
@@ -174,6 +183,19 @@ mod tests {
             Some(json!({ "meta": { "title": title, "metadata": metadata } }))
         })
         .await
+    }
+
+    /// Nothing answers `session::get` here.
+    #[tokio::test(start_paused = true)]
+    async fn a_chat_once_known_stays_known_when_a_later_lookup_fails() {
+        let iii = iii_sdk::register_worker("ws://127.0.0.1:9", iii_sdk::InitOptions::default());
+        let chats = Chats::new(Arc::new(iii));
+        assert!(!chats.of("agent".into()).await.certain);
+        let chat = top("agent").await.unwrap();
+        let since = Instant::now();
+        chats.known().insert("agent".into(), (chat.clone(), since));
+        tokio::time::advance(KNOWN_FOR).await;
+        assert_eq!(chats.of("agent".into()).await, chat);
     }
 
     #[tokio::test]

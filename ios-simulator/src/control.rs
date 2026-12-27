@@ -324,10 +324,11 @@ impl Controls {
             .chat
             .filter(|chat| chat.certain && doing == Doing::Using && !hold.is_zero());
         let before = devices.get(key).and_then(|d| d.used(hold));
-        if let (Some(chat), Some(before)) = (using, before)
+        if let (Some(chat), Some(before)) = (caller.chat, before)
+            && doing == Doing::Using
             && before.chat.id != chat.id
         {
-            return Err(in_use(before, hold));
+            return Err(in_use(before, hold, chat.certain));
         }
         let (acts, did) = before.map_or((0, false), |b| (b.acts, b.did));
         let device = devices.entry(key.to_string()).or_default();
@@ -581,13 +582,22 @@ fn may(device: Option<&Device>, caller: Caller<'_>) -> Result<(), String> {
     }
 }
 
-fn in_use(by: &InUse, hold: Duration) -> String {
+/// `certain`: it is known that the caller is of another chat.
+fn in_use(by: &InUse, hold: Duration, certain: bool) -> String {
     let minutes = (now_ms() - by.last_ms) / 60_000;
     let when = match minutes {
         ..=0 => "just now".to_string(),
         1 => "a minute ago".to_string(),
         n => format!("{n} minutes ago"),
     };
+    if !certain {
+        return format!(
+            "in use: {} works on this simulator (last {when}), and whether you are part of it \
+             couldn't be looked up: session::get gave no answer. Try again in a minute, or take \
+             another one from ios-simulator::devices::list",
+            by.chat.called()
+        );
+    }
     format!(
         "in use: {} works on this simulator (last {when}). Take another one from \
          ios-simulator::devices::list, or wait: it is free when that chat did nothing there for {} minutes",
@@ -832,12 +842,17 @@ mod tests {
     }
 
     #[test]
-    fn a_session_nobody_knows_waits_for_none_and_keeps_none_waiting() {
+    fn a_session_nobody_knows_waits_too_and_keeps_none_waiting() {
         let c = Arc::new(Controls::default());
         let (one, unknown) = (chat("1"), Chat::unknown("s-9".into()));
         assert!(!c.begin(KEY, agent(&unknown), Using).unwrap().did());
         assert!(c.begin(KEY, agent(&one), Using).unwrap().did());
-        assert!(c.begin(KEY, agent(&unknown), Using).is_ok());
+        let error = c.begin(KEY, agent(&unknown), Using).err().unwrap();
+        assert!(error.contains("couldn't be looked up"), "{error}");
+        assert!(c.begin(KEY, agent(&unknown), Looking).is_ok());
+        // The chat itself needs no lookup.
+        let itself = Chat::unknown("1".into());
+        assert!(c.begin(KEY, agent(&itself), Using).is_ok());
         assert_eq!(c.user(KEY).unwrap().chat, one);
         // It is an agent all the same.
         c.ask(KEY, "a", 30, false);

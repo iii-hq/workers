@@ -309,7 +309,7 @@ impl Real {
         };
         let mut engine = Command::new(program("III_ENGINE_BIN"));
         engine.args(["--no-update-check", "--config", "engine.yaml"]);
-        let mut sessions = Command::new(program("SESSION_MANAGER_BIN"));
+        let mut sessions = Command::new(program("III_SESSION_MANAGER_BIN"));
         sessions.args(["--url", &url]);
         Self {
             programs: vec![start(engine), start(sessions)],
@@ -362,7 +362,7 @@ async fn call(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs programs: III_ENGINE_BIN and SESSION_MANAGER_BIN"]
+#[ignore = "needs programs: III_ENGINE_BIN and III_SESSION_MANAGER_BIN"]
 async fn two_chats_and_a_sub_agent_on_one_simulator() {
     LazyLock::force(&FOLDER);
     let dir = FOLDER.join("two-chats");
@@ -421,6 +421,9 @@ async fn two_chats_and_a_sub_agent_on_one_simulator() {
         refused.contains("in use: the chat 'Fix the login'"),
         "{refused}"
     );
+    // So does an agent whose chat nobody can tell.
+    let refused = open(Some("s-nobody-knows")).await.unwrap_err();
+    assert!(refused.contains("couldn't be looked up"), "{refused}");
     open(None).await.unwrap();
     let list = call(
         &harness,
