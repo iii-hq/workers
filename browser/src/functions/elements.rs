@@ -31,9 +31,10 @@ pub const MAX_ELEMENTS: usize = 250;
 /// `select` it then refuses a detached, disabled, hidden, read-only (type) or
 /// covered element, so input never lands on whatever sits on top of it.
 /// `type` focuses and, for `<input>`/`<textarea>`, selects the current value
-/// so the inserted text replaces it. `select` picks the enabled option whose
-/// value or label matches and fires `input`/`change`. Returns `{error}` on
-/// refusal.
+/// so the inserted text replaces it; in a text editor (`contenteditable`) it
+/// puts the caret at the element's end unless it is in there already. `select`
+/// picks the enabled option whose value or label matches and fires
+/// `input`/`change`. Returns `{error}` on refusal.
 pub const GUARD_FN: &str = r#"function (kind, option) {
   const e = this;
   if (!e.isConnected) return { error: 'the element is no longer in the page' };
@@ -61,6 +62,41 @@ pub const GUARD_FN: &str = r#"function (kind, option) {
     }
   }
   if (kind === 'type') {
+    const field = (n) => n.tagName === 'INPUT' || n.tagName === 'TEXTAREA';
+    if (e.isContentEditable && !field(e)) {
+      // Only the editor as a whole takes the focus, and it puts the caret at
+      // its start, unless the caret was in that editor already.
+      const editorOf = (n) => {
+        let at = n && n.nodeType !== 1 ? n.parentElement : n;
+        if (!at || !at.isContentEditable) return null;
+        while (at.parentElement && at.parentElement.isContentEditable) at = at.parentElement;
+        return at;
+      };
+      const focused = () => {
+        let at = doc.activeElement;
+        while (at && at.shadowRoot && at.shadowRoot.activeElement) at = at.shadowRoot.activeElement;
+        return at;
+      };
+      const root = e.getRootNode();
+      const caret = () => (typeof root.getSelection === 'function' ? root : win).getSelection();
+      const editor = editorOf(e), was = focused(), before = caret();
+      // A field or another editor inside this one has a caret of its own.
+      const stays = !!before && e.contains(before.anchorNode) && editorOf(before.anchorNode) === editor &&
+        (was === editor || !editor.contains(was));
+      editor.focus();
+      const now = focused();
+      if (now !== editor && !editor.contains(now)) {
+        // Some hand the focus on to where one really types.
+        if (now && now !== was && (now.isContentEditable || field(now))) return {};
+        return { error: 'the editor does not take the focus' };
+      }
+      const after = caret();
+      if (!stays && after) {
+        after.selectAllChildren(e);
+        after.collapseToEnd();
+      }
+      return {};
+    }
     e.focus();
     if ((e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') && typeof e.select === 'function') {
       e.select();
