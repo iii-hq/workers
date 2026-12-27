@@ -1,0 +1,129 @@
+import { describe, expect, it } from 'vitest'
+import { cadenceLabel, readSchedules, runWords, type Schedule, scheduleLine, untilRun, zoneLabel } from './schedules'
+
+const NOW = Date.UTC(2026, 11, 27, 12, 0, 0)
+const MINUTE = 60_000
+
+const row = (over: Record<string, unknown> = {}) => ({
+  id: 'a',
+  origin: 'saved',
+  name: 'Keep going',
+  expression: '0 */30 * * * *',
+  timezone: 'UTC',
+  description: { kind: 'every', every_ms: 30 * MINUTE, phase_ms: 0 },
+  enabled: true,
+  next_at: NOW + 12 * MINUTE,
+  running: 0,
+  target: { agent: { session_id: 'main', chat: 'main' } },
+  ...over,
+})
+const one = (over: Record<string, unknown> = {}, store = 'ready'): Schedule => {
+  const [schedule] = readSchedules({ store, schedules: [row(over)] })
+  if (!schedule) throw new Error('not read')
+  return schedule
+}
+
+describe('readSchedules', () => {
+  it('keeps the saved ones, in the order they come', () => {
+    const answer = {
+      store: 'ready',
+      schedules: [row({ id: 'b' }), row({ id: 'code', origin: 'code' }), row({ id: 'chat', origin: 'chat' }), row()],
+    }
+    expect(readSchedules(answer).map((schedule) => schedule.id)).toEqual(['b', 'a'])
+  })
+
+  it('leaves out an entry it cannot read, and keeps the others', () => {
+    const answer = { schedules: [null, 'x', { origin: 'saved' }, row({ id: '' }), row()] }
+    expect(readSchedules(answer).map((schedule) => schedule.id)).toEqual(['a'])
+    expect(readSchedules(undefined)).toEqual([])
+    expect(readSchedules({ schedules: 'none' })).toEqual([])
+  })
+
+  it('knows the chat a prompt goes to: the one chosen, or its own', () => {
+    expect(one().chat).toBe('main')
+    expect(one({ target: { agent: { chat: 'cron-a' } } }).chat).toBe('cron-a')
+    // From a worker that does not say `chat` yet.
+    expect(one({ target: { agent: { session_id: 'main' } } }).chat).toBe('main')
+  })
+
+  it('knows no chat for a function, for a prompt that names none, or for a broken one', () => {
+    expect(one({ target: { function_id: 'backup::run' } }).chat).toBeUndefined()
+    expect(one({ target: { agent: { model: 'm' } } }).chat).toBeUndefined()
+    expect(one({ target: undefined, broken: 'from a newer version' }).chat).toBeUndefined()
+  })
+})
+
+describe('when it runs, in words', () => {
+  const words = (description: unknown, over: Record<string, unknown> = {}) =>
+    cadenceLabel(one({ description, ...over }), 'UTC', NOW)
+
+  it('says an interval in its largest whole unit', () => {
+    const every = (every_ms: number) => words({ kind: 'every', every_ms, phase_ms: 0 })
+    expect(every(1_000)).toBe('Every second')
+    expect(every(45_000)).toBe('Every 45 sec')
+    expect(every(MINUTE)).toBe('Every minute')
+    expect(every(30 * MINUTE)).toBe('Every 30 min')
+    expect(every(90 * MINUTE)).toBe('Every 90 min')
+    expect(every(60 * MINUTE)).toBe('Every hour')
+    expect(every(120 * MINUTE)).toBe('Every 2 h')
+    expect(every(1440 * MINUTE)).toBe('Every day')
+  })
+
+  it('says the days and the times', () => {
+    const at = { times: ['16:30'], timezone: 'UTC' }
+    expect(words({ kind: 'daily', ...at })).toMatch(/^Daily at .*30/)
+    expect(words({ kind: 'weekdays', ...at })).toMatch(/^Weekdays at /)
+    expect(words({ kind: 'weekly', days: ['Mon', 'Thu'], ...at })).toMatch(/^Mon, Thu at /)
+  })
+
+  it("names a timezone only where it is not the reader's", () => {
+    const daily = (timezone: string) => words({ kind: 'daily', times: ['16:30'], timezone })
+    expect(daily('UTC')).not.toContain('UTC')
+    expect(daily('Asia/Tokyo')).toMatch(/ GMT\+9$/)
+    expect(cadenceLabel(one({ description: { kind: 'custom' } }), 'Asia/Tokyo', NOW)).toBe('0 */30 * * * * UTC')
+  })
+
+  it('shows the expression when nothing else says it', () => {
+    expect(words({ kind: 'custom' })).toBe('0 */30 * * * *')
+    expect(words({ kind: 'yearly' })).toBe('0 */30 * * * *')
+    expect(words({ kind: 'daily', times: [] })).toBe('0 */30 * * * *')
+  })
+
+  it('survives a timezone it does not know', () => {
+    expect(zoneLabel('Mars/Olympus', NOW)).toBe('Mars/Olympus')
+  })
+})
+
+describe('the second line', () => {
+  const line = (over: Record<string, unknown> = {}, store?: string) => scheduleLine(one(over, store), 'UTC', NOW)
+
+  it('says what comes next', () => {
+    expect(line()).toBe('Every 30 min · next in 12m')
+    expect(line({ enabled: false, next_at: undefined })).toBe('Every 30 min · paused')
+    expect(line({ next_at: undefined })).toBe('Every 30 min · no more runs')
+  })
+
+  it('does not take a schedule for ended while the state worker is away', () => {
+    expect(line({ next_at: undefined }, 'none')).toBe('Every 30 min · waits for the state worker')
+  })
+
+  it('counts down', () => {
+    expect(untilRun(NOW + 30_000, NOW)).toBe('in under a minute')
+    expect(untilRun(NOW - 5_000, NOW)).toBe('in under a minute')
+    expect(untilRun(NOW + 59 * MINUTE, NOW)).toBe('in 59m')
+    expect(untilRun(NOW + 180 * MINUTE, NOW)).toBe('in 3h')
+    expect(untilRun(NOW + 3 * 1440 * MINUTE, NOW)).toBe('in 3d')
+  })
+})
+
+describe('how it is doing', () => {
+  it('says it in words, with the reason of a run that went wrong', () => {
+    expect(runWords(one())).toBe('Has not run yet')
+    expect(runWords(one({ last: { status: 'ok' } }))).toBe('Last run went well')
+    expect(runWords(one({ last: { status: 'failed', error: 'no answer after 1 h' } }))).toBe(
+      'Last run failed: no answer after 1 h',
+    )
+    expect(runWords(one({ running: 1, last: { status: 'failed' } }))).toBe('Running now')
+    expect(runWords(one({ last: { status: 'later-status' } }))).toBe('Has not run yet')
+  })
+})
