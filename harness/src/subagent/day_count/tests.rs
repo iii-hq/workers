@@ -101,6 +101,23 @@ fn a_yes_allows_what_the_card_said_whatever_the_limit_is_by_then() {
     assert_eq!(started_after(2), 2, "never more than the limit");
 }
 
+// Prevents: a call the person said no to that starts because the harness was
+// away for more than the 24 hours a start counts.
+#[test]
+fn a_no_does_not_run_out() {
+    let mut count = Count::default();
+    for n in 0..3 {
+        count.take(&call(n), 1, 0);
+    }
+    count.answer(&call(1), Said::No, 1, 0, goes_on);
+    let stored = serde_json::to_value(&count).unwrap();
+    let mut later = Count::read(&stored, 72 * HOUR);
+    assert!(later.has_room(1));
+    for n in [1, 2] {
+        assert_eq!(later.take(&call(n), 1, 72 * HOUR), Place::Refused);
+    }
+}
+
 /// The chat [`MAIN`] in a turn, on an engine with this limit.
 async fn chat(limit: u32) -> (Fake, TurnRecord) {
     let fake = Fake::with_conversation().await;
@@ -397,6 +414,16 @@ async fn a_no_holds_for_all_that_waited_when_the_harness_dies_after_it() {
     settled(&fake, MAIN, &["fc_2", "fc_3"]).await;
     assert_eq!((children(&fake), cards(&fake).await.len()), (1, 1));
     assert_eq!(told(&fake, MAIN, "Work with the sub-agents you have"), 2);
+
+    // They have it: the next no is all that is kept.
+    let next = Call {
+        call_id: "fc_4".into(),
+        ..asked
+    };
+    settle(&fake.deps, &next, Said::No).await.unwrap();
+    let kept = fake.state(SCOPE, MAIN)["refused"].clone();
+    assert_eq!(kept.as_array().unwrap().len(), 1, "{kept}");
+    assert_eq!(kept[0]["call_id"], "fc_4");
 }
 
 // Prevents: a tree that waits behind the card of a call that ended another

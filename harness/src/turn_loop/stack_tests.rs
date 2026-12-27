@@ -2225,6 +2225,37 @@ async fn a_spawn_past_the_days_count_waits_in_every_mode_and_the_gate_judges_it_
     assert!(runs.expect("not dispatched") < child.unwrap(), "{calls:?}");
 }
 
+// Prevents: a second sub-agent for one call, when the harness dies between the
+// start and its result, and the release comes again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_released_spawn_whose_result_was_not_stored_starts_once() {
+    let mut held = held_call();
+    held["function_id"] = json!(crate::functions::SPAWN_ID);
+    held["held_by"] = json!("harness::spawn::day-count");
+    held["held_arguments"] = json!({"task": "fix the test"});
+    let created = |calls: &[(String, Value)]| calls.iter().any(|(f, _)| f == "session::create");
+    let (result, calls, turn) = run_on_faulty_engine(
+        json!({"call_hold": held}),
+        json!([]),
+        None,
+        gate_lets_it_through(),
+        |function, data| {
+            function == "session::append" && data["message"]["function_call_id"] == "call_hold"
+        },
+        |deps| async move {
+            crate::deferred::resolve(&deps, resolve_request("call_hold", "execute")).await
+        },
+    )
+    .await;
+    assert!(result.is_err(), "{result:?}");
+    assert!(created(&calls), "{calls:?}");
+    assert_eq!(turn["calls"]["call_hold"]["state"], "dispatched");
+
+    let (again, calls, _) = release(turn["calls"].clone(), gate_lets_it_through()).await;
+    assert!(!again.unwrap().resolved);
+    assert!(!created(&calls), "{calls:?}");
+}
+
 fn stores_a_hold_of_the_count((_, data): &(String, Value)) -> bool {
     data["scope"] == "harness_turn"
         && data["value"]["calls"]["call_hold"]["held_by"]

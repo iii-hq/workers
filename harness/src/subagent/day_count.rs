@@ -128,15 +128,6 @@ struct Start {
     call: String,
 }
 
-impl Start {
-    fn of(call: &Call, now: i64) -> Self {
-        Self {
-            at_ms: now,
-            call: call.key(),
-        }
-    }
-}
-
 /// What a tree started in the last 24 hours, and what waits to start.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Count {
@@ -153,10 +144,11 @@ struct Count {
     /// Behind that card, in order. Empty while nobody is asked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     waiting: Vec<Call>,
-    /// The person said no to these. Kept for 24 hours: a harness that dies
-    /// before a call has its refusal finds it here.
+    /// The person said no to these. A harness that dies before a call has its
+    /// refusal finds it here, however long it was away: they go with the next
+    /// no, once they wait no more ([`settle`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    refused: Vec<Start>,
+    refused: Vec<Call>,
     /// The row could not be read then, so what came before is unknown: every
     /// start asks until the person says yes to more, or 24 hours went by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -211,7 +203,6 @@ impl Count {
         let since = now - WINDOW_MS;
         count.started.retain(|start| start.at_ms > since);
         count.before_yes.retain(|start| start.at_ms > since);
-        count.refused.retain(|no| no.at_ms > since);
         count.unknown_since = count.unknown_since.filter(|at| *at > since);
         count
     }
@@ -234,7 +225,10 @@ impl Count {
     }
 
     fn put(&mut self, call: &Call, now: i64) {
-        self.started.push(Start::of(call, now));
+        self.started.push(Start {
+            at_ms: now,
+            call: call.key(),
+        });
     }
 
     /// A place for `call`, or its turn to ask or to wait. The same call again
@@ -243,7 +237,7 @@ impl Count {
         if self.has_place(&call.key()) {
             return Place::Taken;
         }
-        if self.refused.iter().any(|no| no.call == call.key()) {
+        if self.refused.iter().any(|no| no.key() == call.key()) {
             return Place::Refused;
         }
         match &self.asking {
@@ -310,8 +304,11 @@ impl Count {
                 if was_asked {
                     next.end.append(&mut self.waiting);
                 }
-                self.refused
-                    .extend(next.end.iter().map(|call| Start::of(call, now)));
+                for no in &next.end {
+                    if !self.refused.iter().any(|known| known.key() == no.key()) {
+                        self.refused.push(no.clone());
+                    }
+                }
             }
         }
         if was_asked {
@@ -755,7 +752,16 @@ async fn settle(deps: &Deps, call: &Call, said: Said) -> Result<(), HarnessError
     let root = root_of(deps, &call.session_id).await?;
     let cfg = deps.cfg().await;
     let limit = limit(&cfg).unwrap_or(usize::MAX);
+    let mut over = BTreeSet::new();
+    if said == Said::No {
+        for no in change(deps, &root, |count, _| count.refused.clone()).await? {
+            if !crate::deferred::waits(deps, &no.session_id, &no.turn_id, &no.call_id).await? {
+                over.insert(no.key());
+            }
+        }
+    }
     let next = change(deps, &root, |count, now| {
+        count.refused.retain(|no| !over.contains(&no.key()));
         count.answer(call, said, limit, now, |c| {
             deps.cancels.is_fired(&c.turn_id)
         })
