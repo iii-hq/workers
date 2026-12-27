@@ -584,7 +584,8 @@
 /* ── the Schedules section of a chat's Context panel ────────────────── */
 
 [data-iii-ui='cron'] .cron-ctx-list {
-  max-height: 13.5rem;
+  /* Five rows and a half: the cut one says that there are more. */
+  max-height: 15.25rem;
   margin: 0;
   padding: 0;
   overflow-y: auto;
