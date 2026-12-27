@@ -55,7 +55,7 @@ The pages of the boards:
 | `project-time` | `project-time`: a Tiles. `milestones`: a track per milestone, its span a block for each ticket and a line from a question to who else waits for it; a tap picks a block, which says itself in `picked-ticket` |
 | `next` | `spine-done`, `spine`, `spine-working`, `next-<id>` |
 | `ticket` | `ticket-ring` (inside: what done means; outside: the plan), `plan`, `ms-<id>` |
-| `board` | `board`: Lanes with a mark each, the done one folded. A tap on a title folds it or opens it; `bd-fold`, `bd-fold-all` |
+| `board` | `board`: Lanes with a mark each, the done one folded. A tap on a strip opens it; `bd-fold` (Done alone), `bd-fold-all` |
 
 The pieces:
 
@@ -72,7 +72,7 @@ The pieces:
 | `chart` | `ct-line` (`ahead`, `cone`, two `marks`, `endLabels`; `ct-sooner` and `ct-later` move the second mark), `ct-area` (a null ahead, `ticks`), `ct-bars`, `ct-crowd` (values that don't fit), `ct-touch` |
 | `heat` | `ht-ink`, `ht-hue`, `ht-low` (a height), `ht-narrow` (the last weeks), `ht-ten`, `ht-large`, `ht-empty` |
 | `sentence` | `sn-one` (`agents`, 1 to 6), `sn-two` (`agents`, `hours` and the gap `day`), `sn-still` (nobody listens: no signs) |
-| `lanes` | `ln-lanes`: a tap on a lane's title folds it, and opens it again |
+| `lanes` | `ln-lanes`: five, three of them strips; a tap on one opens it. No count, a long one, a long title, a lane without a mark |
 | `feed` | `fd-list`: 40 rows with `fd-ring`, `fd-pin`, `fd-blocks`, `fd-road`, `fd-meter`. A tap on a row finishes it |
 | `many` | `mn-time`: 70 tracks (64 are drawn), one with 14 things at once (12 lines) |
 

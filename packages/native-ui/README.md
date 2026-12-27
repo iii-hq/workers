@@ -1343,7 +1343,7 @@ which way.
 
 **`Lanes`** has a mark before each title and folds a lane to a strip, which
 still takes a card that is dropped on it. A tap on the strip is `onSelect`, as
-one on a title is; folding is yours.
+moving to a lane on a phone is; what folds one is yours, and opening it too.
 
 ```tsx
 <Lanes
@@ -1355,7 +1355,7 @@ one on a title is; folding is yours.
   selected={lane()}
   onSelect={(i) => {
     setLane(i)
-    setFolded((all) => all.map((v, at) => (at === i ? false : v)))
+    setFolded((all) => all.map((v, at) => v && at !== i))
   }}
 >
   …
