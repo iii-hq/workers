@@ -158,7 +158,7 @@ describe('limitCardModel', () => {
       })
     expect(reading(null)).toMatchObject({ kind: 'reading', told: false })
     expect(reading(NOW + 2 * HOUR)).toMatchObject({ told: false })
-    expect(reading(NOW + HOUR)).toMatchObject({ told: true })
+    expect(reading(NOW + HOUR - 129)).toMatchObject({ told: true })
   })
 
   it('shows when idle on an account at 100 %, and not below it', () => {

@@ -173,9 +173,11 @@ export function limitCardModel(input: {
     resetsAtMs: hit.limit.resetsAtMs,
     reset: false,
     // The chat waits for the same moment, though its last try failed otherwise.
+    // The two come from different answers, one of them in whole seconds.
     told:
       hit.limit.resetsAtMs !== null &&
-      record?.resetsAtMs === hit.limit.resetsAtMs,
+      record?.resetsAtMs != null &&
+      Math.abs(record.resetsAtMs - hit.limit.resetsAtMs) < 60_000,
     key: [
       sessionId,
       input.resolved,

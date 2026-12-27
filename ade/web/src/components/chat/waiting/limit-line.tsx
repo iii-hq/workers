@@ -27,8 +27,12 @@ function LimitActions({ limit }: { limit: LimitWaitEntry }) {
     const buttons = buttonsRef.current
     return () => {
       if (!buttons?.contains(document.activeElement)) return
-      buttons.closest<HTMLElement>('[tabindex="-1"]')?.focus({
-        preventScroll: true,
+      const chat = buttons.closest<HTMLElement>('[tabindex="-1"]')
+      // Not when the chat itself goes, or something else took the focus.
+      queueMicrotask(() => {
+        if (chat?.isConnected && document.activeElement === document.body) {
+          chat.focus({ preventScroll: true })
+        }
       })
     }
   }, [])
