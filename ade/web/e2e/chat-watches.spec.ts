@@ -20,7 +20,7 @@ const WATCH_ID = 'e2e-parcel'
 
 interface Watch {
   watch_id: string
-  parcel: string
+  title: string
   status: 'active' | 'stopped'
   stopped_because?: string
   expires_at: string
@@ -46,10 +46,12 @@ function parcels(engineUrl: string) {
     ),
     sdk.registerFunction('parcels::note', async () => null),
     sdk.registerFunction('parcels::parcel::watch', async (payload) => {
-      const { watch_id, parcel, expires_at } = payload as Watch
+      const { watch_id, parcel, expires_at } = payload as Watch & {
+        parcel: string
+      }
       const watch: Watch = {
         watch_id,
-        parcel,
+        title: parcel,
         status: 'active',
         expires_at,
         snapshot: { state: 'out_for_delivery' },

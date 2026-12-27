@@ -25,7 +25,7 @@ let answers: Record<string, unknown>
 let fails: Record<string, { code: string; message: string }>
 const ACTIVE = {
   watch_id: 'w1',
-  parcel: 'P-77',
+  title: 'P-77',
   status: 'active',
   snapshot: { state: 'out_for_delivery' },
 }
@@ -297,7 +297,7 @@ describe('a watch in the Observers section', () => {
     mocks.call.mockImplementation((_id: string, { watch_id }) =>
       Promise.resolve({
         ...(watch_id === 'w4' ? ACTIVE : ENDED),
-        parcel: watch_id,
+        title: watch_id,
       }),
     )
     const events = ['w1', 'w2', 'w3', 'w4'].map((watch_id) => {
@@ -514,7 +514,7 @@ describe('turning a watch off', () => {
         ? Promise.reject({ code: 'timeout', message: 'no answer' })
         : Promise.resolve({
             ...ACTIVE,
-            parcel: payload.watch_id,
+            title: payload.watch_id,
             ...(id.endsWith('unwatch')
               ? { status: 'stopped', stopped_because: 'unwatched' }
               : {}),
