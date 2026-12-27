@@ -120,8 +120,8 @@ export function AgentRows({ className, onAnswered }: LineProps) {
 const PLACE = { 'data-agent-changes': '' }
 
 /** After an answer the focus goes to the line that is left, if there is one
- *  and the person hasn't put it elsewhere. The line may have moved from the
- *  note to the bar, and what isn't shown at this width takes no focus. */
+ *  and the person hasn't put it elsewhere. The bar and the note both have it,
+ *  and the one that isn't shown at this width takes no focus. */
 function focusNextLine() {
   requestAnimationFrame(() => {
     const isFree = () =>
@@ -135,29 +135,27 @@ function focusNextLine() {
   })
 }
 
-/** The bar's line also goes when a second change comes: both stand in the note
- *  then, and the focus goes with them. */
-const passFocusOn = (line: HTMLElement | null) => () => {
-  if (line?.contains(document.activeElement)) focusNextLine()
-}
-
 // viewport: phone chrome — the menu bar spans the window, so the window's width
 // says whether the note has room in it.
 
 /** The same in the menu bar, which has a fixed height: it covers nothing and
- *  moves nothing, so an open approval stays where it is. It has room for one
- *  line; two stand in the note instead, so that neither Undo is out of sight. */
+ *  moves nothing, so an open approval stays where it is. Two changes stand
+ *  beside each other, narrower and smaller. */
 export function AgentLookInBar() {
   const [{ agentLook }] = useAppearance()
   const { rows } = useAgentRows()
-  if (Boolean(agentLook) === Boolean(rows)) return null
-  const Line = rows ? AgentRows : AgentLook
+  if (!agentLook && !rows) return null
+  const line = {
+    onAnswered: focusNextLine,
+    className: cn(
+      'mr-2 max-w-80 leading-4 [&>p]:line-clamp-2',
+      agentLook && rows && 'max-w-60 text-xs',
+    ),
+  }
   return (
-    <div {...PLACE} ref={passFocusOn} className="hidden xl:contents">
-      <Line
-        onAnswered={focusNextLine}
-        className="mr-2 max-w-80 leading-4 [&>p]:line-clamp-2"
-      />
+    <div {...PLACE} className="hidden xl:contents">
+      <AgentLook {...line} />
+      <AgentRows {...line} />
     </div>
   )
 }
@@ -167,9 +165,8 @@ const CARD =
 
 /**
  * The same as a floating note below the chat's header, where the menu bar has
- * no room for it (`hasBar`) or there is none. Both changes stand here, one
- * above the other, at every width. It is there again after a reload
- * until one of the two is pressed.
+ * no room for it (`hasBar`) or there is none; two changes one above the other.
+ * It is there again after a reload until one of the two is pressed.
  */
 export function AgentLookNotice({ hasBar = false }: { hasBar?: boolean }) {
   const [{ agentLook }] = useAppearance()
@@ -192,7 +189,7 @@ export function AgentLookNotice({ hasBar = false }: { hasBar?: boolean }) {
           {...PLACE}
           className={cn(
             'fixed inset-x-4 top-30 z-40 mx-auto flex max-w-sm flex-col gap-2',
-            hasBar && !(agentLook && rows) && 'xl:hidden',
+            hasBar && 'xl:hidden',
           )}
         >
           <AgentLook className={CARD} onAnswered={focusNextLine} />

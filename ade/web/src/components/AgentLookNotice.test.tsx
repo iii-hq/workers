@@ -153,7 +153,7 @@ describe('with the chat rows', () => {
     expect(readSidebarRowLayout().hidden).toHaveLength(1)
   })
 
-  it('has one change in the menu bar, and two in the note at every width', async () => {
+  it('has both in the menu bar, where the window has room for one', async () => {
     act(() =>
       root.render(
         <>
@@ -168,23 +168,19 @@ describe('with the chat rows', () => {
       [...host.querySelectorAll('[data-testid="bar"] section')].map((line) =>
         line.getAttribute('aria-label'),
       )
-    /** The note's lines, unless the bar has them at this width. */
-    const noted = () =>
-      [
-        ...host.querySelectorAll('.fixed:not([class*="xl:hidden"]) section'),
-      ].map((line) => line.getAttribute('aria-label'))
+    /** The note covers what is under it, so it is only there without the bar. */
+    const floats = () =>
+      host.querySelector('.fixed')?.classList.contains('xl:hidden') === false
     expect(lines()).toEqual([])
     rows('rows-1')
-    expect([bar(), noted()]).toEqual([[ROWS], []])
+    expect([bar(), floats()]).toEqual([[ROWS], false])
     button(ROWS, 'Keep').focus()
     look('iris', 'look-1')
-    expect([bar(), noted()]).toEqual([[], [LOOK, ROWS]])
-    // Whoever was about to answer in the bar goes on in the note.
-    await nextFrame()
-    expect(document.activeElement).toBe(button(LOOK, 'Undo'))
+    expect([bar(), floats()]).toEqual([[LOOK, ROWS], false])
+    // Whoever was about to answer still is.
+    expect(document.activeElement).toBe(button(ROWS, 'Keep'))
     await answer(LOOK, 'Undo')
-    expect([bar(), noted()]).toEqual([[ROWS], []])
-    // The line left has moved into the bar, and the focus is there.
+    expect([bar(), floats()]).toEqual([[ROWS], false])
     expect(document.activeElement).toBe(button(ROWS, 'Undo'))
     await answer(ROWS, 'Keep')
     expect(lines()).toEqual([])
