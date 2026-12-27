@@ -343,7 +343,8 @@ async fn a_row_says_what_there_is() {
         let ask = json!({ "kind": thing["kind"], "places": ["acme/shop"], "state": "all" });
         let got = list(&day, ask).await;
         holds("list", &got);
-        let row = rows(&got).find(|row| row["key"] == number.to_string());
+        let key = number.to_string();
+        let row = rows(&got).find(|row| row["key"] == key);
         let row = row.unwrap_or_else(|| panic!("{name}: it is not listed"));
         for (at, wants) in case["row"].as_object().unwrap() {
             assert_eq!(row.pointer(at), Some(wants), "{name}: {at} of {row:#}");
