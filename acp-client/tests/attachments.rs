@@ -186,22 +186,22 @@ async fn files_in_the_sentence_are_named_there_and_in_the_list() {
         &s,
         &[
             ("a1", "image.png", png),
-            ("a2", "image.png", png),
+            ("a2", "image-2.png", png),
             ("a3", "notes.txt", "e30="),
         ],
     );
     let words = |text: &str| json!({"type": "text", "text": text});
-    let reference = |id: &str| json!({"type": "file", "attachment_id": id, "name": "image.png", "mime": "image/png", "size": 8});
+    let reference = |id: &str, name: &str| json!({"type": "file", "attachment_id": id, "name": name, "mime": "image/png", "size": 8});
     let picture = |id: &str, data: &str| json!({"type": "image", "mime": "image/png", "data": data, "attachment_id": id});
     let content = json!([
         words("make "),
-        reference("a1"),
+        reference("a1", "image.png"),
         words(" look like "),
-        reference("a2"),
+        reference("a2", "image-2.png"),
         words(", see "),
         file("a3", "notes.txt"),
         words(" about "),
-        reference("a1"),
+        reference("a1", "image.png"),
         // Sent the other way round.
         picture("a2", "Yg=="),
         picture("a1", "YQ=="),
@@ -211,11 +211,14 @@ async fn files_in_the_sentence_are_named_there_and_in_the_list() {
     let prompt = prompt(&s);
     assert_eq!(
         text(&prompt[0]),
-        "make [Image #1] look like [Image #2], see [notes.txt] about [Image #1]"
+        "make [image.png] look like [image-2.png], see [notes.txt] about [image.png]"
     );
     let lines: Vec<&str> = text(&prompt[1]).lines().collect();
     assert_eq!(lines.len(), 4, "{lines:?}");
-    for (line, name) in lines[1..].iter().zip(["Image #1", "Image #2", "notes.txt"]) {
+    for (line, name) in lines[1..]
+        .iter()
+        .zip(["image.png", "image-2.png", "notes.txt"])
+    {
         let (label, path) = line.split_once(": ").unwrap();
         assert_eq!(label, name);
         assert!(std::path::Path::new(path).is_file(), "{line}");
@@ -231,7 +234,7 @@ async fn files_in_the_sentence_are_named_there_and_in_the_list() {
             }
         })
         .collect();
-    assert_eq!(pictures, ["[Image #1]", "YQ==", "[Image #2]", "Yg=="]);
+    assert_eq!(pictures, ["[image.png]", "YQ==", "[image-2.png]", "Yg=="]);
 }
 
 #[tokio::test]

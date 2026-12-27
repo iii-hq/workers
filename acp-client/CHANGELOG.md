@@ -8,8 +8,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 ### Added
 
 - **The agent knows which picture you mean.** A picture or file that stands in the
-  sentence is named there and in the list of files: `make [Image #1] look like
-  [Image #2]`, then `Image #1: <path>`. Before, it got the words in pieces and a list
+  sentence is named there and in the list of files: `make [image.png] look
+  like [image-2.png]`, then `image.png: <path>`. Before, it got the words in pieces and a list
   of paths after them.
 - **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
   harness says a conversation asks the person first (`limited`), the built-in

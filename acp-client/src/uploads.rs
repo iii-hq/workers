@@ -613,7 +613,7 @@ impl Prompt<'_> {
                 paths.insert(token.id.clone(), path);
             }
         }
-        let names = names(&files, &stands, &sent);
+        let names = names(&sent);
         let mut standing = files.iter().zip(&stands).enumerate();
         let mut place = || {
             let (n, (block, at)) = standing.next()?;
@@ -635,7 +635,10 @@ impl Prompt<'_> {
         let placed = words_in_place(&pieces, &names);
         let named = placed.is_some();
         let mut prompt: Vec<Value> = match placed {
-            Some(words) => vec![json!({"type": "text", "text": words})],
+            Some(texts) => texts
+                .iter()
+                .map(|text| json!({"type": "text", "text": text}))
+                .collect(),
             None => pieces
                 .iter()
                 .filter_map(|piece| match piece {
@@ -753,56 +756,40 @@ enum Piece {
     File(usize),
 }
 
-/// What the sentence and the list call each of `sent`: `Image #n` for the
-/// message's n-th picture, which is how the apps number their chips, else the
-/// name it was written under, which no other file of the turn has.
-fn names(files: &[&Value], stands: &[usize], sent: &[Sent]) -> Vec<String> {
-    let mut pictures = 0;
+/// What the sentence and the list call each of `sent`: the name it was written
+/// under, which no other file of the turn has, without brackets, which end a
+/// label.
+fn names(sent: &[Sent]) -> Vec<String> {
     sent.iter()
-        .enumerate()
-        .map(|(at, file)| {
-            let picture = files.iter().zip(stands).any(|(block, stands)| {
-                *stands == at
-                    && (block["type"] == "image"
-                        || block["mime"].as_str().is_some_and(|mime| {
-                            mime.starts_with("image/") && mime != "image/svg+xml"
-                        }))
-            });
-            if picture {
-                pictures += 1;
-                return format!("Image #{pictures}");
-            }
+        .map(|file| {
             let written = file.path.as_ref().and_then(|path| path.file_name());
-            file_label(&written.map_or_else(
-                || safe_name(&file.name),
-                |name| name.to_string_lossy().into_owned(),
-            ))
+            written
+                .map_or_else(
+                    || safe_name(&file.name),
+                    |name| name.to_string_lossy().into_owned(),
+                )
+                .replace(['[', ']'], "")
         })
         .collect()
 }
 
-/// A file's name as a label: without brackets, which would end it, and never
-/// a picture's name.
-fn file_label(name: &str) -> String {
-    let name = name.replace(['[', ']'], "");
-    match name.starts_with("Image #") {
-        true => format!("file {name}"),
-        false => name,
-    }
-}
-
-/// The words with each file named where it stands, as in `make [Image #1]
-/// look like [Image #2]`. `None` when all come after the words: they are only
-/// listed.
-fn words_in_place(pieces: &[Piece], names: &[String]) -> Option<String> {
-    let is_words = |piece: &Piece| matches!(piece, Piece::Words(_));
+/// The words with each file named where it stands, as in `make [image.png]
+/// look like [image-2.png]`. `None` when all come after the words: they are
+/// only listed. A skill the person picked keeps a text of its own, in front.
+fn words_in_place(pieces: &[Piece], names: &[String]) -> Option<Vec<String>> {
+    let is_skill = |words: &str| words.starts_with("<skill id=\"");
+    let is_words = |piece: &Piece| matches!(piece, Piece::Words(words) if !is_skill(words));
     let first = pieces.iter().position(is_words)?;
     let last = pieces.iter().rposition(is_words)?;
-    if pieces[..last].iter().all(is_words) {
+    if !pieces[..last]
+        .iter()
+        .any(|piece| matches!(piece, Piece::File(_)))
+    {
         return None;
     }
     // A command is one only at the very start.
     let command = matches!(&pieces[first], Piece::Words(words) if words.starts_with('/'));
+    let mut texts = Vec::new();
     let mut out = String::new();
     let mut after_file = false;
     let mut named = false;
@@ -817,6 +804,7 @@ fn words_in_place(pieces: &[Piece], names: &[String]) -> Option<String> {
                 after_file = true;
                 named = true;
             }
+            Piece::Words(words) if is_skill(words) => texts.push(words.clone()),
             Piece::Words(words) => {
                 // What the app adds to the words (`<attached-file …>`) starts a line.
                 if !out.is_empty() && (!after_file || words.starts_with('<')) {
@@ -829,7 +817,8 @@ fn words_in_place(pieces: &[Piece], names: &[String]) -> Option<String> {
             }
         }
     }
-    named.then_some(out)
+    texts.push(out);
+    named.then_some(texts)
 }
 
 /// `text` with each `@attachment` token the apps draw as a pill (not one
@@ -899,9 +888,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_files_name_never_reads_as_a_picture() {
-        assert_eq!(file_label("a] [Image #2].txt"), "a Image #2.txt");
-        assert_eq!(file_label("Image #1"), "file Image #1");
+    fn a_picked_skill_stays_beside_the_sentence() {
+        let words = |text: &str| Piece::Words(text.to_string());
+        let skill = "<skill id=\"a/b\">\nDo it.\n</skill>";
+        let names = ["image.png".to_string()];
+        let texts = |pieces: &[Piece]| words_in_place(pieces, &names);
+        assert_eq!(
+            texts(&[words(skill), words("make "), Piece::File(0), words(" red")]),
+            Some(vec![skill.to_string(), "make [image.png] red".to_string()])
+        );
+        // The picture comes after the person's words: it is only listed.
+        assert_eq!(texts(&[words("look"), Piece::File(0), words(skill)]), None);
     }
 
     fn temp_dir() -> PathBuf {
