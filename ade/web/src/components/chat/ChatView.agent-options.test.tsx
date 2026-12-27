@@ -24,6 +24,14 @@ const hook = vi.hoisted(() => ({
   }>,
   handle: null as AgentOptionsHandle | null,
   changes: null as Promise<void> | null,
+  mode: null as Promise<void> | null,
+}))
+vi.mock('@/hooks/use-approval-settings', () => ({
+  useApprovalSettings: () => ({
+    mode: undefined,
+    loading: true,
+    settled: () => hook.mode,
+  }),
 }))
 vi.mock('./agent-options/use-agent-options', () => ({
   useAgentOptions: (args: (typeof hook.args)[number]) => {
@@ -140,6 +148,7 @@ beforeEach(() => {
   hook.args = []
   hook.handle = null
   hook.changes = null
+  hook.mode = null
   composer.props = null
   stream.mockClear()
   queueMessage.mockClear()
@@ -189,6 +198,34 @@ describe("a send and the agent's options", () => {
       'Go',
       'acp-codex/gpt',
       expect.anything(),
+    )
+  })
+
+  it('a_send_waits_for_the_permission_mode', async () => {
+    let answer!: () => void
+    hook.mode = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    const sending = render().onSubmit({ text: 'Go', attachments: [] })
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+    expect(stream).not.toHaveBeenCalled()
+    answer()
+    await sending
+    expect(stream).toHaveBeenCalledTimes(1)
+  })
+
+  it('a_permission_mode_that_cannot_be_read_keeps_the_message', async () => {
+    hook.mode = Promise.reject(new Error('the gate is away'))
+    await render().onSubmit({ text: 'Keep me', attachments: [] })
+    expect(stream).not.toHaveBeenCalled()
+    expect(setDraftText).toHaveBeenCalledWith('s_1', 'Keep me')
+    expect(appended).toHaveBeenCalledExactlyOnceWith(
+      's_1',
+      expect.objectContaining({
+        tone: 'error',
+        content:
+          "this chat's permission mode could not be read or set, so nothing was sent — the gate is away",
+      }),
     )
   })
 

@@ -218,7 +218,8 @@ export interface ComposerOptionsHost {
   permissions: {
     /** False: this chat doesn't offer the choice. */
     shown: boolean
-    mode: PermissionMode
+    /** Absent while it isn't known: then none is shown. */
+    mode: PermissionMode | undefined
     loading: boolean
     onChange: (next: PermissionMode) => void
   }

@@ -2338,6 +2338,7 @@ export function ChatView({
         conversationsCtx.approvalGateAvailable
       : false)
   const approvalSettings = useApprovalSettings(sessionId, approvalEnabled)
+  const { settled: modeSettled } = approvalSettings
 
   const handleApprovalEvent = useCallback(
     (event: ApprovalStreamEvent) => {
@@ -2935,8 +2936,28 @@ export function ChatView({
             )
             return
           }
-          if (stopped() || movedOn()) return
         }
+        // Nor in one that is not read yet, or still on its way to the gate.
+        // Asked only now: another one may have been picked during the wait
+        // before.
+        const modeHolds = modeSettled()
+        if (modeHolds) {
+          try {
+            if ((await orStopped(modeHolds)) === 'stopped')
+              return void stopped()
+          } catch (err) {
+            restoreDraft(payload)
+            onAppendMessage(
+              conversationId,
+              makeSystemNotice(
+                `this chat's permission mode could not be read or set, so nothing was sent — ${errText(err)}`,
+                'error',
+              ),
+            )
+            return
+          }
+        }
+        if ((optionsChange || modeHolds) && (stopped() || movedOn())) return
         // Only the session's first send carries the prompt selection and the
         // agent; the harness inherits them afterwards and refuses a repeated
         // options.agent (see selectionForSend / agentIdForSend). Gate on a row
@@ -3976,6 +3997,7 @@ export function ChatView({
       sideLocked,
       sideLockedModel,
       harnessSwitch.followMove,
+      modeSettled,
     ],
   )
 
@@ -5230,8 +5252,8 @@ export function ChatView({
     options: {
       permissions: {
         shown: approvalEnabled,
-        mode: approvalSettings.settings.mode,
-        loading: !approvalSettings.loaded,
+        mode: approvalSettings.mode,
+        loading: approvalSettings.loading,
         onChange: (next) => void approvalSettings.setMode(next),
       },
       memory: {

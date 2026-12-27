@@ -18,6 +18,14 @@ describe('PermissionModePicker', () => {
     expect(html).not.toContain(GEAR)
   })
 
+  it('names no mode while it is not known', () => {
+    const html = renderToStaticMarkup(
+      <PermissionModePicker value={undefined} onChange={() => {}} />,
+    )
+    expect(html).toContain('Permissions')
+    expect(html).not.toMatch(/Manual|Auto|Full/)
+  })
+
   it('carries a gear to the allowlist only in Auto mode', () => {
     const html = renderToStaticMarkup(
       <PermissionModePicker value="auto" onChange={() => {}} />,
