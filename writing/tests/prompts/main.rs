@@ -96,7 +96,7 @@ async fn real_models_pass_the_cases() {
         without_rules: std::env::var("WRITING_WITHOUT_RULES").is_ok_and(|v| v == "1"),
     };
     let cases = cases::all();
-    let mut passed = 0;
+    let (mut passed, mut not_written) = (0, 0);
     for case in &cases {
         for _ in 0..RUNS {
             // Only what failed, never the text: it can be long.
@@ -105,7 +105,14 @@ async fn real_models_pass_the_cases() {
                     None => passed += 1,
                     Some(check) => println!("FAILED {}: {check:?}", case.id),
                 },
-                Err(error) => println!("FAILED {}: {error:?}", case.id),
+                Err(error @ WritingError::BadAnswer(_)) => {
+                    println!("FAILED {}: {error:?}", case.id);
+                }
+                // The model never answered, which says nothing about a prompt.
+                Err(error) => {
+                    not_written += 1;
+                    println!("NOT WRITTEN {}: {error:?}", case.id);
+                }
             }
         }
     }
@@ -117,6 +124,10 @@ async fn real_models_pass_the_cases() {
     } else {
         "with"
     };
+    assert_eq!(
+        not_written, 0,
+        "{rules} the rules, {not_written} of {total} texts were not written"
+    );
     println!("{model}, {rules} the rules: {passed} of {total} texts passed");
     assert!(
         passed * 100 >= total * PASS_PERCENT,
