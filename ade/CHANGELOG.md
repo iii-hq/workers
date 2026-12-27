@@ -20,6 +20,9 @@
 
 ### Added
 
+- **A sub-agent's chat says where to write.** Under a sub-agent's chat that nobody can write to,
+  "This is a sub-agent's chat. Write to Fix login." names the chat that started it, as it is
+  called now, and opens it. Any other read-only chat still says "This conversation is read-only."
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

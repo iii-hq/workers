@@ -306,6 +306,7 @@ import { QuestionNotice } from './QuestionNotice'
 import { QueuedStrip } from './QueuedStrip'
 import type { OffscreenQuestions, QuestionJumps } from './question-jump'
 import { isPersonQueuedRow } from './queued-strip'
+import { ReadOnlyNote } from './ReadOnlyNote'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
 import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
 import { effectiveSpeed, speedOptionsFor } from './SpeedControl'
@@ -5139,9 +5140,14 @@ export function ChatView({
                 store={backgroundStore}
                 onShowInTranscript={showBackgroundCall}
               />
-              <p className="text-sm text-ink-faint">
-                This conversation is read-only.
-              </p>
+              <ReadOnlyNote
+                conversation={conversation}
+                chats={
+                  conversationsCtx?.conversationRecords ??
+                  conversationsCtx?.conversations ??
+                  []
+                }
+              />
             </div>
           </footer>
         ) : (
