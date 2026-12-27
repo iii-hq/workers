@@ -19,7 +19,7 @@ pub struct EgressConfig {
     /// Where each route keeps its node state, relative to the project folder. Empty:
     /// `data/tailscale-egress`.
     pub state_dir: String,
-    /// Seconds between reading each route's daemon.
+    /// Seconds between reading each route's daemon, an hour at most.
     pub check_seconds: u64,
     /// A page that answers with the caller's public address, fetched by `egress::verify`.
     pub check_url: String,
@@ -56,7 +56,7 @@ pub struct RouteConfig {
     /// What to do while the exit node in use is down.
     pub on_down: OnDown,
     /// With `fail-over`: how long an earlier exit node must be back before the route returns to
-    /// it, and how long one that failed its probes is passed over.
+    /// it, and how long one that failed its probes is passed over. A year at most.
     pub switch_back_minutes: u64,
     /// Loopback port of the route's SOCKS5 proxy. Each route needs its own.
     pub socks5_port: u16,
@@ -109,13 +109,32 @@ pub fn valid_route_name(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
+impl RouteConfig {
+    /// The host name of the node of the route `name` on the tailnet.
+    pub fn node_hostname(&self, name: &str) -> String {
+        if self.hostname.is_empty() {
+            format!("iii-egress-{name}")
+        } else {
+            self.hostname.clone()
+        }
+    }
+}
+
+/// An hour: a route is read far more often to be of use.
+const MAX_CHECK_SECONDS: u64 = 60 * 60;
+
+/// A year.
+const MAX_SWITCH_BACK_MINUTES: u64 = 366 * 24 * 60;
+
 impl EgressConfig {
     pub fn validate(&self) -> Result<(), String> {
         if self.tailscaled_binary.trim().is_empty() {
             return Err("egress.tailscaled_binary must not be empty".to_string());
         }
-        if self.check_seconds == 0 {
-            return Err("egress.check_seconds must be greater than zero".to_string());
+        if !(1..=MAX_CHECK_SECONDS).contains(&self.check_seconds) {
+            return Err(format!(
+                "egress.check_seconds must be 1 to {MAX_CHECK_SECONDS}"
+            ));
         }
         if !self.check_url.is_empty() {
             let url = url::Url::parse(&self.check_url)
@@ -149,6 +168,11 @@ impl EgressConfig {
             }
             if route.http_port != 0 && !ports.insert(route.http_port) {
                 return Err(format!("{at}.http_port is used by another port of a route"));
+            }
+            if route.switch_back_minutes > MAX_SWITCH_BACK_MINUTES {
+                return Err(format!(
+                    "{at}.switch_back_minutes must be {MAX_SWITCH_BACK_MINUTES} at most"
+                ));
             }
             if route.probe_failures == 0 {
                 return Err(format!("{at}.probe_failures must be at least 1"));
@@ -193,6 +217,32 @@ fn valid_hostname(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn times_too_long_to_reckon_with_are_refused() {
+        let config = |check_seconds, switch_back_minutes| {
+            let mut config = EgressConfig {
+                check_seconds,
+                ..EgressConfig::default()
+            };
+            let mut home = route(1055);
+            home.switch_back_minutes = switch_back_minutes;
+            config.routes.insert("home".into(), home);
+            config.validate()
+        };
+        config(MAX_CHECK_SECONDS, MAX_SWITCH_BACK_MINUTES).unwrap();
+        for check_seconds in [0, MAX_CHECK_SECONDS + 1, 1 << 61] {
+            assert!(
+                config(check_seconds, 10)
+                    .unwrap_err()
+                    .contains("check_seconds")
+            );
+        }
+        for minutes in [MAX_SWITCH_BACK_MINUTES + 1, 307_445_734_561_825_861] {
+            let error = config(5, minutes).unwrap_err();
+            assert!(error.contains("home.switch_back_minutes"), "{error}");
+        }
+    }
 
     #[test]
     fn two_routes_cannot_share_a_wireguard_port() {

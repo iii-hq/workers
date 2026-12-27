@@ -11,6 +11,7 @@
 //! - Each close by the watch is counted, and a pass opens the gate only if none happened since
 //!   it began reading the daemon, checked and opened in one step.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -68,6 +69,30 @@ fn withdrawn(notify: &Value, exit: &str) -> bool {
         && (find(changed) == Some(false)
             || (whole && find(changed).is_none())
             || map.is_some_and(|map| find(map.get("Peers")) != Some(true)))
+}
+
+/// The numbers in a list of them.
+fn numbers(list: Option<&Value>) -> Vec<i64> {
+    let list = list.and_then(Value::as_array);
+    list.into_iter()
+        .flatten()
+        .filter_map(Value::as_i64)
+        .collect()
+}
+
+/// Takes the peers that `notify` brings as changed out of the `removed`, and says whether the exit
+/// node with the stable id `exit` was among them: it is back.
+fn back(notify: &Value, exit: &str, removed: &mut HashSet<i64>) -> bool {
+    let changed = notify.get("PeersChanged").and_then(Value::as_array);
+    let mut back = false;
+    for node in changed.into_iter().flatten() {
+        let was_removed = node
+            .get("ID")
+            .and_then(Value::as_i64)
+            .is_some_and(|id| removed.remove(&id));
+        back |= was_removed && node.get("StableID").and_then(Value::as_str) == Some(exit);
+    }
+    back
 }
 
 /// How long an up verdict holds the gate open unless a pass renews it: long enough for a pass
@@ -277,18 +302,20 @@ pub async fn serve(listener: TcpListener, upstream: Upstream) {
 /// Passes one connection on to the daemon's proxy at `inner_port` while its `admission` holds,
 /// and cuts it when that ends.
 async fn forward(mut client: TcpStream, inner_port: u16, admission: Admission) {
-    let Ok(mut inner) = TcpStream::connect(("127.0.0.1", inner_port)).await else {
-        return;
+    let still = admission.clone();
+    let passing = async {
+        let mut inner = TcpStream::connect(("127.0.0.1", inner_port)).await?;
+        // Closed while connecting: nothing is passed on.
+        if still.holds() {
+            tokio::io::copy_bidirectional(&mut client, &mut inner).await?;
+        }
+        std::io::Result::Ok(())
     };
-    // Closed while connecting: nothing is passed on.
-    if !admission.holds() {
-        return;
-    }
     tokio::select! {
         // A close wins over bytes waiting to be passed on.
         biased;
         _ = admission.ended() => {}
-        _ = tokio::io::copy_bidirectional(&mut client, &mut inner) => {}
+        _ = passing => {}
     }
 }
 
@@ -300,7 +327,8 @@ pub async fn watch_bus(socket: PathBuf, gate: Arc<Gate>) {
             tracing::debug!(%error, socket = %socket.display(), "egress route's bus watch stopped");
         }
         if gate.running.swap(false, Ordering::SeqCst) {
-            gate.close();
+            // Whatever the node did until the next watch begins goes unseen.
+            gate.cut();
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
@@ -348,6 +376,8 @@ async fn follow(socket: &std::path::Path, gate: &Gate) -> Result<(), String> {
     // A pass that read the daemon before this watch began cannot open the gate on that.
     gate.close();
     let mut exit_node: Option<String> = None;
+    // The peers removed since, by the number a removal names them with.
+    let mut removed = HashSet::new();
     while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
         let Ok(notify) = serde_json::from_str::<Value>(&line) else {
             continue;
@@ -361,14 +391,22 @@ async fn follow(socket: &std::path::Path, gate: &Gate) -> Result<(), String> {
         if withdrawn(&notify, exit_node.as_deref().unwrap_or_default()) {
             gate.cut();
         }
-        // A removal names a peer by a number this watch cannot tie to the exit node: any removal
-        // closes the gate, and the next pass opens it again if the exit node is still there.
-        if notify
-            .get("PeersRemoved")
-            .and_then(Value::as_array)
-            .is_some_and(|removed| !removed.is_empty())
-        {
+        // A removal names a peer by a number this watch cannot tie to the exit node yet: any
+        // removal closes the gate, and the next pass opens it again if the exit node is still
+        // there.
+        let gone = numbers(notify.get("PeersRemoved"));
+        if !gone.is_empty() {
+            removed.extend(gone);
             gate.close();
+        }
+        // The exit node is back after a removal: in between it was no peer at all. If no pass ran
+        // then, nothing else tells.
+        if back(
+            &notify,
+            exit_node.as_deref().unwrap_or_default(),
+            &mut removed,
+        ) {
+            gate.cut();
         }
         if let Some(prefs) = notify.get("Prefs").filter(|p| p.is_object()) {
             let id = prefs
@@ -424,6 +462,116 @@ mod tests {
             assert_eq!(withdrawn(&notify, "exit"), expected, "{notify}");
             assert!(!withdrawn(&notify, ""), "no exit node is in use");
         }
+    }
+
+    /// A daemon's bus that sends `before`, waits until the gate has been opened, sends `after`
+    /// and ends. Returns the gate then, after `watch` has seen it all.
+    #[cfg(unix)]
+    async fn after_the_bus_said(name: &str, before: &[Value], after: &[Value]) -> Arc<Gate> {
+        let socket =
+            std::env::temp_dir().join(format!("ts-bus-{name}-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&socket);
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let gate = Gate::new();
+        let watch = tokio::spawn(watch_bus(socket.clone(), gate.clone()));
+        let (mut bus, _) = listener.accept().await.unwrap();
+        let lines = |messages: &[Value]| -> String {
+            messages
+                .iter()
+                .map(|message| format!("{message}\n"))
+                .collect()
+        };
+        let start = format!("HTTP/1.0 200 OK\r\n\r\n{}", lines(before));
+        bus.write_all(start.as_bytes()).await.unwrap();
+        let wait = async |done: &dyn Fn() -> bool| {
+            for _ in 0..500 {
+                if done() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("the watch never got there");
+        };
+        wait(&|| gate.watching()).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        gate.open_if(gate.epoch(), Duration::from_secs(60)).unwrap();
+        bus.write_all(lines(after).as_bytes()).await.unwrap();
+        if after.is_empty() {
+            drop(bus);
+            wait(&|| !gate.watching()).await;
+        } else {
+            wait(&|| !gate.is_open()).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        watch.abort();
+        let _ = std::fs::remove_file(socket);
+        gate
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_exit_node_that_went_and_came_back_may_have_been_dialled_past() {
+        use serde_json::json;
+        let start = [json!({"State": RUNNING, "Prefs": {"ExitNodeID": "exit"}})];
+        let exit = json!({"ID": 7, "StableID": "exit", "AllowedIPs": ["0.0.0.0/0", "::/0"]});
+        let changed = json!({"PeersChanged": [exit]});
+        let gone = |id: i64| json!({"PeersRemoved": [id]});
+        let mut removed = HashSet::from([7, 9]);
+        assert!(back(&changed, "exit", &mut removed));
+        assert!(!back(&changed, "exit", &mut removed), "once");
+        // Back while another exit node was in use: that is over when it is the exit node again.
+        removed.insert(7);
+        assert!(!back(&changed, "other", &mut removed));
+        assert!(!back(&changed, "exit", &mut removed));
+        assert_eq!(removed, HashSet::from([9]));
+
+        let gate = after_the_bus_said("back", &start, &[gone(7), changed.clone()]).await;
+        assert!(!gate.is_open() && gate.dialled());
+        // Another peer's removal closes the gate, and says nothing about the exit node.
+        let gate = after_the_bus_said("other", &start, &[gone(8), changed]).await;
+        assert!(!gate.is_open() && !gate.dialled());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_a_lost_bus_did_not_tell_counts_as_dialled() {
+        use serde_json::json;
+        let start = [json!({"State": RUNNING, "Prefs": {"ExitNodeID": "exit"}})];
+        let gate = after_the_bus_said("lost", &start, &[]).await;
+        assert!(!gate.is_open() && gate.dialled());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_connection_still_waiting_for_the_daemon_ends_with_the_close() {
+        // A daemon that accepts nothing, with its queue of connections full.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let daemon = socket.listen(1).unwrap();
+        let address = daemon.local_addr().unwrap();
+        let mut queued = Vec::new();
+        let short = Duration::from_millis(200);
+        while let Ok(connected) = tokio::time::timeout(short, TcpStream::connect(address)).await {
+            queued.push(connected.unwrap());
+        }
+
+        let gate = Gate::new();
+        gate.running.store(true, Ordering::SeqCst);
+        gate.open_if(gate.epoch(), Duration::from_secs(60)).unwrap();
+        let route = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _caller = TcpStream::connect(route.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (client, _) = route.accept().await.unwrap();
+        let forwarding = tokio::spawn(forward(client, address.port(), gate.admit().unwrap()));
+        tokio::time::sleep(short).await;
+        assert!(!forwarding.is_finished(), "it waits for the daemon");
+        gate.shut();
+        // Well before the connection itself could be tried again or given up.
+        tokio::time::timeout(Duration::from_millis(500), forwarding)
+            .await
+            .expect("it ends with the close")
+            .unwrap();
     }
 
     #[test]
