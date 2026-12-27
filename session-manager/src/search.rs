@@ -691,7 +691,8 @@ impl Query {
             .map(|(start, part)| start..start + part.len())
             .collect();
         if found.is_empty() {
-            return vec![0..word.len()];
+            let whole = 0..word.len();
+            return vec![whole];
         }
         found.sort_unstable_by_key(|part| part.start);
         let mut parts: Vec<Range<usize>> = Vec::new();
@@ -743,12 +744,12 @@ pub fn match_doc(query: &Query, title: &str, doc: &SearchDoc) -> Option<DocMatch
 
     let title_ranges = mark(title, |text| {
         let word = Word::new(text);
-        query
-            .terms
-            .iter()
-            .any(|term| term.finds(&word.lower, word.spellings.as_deref()).is_some())
-            .then(|| query.parts(text))
-            .unwrap_or_default()
+        let mut terms = query.terms.iter();
+        if terms.any(|term| term.finds(&word.lower, word.spellings.as_deref()).is_some()) {
+            query.parts(text)
+        } else {
+            Vec::new()
+        }
     });
 
     if all_in_title {
@@ -826,11 +827,11 @@ pub fn match_doc(query: &Query, title: &str, doc: &SearchDoc) -> Option<DocMatch
             .get(densest(&per_word, query.terms.len()))
             .map_or(0, |&(s, _)| s);
         let (text, ranges) = snippet_of(&message.text, anchor, |word| {
-            lookup(word)
-                .iter()
-                .any(Option::is_some)
-                .then(|| query.parts(word))
-                .unwrap_or_default()
+            if lookup(word).iter().any(Option::is_some) {
+                query.parts(word)
+            } else {
+                Vec::new()
+            }
         });
         Snippet {
             entry_id: message.entry_id.clone(),
