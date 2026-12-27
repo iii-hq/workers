@@ -21,8 +21,9 @@
 ### Added
 
 - **Share into iii from an Android phone.** The installed console is in the system's share sheet: a
-  picture, a link, text or files wait above the message box until you add them to a message and send
-  it, or discard them. It needs https; iPhones offer this to native apps only.
+  picture, a link, text or files wait above the message box, where you add them to a message or
+  discard them. Nothing is sent by itself. A share is kept for a day after you added it, in case the
+  message is lost. It needs https; iPhones offer this to native apps only.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

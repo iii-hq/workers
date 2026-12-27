@@ -1,8 +1,13 @@
 import { Share, X } from '@iii-workers/icons'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
-import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
+import { splitOversized } from '@/lib/attachments/from-files'
+import {
+  attachToComposer,
+  insertIntoComposer,
+  requestComposerFocus,
+} from '@/lib/composer-insert'
 import { errText } from '@/lib/errors'
 import {
   discardSharedIn,
@@ -20,35 +25,51 @@ function sharedLabel({ text, files }: SharedIn): string {
 
 /**
  * What other apps shared into the console, above the message box. "Add" puts
- * it behind whatever is written there; nothing is sent.
+ * it behind whatever is written there; nothing is sent. Without `composerId`,
+ * in a chat nobody can write in, it says where to go instead.
  */
-export function SharedInStrip({
-  conversationId,
-  composerId,
-}: {
-  conversationId: string
-  composerId: string
-}) {
+export function SharedInStrip({ composerId }: { composerId?: string }) {
   const { shares, failed } = useSharedIn()
-  const [busy, setBusy] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  if (shares.length === 0 && !failed) return null
+  // The message box this list stands above; another chat's is not it.
+  const box = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    box.current = composerId
+    return () => {
+      box.current = undefined
+    }
+  }, [composerId])
+  if (shares.length === 0 && !failed && !error) return null
 
-  const add = async (share: SharedIn) => {
-    setBusy(share.id)
+  const run = async (work: () => Promise<void>) => {
+    setBusy(true)
     setError(null)
     try {
-      // The files first: without one of them nothing goes into the draft.
-      const files = await sharedInFiles(share)
-      if (share.text) insertIntoComposer(share.text, { composerId })
-      attachToComposer(files, composerId)
-      markSharedInAdded(share.id, conversationId)
+      await work()
     } catch (reason) {
       setError(errText(reason))
     } finally {
-      setBusy(null)
+      setBusy(false)
     }
   }
+  const add = (share: SharedIn) =>
+    run(async () => {
+      // The files first: without one of them nothing goes into the message.
+      const files = await sharedInFiles(share)
+      const { notice } = splitOversized(files)
+      if (notice) throw new Error(notice)
+      if (!composerId || box.current !== composerId) return
+      if (share.text) insertIntoComposer(share.text, { composerId })
+      attachToComposer(files, composerId)
+      requestComposerFocus(composerId)
+      await markSharedInAdded(share.id)
+    })
+  const discard = (share: SharedIn) =>
+    run(async () => {
+      await discardSharedIn(share.id)
+      if (composerId) requestComposerFocus(composerId)
+    })
 
   return (
     <section
@@ -57,45 +78,45 @@ export function SharedInStrip({
     >
       <div className="flex h-11 items-center gap-2 px-3 text-sm text-ink">
         <Share aria-hidden className="size-4 shrink-0 text-ink-faint" />
-        Shared with iii
+        <span className="min-w-0 truncate">
+          {composerId
+            ? 'Shared with iii'
+            : 'Shared with iii. Open another chat to add it.'}
+        </span>
       </div>
-      <ul className="flex flex-col border-t border-edge py-1">
+      <ul className="flex max-h-36 flex-col overflow-y-auto overscroll-contain border-t border-edge py-1">
         {shares.map((share) => {
           const label = sharedLabel(share)
-          const added = share.addedTo === conversationId
+          const added = share.addedAt !== undefined
           return (
             <li
               key={share.id}
-              className="flex min-h-control-touch items-center gap-2 pr-1.5 pl-3"
+              className="flex min-h-control-touch shrink-0 items-center gap-2 pr-1.5 pl-3"
             >
               <span className="min-w-0 flex-1 truncate text-sm text-ink">
                 {label}
               </span>
-              {added ? (
-                <span className="shrink-0 text-xs text-ink-faint">
-                  In your message
-                </span>
-              ) : (
+              <span role="status" className="shrink-0 text-xs text-ink-faint">
+                {added ? 'Added' : null}
+              </span>
+              {composerId ? (
                 <Button
-                  variant="secondary"
+                  variant={added ? 'quiet' : 'secondary'}
                   size="sm"
                   className="shrink-0 pointer-coarse:h-control-touch"
-                  disabled={busy !== null}
-                  aria-label={`Add to message: ${label}`}
+                  disabled={busy}
+                  aria-label={`${added ? 'Add again' : 'Add to message'}: ${label}`}
                   onClick={() => void add(share)}
                 >
-                  Add
+                  {added ? 'Add again' : 'Add'}
                 </Button>
-              )}
+              ) : null}
               <IconButton
                 label={`Discard: ${label}`}
                 tooltipSide="top"
                 className="shrink-0 pointer-coarse:size-control-touch"
-                onClick={() =>
-                  void discardSharedIn(share.id).catch((reason: unknown) =>
-                    setError(errText(reason)),
-                  )
-                }
+                disabled={busy}
+                onClick={() => void discard(share)}
               >
                 <X aria-hidden className="size-4" />
               </IconButton>
@@ -110,12 +131,13 @@ export function SharedInStrip({
         >
           <span className="min-w-0 flex-1">
             {error
-              ? `Could not add it: ${error}`
+              ? `That did not work: ${error}`
               : 'Something you shared could not be kept. Share it again.'}
           </span>
           <IconButton
             label="Dismiss"
             tooltipSide="top"
+            className="shrink-0 pointer-coarse:size-control-touch"
             onClick={() => {
               setError(null)
               dismissSharedInFailure()

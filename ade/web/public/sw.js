@@ -110,7 +110,8 @@ async function keepShare(request) {
   }
   const files = form.getAll('files').filter((file) => typeof file !== 'string')
   const share = { title: text('title'), text: text('text'), url: text('url') }
-  if (files.length === 0 && !share.title && !share.text && !share.url) return
+  const words = share.title + share.text + share.url
+  if (files.length === 0 && words.trim() === '') return
   const cache = await caches.open(sharedCacheName)
   const url = `${shellUrl}share/${Date.now()}-${crypto.randomUUID()}`
   const names = files.map(({ name, type }) => ({ name, type }))
@@ -158,7 +159,7 @@ self.addEventListener('fetch', (event) => {
   ) {
     event.respondWith(
       keepShare(request)
-        .then(() => shellUrl)
+        .then(() => `${shellUrl}?shared`)
         .catch((error) => {
           console.error('[iii-pwa] a share was lost', error)
           return `${shellUrl}?share-failed`

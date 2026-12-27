@@ -101,7 +101,7 @@ async function share({ files = [], ...words }: Fields, path = 'share') {
 }
 
 /** Opens the console anew, as a share or a reload does. */
-async function openConsole(address = scope) {
+async function openConsole(address = scope, composerId?: string | null) {
   if (document.body.firstChild) await act(async () => root.unmount())
   document.body.innerHTML = ''
   window.history.replaceState(null, '', address)
@@ -119,16 +119,18 @@ async function openConsole(address = scope) {
     (added) => files.push(...added.map(({ name }) => name)),
     'box',
   )
+  const arrived = shared.sharedInArrived()
   await shared.loadSharedIn()
   root = createRoot(document.body.appendChild(document.createElement('div')))
   await act(async () =>
     root.render(
       <TooltipProvider>
-        <SharedInStrip conversationId="chat" composerId="box" />
+        <SharedInStrip composerId={composerId === null ? undefined : 'box'} />
       </TooltipProvider>,
     ),
   )
   return {
+    arrived,
     words,
     files,
     rows: () =>
@@ -142,12 +144,7 @@ async function openConsole(address = scope) {
           ?.click()
         await new Promise((resolve) => setTimeout(resolve, 0))
       }),
-    send: (text: string, names: string[] = [], chat = 'chat') =>
-      act(async () => {
-        const attachments = names.map((name) => ({ name }))
-        shared.sharedInSent(chat, { text, attachments })
-        await new Promise((resolve) => setTimeout(resolve, 0))
-      }),
+    send: () => act(async () => shared.hideAddedSharedIn()),
   }
 }
 
@@ -157,32 +154,84 @@ describe('sharing into the console', () => {
   it('waits above the message box and is added, never sent', async () => {
     const answer = await share({ text: 'Look at this', files: [picture()] })
     expect(answer?.status).toBe(303)
-    expect(answer?.headers.get('location')).toBe(scope)
-
-    const page = await openConsole()
+    const address = answer?.headers.get('location') ?? ''
+    const page = await openConsole(address)
+    // The mark leads to the chat once, not after every reload.
+    expect(page.arrived).toBe(true)
+    expect(window.location.href).toBe(scope)
     expect(page.rows()).toEqual(['screen.png · Look at this'])
     expect(page.words).toEqual([])
     await page.press('Add to message')
     expect(page.words).toEqual(['Look at this'])
     expect(page.files).toEqual(['screen.png'])
-    expect(document.body.textContent).toContain('In your message')
+    expect(document.querySelector('[role="status"]')?.textContent).toBe('Added')
+    expect((await openConsole()).arrived).toBe(false)
   })
 
-  it('is kept until a message with it was sent', async () => {
+  it('is out of the way after a send, and there again if that was lost', async () => {
     await share({ text: 'Look', files: [picture()] })
+    await share({ text: 'not added' })
     let page = await openConsole()
-    await page.press('Add to message')
-    // Another chat's message, and one it was taken out of, are not it.
-    await page.send('Look', ['screen.png'], 'other')
-    await page.send('Something else')
-    await page.send('Look')
-    expect(page.rows()).toHaveLength(1)
+    await page.press('Add to message: screen.png')
+    await page.send()
+    expect(page.rows()).toEqual(['not added'])
 
+    // The next page has it, says that it was added, and can add it again.
     page = await openConsole()
-    expect(page.rows()).toHaveLength(1)
+    expect(page.rows()).toHaveLength(2)
+    await page.press('Add again: screen.png')
+    expect(page.files).toEqual(['screen.png'])
+  })
+
+  it('goes by itself a day after it was added, never before', async () => {
+    await share({ text: 'added', files: [picture()] })
+    await share({ text: 'waits' })
+    await (await openConsole()).press('Add to message: screen.png')
+    const day = 24 * 60 * 60 * 1000
+    const now = vi.spyOn(Date, 'now')
+    const start = Date.now()
+    now.mockReturnValue(start + day - 60_000)
+    expect((await openConsole()).rows()).toHaveLength(2)
+    now.mockReturnValue(start + 2 * day)
+    expect((await openConsole()).rows()).toEqual(['waits'])
+    const cache = await storage.open(storage.names()[0])
+    expect(await cache.keys()).toHaveLength(1)
+    now.mockRestore()
+  })
+
+  it('stays out of the message when a file is too big for one', async () => {
+    const big = new File(['x'], 'film.mov')
+    await share({ text: 'Look', files: [big] })
+    const page = await openConsole()
+    const size = vi.spyOn(File.prototype, 'size', 'get')
+    size.mockReturnValue(60 * 1024 * 1024)
     await page.press('Add to message')
-    await page.send('Hi. Look here', ['screen.png'])
-    expect(page.rows()).toEqual([])
+    size.mockRestore()
+    expect(page.words).toEqual([])
+    expect(document.body.textContent).toContain('Files can be up to 50 MB')
+    expect(document.body.textContent).not.toContain('Added')
+  })
+
+  it('says so when another tab discarded it', async () => {
+    await share({ text: 'Look' })
+    const page = await openConsole()
+    const cache = await storage.open(storage.names()[0])
+    for (const { url } of await cache.keys()) await cache.delete(url)
+    await page.press('Add to message')
+    expect(page.words).toEqual([])
+    expect(document.body.textContent).toContain('it was discarded')
+  })
+
+  it('can be seen, not added, in a chat nobody can write in', async () => {
+    await share({ text: 'Look' })
+    const page = await openConsole(scope, null)
+    expect(page.rows()).toEqual(['Look'])
+    expect(document.querySelector('[aria-label^="Add"]')).toBeNull()
+    expect(document.body.textContent).toContain('Open another chat')
+  })
+
+  it('ignores a share of nothing but spaces', async () => {
+    await share({ text: ' \n' })
     expect((await openConsole()).rows()).toEqual([])
   })
 

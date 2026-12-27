@@ -177,7 +177,7 @@ import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
-import { sharedInSent } from '@/lib/shared-in'
+import { hideAddedSharedIn } from '@/lib/shared-in'
 import {
   expandSlashInvocations,
   loadedSkillIds,
@@ -3705,13 +3705,13 @@ export function ChatView({
     [submitWithQuote],
   )
 
-  /** The message box's own sends; what another app shared may be in one. */
+  /** The message box's own sends; what another app shared went with one. */
   const submitComposer = useCallback<typeof handleSubmit>(
     (payload) => {
-      sharedInSent(conversation.id, payload)
+      hideAddedSharedIn()
       return handleSubmit(payload)
     },
-    [handleSubmit, conversation.id],
+    [handleSubmit],
   )
 
   // An untouched original going back to the queue is not a new ask: a side
@@ -5150,6 +5150,7 @@ export function ChatView({
                 store={backgroundStore}
                 onShowInTranscript={showBackgroundCall}
               />
+              {side ? null : <SharedInStrip />}
               <p className="text-sm text-ink-faint">
                 This conversation is read-only.
               </p>
@@ -5291,12 +5292,7 @@ export function ChatView({
                   }}
                 />
               ) : null}
-              {side ? null : (
-                <SharedInStrip
-                  conversationId={conversation.id}
-                  composerId={composerId}
-                />
-              )}
+              {side ? null : <SharedInStrip composerId={composerId} />}
               {visibleQueued.length > 0 ? (
                 /* The outermost layer of the composer's stack: tucked under the
  folder tray (or the card, with no tray), like it. The message being
