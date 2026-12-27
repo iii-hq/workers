@@ -87,6 +87,17 @@ pub(super) fn scenario() -> ScenarioFixture {
                 RESETS_AT_MS,
             )),
     )
+    // Before the retry clears it: the session itself says why the turn failed,
+    // so a list tells a used-up plan without the transcript.
+    .probe_after_matching(
+        1,
+        "session::get",
+        json!({ "session_id": "{{session_id}}" }),
+        json!({ "meta": {
+            "status": "error",
+            "status_failure": { "code": "llm.usage_limit", "resets_at_ms": RESETS_AT_MS }
+        } }),
+    )
     .probe_after(
         1,
         "session::patch-meta",
@@ -214,6 +225,13 @@ mod tests {
             .iter()
             .map(|action| (action.after_turns, action.function_id.as_str()))
             .collect();
-        assert_eq!(actions, [(1, "session::patch-meta"), (1, "harness::retry")]);
+        assert_eq!(
+            actions,
+            [
+                (1, "session::get"),
+                (1, "session::patch-meta"),
+                (1, "harness::retry")
+            ]
+        );
     }
 }

@@ -211,6 +211,7 @@ Feature: session::set-status — the coarse lifecycle status
       { "session_id": "s_001", "status": "error", "reason": "boom", "failure": <failure> }
       """
     Then the call succeeds
+    And the response field "failure_problem" is <problem>
     When I call "session::get" with:
       """
       { "session_id": "s_001" }
@@ -219,12 +220,11 @@ Feature: session::set-status — the coarse lifecycle status
     And the response has no field "meta.status_failure"
 
     Examples:
-      | failure               |
-      | { "code": " " }       |
-      | { "code": 7 }         |
-      | { "resets_at_ms": 7 } |
-      | "llm.usage_limit"     |
-      | null                  |
+      | failure               | problem                                                                              |
+      | { "code": " " }       | "`failure` was left out: its `code` has to be a string of 1 to 128 characters" |
+      | { "code": 7 }         | "`failure` was left out: its `code` has to be a string of 1 to 128 characters" |
+      | { "resets_at_ms": 7 } | "`failure` was left out: its `code` has to be a string of 1 to 128 characters" |
+      | "llm.usage_limit"     | "`failure` was left out: its `code` has to be a string of 1 to 128 characters" |
 
   # Prevents: a session left working, or its limit read as any other failure,
   # because only the reset was unusable.
@@ -234,6 +234,7 @@ Feature: session::set-status — the coarse lifecycle status
       { "session_id": "s_001", "status": "error", "failure": { "code": "llm.usage_limit", "resets_at_ms": <reset> } }
       """
     Then the call succeeds
+    And the response field "failure_problem" is "`failure.resets_at_ms` was left out: it has to be a whole number of milliseconds since 1970"
     When I call "session::get" with:
       """
       { "session_id": "s_001" }
@@ -245,7 +246,21 @@ Feature: session::set-status — the coarse lifecycle status
       | -5     |
       | 7.5    |
       | "soon" |
-      | null   |
+
+  # Prevents: a writer that says "no reset" or "no failure" being told off.
+  Scenario Outline: what is said to be absent is no problem
+    When I call "session::set-status" with:
+      """
+      { "session_id": "s_001", "status": "error", "failure": <failure> }
+      """
+    Then the call succeeds
+    And the response has no field "failure_problem"
+
+    Examples:
+      | failure                                             |
+      | null                                                |
+      | { "code": "llm.usage_limit" }                       |
+      | { "code": "llm.usage_limit", "resets_at_ms": null } |
 
   # Prevents: the full driver lifecycle (idle -> working -> done)
   # emitting anything other than exactly one event per real transition.

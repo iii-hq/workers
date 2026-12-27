@@ -787,14 +787,29 @@ pub struct StatusFailure {
 }
 
 impl StatusFailure {
-    /// The failure as a session keeps it; `None` when its code says nothing
-    /// or is too long to be one.
-    pub fn kept(self) -> Option<Self> {
-        let code = self.code.trim();
-        (!code.is_empty() && code.chars().count() <= MAX_FAILURE_CODE_LEN).then(|| Self {
-            code: code.to_string(),
-            ..self
-        })
+    /// The failure as a session keeps it, field by field, and what of it is no
+    /// failure: a writer hears of that, and never loses its status over it.
+    pub fn read(failure: &serde_json::Value) -> (Option<Self>, Option<String>) {
+        let code = failure.get("code").and_then(serde_json::Value::as_str);
+        let code = code
+            .map(str::trim)
+            .filter(|code| !code.is_empty() && code.chars().count() <= MAX_FAILURE_CODE_LEN);
+        let Some(code) = code else {
+            let problem = format!(
+                "`failure` was left out: its `code` has to be a string of 1 to \
+                 {MAX_FAILURE_CODE_LEN} characters"
+            );
+            return (None, Some(problem));
+        };
+        let reset = failure.get("resets_at_ms").filter(|reset| !reset.is_null());
+        let resets_at_ms = reset.and_then(serde_json::Value::as_u64);
+        let problem = (reset.is_some() && resets_at_ms.is_none()).then(|| {
+            "`failure.resets_at_ms` was left out: it has to be a whole number of milliseconds \
+             since 1970"
+                .to_string()
+        });
+        let code = code.to_string();
+        (Some(Self { code, resets_at_ms }), problem)
     }
 }
 
@@ -1275,19 +1290,22 @@ mod tests {
 
     #[test]
     fn a_failure_is_kept_only_with_a_code() {
-        let failure = |code: &str| StatusFailure {
+        let read = |code: &str| StatusFailure::read(&json!({ "code": code, "resets_at_ms": 7 }));
+        let kept = |code: &str| StatusFailure {
             code: code.into(),
             resets_at_ms: Some(7),
         };
         assert_eq!(
-            failure(" llm.usage_limit ").kept(),
-            Some(failure("llm.usage_limit"))
+            read(" llm.usage_limit "),
+            (Some(kept("llm.usage_limit")), None)
         );
         let longest = "é".repeat(MAX_FAILURE_CODE_LEN);
-        assert_eq!(failure(&longest).kept(), Some(failure(&longest)));
+        assert_eq!(read(&longest), (Some(kept(&longest)), None));
         let too_long = format!("{longest}x");
         for unusable in ["", "  ", too_long.as_str()] {
-            assert_eq!(failure(unusable).kept(), None, "{unusable:?}");
+            let (failure, problem) = read(unusable);
+            assert_eq!(failure, None, "{unusable:?}");
+            assert!(problem.unwrap().contains("1 to 128 characters"));
         }
     }
 

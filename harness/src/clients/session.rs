@@ -783,7 +783,15 @@ impl SessionClient {
                 payload["failure"]["resets_at_ms"] = json!(at);
             }
         }
-        self.call("session::set-status", payload).await.map(|_| ())
+        let answer = self.call("session::set-status", payload).await?;
+        if let Some(problem) = answer.get("failure_problem").and_then(Value::as_str) {
+            tracing::warn!(
+                session_id,
+                problem,
+                "the session keeps less of the failure than was said"
+            );
+        }
+        Ok(())
     }
 
     /// Store the harness a session runs in, dropping the `unset` metadata keys.

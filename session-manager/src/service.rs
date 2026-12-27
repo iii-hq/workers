@@ -1124,10 +1124,13 @@ impl SessionService {
             _ => None,
         };
         // Only a failure has a code; every other status clears it.
-        let new_failure = match req.status {
-            SessionStatus::Error => req.failure.and_then(StatusFailure::kept),
-            _ => None,
+        let (new_failure, failure_problem) = match (req.status, &req.failure) {
+            (SessionStatus::Error, Some(failure)) => StatusFailure::read(failure),
+            _ => (None, None),
         };
+        if let Some(problem) = &failure_problem {
+            tracing::warn!(session_id = %req.session_id, %problem, "set-status: a part of the failure can't be kept");
+        }
 
         // Spec-strict no-op: same status AND same stored reason and failure
         // fires no event. A reason change alone re-emits so UIs can render
@@ -1138,6 +1141,7 @@ impl SessionService {
                 SetStatusResponse {
                     status: meta.status,
                     previous_status: meta.status,
+                    failure_problem,
                 },
                 vec![],
             ));
@@ -1171,6 +1175,7 @@ impl SessionService {
             SetStatusResponse {
                 status: meta.status,
                 previous_status,
+                failure_problem,
             },
             vec![event],
         ))

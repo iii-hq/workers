@@ -1,7 +1,7 @@
 //! `session::set-status` — set the session lifecycle status.
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Deps;
@@ -20,30 +20,21 @@ pub struct SetStatusRequest {
     /// Why the turn failed, as a code a client can act on, stored as
     /// `status_failure`. Kept only on `error`. One without a code of 1 to 128
     /// characters is left out, and so is a reset that is no whole number of
-    /// milliseconds: neither is refused, so the status is always written.
-    #[serde(default, deserialize_with = "lenient_failure")]
-    pub failure: Option<StatusFailure>,
-}
-
-/// Reads `failure` field by field: what cannot be read is absent, and never
-/// costs the session its status.
-fn lenient_failure<'de, D>(deserializer: D) -> Result<Option<StatusFailure>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let value = Option::<Value>::deserialize(deserializer)?;
-    Ok(value.as_ref().and_then(|failure| {
-        Some(StatusFailure {
-            code: failure.get("code")?.as_str()?.to_string(),
-            resets_at_ms: failure.get("resets_at_ms").and_then(Value::as_u64),
-        })
-    }))
+    /// milliseconds: neither is refused, so the status is always written, and
+    /// the answer says it (`failure_problem`).
+    #[serde(default)]
+    #[schemars(with = "Option<StatusFailure>")]
+    pub failure: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct SetStatusResponse {
     pub status: SessionStatus,
     pub previous_status: SessionStatus,
+    /// What of `failure` could not be kept, and what it has to be. The status
+    /// was written without it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure_problem: Option<String>,
 }
 
 pub async fn handle(deps: &Deps, req: SetStatusRequest) -> Result<SetStatusResponse, SessionError> {

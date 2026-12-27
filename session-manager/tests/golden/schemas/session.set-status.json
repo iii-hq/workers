@@ -47,7 +47,7 @@
           }
         ],
         "default": null,
-        "description": "Why the turn failed, as a code a client can act on, stored as `status_failure`. Kept only on `error`. One without a code of 1 to 128 characters is left out, and so is a reset that is no whole number of milliseconds: neither is refused, so the status is always written."
+        "description": "Why the turn failed, as a code a client can act on, stored as `status_failure`. Kept only on `error`. One without a code of 1 to 128 characters is left out, and so is a reset that is no whole number of milliseconds: neither is refused, so the status is always written, and the answer says it (`failure_problem`)."
       },
       "reason": {
         "description": "Short cause/phase stored as `status_reason` — kept on `error` (failure cause), `working` (live phase detail), and `done` (for terminal detail such as `stopped`); cleared on `idle`.",
@@ -90,6 +90,13 @@
       }
     },
     "properties": {
+      "failure_problem": {
+        "description": "What of `failure` could not be kept, and what it has to be. The status was written without it.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "previous_status": {
         "$ref": "#/definitions/SessionStatus"
       },

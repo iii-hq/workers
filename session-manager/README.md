@@ -206,7 +206,8 @@ the next status clears it. A write that only adds or changes the `failure` of
 the same status and reason is announced and keeps `updated_at`, so an old
 failed session stays where it is in a list. One without a code of 1 to 128 characters is left
 out, a reset that is no whole number is dropped from it, and the status is
-written all the same.
+written all the same: `failure_problem` in the answer, and a warning in the
+log, say what was dropped and what it has to be.
 
 `session::messages` items carry the entry `origin` (hook annotations —
 e.g. which memory bank fed a generate), so consumers can render
