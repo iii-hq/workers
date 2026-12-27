@@ -277,6 +277,26 @@ async fn without_such_a_window_nothing_changes_and_it_says_so() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn calls_nobody_sees_do_not_hold_up_the_others_for_long() {
+    let bench = bench();
+    let call = || {
+        let asking = Some("chat-1".to_string());
+        let rows = input(pull_request_first());
+        arrange(&bench.showing, &bench.bell, rows, asking, true)
+    };
+    let since = tokio::time::Instant::now();
+    let (one, two, three, four) = tokio::join!(call(), call(), call(), call());
+    for said in [one, two, three] {
+        assert!(!said.unwrap().shown);
+    }
+    let Err(Refused::TooMany(why)) = four else {
+        panic!("it waited for all of them");
+    };
+    assert!(why.contains("still on their way"), "{why}");
+    assert_eq!(since.elapsed().as_secs(), 12);
+}
+
+#[tokio::test(start_paused = true)]
 async fn looks_and_rows_count_together() {
     let bench = bench();
     // As a look counts itself; see the themes' own test of the limit.

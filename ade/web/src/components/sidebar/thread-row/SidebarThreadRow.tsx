@@ -20,7 +20,7 @@ import { ProjectDot } from '@/components/projects/ProjectDot'
 import type { SidebarRowItemId } from '@/lib/sidebar-row-layout'
 import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
-import { CompactIcon, SidebarRowItems } from './SidebarRowItem'
+import { CompactIcon, LINE_END_ROOM, SidebarRowItems } from './SidebarRowItem'
 import { RowButton, SidebarStatusSlot, swallow } from './SidebarStatusSlot'
 import { SidebarThreadTooltip } from './SidebarThreadTooltip'
 import { sidebarRowContent } from './sidebarRowContent'
@@ -47,10 +47,6 @@ import {
   setFileDragActive,
 } from './workspaceFileDrop'
 import './thread-row.css'
-
-/* A clipped line keeps room past its right edge without moving its items: for
-   the focus ring of a badge that ends it, and for a finger. */
-const LINE_END_ROOM = '-mr-0.75 pr-0.75'
 
 export function SidebarThreadRow(props: SidebarThreadRowProps) {
   const {
@@ -111,6 +107,8 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
           { id: 'title', form: null },
           titleStretches,
         ),
+        // One line has the marks and the controls beside it, and cuts none.
+        variant !== 'card' && 'min-w-12',
         shouldRecede ? 'font-normal' : 'font-medium',
         titleWraps ? 'line-clamp-2 break-words whitespace-normal' : 'truncate',
         'group-hover/sidebar-row:text-ink group-focus-visible/sidebar-row:text-ink',

@@ -222,8 +222,7 @@ async fn set(
     {
         is_there(&store.load().await?, id)?;
     }
-    let _turn = showing.turn.lock().await;
-    showing.room().map_err(Refused::TooMany)?;
+    let _turn = showing.turn().await.map_err(Refused::TooMany)?;
     let (id, saved) = match (input.id, changes) {
         (Some(id), false) => (id, ""),
         _ => (store.offer(offer).await?.id, "The theme is saved. "),

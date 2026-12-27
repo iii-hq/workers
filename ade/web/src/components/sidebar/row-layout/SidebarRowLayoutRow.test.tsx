@@ -175,6 +175,19 @@ describe('the settings row', () => {
     expect(document.activeElement).toBe(button('Customize'))
   })
 
+  it('offers it over an agent’s, also where that looks like iii’s own', () => {
+    act(() => {
+      saveSidebarRowLayout(
+        moveSidebarRowToken(DEFAULT_SIDEBAR_ROW_LAYOUT, 'agents', 'hidden', 0),
+      )
+      takeAgentRows('one', DEFAULT_SIDEBAR_ROW_LAYOUT)
+    })
+    act(() => button('Reset chat rows to default')?.click())
+    expect(localStorage.getItem(SIDEBAR_ROW_LAYOUT_KEY)).toBeNull()
+    expect(said()).not.toContain('arranged by an agent')
+    expect(button('Reset chat rows to default')).toBeUndefined()
+  })
+
   it.each([
     ['Undo', undefined],
     ['Keep', 'issues'],

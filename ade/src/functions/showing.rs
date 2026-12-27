@@ -22,6 +22,9 @@ pub(super) const CHANGES_IN: Duration = Duration::from_secs(60);
 /// How long a change waits for a window with the asking chat. A window that
 /// opens the chat later doesn't get it.
 pub(super) const SHOW_WITHIN: Duration = Duration::from_secs(4);
+/// How long a change waits for the ones before it: less than whoever called
+/// waits for the answer, or the screen would change after they gave up.
+const TURN_WITHIN: Duration = Duration::from_secs(10);
 
 /// What an agent wants to show.
 #[derive(Debug, Clone, PartialEq)]
@@ -84,7 +87,7 @@ pub(super) struct Showing {
     recent: Mutex<VecDeque<Instant>>,
     /// One change after the other, each until a window took it or it is too
     /// late: two at once could both find room for one.
-    pub(super) turn: tokio::sync::Mutex<()>,
+    turn: tokio::sync::Mutex<()>,
 }
 
 fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -99,6 +102,20 @@ impl Showing {
             recent: Mutex::new(VecDeque::new()),
             turn: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// Wait for the changes before this one; if there is no room for it, or not
+    /// in time, what to tell the agent.
+    pub(super) async fn turn(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
+        let Ok(turn) = tokio::time::timeout(TURN_WITHIN, self.turn.lock()).await else {
+            return Err(
+                "other changes of the look or the chat rows are still on their way; nothing was \
+                 changed, try again in a few seconds"
+                    .to_string(),
+            );
+        };
+        self.room()?;
+        Ok(turn)
     }
 
     /// Whether there is room for one more change; if not, what to tell the agent.

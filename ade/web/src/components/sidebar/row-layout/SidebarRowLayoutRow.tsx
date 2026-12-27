@@ -87,7 +87,10 @@ function CustomizeRow({
   id?: string
   customizeRef: RefObject<HTMLButtonElement | null>
 }) {
-  const isDefault = isDefaultSidebarRowLayout(useSidebarRowLayout())
+  const layout = useSidebarRowLayout()
+  const { rows } = useAgentRows()
+  // An agent can show iii's own arrangement over another one the person has.
+  const isDefault = !rows && isDefaultSidebarRowLayout(layout)
   const doneRef = useRef<HTMLButtonElement>(null)
   const sensorRef = useRef<SidebarPointerSensor | null>(null)
   return (

@@ -97,6 +97,36 @@ describe('what stands on a card', () => {
     }
   })
 
+  // How wide that leaves the title only a browser says.
+  it('cuts what stands before the title as one, never the title for it', () => {
+    const title = () => host.querySelector('[data-row-title]')
+    const badge = <b data-testid="badge">+53</b>
+    const drawn = (...middle: string[]) =>
+      draw({
+        layout: resolveSidebarRowLayout({ middle }),
+        thread: sample({ hasPendingApprovals: true }),
+        pullRequestBadge: badge,
+      })
+    const box = () =>
+      host.querySelector('[data-testid="badge"]')?.closest('.overflow-x-clip')
+    drawn('pullRequest', 'spacer', 'title')
+    expect(box()?.contains(title())).toBe(false)
+    expect(box()?.parentElement).toBe(title()?.parentElement)
+    expect(box()?.getAttribute('style')).toBe('flex-grow: 1;')
+    drawn('title', 'pullRequest')
+    expect(box()?.contains(title())).toBe(true)
+    // The time says nothing beside a status, and leaves no gap either.
+    drawn('time', 'title')
+    expect(title()?.previousElementSibling).toBeNull()
+  })
+
+  it('leaves a compact row’s title less, or its caret would be cut', () => {
+    draw({ variant: 'folder' })
+    const title = host.querySelector('[data-row-title]')
+    expect(title?.classList.contains('min-w-12')).toBe(true)
+    expect(title?.classList.contains('min-w-1/2')).toBe(false)
+  })
+
   it('stacks the last three harnesses, the current one in front', () => {
     draw({
       thread: sample({

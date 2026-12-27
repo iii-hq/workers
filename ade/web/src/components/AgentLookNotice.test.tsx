@@ -176,8 +176,12 @@ describe('with the chat rows', () => {
     expect(lines()).toEqual([])
     rows('rows-1')
     expect([bar(), noted()]).toEqual([[ROWS], []])
+    button(ROWS, 'Keep').focus()
     look('iris', 'look-1')
     expect([bar(), noted()]).toEqual([[], [LOOK, ROWS]])
+    // Whoever was about to answer in the bar goes on in the note.
+    await nextFrame()
+    expect(document.activeElement).toBe(button(LOOK, 'Undo'))
     await answer(LOOK, 'Undo')
     expect([bar(), noted()]).toEqual([[ROWS], []])
     // The line left has moved into the bar, and the focus is there.

@@ -345,8 +345,7 @@ async fn arrange(
     watched: bool,
 ) -> Result<ArrangeOutput, Refused> {
     let rows = checked(input).map_err(Refused::Invalid)?;
-    let _turn = showing.turn.lock().await;
-    showing.room().map_err(Refused::TooMany)?;
+    let _turn = showing.turn().await.map_err(Refused::TooMany)?;
     let named = asking.is_some();
     let seen = match asking.filter(|_| watched) {
         Some(session_id) => {

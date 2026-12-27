@@ -135,6 +135,12 @@ function focusNextLine() {
   })
 }
 
+/** The bar's line also goes when a second change comes: both stand in the note
+ *  then, and the focus goes with them. */
+const passFocusOn = (line: HTMLElement | null) => () => {
+  if (line?.contains(document.activeElement)) focusNextLine()
+}
+
 /** The same in the menu bar, which has a fixed height: it covers nothing and
  *  moves nothing, so an open approval stays where it is. It has room for one
  *  line; two stand in the note instead, so that neither Undo is out of sight. */
@@ -144,7 +150,7 @@ export function AgentLookInBar() {
   if (Boolean(agentLook) === Boolean(rows)) return null
   const Line = rows ? AgentRows : AgentLook
   return (
-    <div {...PLACE} className="hidden xl:contents">
+    <div {...PLACE} ref={passFocusOn} className="hidden xl:contents">
       <Line
         onAnswered={focusNextLine}
         className="mr-2 max-w-80 leading-4 [&>p]:line-clamp-2"

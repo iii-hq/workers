@@ -189,17 +189,44 @@ function SidebarRowItem({
   }
 }
 
+/** A clipped line keeps room past its right edge without moving its items: for
+ *  the focus ring of a badge that ends it, and for a finger. */
+export const LINE_END_ROOM = '-mr-0.75 pr-0.75'
+
 /** The items of one line, without those this thread has nothing for. */
 export function SidebarRowItems({
   tokens,
   content,
   ...item
 }: SidebarRowItemsProps) {
-  return tokens
-    .filter((token) => content.has(token.id) || namesModel(token))
-    .map((token) => (
+  const draw = (some: readonly SidebarRowToken[]) =>
+    some.map((token) => (
       <Fragment key={token.key}>
         <SidebarRowItem token={token} {...item} />
       </Fragment>
     ))
+  const shown = tokens.filter((token) =>
+    token.id === 'time'
+      ? item.time !== null
+      : content.has(token.id) || namesModel(token),
+  )
+  const title = shown.findIndex(({ id }) => id === 'title')
+  if (title < 1) return draw(shown)
+  // Icons and badges don't shrink. What stands before the title is cut as one,
+  // or on a crowded line it would push the title out of sight.
+  const before = shown.slice(0, title)
+  return (
+    <>
+      <div
+        className={cn(
+          'flex h-5 min-w-0 items-center gap-1.5 overflow-x-clip',
+          LINE_END_ROOM,
+        )}
+        style={{ flexGrow: before.filter(({ id }) => id === 'spacer').length }}
+      >
+        {draw(before)}
+      </div>
+      {draw(shown.slice(title))}
+    </>
+  )
 }
