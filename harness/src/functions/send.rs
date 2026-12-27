@@ -396,6 +396,15 @@ pub(crate) async fn send_and_settle(
         written_at,
     ))
     .await?;
+    // They are there, and the agent reads them: it can say it again.
+    if person && response.deduplicated.is_none() {
+        let (deps, session_id) = (deps.clone(), response.session_id.clone());
+        tokio::spawn(async move {
+            if let Err(error) = super::waiting::clear_needs_person(&deps, &session_id, None).await {
+                tracing::warn!(session_id, %error, "a chat still says that it needs the person");
+            }
+        });
+    }
     let settle = answer.map(|text| {
         let (deps, session_id) = (deps.clone(), response.session_id.clone());
         let known = response.deduplicated.is_some();

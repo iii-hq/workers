@@ -955,8 +955,10 @@ dependencies = [
  "futures-util",
  "globset",
  "ignore",
+ "iii-calling-chat",
  "iii-console-ui",
  "iii-helpers",
+ "iii-processes",
  "iii-sdk",
  "iii-worker-paths",
  "libc",
@@ -1019,6 +1021,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-calling-chat"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "iii-console-ui"
 version = "0.1.0"
 dependencies = [
@@ -1059,6 +1068,17 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "iii-processes"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "schemars",
+ "serde",
+ "sysinfo",
+ "tracing",
 ]
 
 [[package]]

@@ -31,6 +31,7 @@ fn rec(id: &str, status: JobStatus, finished_at_ms: Option<u64>) -> JobRecord {
         stderr: String::new(),
         stdout_truncated: false,
         stderr_truncated: false,
+        stopped_by: None,
     }
 }
 

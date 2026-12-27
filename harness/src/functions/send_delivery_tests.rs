@@ -3458,6 +3458,35 @@ mod child_reports {
         reserve(stack, b).await;
     }
 
+    // Prevents: a person's Stop on a timer that starts the agent it was to leave alone,
+    // and a chat that still says it waits once nothing is left.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_observer_a_person_stops_does_not_start_the_agent() {
+        let stack = Stack::new().await;
+        observe_own_session(&stack, "one", "s").await;
+        observe_own_session(&stack, "two", "s").await;
+        park(&stack, "s").await;
+        let stop = |id: &str| crate::functions::observers_list::ObserversDisposeRequest {
+            observer_id: id.into(),
+            session_id: Some("s".into()),
+        };
+        let status = || async {
+            let turn = crate::state::get_turn(&stack.deps.iii, "s", 1000).await;
+            turn.unwrap().unwrap().status
+        };
+
+        for (id, after) in [
+            ("one", TurnStatus::Completed),
+            ("two", TurnStatus::Cancelled),
+        ] {
+            let quiet = crate::functions::observers_list::dispose_quietly(&stack.deps, stop(id));
+            assert!(quiet.await.unwrap().removed);
+            assert_eq!(status().await, after, "{id}");
+        }
+        assert!(super::after_a_stop::started(&stack).is_empty());
+        assert!(stack.deps.bindings().await.list().await.unwrap().is_empty());
+    }
+
     /// A finished turn of `session` that parks on its observers.
     async fn park(stack: &Stack, session: &str) {
         stack.reset(session, TurnStatus::Completed).await;
