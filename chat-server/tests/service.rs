@@ -1,0 +1,724 @@
+//! The server against the people who use it and one who should not.
+
+use std::collections::BTreeMap;
+
+use iii_chat_protocol::api::{self, Event, Member, PersonGetAnswer, StateAnswer, Stored};
+use iii_chat_protocol::chain::{Chain, LinkBody, PersonKey, create};
+use iii_chat_protocol::conversation::{KeyBatch, Kind, Op, direct_id};
+use iii_chat_protocol::entry::{Author, Body, Content, Entry};
+use iii_chat_protocol::keys::{DataKey, MachineKeys, MachineKind, SealKeys};
+use iii_chat_protocol::{Signed, codes};
+use iii_chat_server::service::{Caller, Push, Service};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const NOW: i64 = 1_800_000_000_000;
+
+struct Person {
+    name: &'static str,
+    keys: MachineKeys,
+    chain: Chain,
+    secret: SealKeys,
+}
+
+struct World {
+    folder: TempDir,
+    service: Service,
+    people: BTreeMap<&'static str, Person>,
+}
+
+fn member(name: &str) -> Member {
+    Member {
+        name: name.into(),
+        display_name: name.to_uppercase(),
+        active: true,
+        ..Member::default()
+    }
+}
+
+fn say(text: &str) -> Content {
+    Content::Text {
+        text: text.into(),
+        thread: None,
+        files: vec![],
+        mentions: vec![],
+        agent: false,
+    }
+}
+
+fn id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+impl World {
+    /// Ana, Bia and Caio are in the chat. Dani is on the team and never opened it.
+    fn new() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let service = Service::open(folder.path(), 1024 * 1024).unwrap();
+        service
+            .set_team(["ana", "bia", "caio", "dani"].map(member).to_vec())
+            .unwrap();
+        let mut world = Self {
+            folder,
+            service,
+            people: BTreeMap::new(),
+        };
+        for name in ["ana", "bia", "caio"] {
+            let keys = MachineKeys::generate();
+            let recovery = codes::recovery_keys(&codes::recovery()).unwrap();
+            let (link, chain, secret, boxes) =
+                create(name, &keys, "Laptop", &recovery, NOW).unwrap();
+            let person = Person {
+                name,
+                keys,
+                chain,
+                secret,
+            };
+            world.people.insert(name, person);
+            world
+                .from(
+                    name,
+                    None,
+                    api::PERSON_CREATE,
+                    json!({ "link": link, "boxes": boxes }),
+                )
+                .unwrap();
+        }
+        world
+    }
+
+    fn from(
+        &self,
+        name: &str,
+        machine: Option<String>,
+        call: &str,
+        payload: Value,
+    ) -> Result<(Value, Vec<Push>), String> {
+        let caller = Caller {
+            name: name.into(),
+            machine,
+        };
+        self.service
+            .call(&caller, call, payload, NOW)
+            .map_err(|e| e.code)
+    }
+
+    fn call(&self, name: &str, call: &str, payload: Value) -> Result<(Value, Vec<Push>), String> {
+        self.from(name, Some(self.people[name].keys.id()), call, payload)
+    }
+
+    fn author<'a>(&'a self, name: &str, conversation: &'a str, id: &'a str) -> Author<'a> {
+        let person = &self.people[name];
+        Author {
+            keys: &person.keys,
+            person: person.name,
+            conversation,
+            id,
+            at: NOW,
+        }
+    }
+
+    fn append(
+        &self,
+        name: &str,
+        entry: Signed,
+        keys: Vec<Signed>,
+    ) -> Result<(Value, Vec<Push>), String> {
+        self.call(name, api::APPEND, json!({ "entry": entry, "keys": keys }))
+    }
+
+    fn change(
+        &self,
+        name: &str,
+        conversation: &str,
+        change: Op,
+        keys: Vec<Signed>,
+    ) -> Result<Vec<Push>, String> {
+        let entry = self
+            .author(name, conversation, &id())
+            .sign(Body::Op { change })
+            .unwrap();
+        self.append(name, entry, keys).map(|(_, pushes)| pushes)
+    }
+
+    fn batch(
+        &self,
+        by: &str,
+        conversation: &str,
+        epoch: u32,
+        key: &DataKey,
+        to: &[&str],
+    ) -> Signed {
+        let chains = to.iter().map(|name| &self.people[name].chain);
+        KeyBatch::make(
+            &self.people[by].keys,
+            by,
+            conversation,
+            epoch,
+            key,
+            chains,
+            NOW,
+        )
+        .unwrap()
+    }
+
+    fn channel(
+        &self,
+        by: &str,
+        name: &str,
+        kind: Kind,
+        members: &[&str],
+        keys: Vec<Signed>,
+        id: &str,
+    ) -> Result<Vec<Push>, String> {
+        let change = Op::Create {
+            kind,
+            name: name.into(),
+            topic: String::new(),
+            members: members.iter().map(ToString::to_string).collect(),
+            main: false,
+        };
+        self.change(by, id, change, keys)
+    }
+
+    fn direct(&self) -> (String, DataKey) {
+        let id = direct_id(["ana", "bia"]);
+        let key = DataKey::generate();
+        let keys = vec![self.batch("ana", &id, 1, &key, &["ana", "bia"])];
+        self.channel("ana", "", Kind::Direct, &["ana", "bia"], keys, &id)
+            .unwrap();
+        (id, key)
+    }
+
+    fn state(&self, name: &str) -> StateAnswer {
+        serde_json::from_value(self.call(name, api::STATE, json!({})).unwrap().0).unwrap()
+    }
+
+    fn entries(&self, name: &str, conversation: &str) -> Vec<Stored> {
+        let (answer, _) = self
+            .call(name, api::ENTRIES, json!({ "conversation": conversation }))
+            .unwrap();
+        serde_json::from_value(answer["entries"].clone()).unwrap()
+    }
+}
+
+fn told(pushes: &[Push]) -> Vec<(&'static str, Vec<&str>)> {
+    pushes
+        .iter()
+        .map(|push| {
+            let kind = match push.event {
+                Event::State { .. } => "state",
+                Event::Entry { .. } => "entry",
+                Event::Read { .. } => "read",
+                Event::Typing { .. } => "typing",
+            };
+            (kind, push.to.iter().map(String::as_str).collect())
+        })
+        .collect()
+}
+
+#[test]
+fn a_direct_message_is_told_and_shown_only_to_its_people() {
+    let world = World::new();
+    let (chat, key) = world.direct();
+    let secret = "my salary is 12345";
+    let entry = world
+        .author("ana", &chat, &id())
+        .content(Kind::Direct, Some((1, &key)), &say(secret))
+        .unwrap();
+    let (_, pushes) = world.append("ana", entry, vec![]).unwrap();
+    assert_eq!(
+        told(&pushes),
+        [("entry", vec!["ana", "bia"]), ("read", vec!["ana"])]
+    );
+
+    assert_eq!(world.state("bia").heads[&chat], 2);
+    assert!(!world.state("caio").heads.contains_key(&chat));
+    assert!(world.state("caio").full.unwrap().keys.is_empty());
+    for call in [api::ENTRIES, api::READ, api::MUTE, api::TYPING] {
+        let ask = json!({ "conversation": chat, "seq": 1, "muted": true });
+        assert_eq!(
+            world.call("caio", call, ask).unwrap_err(),
+            "NOT_FOUND",
+            "{call}"
+        );
+    }
+
+    let got = &world.entries("bia", &chat)[1];
+    let ana = world.people["ana"]
+        .chain
+        .active(&world.people["ana"].keys.id())
+        .unwrap();
+    let entry = Entry::check(got.signed.as_ref().unwrap(), &ana.sign_key).unwrap();
+    assert_eq!(entry.open(&key).unwrap(), say(secret));
+
+    // Nothing on the disk has the text.
+    let mut found = 0;
+    for file in std::fs::read_dir(world.folder.path()).unwrap().flatten() {
+        if file.path().is_file() {
+            let bytes = std::fs::read(file.path()).unwrap();
+            found += 1;
+            assert!(
+                !bytes.windows(6).any(|w| w == b"salary"),
+                "{:?}",
+                file.path()
+            );
+        }
+    }
+    assert!(found > 0);
+}
+
+#[test]
+fn nobody_writes_as_another() {
+    let world = World::new();
+    let (chat, key) = world.direct();
+    let (a, b) = (id(), id());
+    let real = world
+        .author("ana", &chat, &a)
+        .content(Kind::Direct, Some((1, &key)), &say("hi"))
+        .unwrap();
+    // Bia sends what Ana signed; Bia signs as Ana.
+    assert_eq!(world.append("bia", real, vec![]).unwrap_err(), "UNTRUSTED");
+    let forged = Author {
+        person: "ana",
+        ..world.author("bia", &chat, &b)
+    }
+    .content(Kind::Direct, Some((1, &key)), &say("I quit"))
+    .unwrap();
+    assert_eq!(
+        world.append("bia", forged, vec![]).unwrap_err(),
+        "UNTRUSTED"
+    );
+    // A connection that did not prove a machine does nothing in the chat.
+    assert_eq!(
+        world.from("ana", None, api::STATE, json!({})).unwrap_err(),
+        "MACHINE_NOT_IN_USE"
+    );
+    assert_eq!(
+        world
+            .call("ana", "chat-server::status", json!({}))
+            .unwrap_err(),
+        "NOT_ALLOWED"
+    );
+}
+
+#[test]
+fn a_private_conversation_takes_no_open_text() {
+    let world = World::new();
+    let (chat, key) = world.direct();
+    let entry = world
+        .author("ana", &chat, &id())
+        .content(Kind::Open, None, &say("oops"))
+        .unwrap();
+    assert_eq!(world.append("ana", entry, vec![]).unwrap_err(), "INVALID");
+    // Nor text under a key that is not the latest.
+    let next = DataKey::generate();
+    let batch = world.batch("bia", &chat, 2, &next, &["ana", "bia"]);
+    let (_, pushes) = world
+        .call("bia", api::KEYS_ADD, json!({ "keys": [batch] }))
+        .unwrap();
+    assert_eq!(told(&pushes), [("state", vec!["ana", "bia"])]);
+    let old = world
+        .author("ana", &chat, &id())
+        .content(Kind::Direct, Some((1, &key)), &say("x"))
+        .unwrap();
+    assert_eq!(world.append("ana", old, vec![]).unwrap_err(), "KEY_OLD");
+    // Two machines that change the key at once: the first wins.
+    let other = world.batch("ana", &chat, 2, &DataKey::generate(), &["ana", "bia"]);
+    assert_eq!(
+        world
+            .call("ana", api::KEYS_ADD, json!({ "keys": [other] }))
+            .unwrap_err(),
+        "KEY_EXISTS"
+    );
+    // Caio is given no key, by nobody.
+    let leak = world.batch("ana", &chat, 2, &next, &["caio"]);
+    assert_eq!(
+        world
+            .call("ana", api::KEYS_ADD, json!({ "keys": [leak] }))
+            .unwrap_err(),
+        "CHANGED_MEANWHILE"
+    );
+}
+
+#[test]
+fn a_new_member_of_a_private_channel_gets_every_key() {
+    let world = World::new();
+    let chat = "c_private";
+    let (first, second) = (DataKey::generate(), DataKey::generate());
+    let all = ["ana", "bia"];
+    assert_eq!(
+        world
+            .channel("ana", "plans", Kind::Private, &all, vec![], chat)
+            .unwrap_err(),
+        "NOT_IN_CHAT",
+        "no channel without keys for its members"
+    );
+    world
+        .channel(
+            "ana",
+            "plans",
+            Kind::Private,
+            &all,
+            vec![world.batch("ana", chat, 1, &first, &all)],
+            chat,
+        )
+        .unwrap();
+    world
+        .call(
+            "ana",
+            api::KEYS_ADD,
+            json!({ "keys": [world.batch("ana", chat, 2, &second, &all)] }),
+        )
+        .unwrap();
+
+    let add = |who: &str| Op::Add {
+        people: vec![who.into()],
+    };
+    let one = vec![world.batch("bia", chat, 2, &second, &["caio"])];
+    assert_eq!(
+        world.change("bia", chat, add("caio"), one).unwrap_err(),
+        "NOT_IN_CHAT"
+    );
+    let both = vec![
+        world.batch("bia", chat, 1, &first, &["caio"]),
+        world.batch("bia", chat, 2, &second, &["caio"]),
+    ];
+    let pushes = world.change("bia", chat, add("caio"), both).unwrap();
+    assert_eq!(told(&pushes)[0], ("state", vec!["ana", "bia", "caio"]));
+    assert_eq!(world.state("caio").full.unwrap().keys.len(), 2);
+
+    // Dani is on the team without a key yet; a stranger is not on it.
+    assert_eq!(
+        world.change("ana", chat, add("dani"), vec![]).unwrap_err(),
+        "NOT_IN_CHAT"
+    );
+    assert_eq!(
+        world.change("ana", chat, add("eva"), vec![]).unwrap_err(),
+        "NOT_ON_TEAM"
+    );
+
+    // Who is taken out hears of it and reads no more.
+    let pushes = world
+        .change(
+            "ana",
+            chat,
+            Op::Remove {
+                person: "caio".into(),
+            },
+            vec![],
+        )
+        .unwrap();
+    assert_eq!(told(&pushes)[0], ("state", vec!["ana", "bia", "caio"]));
+    assert_eq!(told(&pushes)[1], ("entry", vec!["ana", "bia"]));
+    assert!(!world.state("caio").heads.contains_key(chat));
+}
+
+#[test]
+fn an_open_channel_is_read_by_the_team_and_written_by_who_joined() {
+    let world = World::new();
+    let chat = "c_open";
+    let pushes = world
+        .channel("ana", "general", Kind::Open, &["ana"], vec![], chat)
+        .unwrap();
+    assert_eq!(told(&pushes)[0].1, ["ana", "bia", "caio", "dani"]);
+    assert_eq!(
+        world
+            .channel("bia", "general", Kind::Open, &["bia"], vec![], "c_two")
+            .unwrap_err(),
+        "NAME_TAKEN"
+    );
+    let hello = || {
+        world
+            .author("bia", chat, &id())
+            .content(Kind::Open, None, &say("hello"))
+            .unwrap()
+    };
+    assert_eq!(
+        world.append("bia", hello(), vec![]).unwrap_err(),
+        "NOT_ALLOWED"
+    );
+    world.change("bia", chat, Op::Join, vec![]).unwrap();
+    world.append("bia", hello(), vec![]).unwrap();
+    assert_eq!(world.entries("caio", chat).len(), 3);
+    let (_, pushes) = world
+        .call("bia", api::TYPING, json!({ "conversation": chat }))
+        .unwrap();
+    assert_eq!(told(&pushes), [("typing", vec!["ana"])]);
+}
+
+#[test]
+fn sending_twice_keeps_one_and_deleting_erases() {
+    let world = World::new();
+    let chat = "c_open";
+    world
+        .channel("ana", "general", Kind::Open, &["ana", "bia"], vec![], chat)
+        .unwrap();
+    let message = id();
+    let entry = world
+        .author("ana", chat, &message)
+        .content(Kind::Open, None, &say("wrong window"))
+        .unwrap();
+    let first = world.append("ana", entry.clone(), vec![]).unwrap().0;
+    let (again, pushes) = world.append("ana", entry, vec![]).unwrap();
+    assert_eq!(
+        (first["seq"].clone(), pushes.len()),
+        (again["seq"].clone(), 0)
+    );
+
+    let file = id();
+    let put = json!({ "conversation": chat, "id": file, "index": 0, "total": 1, "data": "aGk" });
+    world.call("ana", api::FILE_PUT, put).unwrap();
+    let get = json!({ "conversation": chat, "id": file, "index": 0 });
+    assert_eq!(
+        world.call("bia", api::FILE_GET, get.clone()).unwrap().0["data"],
+        "aGk"
+    );
+
+    let delete = |name: &str| {
+        let body = Body::Delete {
+            target: message.clone(),
+            files: vec![file.clone()],
+        };
+        world.author(name, chat, &id()).sign(body).unwrap()
+    };
+    assert_eq!(
+        world.append("bia", delete("bia"), vec![]).unwrap_err(),
+        "NOT_ALLOWED"
+    );
+    world.append("ana", delete("ana"), vec![]).unwrap();
+    let entries = world.entries("bia", chat);
+    assert_eq!(
+        entries
+            .iter()
+            .map(|e| e.signed.is_some())
+            .collect::<Vec<_>>(),
+        [true, false, true]
+    );
+    assert_eq!(
+        world.call("bia", api::FILE_GET, get).unwrap_err(),
+        "FILE_GONE"
+    );
+    assert_eq!(world.service.counts().unwrap(), (3, 1, 1, 0));
+}
+
+#[test]
+fn a_file_stays_in_its_conversation_and_under_the_limit() {
+    let world = World::new();
+    let (chat, _) = world.direct();
+    let file = id();
+    let put = |name: &str, total: u32, id: &str| {
+        let put =
+            json!({ "conversation": chat, "id": id, "index": 0, "total": total, "data": "aGk" });
+        world.call(name, api::FILE_PUT, put).map(drop)
+    };
+    put("ana", 1, &file).unwrap();
+    assert_eq!(
+        put("bia", 1, &file).unwrap_err(),
+        "INVALID",
+        "somebody else's id"
+    );
+    assert_eq!(put("caio", 1, &id()).unwrap_err(), "NOT_FOUND");
+    assert_eq!(put("ana", 9, &id()).unwrap_err(), "FILE_TOO_LARGE");
+    assert_eq!(put("ana", 1, "../../etc/passwd").unwrap_err(), "INVALID");
+    let get = json!({ "conversation": chat, "id": file, "index": 0 });
+    assert_eq!(
+        world.call("caio", api::FILE_GET, get).unwrap_err(),
+        "NOT_FOUND"
+    );
+}
+
+#[test]
+fn a_new_machine_asks_is_let_in_and_can_be_removed() {
+    let mut world = World::new();
+    let phone = MachineKeys::generate();
+    let machine = phone.machine("Desktop", MachineKind::Machine);
+    let ask = |person: &str| {
+        let ask = api::Ask {
+            person: person.into(),
+            machine: machine.clone(),
+            at: NOW,
+        };
+        json!({ "ask": Signed::make(&phone, api::ASK_DOMAIN, &ask).unwrap() })
+    };
+    assert_eq!(
+        world
+            .from("bia", None, api::MACHINE_ASK, ask("ana"))
+            .unwrap_err(),
+        "UNTRUSTED"
+    );
+    let (_, pushes) = world
+        .from("ana", None, api::MACHINE_ASK, ask("ana"))
+        .unwrap();
+    assert_eq!(told(&pushes), [("state", vec!["ana"])]);
+    assert_eq!(world.state("ana").full.unwrap().asks.len(), 1);
+    assert!(world.state("bia").full.unwrap().asks.is_empty());
+
+    let ana = world.people.get_mut("ana").unwrap();
+    let keys = ana.keys.clone();
+    let add = ana
+        .chain
+        .link(
+            &keys,
+            NOW,
+            LinkBody::Add {
+                machine: machine.clone(),
+            },
+        )
+        .unwrap();
+    ana.chain.push(&add).unwrap();
+    let sealed = ana.chain.box_for(1, &ana.secret, &machine).unwrap();
+    let bare = json!({ "links": [add], "boxes": [] });
+    assert_eq!(
+        world.call("ana", api::PERSON_EXTEND, bare).unwrap_err(),
+        "INVALID",
+        "a machine that would read nothing"
+    );
+    world
+        .call(
+            "ana",
+            api::PERSON_EXTEND,
+            json!({ "links": [add], "boxes": [sealed] }),
+        )
+        .unwrap();
+    let state = world.state("ana").full.unwrap();
+    assert!(state.asks.is_empty());
+
+    let get = json!({ "machine": machine.id });
+    let got: PersonGetAnswer =
+        serde_json::from_value(world.from("ana", None, api::PERSON_GET, get).unwrap().0).unwrap();
+    let chain = Chain::read("ana", got.record.unwrap().chains.last().unwrap()).unwrap();
+    assert_eq!(
+        chain.open_box(&phone, &got.boxes[0]).unwrap().public(),
+        world.people["ana"].secret.public()
+    );
+
+    // Removed: refused from the next call on.
+    let as_phone = || world.from("ana", Some(phone.id()), api::STATE, json!({}));
+    assert!(as_phone().is_ok());
+    let next = SealKeys::generate();
+    let body = LinkBody::Remove {
+        machine_id: phone.id(),
+        person_key: PersonKey {
+            epoch: 2,
+            public: next.public(),
+        },
+    };
+    let mut chain = world.people["ana"].chain.clone();
+    let link = chain.link(&keys, NOW, body).unwrap();
+    chain.push(&link).unwrap();
+    let boxes: Vec<_> = chain
+        .actives()
+        .map(|m| chain.box_for(2, &next, m).unwrap())
+        .collect();
+    world
+        .call(
+            "ana",
+            api::PERSON_EXTEND,
+            json!({ "links": [link], "boxes": boxes }),
+        )
+        .unwrap();
+    assert_eq!(as_phone().unwrap_err(), "MACHINE_NOT_IN_USE");
+    assert_eq!(
+        world
+            .from("ana", None, api::MACHINE_ASK, ask("ana"))
+            .unwrap_err(),
+        "MACHINE_REMOVED"
+    );
+}
+
+#[test]
+fn starting_over_is_asked_for_and_keeps_the_old_machines_readable() {
+    let world = World::new();
+    let keys = MachineKeys::generate();
+    let recovery = codes::recovery_keys(&codes::recovery()).unwrap();
+    let (link, _, _, boxes) = create("ana", &keys, "New", &recovery, NOW).unwrap();
+    let mut body = json!({ "link": link, "boxes": boxes });
+    assert_eq!(
+        world
+            .from("ana", None, api::PERSON_CREATE, body.clone())
+            .unwrap_err(),
+        "ALREADY_IN_CHAT"
+    );
+    body["start_over"] = json!(true);
+    let (_, pushes) = world.from("ana", None, api::PERSON_CREATE, body).unwrap();
+    assert_eq!(told(&pushes)[0].1.len(), 4, "everybody is told");
+    let people = world.state("bia").full.unwrap().people;
+    assert_eq!(
+        people
+            .iter()
+            .find(|p| p.person == "ana")
+            .unwrap()
+            .chains
+            .len(),
+        2
+    );
+    assert_eq!(
+        world.call("ana", api::STATE, json!({})).unwrap_err(),
+        "MACHINE_NOT_IN_USE"
+    );
+}
+
+#[test]
+fn reading_and_muting_are_of_each_person_and_survive_a_restart() {
+    let world = World::new();
+    let chat = "c_open";
+    world
+        .channel("ana", "general", Kind::Open, &["ana", "bia"], vec![], chat)
+        .unwrap();
+    for text in ["one", "two"] {
+        let entry = world
+            .author("ana", chat, &id())
+            .content(Kind::Open, None, &say(text))
+            .unwrap();
+        world.append("ana", entry, vec![]).unwrap();
+    }
+    let mark = |seq: u64, back: bool| {
+        let mark = json!({ "conversation": chat, "seq": seq, "back": back });
+        world.call("bia", api::READ, mark).unwrap().1.len()
+    };
+    assert_eq!((mark(99, false), mark(2, false), mark(2, true)), (1, 0, 1));
+    let (_, pushes) = world
+        .call(
+            "bia",
+            api::MUTE,
+            json!({ "conversation": chat, "muted": true }),
+        )
+        .unwrap();
+    assert_eq!(told(&pushes), [("state", vec!["bia"])]);
+
+    let before = world.state("bia");
+    let known = world
+        .call("bia", api::STATE, json!({ "known": before.version }))
+        .unwrap()
+        .0;
+    assert!(known["full"].is_null());
+    let World {
+        folder,
+        service,
+        people,
+    } = world;
+    drop(service);
+    let service = Service::open(folder.path(), 1024 * 1024).unwrap();
+    service
+        .set_team(["ana", "bia", "caio", "dani"].map(member).to_vec())
+        .unwrap();
+    let world = World {
+        folder,
+        service,
+        people,
+    };
+    let after = world.state("bia");
+    assert!(
+        after.version > before.version,
+        "a restart with another team is a change"
+    );
+    let full = after.full.unwrap();
+    assert_eq!((full.reads[chat], full.muted), (2, vec![chat.to_owned()]));
+    assert_eq!(after.heads[chat], 3);
+    assert_eq!(
+        world.state("ana").full.unwrap().reads[chat],
+        3,
+        "who writes has read"
+    );
+}

@@ -45,11 +45,17 @@ pub const CLOCK_SLACK_MS: i64 = 10 * 60 * 1000;
 /// A client says hello at least this often; the server forgets one that did not for three times as long.
 pub const HELLO_EVERY_SECS: u64 = 30;
 
-/// The function the server calls with its events. Built from the id a client gives, never taken from it.
+/// The function a client registers for the server's events. Built from the id a client gives, never taken from it.
 pub fn sink(client: &str) -> Option<String> {
     let hex: String = client.chars().filter(|c| *c != '-').collect();
     (hex.len() == 32 && hex.chars().all(|c| c.is_ascii_hexdigit()))
         .then(|| format!("chat-client-{}::on-event", hex.to_ascii_lowercase()))
+}
+
+/// What an rbac-proxy puts before the functions a member's machine registers, so that none of them can take the place
+/// of another worker's. `machine` is the one `identity::verify` answers.
+pub fn member_prefix(machine: &str) -> String {
+    format!("member-{machine}")
 }
 
 /// Signed by a machine of the chat for one connection ([`PROOF_DOMAIN`]).
@@ -106,17 +112,26 @@ pub struct Hello {
     pub client: String,
     /// The version of the format the client speaks.
     pub protocol: u32,
+    /// The `function_registration_prefix` of this connection, when it comes through an rbac-proxy.
+    #[serde(default)]
+    pub prefix: Option<String>,
     /// None while the machine is not in the chat yet.
     #[serde(default)]
     pub proof: Option<Signed>,
 }
 
 impl Hello {
-    pub fn new(token: String, client: String, proof: Option<Signed>) -> Self {
+    pub fn new(
+        token: String,
+        client: String,
+        prefix: Option<String>,
+        proof: Option<Signed>,
+    ) -> Self {
         Self {
             token,
             client,
             protocol: PROTOCOL,
+            prefix,
             proof,
         }
     }
@@ -126,7 +141,6 @@ impl Hello {
 pub struct Welcome {
     /// The caller's name on this server.
     pub name: String,
-    pub team: String,
     pub protocol: u32,
     pub version: String,
     /// The server's clock, milliseconds since 1970.

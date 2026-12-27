@@ -1,0 +1,902 @@
+//! What each function does, without an engine: who calls is given, what must
+//! be told to whom comes back.
+//!
+//! The server keeps signed texts and checks them; it never holds a key that
+//! opens a private conversation. It works out who is in a conversation from
+//! the same signed operations the clients read.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
+
+use iii_chat_protocol::api::{
+    self, ASK_DOMAIN, ASK_TTL_MS, Append, Appended, Ask, CLOCK_SLACK_MS, Done, EntriesAnswer,
+    EntriesGet, Event, FileChunk, FileGet, FilePut, FullState, KeysAdd, MachineAsk, MachineDismiss,
+    Member, MuteSet, PersonCreate, PersonExtend, PersonGet, PersonGetAnswer, PersonRecord,
+    ReadMark, StateAnswer, StateGet, Stored, Typing,
+};
+use iii_chat_protocol::chain::{Chain, PersonBox};
+use iii_chat_protocol::conversation::{Conversation, KEY_DOMAIN, KeyBatch, Kind, Op};
+use iii_chat_protocol::entry::{Body, Entry, FILE_CHUNK, MAX_ENTRY};
+use iii_chat_protocol::{ChatError, PROTOCOL, Res, Signed, b64, unb64};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use crate::store::{Store, broken};
+
+/// Entries in one answer, and how much they may weigh together.
+const PAGE: u32 = 500;
+const PAGE_BYTES: usize = 2 * 1024 * 1024;
+
+/// Who calls, as the door knows them.
+#[derive(Debug, Clone)]
+pub struct Caller {
+    pub name: String,
+    /// The machine of the chat this connection proved to be; none for a new one.
+    pub machine: Option<String>,
+}
+
+/// Something to tell every connected machine of these people.
+#[derive(Debug, Clone)]
+pub struct Push {
+    pub to: BTreeSet<String>,
+    pub event: Event,
+}
+
+struct Talk {
+    conversation: Conversation,
+    head: u64,
+}
+
+struct Inner {
+    store: Store,
+    version: u64,
+    team: Vec<Member>,
+    chains: BTreeMap<String, Vec<Chain>>,
+    talks: BTreeMap<String, Talk>,
+}
+
+pub struct Service {
+    inner: Mutex<Inner>,
+    pub max_file_bytes: u64,
+}
+
+fn not_found() -> ChatError {
+    ChatError::new(
+        "NOT_FOUND",
+        "There is no such conversation, or you are not in it.",
+    )
+}
+
+fn args<T: DeserializeOwned>(payload: Value) -> Res<T> {
+    serde_json::from_value(payload).map_err(|e| ChatError::invalid(e.to_string()))
+}
+
+fn answer<T: Serialize>(value: T) -> Res<Value> {
+    serde_json::to_value(value).map_err(broken)
+}
+
+fn uuid_ok(id: &str) -> Res<()> {
+    uuid::Uuid::parse_str(id)
+        .map(drop)
+        .map_err(|_| ChatError::invalid("an id is a uuid"))
+}
+
+impl Service {
+    pub fn open(folder: &std::path::Path, max_file_bytes: u64) -> anyhow::Result<Self> {
+        let store = Store::open(folder)?;
+        let mut chains = BTreeMap::new();
+        for (person, links) in store.chains()? {
+            let read = links
+                .iter()
+                .map(|chain| Chain::read(&person, chain))
+                .collect::<Res<Vec<_>>>()?;
+            chains.insert(person, read);
+        }
+        let talks = store
+            .conversations()?
+            .into_iter()
+            .map(|(conversation, head)| (conversation.id.clone(), Talk { conversation, head }))
+            .collect();
+        Ok(Self {
+            inner: Mutex::new(Inner {
+                version: store.version()?,
+                store,
+                team: Vec::new(),
+                chains,
+                talks,
+            }),
+            max_file_bytes,
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The team as the `identity` worker has it now. Tells everybody when it changed.
+    pub fn set_team(&self, team: Vec<Member>) -> Res<Vec<Push>> {
+        let mut inner = self.lock();
+        if inner.team == team {
+            return Ok(Vec::new());
+        }
+        inner.team = team;
+        let everyone = inner.everyone();
+        Ok(vec![inner.changed(everyone)?])
+    }
+
+    /// The signing key of a machine this person has in use.
+    pub fn machine_key(&self, person: &str, machine: &str) -> Option<String> {
+        let inner = self.lock();
+        Some(inner.chain(person)?.active(machine)?.sign_key.clone())
+    }
+
+    /// `(people in the chat, conversations, messages, files)`.
+    pub fn counts(&self) -> Res<(usize, usize, u64, u64)> {
+        let inner = self.lock();
+        let (messages, files) = inner.store.counts()?;
+        Ok((inner.chains.len(), inner.talks.len(), messages, files))
+    }
+
+    pub fn call(
+        &self,
+        caller: &Caller,
+        function_id: &str,
+        payload: Value,
+        now: i64,
+    ) -> Res<(Value, Vec<Push>)> {
+        let mut inner = self.lock();
+        let me = &caller.name;
+        // What a machine that is not in the chat yet may do. What it brings is signed by one that is.
+        match function_id {
+            api::PERSON_GET => return inner.person_get(me, args(payload)?),
+            api::PERSON_CREATE => return inner.person_create(me, args(payload)?),
+            api::MACHINE_ASK => return inner.machine_ask(me, args(payload)?, now),
+            api::PERSON_EXTEND => return inner.person_extend(me, args(payload)?),
+            _ => {}
+        }
+        let machine = caller
+            .machine
+            .as_deref()
+            .filter(|machine| inner.chain(me).is_some_and(|c| c.active(machine).is_some()))
+            .ok_or_else(|| {
+                ChatError::new("MACHINE_NOT_IN_USE", "This machine is not in the chat.")
+            })?;
+        match function_id {
+            api::MACHINE_DISMISS => inner.machine_dismiss(me, args(payload)?),
+            api::STATE => inner.state(me, machine, args(payload)?, now),
+            api::ENTRIES => inner.entries(me, args(payload)?),
+            api::APPEND => inner.append(me, machine, args(payload)?, now),
+            api::KEYS_ADD => inner.keys_add(me, machine, args(payload)?),
+            api::READ => inner.read(me, args(payload)?),
+            api::MUTE => inner.mute(me, args(payload)?),
+            api::TYPING => inner.typing(me, args(payload)?),
+            api::FILE_PUT => inner.file_put(me, args(payload)?, now, self.max_file_bytes),
+            api::FILE_GET => inner.file_get(me, args(payload)?),
+            _ => Err(ChatError::new(
+                "NOT_ALLOWED",
+                format!("{function_id} is not a function for members."),
+            )),
+        }
+    }
+}
+
+type Outcome = Res<(Value, Vec<Push>)>;
+
+impl Inner {
+    fn chain(&self, person: &str) -> Option<&Chain> {
+        self.chains.get(person)?.last()
+    }
+
+    fn everyone(&self) -> BTreeSet<String> {
+        self.team.iter().map(|m| m.name.clone()).collect()
+    }
+
+    fn on_team(&self, person: &str) -> bool {
+        self.team.iter().any(|m| m.name == person && m.active)
+    }
+
+    /// The version moves, and these people are told to read the state again.
+    fn changed(&mut self, to: BTreeSet<String>) -> Res<Push> {
+        let version = self.version + 1;
+        self.store.set_version(version)?;
+        self.version = version;
+        Ok(Push {
+            to,
+            event: Event::State { version },
+        })
+    }
+
+    fn only(person: &str) -> BTreeSet<String> {
+        BTreeSet::from([person.to_owned()])
+    }
+
+    fn readers(&self, conversation: &Conversation) -> BTreeSet<String> {
+        if conversation.kind == Kind::Open {
+            self.everyone()
+        } else {
+            conversation.members.clone()
+        }
+    }
+
+    fn talk(&self, person: &str, id: &str) -> Res<&Talk> {
+        self.talks
+            .get(id)
+            .filter(|talk| talk.conversation.may_read(person))
+            .ok_or_else(not_found)
+    }
+
+    /* people and machines */
+
+    fn record(&self, person: &str) -> Res<Option<PersonRecord>> {
+        Ok(self
+            .store
+            .chains()?
+            .remove(person)
+            .map(|chains| PersonRecord {
+                person: person.to_owned(),
+                chains,
+            }))
+    }
+
+    fn person_get(&self, me: &str, get: PersonGet) -> Outcome {
+        let record = self.record(me)?;
+        let boxes = match (&record, &get.machine) {
+            (Some(record), Some(machine)) => {
+                self.store.boxes(me, record.chains.len() - 1, machine)?
+            }
+            _ => Vec::new(),
+        };
+        Ok((answer(PersonGetAnswer { record, boxes })?, Vec::new()))
+    }
+
+    fn check_boxes(chain: &Chain, boxes: &[PersonBox], held: impl Fn(&str) -> bool) -> Res<()> {
+        let current = chain.key().epoch;
+        for sealed in boxes {
+            if chain.active(&sealed.machine_id).is_none()
+                || sealed.epoch == 0
+                || sealed.epoch > current
+                || sealed.sealed.len() > 512
+            {
+                return Err(ChatError::invalid(
+                    "a key is sealed to a machine not in use",
+                ));
+            }
+        }
+        // Without this one a machine would be in the chat and read nothing.
+        let missing = chain.actives().any(|machine| {
+            !held(&machine.id)
+                && !boxes
+                    .iter()
+                    .any(|b| b.epoch == current && b.machine_id == machine.id)
+        });
+        if missing {
+            return Err(ChatError::invalid("every machine gets the person's key"));
+        }
+        Ok(())
+    }
+
+    fn person_create(&mut self, me: &str, create: PersonCreate) -> Outcome {
+        let chain = Chain::read(me, std::slice::from_ref(&create.link))?;
+        let before = self.chains.get(me).map_or(0, Vec::len);
+        if before > 0 && !create.start_over {
+            return Err(ChatError::new(
+                "ALREADY_IN_CHAT",
+                "You are in the chat already, from another machine.",
+            ));
+        }
+        if self
+            .chains
+            .get(me)
+            .is_some_and(|chains| chains.iter().any(|c| c.genesis == chain.genesis))
+        {
+            return Err(ChatError::invalid("this chain was used before"));
+        }
+        Self::check_boxes(&chain, &create.boxes, |_| false)?;
+        self.store.atomic(|store| {
+            store.add_link(me, before, 0, &create.link)?;
+            for sealed in &create.boxes {
+                store.add_box(me, before, sealed)?;
+            }
+            Ok(())
+        })?;
+        self.chains.entry(me.to_owned()).or_default().push(chain);
+        let everyone = self.everyone();
+        let push = self.changed(everyone)?;
+        Ok((answer(Done { ok: true })?, vec![push]))
+    }
+
+    fn person_extend(&mut self, me: &str, extend: PersonExtend) -> Outcome {
+        let index = self.chains.get(me).map_or(0, Vec::len);
+        let mut chain = self
+            .chain(me)
+            .cloned()
+            .ok_or_else(|| ChatError::new("NOT_FOUND", "You are not in the chat yet."))?;
+        if extend.links.is_empty() || extend.links.len() > 20 {
+            return Err(ChatError::invalid("nothing to add"));
+        }
+        let first = chain.len as usize;
+        let epoch = chain.key().epoch;
+        for link in &extend.links {
+            chain.push(link).map_err(|e| {
+                if e.code == "UNTRUSTED" {
+                    ChatError::new(
+                        "CHANGED_MEANWHILE",
+                        "Your machines changed meanwhile. Try again.",
+                    )
+                } else {
+                    e
+                }
+            })?;
+        }
+        let known: Vec<String> = if chain.key().epoch == epoch {
+            let before = self.chain(me).expect("it was there");
+            before.actives().map(|m| m.id.clone()).collect()
+        } else {
+            Vec::new()
+        };
+        Self::check_boxes(&chain, &extend.boxes, |id| known.iter().any(|k| k == id))?;
+        self.store.atomic(|store| {
+            for (n, link) in extend.links.iter().enumerate() {
+                store.add_link(me, index - 1, first + n, link)?;
+            }
+            for sealed in &extend.boxes {
+                store.add_box(me, index - 1, sealed)?;
+            }
+            for machine in chain.machines.iter().map(|m| &m.machine) {
+                store.drop_ask(me, &machine.id)?;
+            }
+            Ok(())
+        })?;
+        *self
+            .chains
+            .get_mut(me)
+            .and_then(|c| c.last_mut())
+            .expect("it was there") = chain;
+        let everyone = self.everyone();
+        let push = self.changed(everyone)?;
+        Ok((answer(Done { ok: true })?, vec![push]))
+    }
+
+    fn machine_ask(&mut self, me: &str, request: MachineAsk, now: i64) -> Outcome {
+        let ask: Ask = request.ask.read()?;
+        ask.machine.check()?;
+        request.ask.check(ASK_DOMAIN, &ask.machine.sign_key)?;
+        if ask.person != me {
+            return Err(ChatError::untrusted("this machine asks for another person"));
+        }
+        if (now - ask.at).abs() > CLOCK_SLACK_MS {
+            return Err(ChatError::new(
+                "CLOCK_OFF",
+                "This machine's clock is more than 10 minutes off. Set it and try again.",
+            ));
+        }
+        let chain = self
+            .chain(me)
+            .ok_or_else(|| ChatError::new("NOT_FOUND", "You are not in the chat yet."))?;
+        if let Some(state) = chain.machine(&ask.machine.id) {
+            if state.removed_at.is_some() {
+                return Err(ChatError::new(
+                    "MACHINE_REMOVED",
+                    "This machine was removed.",
+                ));
+            }
+            return Ok((answer(Done { ok: true })?, Vec::new()));
+        }
+        let waiting = self.store.asks(me, now - ASK_TTL_MS)?;
+        let known = waiting.iter().any(|w| {
+            w.read::<Ask>()
+                .is_ok_and(|w| w.machine.id == ask.machine.id)
+        });
+        if !known && waiting.len() >= 10 {
+            return Err(ChatError::invalid("too many machines are waiting"));
+        }
+        self.store.add_ask(me, &ask.machine.id, now, &request.ask)?;
+        let push = if known {
+            Vec::new()
+        } else {
+            vec![self.changed(Self::only(me))?]
+        };
+        Ok((answer(Done { ok: true })?, push))
+    }
+
+    fn machine_dismiss(&mut self, me: &str, dismiss: MachineDismiss) -> Outcome {
+        let push = if self.store.drop_ask(me, &dismiss.machine)? {
+            vec![self.changed(Self::only(me))?]
+        } else {
+            Vec::new()
+        };
+        Ok((answer(Done { ok: true })?, push))
+    }
+
+    /* reading */
+
+    fn state(&self, me: &str, machine: &str, get: StateGet, now: i64) -> Outcome {
+        let heads = self
+            .talks
+            .values()
+            .filter(|t| t.conversation.may_read(me))
+            .map(|t| (t.conversation.id.clone(), t.head))
+            .collect();
+        let full = if get.known == Some(self.version) {
+            None
+        } else {
+            let people = self
+                .store
+                .chains()?
+                .into_iter()
+                .map(|(person, chains)| PersonRecord { person, chains })
+                .collect();
+            let chain = self.chains.get(me).map_or(0, Vec::len) - 1;
+            Some(FullState {
+                team: self.team.clone(),
+                people,
+                keys: self.store.batches(me)?,
+                reads: self.store.reads(me)?,
+                muted: self.store.mutes(me)?,
+                asks: self.store.asks(me, now - ASK_TTL_MS)?,
+                boxes: self.store.boxes(me, chain, machine)?,
+            })
+        };
+        let state = StateAnswer {
+            version: self.version,
+            now,
+            heads,
+            full,
+        };
+        Ok((answer(state)?, Vec::new()))
+    }
+
+    fn entries(&self, me: &str, get: EntriesGet) -> Outcome {
+        let head = self.talk(me, &get.conversation)?.head;
+        let limit = get.limit.unwrap_or(PAGE).clamp(1, PAGE);
+        let mut entries = self.store.entries(&get.conversation, get.after, limit)?;
+        let mut weight = 0;
+        let fits = entries
+            .iter()
+            .take_while(|entry| {
+                weight += entry.signed.as_ref().map_or(0, |s| s.payload.len());
+                weight <= PAGE_BYTES
+            })
+            .count();
+        entries.truncate(fits.max(1));
+        Ok((answer(EntriesAnswer { entries, head })?, Vec::new()))
+    }
+
+    /* writing */
+
+    fn append(&mut self, me: &str, machine: &str, append: Append, now: i64) -> Outcome {
+        if append.entry.payload.len() > MAX_ENTRY {
+            return Err(ChatError::invalid("this entry is too large"));
+        }
+        let sign_key = self
+            .chain(me)
+            .and_then(|c| c.active(machine))
+            .map(|m| m.sign_key.clone())
+            .expect("the caller's machine is in use");
+        let entry = Entry::check(&append.entry, &sign_key)?;
+        if entry.person != me || entry.machine != machine {
+            return Err(ChatError::untrusted("this entry is of another machine"));
+        }
+        if entry.at > now + CLOCK_SLACK_MS {
+            return Err(ChatError::new(
+                "CLOCK_OFF",
+                "This machine's clock is ahead. Set it and try again.",
+            ));
+        }
+        uuid_ok(&entry.id)?;
+        if let Some((seq, at, person, _)) = self.store.entry(&entry.conversation, &entry.id)? {
+            if person != me {
+                return Err(ChatError::invalid("this id is taken"));
+            }
+            return Ok((answer(Appended { seq, at })?, Vec::new()));
+        }
+
+        let batches = append
+            .keys
+            .iter()
+            .map(|signed| self.batch(me, machine, signed))
+            .collect::<Res<Vec<_>>>()?;
+        if !batches.is_empty() && !matches!(entry.body, Body::Op { .. }) {
+            return Err(ChatError::invalid(
+                "keys come with a change of the conversation",
+            ));
+        }
+
+        let mut erased = None;
+        let mut told = BTreeSet::new();
+        let conversation = match &entry.body {
+            Body::Op { change } => {
+                let next = self.after(me, &entry, change)?;
+                self.check_op_keys(&next, change, &batches)?;
+                // Whoever is taken out is told as well.
+                if let Some(talk) = self.talks.get(&next.id) {
+                    told.extend(self.readers(&talk.conversation));
+                }
+                told.extend(self.readers(&next));
+                Some(next)
+            }
+            body => {
+                let talk = self.talk(me, &entry.conversation)?;
+                let conversation = &talk.conversation;
+                if !conversation.members.contains(me) {
+                    return Err(ChatError::new(
+                        "NOT_ALLOWED",
+                        "Join the channel to write in it.",
+                    ));
+                }
+                if conversation.archived {
+                    return Err(ChatError::new("NOT_ALLOWED", "This channel is archived."));
+                }
+                match body {
+                    Body::Open { content } if conversation.kind == Kind::Open => content.check()?,
+                    Body::Open { .. } => {
+                        return Err(ChatError::invalid(
+                            "this conversation takes only encrypted text",
+                        ));
+                    }
+                    Body::Sealed { epoch, .. } if conversation.kind.sealed() => {
+                        let latest = self.store.epochs(&conversation.id)?.into_keys().last();
+                        if latest != Some(*epoch) {
+                            return Err(ChatError::new(
+                                "KEY_OLD",
+                                "The conversation has a newer key.",
+                            ));
+                        }
+                    }
+                    Body::Sealed { .. } => {
+                        return Err(ChatError::invalid(
+                            "an open channel takes no encrypted text",
+                        ));
+                    }
+                    Body::Delete { target, files } => {
+                        let (seq, _, person, is_op) =
+                            self.store.entry(&conversation.id, target)?.ok_or_else(|| {
+                                ChatError::new("NOT_FOUND", "There is no such message.")
+                            })?;
+                        if person != me || is_op {
+                            return Err(ChatError::new(
+                                "NOT_ALLOWED",
+                                "Only who wrote a message deletes it.",
+                            ));
+                        }
+                        erased = Some((seq, files.clone()));
+                    }
+                    Body::Op { .. } => unreachable!("handled above"),
+                }
+                None
+            }
+        };
+
+        let head = self.talks.get(&entry.conversation).map_or(0, |t| t.head) + 1;
+        let stored = Stored {
+            conversation: entry.conversation.clone(),
+            seq: head,
+            at: now,
+            signed: Some(append.entry),
+        };
+        let is_op = conversation.is_some();
+        let talk = match conversation {
+            Some(conversation) => conversation,
+            None => self.talks[&entry.conversation].conversation.clone(),
+        };
+        self.store.atomic(|store| {
+            store.add_entry(&stored, &entry.id, me, is_op)?;
+            store.save_conversation(&talk, head)?;
+            for (batch, signed) in batches.iter().zip(&append.keys) {
+                store.add_batch(batch, signed)?;
+            }
+            if let Some((seq, _)) = &erased {
+                store.erase(&talk.id, *seq)?;
+            }
+            // Who writes has read what is above.
+            store.mark_read(me, &talk.id, head, false).map(drop)
+        })?;
+        for id in erased.iter().flat_map(|(_, files)| files) {
+            let of_this = self
+                .store
+                .file(id)?
+                .is_some_and(|(conversation, person, _)| conversation == talk.id && person == me);
+            if of_this {
+                self.store.drop_file(id)?;
+            }
+        }
+
+        let readers = self.readers(&talk);
+        self.talks.insert(
+            talk.id.clone(),
+            Talk {
+                conversation: talk,
+                head,
+            },
+        );
+        let appended = Appended { seq: head, at: now };
+        let mut pushes = Vec::new();
+        if is_op {
+            pushes.push(self.changed(told)?);
+        }
+        pushes.push(Push {
+            to: readers,
+            event: Event::Entry { entry: stored },
+        });
+        pushes.push(Push {
+            to: Self::only(me),
+            event: Event::Read {
+                conversation: entry.conversation,
+                seq: head,
+            },
+        });
+        Ok((answer(appended)?, pushes))
+    }
+
+    /// The conversation once `change` is done, or why it is not.
+    fn after(&self, me: &str, entry: &Entry, change: &Op) -> Res<Conversation> {
+        let taken = |name: &str| {
+            self.talks.values().any(|t| {
+                t.conversation.id != entry.conversation
+                    && t.conversation.name == name
+                    && t.conversation.kind != Kind::Direct
+            })
+        };
+        let named = match change {
+            Op::Create { name, .. } | Op::Rename { name } => Some(name),
+            _ => None,
+        };
+        if let Some(name) = named.filter(|n| !n.is_empty() && taken(n)) {
+            return Err(ChatError::new(
+                "NAME_TAKEN",
+                format!("There is a channel named {name} already."),
+            ));
+        }
+        let newcomers: &[String] = match change {
+            Op::Create { members, .. } => members,
+            Op::Add { people } => people,
+            _ => &[],
+        };
+        if let Some(stranger) = newcomers.iter().find(|p| !self.on_team(p)) {
+            return Err(ChatError::new(
+                "NOT_ON_TEAM",
+                format!("{stranger} is not on the team."),
+            ));
+        }
+        if let Op::Create { main, .. } = change {
+            if self.talks.contains_key(&entry.conversation) {
+                return Err(ChatError::new(
+                    "EXISTS",
+                    "This conversation exists already.",
+                ));
+            }
+            if *main && self.talks.values().any(|t| t.conversation.main) {
+                return Err(ChatError::new(
+                    "EXISTS",
+                    "There is a channel for everyone already.",
+                ));
+            }
+            return Conversation::create(&entry.conversation, me, entry.at, change);
+        }
+        let mut conversation = self.talk(me, &entry.conversation)?.conversation.clone();
+        conversation.apply(me, change)?;
+        Ok(conversation)
+    }
+
+    /// A private conversation begins with a key for each member, and who comes in gets every key before it.
+    fn check_op_keys(&self, next: &Conversation, change: &Op, batches: &[KeyBatch]) -> Res<()> {
+        let (epochs, newcomers): (Vec<u32>, &[String]) = match change {
+            Op::Create { members, .. } => (vec![1], members),
+            Op::Add { people } => (self.store.epochs(&next.id)?.into_keys().collect(), people),
+            _ if batches.is_empty() => return Ok(()),
+            _ => return Err(ChatError::invalid("this change brings no keys")),
+        };
+        if !next.kind.sealed() {
+            return if batches.is_empty() {
+                Ok(())
+            } else {
+                Err(ChatError::invalid("an open channel has no key"))
+            };
+        }
+        for batch in batches {
+            self.check_batch(next, batch, &epochs)?;
+        }
+        for epoch in &epochs {
+            for person in newcomers {
+                let given = batches
+                    .iter()
+                    .any(|b| b.epoch == *epoch && b.grants.iter().any(|g| g.person == *person));
+                if !given {
+                    return Err(ChatError::new(
+                        "NOT_IN_CHAT",
+                        format!(
+                            "{person} has not opened the chat yet, so there is no key to give them."
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A batch signed by this machine.
+    fn batch(&self, me: &str, machine: &str, signed: &Signed) -> Res<KeyBatch> {
+        let key = self
+            .chain(me)
+            .and_then(|c| c.active(machine))
+            .map(|m| m.sign_key.clone())
+            .expect("the caller's machine is in use");
+        signed.check(KEY_DOMAIN, &key)?;
+        let batch: KeyBatch = signed.read()?;
+        if batch.v != PROTOCOL || batch.person != me || batch.machine != machine {
+            return Err(ChatError::untrusted("these keys are of another machine"));
+        }
+        Ok(batch)
+    }
+
+    fn check_batch(&self, to: &Conversation, batch: &KeyBatch, epochs: &[u32]) -> Res<()> {
+        if batch.conversation != to.id || batch.grants.is_empty() || !epochs.contains(&batch.epoch)
+        {
+            return Err(ChatError::invalid(
+                "these keys are not of this conversation",
+            ));
+        }
+        let known = self.store.epochs(&to.id)?;
+        if known
+            .get(&batch.epoch)
+            .is_some_and(|mark| *mark != batch.mark)
+        {
+            return Err(ChatError::new(
+                "KEY_EXISTS",
+                "This epoch has another key already.",
+            ));
+        }
+        for grant in &batch.grants {
+            let current = self.chain(&grant.person);
+            if !to.members.contains(&grant.person)
+                || current
+                    .is_none_or(|c| c.genesis != grant.genesis || c.key().epoch != grant.key_epoch)
+            {
+                return Err(ChatError::new(
+                    "CHANGED_MEANWHILE",
+                    "The people or their machines changed meanwhile. Try again.",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn keys_add(&mut self, me: &str, machine: &str, add: KeysAdd) -> Outcome {
+        let mut told = BTreeSet::new();
+        let mut batches = Vec::new();
+        for signed in &add.keys {
+            let batch = self.batch(me, machine, signed)?;
+            let conversation = &self.talk(me, &batch.conversation)?.conversation;
+            if !conversation.kind.sealed() {
+                return Err(ChatError::invalid("an open channel has no key"));
+            }
+            let latest = self
+                .store
+                .epochs(&conversation.id)?
+                .into_keys()
+                .last()
+                .unwrap_or(0);
+            let allowed: Vec<u32> = (1..=latest + 1).collect();
+            self.check_batch(conversation, &batch, &allowed)?;
+            told.extend(batch.grants.iter().map(|g| g.person.clone()));
+            batches.push(batch);
+        }
+        self.store.atomic(|store| {
+            for (batch, signed) in batches.iter().zip(&add.keys) {
+                store.add_batch(batch, signed)?;
+            }
+            Ok(())
+        })?;
+        let push = self.changed(told)?;
+        Ok((answer(Done { ok: true })?, vec![push]))
+    }
+
+    fn read(&mut self, me: &str, mark: ReadMark) -> Outcome {
+        let head = self.talk(me, &mark.conversation)?.head;
+        let seq = mark.seq.min(head);
+        let moved = self
+            .store
+            .mark_read(me, &mark.conversation, seq, mark.back)?;
+        let pushes = if moved {
+            vec![Push {
+                to: Self::only(me),
+                event: Event::Read {
+                    conversation: mark.conversation,
+                    seq,
+                },
+            }]
+        } else {
+            Vec::new()
+        };
+        Ok((answer(Done { ok: true })?, pushes))
+    }
+
+    fn mute(&mut self, me: &str, mute: MuteSet) -> Outcome {
+        self.talk(me, &mute.conversation)?;
+        let pushes = if self.store.set_mute(me, &mute.conversation, mute.muted)? {
+            vec![self.changed(Self::only(me))?]
+        } else {
+            Vec::new()
+        };
+        Ok((answer(Done { ok: true })?, pushes))
+    }
+
+    fn typing(&self, me: &str, typing: Typing) -> Outcome {
+        let mut to = self
+            .talk(me, &typing.conversation)?
+            .conversation
+            .members
+            .clone();
+        if !to.remove(me) {
+            return Err(not_found());
+        }
+        let push = Push {
+            to,
+            event: Event::Typing {
+                conversation: typing.conversation,
+                thread: typing.thread,
+                person: me.to_owned(),
+            },
+        };
+        Ok((answer(Done { ok: true })?, vec![push]))
+    }
+
+    /* files */
+
+    fn file_put(&mut self, me: &str, put: FilePut, now: i64, max: u64) -> Outcome {
+        uuid_ok(&put.id)?;
+        let conversation = &self.talk(me, &put.conversation)?.conversation;
+        if !conversation.members.contains(me) {
+            return Err(ChatError::new(
+                "NOT_ALLOWED",
+                "Join the channel to write in it.",
+            ));
+        }
+        let data = unb64(&put.data)?;
+        // An encrypted chunk carries its nonce and its check.
+        let chunk = FILE_CHUNK + 64;
+        let most = max.div_ceil(FILE_CHUNK as u64).max(1);
+        if put.total == 0
+            || put.index >= put.total
+            || u64::from(put.total) > most
+            || data.len() > chunk
+        {
+            return Err(ChatError::new(
+                "FILE_TOO_LARGE",
+                format!("A file has at most {} MB.", max / (1024 * 1024)),
+            ));
+        }
+        match self.store.file(&put.id)? {
+            Some((conversation, person, total)) => {
+                if conversation != put.conversation || person != me || total != put.total {
+                    return Err(ChatError::invalid("this id is of another file"));
+                }
+            }
+            None => self
+                .store
+                .add_file(&put.id, &put.conversation, me, put.total, now)?,
+        }
+        self.store.write_chunk(&put.id, put.index, &data)?;
+        Ok((answer(Done { ok: true })?, Vec::new()))
+    }
+
+    fn file_get(&self, me: &str, get: FileGet) -> Outcome {
+        uuid_ok(&get.id)?;
+        self.talk(me, &get.conversation)?;
+        let gone = || ChatError::new("FILE_GONE", "This file was deleted.");
+        let (conversation, _, total) = self.store.file(&get.id)?.ok_or_else(gone)?;
+        if conversation != get.conversation {
+            return Err(gone());
+        }
+        let data = self
+            .store
+            .read_chunk(&get.id, get.index)?
+            .ok_or_else(gone)?;
+        let chunk = FileChunk {
+            total,
+            data: b64(&data),
+        };
+        Ok((answer(chunk)?, Vec::new()))
+    }
+}
