@@ -202,6 +202,7 @@ impl Worker {
             s.delegated = saved.delegated;
             s.limited = saved.limited;
             s.instructions = saved.instructions;
+            s.said = saved.said;
             s.steers = saved
                 .steers
                 .into_iter()
@@ -417,6 +418,7 @@ impl Worker {
                 delegated: s.delegated,
                 limited: s.limited,
                 instructions: s.instructions.clone(),
+                said: s.said.clone(),
                 steers: s.steers.clone(),
                 background: s.background.stored(),
                 in_use: s.in_use.clone(),
@@ -489,6 +491,8 @@ impl Worker {
                 // A message sent while a turn runs is typed into Claude Code
                 // at once (`claude-code::harness::steer`, `steer.rs`).
                 steer: true,
+                // Its prompt hook gives it to Claude Code beside the message.
+                said: self.hooks_on.load(Ordering::SeqCst),
                 // The background shells and monitors, from the transcript
                 // and the task files (`claude-code::background::*`, H26).
                 background: true,

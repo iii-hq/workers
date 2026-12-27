@@ -19,6 +19,9 @@ use crate::bus::{Bus, Outgoing};
 const BOARD: (&str, &str) = ("home_board", "board");
 /// Where a board goes that cannot be read.
 const UNREADABLE: (&str, &str) = ("home_board", "unreadable");
+/// Home's chat: which conversation it is, who runs it and what it may do. Apart
+/// from the board, which it does not wait for.
+const CHAT: (&str, &str) = ("home_chat", "chat");
 /// What each change was, in as many places as changes are kept. Apart from
 /// the board, and in several scopes, because State's `kv` adapter writes a
 /// whole scope at a time.
@@ -60,6 +63,12 @@ fn absent(error: &Error) -> bool {
         || matches!(error, Error::Remote { code, .. } if code == "function_not_found")
 }
 
+/// State does not know the scope for one of ours.
+fn unclaimed(error: &Error) -> bool {
+    matches!(error, Error::Remote { code, message, .. }
+        if code == "function_not_found" || message.contains("INVALID_SCOPE"))
+}
+
 impl From<Error> for Unavailable {
     fn from(error: Error) -> Self {
         Self {
@@ -93,7 +102,8 @@ impl Swap {
 /// Every scope of ours: State serves what is claimed and nothing else.
 fn scopes() -> Vec<String> {
     let changes = (0..CHANGE_SCOPES).map(scope);
-    [BOARD.0.to_string()].into_iter().chain(changes).collect()
+    let own = [BOARD.0, CHAT.0].map(str::to_string);
+    own.into_iter().chain(changes).collect()
 }
 
 /// Where the `n`th change is kept: over the one [`PLACES`] before it. Written
@@ -128,10 +138,11 @@ impl Records {
     }
 
     /// Calls one of the namespace's functions, which are there once the scopes
-    /// are claimed: a State that starts with nothing has to be told again.
+    /// are claimed: a State that starts with nothing has to be told again, and
+    /// one that knows an older version of this worker has the scopes of that.
     async fn ask(&self, function_id: &str, payload: Value) -> Result<Value, Unavailable> {
         match self.call(function_id, payload.clone()).await {
-            Err(Error::Remote { code, .. }) if code == "function_not_found" => {}
+            Err(error) if unclaimed(&error) => {}
             answer => return Ok(answer?),
         }
         let claim = json!({ "functions_prefix": PREFIX, "scopes": scopes() });
@@ -181,6 +192,15 @@ impl Records {
 
     pub async fn swap_board(&self, expected: &Value, value: &Value) -> Result<Swap, Unavailable> {
         self.swap(BOARD, expected, value).await
+    }
+
+    /// The record of Home's chat, `null` when there is none.
+    pub async fn chat(&self) -> Result<Value, Unavailable> {
+        self.get(CHAT).await
+    }
+
+    pub async fn swap_chat(&self, expected: &Value, value: &Value) -> Result<Swap, Unavailable> {
+        self.swap(CHAT, expected, value).await
     }
 
     /// What is kept in the place of the `n`th change: it, an older one, or

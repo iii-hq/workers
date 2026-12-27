@@ -19,6 +19,12 @@ pub const NOTHING_TO_UNDO: &str = "HOME_NOTHING_TO_UNDO";
 /// Only a device, or whoever holds one, does it.
 pub const PERSON_ONLY: &str = "HOME_PERSON_ONLY";
 pub const STATE_UNAVAILABLE: &str = "HOME_STATE_UNAVAILABLE";
+/// Home's chat cannot be that.
+pub const BAD_CHOICE: &str = "HOME_BAD_CHOICE";
+pub const HARNESS_UNAVAILABLE: &str = "HOME_HARNESS_UNAVAILABLE";
+/// Nobody can talk here: without the voice worker, and with an older one.
+pub const TALK_MISSING: &str = "HOME_TALK_MISSING";
+pub const TALK_OLD: &str = "HOME_TALK_OLD";
 
 /// Characters in a message: the names of 24 views fit in it.
 const MAX_MESSAGE: usize = 2_000;
