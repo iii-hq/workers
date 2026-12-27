@@ -618,7 +618,8 @@ server can be shown with that chat, and stopped by its agent
 project-script:<chat>:<script>:<name>:<run>
 ```
 
-`<chat>` is the iii session id, not empty and without control characters.
+`<chat>` is the iii session id, not empty, without control characters and with no
+space at either end.
 `<script>` and `<name>` are the script's, and `<run>` is new for every run, such as
 a UUID. Each part is percent-encoded as JavaScript's `encodeURIComponent` does it,
 so none has a `:` of its own, and there are always five. An ID that isn't of this
