@@ -52,12 +52,15 @@ test.describe('the agent keeps the description up to date', () => {
       transcript.getByText('set-description', { exact: false }),
     ).toHaveCount(0)
 
-    // Conversation details opens from the chat's name: the description,
-    // the agent's pill, and the switch on.
+    // Conversation details opens from the menu of the chat's name: the
+    // description, the agent's pill, and the switch on.
     await page
-      .locator('h2')
-      .getByRole('button', { name: stack.ready.session.title, exact: true })
+      .getByRole('button', {
+        name: `Chat actions for ${stack.ready.session.title}`,
+        exact: true,
+      })
       .click()
+    await page.getByRole('menuitem', { name: 'Conversation details' }).click()
     const details = page.getByRole('dialog', { name: 'Conversation details' })
     await expect(details).toBeVisible()
     await expect(
