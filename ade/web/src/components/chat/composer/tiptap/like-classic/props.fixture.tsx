@@ -3,7 +3,9 @@ import type { Composer } from '../../../Composer'
 import type { ComposerHost } from '../../host'
 import { RichComposer } from '../RichComposer'
 
-type Props = ComponentProps<typeof Composer>
+type Props = ComponentProps<typeof Composer> &
+  /** What only the rich composer has. */
+  Pick<ComposerHost['files'], 'searchPullRequests'>
 const nothing = () => {}
 
 /** The rich composer under the classic one's props, so its tests run on both. */
@@ -53,6 +55,7 @@ export function RichComposerFromProps(props: Props) {
     },
     files: {
       search: props.searchFiles,
+      searchPullRequests: props.searchPullRequests,
       onOpenMention: props.onOpenFileMention,
       folder: {
         shown: props.showWorkingDir ?? false,

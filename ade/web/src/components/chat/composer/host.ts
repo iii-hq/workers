@@ -42,6 +42,7 @@ import type { FunctionEntry } from '@/lib/functions'
 import type { HarnessCapabilities } from '@/lib/harnesses'
 import type { MentionSearchContext } from '@/lib/mentions/types'
 import type { ProviderListEntry } from '@/lib/models-catalog'
+import type { PullRequestSearch } from '@/lib/pull-request-search'
 import type { SlashCommand } from '@/lib/slash-commands'
 import type {
   Attachment,
@@ -148,6 +149,8 @@ export interface ComposerCommandsHost {
 /** Files the message can name, and the folder it runs in. */
 export interface ComposerFilesHost {
   search?: FileSearchFn
+  /** The pull requests of the folder's repository, for the `#` menu. */
+  searchPullRequests?: PullRequestSearch
   /** Opens a mentioned file; absent = a click only selects its pill. */
   onOpenMention?: (ref: FileMentionRef) => void
   folder: {

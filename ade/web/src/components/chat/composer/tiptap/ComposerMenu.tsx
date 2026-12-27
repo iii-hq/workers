@@ -39,7 +39,6 @@ import { formatMention } from '@/lib/mentions/token'
 import { primeMentionView } from '@/lib/mentions/views'
 import { SKILL_PREFIX } from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'
-import { FileGlyph, MentionRow, MoreRow } from '../../lexical/MentionRow'
 import { menuSection, renderMentionRow } from '../../lexical/MentionsPlugin'
 import { useFileSearch } from '../../lexical/use-file-search'
 import type { ComposerCommandsHost, ComposerFilesHost } from '../host'
@@ -49,6 +48,7 @@ import { useHighlight } from './menu-highlight'
 import { insertDraftText } from './paste'
 import { RowInFull, type RowText } from './RowInFull'
 import { type ComposerTrigger, findTrigger } from './trigger'
+import { useHashItems } from './use-hash-items'
 import { useSkillItems } from './use-skill-items'
 import { useSkillText } from './use-skill-text'
 import { useSlashItems } from './use-slash-items'
@@ -67,7 +67,7 @@ interface ComposerMenuProps {
   harness: string | undefined
   compact: boolean
   commands: ComposerCommandsHost
-  search: ComposerFilesHost['search']
+  files: ComposerFilesHost
   /** Says above the draft what went wrong. */
   onNotice: (message: string) => void
 }
@@ -83,19 +83,20 @@ export function ComposerMenu({
   harness,
   compact,
   commands,
-  search,
+  files,
   onNotice,
 }: ComposerMenuProps) {
   const [trigger, setTrigger] = useState<ComposerTrigger | null>(null)
   // Escape closes the menu until another trigger is typed.
   const dismissed = useRef<number | null>(null)
   const ownCommands = Boolean(harness && harness !== DEFAULT_HARNESS_ID)
-  const files = search !== undefined
+  const hasFiles = files.search !== undefined
+  const hasPulls = files.searchPullRequests !== undefined
   useEffect(() => {
     if (!editor) return
     const follow = () => {
       const next = editor.isFocused
-        ? findTrigger(editor.state, { ownCommands, files })
+        ? findTrigger(editor.state, { ownCommands, hasFiles, hasPulls })
         : null
       if (next?.from !== dismissed.current) dismissed.current = null
       const shown = dismissed.current === null ? next : null
@@ -114,7 +115,7 @@ export function ComposerMenu({
       editor.off('transaction', follow)
       editor.off('blur', follow)
     }
-  }, [editor, ownCommands, files])
+  }, [editor, ownCommands, hasFiles, hasPulls])
 
   const replace = (text: string) => {
     if (!editor || !trigger) return
@@ -136,13 +137,16 @@ export function ComposerMenu({
       queueMicrotask(act)
     },
   })
-  const mentions = useMentionItems(trigger, commands, search, replace)
+  const mentions = useMentionItems(trigger, commands, files.search, replace)
+  const hash = useHashItems(trigger, files)
   const place = placeOf(trigger)
   const skillText = useSkillText({
     place,
     placeNow: () =>
       editor && !editor.isDestroyed && dismissed.current === null
-        ? placeOf(findTrigger(editor.state, { ownCommands, files }))
+        ? placeOf(
+            findTrigger(editor.state, { ownCommands, hasFiles, hasPulls }),
+          )
         : '',
     // The line below is where the person goes on.
     insert: (text) => replace(`${text}\n`),
@@ -158,7 +162,9 @@ export function ComposerMenu({
       ? slash
       : trigger?.kind === 'skill' || trigger?.kind === 'skill-text'
         ? skills
-        : mentions
+        : trigger?.kind === 'file'
+          ? hash
+          : mentions
   const { items, title, count, note } = menu
 
   const listId = useId()
@@ -341,23 +347,18 @@ function useMentionItems(
   search: ComposerFilesHost['search'],
   replace: (text: string) => void,
 ): MenuContent {
-  const query =
-    trigger?.kind === 'mention' || trigger?.kind === 'file'
-      ? trigger.query
-      : null
-  const filesOnly = trigger?.kind === 'file'
+  const query = trigger?.kind === 'mention' ? trigger.query : null
   const { providers, byName } = useMentionProviders()
   // A list that could not be read when the chat opened is asked for again.
-  const reads = query !== null && !filesOnly
+  const reads = query !== null
   useEffect(() => {
     if (reads) void loadMentionProviders()
   }, [reads])
-  const scoped =
-    query === null || filesOnly ? null : parseScopedQuery(query, byName)
+  const scoped = query === null ? null : parseScopedQuery(query, byName)
   const files = useFileSearch(search, scoped ? null : query)
   const results = useMentionSearch({
     providers: scoped ? [scoped.provider] : providers,
-    query: filesOnly ? null : scoped ? scoped.query : query,
+    query: scoped ? scoped.query : query,
     limit: scoped ? SCOPED_PROVIDER_ROWS : GLOBAL_PROVIDER_LIMIT,
     context: mentionContext,
     minQueryLength: scoped ? 0 : PROVIDER_MIN_QUERY,
@@ -367,34 +368,8 @@ function useMentionItems(
   if (query === null) return { items: [] }
 
   const more = () => setPage({ query, count: shown + 1 })
-  const ranked = rankMentions(query, filesOnly ? [] : functions, files.files)
+  const ranked = rankMentions(query, functions, files.files)
   const { visible, remaining } = paginateMentions(ranked, shown)
-  if (filesOnly) {
-    const items: MenuItem[] = visible.map((candidate) => ({
-      key: mentionKey(candidate),
-      text: candidateText(candidate),
-      row: (
-        <MentionRow
-          icon={
-            <FileGlyph path={candidate.kind === 'file' ? candidate.path : ''} />
-          }
-          name={`${mentionName(candidate)}${candidate.kind === 'file' && candidate.isDir ? '/' : ''}`}
-          detail={mentionDetail(candidate)}
-        />
-      ),
-      pick: candidate.kind === 'file' ? `#file(${candidate.path}) ` : '',
-    }))
-    if (remaining > 0) {
-      items.push({
-        key: 'more',
-        row: <MoreRow remaining={remaining} />,
-        pick: more,
-        grows: true,
-      })
-    }
-    return { items, title: 'Files and folders' }
-  }
-
   const entries = scoped
     ? buildScopedMenu(scoped, results)
     : buildGlobalMenu({

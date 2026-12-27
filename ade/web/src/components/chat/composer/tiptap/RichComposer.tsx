@@ -228,7 +228,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           harness={chat.harness}
           compact={capabilities.compact}
           commands={host.commands}
-          search={files.search}
+          files={files}
           onNotice={state.say}
         />
         <div

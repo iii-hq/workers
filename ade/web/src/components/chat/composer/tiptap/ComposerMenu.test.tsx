@@ -4,7 +4,9 @@ import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import type { FileHit } from '@/lib/file-search'
 import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
+import type { PullRequestHit } from '@/lib/pull-request-search'
 import type { SlashCommand } from '@/lib/slash-commands'
 import { RichComposerFromProps } from './like-classic/props.fixture'
 
@@ -536,4 +538,154 @@ it('does not revive a reading that was called off', async () => {
   await land()
   await settle()
   expect(words()).toBe(':rev')
+})
+
+const pull = (number: number, title: string): PullRequestHit => ({
+  number,
+  title,
+  url: `https://github.com/acme/shop/pull/${number}`,
+  state: 'open',
+  author: 'octocat',
+})
+const pulls = (...listed: PullRequestHit[]) => ({
+  list: vi.fn(async () => listed),
+  find: vi.fn(async (): Promise<PullRequestHit | null> => null),
+})
+const file = (path: string): FileHit => ({ path, kind: 'file' })
+
+it('lists the pull requests behind a bare #, and puts in the address', async () => {
+  const search = pulls(pull(120, 'Fix the login'), pull(12, 'Add a cart'))
+  await render(undefined, undefined, { searchPullRequests: search })
+  await type('Look at #')
+  expect(rows()).toEqual(['#120', '#12'])
+  expect(highlighted()).toBeUndefined()
+  await type('login')
+  expect(rows()).toEqual(['#120'])
+  await press('Enter')
+  expect(words()).toBe('Look at https://github.com/acme/shop/pull/120 ')
+  expect(search.list).toHaveBeenCalledTimes(1)
+})
+
+// Prevents: `fixes #12`, an issue, that goes out as pull request 120.
+it('takes Enter for the whole number only', async () => {
+  const search = pulls(pull(120, 'Fix the login'))
+  const searchFiles = async () => [file('sales-12.csv')]
+  await render(undefined, undefined, {
+    searchPullRequests: search,
+    searchFiles,
+  })
+  await type('fixes #12')
+  await vi.waitFor(() => expect(rows()).toEqual(['#120', 'sales-12.csv']))
+  expect(highlighted()).toBeUndefined()
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].text).toBe('fixes #12')
+  await type('see #120')
+  expect(highlighted()).toBe('#120')
+})
+
+it('looks up a number that is not among the open ones', async () => {
+  const search = pulls(pull(120, 'Fix the login'))
+  search.find.mockResolvedValue({
+    ...pull(7, 'The first page'),
+    state: 'merged',
+  })
+  await render(undefined, undefined, { searchPullRequests: search })
+  await type('see #7')
+  await vi.waitFor(() => expect(rows()).toEqual(['#7']))
+  expect(highlighted()).toBe('#7')
+})
+
+it('puts pull requests behind the files for words', async () => {
+  const search = pulls(pull(120, 'Fix the login'))
+  const searchFiles = async () => [file('src/login.ts')]
+  await render(undefined, undefined, {
+    searchPullRequests: search,
+    searchFiles,
+  })
+  await type('see #login')
+  await vi.waitFor(() => expect(rows()).toEqual(['login.ts', '#120']))
+  await press('Enter')
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].text).toBe('see #file(src/login.ts)')
+})
+
+it('has files only behind # without a repository', async () => {
+  const searchFiles = async () => [file('src/login.ts')]
+  await render(undefined, undefined, { searchFiles })
+  await type('see #')
+  expect(rows()).toEqual([])
+  await type('login')
+  await vi.waitFor(() => expect(rows()).toEqual(['login.ts']))
+})
+
+// Prevents: "show more" that drops the highlight, and an Enter that sends.
+it('goes on at the first new row of a longer list behind a number', async () => {
+  const searchFiles = async () =>
+    Array.from({ length: 25 }, (_, i) => file(`sales-12-${i}.csv`))
+  await render(undefined, undefined, {
+    searchPullRequests: pulls(),
+    searchFiles,
+  })
+  await type('see #12')
+  await vi.waitFor(() => expect(rows()).toHaveLength(11))
+  expect(highlighted()).toBeUndefined()
+  await press('ArrowUp')
+  await press('Enter')
+  expect(rows().length).toBeGreaterThan(11)
+  expect(highlighted()).toBe(rows()[10])
+  expect(onSubmit).not.toHaveBeenCalled()
+})
+
+// Prevents: a file under the Enter meant for the pull request above it.
+it('highlights nothing for words until the files are there', async () => {
+  let land = (_: FileHit[]) => {}
+  const searchFiles = vi.fn(() => new Promise<FileHit[]>((r) => (land = r)))
+  const search = pulls(pull(120, 'Fix the login'))
+  await render(undefined, undefined, {
+    searchPullRequests: search,
+    searchFiles,
+  })
+  await type('see #login')
+  expect(rows()).toEqual(['#120'])
+  expect(highlighted()).toBeUndefined()
+  await vi.waitFor(() => expect(searchFiles).toHaveBeenCalled())
+  await press('ArrowDown')
+  expect(highlighted()).toBe('#120')
+  await act(async () => land([file('src/login.ts')]))
+  expect(rows()).toEqual(['login.ts', '#120'])
+  expect(highlighted()).toBe('#120')
+})
+
+// Prevents: another file under the Enter, because the letters went on.
+it('stays on a file behind # while the next letters are searched', async () => {
+  let land = (_: FileHit[]) => {}
+  const searchFiles = vi.fn((query: string) =>
+    query === 'lo'
+      ? Promise.resolve([file('src/login.ts')])
+      : new Promise<FileHit[]>((resolve) => (land = resolve)),
+  )
+  await render(undefined, undefined, {
+    searchPullRequests: pulls(),
+    searchFiles,
+  })
+  await type('see #lo')
+  await vi.waitFor(() => expect(highlighted()).toBe('login.ts'))
+  await type('g')
+  expect(highlighted()).toBe('login.ts')
+  await vi.waitFor(() => expect(searchFiles).toHaveBeenLastCalledWith('log'))
+  await act(async () => land([file('log'), file('src/login.ts')]))
+  expect(rows()).toEqual(['log', 'login.ts'])
+  expect(highlighted()).toBe('login.ts')
+})
+
+it('sends a number with a full stop behind it', async () => {
+  const searchFiles = async () => [file('sales-12.csv')]
+  await render(undefined, undefined, {
+    searchPullRequests: pulls(),
+    searchFiles,
+  })
+  await type('fixes #12.')
+  await vi.waitFor(() => expect(rows()).toEqual(['sales-12.csv']))
+  await press('Enter')
+  expect(onSubmit.mock.lastCall?.[0].text).toBe('fixes #12.')
 })

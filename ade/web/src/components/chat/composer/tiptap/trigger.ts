@@ -41,7 +41,11 @@ function findMention(line: string) {
 
 export function findTrigger(
   state: EditorState,
-  { ownCommands, files }: { ownCommands: boolean; files: boolean },
+  {
+    ownCommands,
+    hasFiles,
+    hasPulls,
+  }: { ownCommands: boolean; hasFiles: boolean; hasPulls: boolean },
 ): ComposerTrigger | null {
   const { selection } = state
   const { $from } = selection
@@ -79,6 +83,10 @@ export function findTrigger(
     ) ??
     found('mention', findMention(line)) ??
     (skill && found(skill.kind, skill)) ??
-    (files ? found('file', hashTriggerFn(line)) : null)
+    (hasFiles || hasPulls ? found('file', hashTriggerFn(line)) : null) ??
+    // Alone it lists the pull requests; the space of a heading ends that.
+    (hasPulls && /(?:^|\s|\()#$/.test(line)
+      ? found('file', { matchingString: '', replaceableString: '#' })
+      : null)
   )
 }

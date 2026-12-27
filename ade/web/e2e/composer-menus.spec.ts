@@ -217,3 +217,29 @@ test('puts the text of a skill into the message', async ({ page }) => {
   await page.waitForTimeout(400)
   await expect(editor(page)).toHaveText(':rev or not')
 })
+
+test('finds pull requests behind #', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 800 })
+  await open(page)
+  await page.keyboard.type('Look at #')
+  await expect(menu(page).getByRole('option')).toHaveCount(2)
+  await shot(page, 'hash')
+  await page.keyboard.type('login')
+  await expect(menu(page).getByRole('option')).toHaveCount(3)
+  await expect(row(page, 'login.ts')).toHaveAttribute('aria-selected', 'true')
+  await shot(page, 'hash-words')
+  await row(page, '#120').click()
+  await page.keyboard.type('and #7')
+  await expect(row(page, '#7')).toHaveAttribute('aria-selected', 'true')
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Enter')
+  await expect(sent(page)).toHaveText(
+    'Look at https://github.com/acme/shop/pull/120 and https://github.com/acme/shop/pull/7',
+  )
+
+  // An issue stays what was typed.
+  await page.keyboard.type('fixes #12')
+  await expect(row(page, '#120')).toBeVisible()
+  await page.keyboard.press('Enter')
+  await expect(sent(page)).toHaveText('fixes #12')
+})

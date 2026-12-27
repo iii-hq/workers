@@ -180,6 +180,7 @@ import {
   requestOnboardingWizard,
 } from '@/lib/onboarding/open'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
+import { createPullRequestSearch } from '@/lib/pull-request-search'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
@@ -1039,6 +1040,16 @@ export function ChatView({
         ? createWorkspaceFileSearch(conversationWorkingDir)
         : undefined,
     [workingDirEnabled, conversationWorkingDir],
+  )
+  // The `#` menu adds the pull requests of the folder's repository when the
+  // optional github worker is there to read them.
+  const githubAvailable = conversationsCtx?.githubAvailable ?? false
+  const searchPullRequests = useMemo(
+    () =>
+      workingDirEnabled && githubAvailable && conversationWorkingDir
+        ? createPullRequestSearch(conversationWorkingDir)
+        : undefined,
+    [workingDirEnabled, githubAvailable, conversationWorkingDir],
   )
   // Worker mention searches (`@kanban:…`) learn which chat and folder they
   // were asked from; a provider may rank by it or leave the asking session out.
@@ -5008,6 +5019,7 @@ export function ChatView({
     },
     files: {
       search: searchFiles,
+      searchPullRequests,
       onOpenMention: workingDirEnabled ? handleOpenFileMention : undefined,
       folder: {
         shown: workingDirEnabled && !side,

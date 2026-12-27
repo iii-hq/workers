@@ -3,6 +3,8 @@ import {
   ChevronDown,
   ChevronRight,
   Folder,
+  GitPullRequest,
+  GitPullRequestDraft,
   type IconComponent,
   Package,
   UserRound,
@@ -15,6 +17,7 @@ import {
 } from '@/components/chat/mentions/appearance'
 import { Kbd } from '@/components/ui/Kbd'
 import type { MentionItem, MentionProvider } from '@/lib/mentions/types'
+import type { PullRequestHit } from '@/lib/pull-request-search'
 import type { SkillOrigin } from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'
 import { PathGlyph } from './FileMentionNode'
@@ -128,6 +131,34 @@ export function FunctionGlyph() {
 /** File or folder outline, the same one the inserted pill shows. */
 export function FileGlyph({ path }: { path: string }) {
   return <PathGlyph path={path} />
+}
+
+export function pullRequestState({ state, author }: PullRequestHit): string {
+  return author ? `${state} · ${author}` : state
+}
+
+/** A pull request: number and title, then its state and who opened it. */
+export function PullRequestMenuRow({ pull }: { pull: PullRequestHit }) {
+  const Icon = pull.state === 'draft' ? GitPullRequestDraft : GitPullRequest
+  return (
+    <>
+      <span
+        aria-hidden="true"
+        className="flex w-4 shrink-0 items-center justify-center text-ink-faint"
+      >
+        <Icon className="size-4" />
+      </span>
+      <span className="shrink-0 font-mono text-meta text-ink-faint">
+        #{pull.number}
+      </span>
+      <span className="min-w-0 max-w-[60%] shrink truncate font-sans text-xs font-medium text-ink">
+        {pull.title}
+      </span>
+      <span className="min-w-0 flex-1 truncate font-sans text-meta text-ink-faint">
+        {pullRequestState(pull)}
+      </span>
+    </>
+  )
 }
 
 /** A worker's mention source: picking it scopes the menu to `@<name>:`. */

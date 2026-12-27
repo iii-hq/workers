@@ -1097,7 +1097,9 @@ export function isDefaultBranch(branch: string): boolean {
   return DEFAULT_BRANCHES.has(branch)
 }
 
-function prState(pr: GhPullRequest): PullRequestState {
+export function prState(
+  pr: Pick<GhPullRequest, 'state' | 'isDraft'>,
+): PullRequestState {
   const state = pr.state.toUpperCase()
   if (state === 'MERGED') return 'merged'
   if (state === 'CLOSED') return 'closed'

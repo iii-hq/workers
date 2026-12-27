@@ -40,6 +40,10 @@
   one you pick, as `/skill:` does; prices such as `$5` open nothing. `:` puts the text of a skill
   into the message, for you to change before it goes out. Enter waits while it is read, and if you
   write on meanwhile your words stay as they are.
+- **`#` finds pull requests in the rich text composer,** by number or by words of the title, and
+  writes the address of the one you pick into the text. They are those of the folder's repository on
+  GitHub, in a fork those of `upstream`. That needs the `github` worker; without it `#` lists files
+  as before.
 - **Workers bring commands of their own.** A function with a `command` in its metadata is in the
   `/` menu while its worker runs, with the worker's name beside it. It gets what you write after
   the command and answers with words for the composer, which you send yourself, or a line in the
