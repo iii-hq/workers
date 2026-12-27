@@ -615,7 +615,29 @@ async fn the_worker_knows_which_messages_a_person_wrote() {
     end(&stack).await;
     let agent: SendRequest = request(json!({ "session_id": "s1", "message": "!ls",
         "idempotency_key": "k4", "options": chats() }));
-    crate::functions::send::handle_from_invoke(&stack.deps, agent, "s_other", false)
+    crate::functions::send::handle_from_invoke(&stack.deps, agent, "s_other", false, None)
+        .await
+        .unwrap();
+    assert_eq!(person(last_turn(&stack)), None);
+    end(&stack).await;
+    // A worker that says it sends by itself.
+    let named: SendRequest = request(json!({ "session_id": "s1", "message": "!ls",
+        "idempotency_key": "k5", "options": chats(),
+        "session": { "metadata": { "started_by": { "name": "Nightly" } } } }));
+    let ctx = iii_sdk::InvocationCtx {
+        function_id: crate::functions::SEND_ID.into(),
+        invocation_id: "inv".into(),
+        caller: Some(iii_sdk::Caller {
+            worker_name: Some("reports".into()),
+            ..Default::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    };
+    iii_sdk::scope(ctx, Box::pin(handle(&stack.deps, named)))
         .await
         .unwrap();
     assert_eq!(person(last_turn(&stack)), None);

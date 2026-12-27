@@ -615,9 +615,11 @@ async fn handle_with_delivery_lock(
                 serde_json::json!({ "harness": target.harness, "what": "compact" }),
             ));
         }
-        // Said aloud it answers no card there either.
+        // Said aloud it answers no card there either, and a worker that names
+        // itself says that no person wrote it.
         let person = channel == DeliveryChannel::Direct
             && !spoken(&req)
+            && sender.is_none()
             && written_by_a_person(iii_sdk::current_invocation().as_ref(), &req);
         return Box::pin(super::ext_turn::send(
             deps, req, target, stored, person, sender,
