@@ -39,10 +39,19 @@ async function render(
   kinds: readonly (typeof PROJECT_ICON_KINDS)[number][] = PROJECT_ICON_KINDS,
 ) {
   engine.call.mockReset()
-  engine.call.mockImplementation(async (fn: string) => {
-    if (fn !== 'harness::projects::update') throw new Error('no engine')
-    return { project: acme, moved: 0 }
-  })
+  engine.call.mockImplementation(
+    async (fn: string, payload: { icon?: { kind: string; data?: string } }) => {
+      if (fn !== 'harness::projects::update') throw new Error('no engine')
+      const { data: _bytes, ...icon } = payload.icon ?? { kind: 'none' }
+      const stored =
+        icon.kind === 'none'
+          ? {}
+          : {
+              icon: icon.kind === 'picture' ? { ...icon, version: 'v1' } : icon,
+            }
+      return { project: { ...acme, ...stored }, moved: 0 }
+    },
+  )
   seedChatProjectsForTests([acme], 1, kinds)
   host = document.createElement('div')
   document.body.appendChild(host)
@@ -224,6 +233,45 @@ describe('the Icon row of Edit project', () => {
     expect(button('Letters')).toBeUndefined()
     expect(button('Only the colour')).toBeUndefined()
     expect(button('Rocket').textContent).toBe('🚀')
+  })
+
+  it('has no picker where the harness takes only the folder', async () => {
+    await render(acme, ['folder'])
+    expect(button('Only the colour')).toBeDefined()
+    expect(button('Choose icon')).toBeUndefined()
+  })
+
+  it('says when the harness kept everything but the icon', async () => {
+    await render(acme)
+    await click('Only the colour')
+    // Set back to a version without icons while the dialog was open.
+    engine.call.mockResolvedValue({ project: acme, moved: 0 })
+    await click('Save')
+    expect(row()?.textContent).toContain("didn't keep the icon")
+  })
+
+  it('forgets a picture that is still read when another tab opens', async () => {
+    await render(acme)
+    await click('Choose icon')
+    await click('Picture')
+    let done: (data: string) => void = () => {}
+    picture.from.mockReturnValueOnce(
+      new Promise<string>((resolve) => {
+        done = resolve
+      }),
+    )
+    await pickFile()
+    await click('Letters')
+    await click('Picture')
+    picture.from.mockResolvedValueOnce('data:image/png;base64,SECOND')
+    await pickFile()
+    await act(async () => done('data:image/png;base64,FIRST'))
+    await click('Use icon')
+    await click('Save')
+    expect(updates()[0].icon).toEqual({
+      kind: 'picture',
+      data: 'data:image/png;base64,SECOND',
+    })
   })
 
   it("puts the harness's bad_icon under the row", async () => {

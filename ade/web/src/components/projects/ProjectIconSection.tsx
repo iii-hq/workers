@@ -67,27 +67,31 @@ export function ProjectIconSection({
             Only the colour
           </Button>
         ) : null}
-        <Button
-          type="button"
-          variant="secondary"
-          onClick={() => setPicking(true)}
-        >
-          Choose icon
-        </Button>
+        {pickable.length > 0 ? (
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => setPicking(true)}
+          >
+            Choose icon
+          </Button>
+        ) : null}
       </div>
       {error ? (
         <p id={`${id}-error`} role="alert" className="text-xs text-alert">
           {error}
         </p>
       ) : null}
-      <ProjectIconPickerDialog
-        project={project}
-        picked={picked}
-        kinds={pickable}
-        open={picking}
-        onOpenChange={setPicking}
-        onSelect={onPick}
-      />
+      {pickable.length > 0 ? (
+        <ProjectIconPickerDialog
+          project={project}
+          picked={picked}
+          kinds={pickable}
+          open={picking}
+          onOpenChange={setPicking}
+          onSelect={onPick}
+        />
+      ) : null}
     </fieldset>
   )
 }

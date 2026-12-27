@@ -7,7 +7,7 @@ const SVG: &[u8] = b"<svg><path/></svg>";
 fn png(mark: u8) -> Vec<u8> {
     let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0".to_vec();
     bytes.push(mark);
-    bytes.extend(b"IEND");
+    bytes.extend(b" restsum \0\0\0\x01IDAT.sum \0\0\0\0IENDsum ");
     bytes
 }
 
@@ -264,6 +264,62 @@ async fn an_icon_that_is_denied_later_makes_room_for_the_next() {
     };
     let next = handle_icon(req, Arc::new(cfg), cache).await.unwrap();
     assert!(next.path.unwrap().ends_with("public/favicon.png"));
+}
+
+/// It would be kept for a minute, and take the picture away that was there.
+#[test]
+fn a_disk_that_gives_up_late_says_nothing_of_the_folder() {
+    let (gone, cfg) = ("/nowhere/at/all", ShellConfig::default());
+    assert!(matches!(find_icon(gone, &cfg, soon()), Ok(None)));
+    let late = Instant::now() - Duration::from_millis(1);
+    assert!(matches!(find_icon(gone, &cfg, late), Err(Slow)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_search_waits_longer_than_whoever_asked() {
+    let folder = tempdir().unwrap();
+    put(&folder, "favicon.png", &png(1));
+    let cache = Arc::new(IconCache::default());
+    // Every place is held by a disk that doesn't answer.
+    let held = cache.places.clone().acquire_many_owned(MAX_SEARCHES as u32);
+    let held = held.await.unwrap();
+    let ask_once = || {
+        let req = WorkspaceIconRequest {
+            folders: vec![text(folder.path())],
+            version: None,
+        };
+        handle_icon(req, Arc::new(ShellConfig::default()), cache.clone())
+    };
+    assert_eq!(ask_once().await, Err(Slow));
+    tokio::time::sleep(2 * FOLDER_LIMIT).await;
+    assert!(lock(&cache.searched).is_empty());
+    drop(held);
+    tokio::time::resume();
+    assert!(ask_once().await.unwrap().path.is_some());
+}
+
+/// The way there can change between the look and the opening.
+#[cfg(unix)]
+#[test]
+fn what_was_opened_has_to_lie_in_the_project() {
+    let (folder, other) = (tempdir().unwrap(), tempdir().unwrap());
+    put(&folder, "brand/logo.png", &png(1));
+    put(&other, "logo.png", &png(2));
+    let root = std::fs::canonicalize(folder.path()).unwrap();
+    let cfg = ShellConfig::default();
+    let project = Project {
+        root: root.clone(),
+        cfg: &cfg,
+        deadline: soon(),
+    };
+    let path = root.join("brand/logo.png");
+    let of = |file: &Path| std::fs::File::open(file).unwrap().metadata().unwrap();
+    let outside = of(&other.path().join("logo.png"));
+    assert!(project.may_be(&path, &of(&path)));
+    assert!(!project.may_be(&path, &outside));
+    std::fs::rename(root.join("brand"), root.join("old")).unwrap();
+    std::os::unix::fs::symlink(other.path(), root.join("brand")).unwrap();
+    assert!(!project.may_be(&path, &outside));
 }
 
 #[test]

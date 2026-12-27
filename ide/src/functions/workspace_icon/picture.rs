@@ -1,6 +1,6 @@
 //! Which bytes count as an icon, told by what they are and not by the file's
-//! name: a PNG, a JPEG, a WebP, an ICO or a harmless SVG, and none that is
-//! cut off.
+//! name: a PNG, a JPEG, a WebP, an ICO or a harmless SVG, and none that is cut
+//! off or has no picture in it. Nothing is unpacked.
 
 use std::sync::LazyLock;
 
@@ -75,6 +75,48 @@ fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
+/// Whether the picture itself follows the headers, up to the end's mark.
+fn jpeg_is_whole(bytes: &[u8]) -> bool {
+    let mut at = 2;
+    loop {
+        match (bytes.get(at), bytes.get(at + 1)) {
+            (Some(0xff), Some(0xff)) => at += 1,
+            (Some(0xff), Some(0x01 | 0xd0..=0xd8)) => at += 2,
+            (Some(0xff), Some(0xda)) => return contains(&bytes[at..], b"\xff\xd9"),
+            (Some(0xff), Some(0xd9)) | (None, _) | (_, None) => return false,
+            (Some(0xff), Some(_)) => {
+                let Some([high, low]) = bytes.get(at + 2..at + 4) else {
+                    return false;
+                };
+                at += 2 + usize::from(u16::from_be_bytes([*high, *low]));
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// Whether every part is there up to the end, one with a picture among them.
+fn png_is_whole(bytes: &[u8]) -> bool {
+    let mut at = PNG.len();
+    let mut has_picture = false;
+    loop {
+        let Some(length) = big(bytes, at) else {
+            return false;
+        };
+        let kind = bytes.get(at + 4..at + 8);
+        // Its length, its name and its checksum.
+        at = at.saturating_add(length as usize).saturating_add(12);
+        if at > bytes.len() {
+            return false;
+        }
+        match kind {
+            Some(b"IDAT") => has_picture |= length > 0,
+            Some(b"IEND") => return has_picture,
+            _ => {}
+        }
+    }
+}
+
 fn webp_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let little = |at: usize, count: usize| {
         let part = bytes.get(at..at + count)?.iter().rev();
@@ -108,14 +150,15 @@ const ICO: &[u8] = b"\0\0\x01\0";
 
 fn whole_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(PNG) {
-        let whole = bytes.get(12..16) == Some(&b"IHDR"[..]) && contains(bytes, b"IEND");
+        let whole = bytes.get(12..16) == Some(&b"IHDR"[..]) && png_is_whole(bytes);
         return whole.then_some("image/png");
     }
     if bytes.starts_with(b"\xff\xd8\xff") {
-        return contains(bytes, b"\xff\xd9").then_some("image/jpeg");
+        return jpeg_is_whole(bytes).then_some("image/jpeg");
     }
     if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(&b"WEBP"[..]) {
-        let whole = number(bytes, 4).is_some_and(|size| size + 8 <= bytes.len() as u64);
+        let whole = number(bytes, 4).is_some_and(|size| size + 8 <= bytes.len() as u64)
+            && (contains(&bytes[12..], b"VP8 ") || contains(&bytes[12..], b"VP8L"));
         return whole.then_some("image/webp");
     }
     if bytes.starts_with(ICO) {
@@ -237,13 +280,14 @@ mod tests {
 
     fn png(width: u32, height: u32) -> Vec<u8> {
         let sides = [width.to_be_bytes(), height.to_be_bytes()].concat();
-        [PNG, b"\0\0\0\x0dIHDR", &sides, b" rest IEND"].concat()
+        let parts = b" restsum \0\0\0\x01IDAT.sum \0\0\0\0IENDsum ";
+        [PNG, b"\0\0\0\x0dIHDR", &sides, parts].concat()
     }
 
     fn jpeg(width: u16, height: u16) -> Vec<u8> {
         let sides = [height.to_be_bytes(), width.to_be_bytes()].concat();
         let before = b"\xff\xd8\xff\xe0\0\x04ab\xff\xc4\0\x03c\xff\xff\xc2\0\x0b\x08";
-        [before, &sides[..], b" rest \xff\xd9"].concat()
+        [before, &sides[..], b"\x01abc\xff\xda\0\x02scan\xff\xd9"].concat()
     }
 
     fn webp(kind: &[u8; 4], rest: &[u8]) -> Vec<u8> {
@@ -273,7 +317,7 @@ mod tests {
             (png(64, 32), "image/png", (64, 32)),
             (jpeg(300, 200), "image/jpeg", (300, 200)),
             (
-                webp(b"VP8X", b"\0\0\0\0\x3f\0\0\x1f\0\0"),
+                webp(b"VP8X", b"\0\0\0\0\x3f\0\0\x1f\0\0VP8L"),
                 "image/webp",
                 (64, 32),
             ),
@@ -292,6 +336,14 @@ mod tests {
             assert_eq!(media_type(cut), None, "{media_type_of_it} cut off");
         }
         assert_eq!(media_type(b"\0\0\x01\0\0\0"), None);
+        // Headers and an end, and no picture between them.
+        let sides = b"\0\0\0\x01\0\0\0\x01";
+        let empty = [PNG, b"\0\0\0\x0dIHDR", sides, b" restsum \0\0\0\0IENDsum "].concat();
+        assert_eq!((size(&empty), media_type(&empty)), (Some((1, 1)), None));
+        let empty = b"\xff\xd8\xff\xc0\0\x0b\x08\0\x01\0\x01\x01abc\xff\xd9";
+        assert_eq!((size(empty), media_type(empty)), (Some((1, 1)), None));
+        let empty = webp(b"VP8X", b"\0\0\0\0\x3f\0\0\x1f\0\0");
+        assert_eq!((size(&empty), media_type(&empty)), (Some((64, 32)), None));
         for other in [&b""[..], b"GIF89a", b"icns", b"<html></html>", b"%PDF"] {
             assert_eq!(media_type(other), None);
         }

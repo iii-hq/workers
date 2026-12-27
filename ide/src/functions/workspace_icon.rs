@@ -5,7 +5,7 @@
 //! `.icns`. What counts as an icon is in [`picture`]. An address on the
 //! internet is never asked, and nothing is said about any other file.
 //!
-//! Copyright (c) 2026 T3 Tools Inc. MIT License, see `ade/NOTICE`.
+//! Copyright (c) 2026 T3 Tools Inc. MIT License, see `ide/NOTICE`.
 
 mod picture;
 
@@ -223,7 +223,14 @@ impl IconCache {
         drop(searched);
         let (cache, folder, cfg) = (self.clone(), folder.to_string(), cfg.clone());
         tokio::spawn(async move {
-            let place = cache.places.clone().acquire_owned().await;
+            // Whoever asked has given up by then: with every place taken by a disk
+            // that doesn't answer, no searches pile up behind them.
+            let place = cache.places.clone().acquire_owned();
+            let Ok(place) = tokio::time::timeout(FOLDER_LIMIT, place).await else {
+                lock(&cache.searched).remove(&folder);
+                cache.ended.send_replace(());
+                return;
+            };
             let search = Search {
                 cache,
                 folder,
@@ -287,7 +294,11 @@ fn find_icon(folder: &str, cfg: &ShellConfig, deadline: Instant) -> Result<Optio
         return Ok(None);
     }
     let Ok(root) = canonical_workspace_dir(folder, cfg) else {
-        return Ok(None);
+        // A disk that gives up late says nothing of the folder.
+        return match Instant::now() >= deadline {
+            true => Err(Slow),
+            false => Ok(None),
+        };
     };
     let project = Project {
         root,
@@ -385,6 +396,26 @@ impl Project<'_> {
         Some(path)
     }
 
+    /// Whether what was opened is a file that may be read. A folder on the way
+    /// can have become a link since `path` was looked at.
+    #[cfg(unix)]
+    fn may_be(&self, path: &Path, opened: &std::fs::Metadata) -> bool {
+        use std::os::unix::fs::MetadataExt as _;
+        let Ok(real) = std::fs::canonicalize(path) else {
+            return false;
+        };
+        let now = std::fs::symlink_metadata(&real);
+        real.starts_with(&self.root)
+            && !is_denylisted(&real, self.cfg)
+            && now.is_ok_and(|now| (now.dev(), now.ino()) == (opened.dev(), opened.ino()))
+    }
+
+    /// Windows doesn't tell which file an open one is.
+    #[cfg(not(unix))]
+    fn may_be(&self, _: &Path, _: &std::fs::Metadata) -> bool {
+        true
+    }
+
     /// The first `limit` bytes of an ordinary file inside the project.
     fn read(&self, name: &str, limit: u64) -> Option<(PathBuf, Vec<u8>)> {
         if self.is_over() {
@@ -407,8 +438,15 @@ impl Project<'_> {
             use std::os::unix::fs::OpenOptionsExt as _;
             open.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
         }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            // FILE_FLAG_OPEN_REPARSE_POINT: a link itself, which is no file.
+            open.custom_flags(0x0020_0000);
+        }
         let file = open.open(&path).ok()?;
-        if !file.metadata().ok()?.is_file() {
+        let opened = file.metadata().ok()?;
+        if !opened.is_file() || !self.may_be(&path, &opened) {
             return None;
         }
         let mut bytes = Vec::new();

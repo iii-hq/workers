@@ -1,5 +1,5 @@
 {
-  "about": "Letters a person can give a project's icon, as they are stored. harness/src/projects/letters.rs and ade/web/src/lib/project-monogram.ts both have to agree with it.",
+  "about": "Letters a person can give a project's icon. harness/src/projects/letters.rs and ade/web/src/lib/project-monogram.ts both have to agree with it.",
   "accepted": [
     {
       "text": "A",
@@ -80,6 +80,18 @@
     {
       "text": "\u0e17\u0e33\u0e07",
       "is": "a vowel written as one character"
+    },
+    {
+      "text": "\u00df",
+      "is": "one that is two in capitals"
+    },
+    {
+      "text": "\ufb01",
+      "is": "two that are written as one"
+    },
+    {
+      "text": "w2",
+      "is": "small ones"
     }
   ],
   "refused": [
@@ -150,6 +162,14 @@
     {
       "text": "\u0e33\u0e07",
       "is": "a vowel without its letter"
+    },
+    {
+      "text": "\u00dfA",
+      "is": "three in capitals"
+    },
+    {
+      "text": "\ufb03",
+      "is": "three that are written as one"
     }
   ]
 }
