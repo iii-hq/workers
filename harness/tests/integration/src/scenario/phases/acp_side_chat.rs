@@ -98,13 +98,14 @@ async fn side_chat(
         got.starts_with(&answer("auto", "")),
         "the agent ran the side chat in another mode: {got}"
     );
-    // Its own process: all it knows of the conversation is in this prompt.
-    ensure!(got.contains(&reply), "the agent never got {reply:?}: {got}");
-    // The reply repeats the first message, which has to be there by itself too.
-    let rest = got.replacen(&reply, "", 1);
-    for part in [message, side_message] {
-        ensure!(rest.contains(part), "the agent never got {part:?}: {got}");
-    }
+    // Its own process: all it knows of the conversation is in this prompt. The
+    // reply repeats the first message, which has to be there by itself, before it.
+    let split = got.split_once(&reply);
+    let (first, last) = split.with_context(|| format!("the agent never got {reply:?}: {got}"))?;
+    ensure!(
+        first.contains(message) && last.contains(side_message),
+        "the agent got the messages not at all or out of order: {got}"
+    );
     let after = call("session::messages", entries).await?;
     ensure!(
         entry_ids(&after) == before,
