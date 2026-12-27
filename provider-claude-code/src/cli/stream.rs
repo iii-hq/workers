@@ -161,37 +161,59 @@ impl Worker {
     }
 }
 
-/// Replies that broke off in the middle. When Claude Code asks for one again
-/// by itself, the next try has an id of its own and says it all from the start.
-/// Claude Code keeps only that one (seen on 2.1.358: a line `api_error` between
-/// them, and nothing of the first), so the Chat does, too.
+/// A reply whose stream ended in the middle, as the Chat has it.
+#[derive(Debug)]
+struct Broken {
+    message: String,
+    /// Whether the Chat shows it.
+    shown: Arc<AtomicBool>,
+    /// Its finished blocks.
+    whole: Vec<Value>,
+}
+
+/// Replies that broke off in the middle, for the next one of the same work.
+///
+/// Claude Code asks again by itself, under a new message id. It keeps the
+/// blocks that were finished, with a line each in its transcript, and goes on
+/// after them; of an unfinished one it keeps nothing and says it again (tried
+/// with 2.1.358). So the Chat keeps the same. How it says that it asks again
+/// differs with what broke, and sometimes it does not, so what counts is that
+/// a reply follows with no Stop and no message in between.
 #[derive(Debug, Default)]
 pub struct Cut {
-    /// Those of the last request, with whether the Chat shows them.
-    broken: Vec<(String, Arc<AtomicBool>)>,
-    /// Claude Code said that it asks again.
-    again: bool,
-    /// Those that go as soon as the next try says something.
-    replaced: Vec<(String, Arc<AtomicBool>)>,
+    broken: Vec<Broken>,
+    /// Those that go as soon as the reply after them says something.
+    replaced: Vec<Broken>,
+    /// The last reply with a line in the transcript.
+    written: Option<String>,
 }
 
 impl Cut {
-    fn off(&mut self, message: String, shown: Arc<AtomicBool>) {
-        self.broken.push((message, shown));
-    }
-
-    /// Claude Code writes that a request failed and that it tries again.
-    pub fn asked_again(&mut self) {
-        self.again = true;
-    }
-
-    /// The next reply begins, and what Claude Code wrote before it was read.
-    /// One it did not ask for again stays: cut off by a Stop or a message.
-    pub fn next_reply(&mut self) {
-        let broken = std::mem::take(&mut self.broken);
-        if std::mem::take(&mut self.again) {
-            self.replaced.extend(broken);
+    /// The transcript has a line of the reply `message`.
+    pub fn in_transcript(&mut self, message: &str) {
+        if self.written.as_deref() != Some(message) {
+            self.written = Some(message.to_string());
         }
+    }
+
+    /// The reply `message` begins, and what Claude Code wrote before it was read.
+    pub fn next_reply(&mut self, message: &str) {
+        let (own, before): (Vec<_>, Vec<_>) = std::mem::take(&mut self.broken)
+            .into_iter()
+            .partition(|cut| cut.message == message);
+        self.broken = own;
+        for mut cut in before {
+            if self.written.as_ref() != Some(&cut.message) {
+                cut.whole.clear();
+            }
+            self.replaced.push(cut);
+        }
+    }
+
+    /// A Stop, a message, the end of the work: what broke off stays.
+    pub fn stays(&mut self) {
+        self.broken.clear();
+        self.replaced.clear();
     }
 }
 
@@ -206,20 +228,27 @@ fn says_something(content: &[Value]) -> bool {
 }
 
 impl Worker {
-    /// Takes the tries out of the Chat that `content`, of the reply to the same
-    /// request, replaces. Emptied, an entry shows nothing.
-    pub(crate) async fn replace_cut(&self, id: &str, content: &[Value]) {
+    /// `content` is what the reply `message` says so far: the replies before
+    /// it that broke off keep only their finished blocks. An entry left with
+    /// none shows nothing.
+    pub(crate) async fn replace_cut(&self, id: &str, message: &str, content: &[Value]) {
         if !says_something(content) {
             return;
         }
-        let replaced = self.with(id, |s| std::mem::take(&mut s.cut.replaced));
-        for (message, shown) in replaced.unwrap_or_default() {
-            if !shown.load(Ordering::SeqCst) {
+        let replaced = self.with(id, |s| {
+            let (own, before): (Vec<_>, Vec<_>) = std::mem::take(&mut s.cut.replaced)
+                .into_iter()
+                .partition(|cut| cut.message == message);
+            s.cut.replaced = own;
+            before
+        });
+        for cut in replaced.unwrap_or_default() {
+            if !cut.shown.load(Ordering::SeqCst) {
                 continue;
             }
-            tracing::info!(session = %id, "Claude Code asked again for a reply that broke off: the first try goes");
+            tracing::info!(session = %id, kept = cut.whole.len(), "Claude Code asked again for a reply that broke off: its unfinished end goes");
             let mut payload = json!({
-                "session_id": id, "entry_id": format!("cc_{message}"), "content": [],
+                "session_id": id, "entry_id": format!("cc_{}", cut.message), "content": cut.whole,
                 "stop_reason": "end", "timestamp": now_ms(),
             });
             let origin = self.origin_of(id);
@@ -246,6 +275,8 @@ struct Stream {
     model: Option<String>,
     blocks: Vec<Option<Block>>,
     json: HashMap<usize, String>,
+    /// The blocks that came whole.
+    whole: Vec<usize>,
     stop: Option<String>,
     done: bool,
     aborted: bool,
@@ -256,8 +287,17 @@ impl Stream {
     /// The blocks streamed so far; a call whose arguments are not whole yet
     /// shows their raw tail.
     fn content(&self, ctx: &crate::cli::labels::LabelCtx, last: bool) -> Vec<Value> {
+        self.content_of(ctx, last, |_| true)
+    }
+
+    fn content_of(
+        &self,
+        ctx: &crate::cli::labels::LabelCtx,
+        last: bool,
+        which: impl Fn(usize) -> bool,
+    ) -> Vec<Value> {
         let mut out = Vec::new();
-        for (index, b) in self.blocks.iter().enumerate() {
+        for (index, b) in self.blocks.iter().enumerate().filter(|(i, _)| which(*i)) {
             match b {
                 None => {}
                 Some(Block::Call { id, name, input }) => {
@@ -306,6 +346,7 @@ async fn run_sink(w: Arc<Worker>, id: String, mut rx: mpsc::UnboundedReceiver<Si
         model: None,
         blocks: Vec::new(),
         json: HashMap::new(),
+        whole: Vec::new(),
         stop: None,
         done: false,
         aborted: false,
@@ -373,11 +414,12 @@ fn on_event(w: &Arc<Worker>, id: &str, st: &mut Stream, e: &Value) -> bool {
             });
             let usage = e["message"]["usage"].clone();
             let model = st.model.clone();
+            let message = st.id.clone().unwrap_or_default();
             let (me, sid) = (w.clone(), id.to_string());
             if let Some(chain) = w.with(id, |s| s.chain.clone()) {
                 chain.push(Box::pin(async move {
                     me.catch_up(&sid).await;
-                    me.with(&sid, |s| s.cut.next_reply());
+                    me.with(&sid, |s| s.cut.next_reply(&message));
                     // Claude Code answers with no prompt from the Chat or the terminal: a turn of its own.
                     // A message from another session opens it itself.
                     me.wait_for_peer(&sid).await;
@@ -454,6 +496,10 @@ fn on_event(w: &Arc<Worker>, id: &str, st: &mut Stream, e: &Value) -> bool {
             }
             true
         }
+        Some("content_block_stop") => {
+            st.whole.push(index);
+            false
+        }
         Some("message_delta") => {
             if let Some(stop) = e["delta"]["stop_reason"].as_str() {
                 st.stop = Some(stop.to_string());
@@ -486,8 +532,13 @@ fn flush(w: &Arc<Worker>, id: &str, st: &Stream, ctx: &crate::cli::labels::Label
     };
     let model = st.model.clone().unwrap_or_else(|| "claude".into());
     let appended = st.appended.clone();
-    if last && st.aborted && st.stop.is_none() {
-        w.with(id, |s| s.cut.off(msg_id.clone(), appended.clone()));
+    if last && st.stop.is_none() {
+        let cut = Broken {
+            message: msg_id.clone(),
+            shown: appended.clone(),
+            whole: st.content_of(ctx, true, |index| st.whole.contains(&index)),
+        };
+        w.with(id, |s| s.cut.broken.push(cut));
     }
     let (me, sid) = (w.clone(), id.to_string());
     let Some(chain) = w.with(id, |s| s.chain.clone()) else {
@@ -497,7 +548,7 @@ fn flush(w: &Arc<Worker>, id: &str, st: &Stream, ctx: &crate::cli::labels::Label
         if content.is_empty() && !appended.load(Ordering::SeqCst) {
             return;
         }
-        me.replace_cut(&sid, &content).await;
+        me.replace_cut(&sid, &msg_id, &content).await;
         let entry_id = format!("cc_{msg_id}");
         let origin = me.origin_of(&sid);
         if !appended.swap(true, Ordering::SeqCst) {
@@ -540,51 +591,79 @@ mod tests {
         w.world()
             .sessions
             .insert("s1".into(), Sess::new("s1", "/tmp"));
+        turn(&w);
         w
     }
 
-    /// One reply as the API streams it, `whole` or broken off after `text`.
-    async fn reply(w: &Arc<Worker>, message: &str, text: &str, whole: bool) {
-        let (tx, rx) = mpsc::unbounded_channel();
-        let block = |mut event: Value| {
-            event["index"] = json!(0);
-            SinkMsg::Event(event)
-        };
-        let _ = tx.send(SinkMsg::Event(
-            json!({ "type": "message_start", "message": { "id": message, "model": "m" } }),
-        ));
-        let _ = tx.send(block(
-            json!({ "type": "content_block_start", "content_block": { "type": "text", "text": "" } }),
-        ));
-        let _ = tx.send(block(
-            json!({ "type": "content_block_delta", "delta": { "type": "text_delta", "text": text } }),
-        ));
-        let _ = tx.send(match whole {
-            true => SinkMsg::Event(json!({ "type": "message_stop" })),
-            false => SinkMsg::End(true),
+    /// A turn runs.
+    fn turn(w: &Worker) {
+        w.with("s1", |s| {
+            s.turn = Some(crate::cli::sess::Turn::new("t1", 1))
         });
+    }
+
+    /// How a made-up reply ends.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Ends {
+        Whole,
+        /// The connection drops.
+        Dropped,
+        /// The API sends an error and closes.
+        Error,
+    }
+
+    /// One reply as the API streams it: a block for each of `texts`, the last
+    /// one unfinished unless the reply comes whole.
+    async fn reply(w: &Arc<Worker>, message: &str, texts: &[&str], ends: Ends) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let send = |event: Value| tx.send(SinkMsg::Event(event)).unwrap();
+        send(json!({ "type": "message_start", "message": { "id": message, "model": "m" } }));
+        for (index, text) in texts.iter().enumerate() {
+            send(
+                json!({ "type": "content_block_start", "index": index, "content_block": { "type": "text", "text": "" } }),
+            );
+            send(
+                json!({ "type": "content_block_delta", "index": index, "delta": { "type": "text_delta", "text": text } }),
+            );
+            if ends == Ends::Whole || index + 1 < texts.len() {
+                send(json!({ "type": "content_block_stop", "index": index }));
+            }
+        }
+        if ends == Ends::Whole {
+            send(json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" } }));
+            send(json!({ "type": "message_stop" }));
+        }
+        tx.send(SinkMsg::End(ends == Ends::Dropped)).unwrap();
         run_sink(w.clone(), "s1".into(), rx).await;
         // What was queued is written.
         let chain = w.with("s1", |s| s.chain.clone()).unwrap();
         chain.push(Box::pin(async {})).await.unwrap();
     }
 
-    /// What the Chat shows of `message` in the end.
-    fn shown(w: &Arc<Worker>, message: &str) -> Value {
-        let entry = format!("cc_{message}");
-        let last = tests_support::calls(w)
-            .into_iter()
-            .rfind(|(_, payload)| payload["entry_id"] == entry);
-        let (function, mut payload) = last.expect("it was written");
-        match function.as_str() {
-            "session::append" => payload["message"]["content"].take(),
-            _ => payload["content"].take(),
-        }
+    /// The transcript's line of a block of `message`.
+    async fn line(w: &Arc<Worker>, message: &str, text: &str) {
+        let line = json!({ "type": "assistant", "message": {
+            "id": message, "role": "assistant", "model": "m",
+            "content": [{ "type": "text", "text": text }],
+        } });
+        w.on_assistant("s1", &line).await;
     }
 
-    async fn retries(w: &Arc<Worker>) {
-        let line = json!({ "type": "system", "subtype": "api_error", "level": "error" });
-        w.on_system("s1", &line).await;
+    /// The texts the Chat shows of `message` in the end.
+    fn shown(w: &Arc<Worker>, message: &str) -> Vec<String> {
+        let entry = format!("cc_{message}");
+        let (function, payload) = tests_support::calls(w)
+            .into_iter()
+            .rfind(|(_, payload)| payload["entry_id"] == entry)
+            .expect("it was written");
+        let content = match function.as_str() {
+            "session::append" => &payload["message"]["content"],
+            _ => &payload["content"],
+        };
+        let texts = content.as_array().unwrap().iter();
+        texts
+            .map(|block| block["text"].as_str().unwrap().to_string())
+            .collect()
     }
 
     // Prevents: the beginning of an answer twice in the Chat, once ending in the
@@ -593,39 +672,55 @@ mod tests {
     async fn the_next_try_replaces_a_reply_that_broke_off() {
         let dir = tempfile::tempdir().unwrap();
         let w = worker(dir.path());
-        reply(&w, "m1", "Rye needs", false).await;
-        retries(&w).await;
+        reply(&w, "m1", &["Rye needs"], Ends::Dropped).await;
         // A try that says nothing yet leaves the Chat as it is.
-        reply(&w, "m2", " ", false).await;
-        assert_eq!(shown(&w, "m1")[0]["text"], "Rye needs");
-        retries(&w).await;
-        reply(&w, "m3", "Rye needs a day.", true).await;
-        for gone in ["m1", "m2"] {
-            assert_eq!(shown(&w, gone), json!([]), "{gone}");
-        }
-        assert_eq!(shown(&w, "m3")[0]["text"], "Rye needs a day.");
+        reply(&w, "m2", &[" "], Ends::Error).await;
+        assert_eq!(shown(&w, "m1"), ["Rye needs"]);
+        reply(&w, "m3", &["Rye needs a day."], Ends::Whole).await;
+        assert!(shown(&w, "m1").is_empty());
+        assert!(shown(&w, "m2").is_empty());
+        assert_eq!(shown(&w, "m3"), ["Rye needs a day."]);
+
+        // The next try can come whole, without a stream.
+        reply(&w, "m4", &["Bake"], Ends::Error).await;
+        line(&w, "m5", "Bake it dark.").await;
+        assert!(shown(&w, "m4").is_empty());
+        assert_eq!(shown(&w, "m5"), ["Bake it dark."]);
     }
 
-    // Prevents: half an answer lost after a Stop, or once Claude Code gave up.
+    // Prevents: the part of an answer lost that Claude Code kept and goes on from.
+    #[tokio::test]
+    async fn the_finished_blocks_of_a_reply_that_broke_off_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        reply(&w, "m1", &["Rye needs a day.", "Spelt ne"], Ends::Dropped).await;
+        line(&w, "m1", "Rye needs a day.").await;
+        reply(&w, "m2", &["Spelt needs less."], Ends::Whole).await;
+        assert_eq!(shown(&w, "m1"), ["Rye needs a day."]);
+        assert_eq!(shown(&w, "m2"), ["Spelt needs less."]);
+
+        // Claude Code kept none of them, so the next try says it all.
+        reply(&w, "m3", &["One.", "Tw"], Ends::Dropped).await;
+        reply(&w, "m4", &["One. Two."], Ends::Whole).await;
+        assert!(shown(&w, "m3").is_empty());
+    }
+
+    // Prevents: half an answer lost after a Stop, a message, or Claude Code's last try.
     #[tokio::test]
     async fn a_reply_nobody_asks_for_again_stays() {
         let dir = tempfile::tempdir().unwrap();
         let w = worker(dir.path());
-        reply(&w, "m1", "Rye needs", false).await;
-        reply(&w, "m2", "Spelt, then.", true).await;
-        // A later request that fails says nothing of the first.
-        retries(&w).await;
-        reply(&w, "m3", "Done.", true).await;
-        assert_eq!(shown(&w, "m1")[0]["text"], "Rye needs");
-        assert_eq!(shown(&w, "m2")[0]["text"], "Spelt, then.");
-
-        w.with("s1", |s| {
-            s.turn = Some(crate::cli::sess::Turn::new("t1", 1))
-        });
-        reply(&w, "m4", "Barley", false).await;
-        retries(&w).await;
+        reply(&w, "m1", &["Rye needs"], Ends::Dropped).await;
         w.end_turn("s1", "failed", json!({}), false).await;
-        reply(&w, "m5", "Hello.", true).await;
-        assert_eq!(shown(&w, "m4")[0]["text"], "Barley");
+        turn(&w);
+        reply(&w, "m2", &["Hello."], Ends::Whole).await;
+        assert_eq!(shown(&w, "m1"), ["Rye needs"]);
+
+        reply(&w, "m3", &["Barley"], Ends::Dropped).await;
+        let typed = json!({ "type": "user", "uuid": "u1", "message": { "role": "user", "content": "And oats?" } });
+        w.on_user("s1", &typed).await;
+        turn(&w);
+        reply(&w, "m4", &["Oats too."], Ends::Whole).await;
+        assert_eq!(shown(&w, "m3"), ["Barley"]);
     }
 }

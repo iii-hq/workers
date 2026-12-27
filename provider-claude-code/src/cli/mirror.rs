@@ -333,6 +333,7 @@ impl Worker {
         // Already in the Chat, token by token, from the stream proxy.
         let Some(plan) = self
             .with(id, |s| {
+                s.cut.in_transcript(&msg_id);
                 for (call, function) in calls {
                     s.calls.insert(call, function);
                 }
@@ -365,8 +366,8 @@ impl Worker {
         };
         let (first, retry, entry_id, content) = plan;
         // Claude Code can ask again without a stream.
-        self.with(id, |s| s.cut.next_reply());
-        self.replace_cut(id, &content).await;
+        self.with(id, |s| s.cut.next_reply(&msg_id));
+        self.replace_cut(id, &msg_id, &content).await;
         if first {
             let mut payload = json!({
                 "session_id": id, "entry_id": entry_id,
@@ -470,6 +471,7 @@ impl Worker {
         if text.is_empty() {
             return;
         }
+        self.with(id, |s| s.cut.stays());
         if text.starts_with("[Request interrupted by user") {
             // What Claude Code had queued runs right after this, or never.
             let before = self.with(id, |s| {
@@ -683,12 +685,8 @@ impl Worker {
         }
     }
 
-    pub(crate) async fn on_system(self: &Arc<Self>, id: &str, entry: &Value) {
+    async fn on_system(self: &Arc<Self>, id: &str, entry: &Value) {
         let subtype = entry["subtype"].as_str().unwrap_or_default();
-        if subtype == "api_error" {
-            self.with(id, |s| s.cut.asked_again());
-            return;
-        }
         if subtype == "turn_duration" {
             // What a Stop was owed for ended (`Worker::gate`).
             let stopped = self.with(id, |s| {

@@ -420,7 +420,7 @@ pub struct Sess {
     pub calls: BoundedMap<String, String>,
     /// Model messages the stream proxy wrote; the transcript fills in only what it missed.
     pub streamed: BoundedSet<String>,
-    /// Replies that broke off, and whether Claude Code asks for them again.
+    /// Replies that broke off, until Claude Code asked again (`stream.rs`).
     pub cut: crate::cli::stream::Cut,
     pub chain: Chain,
     /// Question cards waiting for the person, oldest first.

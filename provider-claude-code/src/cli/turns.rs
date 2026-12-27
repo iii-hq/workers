@@ -2037,8 +2037,7 @@ impl Worker {
                     return None;
                 }
                 let turn = s.turn.take()?;
-                // What broke off and was not asked for again stays.
-                s.cut = Default::default();
+                s.cut.stays();
                 dropped =
                     status != "cancelled" && !keep_cards && crate::cli::behind::put_back(s, &turn);
                 s.last_end = Some(LastEnd {
