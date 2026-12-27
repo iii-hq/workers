@@ -25,7 +25,7 @@ use crate::types::*;
 /// The files a fix names, at most; the others are counted.
 const FILES_MAX: usize = 60;
 const CHANGES_MAX: usize = 60;
-const WHAT_MAX: usize = 160;
+const WHAT_MAX: usize = 240;
 const COMMAND_MAX: usize = 200;
 /// How far back a command is looked for: steps of the chat, and calls whose command is read.
 const STEPS: usize = 50;

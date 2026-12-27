@@ -869,8 +869,16 @@ async fn main_change(ctx: &Ctx, id: &str, check: &Check) -> Option<String> {
     let h = ctx.store.read(of_it)?;
     let changes = crate::fix::changes_of(ctx, &h, check, None).await?;
     let what = changes.all.into_iter().next()?.what?;
-    let what = what.trim().trim_end_matches('.');
+    let what = first_sentence(what.trim()).trim_end_matches('.');
     (!what.is_empty()).then(|| what.to_owned())
+}
+
+/// "Closes the bracket. Then says where the list comes from": the first of them. One too short to be a sentence is part of
+/// the next.
+fn first_sentence(text: &str) -> &str {
+    let mut ends = text.match_indices(['.', '!', '?', ';']);
+    let end = ends.find(|(at, _)| *at >= 12 && text[at + 1..].starts_with(char::is_whitespace));
+    end.map_or(text, |(at, _)| &text[..at])
 }
 
 /// What this worker wrote on a pull request, of whichever fix wrote it last.
@@ -1170,6 +1178,22 @@ fn listed(files: &[String]) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_title_is_the_first_sentence_of_what_the_fix_does() {
+        let long = "Closes the bracket that broke the build. Then says where the list comes from.";
+        for (what, title) in [
+            (long, "Closes the bracket that broke the build"),
+            ("Reads v1.2 of the api", "Reads v1.2 of the api"),
+            (
+                "Ex. 3 of the list goes first",
+                "Ex. 3 of the list goes first",
+            ),
+            ("Lê a porta de PORT; o resto fica", "Lê a porta de PORT"),
+        ] {
+            assert_eq!(first_sentence(what), title);
+        }
+    }
 
     fn of(kind: &str, fix: bool) -> Handoff {
         let checkout = json!({
