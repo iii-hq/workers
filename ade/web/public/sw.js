@@ -15,6 +15,10 @@
  * Only content-hashed `assets/` are served cache-first; `icons/` and the
  * manifest keep fixed names across releases, so they are revalidated and
  * the cached copy only answers when the network fails.
+ *
+ * A share from another app (the manifest's `share_target`) is a POST only
+ * this worker can answer: it keeps the share in a cache that outlives
+ * releases and opens the console, which takes it (`src/lib/shared-in.ts`).
  */
 
 const scopeUrl = new URL(self.registration.scope)
@@ -25,6 +29,7 @@ const scopeKey = scopePath.replace(/[^a-z0-9]/gi, '-') || 'root'
 const cachePrefix = `iii-console-shell-${scopeKey}-`
 const cacheName = `${cachePrefix}__SHELL_VERSION__`
 const shellUrl = new URL('./', self.registration.scope).href
+const sharedCacheName = `iii-console-shared-${scopePath}`
 
 function relativePath(url) {
   if (url.origin !== scopeUrl.origin || !url.pathname.startsWith(scopePath)) {
@@ -97,6 +102,32 @@ async function cacheApplicationShell() {
   )
 }
 
+async function keepShare(request) {
+  const form = await request.formData()
+  const text = (name) => {
+    const value = form.get(name)
+    return typeof value === 'string' ? value : ''
+  }
+  const files = form.getAll('files').filter((file) => typeof file !== 'string')
+  const share = { title: text('title'), text: text('text'), url: text('url') }
+  if (files.length === 0 && !share.title && !share.text && !share.url) return
+  const cache = await caches.open(sharedCacheName)
+  const url = `${shellUrl}share/${Date.now()}-${crypto.randomUUID()}`
+  const names = files.map(({ name, type }) => ({ name, type }))
+  try {
+    for (const [index, file] of files.entries()) {
+      await cache.put(`${url}/${index}`, new Response(file))
+    }
+  } catch {
+    // No room for the files: the words still arrive, and say so.
+    for (const index of files.keys()) await cache.delete(`${url}/${index}`)
+    names.length = 0
+    share.text = `${share.text}\n(The shared files did not fit on this device.)`
+  }
+  // Last, so the console never takes half a share.
+  await cache.put(url, new Response(JSON.stringify({ ...share, files: names })))
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(cacheApplicationShell().then(() => self.skipWaiting()))
 })
@@ -120,6 +151,18 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const { request } = event
+  if (
+    request.method === 'POST' &&
+    request.mode === 'navigate' &&
+    relativePath(new URL(request.url)) === 'share'
+  ) {
+    event.respondWith(
+      keepShare(request)
+        .catch((error) => console.error('[iii-pwa] a share was lost', error))
+        .then(() => Response.redirect(shellUrl, 303)),
+    )
+    return
+  }
   if (request.method !== 'GET') return
 
   const url = new URL(request.url)
