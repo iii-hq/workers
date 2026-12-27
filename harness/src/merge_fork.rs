@@ -41,6 +41,9 @@ pub const KIND: &str = "fork-merged";
 /// The most bytes of fork a merge carries: it stays in the source's context
 /// until that is compacted, unlike a hand-off, which opens an empty one.
 const BUDGET: usize = 32_000;
+/// The least of it, whatever the setting says: below its frame's size nothing
+/// of the fork would arrive, and no later merge would bring it.
+const LEAST_BUDGET: usize = 4_000;
 const TAG: &str = "merged_fork";
 const TITLE_CHARS: usize = 200;
 /// How long a merge waits for a chat's lock. Bounded, because an agent's
@@ -222,9 +225,9 @@ fn render(
 async fn added(
     session: &SessionClient,
     fork: &Chat,
-    source: &Chat,
+    source: &str,
 ) -> Result<(Vec<LoadedEntry>, bool), HarnessError> {
-    let notices = session.notices(&source.session_id).await?;
+    let notices = session.notices(source).await?;
     let earlier = merged_through(&notices, &fork.session_id);
     let again = !earlier.is_empty();
     let known: Vec<&str> = earlier
@@ -256,10 +259,7 @@ async fn added(
     let Some(start) = start else {
         return Err(refused(
             "start_unknown",
-            format!(
-                "{} can't take this fork: an older version made it and did not keep where it begins, so nobody can say what is new in it. Send that chat a message with what it should know instead.",
-                source.named()
-            ),
+            "This fork was made before iii kept where a fork begins, so nobody can tell what is new in it. Send the chat it came from a message with what it should know instead.",
             &fork.session_id,
         ));
     };
@@ -389,7 +389,7 @@ pub async fn handle(deps: &Deps, req: MergeForkRequest) -> Result<MergeForkRespo
         .ok_or_else(deleted)?;
     takes_text(deps, &source, &fork).await?;
 
-    let (added, again) = added(&session, &fork, &source).await?;
+    let (added, again) = added(&session, &fork, &source_id).await?;
     let answers = if added.iter().any(has_card) {
         crate::ask_store::answer_texts(deps, id)
             .await
@@ -406,7 +406,11 @@ pub async fn handle(deps: &Deps, req: MergeForkRequest) -> Result<MergeForkRespo
     } else {
         HashMap::new()
     };
-    let budget = deps.cfg().await.handoff_budget_bytes.min(BUDGET);
+    let budget = deps
+        .cfg()
+        .await
+        .handoff_budget_bytes
+        .clamp(LEAST_BUDGET, BUDGET);
     let messages = spoken(&added);
     // A fork of the fork merged into it is news too, with no message of its own.
     let news = messages > 0

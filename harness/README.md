@@ -2732,12 +2732,12 @@ The source gets one `model_notice` entry: `{ kind: "fork-merged", text, fork:
 { session_id, title }, through_entry_id, messages, omitted, timestamp }`. Its
 next turn's model reads `text`, as it does every model notice; no turn starts.
 The text is rendered as `harness::handoff::render` renders it, within
-`handoff_budget_bytes` and never over 32,000 bytes, its frame included, between
-`<merged_fork>` tags that nothing in the fork, its title included, can close or
-open. Unlike a hand-off it takes the newest items first and their texts whole
-(results keep their cap). The first item that no longer fits is cut to the room
-left, those before it are left out, and `omitted` counts both; no later merge
-brings them.
+`handoff_budget_bytes` (a value under 4,000 counts as 4,000) and never over
+32,000 bytes, its frame included, between `<merged_fork>` tags that nothing in
+the fork, its title included, can close or open. Unlike a hand-off it takes the
+newest items first and their texts whole (results keep their cap). The first
+item that no longer fits is cut to the room left, those before it are left out,
+and `omitted` counts both; no later merge brings them.
 
 Only what the fork added is taken: what follows its `fork_point.entry_id`
 (session-manager), or `through_entry_id` of the last merge on the source's

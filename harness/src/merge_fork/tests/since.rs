@@ -69,9 +69,7 @@ async fn a_fork_whose_beginning_is_not_known_is_refused() {
         let mut own = reply("f3", "Made here.");
         own["message"]["timestamp"] = json!(made_at);
         add(&stack, "fork", &[own]);
-        let (reason, message) = refusal(&stack).await;
-        assert_eq!(reason, "start_unknown");
-        assert!(message.contains("Fix login"), "{message}");
+        assert_eq!(refusal(&stack).await.0, "start_unknown");
     }
 }
 
