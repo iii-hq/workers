@@ -219,6 +219,19 @@ impl Data {
             "session::messages" => {
                 Ok(json!({"messages":self.messages.get(session).cloned().unwrap_or_default()}))
             }
+            // As session-manager: the newest page, or the one before an entry.
+            "session::messages-tail" => {
+                let entries = self.messages.get(session).cloned().unwrap_or_default();
+                let before = entries
+                    .iter()
+                    .position(|entry| entry["entry_id"] == p["before_entry_id"]);
+                let end = before.unwrap_or(entries.len());
+                let start = end.saturating_sub(p["limit"].as_u64().unwrap_or(50) as usize);
+                Ok(
+                    json!({"messages": entries[start..end], "has_more": start > 0,
+                    "oldest_entry_id": entries[start..end].first().map(|e| &e["entry_id"])}),
+                )
+            }
             "session::get-message" => Ok(self
                 .messages
                 .get(session)
@@ -1222,7 +1235,76 @@ async fn a_hook_stops_a_model_switch_in_a_copy() {
     .await
     .expect("the hook hears of the copy's switch");
     assert_eq!(told["session_id"], "copy");
+    assert_eq!(told["switch"]["from"]["model"], model.as_str());
     assert_eq!(told["switch"]["to"]["model"], "another-model");
+}
+
+/// Prevents: a copy judged by anything but the reply it ends with: by what the
+/// original did since, by a reply that failed before a provider was picked, or
+/// by the reply of the turn that starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_goes_on_from_the_model_of_its_own_last_reply() {
+    let refusal = json!({"decision": "deny", "reason": "This chat stays local."});
+    let stack = Stack::with_hook(&[crate::hooks::HookPoint::PreModelSwitch], refusal).await;
+    // The original runs on "m" now; that of "orphan" was deleted.
+    stack.reset("s", TurnStatus::Completed).await;
+    let entry = |id: &str, provider: &str, model: &str| {
+        let reply = crate::types::message::empty_assistant(provider, model);
+        json!({"entry_id": id, "message": AgentMessage::Assistant(reply)})
+    };
+    let asked = |id: String| json!({"entry_id": id, "message": {"role": "user", "content": [], "timestamp": 1}});
+    let mut long = vec![entry("e_1", "p", "local")];
+    long.extend((0..45).map(|n| asked(format!("e_u{n}"))));
+    long.push(entry("e_2", "", "elsewhere"));
+    {
+        let mut data = stack.data.lock().unwrap();
+        for copy in ["long", "unanswered"] {
+            data.forked_from.insert(copy.into(), "s".into());
+        }
+        data.forked_from.insert("orphan".into(), "deleted".into());
+        data.messages.insert("long".into(), long);
+        let question = vec![asked("e_1".into())];
+        data.messages.insert("unanswered".into(), question);
+        let reply = vec![entry("e_1", "p", "local")];
+        data.messages.insert("orphan".into(), reply);
+    }
+    let send = |id: &str, model: &str| {
+        let send = json!({"session_id": id, "message": "go on", "model": model,
+            "provider": "p"});
+        handle(&stack.deps, serde_json::from_value(send).unwrap())
+    };
+    for id in ["long", "orphan"] {
+        let error = send(id, "another-model").await.unwrap_err();
+        let code = error.rejected_code();
+        assert_eq!(code.as_deref(), Some("model_switch_refused"), "{id}");
+        let calls = stack.data.lock().unwrap().calls.clone();
+        let asked = calls.iter().rfind(|(f, _)| f == "test::hook").unwrap();
+        assert_eq!(asked.1["session_id"], id);
+        assert_eq!(asked.1["switch"]["from"]["model"], "local");
+        let appended = |(f, p): &(String, Value)| f == "session::append" && p["session_id"] == id;
+        assert!(!calls.iter().any(appended), "{id}: nothing was stored");
+        send(id, "local").await.unwrap();
+    }
+    // Nobody answered in this one yet: any model may.
+    send("unanswered", "another-model").await.unwrap();
+
+    // The turn's own reply, there before the hook is told, is not the last one.
+    let session = stack.deps.session().await;
+    let own = entry("e_t_new_0_assistant", "p", "another-model");
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.messages.get_mut("orphan").unwrap().push(own);
+    }
+    let last = async |but| {
+        session
+            .last_reply_model("orphan", but)
+            .await
+            .unwrap()
+            .unwrap()
+            .0
+    };
+    assert_eq!(last(Some("t_new")).await, "local");
+    assert_eq!(last(None).await, "another-model");
 }
 
 /// Another task for a conversation can change its model too, without naming it

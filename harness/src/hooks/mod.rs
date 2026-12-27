@@ -194,6 +194,14 @@ impl ModelRef {
             _ => Self { model, provider },
         }
     }
+
+    /// The switch from this model to the one `to` names, if it is another. The
+    /// same model with a provider named on one side only is one: the router
+    /// may have picked another provider.
+    pub(crate) fn switch_to(self, to: &crate::types::turn::TurnOptions) -> Option<ModelSwitch> {
+        let to = Self::of(to);
+        (self != to).then_some(ModelSwitch { from: self, to })
+    }
 }
 
 /// The model a conversation leaves and the one it takes.
@@ -205,14 +213,11 @@ pub struct ModelSwitch {
 
 impl ModelSwitch {
     /// The switch from one turn's options to the next one's, if there is one.
-    /// The same model with a provider named on one side only is one: the
-    /// router may have picked another provider.
     pub(crate) fn between(
         from: &crate::types::turn::TurnOptions,
         to: &crate::types::turn::TurnOptions,
     ) -> Option<Self> {
-        let (from, to) = (ModelRef::of(from), ModelRef::of(to));
-        (from != to).then_some(Self { from, to })
+        ModelRef::of(from).switch_to(to)
     }
 }
 
