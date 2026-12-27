@@ -995,7 +995,12 @@ export function MessageList({
    * cross rows mounting above it, each one correcting the offset and cancelling
    * the glide.
    */
-  const landingRowRef = useRef<HTMLElement | null>(null)
+  const landingRef = useRef<{
+    node: HTMLElement
+    until: number
+    /** An older page is on its way: it lands above the row. */
+    pageComes: boolean
+  } | null>(null)
   const scrollRowToCenter = useCallback(
     (container: HTMLElement, node: HTMLElement, settling = false) => {
       const containerRect = container.getBoundingClientRect()
@@ -1015,22 +1020,25 @@ export function MessageList({
         target < container.scrollTop ||
         target - container.scrollTop > container.clientHeight * 2
       if (!jump) {
+        landingRef.current = null
         container.scrollTo({ top: target, behavior: 'smooth' })
-      } else if (writeScrollTop(container, target) && !settling) {
-        landingRowRef.current = node
+        return
+      }
+      const from = container.scrollTop
+      writeScrollTop(container, target)
+      const landing = settling ? landingRef.current : null
+      if (!landing) {
+        landingRef.current = {
+          node,
+          until: performance.now() + JUMP_LANDING_MS,
+          pageComes: false,
+        }
+      } else if (Math.abs(container.scrollTop - from) >= 1) {
+        landing.until = performance.now() + JUMP_LANDING_MS
       }
     },
     [writeScrollTop],
   )
-  // The rows around a jump mount in the next commit, and a tall one above the
-  // target pushes it down without counting as above the viewport.
-  useLayoutEffect(() => {
-    const node = landingRowRef.current
-    const container = containerRef.current
-    landingRowRef.current = null
-    if (node && container) scrollRowToCenter(container, node, true)
-  })
-
   /**
    * One retargetable animation follows the live tail. ResizeObserver callbacks
    * only ask for this loop; they never create competing smooth-scroll jobs.
@@ -1400,6 +1408,26 @@ export function MessageList({
     }
     recordScrollMetrics(container)
   }, [rawMessages, recordScrollMetrics, writeScrollTop])
+  // The rows around a jump mount in the next commits, each with a guess for its
+  // height until then, and one in view above the target moves it. So the row is
+  // held where it landed until nothing moved it for a moment, or the reader
+  // scrolls (`handleScroll`). After the restoration above: a page that lands in
+  // the same commit would push the row away once more.
+  useLayoutEffect(() => {
+    const landing = landingRef.current
+    const container = containerRef.current
+    if (!landing || !container) return
+    if (
+      tailStateRef.current !== 'paused' ||
+      !landing.node.isConnected ||
+      (performance.now() > landing.until && !landing.pageComes)
+    ) {
+      landingRef.current = null
+      return
+    }
+    scrollRowToCenter(container, landing.node, true)
+    landing.pageComes = loadingOlder
+  })
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return
     const container = containerRef.current
@@ -1428,6 +1456,10 @@ export function MessageList({
     (event: UIEvent<HTMLElement>) => {
       const container = event.currentTarget
       const currentScrollTop = container.scrollTop
+      // Every write of ours is recorded: this one is the reader's.
+      if (currentScrollTop !== lastScrollTopRef.current) {
+        landingRef.current = null
+      }
       const nextState = tailStateAfterScroll(
         tailStateRef.current,
         lastScrollTopRef.current,

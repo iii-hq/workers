@@ -117,8 +117,11 @@ async function menu(own: string | null) {
 
 it('leads back to the main window, with this chat in front', async () => {
   const rows = await menu('s_1')
-  expect(rows.map((row) => row.textContent)).toEqual(['Return to main window'])
-  await act(async () => rows[0].click())
+  expect(rows.map((row) => row.textContent)).toEqual([
+    'Copy link',
+    'Return to main window',
+  ])
+  await act(async () => rows[1].click())
   expect(mocks.become).toHaveBeenCalledWith('#/', { kind: 'chat', id: 's_1' })
 })
 

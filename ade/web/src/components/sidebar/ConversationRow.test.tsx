@@ -435,7 +435,12 @@ describe('ConversationRow menu', () => {
     const onTogglePin = vi.fn()
     mount({ onRemove, onTogglePin, onSelect: vi.fn(), pinned: true })
     open()
-    expect(items()).toEqual(['Conversation details', 'Unpin', 'Delete'])
+    expect(items()).toEqual([
+      'Conversation details',
+      'Copy link',
+      'Unpin',
+      'Delete',
+    ])
     const del = [
       ...document.querySelectorAll<HTMLElement>(
         '[data-slot="dropdown-menu-item"]',
