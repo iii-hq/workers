@@ -107,6 +107,8 @@ pub struct Named {
     /// name without its provider can't be told now: no provider that can write
     /// has it, or the router doesn't answer.
     pub chosen: Option<String>,
+    /// One is chosen for all texts, also when it can't be told which.
+    pub is_chosen: bool,
 }
 
 pub async fn named_models(router: &impl Router, config: &WritingConfig) -> Named {
@@ -116,17 +118,13 @@ pub async fn named_models(router: &impl Router, config: &WritingConfig) -> Named
         let found = candidates(chosen, order, &providers, &models);
         found.first().map(ToString::to_string)
     };
+    // As `WritingConfig::rules` reads it before a text is written.
+    let saved = config.model.as_deref().map(str::trim);
+    let saved = saved.filter(|model| !model.is_empty());
     Named {
         automatic: first(None, &config.fallback_models),
-        // As `WritingConfig::rules` reads it before a text is written.
-        chosen: first(
-            config
-                .model
-                .as_deref()
-                .map(str::trim)
-                .filter(|m| !m.is_empty()),
-            &[],
-        ),
+        chosen: first(saved, &[]),
+        is_chosen: saved.is_some(),
     }
 }
 

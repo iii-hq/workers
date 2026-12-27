@@ -217,8 +217,12 @@ pub struct KindsResponse {
     pub automatic_model: Option<String>,
     /// The model the person chose for all texts, as `provider::model`, also when
     /// they saved a shorter name: then the first provider that has it and can
-    /// write now. `null` when none is chosen, or when that can't be told now.
+    /// write now. `null` when none is chosen, or when that can't be told now:
+    /// `model_chosen` says which.
     pub chosen_model: Option<String>,
+    /// Whether the person chose a model for all texts, also when it can't be told
+    /// now which one. A worker that follows the choice asks nobody else then.
+    pub model_chosen: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -287,6 +291,7 @@ pub fn list(listed: Listed, config: &WritingConfig, models: Named) -> KindsRespo
         complete: listed.complete,
         automatic_model: models.automatic,
         chosen_model: models.chosen,
+        model_chosen: models.is_chosen,
     }
 }
 

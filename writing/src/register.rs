@@ -31,7 +31,8 @@ writing_kind is invalid. Can take up to 105 seconds.";
 pub const KINDS_ID: &str = "writing::kinds";
 const KINDS_DESC: &str = "List the kinds of text writing::draft knows: those of the running \
 workers, and those that only have saved settings (running: false). Also names the model the \
-person chose, and the one that writes while none is chosen. refused names the writing_kind declarations that don't count, and \
+person chose (model_chosen: true and chosen_model: null means that it can't be told now which), \
+and the one that writes while none is chosen. refused names the writing_kind declarations that don't count, and \
 why. complete: false means that the engine didn't answer and the list may be old.";
 
 pub fn register(iii: &Arc<IIIClient>, config: SharedConfig) {

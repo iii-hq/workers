@@ -183,10 +183,12 @@ fn a_running_kind_is_listed_with_what_its_worker_says() {
     let models = Named {
         automatic: Some("a::tiny".into()),
         chosen: Some("a::own".into()),
+        is_chosen: true,
     };
     let listed = list(listed, &config, models);
     assert_eq!(listed.automatic_model.as_deref(), Some("a::tiny"));
     assert_eq!(listed.chosen_model.as_deref(), Some("a::own"));
+    assert!(listed.model_chosen);
     assert_eq!(
         serde_json::to_value(&listed.kinds[1]).unwrap(),
         json!({ "id": "commit", "label": "Commit message", "worker": "a", "running": true,
@@ -234,6 +236,9 @@ async fn the_chosen_model_is_written_out() {
         let config = WritingConfig::from_json(&json!({ "model": saved })).unwrap();
         let named = named_models(&Fake::new([]), &config).await;
         assert_eq!(named.chosen.as_deref(), chosen, "{saved}");
+        // "none" is saved and nobody has it: chosen all the same.
+        let is_blank = saved.as_str().is_none_or(|model| model.trim().is_empty());
+        assert_eq!(named.is_chosen, !is_blank, "{saved}");
         assert!(named.automatic.is_some(), "{saved}");
     }
     // Without the router's lists only a name with its provider can be told.
@@ -243,5 +248,8 @@ async fn the_chosen_model_is_written_out() {
         let config = WritingConfig::from_json(&json!({ "model": saved })).unwrap();
         let named = named_models(&router, &config).await;
         assert_eq!(named.chosen.as_deref(), chosen, "{saved}");
+        assert!(named.is_chosen, "{saved}");
     }
+    let none = named_models(&router, &WritingConfig::default()).await;
+    assert!(!none.is_chosen);
 }
