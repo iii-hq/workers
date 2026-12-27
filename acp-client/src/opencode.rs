@@ -35,6 +35,26 @@ const LOOKS: &[&str] = &[
     "plan_exit",
 ];
 
+/// What acts, in a session OpenCode 1 opens beside the chat's: a sub-agent's,
+/// or that of a command such as `/review`, which the chat's own agent runs in.
+/// Its questions reach nobody and the turn waits for good, so there these are
+/// refused.
+const ACTS: &[&str] = &[
+    "edit",
+    "bash",
+    "webfetch",
+    "websearch",
+    "codesearch",
+    "doom_loop",
+];
+
+/// From this version 1 on the list has what plugins change too.
+const LISTS_ALL: u32 = 15;
+
+/// What one variable of a process may hold: Linux takes 128 KiB, Windows
+/// 32,767 characters.
+const MOST: usize = if cfg!(windows) { 30_000 } else { 120 * 1024 };
+
 /// The same in OpenCode 2. A script of `execute` asks for each file, command
 /// and address it uses.
 const LOOKS_2: &[&str] = &[
@@ -83,14 +103,29 @@ pub(crate) async fn settings(
     spec: &SpawnSpec<'_>,
     version: Option<&str>,
 ) -> Result<String, String> {
-    let second = second_generation(version);
+    if matches!(generation(version), Some((1, minor)) if minor < LISTS_ALL) {
+        return Err(format!(
+            "this version doesn't tell all its rules, 1.{LISTS_ALL} or a later one does"
+        ));
+    }
     let mut env = process::env_of(spec);
-    let agents = list(spec, &env, second).await?;
+    // The version is from when it last ran: it may be another by now.
+    let told = generation(version).is_some_and(|(major, _)| major >= 2);
+    let (second, agents) = match list(spec, &env, told).await {
+        Ok(agents) => (told, agents),
+        Err(why) => match list(spec, &env, !told).await {
+            Ok(agents) => (!told, agents),
+            Err(_) => return Err(why),
+        },
+    };
     let given: Vec<Agent> = agents.iter().map(|agent| agent.asking(&agents)).collect();
     let settings = match second {
         true => settings_2(&given),
         false => settings_1(&given)?,
     };
+    if settings.len() > MOST {
+        return Err("the rules of all its agents and skills are too many to hand over".into());
+    }
     env.push((SETTINGS.to_string(), settings.clone()));
     in_force(&list(spec, &env, second).await?, &given)?;
     Ok(settings)
@@ -136,7 +171,12 @@ fn in_force(now: &[Agent], given: &[Agent]) -> Result<(), String> {
             false => agent.rules.windows(rules.len()).rposition(|w| w == rules),
         };
         let after = at.map(|at| &agent.rules[at + rules.len()..]);
-        let looks = |rule: &Rule| rule.action != Effect::Allow || agent.looks(rule);
+        let looks = |rule: &Rule| match rule.action {
+            Effect::Deny => true,
+            Effect::Ask => !agent.is("subagent"),
+            // `task` for an agent we refused as a sub-agent.
+            Effect::Allow => tool(rule) != "task" && agent.looks(rule),
+        };
         if !after.is_some_and(|after| after.iter().all(looks)) {
             return Err(format!(
                 "settings of yours or your organisation's allow more to its agent {}",
@@ -147,12 +187,11 @@ fn in_force(now: &[Agent], given: &[Agent]) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether OpenCode's version is 2 or later; one that is not known counts as
-/// the first.
-fn second_generation(version: Option<&str>) -> bool {
-    let digits = version.unwrap_or_default().trim_start_matches('v');
-    let major = digits.split('.').next().unwrap_or_default();
-    major.parse::<u32>().is_ok_and(|major| major >= 2)
+/// The first two numbers of OpenCode's version.
+fn generation(version: Option<&str>) -> Option<(u32, u32)> {
+    let mut parts = version?.trim_start_matches('v').split('.');
+    let mut next = || parts.next()?.parse().ok();
+    Some((next()?, next()?))
 }
 
 /// One of OpenCode's agents.
@@ -167,9 +206,9 @@ struct Agent {
 
 impl Agent {
     /// It with what its rules allow asked about, but for looking. In OpenCode 1
-    /// the questions of a sub-agent reach nobody and it waits forever: what it
-    /// would ask is refused, and an agent of either kind, which has to ask as
-    /// the chat's own, does not run as a sub-agent of `others`.
+    /// the questions of a sub-agent reach nobody (see [`ACTS`]): what it would
+    /// ask is refused, and an agent that has to ask as the chat's own does not
+    /// run as a sub-agent of `others`.
     fn asking(&self, others: &[Agent]) -> Agent {
         let nobody_answers = self.is("subagent");
         let ask = match nobody_answers {
@@ -197,8 +236,8 @@ impl Agent {
                 }));
             }
         }
-        let either = others.iter().filter(|other| other.is("all"));
-        rules.extend(either.map(|other| Rule {
+        let asks = |other: &&Agent| other.mode.is_some() && !other.is("subagent");
+        rules.extend(others.iter().filter(asks).map(|other| Rule {
             permission: "task".into(),
             pattern: other.name.clone(),
             action: Effect::Deny,
@@ -339,7 +378,9 @@ fn settings_1(agents: &[Agent]) -> Result<String, String> {
         };
         kind.push((agent.name.clone(), permission));
     }
+    let acts = json!({"primary_tools": ACTS}).to_string();
     Ok(object([
+        ("experimental".to_string(), acts),
         ("mode".to_string(), object(modes)),
         ("agent".to_string(), object(others)),
     ]))
@@ -544,6 +585,7 @@ mod tests {
         assert_eq!(decided(&rules(2), "bash", "ls"), Ask);
         assert_eq!(decided(&rules(0), "task", "explore"), Allow);
         assert_eq!(decided(&rules(0), "task", "mine"), Deny);
+        assert_eq!(decided(&rules(0), "task", "build"), Deny);
     }
 
     #[test]
@@ -634,6 +676,7 @@ mod tests {
         for (mode, kind) in [("primary", "mode"), ("subagent", "agent")] {
             let first = settings_1(&given(Some(mode))).unwrap();
             let first: Value = serde_json::from_str(&first).unwrap();
+            assert_eq!(first["experimental"]["primary_tools"][1], "bash");
             let rules = &first[kind]["say \"hi\""]["permission"];
             assert_eq!(rules["read *"], json!({"*": "allow"}));
         }
@@ -646,14 +689,13 @@ mod tests {
 
     #[test]
     fn the_generation_is_told_by_its_version() {
-        for (version, second) in [
-            (Some("1.3.15"), false),
-            (Some("2.4.0"), true),
-            (Some("v2.0.0-beta.1"), true),
-            (Some("local"), false),
-            (None, false),
+        for (version, wanted) in [
+            (Some("1.19.6"), Some((1, 19))),
+            (Some("v2.0.0-beta.1"), Some((2, 0))),
+            (Some("local"), None),
+            (None, None),
         ] {
-            assert_eq!(second_generation(version), second, "{version:?}");
+            assert_eq!(generation(version), wanted, "{version:?}");
         }
     }
 
