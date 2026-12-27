@@ -1334,12 +1334,13 @@ stays in the sub-agent's chat. Its report to the parent carries the message afte
 the final reply. Whoever calls the function over the engine names `session_id`
 itself. A session in which no turn runs is refused, in any harness.
 
-Every turn whose policy allows the function gets it as a tool of its own, in both
-exposure modes. Its calls take the ordinary path: `on-pre-call` hooks see them,
+Every turn whose policy permits the function, in `allow` or in `ask`, gets it as a
+tool of its own, in both exposure modes. Its calls take the ordinary path: `on-pre-call` hooks see them,
 and an approval gate with no rule for `harness::message` holds each one for the
 person. A held call never expires. A deployment that wants messages to show at
 once allows it by that id. The turns `kanban` and `cron` start in chats of their
-own deny the function, since nobody is there to release the call.
+own deny the function, since nobody is there to release the call, and so do the fixes
+`iii-cloud` sends its agent on.
 
 ## Execution list (`harness::todo`)
 

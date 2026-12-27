@@ -216,15 +216,16 @@ fn items(
     limits: Limits,
 ) -> Vec<Item> {
     // The whole path: a sub-agent card's result can land after the next person message.
-    let results: HashMap<&str, &FunctionResultMessage> = entries
-        .iter()
-        .filter_map(|entry| match &entry.message {
-            Some(AgentMessage::FunctionResult(result)) => {
-                Some((result.function_call_id.as_str(), result))
-            }
-            _ => None,
-        })
-        .collect();
+    // By turn and id, as a provider can keep an id unique only within a turn; by
+    // the id alone for a result of a turn that is not the call's.
+    let mut results: HashMap<(Option<&str>, &str), &FunctionResultMessage> = HashMap::new();
+    for entry in entries {
+        if let Some(AgentMessage::FunctionResult(result)) = &entry.message {
+            let call_id = result.function_call_id.as_str();
+            results.insert((None, call_id), result);
+            results.insert((origin(entry, "turn_id"), call_id), result);
+        }
+    }
     // A message sent with `harness::message` is stored after the whole reply
     // that made the call; it is told at the call, before a question about it.
     let sent: HashMap<(&str, &str), &LoadedEntry> = entries
@@ -289,9 +290,9 @@ fn items(
                     else {
                         continue;
                     };
-                    let result = results.get(call_id.as_str()).copied();
-                    let shown = origin(entry, "turn_id")
-                        .and_then(|turn| sent.get(&(turn, call_id.as_str())));
+                    let turn = origin(entry, "turn_id");
+                    let own_result = results.get(&(turn, call_id.as_str())).copied();
+                    let shown = turn.and_then(|turn| sent.get(&(turn, call_id.as_str())));
                     if let Some(LoadedEntry {
                         entry_id,
                         message: Some(AgentMessage::Assistant(shown)),
@@ -303,13 +304,14 @@ fn items(
                         told.insert(entry_id);
                         continue;
                     }
-                    // The same text again: told where it was first sent. A
-                    // result alone can answer another turn's call of the same id.
+                    // The same text again: told where it was first sent.
                     if message::is_call(function_id, arguments)
-                        && result.is_some_and(message::is_shown)
+                        && own_result.is_some_and(message::is_shown)
                     {
                         continue;
                     }
+                    let result =
+                        own_result.or_else(|| results.get(&(None, call_id.as_str())).copied());
                     let text = if function_id == ASK_FUNCTION {
                         card(provider, id, call_id, arguments, answers, limits)
                     } else {

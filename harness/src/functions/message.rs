@@ -24,6 +24,7 @@ use crate::policy::{CompiledPolicy, is_agent_call_name};
 use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, FunctionResultMessage};
 use crate::types::model::AgentFunction;
+use crate::types::turn::TurnRecord;
 
 pub const ID: &str = "harness::message";
 pub const MAX_CHARS: usize = 4000;
@@ -54,10 +55,10 @@ pub struct MessageResponse {
     pub note: String,
 }
 
-/// The tool a turn is offered in every exposure mode, or `None` when its
-/// policy does not allow the function.
+/// The tool a turn is offered in every exposure mode, also where the person has
+/// to say yes to each call, or `None` when its policy refuses the function.
 pub fn tool(policy: &CompiledPolicy) -> Option<AgentFunction> {
-    policy.allows(ID).then(|| AgentFunction {
+    policy.offers(ID).then(|| AgentFunction {
         name: ID.to_string(),
         description: DESC.to_string(),
         parameters: json!({
@@ -197,6 +198,14 @@ pub fn is_shown(result: &FunctionResultMessage) -> bool {
     result.function_id == ID && !result.is_error
 }
 
+/// Whether `turn`, an iii turn, called this function. A checkpoint a restart
+/// rebuilt without its function may have been such a call.
+pub fn called_in(turn: &TurnRecord) -> bool {
+    turn.calls
+        .values()
+        .any(|call| call.function_id.as_deref().is_none_or(|id| id == ID))
+}
+
 /// The messages `turn_id` sent among `entries`, oldest first.
 pub fn sent_by(entries: &[LoadedEntry], turn_id: &str) -> Vec<String> {
     entries
@@ -216,8 +225,8 @@ pub fn sent_by(entries: &[LoadedEntry], turn_id: &str) -> Vec<String> {
         .collect()
 }
 
-/// [`sent_by`] over the stored chat. Lists the chat without its text first:
-/// most turns send nothing.
+/// [`sent_by`] over the stored chat, for a turn that [`called_in`] says may have
+/// sent something. Lists the chat without its text first.
 pub async fn sent_in_turn(
     session: &SessionClient,
     session_id: &str,

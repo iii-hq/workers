@@ -5453,6 +5453,14 @@ fn a_fix_turn_cannot_call_the_functions_only_the_person_uses() {
     }
 }
 
+/// Prevents: a fix that goes on by itself held by the approval gate until the person comes, for a message.
+#[test]
+fn a_fix_turn_never_waits_to_show_a_message() {
+    let policy = iii_cloud::handoff::function_policy(Intent::Fix);
+    let deny = policy["deny"].as_array().unwrap();
+    assert!(deny.contains(&json!("harness::message")), "{policy}");
+}
+
 #[tokio::test]
 async fn a_question_after_a_fix_reads_only_and_the_worker_changes_nothing_until_the_person_says_go_on()
  {

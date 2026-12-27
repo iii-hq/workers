@@ -1208,8 +1208,8 @@ async fn generate_step(
     // copy: set-description while the policy allows it and the Chat setting
     // `descriptions.agent_writes` is on (chat-projects §1.2.3), the todo tool
     // to every turn that may call something and does not deny it. So is
-    // `harness::message`, while the policy allows it; its calls take the
-    // ordinary path, hooks included.
+    // `harness::message`, while the policy permits it, asking first or not; its
+    // calls take the ordinary path, hooks included.
     let set_description = description_tool(&policy, cfg.descriptions.agent_writes);
     let todo = todo_tool(&policy);
     let message = crate::functions::message::tool(&policy);

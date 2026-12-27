@@ -2,6 +2,9 @@ import { isErrorOutput } from '@/components/function-call/FunctionCallCard'
 import { SEND_MESSAGE_ID } from '@/lib/sessions/entry-mapper'
 import type { FunctionCallMessage, Message } from '@/types/chat'
 
+/** The tool with which another harness's agent calls any function by its id. */
+const GENERAL_TOOL = 'iii_call'
+
 interface CallInput {
   function?: unknown
   message?: unknown
@@ -23,14 +26,14 @@ function toolText(call: FunctionCallMessage): unknown {
 }
 
 /**
- * Whether `call` is another harness's `harness::message` call whose arguments
- * a page of history left out: it is known by its name, but not by its text.
+ * Whether `call` is another harness's call of `tool` whose arguments a page of
+ * history left out: only its name is known.
  */
-function isTextless(call: FunctionCallMessage): boolean {
+function isElided(call: FunctionCallMessage, tool: string): boolean {
   return (
     call.unloaded === true &&
     call.input === undefined &&
-    call.functionId.endsWith(`::${SEND_MESSAGE_ID}`)
+    call.functionId.endsWith(`::${tool}`)
   )
 }
 
@@ -45,7 +48,8 @@ function isTextless(call: FunctionCallMessage): boolean {
  * that the call still waits: there, only its text on show tells. Where a page
  * of history left the texts out, a turn's calls and messages pair by their
  * order, and only when there are as many of one as of the other: with a call
- * that sent nothing, nobody can tell which one it was.
+ * that sent nothing, nobody can tell which one it was. Nor can they in a turn
+ * with a call that may have sent one through a general tool.
  */
 export function withSentInPlace(messages: Message[]): Message[] {
   if (!messages.some((m) => m.role === 'assistant' && m.sent)) return messages
@@ -55,8 +59,10 @@ export function withSentInPlace(messages: Message[]): Message[] {
   // Of the turn being read: calls without their text, messages without a call.
   let textless: number[] = []
   let unpaired: number[] = []
+  let unnamed = false
   const pairByOrder = () => {
     if (
+      !unnamed &&
       textless.length === unpaired.length &&
       textless.every((at, i) => at < unpaired[i])
     ) {
@@ -67,6 +73,7 @@ export function withSentInPlace(messages: Message[]): Message[] {
     }
     textless = []
     unpaired = []
+    unnamed = false
   }
   for (const m of messages) {
     if (m.role === 'user') pairByOrder()
@@ -90,7 +97,8 @@ export function withSentInPlace(messages: Message[]): Message[] {
       !m.failed &&
       !isErrorOutput(m.output)
     ) {
-      if (isTextless(m)) textless.push(out.length)
+      if (isElided(m, GENERAL_TOOL)) unnamed = true
+      if (isElided(m, SEND_MESSAGE_ID)) textless.push(out.length)
       else if (m.functionId === SEND_MESSAGE_ID || toolText(m) !== undefined)
         calls.unshift({ at: out.length, call: m })
     }

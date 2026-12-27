@@ -718,3 +718,35 @@ fn a_message_hides_no_other_call_that_had_its_id() {
     assert!(!text.contains("[call kimi] e6"), "{text}");
     assert!(!text.contains("[call kimi] e7"), "{text}");
 }
+
+// Prevents: a message the person refused missing from the hand-off, or told as
+// shown, because a later turn's message came with the same call id.
+#[test]
+fn a_refused_message_stays_when_a_later_turn_reuses_its_id() {
+    let id = crate::functions::message::ID;
+    let of = |mut entry: LoadedEntry, turn: &str| {
+        entry.origin = Some(json!({ "turn_id": turn }));
+        entry
+    };
+    let call = |entry_id: &str, message: &str| {
+        assistant(
+            entry_id,
+            "kimi",
+            json!([{"type": "function_call", "id": "c1", "function_id": id, "arguments": {"message": message}}]),
+        )
+    };
+    let entries = [
+        of(call("e1", "first draft"), "t_1"),
+        of(result("e2", "c1", id, "denied by the person", true), "t_1"),
+        of(call("e3", "second draft"), "t_2"),
+        of(result("e4", "c1", id, "shown", false), "t_2"),
+    ];
+    let text = text(&entries, "end", &HashMap::new());
+    assert!(text.contains("[call kimi] e1"), "{text}");
+    assert!(text.contains("first draft"), "{text}");
+    assert!(
+        text.contains("result (error):\ndenied by the person"),
+        "{text}"
+    );
+    assert!(!text.contains("[call kimi] e3"), "{text}");
+}

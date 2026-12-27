@@ -33,7 +33,7 @@ fn policy(allow: &[&str], deny: &[&str]) -> CompiledPolicy {
     CompiledPolicy::from(Some(&FunctionPolicy {
         allow: allow.iter().map(|s| s.to_string()).collect(),
         deny: deny.iter().map(|s| s.to_string()).collect(),
-        expose: Default::default(),
+        ..Default::default()
     }))
 }
 
@@ -57,13 +57,45 @@ fn the_same_text_in_one_turn_is_one_entry() {
 }
 
 #[test]
-fn only_a_turn_whose_policy_allows_it_is_offered_the_tool() {
+fn only_a_turn_whose_policy_permits_it_is_offered_the_tool() {
     let offered = tool(&policy(&["*"], &[])).unwrap();
     assert_eq!(offered.name, ID);
     // The model never sees that a session can be named.
     assert!(offered.parameters["properties"]["session_id"].is_null());
     assert!(tool(&policy(&["session::get"], &[])).is_none());
     assert!(tool(&policy(&["*"], &[ID])).is_none());
+}
+
+#[test]
+fn a_turn_that_asks_the_person_first_is_offered_the_tool_unless_denied() {
+    let offered = |functions: Value| {
+        let functions: FunctionPolicy = serde_json::from_value(functions).unwrap();
+        tool(&CompiledPolicy::from(Some(&functions))).is_some()
+    };
+    assert!(offered(json!({ "ask": ["*"] })));
+    assert!(offered(json!({ "allow": ["*"], "ask_each": [ID] })));
+    assert!(!offered(json!({ "ask": ["*"], "deny": [ID] })));
+    assert!(!offered(json!({ "ask": ["session::get"] })));
+    // What `kanban` and `cron` send.
+    assert!(!offered(json!({ "allow": ["*"], "deny": [ID] })));
+}
+
+// Prevents: every sub-agent's report reading its whole transcript.
+#[test]
+fn only_a_turn_that_called_it_is_read_for_messages() {
+    let turn = |calls: Value| {
+        let mut turn = crate::types::turn::tests::record();
+        turn.calls = serde_json::from_value(calls).unwrap();
+        turn
+    };
+    let done = |function: &str| json!({ "state": "done", "function_id": function });
+    assert!(!called_in(&turn(json!({}))));
+    assert!(!called_in(&turn(json!({ "c1": done("shell::exec") }))));
+    assert!(called_in(&turn(
+        json!({ "c1": done("shell::exec"), "c2": done(ID) })
+    )));
+    // Rebuilt after a restart: which function it was is lost.
+    assert!(called_in(&turn(json!({ "c1": { "state": "dispatched" } }))));
 }
 
 #[test]

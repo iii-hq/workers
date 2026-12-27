@@ -299,6 +299,31 @@ describe('harness::message in the transcript', () => {
       ).toEqual([TOOL, DRAFT])
     })
 
+    it('stay beside a call through the general tool, which may have sent it', () => {
+      const GENERAL = 'iii-chat::iii_call'
+      const turn = (general: boolean) => [
+        // Answered that it still waits: it sent nothing.
+        page('e1', { c1: TOOL }),
+        elided(result('c1', TOOL)),
+        page('e2', { c2: GENERAL }),
+        sent('s1', null),
+        elided(result('c2', GENERAL, !general)),
+      ]
+      expect(shown(turn(true))).toEqual([TOOL, GENERAL, DRAFT])
+      // Only that turn: the next one pairs again.
+      expect(
+        shown([
+          ...turn(true),
+          user,
+          page('e3', { c3: TOOL }),
+          sent('s2', null, '# Draft 2'),
+          elided(result('c3', TOOL)),
+        ]),
+      ).toEqual([TOOL, GENERAL, DRAFT, 'go', '# Draft 2'])
+      // One that failed sent nothing.
+      expect(shown(turn(false))).toEqual([DRAFT, GENERAL])
+    })
+
     it('never take a message of another turn', () => {
       expect(
         shown([

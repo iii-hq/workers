@@ -177,6 +177,8 @@ impl ChildTurn {
     /// failed read is an error, so the delivery retries.
     async fn ending(&self, deps: &Deps) -> Result<Ending, HarnessError> {
         match self {
+            // The record holds the reply: only a message needs the transcript.
+            ChildTurn::Iii(r) if !message::called_in(r) => Ok(Ending::of(r)),
             ChildTurn::Iii(r) => {
                 let session = deps.session().await;
                 let sent = message::sent_in_turn(&session, &r.session_id, &r.turn_id).await?;
