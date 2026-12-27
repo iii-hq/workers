@@ -127,7 +127,10 @@ describe('Cloud message composition', () => {
     view.sendResults.push(Promise.reject(new Error('Request timed out')))
     await view.click('Send')
     await view.fill('Recipient', '+15557654321')
-    expect(view.container.querySelector('[aria-label="Cloud send error"]')?.textContent).toContain(`Attempted recipient: ${accepted.chat_id}`)
+    const failure = view.container.querySelector('[aria-label="Cloud send error"]')!
+    expect(failure.textContent).not.toContain(accepted.chat_id)
+    await act(async () => failure.querySelector<HTMLElement>('[aria-label="Show phone number"]')!.click())
+    expect(failure.textContent).toContain(accepted.chat_id)
     expect(view.container.querySelector('[aria-label="Next message details"]')?.textContent).toContain('Next recipient: +15557654321')
     await view.key({ ctrlKey: true })
     await view.click('Check this conversation')

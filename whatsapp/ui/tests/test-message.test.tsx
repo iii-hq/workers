@@ -16,6 +16,11 @@ vi.mock('@iii-dev/console-ui', () => ({
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const cleanups: Array<() => void> = []
 const coverage = { capture_started_at_ms: 1, message_limit: 10000, retention_truncated: false }
+/** Tap every covered number. */
+const showNumbers = (box: Element) => act(async () => {
+  for (const number of box.querySelectorAll<HTMLElement>('[aria-label="Show phone number"]')) number.click()
+})
+
 const message = (id: string, overrides: Partial<MessageView> = {}): MessageView => ({ message_id: id, chat_id: '+15551234567', sender_id: '15551234567', timestamp_ms: Date.now(), from_me: false, kind: 'text', text: 'Reply from the test phone', source: 'live', ...overrides })
 
 async function render(transport: 'cloud' | 'native' = 'cloud', ready = true) {
@@ -169,8 +174,10 @@ describe('Explicit integration tests', () => {
     await view.transport('native')
     expect(view.container.querySelector('dl')?.textContent).toContain('Send requestAccepted')
     expect(view.container.querySelector<HTMLInputElement>('input')?.value).toBe('+15551234567')
-    expect(view.container.textContent).toContain('Recipient: +15551234567')
-    expect(view.container.querySelector<HTMLInputElement>('[aria-label="Raw recipient ID"]')?.value).toBe('15551234567@s.whatsapp.net')
+    expect(view.container.textContent).not.toContain('+15551234567')
+    await showNumbers(view.container)
+    expect(view.container.textContent).toContain('+15551234567')
+    expect(view.container.querySelector('details')?.textContent).toContain('15551234567@s.whatsapp.net')
     await view.scope('native:test-session:2')
     expect(view.container.querySelector('dl')?.textContent).toContain('Not tested')
     expect(view.container.querySelector<HTMLInputElement>('input')?.value).toBe('')
@@ -282,7 +289,12 @@ describe('Explicit integration tests', () => {
     const warning = result.querySelector('[role="alert"]')!
     expect(warning).not.toBeNull()
     expect(warning.textContent).toContain('Sending again may duplicate the previous message')
-    expect(warning.textContent).toContain('Attempted recipient: +15551234567')
+    expect(result.textContent).toContain('Attempted recipient: ')
+    expect(result.textContent).not.toContain('+15551234567')
+    // Not in the alert, which is read out as it changes.
+    expect(warning.querySelector('[data-private]')).toBeNull()
+    await showNumbers(result)
+    expect(result.textContent).toContain('+15551234567')
     expect(view.container.querySelector('form [role="alert"]')).toBeNull()
     const check = warning.querySelector<HTMLButtonElement>('button')!
     expect(check.textContent).toBe('Check this conversation')
@@ -506,7 +518,8 @@ describe('Explicit integration tests', () => {
     expect(view.container.querySelector('textarea:not([readonly])')?.value).toBe('Next unsent draft')
     expect(proof().value).toBe(sentText)
     expect(timestamp().dateTime).toBe(firstTimestamp.toISOString())
-    expect(view.container.textContent).toContain('Recipient: +15551234567')
+    await showNumbers(view.container)
+    expect(view.container.textContent).toContain('+15551234567')
     expect(view.container.textContent).toContain('Last known test results')
     expect(view.sendCalls()).toHaveLength(1)
     expect(view.sendCalls()[0]?.[1]).toMatchObject({ text: sentText })

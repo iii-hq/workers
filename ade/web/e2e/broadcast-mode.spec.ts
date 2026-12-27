@@ -469,6 +469,18 @@ test('a link whose title and address change together still opens and comes back'
   })
   await expect(link).toHaveAttribute('title', '')
   await expect(link).toHaveAttribute('href', 'about:blank')
+  const opened: string[] = []
+  await page.exposeFunction('opened', (href: string) => opened.push(href))
+  await page.evaluate(() =>
+    window.addEventListener('click', (event) => {
+      event.preventDefault()
+      const href = (event.target as Element).closest('a')?.getAttribute('href')
+      ;(window as unknown as { opened(href: string): void }).opened(href ?? '')
+    }),
+  )
+  await link.click()
+  await expect.poll(() => opened).toEqual(['mailto:bob@example.com'])
+  await expect(link).toHaveAttribute('href', 'about:blank')
   await broadcast(page, false)
   await expect(link).toHaveAttribute('title', 'bob@example.com')
   await expect(link).toHaveAttribute('href', 'mailto:bob@example.com')
