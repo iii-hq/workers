@@ -846,7 +846,35 @@ pub(crate) fn pull_waits(node: &Value, card: &Card, viewer: &str, asked: bool) -
     said.into_iter().next()
 }
 
-/// The same for an issue.
+/// GitHub is still working out whether it merges: it starts when it is asked,
+/// and answers UNKNOWN meanwhile.
+pub(crate) fn unsettled(node: &Value) -> bool {
+    MERGES.iter().any(|(field, ..)| node[*field] == "UNKNOWN")
+}
+
+/// The fields that say whether a pull request merges, with what they say when
+/// it does not and when it does.
+const MERGES: [(&str, &str, &str); 2] = [
+    ("mergeable", "CONFLICTING", "MERGEABLE"),
+    ("mergeStateStatus", "DIRTY", "CLEAN"),
+];
+
+/// Whether an [`unsettled`] pull request in which nothing waits for `viewer`
+/// may do so once GitHub knows if it merges.
+pub(crate) fn may_wait(node: &Value, viewer: &str) -> bool {
+    let waits = |merges: bool| {
+        let mut node = node.clone();
+        for (field, no, yes) in MERGES {
+            if node[field] == "UNKNOWN" {
+                node[field] = if merges { yes } else { no }.into();
+            }
+        }
+        card(&node).is_some_and(|card| pull_waits(&node, &card, viewer, false).is_some())
+    };
+    unsettled(node) && (waits(false) || waits(true))
+}
+
+/// [`pull_waits`] for an issue.
 pub(crate) fn issue_waits(node: &Value, card: &Card, viewer: &str) -> Option<Waits> {
     if card.state != "OPEN" {
         return None;
@@ -987,6 +1015,8 @@ pub(crate) mod tests {
         // GitHub is still working out whether it merges.
         let unknown = pull_node(json!({ "mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN" }));
         assert_eq!(waits(&unknown, "ana", false), None);
+        assert!(may_wait(&unknown, "ana") && !may_wait(&unknown, "leo"));
+        assert!(!may_wait(&runs, "ana"));
         assert_eq!(
             waits(&pull_node(json!({ "state": "MERGED" })), "ana", false),
             None

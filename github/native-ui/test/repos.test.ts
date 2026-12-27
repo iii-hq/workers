@@ -215,6 +215,39 @@ describe('the older pages', () => {
     expect(shown(host, 'more-failed')).toBe(false)
   })
 
+  it('one that is asked for again is on its way, and is not asked for twice', async () => {
+    const w = paged()
+    older(w, W1, [40], null)
+    let give = () => {}
+    let held: Promise<void> | null = null
+    let down = true
+    const calls = {
+      [PENDING]: async (p: Json) => {
+        if (p.before) {
+          await held
+          if (down) throw new HostError('github_error', 'gh: HTTP 502')
+        }
+        return JSON.parse(JSON.stringify(w.day[`${PENDING} ${p.before ? `{"before":"${p.before}"}` : '{}'}`]))
+      },
+    }
+    await repos(w, { calls } as Parameters<typeof app>[1])
+    await more()
+    expect(shown(host, 'more-failed')).toBe(true)
+    held = new Promise<void>((go) => {
+      give = go
+    })
+    down = false
+    const was = asked().length
+    await more()
+    expect(host.prop('load-more', 'loading')).toBe(true)
+    expect(host.prop('load-more', 'enabled')).toBe(false)
+    expect(shown(host, 'more-failed')).toBe(false)
+    expect(asked()).toHaveLength(was + 1)
+    give()
+    await host.settle()
+    expect(has(40)).toBe(true)
+  })
+
   it('stay while they are read again, when the first page ends elsewhere', async () => {
     const w = paged()
     older(w, W1, [40, 41], null)
