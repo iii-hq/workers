@@ -103,6 +103,10 @@ export type SpeakRequest = {
   text_format?: 'markdown' | 'plain'
   voice?: string
   rate_wpm?: number
+  /** Speaking rate the service is asked for; 1 is the voice's own pace. */
+  speed?: number
+  /** BCP-47 language of the text. */
+  language?: string
   /** Ask when each word is spoken; a voice that can't say answers without. */
   words?: boolean
 }

@@ -6,8 +6,10 @@
 
 import type { TextRange } from './align'
 
-/** Text nobody hears: controls, icons, labels the console adds, blocks of code and formulas. */
-const UNSPOKEN = 'svg, button, [role=button], [aria-hidden=true], .sr-only, [data-code-block], pre, .katex, [data-footnote-ref], [data-footnote-backref]'
+/** Text nobody hears: controls, icons, labels the console adds, formulas. */
+const SILENT = 'svg, button, [role=button], [aria-hidden=true], .sr-only, .katex, [data-footnote-ref], [data-footnote-backref]'
+/** Nor blocks of code, unless somebody wants them read. */
+const UNSPOKEN = `${SILENT}, [data-code-block], pre`
 /** Buttons the console draws for a file that is named in the text: the name is read. */
 const SPOKEN_BUTTON = '.chat-prose-link, .chat-inline-file-button'
 /** What is read as one block each. */
@@ -23,14 +25,15 @@ export interface ShownText {
 const isText = (node: Node): node is Text => node.nodeType === Node.TEXT_NODE
 
 /** The text of `roots` that can be heard. Blocks and cells stand on lines of their own. */
-export function shownText(roots: readonly HTMLElement[]): ShownText {
+export function shownText(roots: readonly HTMLElement[], code = false): ShownText {
+  const silent = code ? SILENT : UNSPOKEN
   const nodes: ShownText['nodes'] = []
   let value = ''
   for (const root of roots) {
     let previous: Element | null = null
     let broke = true
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, (node) =>
-      !isText(node) && (node as Element).matches(UNSPOKEN) && !(node as Element).matches(SPOKEN_BUTTON)
+      !isText(node) && (node as Element).matches(silent) && !(node as Element).matches(SPOKEN_BUTTON)
         ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT)
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (!isText(node)) {
@@ -126,6 +129,11 @@ export function wordUnder(event: MouseEvent): Range | null {
 /** Whether a chat is in front in its pane: the console keeps the ones behind it, unseen. */
 const isSeen = (chat: Element): boolean =>
   chat.getClientRects().length > 0 && getComputedStyle(chat).visibility !== 'hidden'
+
+/** Whether it is in one of them. */
+export function isChatSeen(sessionId: string): boolean {
+  return [...document.querySelectorAll(`[data-chat-session-id="${CSS.escape(sessionId)}"]`)].some(isSeen)
+}
 
 /** What shows entry `entryId` of a chat: a row for each of its texts, as `<entry>:<n>`. */
 export function entryElements(sessionId: string, entryId: string): HTMLElement[] {

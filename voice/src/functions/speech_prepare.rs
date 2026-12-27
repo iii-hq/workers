@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::AppState;
+use crate::speech_text::{Reads, streaming_text_of};
 
 pub const ID: &str = "voice::speech::prepare";
 pub const DESC: &str = "Prepare a growing Markdown message as plain speech text without synthesizing audio. \
@@ -16,6 +17,20 @@ pub struct Request {
     /// Flush incomplete syntax only when the message is no longer growing.
     #[serde(default)]
     pub complete: bool,
+    /// Read blocks of code too.
+    #[serde(default)]
+    pub code: bool,
+    /// Read tables, cell by cell.
+    #[serde(default = "yes")]
+    pub tables: bool,
+    /// Say the site of an address that is written out. The words of a link are
+    /// always read.
+    #[serde(default = "yes")]
+    pub links: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -29,7 +44,15 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
         return Err("Streaming read aloud supports messages up to 256 KiB".into());
     }
     Ok(Response {
-        text: crate::speech_text::streaming_text(&req.text, req.complete),
+        text: streaming_text_of(
+            &req.text,
+            req.complete,
+            Reads {
+                code: req.code,
+                tables: req.tables,
+                links: req.links,
+            },
+        ),
         max_chunk_chars: state.cfg.read().await.tts.max_speak_chars.min(600),
     })
 }

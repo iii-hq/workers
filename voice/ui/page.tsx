@@ -36,7 +36,7 @@ export default function setup(host: Host) {
   const chat = host.chat as (Host['chat'] & ComposerCapableChat & ReplyCapableChat) | undefined
   const withdrawReading = whileReadable(host, [
     ...(chat?.registerReplyAction ? [() => chat.registerReplyAction!(readReply(reading))] : []),
-  ])
+  ], reading.forgetWhoReads)
 
   host.pages.register({
     id: 'voice',

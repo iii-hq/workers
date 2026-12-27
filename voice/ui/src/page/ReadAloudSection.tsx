@@ -6,30 +6,43 @@
 
 import { type Host, ShadcnButton, ShadcnTextarea, StatusPanel } from '@iii-dev/console-ui'
 import { Square, Volume2 } from '@iii-workers/icons'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { choicesList, readsNow } from '../lib/choices'
 import { speak } from '../lib/client'
 import { useBrowserPlayback } from '../lib/playback'
+import { readBy, readParts, useReadingSettings } from '../lib/reading-settings'
+import type { PreparedSpeech } from '../lib/streaming-speech'
 import type { DoctorResponse } from '../lib/types'
 import { StatusBadge } from '../ui/status'
+import { ReadingCard } from './ReadingCard'
 import { Fact, Facts, PanelBody, SectionCard } from './shared'
 
 const SAMPLE = 'Build finished. Three tests failed in the billing module; the rest passed.'
 
-export function ReadAloudSection({ host, report }: { host: Host; report: DoctorResponse }) {
+export function ReadAloudSection({ host, report, onSetup }: { host: Host; report: DoctorResponse; onSetup: () => void }) {
   const [text, setText] = useState(SAMPLE)
   const [selection, setSelection] = useState({ start: 0, end: 0 })
   const selectedText = text.slice(selection.start, selection.end).trim()
-  const { state, play, stop } = useBrowserPlayback()
+  const { state, play, stop, setSound } = useBrowserPlayback()
+  const settings = useReadingSettings()
+  // Changed while it reads, it is heard at once.
+  useEffect(() => setSound(settings.speed ?? 1, settings.volume), [setSound, settings.speed, settings.volume])
   const { tts } = report
   const disabled = tts.backend === 'off' || !tts.available
   const busy = state.phase !== 'idle' && state.phase !== 'error'
   const onSpeak = () => {
     const body = selectedText || text.trim()
-    if (body) void play(() => speak(host.iii, { text: body, text_format: 'markdown' }))
+    if (!body) return
+    void play(async () => {
+      const reads = settings.voice ? readsNow((await choicesList(host.iii)).reading) : null
+      const said = await host.iii.call<PreparedSpeech>('voice::speech::prepare', { text: body, complete: true, ...readParts(settings) })
+      return speak(host.iii, { text: said.text, text_format: 'plain', ...readBy(settings, reads) })
+    })
   }
 
   return (
     <>
+      <ReadingCard host={host} onSetup={onSetup} />
       <SectionCard
         title="Read aloud"
         description="Type or paste text and hear it in the configured voice."
@@ -55,7 +68,7 @@ export function ReadAloudSection({ host, report }: { host: Host; report: DoctorR
             placeholder="Type something to hear it…"
           />
           <p className="voice-row-hint">
-            Select a passage to read only that text. Markdown formatting is not spoken; fenced code blocks are skipped.
+            Select a passage to read only that text. Markdown formatting is not spoken; what else is left out is set above.
           </p>
           <div className="voice-inline-actions">
             {busy ? (

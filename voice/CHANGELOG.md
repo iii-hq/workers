@@ -4,6 +4,10 @@
 
 ### Added
 
+- **Set how you like to be read to.** On Voice → Read aloud, per person and kept in
+  the browser: speed, volume, your own voice, language, reading new answers by
+  themselves, and whether code, tables and web addresses are read.
+  `voice::speech::prepare` takes `code`, `tables` and `links` for it.
 - **A player for what is read aloud.** Pause, back to the word that is heard, how
   loud, how fast (0.75 to 2 times) and stop, above the message box of the chat
   that is read, and at the bottom of the screen while that chat is out of sight.

@@ -675,6 +675,18 @@ changes speed and volume, so they hold for every voice and are heard at once; th
 are kept in this browser. An iPhone and an iPad leave the volume to their own keys. Dictating pauses the reading. What you asked to hear goes
 on when you open another chat.
 
+**How you like it read** is on Voice → Read aloud, for you and kept in this browser:
+speed, volume, a voice of your own from the service that reads, the language, whether
+new answers are read by themselves, and whether code, tables and written-out web
+addresses are read (code is not, by default). By themselves, answers are read in the
+chat you have open, also where `tts.chat_controls` is off, and once however many
+panes and tabs show it (a page that is not secure only knows its own panes). What
+you asked to hear is read to its end first. Who reads aloud, and
+with which model, is chosen for the whole engine on Setup.
+Your voice reads every language, and waits while another service or model reads than
+the one you chose it for. Where you chose a speed, the voice is asked for its own pace
+and the player does the rest.
+
 The chat footer has three independent controls:
 
 - **Read aloud** reads the last final assistant reply, in clips of whole
@@ -707,7 +719,8 @@ final flush. A message rewrite that changes already-queued speech stops automati
 reading with an error rather than repeating/replacing words already heard.
 
 `voice::speech::prepare` is stateless and returns plain text plus the configured
-chunk cap without generating audio. The browser then queues `voice::speak` with
+chunk cap without generating audio. `code: true` reads blocks of code too, `tables:
+false` and `links: false` leave tables and written-out addresses out. The browser then queues `voice::speak` with
 `text_format: plain`. Queue overflow (128 waiting clips), oversized messages
 (256 KiB), or more than 128 message entries in one turn stops with an actionable
 error. Stopping discards local pending work and late audio; it cannot cancel an

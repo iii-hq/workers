@@ -11,6 +11,7 @@ import { Reading } from '../read/reading'
 import { readReply } from '../read/reply-button'
 import { createVoiceTurnSummary } from '../turn-summary'
 import { speak } from './client'
+import { changeReading, DEFAULT_READING } from './reading-settings'
 import { subscribeAutoReplies } from './voice-chat'
 
 // Small deterministic hook host: real control code and controller, no DOM or
@@ -52,7 +53,7 @@ vi.mock('./capture', () => ({
 vi.mock('./client', () => ({
   speak: vi.fn(),
   // The footer row asks the worker whether it should show at all.
-  doctor: vi.fn(async () => ({ chat_controls: true })),
+  doctor: vi.fn(async () => ({ chat_controls: true, tts: { backend: 'piper', available: true, playing: 0 } })),
   dictationStart: (iii: any, req: any) => iii.call('voice::dictation::start', req),
   dictationStop: (iii: any, req: any) => iii.call('voice::dictation::stop', req),
 }))
@@ -61,6 +62,8 @@ vi.mock('./voice-chat', () => ({
   fetchSpokenReply: vi.fn(async () => ({ id: 'reply', text: 'Hello.' })),
   selectedChatText: vi.fn(() => ''), subscribeAutoReplies: vi.fn(() => () => {}),
 }))
+const chats = vi.hoisted(() => ({ seen: true }))
+vi.mock('../read/shown', async (original) => ({ ...(await original<object>()), isChatSeen: () => chats.seen }))
 vi.mock('../read/marked', async (original) => ({ ...(await original<object>()), startOf: () => () => 5 }))
 function render<T>(fn: () => T): T {
   hooks.cursor = 0
@@ -84,7 +87,10 @@ beforeEach(() => {
   vi.clearAllMocks()
   hooks.cursor = 0; hooks.values = []; hooks.effects = []; hooks.cleanups = []
   vi.stubGlobal('window', globalThis)
-  vi.stubGlobal('addEventListener', vi.fn())
+  vi.stubGlobal('addEventListener', vi.fn()); vi.stubGlobal('removeEventListener', vi.fn())
+  // Without the browser's locks a turn is given at once; `one-reader.test.ts` has them.
+  vi.stubGlobal('navigator', {})
+  chats.seen = true
   vi.stubGlobal('document', { addEventListener: vi.fn(), removeEventListener: vi.fn() })
   playback.state = { phase: 'idle' }
   playback.play.mockImplementation(async (synthesize) => {
@@ -94,6 +100,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   for (const cleanup of hooks.cleanups) cleanup?.()
+  changeReading({ ...DEFAULT_READING })
   vi.useRealTimers(); vi.unstubAllGlobals()
 })
 
@@ -224,10 +231,15 @@ describe('chat read-aloud controls use current availability on every attempt', (
     const view = () => render(() => component({ sessionId: 'chat', isStreaming: true } as SessionTurnSummaryProps))
     view(); await Promise.resolve(); await Promise.resolve()
     const toggle = all(view()).find((node) => isValidElement<any>(node) && (node.props as { 'aria-pressed'?: boolean })['aria-pressed'] === false) as ReactElement<any>
-    toggle.props.onClick(); view()
+    toggle.props.onClick(); view(); view(); view()
     const options = vi.mocked(subscribeAutoReplies).mock.calls.at(-1)![2]
     await options.streaming!.prepare('**Olá.**', false)
-    expect(call).toHaveBeenCalledWith('voice::speech::prepare', { text: '**Olá.**', complete: false })
+    expect(call).toHaveBeenCalledWith('voice::speech::prepare', {
+      text: '**Olá.**', complete: false, code: false, tables: true, links: true })
+    // A switch changes nothing in the middle of an answer: part of it was read.
+    changeReading({ code: true })
+    await options.streaming!.prepare('**Olá.** E', false)
+    expect(call).toHaveBeenLastCalledWith('voice::speech::prepare', expect.objectContaining({ code: false }))
     options.streaming!.onText!('reply', 'Olá.', 600)
     options.streaming!.onChunk('Olá.')
     expect(playback.enqueue).toHaveBeenCalledOnce()
@@ -238,6 +250,8 @@ describe('chat read-aloud controls use current availability on every attempt', (
     playback.stop.mockClear()
     options.onStarted()
     expect(playback.stop).toHaveBeenCalledOnce()
+    await options.streaming!.prepare('Novo.', false)
+    expect(call).toHaveBeenLastCalledWith('voice::speech::prepare', expect.objectContaining({ code: true }))
   })
   it('stops nothing that another chat, or another pane with the same one, is heard in', async () => {
     const host = { iii: { call: vi.fn(async () => ({ text: 'Hello.', max_chunk_chars: 600 })) } } as unknown as Host
@@ -264,6 +278,36 @@ describe('chat read-aloud controls use current availability on every attempt', (
     second()
     expect(playback.stop).toHaveBeenCalledOnce()
   })
+  it('reads new answers by itself where somebody wants it: in the chat that is seen, after what they asked for', async () => {
+    changeReading({ auto: true })
+    const reading = new Reading({ call: vi.fn(async () => ({ text: 'Hello.', max_chunk_chars: 600 })) } as unknown as Host['iii'])
+    const component = createVoiceTurnSummary({ iii: {} } as Host, reading).render as (props: SessionTurnSummaryProps) => ReactNode
+    const view = () => render(() => component({ sessionId: 'chat', isStreaming: false } as SessionTurnSummaryProps))
+    const on = () => {
+      for (let i = 0; i < 4; i++) view()
+      return all(view()).some((node) => isValidElement<any>(node) && (node.props as any)['aria-pressed'] === true)
+    }
+    vi.useFakeTimers()
+    view(); await settle()
+    expect(on()).toBe(true)
+    expect(subscribeAutoReplies).toHaveBeenCalledOnce()
+    // Behind another chat in its pane, and in front again.
+    chats.seen = false; vi.advanceTimersByTime(400)
+    expect(on()).toBe(false)
+    chats.seen = true; vi.advanceTimersByTime(400)
+    expect(on()).toBe(true)
+    // Something else is read, to its end.
+    await reading.reader.readMessage({ id: 'one', session: 'another chat', elements: () => [], asked: true }, 'Hello.')
+    expect(on()).toBe(false)
+    playback.state = { phase: 'idle' }
+    expect(on()).toBe(true)
+    // Stop in another chat is none here; the one for this chat holds.
+    reading.stop()
+    expect(on()).toBe(true)
+    reading.reader.grow({ id: 'two', session: 'chat', elements: () => [], asked: false }, 'Hello.', 600)
+    reading.stop()
+    expect(on()).toBe(false)
+  })
   it('stays on when it is switched on after something was read, and goes off when something else is', async () => {
     const host = { iii: { call: vi.fn(async () => ({ text: 'Hello.', max_chunk_chars: 600 })) } } as unknown as Host
     const reading = new Reading(host.iii)
@@ -275,6 +319,7 @@ describe('chat read-aloud controls use current availability on every attempt', (
     await asked('chat')
     toggle().props.onClick(); view()
     expect(toggle().props['aria-pressed']).toBe(true)
+    reading.reader.grow({ id: 'two', session: 'chat', elements: () => [], asked: false }, 'Hello.', 600)
     reading.stop(); view()
     expect(toggle().props['aria-pressed']).toBe(false)
     toggle().props.onClick(); view()

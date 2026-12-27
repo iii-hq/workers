@@ -968,6 +968,12 @@
   display: none;
 }
 
+[data-iii-ui='voice'] .voice-range {
+  width: 10rem;
+  max-width: 100%;
+  accent-color: var(--color-accent);
+}
+
 /* the player (src/read/player) */
 [data-iii-ui='voice'] .voice-player-in-chat {
   /* The whole line of a slot that is as wide as what it holds: a container holds nothing. */

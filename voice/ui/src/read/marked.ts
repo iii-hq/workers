@@ -12,9 +12,9 @@ export function markedIn(element: HTMLElement | null): Range | null {
 }
 
 /** Finds the first marked word in what is said of the reply. Behind the last one there is nothing to read, and not all of it again. */
-export function startOf(mark: Range, element: HTMLElement): (said: string) => number {
+export function startOf(mark: Range, element: HTMLElement, code: boolean): (said: string) => number {
   // Now: the mark is gone as soon as the reply is drawn anew.
-  const shown = shownText([element])
+  const shown = shownText([element], code)
   const at = offsetAt(shown, mark.startContainer, mark.startOffset)
   return (said) => (at === null ? null : new Alignment(said, shown.value).spokenAt(at)) ?? said.length
 }

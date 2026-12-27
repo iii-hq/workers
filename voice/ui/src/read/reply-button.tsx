@@ -8,6 +8,7 @@
 import { IconButton } from '@iii-dev/console-ui'
 import { Square, Volume2 } from '@iii-workers/icons'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { readingSettings } from '../lib/reading-settings'
 import type { ReplyActionProps } from '../lib/types'
 import { markedIn, startOf } from './marked'
 import { replyId } from './reader'
@@ -48,8 +49,9 @@ export function readReply(reading: Reading) {
           if (read) reading.stop()
           else {
             const drawn = element()
-            const start = mark.current && drawn ? startOf(mark.current, drawn) : undefined
-            void reader.readMessage({ id, session: sessionId, elements, reveal, asked: true }, text, start)
+            const { code } = readingSettings()
+            const start = mark.current && drawn ? startOf(mark.current, drawn, code) : undefined
+            void reader.readMessage({ id, session: sessionId, elements, reveal, code, asked: true }, text, start)
           }
         }}
       >

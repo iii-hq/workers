@@ -7,7 +7,8 @@
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import { speak } from '../lib/client'
 import { BrowserPlayback } from '../lib/playback'
-import { readingSettings, subscribeReading } from '../lib/reading-settings'
+import { choicesList, readsNow } from '../lib/choices'
+import { readBy, readingSettings, type ReadParts, readParts, type Reads, subscribeReading } from '../lib/reading-settings'
 import type { PreparedSpeech } from '../lib/streaming-speech'
 import { Lights } from './light'
 import { Reader } from './reader'
@@ -18,20 +19,29 @@ export class Reading {
   readonly lights: Lights
   private readonly detach: () => void
 
-  constructor(iii: ExtensionIii) {
+  /** Who reads aloud on the engine, asked once for each reading. */
+  private reads: Promise<Reads | null> | null = null
+
+  constructor(private readonly iii: ExtensionIii) {
     this.reader = new Reader(this.playback, {
-      prepare: (text, complete) => iii.call<PreparedSpeech>('voice::speech::prepare', { text, complete }),
-      speak: (text) => speak(iii, { text, text_format: 'plain', words: true }),
+      prepare: (text, complete) => this.prepare(text, complete),
+      speak: async (text) => speak(iii, { text, text_format: 'plain', words: true, ...readBy(readingSettings(), await this.whoReads()) }),
     })
     const follow = this.reader.attach()
     this.lights = new Lights(this.reader)
     const sound = () => {
       const { speed, volume } = readingSettings()
-      this.playback.setSound(speed, volume)
+      this.playback.setSound(speed ?? 1, volume)
     }
     sound()
     const settings = subscribeReading(sound)
+    // The configuration says nothing when it names another service.
+    const over = this.playback.subscribe(() => {
+      const { phase } = this.playback.getState()
+      if (phase === 'idle' || phase === 'error') this.forgetWhoReads()
+    })
     this.detach = () => {
+      over()
       follow()
       settings()
     }
@@ -53,13 +63,39 @@ export class Reading {
     }
   }
 
-  /** How often somebody pressed Stop: a voice chat that began before the last one is over. */
-  stops = 0
+  /** The text as it is said, without what this person leaves out. */
+  prepare = (text: string, complete: boolean, parts: ReadParts = readParts(readingSettings())): Promise<PreparedSpeech> =>
+    this.iii.call<PreparedSpeech>('voice::speech::prepare', { text, complete, ...parts })
+
+  /** Only a person who chose a voice needs to know whose it is. */
+  private whoReads(): Promise<Reads | null> {
+    if (!readingSettings().voice) return Promise.resolve(null)
+    this.reads ??= choicesList(this.iii).then((choices) => readsNow(choices.reading), () => {
+      this.forgetWhoReads()
+      return null
+    })
+    return this.reads
+  }
+
+  /** Somebody else may read aloud now. */
+  forgetWhoReads = (): void => { this.reads = null }
+
+  /** How often somebody pressed Stop while a chat was read: its voice chat that began before the last one is over. */
+  private readonly stops = new Map<string, number>()
+  stopsOf = (session: string): number => this.stops.get(session) ?? 0
 
   /** Somebody pressed Stop. */
   stop = (): void => {
-    this.stops += 1
+    const session = this.reader.now()?.session
+    if (session) this.stops.set(session, this.stopsOf(session) + 1)
     this.reader.stop()
+  }
+
+  /** What is heard or made now was asked for, or is of another chat: `session` does not begin over it. */
+  taken(session: string): boolean {
+    const { phase } = this.playback.getState()
+    const now = this.reader.now()
+    return phase !== 'idle' && phase !== 'error' && now !== null && (now.asked || now.session !== session)
   }
 
   /**

@@ -52,9 +52,12 @@ describe('what can be pressed to have something read', () => {
     end()
     expect(r.removed).toHaveBeenCalledOnce()
   })
-  it('asks nothing on a console that takes none of it', () => {
-    vi.mocked(doctor).mockClear()
-    whileReadable({ iii: {} } as unknown as Host, [])()
-    expect(doctor).not.toHaveBeenCalled()
+  it('tells that somebody else may read now', async () => {
+    const r = rig()
+    vi.mocked(doctor).mockResolvedValue(report())
+    const changed = vi.fn()
+    whileReadable(r.host, [], changed)
+    r.changed()
+    expect(changed).toHaveBeenCalledOnce()
   })
 })

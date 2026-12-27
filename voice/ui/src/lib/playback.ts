@@ -221,5 +221,5 @@ export function useBrowserPlayback() {
   const playback = useMemo(() => new BrowserPlayback(), [])
   const state = useSyncExternalStore(playback.subscribe, playback.getState, playback.getState)
   useEffect(() => () => playback.stop(), [playback])
-  return { state, play: playback.play, enqueue: playback.enqueue, stop: playback.stop }
+  return { state, play: playback.play, enqueue: playback.enqueue, stop: playback.stop, setSound: playback.setSound }
 }

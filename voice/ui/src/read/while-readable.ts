@@ -11,9 +11,11 @@ export function canRead(report: Pick<DoctorResponse, 'tts' | 'chat_controls'>): 
   return report.chat_controls !== false && report.tts.backend !== 'off' && report.tts.available
 }
 
-/** Each of `offers` puts something on the page and answers its removal. The answer here takes all away for good. */
-export function whileReadable(host: Host, offers: ReadonlyArray<() => () => void>): () => void {
-  if (offers.length === 0) return () => {}
+/**
+ * Each of `offers` puts something on the page and answers its removal. The
+ * answer here takes all away for good. `onChange`: who reads aloud may be another.
+ */
+export function whileReadable(host: Host, offers: ReadonlyArray<() => () => void>, onChange: () => void = () => {}): () => void {
   let removals: Array<() => void> | null = null
   let asked = 0
   let over = false
@@ -32,7 +34,10 @@ export function whileReadable(host: Host, offers: ReadonlyArray<() => () => void
   }
   look()
   const local = `${LOCAL_FN}::${Math.random().toString(36).slice(2)}`
-  const offs = [host.iii.on(local, look)]
+  const offs = [host.iii.on(local, () => {
+    onChange()
+    look()
+  })]
   try {
     offs.push(host.iii.observe('voice::on-choice', `${local}::${host.iii.browserId}`))
   } catch {

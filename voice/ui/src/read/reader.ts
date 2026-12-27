@@ -33,6 +33,8 @@ export interface Passage {
   elements(): HTMLElement[]
   /** Where in their text it begins, for a passage somebody selected. */
   shownFrom?: number
+  /** Its blocks of code are read too. */
+  code?: boolean
   /** Bring it back onto the page, where the console can. */
   reveal?(): void
   /** A person asked for it, so the page goes along with it from the start. */

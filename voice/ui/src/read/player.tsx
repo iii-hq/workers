@@ -51,7 +51,7 @@ function Player({ reading, inChat = false }: { reading: Reading; inChat?: boolea
         <input type="range" min={0} max={1} step={0.05} value={volume} aria-label="Volume"
           onChange={(event) => changeReading({ volume: Number(event.target.value) })} />
       </label> : null}
-      <OptionSelect aria-label="Speed" value={String(speed)} onChange={(next) => changeReading({ speed: Number(next) })}
+      <OptionSelect aria-label="Speed" value={String(speed ?? 1)} onChange={(next) => changeReading({ speed: Number(next) })}
         options={READING_SPEEDS.map((value) => ({ value: String(value), label: speedLabel(value) }))} />
       <IconButton label="Stop reading aloud" className="voice-player-button" onClick={reading.stop}>
         <Square size={16} />

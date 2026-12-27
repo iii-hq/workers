@@ -163,7 +163,7 @@ export class Lights {
       this.measure()
       return
     }
-    const shown = shownText(elements)
+    const shown = shownText(elements, heard.passage.code)
     const from = heard.passage.shownFrom ?? 0
     const place = this.align(heard.text, shown.value.slice(from)).shownAt(heard.word.start, heard.word.end)
     const word = place && rangeAt(shown, { start: place.start + from, end: place.end + from })
@@ -205,7 +205,7 @@ export class Lights {
       const elements = passage.elements()
       if (!elements.some((element) => element.contains(word.startContainer))) continue
       const reading = this.reader.reading(passage.id)
-      const shown = shownText(elements)
+      const shown = shownText(elements, passage.code)
       const from = passage.shownFrom ?? 0
       const offset = offsetAt(shown, word.startContainer, word.startOffset)
       if (!reading || offset === null || offset < from) continue

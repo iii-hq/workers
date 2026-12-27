@@ -228,7 +228,7 @@ export function VoicePage({
           />
         )
       case 'speak':
-        return <ReadAloudSection host={host} report={report} />
+        return <ReadAloudSection host={host} report={report} onSetup={() => setSection('setup')} />
       default:
         return null
     }
