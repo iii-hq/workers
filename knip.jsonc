@@ -1,19 +1,30 @@
-// knip config for the unused-dependency check in CI (warning only, run by
-// .github/scripts/unused_deps.py through the ci.yml `rust` and `node` jobs).
+// knip config for the checks for unused dependencies, files and exports in CI
+// (warnings only, run by .github/scripts/unused_deps.py and unused_code.py).
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "workspaces": {
+    // What isn't in the pnpm workspace is a project of its own.
+    ".": { "entry": [], "project": [] },
     // A worker's injected console UI is built by its build.mjs through
     // @iii-dev/console-ui/build-worker-ui, whose entryPoints are the .ts/.tsx
     // files at the project root: knip cannot read them from the custom driver.
     // The driver imports esbuild, which the consuming project provides.
     "*/ui": {
-      "entry": ["*.{ts,tsx}"],
+      "entry": ["*.{ts,tsx}", "{test,tests,fixtures,scripts}/**", "**/*.test.{ts,tsx,mjs}"],
       "ignoreDependencies": ["esbuild"]
     },
+    // The same for a worker's native app, whose entry is src/app.tsx, and for
+    // the package they are built with, packages/native-ui, whose build puts
+    // src/getters.ts in by name.
     "*/native-ui": {
-      "entry": ["*.{ts,tsx}"],
+      "entry": ["*.{ts,tsx,mjs,mts}", "src/app.{ts,tsx}", "src/getters.ts", "{bench,conformance,examples,test,tests,fixtures,scripts}/**", "**/*.test.{ts,tsx,mjs}"],
       "ignoreDependencies": ["esbuild"]
+    },
+    "ade/web": {
+      "entry": ["{e2e,public,scripts}/**", "src/stress/*main.tsx", "**/*.test.{ts,tsx,mjs}"]
+    },
+    "packages/*": {
+      "entry": ["dead-classes.mjs", "{bench,conformance,examples,scripts,test,thumbs}/**", "**/*.test.{ts,tsx,mjs}"]
     }
   }
 }
