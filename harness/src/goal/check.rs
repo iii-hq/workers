@@ -10,8 +10,9 @@ use crate::types::turn::TurnRecord;
 const CHECK_ID: &str = "writing::check";
 /// `writing` answers within 100 seconds.
 const CHECK_TIMEOUT_MS: u64 = 120_000;
-/// The end of a reply that a check reads.
-const CHECKED_CHARS: usize = 8_000;
+/// The end of a reply that is sent. A check reads the last 8,000 characters and
+/// tells the model when there was more, so it has to get more.
+const SENT_CHARS: usize = 9_000;
 
 /// The end of the turn's own reply. Its result holds text blocks only, so a
 /// model's thoughts are never in it.
@@ -23,7 +24,7 @@ pub(super) fn reply(record: &TurnRecord) -> String {
     };
     match text.trim() {
         "" => "(The turn ended without a reply.)".to_string(),
-        text => tail(text, CHECKED_CHARS).to_string(),
+        text => tail(text, SENT_CHARS).to_string(),
     }
 }
 
