@@ -467,6 +467,7 @@ pub async fn send(
         // Read again under the lock: a side chat was made ready since, or it
         // could not be and is gone.
         if stored.is_some() {
+            super::delete_session_tree::ensure_live(deps, id).await?;
             let now = deps.session().await.stored(id).await?;
             let gone = || crate::side_chat::not_found(&format!("session {id}"));
             stored = Some(now.ok_or_else(gone)?);

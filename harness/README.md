@@ -2758,9 +2758,13 @@ harness its worker gets it ready (`capabilities.fork`,
 no side chat marks, no budget and no name along: its title is the original's with
 "(fork)" behind it. What a running turn wrote, the queue, the draft, open
 questions and approvals, "always" grants, observers and auto-fixed pull requests
-stay with the original. Where a question card waits, the copy ends before it. A
-copy that could not be made ready is deleted. The same `idempotency_key` for the
-same chat answers the copy made the first time.
+stay with the original. Where a question card waits, the copy ends before it.
+
+A message sent into the copy waits until it is ready. A copy that could not be
+made ready, or whose `idempotency_key` could not be stored, is deleted. If that
+fails too, it takes no message, and its deletion is tried again at the harness's
+next start, or when a person deletes it. The same `idempotency_key` for
+the same chat answers the copy made the first time.
 
 Refusals: `nothing_to_fork` (no finished reply), `still_answering` (the reply
 belongs to the running turn), `question_waits` (a question before it does),

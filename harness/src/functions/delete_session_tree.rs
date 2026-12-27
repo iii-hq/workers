@@ -73,6 +73,9 @@ struct Operation {
     name: String,
     planned: bool,
     notified: bool,
+    /// Not a person's wish ([`give_up`]): nobody asks again when it fails.
+    #[serde(default)]
+    given_up: bool,
 }
 
 // Storage-only migration: pre-review operations are attempt 1. The public
@@ -98,6 +101,28 @@ where
         ));
     }
     Ok(attempt)
+}
+
+impl Operation {
+    fn of(session_id: &str) -> Self {
+        Self {
+            snapshot: Snapshot {
+                operation_id: operation_id(session_id),
+                attempt: 1,
+                session_id: session_id.to_string(),
+                status: DeletionStatus::Deleting,
+                deleted_session_ids: Vec::new(),
+                error: None,
+            },
+            deadline: AgentMessage::now_ms() + DEADLINE_MS,
+            members: Vec::new(),
+            parent: None,
+            name: session_id.to_string(),
+            planned: false,
+            notified: false,
+            given_up: false,
+        }
+    }
 }
 
 fn failure(message: impl Into<String>) -> HarnessError {
@@ -254,22 +279,7 @@ pub async fn handle(deps: &Deps, req: DeleteRequest) -> Result<Snapshot, Harness
             op.deadline = AgentMessage::now_ms() + DEADLINE_MS;
             op
         }
-        None => Operation {
-            snapshot: Snapshot {
-                operation_id: id.clone(),
-                attempt: 1,
-                session_id: req.session_id.clone(),
-                status: DeletionStatus::Deleting,
-                deleted_session_ids: Vec::new(),
-                error: None,
-            },
-            deadline: AgentMessage::now_ms() + DEADLINE_MS,
-            members: Vec::new(),
-            parent: None,
-            name: req.session_id.clone(),
-            planned: false,
-            notified: false,
-        },
+        None => Operation::of(&req.session_id),
     };
     // Save before admission is closed: recovery can finish a partial guard write.
     save(deps, &op).await?;
@@ -287,6 +297,24 @@ pub async fn handle(deps: &Deps, req: DeleteRequest) -> Result<Snapshot, Harness
         deps.deletion_events.emit(&op.snapshot).await?;
     }
     Ok(op.snapshot)
+}
+
+/// A copy that was not made ready and could not be deleted: from here on
+/// nothing runs in it, and its deletion is tried again now, at each start of the
+/// harness and when a person deletes it. It is nobody's sub-agent and has none,
+/// whatever its copied metadata says, so its plan is the copy alone.
+pub(crate) async fn give_up(deps: &Deps, copy: &str) -> Result<(), HarnessError> {
+    let op = Operation {
+        members: vec![copy.to_string()],
+        planned: true,
+        given_up: true,
+        ..Operation::of(copy)
+    };
+    let id = &op.snapshot.operation_id;
+    // First: a copy that stays must take no message, whatever fails after.
+    claim_guard(deps, copy, id).await?;
+    save(deps, &op).await?;
+    enqueue(deps, id).await
 }
 
 /// Claim only an absent guard (or our own). Never overwrite another owner,
@@ -437,9 +465,15 @@ pub async fn recover(deps: &Deps) -> Result<(), HarnessError> {
                 continue;
             }
         };
-        if op.snapshot.status == DeletionStatus::Deleting
-            && let Err(error) = enqueue(deps, &op.snapshot.operation_id).await
-        {
+        let again = match op.snapshot.status {
+            DeletionStatus::Deleting => enqueue(deps, &op.snapshot.operation_id).await,
+            DeletionStatus::Failed if op.given_up => {
+                let session_id = op.snapshot.session_id.clone();
+                handle(deps, DeleteRequest { session_id }).await.map(|_| ())
+            }
+            _ => Ok(()),
+        };
+        if let Err(error) = again {
             tracing::warn!(
                 operation_id = %op.snapshot.operation_id,
                 %error,
@@ -1117,6 +1151,7 @@ mod tests {
             name: "parent".into(),
             planned: true,
             notified: false,
+            given_up: false,
         };
         // What follows the stop (the iii records, the erase) is not this test's.
         let _ = prepare(&stack.deps, &mut op).await;

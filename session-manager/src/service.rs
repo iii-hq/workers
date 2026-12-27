@@ -2202,6 +2202,23 @@ impl SessionService {
     // -----------------------------------------------------------------
 
     pub async fn fork(&self, req: ForkRequest) -> ServiceResult<ForkResponse> {
+        let new_session_id = match req.new_session_id {
+            Some(id) if id.trim().is_empty() || id == req.session_id => {
+                return Err(SessionError::InvalidRequest(
+                    "new_session_id must be an id of its own".into(),
+                ));
+            }
+            Some(id) => id,
+            None => self.ids.session_id(),
+        };
+        // Nobody forks the new session while it is made, so no two calls wait
+        // for each other.
+        let _new = self.lock_session(&new_session_id).await;
+        if self.store.get_meta(&new_session_id).await?.is_some() {
+            return Err(SessionError::InvalidRequest(format!(
+                "session {new_session_id} exists already"
+            )));
+        }
         let _guard = self.lock_session(&req.session_id).await;
         let source = self.meta_or_not_found(&req.session_id).await?;
         // Writing the copy must not evict the source from the store's cache:
@@ -2222,7 +2239,6 @@ impl SessionService {
         // with fresh ids; the parent chain is preserved structurally.
         let path = active_path(&by_id, &req.entry_id)?;
 
-        let new_session_id = self.ids.session_id();
         let now = self.clock.now_ms();
         // Fresh ids for the whole path first, so a custom record may name any
         // entry of the path, earlier or later, and still be remapped.
@@ -4653,6 +4669,7 @@ mod tests {
                 entry_id,
                 title: None,
                 draft: None,
+                new_session_id: None,
             })
             .await
             .expect("fork");
@@ -4683,6 +4700,7 @@ mod tests {
                     entry_id: entry_id.clone(),
                     title: None,
                     draft: given.map(str::to_string),
+                    new_session_id: None,
                 })
                 .await
                 .expect("fork");
@@ -4690,6 +4708,30 @@ mod tests {
             let stored = service.store.get_meta(&forked.session_id).await.unwrap();
             assert_eq!(stored.expect("stored").draft.as_deref(), kept);
         }
+    }
+
+    #[tokio::test]
+    async fn a_fork_takes_the_id_it_is_given_unless_a_session_has_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let id = session_with(&service, "c", serde_json::json!({}), &["hi"]).await;
+        let entry_id = service.store.get_active_leaf(&id).await.unwrap().unwrap();
+        let named = |name: &str| ForkRequest {
+            session_id: id.clone(),
+            entry_id: entry_id.clone(),
+            title: None,
+            draft: None,
+            new_session_id: Some(name.into()),
+        };
+        let (forked, _) = service.fork(named("s_copy")).await.expect("fork");
+        assert_eq!(forked.session_id, "s_copy");
+        assert_eq!(forked.meta.session_id, "s_copy");
+        for taken in ["s_copy", id.as_str(), " "] {
+            let error = service.fork(named(taken)).await.unwrap_err();
+            assert_eq!(error.code(), "session/invalid_request", "{taken}");
+        }
+        let copy = service.store.get_meta("s_copy").await.unwrap();
+        assert_eq!(copy, Some(forked.meta), "the copy stays as it was");
     }
 
     /// Entry ids are renewed by a fork, so what the fork added can only be
@@ -4706,6 +4748,7 @@ mod tests {
                 entry_id: source_leaf.clone(),
                 title: None,
                 draft: None,
+                new_session_id: None,
             })
             .await
             .expect("fork");
@@ -4756,6 +4799,7 @@ mod tests {
                 entry_id: record.entry_id,
                 title: None,
                 draft: None,
+                new_session_id: None,
             })
             .await
             .expect("fork");

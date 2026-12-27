@@ -32,6 +32,11 @@ pub(super) struct Data {
     codex_fork: Value,
     /// A session-manager whose `session::fork` takes no draft.
     old_store: bool,
+    /// Told the copy's id while `session::fork` makes it; with it, the store
+    /// takes the id it is given.
+    on_fork: Option<Box<dyn Fn(&str) + Send>>,
+    /// What fails: a function's name, for a state function with its scope.
+    broken: Vec<String>,
     /// What changes right after the next `session::messages-tail`: a turn
     /// that ran while it was read.
     after_tail: Option<Change>,
@@ -68,6 +73,10 @@ impl Data {
         let scope = p["scope"].as_str().unwrap_or_default().to_string();
         let key = p["key"].as_str().unwrap_or_default().to_string();
         let sid = p["session_id"].as_str().unwrap_or_default().to_string();
+        let called = format!("{function} {scope}");
+        if self.broken.iter().any(|broken| broken == called.trim()) {
+            return Err(("down".into(), format!("{called} is down")));
+        }
         Ok(match function {
             "state::get" | "harness::state::get" => self.get(&scope, &key),
             "state::set" | "harness::state::set" => {
@@ -157,7 +166,11 @@ impl Data {
                     ));
                 };
                 self.forks += 1;
-                let new_id = format!("s_fork{}", self.forks);
+                let mut new_id = format!("s_fork{}", self.forks);
+                if let Some(on_fork) = &self.on_fork {
+                    new_id = p["new_session_id"].as_str().unwrap().to_string();
+                    on_fork(&new_id);
+                }
                 let copies: Vec<Value> = source[..=at]
                     .iter()
                     .enumerate()
