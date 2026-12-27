@@ -9,33 +9,58 @@ export interface FolderProblem {
    * that, or a message that goes on there. Without any folder only a pick does.
    */
   moved?: boolean
-  /** With `moved`: the latest message when it was found, and the one that found it. */
-  seen?: string[]
+  /** With `moved`: when that was found. */
+  at?: number
+  /** With `moved`: the message that found it. It went there unknowingly. */
+  foundBy?: string
 }
 
-/** The latest message somebody wrote; a command such as `/compact` is none. */
-export function latestWritten(
-  messages: readonly Message[],
-): string | undefined {
-  for (let at = messages.length - 1; at >= 0; at -= 1) {
-    const message = messages[at]
-    if (message.role === 'user' && !message.command) return message.id
-  }
-  return undefined
+/** What a person wrote: not a command, nor what iii put in. */
+const isWritten = (message: Message) =>
+  message.role === 'user' &&
+  !message.command &&
+  !message.notification &&
+  !message.reaction &&
+  !message.spawn &&
+  !message.validation
+
+/** The latest message a person wrote, and what came after it. */
+function sinceWritten(messages: readonly Message[]): readonly Message[] {
+  for (let at = messages.length - 1; at >= 0; at -= 1)
+    if (isWritten(messages[at])) return messages.slice(at)
+  return []
 }
 
 /**
  * Whether somebody went on in the folder the chat was put into. By what stands
  * in the chat, so it holds for a message from another device, and not for one
- * that was refused or taken back.
+ * that was refused or taken back. By its time: which messages are loaded when
+ * the folder is found gone, and which later, says nothing.
  */
 export function isSettled(
   problem: FolderProblem,
   messages: readonly Message[],
 ): boolean {
   if (!problem.moved || problem.dir === null) return false
-  const latest = latestWritten(messages)
-  return latest !== undefined && !problem.seen?.includes(latest)
+  const latest = sinceWritten(messages).at(0)
+  return (
+    latest !== undefined &&
+    latest.id !== problem.foundBy &&
+    latest.createdAt > (problem.at ?? Number.POSITIVE_INFINITY)
+  )
+}
+
+/** Settled for good: that message was answered, so it can't be refused any more. */
+export function isAnswered(
+  problem: FolderProblem,
+  messages: readonly Message[],
+): boolean {
+  return (
+    isSettled(problem, messages) &&
+    sinceWritten(messages).some(
+      ({ role }) => role !== 'user' && role !== 'system',
+    )
+  )
 }
 
 const KEY = 'iii-lost-folders'

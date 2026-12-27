@@ -370,7 +370,7 @@ describe('the folder row', () => {
       dir: '/work/main',
       message: 'repo is gone. The chat works here now.',
       moved: true,
-      seen: ['e1'],
+      at: 1,
     })
     const chat = { ...oldChat, workingDir: '/work/main' }
     await open(chat)
@@ -385,7 +385,56 @@ describe('the folder row', () => {
       })),
     )
     expect(row()).toBeNull()
+    await act(async () =>
+      patch((c) => ({
+        ...c,
+        messages: [
+          ...c.messages,
+          { id: 'e3', role: 'assistant', content: 'Done', createdAt: 3 },
+        ],
+      })),
+    )
     expect(loadLostFolder('s-1')).toBeNull()
+    // Settled, it says nothing about what happens to that folder later.
+    mocks.activate = async (dir) => ({ status: 'unavailable', path: dir })
+    await act(async () => patch((c) => ({ ...c, workingDir: undefined })))
+    await act(async () => patch((c) => ({ ...c, workingDir: '/work/main' })))
+    await settle()
+    expect(row()?.textContent).toContain("This folder can't be reached.")
+  })
+
+  // Prevents: no row at all, when the folder is checked before the chat is read.
+  it('asks too when the folder is found gone before the messages are there', async () => {
+    mocks.activate = async (dir) =>
+      dir === '/work/repo'
+        ? { status: 'recovered', path: '/work/main' }
+        : { status: 'valid', path: dir }
+    await open({ ...oldChat, hydrated: false, messages: [] })
+    await act(async () =>
+      patch((c) => ({
+        ...c,
+        hydrated: true,
+        messages: [...oldChat.messages, ...c.messages],
+      })),
+    )
+    expect(row()?.textContent).toContain('repo is gone.')
+  })
+
+  // Prevents: a chat left while its message goes out, and the question with it.
+  it('remembers it until the message that went on is answered', async () => {
+    mocks.activate = async (dir) =>
+      dir === '/work/repo'
+        ? { status: 'recovered', path: '/work/main' }
+        : { status: 'valid', path: dir }
+    await open(oldChat, {
+      // biome-ignore lint/correctness/useYield: on its way for as long as the test runs
+      stream: async function* () {
+        await new Promise(() => {})
+      },
+    })
+    await send('Go on')
+    expect(row()).toBeNull()
+    expect(loadLostFolder('s-1')?.dir).toBe('/work/main')
   })
 
   it('a check that fails for a moment answers for nobody', async () => {
@@ -393,7 +442,7 @@ describe('the folder row', () => {
       dir: '/work/main',
       message: 'repo is gone. The chat works here now.',
       moved: true,
-      seen: ['e1'],
+      at: 1,
     }
     saveLostFolder('s-1', lost)
     mocks.activate = async (dir) => ({ status: 'unavailable', path: dir })
