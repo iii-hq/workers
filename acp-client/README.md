@@ -502,7 +502,7 @@ Wherever a permission request would show as a card, the worker starts pi with an
 Limits:
 
 - With `"edits"` a card shows for every call, as with `false`: the extension's request has the kind `other`.
-- For `write` and `edit` the card shows the file, not the change. A command longer than 900 characters is cut, and the question says how many characters are not shown.
+- For `write` and `edit` the card shows the file, not the change. Of a command longer than 4,000 characters the start and the end show, and how many characters are missing between them.
 - The extension asks for every call. It does not remember an answer.
 - An extension of your own that rewrites a call does so after the card, so what runs can differ from what the card said.
 - Between turns no card can open: a call pi makes then is answered cancelled, so it is blocked.

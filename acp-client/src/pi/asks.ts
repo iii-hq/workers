@@ -4,8 +4,8 @@ import { writeFileSync } from "node:fs";
 
 // pi's own tools that only read. An extension can bring another under the same name: that one asks.
 const READ_ONLY = new Set(["read", "grep", "find", "ls", "tool_search"]);
-// Keeps the question short enough to read on a card.
-const MAX_SHOWN = 900;
+// Of a longer one the card shows the start and the end: what a command does last can be what matters.
+const MAX_SHOWN = 4000;
 
 export default function (pi: any) {
   const isPis = (name: string) => {
@@ -24,7 +24,7 @@ export default function (pi: any) {
     const chars = Array.from(target);
     const shown =
       chars.length > MAX_SHOWN
-        ? `${chars.slice(0, MAX_SHOWN).join("")} … (${chars.length - MAX_SHOWN} more characters not shown)`
+        ? `${chars.slice(0, MAX_SHOWN / 2).join("")} … (${chars.length - MAX_SHOWN} characters here are not shown) … ${chars.slice(-MAX_SHOWN / 2).join("")}`
         : target;
     // Print and JSON modes have no dialog: nobody can say yes, so the call is refused.
     if (!ctx.hasUI) {
