@@ -146,6 +146,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   chatSettings: false,
   sideChats: false,
   stopAndHold: false,
+  goBack: false,
   harnessRetry: false,
   tmuxAccounts: false,
   tmuxCredential: false,
