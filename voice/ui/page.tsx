@@ -21,6 +21,7 @@ import { DictationNotice, MicHelp } from './src/lib/mic-help'
 import type { ComposerCapableChat } from './src/lib/types'
 import { createVoiceLiveSummary } from './src/live'
 import { VoicePage } from './src/page'
+import { Reading } from './src/read/reading'
 import { createVoiceTurnSummary } from './src/turn-summary'
 
 export default function setup(host: Host) {
@@ -28,6 +29,7 @@ export default function setup(host: Host) {
   // Hold fn or right Option anywhere, chat or IDE, and the text lands where you type.
   const asSaid = new AsSaid()
   const keys = installDictationKeys(host, controller, asSaid)
+  const reading = new Reading(host.iii)
   const chat = host.chat as (Host['chat'] & ComposerCapableChat) | undefined
 
   host.pages.register({
@@ -62,7 +64,7 @@ export default function setup(host: Host) {
   else chat?.registerSessionChip(createVoiceSessionChip(host, controller))
   chat?.registerTurnSummary?.(createVoiceLiveSummary(controller, inComposer))
   chat?.registerTurnSummary?.(createVoiceAsSaid(asSaid))
-  chat?.registerTurnSummary?.(createVoiceTurnSummary(host))
+  chat?.registerTurnSummary?.(createVoiceTurnSummary(host, reading))
   host.overlays?.register({
     id: 'voice-dictation',
     render: () => (
@@ -75,6 +77,7 @@ export default function setup(host: Host) {
   })
 
   return () => {
+    reading.dispose()
     keys.dispose()
     asSaid.end()
     void controller.cancel()

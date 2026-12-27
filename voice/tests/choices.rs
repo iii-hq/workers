@@ -2406,6 +2406,69 @@ impl World {
 }
 
 #[tokio::test]
+async fn a_reader_that_asks_is_told_when_each_word_is_said() {
+    let world = reads_with_accents().await;
+    let words = json!([{ "text": "Olá.", "start": 0.0, "end": 0.4 }]);
+    let sound = base64::engine::general_purpose::STANDARD.encode(SOUND);
+    let mut says = json!({ "audio_base64": sound, "mime": "audio/mpeg", "model": "eleven_v3",
+                           "provider": "elevenlabs", "words": words });
+    let read = async |request: Value| {
+        let request = serde_json::from_value(request).unwrap();
+        let spoken = speak::handle(&world.state, request).await.expect("read");
+        let asked = world.bus.asked("router::speak").pop().unwrap();
+        (serde_json::to_value(spoken).unwrap(), asked)
+    };
+    world.bus.answer("router::speak", says.clone());
+    let (spoken, asked) = read(json!({ "text": "Olá.", "words": true })).await;
+    assert_eq!((&spoken["words"], &asked["words"]), (&words, &json!(true)));
+
+    // A voice that doesn't know, and a reader that didn't ask.
+    says.as_object_mut().unwrap().remove("words");
+    world.bus.answer("router::speak", says);
+    let (spoken, _) = read(json!({ "text": "Olá.", "words": true })).await;
+    assert_eq!(spoken.get("words"), None);
+    let (_, asked) = read(json!({ "text": "Olá." })).await;
+    assert_eq!(asked.get("words"), None);
+}
+
+#[tokio::test]
+async fn a_service_that_knows_no_times_reads_without_them_and_is_paid_once() {
+    let sound = base64::engine::general_purpose::STANDARD.encode(SOUND);
+    let says = |words: Value| {
+        json!({ "audio_base64": sound, "mime": "audio/mpeg", "model": "eleven_v3",
+                "provider": "elevenlabs", "words": words })
+    };
+    let read = async |world: &World| {
+        let request = json!({ "text": "Olá.", "words": true });
+        let read = speak::handle(&world.state, serde_json::from_value(request).unwrap()).await;
+        (read, world.bus.asked("router::speak").len())
+    };
+    // Only an address that isn't there has read nothing for sure.
+    for (why, times) in [
+        ("provider/upstream_status: HTTP 404: Not Found", 2),
+        ("provider/upstream_status: HTTP 405: ", 2),
+        ("provider/voice_not_found: HTTP 404: gone", 1),
+        ("provider/upstream_transient: HTTP 503: HTTP 404", 1),
+        ("provider/bad_response: empty audio body", 1),
+    ] {
+        let world = reads_with_accents().await;
+        world.bus.fail("router::speak", why);
+        let without = ("words", Value::Null);
+        world
+            .bus
+            .answer_when("router::speak", without, says(Value::Null));
+        let (spoken, asked) = read(&world).await;
+        assert_eq!((spoken.is_ok(), asked), (times == 2, times), "{why}");
+    }
+    // Times nobody can read are no times.
+    let world = reads_with_accents().await;
+    let odd = json!([{ "text": "Olá.", "start": "soon" }]);
+    world.bus.answer("router::speak", says(odd));
+    let (spoken, asked) = read(&world).await;
+    assert_eq!((spoken.unwrap().words, asked), (None, 1));
+}
+
+#[tokio::test]
 async fn a_country_is_chosen_alone_or_with_who_reads() {
     let world = reads_with_accents().await;
     let reading = world.list().await["reading"].clone();

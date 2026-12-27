@@ -43,7 +43,11 @@ Three surfaces, one worker:
    one dictation, and the switch under your choice on **Setup** turns it off.
 3. **Read aloud.** The voice page reads any text; with `tts.chat_controls`
    on, every chat also gets `Read aloud`, `Read selection` and `Voice chat`
-   controls above the composer (off by default).
+   controls above the composer (off by default). While a reply is read, the
+   word you hear lights up in it and the chat goes along, until you scroll
+   away; click a word to read on from there. The light follows the times the
+   voice gives (ElevenLabs does), else it is guessed from the length of the
+   sound, and a click then asks for the sound from that word on.
 4. **A voice page.** The `voice` page shows the engine state, downloads the
    model, transcribes a WAV file with per-segment timestamps, and runs a
    dictation test.
@@ -516,9 +520,9 @@ punctuation and symbols are preserved rather than deleting all asterisks or
 underscores: `2 * 3`, `snake_case` and escaped markers remain literal.
 
 The `voice::speak` request accepts `text_format: "markdown"` (default) or
-`text_format: "plain"` to preserve text literally. The chat's selected-passage
-button uses `plain` because it receives already-rendered text; full replies,
-automatic reading and the Voice text area use `markdown`. Conversion affects
+`text_format: "plain"` to preserve text literally. The chat uses `plain`: a
+selected passage is rendered already, and a reply goes through
+`voice::speech::prepare` first. The Voice text area uses `markdown`. Conversion affects
 only the speech input, never the saved message. `tts.max_speak_chars` is checked
 against the converted text; if no readable prose remains, the request reports
 an empty-text error instead of generating audio for formatting symbols.
@@ -666,7 +670,9 @@ tts:
 
 The chat footer has three independent controls:
 
-- **Read aloud** reads the last final assistant reply.
+- **Read aloud** reads the last final assistant reply, in clips of whole
+  sentences of at most 600 characters (or the configured speech cap, whichever
+  is smaller), with one clip made ahead.
 - **Read selection** appears when you highlight a passage in this conversation's
   messages. It reads only that passage, not selections in other panes or forms.
   The Voice → Read aloud text area also supports selecting only a passage.
@@ -713,8 +719,16 @@ or fixing its executable, retry Read aloud without reloading the conversation.
 
 The browser may block automatic playback according to its autoplay policy; errors
 are shown rather than claiming playback succeeded. Piper loads its model per
-request and returns the completed WAV, so there is a generation delay. The
-configured `tts.max_speak_chars` still applies; select a shorter passage if needed.
+request and returns the completed WAV, so there is a generation delay.
+
+The word that is heard is lit in the message, with the paragraph around it. What
+is said and what is shown differ (a link is said by its site, a block of code not
+at all), so both are matched word by word, and what matches nothing is not lit.
+With the times of the voice a click on a word of the clip that is heard goes to its
+sound at once; any other asks for the sound from that word on, so that no word is
+skipped. In a voice chat, which reads while the answer is written, the chat stays at
+the answer's end until you scroll to the word. A
+browser without the CSS Custom Highlight API reads without the light.
 
 ## Dictation over the bus
 
@@ -1066,7 +1080,7 @@ the `openai` backend with an empty `api_key`.
 | `voice::dictation::start` / `push` / `stop` / `list` | Live sessions. `stop` returns the cleaned `text` plus `raw_text` and `cleanup_model` when the clean-up changed it. |
 | `voice::call::start` / `push` / `cut` / `stop` | A side chat spoken aloud: see [Calls](#calls-the-live-side-chat). |
 | `voice::talk::options` / `start` / `push` / `hush` / `stop` | A side chat in real time, through a service: see [Talks](#talks-a-side-chat-in-real-time). |
-| `voice::speak` | Generate audio for the requesting client to play, and say how long it lasts. `language` (BCP-47) chooses an installed Piper voice, and [the country](#the-country-of-the-voice) that was chosen for it; on the `router` backend it and `speed` (0.25 to 4.0, 1.0 is the voice's own pace) reach the provider. |
+| `voice::speak` | Generate audio for the requesting client to play, and say how long it lasts. `language` (BCP-47) chooses an installed Piper voice, and [the country](#the-country-of-the-voice) that was chosen for it; on the `router` backend it and `speed` (0.25 to 4.0, 1.0 is the voice's own pace) reach the provider. `words: true` also asks when each word is said: `words` is `[{text, start, end}]` in seconds, from the voices of the `router` backend that know (ElevenLabs), and absent otherwise. A server that is only like ElevenLabs and has no address for that (HTTP 404 or 405) is asked again without. |
 | `voice::speech::prepare` | Prepare a growing Markdown snapshot without audio; returns plain text and the chunk character cap. |
 | `voice::speech::summarize` | [A message as a person would tell it](#a-summary-before-a-message-is-read), by the model that was chosen; else the message as it came, and why. |
 | `voice::speak::stop` | Legacy compatibility: returns `stopped: 0`; browser playback is stopped locally. |

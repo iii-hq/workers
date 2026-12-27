@@ -59,6 +59,8 @@ export class StreamingSpeech {
   constructor(private options: {
     prepare: (text: string, complete: boolean) => Promise<PreparedSpeech>
     onChunk: (text: string) => void
+    /** All that is said of a message so far, before the chunks that are new in it, and the longest one the voice takes. */
+    onText?: (messageId: string, text: string, limit: number) => void
     onError: (error: unknown) => void
   }) {}
 
@@ -121,6 +123,7 @@ export class StreamingSpeech {
         if (!prepared.text.startsWith(entry.spoken)) throw new Error('The streamed reply changed after it was read. Read the final reply manually.')
         const { chunks, consumed } = speechChunks(prepared.text.slice(entry.spoken.length), complete, prepared.max_chunk_chars)
         entry.spoken += consumed
+        if (chunks.length) this.options.onText?.(id, prepared.text, prepared.max_chunk_chars)
         for (const chunk of chunks) {
           if (!this.active) return
           this.options.onChunk(chunk)

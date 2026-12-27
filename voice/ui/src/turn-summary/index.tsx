@@ -2,18 +2,27 @@
  * Read the last assistant reply in this browser, never on the worker's host.
  * The row only shows when `tts.chat_controls` is on (off by default: most
  * people dictate far more than they listen, and the composer footer is
- * theirs); the voice page keeps read-aloud regardless.
+ * theirs); the voice page keeps read-aloud regardless. The word that is heard
+ * lights up in the chat, and a click on another word reads on from there
+ * (`../read`).
  */
 
 import type { Host, SessionTurnSummaryProps, SessionTurnSummaryRegistration } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Volume2 } from '@iii-workers/icons'
-import { useEffect, useRef, useState } from 'react'
-import { doctor, speak } from '../lib/client'
-import { useBrowserPlayback } from '../lib/playback'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { doctor } from '../lib/client'
+import type { PlaybackState } from '../lib/playback'
 import { fetchSpokenReply, selectedChatText, subscribeAutoReplies, type SpokenReply } from '../lib/voice-chat'
+import type { Reading } from '../read/reading'
+import { entryElements, selectionPlace } from '../read/shown'
 
-export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistration {
+const IDLE: PlaybackState = { phase: 'idle' }
+
+export function createVoiceTurnSummary(host: Host, reading: Reading): SessionTurnSummaryRegistration {
+  const { playback, reader } = reading
+  const onStop = reader.stop
+
   function VoiceTurnSummary({ sessionId, isStreaming }: SessionTurnSummaryProps) {
     // Hidden until the worker says otherwise. Workers before 0.2 do not
     // report the flag; they always showed the row.
@@ -31,12 +40,18 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
         cancelled = true
       }
     }, [])
-    const { state: speakState, play, enqueue, stop: onStop } = useBrowserPlayback()
+    const state = useSyncExternalStore(playback.subscribe, playback.getState, playback.getState)
+    // One reading for the whole page: this row shows the one of its chat.
+    const now = reader.now()
+    const speakState = now?.session === sessionId ? state : IDLE
     const [lastReply, setLastReply] = useState<SpokenReply | null>(null)
     const [selected, setSelected] = useState('')
     const [autoSession, setAutoSession] = useState<string | null>(null)
     const [autoError, setAutoError] = useState<string | null>(null)
     const autoRead = autoSession === sessionId
+    // Somebody asked for something else to be read, here or in another chat.
+    const takenOver = autoRead && now !== null && (now.asked || now.session !== sessionId)
+    useEffect(() => { if (takenOver) setAutoSession(null) }, [takenOver])
     const replyRef = useRef(lastReply)
     replyRef.current = lastReply
     const hasReply = lastReply !== null
@@ -57,18 +72,20 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
         return subscribeAutoReplies(host.iii, sessionId, {
           initialReplyId: replyRef.current?.id,
           readReply: (turnId) => fetchSpokenReply(host.iii, sessionId, turnId),
-          onStarted: onStop,
+          // Only what is read here: another chat may be heard meanwhile.
+          onStarted: () => reading.leave(sessionId),
           streaming: {
             prepare: (text, complete) => host.iii.call('voice::speech::prepare', { text, complete }),
-            onChunk: (text) => enqueue(() => speak(host.iii, { text, text_format: 'plain' })),
+            onText: (id, text, limit) => reader.grow({ id, session: sessionId, elements: () => entryElements(sessionId, id), asked: false }, text, limit),
+            onChunk: (text) => reader.next(text),
           },
           onReply: setLastReply,
-          onError: (error) => { setAutoError(errorMessage(error)); setAutoSession(null); onStop() },
+          onError: (error) => { setAutoError(errorMessage(error)); setAutoSession(null); reading.leave(sessionId) },
         })
       } catch (error) {
         setAutoError(errorMessage(error))
       }
-    }, [sessionId, autoRead, enqueue, onStop])
+    }, [sessionId, autoRead])
 
     useEffect(() => {
       if (isStreaming) return
@@ -90,15 +107,20 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
     // and installed models; failures remain actionable and the buttons retryable.
 
     // A different chat must not inherit playback or a pending response.
-    useEffect(() => () => onStop(), [sessionId, onStop])
+    useEffect(() => reading.enter(sessionId), [sessionId])
 
     // Surface autoplay policy failures and stop automatic retries until the user opts in again.
     useEffect(() => { if (speakState.phase === 'error') setAutoSession(null) }, [speakState.phase])
 
     const onReadAloud = () => {
-      if (lastReply) void play(() => speak(host.iii, { text: lastReply.text, text_format: 'markdown' }))
+      if (!lastReply) return
+      const { id, text } = lastReply
+      void reader.readMessage({ id, session: sessionId, elements: () => entryElements(sessionId, id), asked: true }, text)
     }
-
+    const onReadSelection = () => {
+      const place = selectionPlace(window.getSelection()) ?? { id: 'selection', elements: () => [] }
+      void reader.readText({ ...place, session: sessionId, asked: true }, selected)
+    }
 
     const busy = speakState.phase === 'speaking' || speakState.phase === 'loading'
 
@@ -107,13 +129,13 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
       <div className="voice-turn-summary">
         <button type="button" className="voice-turn-action" aria-pressed={autoRead}
           title="Read assistant text as it arrives, sentence by sentence, in this browser. Does not send messages or keep the microphone open."
-          onClick={() => { setAutoError(null); setAutoSession(autoRead ? null : sessionId); if (autoRead) onStop() }}>
+          onClick={() => { setAutoError(null); setAutoSession(autoRead ? null : sessionId); onStop() }}>
           <Volume2 size={16} />
           {autoRead ? 'Voice chat on' : 'Voice chat'}
         </button>
         {selected && !busy ? <button type="button" className="voice-turn-action"
-          onPointerDown={(event) => event.preventDefault()}
-          onClick={() => { const text = selected; void play(() => speak(host.iii, { text, text_format: 'plain' })) }}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={onReadSelection}
           title={`Read only the selected passage (${selected.length} characters)`}>
           <Volume2 size={16} />Read selection
         </button> : null}

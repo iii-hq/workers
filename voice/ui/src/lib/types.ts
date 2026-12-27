@@ -103,6 +103,8 @@ export type SpeakRequest = {
   text_format?: 'markdown' | 'plain'
   voice?: string
   rate_wpm?: number
+  /** Ask when each word is spoken; a voice that can't say answers without. */
+  words?: boolean
 }
 
 /** Every backend returns audio to the caller; speech_id identifies the synthesis result.
@@ -113,6 +115,9 @@ export interface SpeakResponse {
   played: boolean
   audio_base64?: string
   mime?: string
+  duration_secs?: number
+  /** When each word begins, from the voices that say so; read by `read/timing`. */
+  words?: unknown
 }
 
 export type SpeakStopRequest = {

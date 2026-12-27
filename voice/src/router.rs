@@ -73,6 +73,27 @@ struct WireSpeech {
     audio_base64: String,
     #[serde(default)]
     mime: Option<String>,
+    #[serde(default)]
+    voice: Option<String>,
+    #[serde(default)]
+    duration_secs: Option<f64>,
+    #[serde(default)]
+    words: Option<Value>,
+    #[serde(default)]
+    characters_billed: Option<u64>,
+}
+
+/// What `router::speak` produced.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Speech {
+    pub audio: Vec<u8>,
+    pub mime: String,
+    pub provider: String,
+    pub model: String,
+    pub voice: Option<String>,
+    pub duration_secs: Option<f64>,
+    pub words: Option<Value>,
+    pub characters_billed: Option<u64>,
 }
 
 /// One speech model the router lists.
@@ -277,6 +298,18 @@ fn text_of(error: &Error) -> String {
         Error::Handler(message) => message.clone(),
         _ => String::new(),
     }
+}
+
+/// The service has nothing at the address it was asked at. A voice that is gone
+/// has a code of its own.
+fn has_no_such_address(error: &Error) -> bool {
+    let text = text_of(error);
+    let coded = text.split_once("provider/");
+    let said = coded.and_then(|(_, coded)| coded.split_once(": "));
+    said.is_some_and(|(code, said)| {
+        let missing = ["HTTP 404", "HTTP 405"];
+        code != "voice_not_found" && missing.iter().any(|status| said.starts_with(status))
+    })
 }
 
 /// A failed call to a service, for the person. The code goes to the log.
@@ -613,6 +646,8 @@ pub struct SpeakOptions<'a> {
     pub accent: Option<&'a str>,
     /// Speaking-rate multiplier; 1.0 is the voice's own pace.
     pub speed: Option<f64>,
+    /// Ask for per-word timings.
+    pub words: bool,
 }
 
 /// The `router::speak` payload for `text` under `cfg` and `opts`. Absent
@@ -639,25 +674,31 @@ fn speak_payload(cfg: &WorkerConfig, text: &str, opts: SpeakOptions<'_>) -> Valu
     if let Some(speed) = opts.speed {
         payload["speed"] = json!(speed);
     }
+    if opts.words {
+        payload["words"] = json!(true);
+    }
     for_one(payload, &cfg.tts.router.only)
 }
 
-/// Speak `text` through `router::speak`. Returns the audio bytes, their
-/// MIME type and the `provider::model` that produced them.
+/// Speak `text` through `router::speak`.
 pub async fn speak(
     iii: &IIIClient,
     cfg: &WorkerConfig,
     text: &str,
     opts: SpeakOptions<'_>,
-) -> Result<(Vec<u8>, String, String), String> {
+) -> Result<Speech, String> {
     let deadline = Instant::now() + Duration::from_millis(SPEAK_TIMEOUT_MS);
-    let reply = invoke(
-        iii,
-        "router::speak",
-        speak_payload(cfg, text, opts),
-        SPEAK_TIMEOUT_MS,
-    )
-    .await;
+    let ask = |opts| {
+        let payload = speak_payload(cfg, text, opts);
+        invoke(iii, "router::speak", payload, SPEAK_TIMEOUT_MS)
+    };
+    let mut reply = ask(opts).await;
+    if opts.words && reply.as_ref().is_err_and(has_no_such_address) {
+        // A server that is only like the service may read and know no times.
+        // Nothing was read at an address that isn't there, so nothing is paid twice.
+        let words = false;
+        reply = ask(SpeakOptions { words, ..opts }).await;
+    }
     let reply = match reply {
         Ok(reply) => reply,
         Err(e) => {
@@ -671,11 +712,16 @@ pub async fn speak(
     let audio = base64::engine::general_purpose::STANDARD
         .decode(wire.audio_base64.trim())
         .map_err(|e| format!("router::speak returned audio that is not base64: {e}"))?;
-    Ok((
+    Ok(Speech {
         audio,
-        wire.mime.unwrap_or_else(|| "audio/mpeg".to_string()),
-        format!("{}::{}", wire.provider, wire.model),
-    ))
+        mime: wire.mime.unwrap_or_else(|| "audio/mpeg".to_string()),
+        provider: wire.provider,
+        model: wire.model,
+        voice: wire.voice,
+        duration_secs: wire.duration_secs,
+        words: wire.words,
+        characters_billed: wire.characters_billed,
+    })
 }
 
 /// The answer of a function that only looks; null when there is none.
@@ -1032,6 +1078,7 @@ mod tests {
                 language: Some(" de "),
                 accent: None,
                 speed: Some(1.25),
+                words: true,
             },
         );
         assert_eq!(
@@ -1043,6 +1090,7 @@ mod tests {
                 "format": "mp3",
                 "language": "de",
                 "speed": 1.25,
+                "words": true,
             })
         );
     }
@@ -1326,5 +1374,6 @@ mod tests {
         assert_eq!(payload["voice"], "configured");
         assert!(payload.get("language").is_none());
         assert!(payload.get("speed").is_none());
+        assert!(payload.get("words").is_none());
     }
 }

@@ -968,6 +968,23 @@
   display: none;
 }
 
+/* The words that are read aloud, in the messages of the chat (src/read). They
+   keep their own colour, so they stay legible on either theme. */
+::highlight(voice-read-block) {
+  background-color: color-mix(in srgb, var(--color-accent) 10%, transparent);
+}
+
+::highlight(voice-read-word) {
+  background-color: color-mix(in srgb, var(--color-accent) 34%, transparent);
+}
+
+/* The word a click reads on from. */
+::highlight(voice-read-hover) {
+  text-decoration-line: underline;
+  text-decoration-thickness: 2px;
+  text-decoration-color: color-mix(in srgb, var(--color-accent) 60%, transparent);
+}
+
 [data-iii-ui='voice'] .voice-key-field {
   display: grid;
   gap: 0.5rem;

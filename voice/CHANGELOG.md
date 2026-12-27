@@ -4,6 +4,14 @@
 
 ### Added
 
+- **The word you hear lights up.** While a reply, a selection or a voice chat is
+  read in the chat, its words light up one after another and the chat goes
+  along; a click on a word reads on from there. A long reply is read in clips of
+  whole sentences, so it starts sooner and `tts.max_speak_chars` no longer ends
+  it.
+- **`voice::speak` says when each word is said.** With `words: true` the answer
+  has `words`, `{text, start, end}` in seconds, from the voices of the router
+  that know it. Reading in the chat asks for it.
 - **A side chat in real time: `voice::talk::*`.** In the side chat of a Claude
   Code conversation a model that hears and speaks at once (OpenAI's GPT-Live, over
   `router::talk`) talks with the person, and the side chat's own agent looks up what

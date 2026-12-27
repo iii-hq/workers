@@ -7,6 +7,8 @@ class FakeAudio {
   static nextPlay: Promise<void> | undefined
   onended: (() => void) | null = null
   onerror: (() => void) | null = null
+  paused = false
+  currentTime = 0
   pause = vi.fn()
   removeAttribute = vi.fn()
   load = vi.fn()
@@ -154,6 +156,19 @@ describe('browser-owned read aloud', () => {
     await playback.play(async () => ({ ...response, audio_base64: undefined, played: true }))
     expect(playback.getState().phase).toBe('error')
     expect(FakeAudio.instances).toHaveLength(0)
+  })
+  it('goes on from another second, also when a headset had paused it', async () => {
+    const playback = new BrowserPlayback()
+    await playback.play(async () => response)
+    const [audio] = FakeAudio.instances
+    playback.seek(3)
+    expect([audio.currentTime, audio.play.mock.calls.length]).toEqual([3, 1])
+    audio.paused = true
+    playback.seek(5)
+    expect([audio.currentTime, audio.play.mock.calls.length]).toEqual([5, 2])
+    FakeAudio.nextPlay = Promise.reject(new Error('not now'))
+    playback.seek(6); await tick()
+    expect(playback.getState()).toEqual({ phase: 'error', message: 'not now' })
   })
   it('handles browser audio errors and allows retry', async () => {
     const playback = new BrowserPlayback()

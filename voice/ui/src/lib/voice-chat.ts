@@ -46,6 +46,7 @@ export function subscribeAutoReplies(iii: ExtensionIii, sessionId: string, optio
   streaming?: {
     prepare: (text: string, complete: boolean) => Promise<PreparedSpeech>
     onChunk: (text: string) => void
+    onText?: (messageId: string, text: string, limit: number) => void
   }
 }): () => void {
   let active = true

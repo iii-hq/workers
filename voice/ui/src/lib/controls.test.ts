@@ -6,6 +6,7 @@ import { startCapture, type CaptureHandle } from './capture'
 import { MicButton, useMicPointer } from './mic'
 import { useBarTail } from './bar-tail'
 import type { DictationStatus } from './dictation'
+import { Reading } from '../read/reading'
 import { createVoiceTurnSummary } from '../turn-summary'
 import { speak } from './client'
 import { subscribeAutoReplies } from './voice-chat'
@@ -13,7 +14,8 @@ import { subscribeAutoReplies } from './voice-chat'
 // Small deterministic hook host: real control code and controller, no DOM or
 // new browser-test dependencies. Browser capture/transport remain simulated.
 const hooks = vi.hoisted(() => ({ cursor: 0, values: [] as any[], effects: [] as Array<() => void>, cleanups: [] as Array<() => void> }))
-const playback = vi.hoisted(() => ({ state: { phase: 'idle' } as any, play: vi.fn(), enqueue: vi.fn(), stop: vi.fn() }))
+const playback = vi.hoisted(() => ({ state: { phase: 'idle' } as any, play: vi.fn(), enqueue: vi.fn(), stop: vi.fn(),
+  getState: () => playback.state, playing: () => null, seek: vi.fn(), subscribe: () => () => {} }))
 vi.mock('react', async (original) => {
   const react = await original<typeof import('react')>()
   return { ...react,
@@ -52,7 +54,7 @@ vi.mock('./client', () => ({
   dictationStart: (iii: any, req: any) => iii.call('voice::dictation::start', req),
   dictationStop: (iii: any, req: any) => iii.call('voice::dictation::stop', req),
 }))
-vi.mock('./playback', () => ({ useBrowserPlayback: () => playback }))
+vi.mock('./playback', () => ({ BrowserPlayback: class { constructor() { return playback as any } } }))
 vi.mock('./voice-chat', () => ({
   fetchSpokenReply: vi.fn(async () => ({ id: 'reply', text: 'Hello.' })),
   selectedChatText: vi.fn(() => ''), subscribeAutoReplies: vi.fn(() => () => {}),
@@ -67,6 +69,9 @@ function all(node: ReactNode): ReturnType<typeof Children.toArray> {
   return Children.toArray(node).flatMap((child) => isValidElement<{ children?: ReactNode }>(child)
     ? [child, ...all(child.props.children)] : [child])
 }
+const rowOf = (host: Host) => createVoiceTurnSummary(host, new Reading(host.iii))
+/** Let what was started get as far as it can. */
+const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve() }
 function deferred<T>() {
   let resolve!: (value: T) => void
   const promise = new Promise<T>((yes) => { resolve = yes })
@@ -210,7 +215,7 @@ describe('microphone button gestures with unresolved permission', () => {
 describe('chat read-aloud controls use current availability on every attempt', () => {
   it('queues prepared streaming prose without replaying the final reply', async () => {
     const call = vi.fn(async () => ({ text: 'Olá.', max_chunk_chars: 600 }))
-    const registration = createVoiceTurnSummary({ iii: { call } } as unknown as Host)
+    const registration = rowOf({ iii: { call } } as unknown as Host)
     const component = registration.render as (props: SessionTurnSummaryProps) => ReactNode
     const view = () => render(() => component({ sessionId: 'chat', isStreaming: true } as SessionTurnSummaryProps))
     view(); await Promise.resolve(); await Promise.resolve()
@@ -219,17 +224,62 @@ describe('chat read-aloud controls use current availability on every attempt', (
     const options = vi.mocked(subscribeAutoReplies).mock.calls.at(-1)![2]
     await options.streaming!.prepare('**Olá.**', false)
     expect(call).toHaveBeenCalledWith('voice::speech::prepare', { text: '**Olá.**', complete: false })
+    options.streaming!.onText!('reply', 'Olá.', 600)
     options.streaming!.onChunk('Olá.')
     expect(playback.enqueue).toHaveBeenCalledOnce()
     await playback.enqueue.mock.calls[0][0]()
-    expect(speak).toHaveBeenCalledWith({ call }, { text: 'Olá.', text_format: 'plain' })
+    expect(speak).toHaveBeenCalledWith({ call }, { text: 'Olá.', text_format: 'plain', words: true })
     options.onReply({ id: 'reply', text: '**Olá.**' })
     expect(playback.play).not.toHaveBeenCalled()
+    playback.stop.mockClear()
     options.onStarted()
-    expect(playback.stop).toHaveBeenCalled()
+    expect(playback.stop).toHaveBeenCalledOnce()
+  })
+  it('stops nothing that another chat, or another pane with the same one, is heard in', async () => {
+    const host = { iii: { call: vi.fn(async () => ({ text: 'Hello.', max_chunk_chars: 600 })) } } as unknown as Host
+    const reading = new Reading(host.iii)
+    const component = createVoiceTurnSummary(host, reading).render as (props: SessionTurnSummaryProps) => ReactNode
+    const view = () => render(() => component({ sessionId: 'chat', isStreaming: false } as SessionTurnSummaryProps))
+    view(); await settle()
+    const toggle = all(view()).find((node) => isValidElement<any>(node) && 'aria-pressed' in (node.props as object)) as ReactElement<any>
+    toggle.props.onClick(); view(); view(); view()
+    const options = vi.mocked(subscribeAutoReplies).mock.calls.at(-1)![2]
+    await reading.reader.readMessage({ id: 'one', session: 'another chat', elements: () => [], asked: true }, 'Hello.')
+    playback.stop.mockClear()
+    options.onStarted()
+    options.onError(new Error('gone'))
+    expect(playback.stop).not.toHaveBeenCalled()
+
+    // A voice chat in two panes.
+    reading.reader.stop()
+    reading.reader.grow({ id: 'two', session: 'twice', elements: () => [], asked: false }, 'Hello.', 600)
+    const [first, second] = [reading.enter('twice'), reading.enter('twice')]
+    playback.stop.mockClear()
+    first()
+    expect(playback.stop).not.toHaveBeenCalled()
+    second()
+    expect(playback.stop).toHaveBeenCalledOnce()
+  })
+  it('stays on when it is switched on after something was read, and goes off when something else is', async () => {
+    const host = { iii: { call: vi.fn(async () => ({ text: 'Hello.', max_chunk_chars: 600 })) } } as unknown as Host
+    const reading = new Reading(host.iii)
+    const component = createVoiceTurnSummary(host, reading).render as (props: SessionTurnSummaryProps) => ReactNode
+    const view = () => render(() => component({ sessionId: 'chat', isStreaming: false } as SessionTurnSummaryProps))
+    const asked = (session: string) => reading.reader.readMessage({ id: 'one', session, elements: () => [], asked: true }, 'Hello.')
+    const toggle = () => all(view()).find((node) => isValidElement<any>(node) && 'aria-pressed' in (node.props as object)) as ReactElement<any>
+    view(); await settle()
+    await asked('chat')
+    toggle().props.onClick(); view()
+    expect(toggle().props['aria-pressed']).toBe(true)
+    await asked('another chat'); view()
+    expect(toggle().props['aria-pressed']).toBe(false)
+    // And this chat's row says nothing of what is read in the other one.
+    playback.state = { phase: 'speaking' }
+    expect(all(view()).some((node) => isValidElement<any>(node) && (node.props as any)['aria-label'] === 'Stop reading aloud')).toBe(false)
   })
   it('can retry after installing a voice without remounting the chat', async () => {
-    const registration = createVoiceTurnSummary({ iii: {} } as Host)
+    const call = vi.fn(async () => ({ text: 'Hello.', max_chunk_chars: 600 }))
+    const registration = rowOf({ iii: { call } } as unknown as Host)
     const component = registration.render as (props: SessionTurnSummaryProps) => ReactNode
     const view = () => render(() => component({ sessionId: 'chat', isStreaming: false } as SessionTurnSummaryProps))
     view(); await Promise.resolve(); await Promise.resolve()
@@ -243,16 +293,16 @@ describe('chat read-aloud controls use current availability on every attempt', (
     vi.mocked(speak).mockRejectedValueOnce(new Error('Piper voice is missing; download it in Models'))
     expect(button().props.disabled).toBe(false)
     button().props.onClick()
-    await Promise.resolve(); await Promise.resolve()
+    await settle()
     expect(playback.state.phase).toBe('error')
     expect(button().props.disabled).toBe(false)
     // A successful download/configuration fix changes the next server result,
     // without a stale doctor snapshot permanently disabling the same component.
     vi.mocked(speak).mockResolvedValueOnce({ backend: 'piper', speech_id: 'ok', played: false, audio_base64: 'wav', mime: 'audio/wav' })
     button().props.onClick()
-    await Promise.resolve(); await Promise.resolve()
+    await settle()
     expect(playback.state.phase).toBe('speaking')
     expect(speak).toHaveBeenCalledTimes(2)
-    expect(speak).toHaveBeenLastCalledWith({}, { text: 'Hello.', text_format: 'markdown' })
+    expect(speak).toHaveBeenLastCalledWith({ call }, { text: 'Hello.', text_format: 'plain', words: true })
   })
 })
