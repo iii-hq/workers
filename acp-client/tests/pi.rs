@@ -93,7 +93,7 @@ async fn a_chat_that_asks_sends_nothing_to_a_pi_without_the_extension() {
     assert_eq!(completed["status"], "failed");
     let why = completed["reason"].to_string();
     assert!(
-        why.contains("pi can't ask before its tools run"),
+        why.contains("pi would not ask before it acts"),
         "{completed}"
     );
     assert!(!s.methods().contains(&"session/prompt".to_string()));

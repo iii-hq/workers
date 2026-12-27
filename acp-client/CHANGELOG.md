@@ -39,12 +39,14 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **OpenCode asks in a chat on Manual or Auto.** It allowed nearly everything
   unless its own settings said otherwise. With no `auto_allow` in the entry,
   such a chat now starts it with rules that ask before a file change, a
-  command, a web address and any other tool that does more than look. What
-  your settings refuse stays refused, and nothing is written to them. A chat
-  nobody watches, such as a delegated one, waits at the first card. A chat on
-  Full, an `auto_allow` written out and an `OPENCODE_CONFIG_CONTENT` in the
-  entry's `env` leave its rules alone. The options view has a new
-  `rules_follow`.
+  command, a web address and a tool of an MCP server. What your settings
+  refuse stays refused, and nothing is written to them. The worker checks that
+  OpenCode goes by these rules: if it doesn't, the message fails and says why.
+  A chat nobody watches, such as a delegated one, waits at the first card. The
+  sub-agents of OpenCode 1 only look in such a chat, since their questions
+  reach nobody. A chat on Full, an `auto_allow` written out and an
+  `OPENCODE_CONFIG_CONTENT` in the entry's `env` leave its rules alone. The
+  options view has a new `rules_follow`.
 - **pi asks before its tools run, with nothing to set up.** pi has no approval
   mode, and the README had an extension to save by hand. The worker now starts
   pi with one of its own wherever a permission request would show as a card:

@@ -618,7 +618,7 @@ impl Turn {
                     cwd: Path::new(cwd),
                     also: &[],
                 };
-                let (settings, listed) = tokio::select! {
+                let settings = tokio::select! {
                     settings = opencode::settings(&spec, version.as_deref()) => settings,
                     Some(event) = next_stop(events) => {
                         self.note(&event);
@@ -628,12 +628,7 @@ impl Turn {
                         };
                     }
                 };
-                if !listed {
-                    self.option_notices.push(format!(
-                        "{} did not say what its own settings allow, so in this chat it asks before everything, also before what they refuse.",
-                        self.entry.name
-                    ));
-                }
+                let settings = settings.map_err(|why| self.asks_nobody(&why))?;
                 env.insert(opencode::SETTINGS.to_string(), settings);
             }
             Some(AsksBy::Extension) => {
@@ -2545,7 +2540,7 @@ impl Turn {
     /// Why an agent that should ask did not start.
     fn asks_nobody(&self, why: &str) -> Failure {
         Failure::Other(format!(
-            "{} can't ask before its tools run, so this chat did not start it: {why}. Update it, or put the chat on Full to run it without asking.",
+            "{} would not ask before it acts, so this chat did not start it: {why}. Put the chat on Full to run it without asking.",
             self.entry.name
         ))
     }

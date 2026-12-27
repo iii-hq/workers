@@ -13,7 +13,8 @@ use crate::process::{self, SpawnSpec};
 /// Read after the person's own settings and the project's, for one process.
 pub(crate) const SETTINGS: &str = "OPENCODE_CONFIG_CONTENT";
 
-const LIST_TIMEOUT: Duration = Duration::from_secs(15);
+/// Its first start after an update takes longer.
+const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 const LIST_BYTES: usize = 4 * 1024 * 1024;
 
 /// What runs unasked in a chat that asks, where OpenCode allows it: looking,
@@ -34,8 +35,8 @@ const LOOKS: &[&str] = &[
     "plan_exit",
 ];
 
-/// The same in OpenCode 2. A script of `execute` asks for each file, address
-/// and tool it uses.
+/// The same in OpenCode 2. A script of `execute` asks for each file, command
+/// and address it uses.
 const LOOKS_2: &[&str] = &[
     "read",
     "glob",
@@ -75,21 +76,42 @@ struct Rule2 {
     effect: Effect,
 }
 
-/// The settings a process of a chat that asks starts with, and whether they
-/// follow the agents' rules. Without those everything asks, also what the
-/// person's own settings refuse.
-pub(crate) async fn settings(spec: &SpawnSpec<'_>, version: Option<&str>) -> (String, bool) {
+/// The settings a process of a chat that asks starts with, once OpenCode has
+/// shown that it goes by them. `Err` says why it would not: a process started
+/// all the same could act unasked.
+pub(crate) async fn settings(
+    spec: &SpawnSpec<'_>,
+    version: Option<&str>,
+) -> Result<String, String> {
     let second = second_generation(version);
+    let mut env = process::env_of(spec);
+    let agents = list(spec, &env, second).await?;
+    let given: Vec<Agent> = agents.iter().map(|agent| agent.asking(&agents)).collect();
+    let settings = match second {
+        true => settings_2(&given),
+        false => settings_1(&given)?,
+    };
+    env.push((SETTINGS.to_string(), settings.clone()));
+    in_force(&list(spec, &env, second).await?, &given)?;
+    Ok(settings)
+}
+
+/// OpenCode's agents with their finished rules, as a process with `env` in
+/// the chat's folder has them.
+async fn list(
+    spec: &SpawnSpec<'_>,
+    env: &[(String, String)],
+    second: bool,
+) -> Result<Vec<Agent>, String> {
     let args: &[&str] = match second {
         true => &["debug", "agents", "--standalone"],
         false => &["agent", "list"],
     };
-    let (program, env) = (Path::new(spec.command), process::env_of(spec));
     // It ends by itself: no line marks the end.
     let printed = process::read_output(
-        program,
+        Path::new(spec.command),
         args,
-        &env,
+        env,
         spec.cwd,
         LIST_BYTES,
         LIST_TIMEOUT,
@@ -99,19 +121,30 @@ pub(crate) async fn settings(spec: &SpawnSpec<'_>, version: Option<&str>) -> (St
         true => agents_2(&text),
         false => agents_1(&text),
     });
-    match agents {
-        Ok(agents) if second => (settings_2(&agents), true),
-        Ok(agents) => (settings_1(&agents), true),
-        Err(error) => {
-            tracing::warn!(%error, "OpenCode did not list its agents' rules, so all of them ask");
-            let none = Agents::new();
-            let all = match second {
-                true => settings_2(&none),
-                false => settings_1(&none),
-            };
-            (all, false)
+    agents.map_err(|error| format!("it did not list the rules of its agents ({error})"))
+}
+
+/// Checks that each of the agents OpenCode lists now has the rules it was
+/// `given`, and that none after them allows more than looking: settings of
+/// another kind can come later than ours.
+fn in_force(now: &[Agent], given: &[Agent]) -> Result<(), String> {
+    for agent in now {
+        let given = given.iter().find(|other| other.name == agent.name);
+        let rules = given.map(|given| given.sent()).unwrap_or_default();
+        let at = match rules.is_empty() {
+            true => Some(0),
+            false => agent.rules.windows(rules.len()).rposition(|w| w == rules),
+        };
+        let after = at.map(|at| &agent.rules[at + rules.len()..]);
+        let looks = |rule: &Rule| rule.action != Effect::Allow || agent.looks(rule);
+        if !after.is_some_and(|after| after.iter().all(looks)) {
+            return Err(format!(
+                "settings of yours or your organisation's allow more to its agent {}",
+                agent.name
+            ));
         }
     }
+    Ok(())
 }
 
 /// Whether OpenCode's version is 2 or later; one that is not known counts as
@@ -122,144 +155,242 @@ fn second_generation(version: Option<&str>) -> bool {
     major.parse::<u32>().is_ok_and(|major| major >= 2)
 }
 
-type Agents = Vec<(String, Vec<Rule>)>;
+/// One of OpenCode's agents.
+#[derive(Debug, Clone, PartialEq)]
+struct Agent {
+    name: String,
+    /// `primary`, `subagent` or `all`, for either; none in OpenCode 2, where
+    /// that makes no difference here.
+    mode: Option<String>,
+    rules: Vec<Rule>,
+}
+
+impl Agent {
+    /// It with what its rules allow asked about, but for looking. In OpenCode 1
+    /// the questions of a sub-agent reach nobody and it waits forever: what it
+    /// would ask is refused, and an agent of either kind, which has to ask as
+    /// the chat's own, does not run as a sub-agent of `others`.
+    fn asking(&self, others: &[Agent]) -> Agent {
+        let nobody_answers = self.is("subagent");
+        let ask = match nobody_answers {
+            true => Effect::Deny,
+            false => Effect::Ask,
+        };
+        let mut rules = Vec::new();
+        for rule in &self.rules {
+            let action = match rule.action {
+                Effect::Allow if self.looks(rule) => Effect::Allow,
+                Effect::Deny => Effect::Deny,
+                _ => ask,
+            };
+            let kept = Rule {
+                action,
+                ..rule.clone()
+            };
+            rules.push(kept);
+            if rule.action == Effect::Allow && action != Effect::Allow {
+                let named = self.looking().iter();
+                let named = named.filter(|look| matches(&rule.permission, look));
+                rules.extend(named.map(|look| Rule {
+                    permission: look.to_string(),
+                    ..rule.clone()
+                }));
+            }
+        }
+        let either = others.iter().filter(|other| other.is("all"));
+        rules.extend(either.map(|other| Rule {
+            permission: "task".into(),
+            pattern: other.name.clone(),
+            action: Effect::Deny,
+        }));
+        Agent {
+            rules,
+            ..self.clone()
+        }
+    }
+
+    fn is(&self, mode: &str) -> bool {
+        self.mode.as_deref() == Some(mode)
+    }
+
+    fn looking(&self) -> &'static [&'static str] {
+        match self.mode {
+            Some(_) => LOOKS,
+            None => LOOKS_2,
+        }
+    }
+
+    /// Whether an allow of `rule` is one to look.
+    fn looks(&self, rule: &Rule) -> bool {
+        match rule.permission == OUTSIDE || rule.permission == bare_key(OUTSIDE) {
+            true => !is_any(&rule.pattern),
+            false => {
+                let name = rule.permission.strip_suffix(" *");
+                let name = name.unwrap_or(&rule.permission);
+                self.looking().contains(&name)
+            }
+        }
+    }
+
+    /// The rules as OpenCode lists them once it was given them.
+    fn sent(&self) -> Vec<Rule> {
+        match self.mode {
+            None => self.rules.clone(),
+            Some(_) => {
+                let keys = own_keys(&self.rules).unwrap_or_default().into_iter();
+                keys.flat_map(|(permission, patterns)| {
+                    patterns.into_iter().map(move |(pattern, action)| Rule {
+                        permission: permission.clone(),
+                        pattern,
+                        action,
+                    })
+                })
+                .collect()
+            }
+        }
+    }
+}
 
 /// `opencode agent list`: a line `name (mode)`, then the rules as indented JSON.
-fn agents_1(text: &str) -> Result<Agents, String> {
-    let mut agents = Agents::new();
+fn agents_1(text: &str) -> Result<Vec<Agent>, String> {
+    let mut agents = Vec::new();
     let mut rest = text;
     while let Some(start) = rest.find("\n  [") {
         let (head, list) = rest.split_at(start);
-        let name = head.lines().last().and_then(|line| line.rsplit_once(" ("));
-        let (name, _) = name.ok_or("it printed rules without an agent's name")?;
+        let line = head.lines().last().and_then(|line| line.rsplit_once(" ("));
+        let (name, mode) = line.ok_or("rules without a name")?;
         let mut parsed = serde_json::Deserializer::from_str(list).into_iter::<Vec<Rule>>();
-        let rules = parsed.next().ok_or("it printed no rules")?;
-        let rules = rules.map_err(|error| format!("its rules can't be read: {error}"))?;
-        agents.push((name.to_string(), rules));
+        let rules = parsed.next().ok_or("no rules")?;
+        let rules = rules.map_err(|error| error.to_string())?;
+        agents.push(Agent {
+            name: name.to_string(),
+            mode: Some(mode.trim_end().trim_end_matches(')').to_string()),
+            rules,
+        });
         rest = &list[parsed.byte_offset()..];
     }
     match agents.is_empty() {
-        true => Err("it listed no agents".into()),
+        true => Err("none at all".into()),
         false => Ok(agents),
     }
 }
 
 /// `opencode debug agents`: one JSON list.
-fn agents_2(text: &str) -> Result<Agents, String> {
+fn agents_2(text: &str) -> Result<Vec<Agent>, String> {
     #[derive(Deserialize)]
-    struct Agent {
+    struct Agent2 {
         id: String,
         permissions: Vec<Rule2>,
     }
-    let start = text.find('[').ok_or("it listed no agents")?;
-    let mut parsed = serde_json::Deserializer::from_str(&text[start..]).into_iter::<Vec<Agent>>();
-    let agents = parsed.next().ok_or("it listed no agents")?;
-    let agents = agents.map_err(|error| format!("its rules can't be read: {error}"))?;
-    let agents: Agents = agents
-        .into_iter()
-        .map(|agent| {
-            let rules = agent.permissions.into_iter().map(|rule| Rule {
-                permission: rule.action,
-                pattern: rule.resource,
-                action: rule.effect,
-            });
-            (agent.id, rules.collect())
-        })
-        .collect();
+    let start = text.find('[').ok_or("none at all")?;
+    let mut parsed = serde_json::Deserializer::from_str(&text[start..]).into_iter::<Vec<Agent2>>();
+    let agents = parsed.next().ok_or("none at all")?;
+    let agents = agents.map_err(|error| error.to_string())?;
+    let agents = agents.into_iter().map(|agent| {
+        let rules = agent.permissions.into_iter().map(|rule| Rule {
+            permission: rule.action,
+            pattern: rule.resource,
+            action: rule.effect,
+        });
+        Agent {
+            name: agent.id,
+            mode: None,
+            rules: rules.collect(),
+        }
+    });
+    let agents: Vec<Agent> = agents.collect();
     match agents.is_empty() {
-        true => Err("it listed no agents".into()),
+        true => Err("none at all".into()),
         false => Ok(agents),
     }
 }
 
-/// `rules` with what they allow asked about, but for looking.
-fn asking(rules: &[Rule], looks: &[&str]) -> Vec<Rule> {
-    let mut asking = Vec::new();
-    for rule in rules {
-        let stays = match rule.action {
-            Effect::Allow if rule.permission == OUTSIDE => !is_any(&rule.pattern),
-            Effect::Allow => looks.contains(&rule.permission.as_str()),
-            _ => true,
-        };
-        if stays {
-            asking.push(rule.clone());
-            continue;
-        }
-        asking.push(Rule {
-            action: Effect::Ask,
-            ..rule.clone()
-        });
-        let named = looks.iter().filter(|look| matches(&rule.permission, look));
-        asking.extend(named.map(|look| Rule {
-            permission: look.to_string(),
-            ..rule.clone()
-        }));
-    }
-    asking
-}
-
 /// For OpenCode 2 an agent's rules are a list, and these come after its own.
-/// What holds for every agent comes before: one that isn't listed asks too.
-fn settings_2(agents: &Agents) -> String {
-    let all = json!({"action": "*", "resource": "*", "effect": "ask"});
-    let mut listed = serde_json::Map::new();
-    for (id, rules) in agents {
-        let rules = asking(rules, LOOKS_2).into_iter().map(|rule| {
-            json!({"action": rule.permission, "resource": rule.pattern,
-                "effect": word(rule.action)})
-        });
-        let rules: Vec<Value> = rules.collect();
-        listed.insert(id.clone(), json!({"permissions": rules}));
-    }
-    json!({"permissions": [all], "agents": listed}).to_string()
+fn settings_2(agents: &[Agent]) -> String {
+    let rule = |rule: &Rule| {
+        json!({"action": rule.permission, "resource": rule.pattern,
+            "effect": word(rule.action)})
+    };
+    let agents = agents.iter().map(|agent| {
+        let rules: Vec<Value> = agent.rules.iter().map(rule).collect();
+        (agent.name.clone(), json!({"permissions": rules}))
+    });
+    let agents: serde_json::Map<String, Value> = agents.collect();
+    json!({"agents": agents}).to_string()
 }
 
 /// For OpenCode 1 they are an object whose order counts, joined key by key
 /// with the person's: a key they have too keeps their place, so ours are
-/// written in a way of their own. By hand, as a [`Value`] sorts its keys.
-/// What holds for every agent comes before: one listed under another name than
-/// its settings have asks too.
-fn settings_1(agents: &Agents) -> String {
-    let permission = |rules: String| object([("permission".to_string(), rules)]);
-    let listed = agents.iter().map(|(name, rules)| {
-        let rules = object(own_keys(&asking(rules, LOOKS)));
-        (name.clone(), permission(rules))
-    });
-    let all = object([("**".to_string(), quoted(word(Effect::Ask)))]);
-    object([
-        ("permission".to_string(), all),
-        ("agent".to_string(), object(listed)),
-    ])
+/// written in a way of their own. By hand, as a [`Value`] sorts its keys. Its
+/// older `mode` settings come after `agent` and make an agent the chat's own,
+/// so those of such agents go there.
+fn settings_1(agents: &[Agent]) -> Result<String, String> {
+    let (mut modes, mut others) = (Vec::new(), Vec::new());
+    for agent in agents {
+        let keys = own_keys(&agent.rules)?.into_iter().map(|(key, patterns)| {
+            let patterns = patterns.into_iter();
+            let patterns = patterns.map(|(pattern, effect)| (pattern, quoted(word(effect))));
+            (key, object(patterns))
+        });
+        let permission = object([("permission".to_string(), object(keys))]);
+        let kind = match agent.is("primary") {
+            true => &mut modes,
+            false => &mut others,
+        };
+        kind.push((agent.name.clone(), permission));
+    }
+    Ok(object([
+        ("mode".to_string(), object(modes)),
+        ("agent".to_string(), object(others)),
+    ]))
 }
+
+type Patterns = Vec<(String, Effect)>;
 
 /// The rules under keys no settings of a person's have: first the ones for
 /// many tools, in order, then all that is said of each tool by its name.
-fn own_keys(rules: &[Rule]) -> Vec<(String, String)> {
-    let mut keys: Vec<(String, String)> = Vec::new();
+fn own_keys(rules: &[Rule]) -> Result<Vec<(String, Patterns)>, String> {
+    let mut keys: Vec<(String, Patterns)> = Vec::new();
     let mut names: Vec<&str> = Vec::new();
     for (at, rule) in rules.iter().enumerate() {
-        let name = rule.permission.as_str();
+        let name = tool(rule);
+        if name.contains('?') {
+            return Err(format!("its rules for `{name}` can't be repeated"));
+        }
         if name.contains('*') {
             // Any number of stars says the same.
             let key = name.replacen('*', &"*".repeat(at + 2), 1);
-            let pattern = [(rule.pattern.clone(), quoted(word(rule.action)))];
-            keys.push((key, object(pattern)));
+            keys.push((key, vec![(rule.pattern.clone(), rule.action)]));
         } else if !names.contains(&name) {
             names.push(name);
         }
     }
     for name in names {
-        let mut patterns: Vec<(String, String)> = Vec::new();
-        for rule in rules.iter().filter(|rule| matches(&rule.permission, name)) {
-            // The last of a pattern decides, from its own place.
-            patterns.retain(|(pattern, _)| *pattern != rule.pattern);
-            patterns.push((rule.pattern.clone(), quoted(word(rule.action))));
+        let mut patterns = Patterns::new();
+        for rule in rules.iter().filter(|rule| matches(tool(rule), name)) {
+            // The last that fits decides: one for anything ends what was said
+            // before, and one of the same pattern is said from its own place.
+            match is_any(&rule.pattern) {
+                true => patterns.clear(),
+                false => patterns.retain(|(pattern, _)| *pattern != rule.pattern),
+            }
+            patterns.push((rule.pattern.clone(), rule.action));
         }
-        // OpenCode's patterns may leave out a space and a star at the end, and
-        // no tool has a space in its name: it means this one alone.
-        keys.push((format!("{name} *"), object(patterns)));
+        keys.push((bare_key(name), patterns));
     }
-    keys
+    Ok(keys)
+}
+
+/// The tool or tools a rule is for. OpenCode's patterns may leave out a space
+/// and a star at the end, and no tool has a space in its name.
+fn tool(rule: &Rule) -> &str {
+    let name = rule.permission.as_str();
+    name.strip_suffix(" *").unwrap_or(name)
+}
+
+/// Another way to write `name`: see [`tool`].
+fn bare_key(name: &str) -> String {
+    format!("{name} *")
 }
 
 fn word(effect: Effect) -> &'static str {
@@ -318,24 +449,18 @@ mod tests {
         }
     }
 
-    /// What OpenCode 1 makes of an agent's `permission` in `settings`, key by
-    /// key, after the `own` rules: the last that matches.
-    fn decided(own: &[Rule], keys: &[(String, String)], tool: &str, input: &str) -> Effect {
-        let mut rules = own.to_vec();
-        for (key, patterns) in keys {
-            // Read in order, which `Value` doesn't keep.
-            let inner = patterns.trim_start_matches('{').trim_end_matches('}');
-            for entry in inner.split("\",\"") {
-                let (pattern, effect) = entry.split_once("\":\"").unwrap();
-                let effect = serde_json::from_value(json!(effect.trim_matches('"'))).unwrap();
-                rules.push(rule(key, pattern.trim_matches('"'), effect));
-            }
+    fn agent(name: &str, mode: Option<&str>, rules: &[Rule]) -> Agent {
+        Agent {
+            name: name.into(),
+            mode: mode.map(str::to_string),
+            rules: rules.to_vec(),
         }
-        let bare = |key: &str| key.strip_suffix(" *").unwrap_or(key).to_string();
-        let last = rules
-            .iter()
-            .rfind(|r| matches(&bare(&r.permission), tool) && matches(&r.pattern, input));
-        last.map_or(Effect::Ask, |rule| rule.action)
+    }
+
+    /// What OpenCode decides by `rules`: the last that fits.
+    fn decided(rules: &[Rule], name: &str, input: &str) -> Effect {
+        let fits = |rule: &&Rule| matches(tool(rule), name) && matches(&rule.pattern, input);
+        rules.iter().rfind(fits).map_or(Effect::Ask, |r| r.action)
     }
 
     /// The Build agent of OpenCode 1.3, with rules of a person's after it.
@@ -361,77 +486,141 @@ mod tests {
     fn what_was_allowed_is_asked_but_for_looking() {
         use Effect::*;
         let own = build(&[
-            rule("bash", "*", Allow),
+            rule("bash *", "*", Allow),
             rule("bash", "rm *", Deny),
             rule("notes_*", "*", Deny),
         ]);
-        let changed = asking(&own, LOOKS);
-        let keys = own_keys(&changed);
-        for (tool, input, wanted) in [
-            ("bash", "git push", Ask),
-            ("bash", "rm -r x", Deny),
-            ("edit", "src/a.rs", Ask),
-            ("webfetch", "https://example.com", Ask),
-            ("server_tool", "*", Ask),
-            ("notes_write", "*", Deny),
-            ("read", "src/a.rs", Allow),
-            ("read", ".env", Ask),
-            ("read", "a.env.example", Allow),
-            ("grep", "x", Allow),
-            ("question", "*", Allow),
-            ("plan_exit", "*", Deny),
-            ("external_directory", "/etc/*", Ask),
-            ("external_directory", "/skills/a", Allow),
-            ("doom_loop", "bash", Ask),
-        ] {
-            assert_eq!(decided(&own, &keys, tool, input), wanted, "{tool} {input}");
-            let listed: Vec<Rule> = own.iter().chain(&changed).cloned().collect();
-            assert_eq!(decided(&listed, &[], tool, input), wanted, "{tool} {input}");
+        for mode in [Some("primary"), None] {
+            let given = agent("build", mode, &own).asking(&[]);
+            // As OpenCode has them: the person's, then ours.
+            let rules = [own.clone(), given.sent()].concat();
+            for (tool, input, wanted) in [
+                ("bash", "git push", Ask),
+                ("bash", "rm -r x", Deny),
+                ("edit", "src/a.rs", Ask),
+                ("webfetch", "https://example.com", Ask),
+                ("server_tool", "*", Ask),
+                ("notes_write", "*", Deny),
+                ("read", "src/a.rs", Allow),
+                ("read", ".env", Ask),
+                ("read", "a.env.example", Allow),
+                ("grep", "x", Allow),
+                ("question", "*", Allow),
+                ("plan_exit", "*", Deny),
+                ("external_directory", "/etc/*", Ask),
+                ("external_directory", "/skills/a", Allow),
+                ("doom_loop", "bash", Ask),
+            ] {
+                assert_eq!(decided(&rules, tool, input), wanted, "{tool} {input}");
+            }
         }
     }
 
+    /// Its questions reach nobody in OpenCode 1.
     #[test]
-    fn an_agent_that_only_looks_stays_as_it_is() {
+    fn a_sub_agent_of_opencode_1_is_refused_what_it_would_ask() {
         use Effect::*;
-        let looks = [
+        let explore = [
             rule("*", "*", Deny),
             rule("grep", "*", Allow),
-            rule("external_directory", "/skills/*", Allow),
+            rule("bash", "*", Allow),
+            rule("read", "*.env", Ask),
         ];
-        assert_eq!(asking(&looks, LOOKS), looks);
-        let any = asking(&[rule("external_directory", "*", Allow)], LOOKS);
-        assert_eq!(any, [rule("external_directory", "*", Ask)]);
-        // In the first generation, a tool of a person's own by that name.
-        let execute = [rule("execute", "*", Allow)];
-        assert_eq!(asking(&execute, LOOKS), [rule("execute", "*", Ask)]);
-        assert_eq!(asking(&execute, LOOKS_2), execute);
+        let agents = [
+            agent("build", Some("primary"), &build(&[])),
+            agent("explore", Some("subagent"), &explore),
+            agent("mine", Some("all"), &build(&[])),
+        ];
+        let rules = |at: usize| agents[at].asking(&agents).sent();
+        for (tool, input, wanted) in [
+            ("grep", "x", Allow),
+            ("bash", "ls", Deny),
+            ("read", ".env", Deny),
+            ("edit", "a", Deny),
+        ] {
+            assert_eq!(decided(&rules(1), tool, input), wanted, "{tool}");
+        }
+        // One that is either asks as the chat's own, so it is no sub-agent.
+        assert_eq!(decided(&rules(2), "bash", "ls"), Ask);
+        assert_eq!(decided(&rules(0), "task", "explore"), Allow);
+        assert_eq!(decided(&rules(0), "task", "mine"), Deny);
+    }
+
+    #[test]
+    fn only_an_allow_that_looks_stays() {
+        use Effect::*;
+        for (mode, name, pattern, wanted) in [
+            (Some("primary"), "external_directory", "*", Ask),
+            (Some("primary"), "external_directory", "/skills/*", Allow),
+            // In OpenCode 1 a tool of a person's own by that name.
+            (Some("primary"), "execute", "*", Ask),
+            (None, "execute", "*", Allow),
+            (None, "subagent", "*", Allow),
+        ] {
+            let given = agent("a", mode, &[rule(name, pattern, Allow)]).asking(&[]);
+            assert_eq!(given.rules, [rule(name, pattern, wanted)]);
+        }
     }
 
     /// A key the person's settings have too would keep their place, before
     /// the rules it has to come after.
     #[test]
     fn no_key_is_one_a_person_writes() {
-        let own = build(&[rule("*", "*", Effect::Allow), rule("*", "x", Effect::Deny)]);
-        let keys = own_keys(&asking(&own, LOOKS));
+        let rules = build(&[rule("*", "*", Effect::Allow), rule("*", "x", Effect::Deny)]);
+        let given = agent("build", Some("primary"), &rules).asking(&[]);
+        let keys = own_keys(&given.rules).unwrap();
         let mut names: Vec<&String> = keys.iter().map(|(key, _)| key).collect();
         assert!(names.iter().all(|key| *key != "*" && *key != "read"));
         let count = names.len();
         names.sort();
         names.dedup();
         assert_eq!(names.len(), count, "{names:?}");
+        assert!(own_keys(&[rule("b?sh", "*", Effect::Deny)]).is_err());
+    }
+
+    #[test]
+    fn rules_count_only_where_opencode_shows_them_last() {
+        use Effect::*;
+        let own = [rule("*", "*", Allow)];
+        let given = [agent("build", Some("primary"), &own).asking(&[])];
+        let ours = given[0].sent();
+        let check = |after: &[Rule]| {
+            let rules = [&own[..], &ours, after].concat();
+            in_force(&[agent("build", Some("primary"), &rules)], &given)
+        };
+        assert_eq!(check(&[]), Ok(()));
+        assert_eq!(
+            check(&[rule("bash", "*", Deny), rule("read", "*", Allow)]),
+            Ok(())
+        );
+        assert!(
+            check(&[rule("bash", "*", Allow)])
+                .unwrap_err()
+                .contains("build")
+        );
+        // Not there at all, in another order, or of an agent that is new.
+        assert!(in_force(&[agent("build", Some("primary"), &own)], &given).is_err());
+        let mut other = ours.clone();
+        other.reverse();
+        assert!(in_force(&[agent("build", Some("primary"), &other)], &given).is_err());
+        assert!(in_force(&[agent("new", Some("primary"), &own)], &given).is_err());
+        let none = [agent("title", None, &[])];
+        assert_eq!(in_force(&none, &none), Ok(()));
     }
 
     #[test]
     fn both_generations_lists_are_read() {
         let text = "note of a plugin\nbuild (primary)\n  [\n  {\n    \"permission\": \"*\",\n    \"action\": \"allow\",\n    \"pattern\": \"*\"\n  }\n]\nmy (own) one (all)\n  []\n";
-        let agents = agents_1(text).unwrap();
-        assert_eq!(agents[0].0, "build");
-        assert_eq!(agents[0].1, [rule("*", "*", Effect::Allow)]);
-        assert_eq!(agents[1], ("my (own) one".to_string(), Vec::new()));
+        let any = [rule("*", "*", Effect::Allow)];
+        let wanted = [
+            agent("build", Some("primary"), &any),
+            agent("my (own) one", Some("all"), &[]),
+        ];
+        assert_eq!(agents_1(text).unwrap(), wanted);
         let text = r#"[{"id": "build", "mode": "primary", "permissions": [
             {"action": "shell", "resource": "*", "effect": "deny"}]}]"#;
-        let agents = agents_2(text).unwrap();
-        assert_eq!(agents[0].1, [rule("shell", "*", Effect::Deny)]);
+        let shell = [rule("shell", "*", Effect::Deny)];
+        assert_eq!(agents_2(text).unwrap(), [agent("build", None, &shell)]);
         for other in ["", "usage: opencode", "a (b)\n  [{\"permission\": 1}]\n"] {
             assert!(agents_1(other).is_err(), "{other}");
             assert!(agents_2(other).is_err(), "{other}");
@@ -440,14 +629,15 @@ mod tests {
 
     #[test]
     fn the_settings_of_each_generation_are_json() {
-        let rules = vec![rule("*", "*", Effect::Allow)];
-        let agents = vec![("say \"hi\"".to_string(), rules)];
-        let first: Value = serde_json::from_str(&settings_1(&agents)).unwrap();
-        assert_eq!(first["permission"], json!({"**": "ask"}));
-        let rules = &first["agent"]["say \"hi\""]["permission"];
-        assert_eq!(rules["**"], json!({"*": "ask"}));
-        assert_eq!(rules["read *"], json!({"*": "allow"}));
-        let second: Value = serde_json::from_str(&settings_2(&agents)).unwrap();
+        let any = [rule("*", "*", Effect::Allow)];
+        let given = |mode| [agent("say \"hi\"", mode, &any).asking(&[])];
+        for (mode, kind) in [("primary", "mode"), ("subagent", "agent")] {
+            let first = settings_1(&given(Some(mode))).unwrap();
+            let first: Value = serde_json::from_str(&first).unwrap();
+            let rules = &first[kind]["say \"hi\""]["permission"];
+            assert_eq!(rules["read *"], json!({"*": "allow"}));
+        }
+        let second: Value = serde_json::from_str(&settings_2(&given(None))).unwrap();
         let rules = &second["agents"]["say \"hi\""]["permissions"];
         let ask = json!({"action": "*", "resource": "*", "effect": "ask"});
         assert_eq!(rules[0], ask);

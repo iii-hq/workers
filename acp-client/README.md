@@ -238,12 +238,13 @@ fx 0.0.13 and Kiro follow the chat's mode by the same rules. fx is told by its p
 
 **OpenCode** has no mode that asks: until its settings say otherwise it allows nearly everything, and its modes, such as Build and Plan, are agents. So by default a chat on Manual or Auto starts it with rules that ask:
 
-- **What asks.** Everything OpenCode's own rules would allow, such as a file change, a command, a web address or a tool of an MCP server. Looking stays as they have it: reading and searching files, its list of tasks, loading a skill, a question to you, and starting a sub-agent, whose own tools ask. So does a folder outside the project that they name. A rule that allows any folder asks.
-- **What they refuse stays refused,** so Plan still changes no file.
-- **How.** Before the worker starts OpenCode for the chat, it lists OpenCode's agents with their rules in the chat's folder (`opencode agent list`, or `opencode debug agents` for version 2), and gives it the changed ones in `OPENCODE_CONFIG_CONTENT`, for this process alone. Nothing is written to your settings. OpenCode's "always" in a card holds as it does in OpenCode.
-- **When it lists nothing** within 15 s, everything asks in that chat, also what your settings refuse, and a notice says so.
+- **What asks.** What OpenCode's own rules would allow, such as a file change, a command, a web address or a tool of an MCP server. Looking stays as they have it: reading and searching files, its list of tasks, loading a skill, a question to you and starting a sub-agent. So does a folder outside the project that they name; a rule that allows any folder asks. What they refuse stays refused, so Plan still changes no file.
+- **Its sub-agents.** In OpenCode 2 their tools ask on a card in the chat. In OpenCode 1 their questions reach nobody, and the turn would wait for good. There a sub-agent only looks: what it would have to ask is refused. An agent of yours that OpenCode calls `all`, for the chat and as a sub-agent, asks as the chat's own and does not run as a sub-agent.
+- **How.** Before the worker starts OpenCode for the chat, it lists OpenCode's agents with their rules in the chat's folder (`opencode agent list`, or `opencode debug agents` for version 2), and gives it the changed ones in `OPENCODE_CONFIG_CONTENT`, for this process alone. Nothing is written to your settings. Then it lists them once more: OpenCode starts only when it shows ours as the last word. OpenCode's "always" in a card holds as it does in OpenCode.
+- **When it can't,** the message fails and says why: OpenCode listed nothing within 30 s, or settings that come after ours, such as your organisation's, allow more. On Full the chat runs without asking.
 - A change of the chat's mode between Full and the others starts OpenCode anew with the next message, in the same conversation. A mode picked in its list doesn't change this.
 - An `auto_allow` written out, or an `OPENCODE_CONFIG_CONTENT` in the entry's `env`, leaves OpenCode's rules alone. Without approval-gate it keeps its own rules, as above.
+- **What never asks.** In OpenCode 1, a tool you or a plugin add to OpenCode itself (`.opencode/tool/`) asks only if it was written to ask.
 - OpenCode is told by its program, `opencode`: behind a wrapper of another name it keeps its own rules.
 
 **pi** has neither a mode nor rules, so in a chat that asks it starts with an extension of the worker's: see [Approving pi's tools](#approving-pis-tools).
@@ -478,6 +479,7 @@ Limits:
 - With `"edits"` a card shows for every call, as with `false`: the extension's request has the kind `other`.
 - For `write` and `edit` the card shows the file, not the change. A command longer than 900 characters is cut, and the question says how many characters are not shown.
 - The extension asks for every call. It does not remember an answer.
+- An extension of your own that rewrites a call does so after the card, so what runs can differ from what the card said.
 - Between turns no card can open: a call pi makes then is answered cancelled, so it is blocked.
 
 ### Tips

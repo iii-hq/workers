@@ -13,9 +13,11 @@ const SETTINGS: &str = "OPENCODE_CONFIG_CONTENT";
 const LIST: &str = "agent list";
 const LIST_2: &str = "debug agents --standalone";
 
-fn script(version: &str, prints: Value) -> Value {
+/// OpenCode that lists `own`, and `given` once it has rules of ours.
+fn script(version: &str, own: Value, given: Value) -> Value {
     json!({
-        "prints": prints,
+        "prints": own,
+        "prints_given": given,
         "answers": {"initialize": {"result": {
             "protocolVersion": 1,
             "agentCapabilities": {"loadSession": true},
@@ -26,17 +28,59 @@ fn script(version: &str, prints: Value) -> Value {
     })
 }
 
-/// As version 1 prints it: Build, whose shell may not remove, and one that
-/// only looks.
-fn listed() -> Value {
-    let rule = |permission: &str, pattern: &str, action: &str| json!({"permission": permission, "pattern": pattern, "action": action});
-    let build = json!([rule("*", "*", "allow"), rule("bash", "rm *", "deny")]);
-    let looks = json!([rule("*", "*", "deny"), rule("grep", "*", "allow")]);
-    let build = serde_json::to_string_pretty(&build).unwrap();
-    let looks = serde_json::to_string_pretty(&looks).unwrap();
-    json!(format!(
-        "build (primary)\n  {build}\nexplore (subagent)\n  {looks}"
-    ))
+type Rule = (&'static str, &'static str, &'static str);
+
+/// Build, whose shell may not remove, and a sub-agent that only looks.
+const BUILD: [Rule; 2] = [("*", "*", "allow"), ("bash", "rm *", "deny")];
+const EXPLORE: [Rule; 3] = [
+    ("*", "*", "deny"),
+    ("grep", "*", "allow"),
+    ("bash", "*", "allow"),
+];
+
+/// As version 1 prints them.
+fn listed(build: &[Rule], explore: &[Rule]) -> Value {
+    let rules = |rules: &[Rule]| {
+        let rule = |(permission, pattern, action): &Rule| json!({"permission": permission, "pattern": pattern, "action": action});
+        serde_json::to_string_pretty(&rules.iter().map(rule).collect::<Vec<_>>()).unwrap()
+    };
+    let (build, explore) = (rules(build), rules(explore));
+    json!({LIST: format!("build (primary)\n  {build}\nexplore (subagent)\n  {explore}")})
+}
+
+/// The same with ours after them, and `after` ours for Build.
+fn listed_with_ours(after: &[Rule]) -> Value {
+    let looks = [
+        "read *",
+        "glob *",
+        "grep *",
+        "list *",
+        "lsp *",
+        "question *",
+        "skill *",
+        "task *",
+        "todoread *",
+        "todowrite *",
+        "plan_enter *",
+        "plan_exit *",
+    ];
+    let mut build = BUILD.to_vec();
+    build.push(("**", "*", "ask"));
+    build.extend(looks.map(|look| (look, "*", "allow")));
+    build.extend([("bash *", "*", "ask"), ("bash *", "rm *", "deny")]);
+    build.extend(after);
+    let mut explore = EXPLORE.to_vec();
+    let ours = [
+        ("**", "*", "deny"),
+        ("grep *", "*", "allow"),
+        ("bash *", "*", "deny"),
+    ];
+    explore.extend(ours);
+    listed(&build, &explore)
+}
+
+fn opencode_1() -> Value {
+    script("1.3.15", listed(&BUILD, &EXPLORE), listed_with_ours(&[]))
 }
 
 /// OpenCode in chats that follow their permission mode, `chat` for now.
@@ -71,36 +115,26 @@ fn started_with(s: &Started) -> Vec<Option<Value>> {
     settings.collect()
 }
 
-fn notices(s: &Started) -> Vec<String> {
-    let entries = s.host.transcript("s1").into_iter();
-    let notices = entries.filter(|e| e["custom"]["custom_type"] == "notice");
-    notices
-        .map(|e| e["custom"]["data"]["message"].as_str().unwrap().to_string())
-        .collect()
-}
-
 #[tokio::test]
 async fn a_chat_that_asks_starts_opencode_with_its_rules_turned_to_ask() {
     for chat in ["manual", "auto"] {
-        let (_dir, s) = opencode(script("1.3.15", json!({LIST: listed()})), json!({}), chat).await;
+        let (_dir, s) = opencode(opencode_1(), json!({}), chat).await;
         assert_eq!(run(&s, "t1").await["status"], "completed");
         let started = started_with(&s);
         let [Some(settings)] = &started[..] else {
             panic!("{chat}: {started:?}");
         };
-        let agents = settings["agent"].as_object().unwrap();
-        assert_eq!(settings["permission"], json!({"**": "ask"}), "{chat}");
-        let looks = &agents["explore"]["permission"];
-        assert_eq!(looks["grep *"], json!({"*": "allow"}));
-        let rules = &agents["build"]["permission"];
+        let rules = &settings["mode"]["build"]["permission"];
         assert_eq!(rules["**"], json!({"*": "ask"}));
         assert_eq!(rules["bash *"], json!({"*": "ask", "rm *": "deny"}));
         assert_eq!(rules["read *"], json!({"*": "allow"}));
-        assert_eq!(notices(&s), Vec::<String>::new());
+        let rules = &settings["agent"]["explore"]["permission"];
+        assert_eq!(rules["grep *"], json!({"*": "allow"}));
+        assert_eq!(rules["bash *"], json!({"*": "deny"}));
         // It lists them in the chat's folder, where the project's rules are.
         let folder = s.folder.path().canonicalize().unwrap();
         let cwds = s.agent.cwds();
-        assert!(cwds.iter().rev().take(2).all(|cwd| *cwd == folder));
+        assert!(cwds.iter().rev().take(3).all(|cwd| *cwd == folder));
         let described = s.host.invoke("acp-fake::harness::describe", json!({}));
         let described = described.await.unwrap();
         assert_eq!(described["capabilities"]["mode_follows"], true);
@@ -116,10 +150,27 @@ async fn a_chat_that_asks_starts_opencode_with_its_rules_turned_to_ask() {
 async fn opencode_2_is_asked_for_its_rules_in_its_own_way() {
     let rule =
         |action: &str, effect: &str| json!({"action": action, "resource": "*", "effect": effect});
-    let agents = json!([{"id": "build", "mode": "primary",
-        "permissions": [rule("*", "allow"), rule("shell", "deny")]}]);
-    let prints = json!({LIST_2: agents.to_string()});
-    let (_dir, s) = opencode(script("2.4.1", prints), json!({}), "manual").await;
+    let listed = |rules: &[Value]| {
+        let agents = json!([{"id": "build", "mode": "primary", "permissions": rules}]);
+        json!({LIST_2: agents.to_string()})
+    };
+    let own = vec![rule("*", "allow"), rule("shell", "deny")];
+    let looks = [
+        "read",
+        "glob",
+        "grep",
+        "question",
+        "skill",
+        "subagent",
+        "execute",
+        "todowrite",
+        "opencode_list_mcp_resources",
+    ];
+    let mut given = [own.clone(), vec![rule("*", "ask")]].concat();
+    given.extend(looks.map(|look| rule(look, "allow")));
+    given.push(rule("shell", "deny"));
+    let script = script("2.4.1", listed(&own), listed(&given));
+    let (_dir, s) = opencode(script, json!({}), "manual").await;
     run(&s, "t1").await;
     let started = started_with(&s);
     let settings = started[0].as_ref().unwrap();
@@ -133,7 +184,7 @@ async fn opencode_2_is_asked_for_its_rules_in_its_own_way() {
 
 #[tokio::test]
 async fn a_change_of_the_chats_mode_starts_opencode_anew() {
-    let (_dir, s) = opencode(script("1.3.15", json!({LIST: listed()})), json!({}), "full").await;
+    let (_dir, s) = opencode(opencode_1(), json!({}), "full").await;
     run(&s, "t1").await;
     assert_eq!(started_with(&s), [None]);
     on(&s, "manual");
@@ -157,49 +208,51 @@ async fn a_change_of_the_chats_mode_starts_opencode_anew() {
 }
 
 #[tokio::test]
-async fn opencode_that_lists_nothing_asks_before_everything_and_says_so() {
-    for (version, prints, wanted) in [
+async fn opencode_that_would_not_ask_is_not_started() {
+    let own = || listed(&BUILD, &EXPLORE);
+    for (script, why) in [
         (
-            "1.3.15",
-            json!({LIST: "Unknown command"}),
-            json!({"permission": {"**": "ask"}, "agent": {}}),
+            script("1.3.15", json!({LIST: "Unknown command"}), json!({})),
+            "it did not list the rules of its agents",
         ),
         (
-            "2.4.1",
-            json!({LIST_2: "[]"}),
-            json!({"permissions": [{"action": "*", "resource": "*", "effect": "ask"}], "agents": {}}),
+            script("2.4.1", json!({LIST_2: "[]"}), json!({})),
+            "it did not list the rules of its agents",
+        ),
+        // Ours are not there, or something after them allows more.
+        (
+            script("1.3.15", own(), own()),
+            "settings of yours or your organisation's allow more to its agent build",
+        ),
+        (
+            script("1.3.15", own(), listed_with_ours(&[("bash", "*", "allow")])),
+            "settings of yours or your organisation's allow more to its agent build",
         ),
     ] {
-        let (_dir, s) = opencode(script(version, prints), json!({}), "manual").await;
-        assert_eq!(run(&s, "t1").await["status"], "completed");
-        assert_eq!(started_with(&s), [Some(wanted)]);
-        let told = notices(&s);
-        assert_eq!(told.len(), 1, "{told:?}");
-        assert!(told[0].starts_with("OpenCode did not say what its own settings allow"));
-        run(&s, "t2").await;
-        assert_eq!(notices(&s).len(), 1);
+        let (_dir, s) = opencode(script, json!({}), "manual").await;
+        let completed = run(&s, "t1").await;
+        assert_eq!(completed["status"], "failed", "{completed}");
+        let reason = completed["reason"].as_str().unwrap();
+        assert!(reason.starts_with("OpenCode would not ask before it acts"));
+        assert!(reason.contains(why), "{reason}");
+        assert_eq!(started_with(&s), []);
+        // On Full it asks nobody anyway.
+        on(&s, "full");
+        assert_eq!(run(&s, "t2").await["status"], "completed");
     }
 }
 
 #[tokio::test]
 async fn settings_in_the_entry_and_a_written_out_auto_allow_win() {
-    let prints = json!({LIST: listed()});
     let own = r#"{"permission":{"edit":"ask"}}"#;
     let env = json!({SETTINGS: own});
-    let (_dir, s) = opencode(script("1.3.15", prints.clone()), env, "manual").await;
+    let (_dir, s) = opencode(opencode_1(), env, "manual").await;
     run(&s, "t1").await;
     assert_eq!(started_with(&s), [Some(serde_json::from_str(own).unwrap())]);
 
     let (_dir, entry) = as_program("opencode");
     let top = json!({"auto_allow": "edits"});
-    let s = boot_with(
-        script("1.3.15", prints.clone()),
-        entry,
-        top,
-        fast_run(),
-        None,
-    )
-    .await;
+    let s = boot_with(opencode_1(), entry, top, fast_run(), None).await;
     on(&s, "manual");
     run(&s, "t1").await;
     assert_eq!(started_with(&s), [None]);
@@ -207,7 +260,7 @@ async fn settings_in_the_entry_and_a_written_out_auto_allow_win() {
     // Another agent gets none of it.
     let (_dir, entry) = as_program("other");
     let top = json!({"auto_allow": null});
-    let s = boot_with(script("1.3.15", prints), entry, top, fast_run(), None).await;
+    let s = boot_with(opencode_1(), entry, top, fast_run(), None).await;
     on(&s, "manual");
     run(&s, "t1").await;
     assert_eq!(started_with(&s), [None]);
@@ -215,7 +268,12 @@ async fn settings_in_the_entry_and_a_written_out_auto_allow_win() {
 
 #[tokio::test]
 async fn a_stop_ends_the_wait_for_opencodes_rules() {
-    let (_dir, s) = opencode(script("1.3.15", json!({LIST: null})), json!({}), "manual").await;
+    let (_dir, s) = opencode(
+        script("1.3.15", json!({LIST: null}), json!({})),
+        json!({}),
+        "manual",
+    )
+    .await;
     let before = s.agent.envs().len();
     s.turn("s1", "t1", json!({})).await.unwrap();
     eventually("OpenCode was asked for its rules", || async {
