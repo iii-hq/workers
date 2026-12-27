@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use slack::WorkerConfig;
 use slack::messages::poll::step;
 use support::pages::{cfg, matches, now_ms, page, said, slack, ts, with_person};
-use support::standin::{self, StandIn};
+use support::standin::{self, Response, StandIn};
 
 type Told = Arc<Mutex<Vec<Value>>>;
 
@@ -203,7 +203,7 @@ async fn observing_alone_reads_nothing_as_the_person() {
     };
     let now = Instant::now();
     for seconds in [0, 3, 20, 40] {
-        step(&o.deps, now + Duration::from_secs(seconds)).await;
+        step(&o.deps, now + Duration::from_secs(seconds), now_ms()).await;
     }
     let requests = slack.requests();
     let mut reads = requests.iter().filter(|r| r.path != "/api/auth.test");
