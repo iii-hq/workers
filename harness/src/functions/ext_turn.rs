@@ -880,8 +880,12 @@ pub async fn send(
         || keyed_entry
             .as_deref()
             .is_some_and(crate::ask_store::is_ask_delivery);
-    let at_limit =
-        !arrives_held && !own_worker && !persons && waits_for_limit(deps, last.as_ref()).await?;
+    // Words said aloud want their answer now or never.
+    let at_limit = !arrives_held
+        && !own_worker
+        && !persons
+        && options.voice.is_none()
+        && waits_for_limit(deps, last.as_ref()).await?;
     // The person's own words, typed: what was held goes on with them.
     let typed_at = written_at.filter(|_| options.voice.is_none());
     let behind_held = match last.as_ref().filter(|_| typed_at.is_some() && !own_worker) {
