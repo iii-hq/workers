@@ -1,0 +1,86 @@
+/**
+ * What a caller of `host.panels.open` asks of the browser page: a palette
+ * row, a preview card, "Open in browser" in a transcript.
+ */
+
+import type { ExtensionIii, PanelContextEvent } from '@iii-dev/console-ui'
+import { type BrowserSessionStart, startBrowserSession } from '../lib/browser'
+
+export interface PanelRequest {
+  /** Show this tab. */
+  sessionId?: string
+  /** Open a tab, on `url` or blank (`openRequested`). */
+  open?: { incognito: boolean; url?: string }
+  /** Show this saved set of annotations. */
+  savedSet?: string
+}
+
+export function panelRequest(context: unknown): PanelRequest {
+  if (!context || typeof context !== 'object' || Array.isArray(context)) return {}
+  const { type, sessionId, url, key, incognito } = context as Record<string, unknown>
+  const request: PanelRequest = {}
+  if (typeof sessionId === 'string' && sessionId) request.sessionId = sessionId
+  if (type === 'saved-set' && typeof key === 'string') request.savedSet = key
+  if (type === 'new-tab') {
+    request.open = { incognito: incognito === true }
+    if (typeof url === 'string' && url) request.open.url = url
+  }
+  return request
+}
+
+/** The last request a tab was opened for, over all pages. */
+interface Opening {
+  id: number
+  /** Until it has answered. */
+  tab: Promise<BrowserSessionStart | null> | null
+}
+
+/** Kept outside this module: an updated worker brings a new copy of it, while
+ * the console goes on counting its requests, and both start over together
+ * when the console is reloaded. */
+const OPENING = Symbol.for('iii.browser-ui.last-opening')
+const kept = globalThis as { [OPENING]?: Opening }
+
+/**
+ * The tab a panel request opens, for the chat the request came from, else the
+ * page's `conversation`. A request opens one tab: every page on screen gets it,
+ * and those that ask before the tab is there share it. Null when there is
+ * nothing to open any more: a console hands the last request again to a page
+ * that comes back, and the standalone shell (`fromAddress`) has it in its
+ * address and sends it again when that is reloaded.
+ */
+export function openRequested(
+  iii: ExtensionIii,
+  event: Pick<PanelContextEvent, 'id' | 'conversationId'>,
+  open: NonNullable<PanelRequest['open']>,
+  conversation: string | null,
+  fromAddress: boolean,
+): Promise<BrowserSessionStart | null> | null {
+  const last = kept[OPENING]
+  if (last && event.id <= last.id) return event.id === last.id ? last.tab : null
+  const opening: Opening = { id: event.id, tab: null }
+  kept[OPENING] = opening
+  if (!last && fromAddress && reloaded()) return null
+  // Asked for on purpose: the page shows it, no preview needed.
+  const tab = startBrowserSession(iii, {
+    ...open,
+    preview: false,
+    conversationId: event.conversationId ?? conversation,
+  })
+  const settled = () => {
+    opening.tab = null
+  }
+  opening.tab = tab
+  tab.then(settled, settled)
+  return tab
+}
+
+function reloaded(): boolean {
+  const [navigation] = globalThis.performance?.getEntriesByType?.('navigation') ?? []
+  return (navigation as { type?: string } | undefined)?.type === 'reload'
+}
+
+/** Test seam. */
+export function resetOpenings(): void {
+  delete kept[OPENING]
+}

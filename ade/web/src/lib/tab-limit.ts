@@ -35,6 +35,16 @@ export function parseTabLimit(
   return Math.min(MAX_TAB_LIMIT, Math.max(MIN_TAB_LIMIT, Math.floor(limit)))
 }
 
+/** `tabs.follow_chat`: panels opened from a chat belong to it. On unless the
+ *  entry says otherwise (the same default as ade/src/configuration.rs). */
+export function parseFollowChat(
+  configValue: ConsoleConfigValue | null | undefined,
+): boolean {
+  const tabs = configValue?.tabs
+  if (!tabs || typeof tabs !== 'object') return true
+  return (tabs as Record<string, unknown>).follow_chat !== false
+}
+
 /** Whether one more tab may open under `limit`. */
 export function canCreateTab(tabCount: number, limit: number): boolean {
   return tabCount < limit

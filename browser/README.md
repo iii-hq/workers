@@ -76,6 +76,18 @@ visited pages, back/forward stack) and come back after a worker restart.
 - **Lifetime.** A tab stays open until `browser::sessions::stop`, or until
   the optional `ttl_ms` it was opened with elapses. The console opens tabs
   with no lifetime.
+- **Whose tab it is.** A tab remembers the chat it was opened from as
+  `conversation_id`, in `sessions::list`, in `browser::on-session-started` and
+  in `tabs.json`. A call the harness makes, from a chat's turn or for one of
+  its observers, says which chat it is by itself, and that wins. Every other
+  caller passes `conversation_id` to `sessions::start` or `sessions::attach`:
+  a console page its own chat, an agent that runs `iii call` in a shell its
+  `$III_SESSION_ID`. Beside a chat the console page shows that chat's tabs and
+  keeps the others, with a count, under **All tabs**. It never lands on
+  another chat's tab by itself. A tab a sub-agent or a side chat opens belongs
+  to the chat it is part of, the one on screen. All of it decides what is
+  shown, not what is allowed: every caller can still list, use and close every
+  tab.
 - **Sleep.** A tab nobody watches (no console viewer, no recording) or calls
   for `inactive_after_ms` (30 minutes by default) goes to sleep: its page is
   closed, the tab is kept and still listed (`active: false`). Any call on it,
@@ -1156,7 +1168,7 @@ with `iii.observe`:
 
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
-| `browser::on-session-started` | none; filter on `input.session_id` | A tab opened and is ready | `{ session_id, url, headless, preview, timestamp }` — `preview: false` when the opener passed `preview: false` to `sessions::start` (the console's own tab controls do) |
+| `browser::on-session-started` | none; filter on `input.session_id` | A tab opened and is ready | `{ session_id, conversation_id?, url, headless, preview, timestamp }` — `conversation_id` is the chat it was opened from; `preview: false` when the opener passed `preview: false` to `sessions::start` (the console's own tab controls do) |
 | `browser::on-session-stopped` | none; filter on `input.session_id` | A tab closed for good | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed", timestamp }` |
 | `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), or its live page's title changed (`active: true`) | `{ session_id, active, url, title, timestamp }` |
 | `browser::on-navigated` | none; filter on `input.session_id` | The page committed a navigation | `{ session_id, url, timestamp }` |

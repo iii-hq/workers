@@ -259,6 +259,10 @@ pub fn register_event_functions(iii: &IIIClient) {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SessionStartedEvent {
     pub session_id: String,
+    /// The chat the tab was opened from, when one did; it says where to show
+    /// the tab, not who may use it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
     pub url: String,
     pub headless: bool,
     /// False when the opener asked for no live preview (`preview: false`

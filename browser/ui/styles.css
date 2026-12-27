@@ -214,6 +214,20 @@
 [data-iii-ui="browser"] .br-ui-tab.is-asleep .br-ui-tab-title {
   opacity: 0.55;
 }
+/* the tab on screen is not this chat's */
+[data-iii-ui="browser"] .br-ui-elsewhere {
+  flex-shrink: 0;
+  padding: 8px 12px;
+}
+/* where "All tabs" leaves the chat's own tabs */
+[data-iii-ui="browser"] .br-ui-tab:not(.is-elsewhere) + .br-ui-tab.is-elsewhere {
+  margin-left: 16px;
+}
+[data-iii-ui="browser"] .br-ui-all-tabs {
+  flex-shrink: 0;
+  height: 28px;
+  margin: 0 0 3px 6px;
+}
 [data-iii-ui="browser"] .br-ui-tab-new {
   flex-shrink: 0;
   width: 28px;
@@ -2005,6 +2019,13 @@
 }
 [data-iii-ui="browser"] .br-ui-pip-card[data-ready="true"] .br-ui-pip-surface img {
   opacity: 1;
+}
+/* a card of another chat says so, over its page */
+[data-iii-ui="browser"] .br-ui-pip-chat {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  pointer-events: none;
 }
 [data-iii-ui="browser"] .br-ui-pip-controls {
   position: absolute;

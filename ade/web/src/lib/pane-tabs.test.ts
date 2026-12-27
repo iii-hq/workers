@@ -200,11 +200,12 @@ describe('closing a pane tab', () => {
     ])
   })
 
-  it('forgets the list once one tab is left, and leaves the last to the pane', () => {
+  it('keeps the last tab under its own id, and leaves closing it to the pane', () => {
     const two = openAll(home(), 'ext:ide')
     const one = withPaneTabClosed(two, 'pane-side', 'pane-side')
     expect(one?.screens).toEqual(['chat', 'ext:ide'])
-    expect(one?.paneTabs).toBeUndefined()
+    // Under the pane's id its page would start again, without its state.
+    expect(one && paneTabIds(one)).toEqual(['pane-chat', paneTabIds(two)[2]])
     expect(
       one && withPaneTabClosed(one, 'pane-side', paneTabIds(one)[1]),
     ).toBeNull()
