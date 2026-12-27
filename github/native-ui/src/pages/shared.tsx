@@ -3,15 +3,21 @@
 import {
   type Accessor,
   Badge,
+  Card as Box,
   Button,
   CodeView,
   Column,
   createMemo,
   createSignal,
+  For,
   Icon,
   iii,
+  type JSX,
   Row,
+  Scroll,
   Show,
+  Spinner,
+  StatusPanel,
   Text,
   TextField,
   Timestamp,
@@ -24,18 +30,129 @@ import {
   type Entry,
   type Item,
   keyOf,
+  type Person,
+  type PullFacts,
   type Ref,
   item as readItem,
   type Thread,
+  urlOf,
 } from '../model/api'
 import { numbersTo } from '../model/diff'
 import { entryWeight, fitting, LONG, speech, threadParts, threadWeight } from '../model/much'
-import { count, eventText, fileName, nameOf, whoOf } from '../model/say'
-import { FN, failOf, type Reading, useSlot, useWords } from '../store'
-import { Act, isWide, Keyed, Some, Who } from '../ui'
+import { count, eventText, fileName, nameOf, pipelineSaid, sayCard, whoOf } from '../model/say'
+import { cardOf, FN, failOf, type Reading, useSlot, useWords, whoOn } from '../store'
+import { Act, isWide, Keyed, Section, Some, Waiting, Who } from '../ui'
 
 /** What an answer to it is kept by: the question. The next one begins with an empty field. */
 export const questionOf = (c: Card): string => `answer ${keyOf(c)} ${c.waits?.comment ?? ''} ${c.waits?.at ?? ''}`
+
+/**
+ * An item once it was read. Until then what the list says of it: its title,
+ * who and when, how it stands. Never a spinner alone: older apps stretch one
+ * that is all a pane has.
+ */
+export function ReadItem(props: { of: Reading<Item>; at: Ref; children: (i: Accessor<Item>) => JSX.Element }) {
+  const known = createMemo(() => {
+    // Somebody else signed in: what the lists said is not theirs to see.
+    whoOn(props.at.repo)
+    return props.of.value() ? null : cardOf(props.at)
+  })
+  return (
+    <Show
+      when={props.of.value()}
+      fallback={
+        <Show
+          when={!props.of.error() && known()}
+          fallback={
+            <Column weight={1}>
+              <Waiting of={props.of} on={urlOf(props.at)} />
+            </Column>
+          }
+        >
+          {(k: Accessor<NonNullable<ReturnType<typeof cardOf>>>) => <Early card={k().card} viewer={k().viewer} />}
+        </Show>
+      }
+    >
+      {props.children}
+    </Show>
+  )
+}
+
+function Early(props: { card: Card; viewer: Person }) {
+  const checks = () => props.card.pr?.checks
+  return (
+    <Scroll weight={1} testTag="early">
+      <Column gap={18} padding={16}>
+        <CardHead card={props.card} />
+        <StatusPanel variant="info" icon="hourglass" headline={sayCard(props.card, props.viewer) || 'Open'} />
+        <Show when={checks()?.total}>
+          <Section title="Pipeline" aside={pipelineSaid(checks() as PullFacts['checks'])} />
+        </Show>
+        <Row gap={10} align="center">
+          <Spinner size={16} />
+          <Text role="small" tone="muted">
+            Reading the rest
+          </Text>
+        </Row>
+        <For each={[64, 120, 88]}>{(height) => <Box height={height} />}</For>
+      </Column>
+    </Scroll>
+  )
+}
+
+/** Its title, who and when, and how much it changes. */
+export function CardHead(props: { card: Card }) {
+  const pr = () => props.card.pr
+  return (
+    <>
+      <Text testTag="title" role="title" size={24} selectable>
+        {props.card.title}
+      </Text>
+      <Row gap={10} align="center">
+        <Who who={props.card.author} size={24} />
+        <Row gap={6} weight={1} align="center">
+          <Text tone="muted" maxLines={1}>
+            {nameOf(props.card.author)}
+          </Text>
+          <Timestamp at={props.card.created} style="relative" tone="muted" />
+        </Row>
+        <Show when={pr()}>
+          <Size additions={pr()?.additions ?? 0} deletions={pr()?.deletions ?? 0} />
+        </Show>
+      </Row>
+    </>
+  )
+}
+
+export function Size(props: { additions: number; deletions: number }) {
+  return (
+    <Row gap={6}>
+      <Text role="codeSmall" tone="success">{`+${props.additions}`}</Text>
+      <Text role="codeSmall" tone="danger">{`−${props.deletions}`}</Text>
+    </Row>
+  )
+}
+
+/** What somebody asked: the line it is about, and their words. */
+export function Asked(props: { card: Card }) {
+  const waits = () => props.card.waits
+  return (
+    <>
+      <Show when={waits()?.hunk}>
+        <Hunk hunk={waits()?.hunk ?? ''} path={waits()?.path ?? ''} line={waits()?.line ?? null} side={waits()?.side} />
+      </Show>
+      <Show when={waits()?.text}>
+        <Row gap={10}>
+          <Show when={waits()?.who}>{(who: Accessor<Person>) => <Who who={who()} />}</Show>
+          <Column weight={1} gap={4}>
+            <Body text={waits()?.text ?? ''} at={props.card} on={props.card.url} dense />
+            <Timestamp at={waits()?.at ?? null} style="relative" role="small" tone="muted" />
+          </Column>
+        </Row>
+      </Show>
+    </>
+  )
+}
 
 /** The end of a piece of diff: what somebody spoke about is its last line. */
 export function Hunk(props: {

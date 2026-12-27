@@ -2,6 +2,7 @@ name: Windows harness workers
 on:
   workflow_dispatch:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'context-manager/**'
       - 'ide/**'
@@ -11,8 +12,12 @@ on:
       - '.github/workflows/windows-harness-workers.yml'
 permissions:
   contents: read
+concurrency:
+  group: windows-harness-workers-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   native:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:
