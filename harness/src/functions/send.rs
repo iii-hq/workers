@@ -1333,10 +1333,11 @@ async fn start_with_delivery_lock(
                 cap_side_chat_functions(&mut narrowed, &cfg.side_chat_functions);
                 narrowed
             };
-            Box::pin(change_running_policy(
+            Box::pin(change_last_policy(
                 deps,
                 &previous.session_id,
                 caller_holds_target_session_lock,
+                |turn| !turn.status.is_terminal(),
                 narrow,
             ))
             .await?;
@@ -1398,20 +1399,23 @@ async fn start_with_delivery_lock(
         check_folder(&hold, &options)?;
     }
     // A policy that asks holds from the message that brings it on, also for
-    // the turn it joins and the turns the queue starts after that one.
+    // the turn it joins and the turns the queue starts after that one. And
+    // where the last turn has ended: the message can wait behind it, for a
+    // usage limit or in a held queue, and runs with that turn's options.
     if options.functions.as_ref().is_some_and(FunctionPolicy::asks)
-        && let Some(prev) = prev.as_ref().filter(|turn| !turn.status.is_terminal())
+        && let Some(prev) = prev.as_ref()
         && prev.options.functions != options.functions
     {
         let mut next = options.clone();
         next.stay_held_as(&prev.options);
         // Boxed: a send's future is deep, and few of them get here.
-        Box::pin(change_running_policy(
+        Box::pin(change_last_policy(
             deps,
             &prev.session_id,
             caller_holds_target_session_lock,
-            |running| {
-                next.keep_asking_as(running.as_ref());
+            |_| true,
+            |last| {
+                next.keep_asking_as(last.as_ref());
                 next.functions
             },
         ))
@@ -3193,28 +3197,31 @@ fn send_functions<'a>(
         })
 }
 
-/// Give the session's running turn, if it has one, the policy `change` makes
-/// of its own, under the turn's writer lock.
-async fn change_running_policy(
+/// Give the session's last turn, if `concerns` says so of it, the policy
+/// `change` makes of its own, under the turn's writer lock.
+async fn change_last_policy(
     deps: &Deps,
     session_id: &str,
     caller_holds_session_lock: bool,
+    concerns: impl FnOnce(&TurnRecord) -> bool,
     change: impl FnOnce(Option<FunctionPolicy>) -> Option<FunctionPolicy>,
 ) -> Result<(), HarnessError> {
     let _guard = delivery_guard(&deps.locks, session_id, caller_holds_session_lock).await;
     let timeout = deps.cfg().await.session_timeout_ms;
-    let running = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
-    let Some(mut active) = running.filter(|turn| !turn.status.is_terminal()) else {
+    let last = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
+    let Some(mut last) = last.filter(concerns) else {
         return Ok(());
     };
-    let changed = change(active.options.functions.clone());
-    if active.options.functions == changed {
+    let changed = change(last.options.functions.clone());
+    if last.options.functions == changed {
         return Ok(());
     }
-    active.options.functions = changed;
-    active.functions_acknowledged = None;
-    active.updated_at = AgentMessage::now_ms();
-    crate::state::put_turn(&deps.iii, &active, timeout).await
+    last.options.functions = changed;
+    last.functions_acknowledged = None;
+    if !last.status.is_terminal() {
+        last.updated_at = AgentMessage::now_ms();
+    }
+    crate::state::put_turn(&deps.iii, &last, timeout).await
 }
 
 /// A later send that keeps the frozen identity (names no prompt field) stays
