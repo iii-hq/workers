@@ -27,7 +27,13 @@ const told: UserMessage = { ...typed, id: 'e_fire_1', notification: true }
 const withFile: UserMessage = {
   ...typed,
   attachments: [
-    { id: 'c1', name: 'plan.txt', size: 4, type: 'text/plain', attachmentId: 'a1' },
+    {
+      id: 'c1',
+      name: 'plan.txt',
+      size: 4,
+      type: 'text/plain',
+      attachmentId: 'a1',
+    },
   ],
 }
 

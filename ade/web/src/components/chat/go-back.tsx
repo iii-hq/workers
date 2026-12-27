@@ -1,5 +1,11 @@
 import { Pencil } from '@iii-workers/icons'
-import { createContext, type ReactNode, useContext, useMemo, useState } from 'react'
+import {
+  createContext,
+  type ReactNode,
+  useContext,
+  useMemo,
+  useState,
+} from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
   Tooltip,
@@ -104,9 +110,7 @@ export function WentBackLine({
       className="my-2 flex flex-wrap items-center justify-center gap-x-2 text-xs text-ink-faint"
     >
       <span>
-        {broughtBack
-          ? 'You brought this part back here'
-          : 'You went back here'}
+        {broughtBack ? 'You brought this part back here' : 'You went back here'}
       </span>
       {shows ? (
         <Button
