@@ -28,6 +28,8 @@ export interface RunningServer {
   from?: 'agent' | 'terminal' | 'script'
   /** The background job it runs in (`shell::status`). */
   job_id?: string
+  /** Its process group: a stop ends all of it. Not always known. */
+  group?: string
   can_stop: boolean
   why_not?: string
   /** The ports of the others that end with it. */
@@ -63,7 +65,10 @@ export async function listServers(all: boolean): Promise<ServersAnswer> {
   }
 }
 
-/** Stop one; one that no longer ran is fine too. */
+/**
+ * Stop one. No error when it no longer ran, nor when it has started again
+ * under another `id`: only a new list tells.
+ */
 export async function stopServer(id: string, asked = false): Promise<void> {
   const client = await getIiiClient()
   await client.call(SERVERS_STOP_FUNCTION_ID, asked ? { id, asked } : { id }, {

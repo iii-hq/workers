@@ -152,17 +152,20 @@ function OtherPrograms({
   const looked = useChatLookup([...new Set(unknown)] as string[])
   return programs.map((program) => {
     const { session_id: id } = program.servers[0]
+    const chat = id && (chatTitles.get(id) ?? looked.get(id) ?? ANOTHER_CHAT)
     return (
       <ProgramRow
         key={program.key}
         program={program}
-        origin={
-          id && `from ${chatTitles.get(id) ?? looked.get(id) ?? 'another chat'}`
-        }
+        origin={chat && `from ${chat}`}
+        notOurs={{ chat }}
       />
     )
   })
 }
+
+const ANOTHER_CHAT = 'another chat'
+const DELETED_CHAT = 'a deleted chat'
 
 /** What to say of chats this page hasn't listed: archived, old or deleted. */
 function useChatLookup(ids: readonly string[]): ReadonlyMap<string, string> {
@@ -174,7 +177,7 @@ function useChatLookup(ids: readonly string[]): ReadonlyMap<string, string> {
       getSession(id)
         .then((meta) => {
           if (over) return
-          const name = meta ? meta.title || 'another chat' : 'a deleted chat'
+          const name = meta ? meta.title || ANOTHER_CHAT : DELETED_CHAT
           setNames((current) => new Map(current).set(id, name))
         })
         // Not known is not deleted.
@@ -189,10 +192,13 @@ function useChatLookup(ids: readonly string[]): ReadonlyMap<string, string> {
 function ProgramRow({
   program,
   origin,
+  notOurs,
 }: {
   program: ServerProgram
   /** Who or where started it. */
   origin?: string
+  /** Not this chat's: its stop asks first, and names the chat it is from. */
+  notOurs?: { chat?: string }
 }) {
   const [server, ...more] = program.servers
   const { open, hint, error: openError } = useOpenServer()
@@ -252,7 +258,9 @@ function ProgramRow({
             tooltip={server.can_stop ? label : server.why_not}
             disabled={!server.can_stop || stopping}
             busy={stopping}
-            onClick={() => (server.ask_first ? setAsking(true) : void stop())}
+            onClick={() =>
+              server.ask_first || notOurs ? setAsking(true) : void stop()
+            }
           >
             {stopping ? (
               <LoaderCircle
@@ -297,7 +305,7 @@ function ProgramRow({
         open={asking}
         onOpenChange={setAsking}
         title={`Stop ${name}?`}
-        description={askText(server)}
+        description={askText(program, notOurs?.chat)}
         confirmLabel="Stop"
         busyLabel="Stopping…"
         tone="danger"
@@ -307,13 +315,21 @@ function ProgramRow({
   )
 }
 
-/** What a stop of something no chat started has to say first. */
-function askText({ folder, session_id, also_ends = [] }: RunningServer) {
+/** What a stop of something this chat didn't start has to say first. */
+function askText({ servers }: ServerProgram, chat?: string) {
+  const [{ folder, session_id, ask_first }] = servers
+  const own = new Set(servers.map(({ port }) => port))
+  const more = servers
+    .flatMap(({ also_ends = [] }) => also_ends)
+    .filter((port) => !own.has(port))
+  const title =
+    chat === ANOTHER_CHAT || chat === DELETED_CHAT ? chat : `“${chat}”`
   return [
     folder ? `It runs in ${folder}.` : null,
+    chat ? `It was started from ${title}.` : null,
     session_id ? null : "It wasn't started from a chat.",
-    also_ends.length > 0
-      ? `What runs on ${portsText(also_ends)} ends with it${session_id ? ", and wasn't all started from a chat" : ''}.`
+    more.length > 0
+      ? `What runs on ${portsText(more)} ends with it${session_id && ask_first ? ", and wasn't all started from a chat" : ''}.`
       : null,
   ]
     .filter(Boolean)

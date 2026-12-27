@@ -286,6 +286,24 @@ describe('the servers of a chat', () => {
     ])
   })
 
+  it('has a row, and a stop, for each of two alike that end apart', async () => {
+    // Started by one command in the same second, each in a group of its own.
+    const alike = { started_at_ms: 7 }
+    engine.servers = [
+      server(5173, { ...alike, group: '71-7' }),
+      server(5174, { ...alike, group: '72-7' }),
+      // Nobody can read the groups of these.
+      server(6000, alike),
+      server(6001, alike),
+      server(7000, { ...alike, group: '73-7', also_ends: [7001] }),
+      server(7001, { ...alike, group: '73-7', also_ends: [7000] }),
+    ]
+    await render()
+    for (const port of [5173, 5174, 6000, 6001])
+      expect(button(`Stop vite on ${port}`), `${port}`).toBeDefined()
+    expect(button('Stop 7000 and 7001')).toBeDefined()
+  })
+
   it('reads and observes only while the panel is in sight', async () => {
     await render({ active: false })
     expect(watched()).toHaveLength(0)
@@ -404,6 +422,40 @@ describe('stopping a server', () => {
     expect(called('shell::servers::stop')).toEqual([
       { id: 's-5432', asked: true },
     ])
+  })
+
+  it.each([
+    ['other', '“Other chat”'],
+    ['old', '“Old chat”'],
+    ['lost', 'a deleted chat'],
+  ])(
+    "asks before it stops another chat's, naming that chat: %s",
+    async (session_id, chat) => {
+      engine.servers = [
+        server(5174, { session_id: 'sub' }),
+        server(3000, { session_id, name: 'next', folder: '/work/shop' }),
+      ]
+      await render()
+      await click('More on this machine · 1')
+      await click('Stop next on 3000')
+      expect(called('shell::servers::stop')).toEqual([])
+      const dialog = document.querySelector('[role="alertdialog"]')?.textContent
+      expect(dialog).toContain('Stop next on 3000?')
+      expect(dialog).toContain(
+        `It runs in /work/shop. It was started from ${chat}.`,
+      )
+      await click('Stop')
+      expect(called('shell::servers::stop')).toEqual([
+        { id: 's-3000', asked: true },
+      ])
+    },
+  )
+
+  it("stops a sub-agent's with one click", async () => {
+    engine.servers = [server(5174, { session_id: 'sub' })]
+    await render()
+    await click('Stop vite on 5174')
+    expect(called('shell::servers::stop')).toEqual([{ id: 's-5174' }])
   })
 
   it('asks when only the worker knew that it has to', async () => {

@@ -596,7 +596,7 @@ export function ChatPanel({
   // The servers a chat leaves behind: said when it is archived, asked about
   // when it is deleted.
   const leftServers = useLeftServers(conversations)
-  const { ofDeleted, lookBeforeDelete, afterDelete } = leftServers
+  const { ofDeleted, lookBeforeDelete, atDelete } = leftServers
   const pendingRemovalId = pendingRemoval?.id
   useEffect(
     () => lookBeforeDelete(pendingRemovalId),
@@ -618,9 +618,10 @@ export function ChatPanel({
     removalWaitRef.current = wait
     setRemovalPending(true)
     setRemovalError(null)
+    const afterDelete = atDelete(target)
     try {
       await remove(target.id, { signal: wait.signal })
-      afterDelete(target.title)
+      afterDelete()
     } catch (error) {
       if (!wait.signal.aborted) {
         throw new Error(`The deletion wasn't confirmed: ${errText(error)}`)
@@ -631,7 +632,7 @@ export function ChatPanel({
         setRemovalPending(false)
       }
     }
-  }, [pendingRemoval, remove, afterDelete])
+  }, [pendingRemoval, remove, atDelete])
 
   const removalAction = pendingRemoval?.hasRunningWork
     ? 'Stop and delete'

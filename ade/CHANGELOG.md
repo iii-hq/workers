@@ -42,7 +42,7 @@
   icon in a narrow composer and stays usable while a turn runs.
 - **A chat's running servers.** Its side panel lists the programs that listen on a port and were
   started from the chat or its sub-agents. A click opens one in iii's browser beside the chat, its
-  button stops it, and what no chat started is only stopped after a question. One that ended by
+  button stops it; what this chat didn't start is only stopped after a question. One that ended by
   itself stays with its last lines until you close it. Archiving a chat says which servers go on;
   deleting it stops them too, unless you take the tick away. Needs an IDE worker with
   `shell::servers::list`.

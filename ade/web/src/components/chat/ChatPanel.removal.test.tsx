@@ -174,6 +174,13 @@ describe('servers a chat leaves behind', () => {
   })
   let servers: ReturnType<typeof server>[]
   let refuse: boolean
+  /** As the worker: one it doesn't know by that id is `gone`. */
+  const stop = (id: string) => {
+    if (refuse) return Promise.reject(new Error('it did not end'))
+    const state = servers.some((it) => it.id === id) ? 'stopped' : 'gone'
+    servers = servers.filter((it) => it.id !== id)
+    return Promise.resolve({ state })
+  }
   const stopped = () =>
     mocks.call.mock.calls
       .filter(([fn]) => fn === 'shell::servers::stop')
@@ -183,13 +190,10 @@ describe('servers a chat leaves behind', () => {
     refuse = false
     // Its own, its sub-agent's, and another chat's.
     servers = [server(5173, 'child2'), server(6000, 'child1')]
-    mocks.call.mockImplementation((fn: string) => {
+    mocks.call.mockImplementation((fn: string, { id }: { id: string }) => {
       if (fn === 'shell::servers::list')
         return Promise.resolve({ servers, supported: true, read_at_ms: 1 })
-      if (fn === 'shell::servers::stop')
-        return refuse
-          ? Promise.reject(new Error('it did not end'))
-          : Promise.resolve({ state: 'stopped' })
+      if (fn === 'shell::servers::stop') return stop(id)
       return Promise.reject(new Error(fn))
     })
     await act(async () => setChatCapabilitiesForTests({ servers: true }))
@@ -226,6 +230,7 @@ describe('servers a chat leaves behind', () => {
     expect(stopped()).toEqual([{ id: 's-5173' }])
 
     mocks.call.mockClear()
+    servers = [server(5173, 'child2')]
     await click('Request removal')
     await act(async () => tick()?.click())
     await click('Stop and delete')
@@ -235,12 +240,11 @@ describe('servers a chat leaves behind', () => {
 
   it('says so when they were read only after the chat was deleted', async () => {
     let answer = () => {}
-    mocks.call.mockImplementation((fn: string) =>
-      fn === 'shell::servers::list'
-        ? new Promise((resolve) => {
-            answer = () => resolve({ servers, supported: true, read_at_ms: 1 })
-          })
-        : Promise.resolve({ state: 'stopped' }),
+    mocks.call.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ servers, supported: true, read_at_ms: 1 })
+        }),
     )
     await click('Request removal')
     expect(dialog()?.textContent).not.toContain('still run')
@@ -252,6 +256,72 @@ describe('servers a chat leaves behind', () => {
     expect(host.textContent).toContain('which was deleted')
     await click('Stop')
     expect(stopped()).toEqual([{ id: 's-5173' }])
+  })
+
+  it('stops nothing it asked about only while the chat was deleted', async () => {
+    let answer = () => {}
+    mocks.call.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ servers, supported: true, read_at_ms: 1 })
+        }),
+    )
+    const deletion = deferred()
+    mocks.remove.mockReturnValueOnce(deletion.promise)
+    await click('Request removal')
+    await click('Stop and delete')
+    await act(async () => answer())
+    await act(async () => deletion.resolve())
+    expect(stopped()).toEqual([])
+    expect(host.textContent).toContain('1 server still runs')
+    expect(host.textContent).toContain('which was deleted')
+  })
+
+  it('names what a stop ends besides the servers of the chat', async () => {
+    servers = [server(5173, 'child2', { also_ends: [6000] })]
+    await click('Request removal')
+    expect(dialog()?.textContent).toContain(
+      'vite on 5173 (a stop ends 6000 too)',
+    )
+  })
+
+  it('stops one that started again since, under its new id', async () => {
+    await click('Archive')
+    servers = [{ ...server(5173, 'child2'), id: 's-new' }]
+    await click('Stop')
+    expect(stopped()).toEqual([{ id: 's-new' }])
+    expect(host.textContent).not.toContain('still run')
+  })
+
+  it('says so when one starts again as it is stopped', async () => {
+    await click('Archive')
+    mocks.call.mockImplementationOnce((fn: string) => {
+      expect(fn).toBe('shell::servers::list')
+      const answer = { servers, supported: true, read_at_ms: 1 }
+      // Its program restarts itself between the list and the stop.
+      servers = [{ ...server(5173, 'child2'), id: 's-new' }]
+      return Promise.resolve(answer)
+    })
+    await click('Stop')
+    expect(stopped()).toEqual([{ id: 's-5173' }])
+    const alert = host.querySelector('[role="alert"]')
+    expect(alert?.textContent).toContain('1 server still runs')
+    expect(alert?.textContent).toContain('vite on 5173 started again.')
+  })
+
+  it('keeps a notice for each chat', async () => {
+    await click('Archive')
+    mocks.target = 'child1'
+    await click('Archive')
+    expect(host.textContent).toContain('from “Selected child”')
+    expect(host.textContent).toContain('vite on 6000')
+    const stopFirst = [...host.querySelectorAll('button')].find(
+      (el) => el.textContent === 'Stop',
+    )
+    await act(async () => stopFirst?.click())
+    expect(stopped()).toEqual([{ id: 's-5173' }])
+    expect(host.textContent).not.toContain('from “Selected child”')
+    expect(host.textContent).toContain('vite on 6000')
   })
 
   it('leaves them alone when the chat could not be deleted', async () => {

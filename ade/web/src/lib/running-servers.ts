@@ -55,7 +55,8 @@ function subscribe(listener: () => void): () => void {
   }
 }
 
-const samePlace = (
+/** The same port, chat and folder: a server that started again is there. */
+export const samePlace = (
   a: { port: number; session_id?: string; folder?: string },
   b: { port: number; session_id?: string; folder?: string },
 ) => a.port === b.port && a.session_id === b.session_id && a.folder === b.folder

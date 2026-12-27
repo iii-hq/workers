@@ -9,12 +9,20 @@ import {
 } from '@/lib/backend/servers'
 import { getChatCapabilities } from '@/lib/chat-capabilities'
 import { errText } from '@/lib/errors'
-import { programName, programsOf, serversStillRun } from '@/lib/server-rows'
+import { samePlace } from '@/lib/running-servers'
+import {
+  portsText,
+  programName,
+  programsOf,
+  serversStillRun,
+} from '@/lib/server-rows'
 import type { Conversation } from '@/types/chat'
 import { collectSubagentDescendants } from './active-subagents'
 
 /** What goes on after its chat is out of sight. */
 interface Left {
+  chatId: string
+  /** Its title. */
   chat: string
   gone: 'archived' | 'deleted'
   servers: readonly RunningServer[]
@@ -43,26 +51,56 @@ async function serversOf(
 const canStopHere = (server: RunningServer) =>
   server.can_stop && !server.ask_first
 
-/** Stops them one after the other; the ones left over, and why. */
+/** Which of them run now, also those that started again meanwhile. */
+async function stillThere(
+  servers: readonly RunningServer[],
+): Promise<RunningServer[]> {
+  const now = await listServers(false)
+  return now.servers.filter((server) =>
+    servers.some(
+      (before) =>
+        before.id === server.id ||
+        (before.name === server.name && samePlace(before, server)),
+    ),
+  )
+}
+
+/** Stops them one after the other; the ones that still run then, and why. */
 async function stopAll(
   servers: readonly RunningServer[],
 ): Promise<Pick<Left, 'servers' | 'error'>> {
-  const left: RunningServer[] = []
   let error: string | undefined
-  for (const server of servers) {
-    try {
-      if (canStopHere(server)) await stopServer(server.id)
-      else left.push(server)
-    } catch (err) {
-      left.push(server)
-      error = `Couldn't stop ${server.name} on ${server.port}: ${errText(err)}`
+  try {
+    for (const server of (await stillThere(servers)).filter(canStopHere))
+      await stopServer(server.id).catch((err) => {
+        error = `Couldn't stop ${server.name} on ${server.port}: ${errText(err)}`
+      })
+    const left = await stillThere(servers)
+    const again = left.filter(canStopHere)
+    if (again.length > 0) error ??= `${names(again)} started again.`
+    return { servers: left, error }
+  } catch (err) {
+    return {
+      servers,
+      error: error ?? `Couldn't look what still runs: ${errText(err)}`,
     }
   }
-  return { servers: left, error }
 }
 
-const names = (servers: readonly RunningServer[]) =>
-  programsOf(servers).map(programName).join(', ')
+/** "vite on 5173", and which other ports a stop ends. */
+function names(servers: readonly RunningServer[]): string {
+  const shown = new Set(servers.map(({ port }) => port))
+  return programsOf(servers)
+    .map((program) => {
+      const more = program.servers
+        .flatMap(({ also_ends = [] }) => also_ends)
+        .filter((port) => !shown.has(port))
+      return more.length > 0
+        ? `${programName(program)} (a stop ends ${portsText(more)} too)`
+        : programName(program)
+    })
+    .join(', ')
+}
 
 /**
  * What happens to a chat's servers when it leaves the list: they run on, and
@@ -72,29 +110,42 @@ export function useLeftServers(conversations: readonly Conversation[]): {
   afterArchive: (chatId: string) => void
   /** Read them for the question before a delete; undefined: no question. */
   lookBeforeDelete: (chatId: string | undefined) => void
-  /** Stop them too, if the tick is still set. */
-  afterDelete: (title: string) => void
+  /**
+   * At the click on Delete: what to do once the chat is gone. Only what the
+   * question had by then, with its tick, is stopped.
+   */
+  atDelete: (chat: Pick<Conversation, 'id' | 'title'>) => () => void
   /** The part of that question about them. */
   ofDeleted: ReactNode
   notice: ReactNode
 } {
-  const [left, setLeft] = useState<Left | null>(null)
+  const [left, setLeft] = useState<readonly Left[]>([])
   const [asked, setAsked] = useState<readonly RunningServer[]>([])
   const [stopToo, setStopToo] = useState(true)
-  const [stopping, setStopping] = useState(false)
   const latest = useRef({ conversations, asked, stopToo })
   latest.current = { conversations, asked, stopToo }
   const looking = useRef<{ chat?: string; found: Promise<RunningServer[]> }>({
     found: Promise.resolve([]),
   })
 
-  const afterArchive = useCallback((chatId: string) => {
-    const { conversations: chats } = latest.current
-    const chat = chats.find(({ id }) => id === chatId)?.title ?? ''
-    void serversOf(chatId, chats).then((servers) => {
-      if (servers.length > 0) setLeft({ chat, gone: 'archived', servers })
-    })
+  /** One notice for each chat; one without servers goes. */
+  const say = useCallback((entry: Left) => {
+    setLeft((current) => [
+      ...current.filter(({ chatId }) => chatId !== entry.chatId),
+      ...(entry.servers.length > 0 ? [entry] : []),
+    ])
   }, [])
+
+  const afterArchive = useCallback(
+    (chatId: string) => {
+      const { conversations: chats } = latest.current
+      const chat = chats.find(({ id }) => id === chatId)?.title ?? ''
+      void serversOf(chatId, chats).then((servers) =>
+        say({ chatId, chat, gone: 'archived', servers }),
+      )
+    },
+    [say],
+  )
 
   const lookBeforeDelete = useCallback((chatId: string | undefined) => {
     if (chatId === undefined) {
@@ -110,33 +161,28 @@ export function useLeftServers(conversations: readonly Conversation[]): {
     })
   }, [])
 
-  const afterDelete = useCallback((chat: string) => {
-    const { asked: servers, stopToo: stop } = latest.current
-    if (servers.length === 0) {
-      // Confirmed before they were read, so nobody was asked about them.
-      void looking.current.found.then((late) => {
-        if (late.length > 0) setLeft({ chat, gone: 'deleted', servers: late })
-      })
-      return
-    }
-    if (!stop || !servers.some(canStopHere)) return
-    void stopAll(servers.filter(canStopHere)).then((rest) => {
-      if (rest.servers.length > 0) setLeft({ chat, gone: 'deleted', ...rest })
-    })
-  }, [])
-
-  const stopLeft = async () => {
-    if (!left || stopping) return
-    setStopping(true)
-    const rest = await stopAll(left.servers)
-    setStopping(false)
-    setLeft(rest.servers.length > 0 ? { ...left, ...rest } : null)
-  }
+  const atDelete = useCallback(
+    ({ id: chatId, title: chat }: Pick<Conversation, 'id' | 'title'>) => {
+      const { asked: servers, stopToo: stop } = latest.current
+      const { found } = looking.current
+      const tell = (rest: Pick<Left, 'servers' | 'error'>) =>
+        say({ chatId, chat, gone: 'deleted', ...rest })
+      return () => {
+        // Confirmed before they were read, so nobody was asked about them.
+        if (servers.length === 0)
+          void found.then((late) => tell({ servers: late }))
+        // The tick may have been taken away while the chat was deleted.
+        else if (stop && latest.current.stopToo && servers.some(canStopHere))
+          void stopAll(servers.filter(canStopHere)).then(tell)
+      }
+    },
+    [say],
+  )
 
   return {
     afterArchive,
     lookBeforeDelete,
-    afterDelete,
+    atDelete,
     ofDeleted:
       asked.length > 0 ? (
         <div className="flex flex-col gap-2 text-sm">
@@ -154,35 +200,61 @@ export function useLeftServers(conversations: readonly Conversation[]): {
           ) : null}
         </div>
       ) : null,
-    notice: left ? (
-      <StatusPanel
-        variant={left.error ? 'alert' : 'info'}
-        role={left.error ? 'alert' : 'status'}
-        headline={serversStillRun(programsOf(left.servers).length)}
-        detail={[
-          `${names(left.servers)}, from “${left.chat}”, which was ${left.gone}.`,
-          left.error,
-        ]
-          .filter(Boolean)
-          .join(' ')}
-        action={
-          <div className="flex gap-1">
-            {left.servers.some(canStopHere) ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={stopping}
-                onClick={() => void stopLeft()}
-              >
-                {stopping ? 'Stopping…' : 'Stop'}
-              </Button>
-            ) : null}
-            <Button variant="ghost" size="sm" onClick={() => setLeft(null)}>
-              Dismiss
-            </Button>
-          </div>
-        }
+    notice: left.map((entry) => (
+      <LeftNotice
+        key={entry.chatId}
+        left={entry}
+        onChange={(rest) => say({ ...entry, ...rest })}
       />
-    ) : null,
+    )),
   }
+}
+
+/** The servers of one chat, with a way to stop them. */
+function LeftNotice({
+  left: { chat, gone, servers, error },
+  onChange,
+}: {
+  left: Left
+  onChange: (rest: Pick<Left, 'servers' | 'error'>) => void
+}) {
+  const [stopping, setStopping] = useState(false)
+  const stop = async () => {
+    if (stopping) return
+    setStopping(true)
+    const rest = await stopAll(servers)
+    setStopping(false)
+    onChange(rest)
+  }
+  return (
+    <StatusPanel
+      variant={error ? 'alert' : 'info'}
+      role={error ? 'alert' : 'status'}
+      headline={serversStillRun(programsOf(servers).length)}
+      detail={[`${names(servers)}, from “${chat}”, which was ${gone}.`, error]
+        .filter(Boolean)
+        .join(' ')}
+      action={
+        <div className="flex gap-1">
+          {servers.some(canStopHere) ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={stopping}
+              onClick={() => void stop()}
+            >
+              {stopping ? 'Stopping…' : 'Stop'}
+            </Button>
+          ) : null}
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => onChange({ servers: [] })}
+          >
+            Dismiss
+          </Button>
+        </div>
+      }
+    />
+  )
 }
