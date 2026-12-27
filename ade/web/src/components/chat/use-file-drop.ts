@@ -1,5 +1,6 @@
 /**
- * Dropping a file anywhere on a chat, and pasting one into it.
+ * Dropping a file, or a chat from the chat list, anywhere on a chat, and
+ * pasting a file into it.
  *
  * Two things make this harder than an `onDrop` prop, and both were live
  * failures before this hook existed.
@@ -22,18 +23,24 @@
  */
 
 import { type RefObject, useEffect, useRef, useState } from 'react'
+import { CHAT_DRAG_MIME, draggedChatId } from '@/lib/chat-drag'
 
 /** Marks the chat pane. `ChatView` puts this on its root `<section>`. */
 const CHAT_PANE_SELECTOR = '[data-chat-session-id]'
 
+type DropKind = 'files' | 'chat'
+
 /**
- * `true` when a drag carries files rather than selected text. During a drag
- * the browser withholds the data itself, so `types` is the only thing to read.
+ * What a drag carries, `null` for anything else, such as selected text. During
+ * a drag the browser withholds the data itself, so `types` is the only thing
+ * to read.
  */
-function carriesFiles(e: DragEvent): boolean {
+function dropKind(e: DragEvent): DropKind | null {
   // `types` is already a readonly array of strings, and this runs on every
   // `dragover` for the whole gesture, so there is nothing to copy it into.
-  return (e.dataTransfer?.types ?? []).includes('Files')
+  const types = e.dataTransfer?.types ?? []
+  if (types.includes('Files')) return 'files'
+  return types.includes(CHAT_DRAG_MIME) ? 'chat' : null
 }
 
 interface FileDropOptions {
@@ -42,15 +49,20 @@ interface FileDropOptions {
   /** No attaching while the composer is blocked or a turn is locked. */
   disabled: boolean
   onFiles: (files: File[]) => void
+  /** Whether this chat takes chat `id`; `null` = not known before the drop. */
+  acceptsChat: (id: string | null) => boolean
+  onChat: (id: string) => void
 }
 
-/** `true` while a file drag is over the pane, for the drop affordance. */
+/** What is being dragged over the pane, for the drop affordance. */
 export function useFileDrop({
   anchorRef,
   disabled,
   onFiles,
-}: FileDropOptions): boolean {
-  const [dragging, setDragging] = useState(false)
+  acceptsChat,
+  onChat,
+}: FileDropOptions): DropKind | null {
+  const [dragging, setDragging] = useState<DropKind | null>(null)
 
   // Read through refs so a re-render never rebinds the listeners: rebinding
   // mid-drag drops the depth count and the highlight sticks on.
@@ -58,6 +70,10 @@ export function useFileDrop({
   disabledRef.current = disabled
   const onFilesRef = useRef(onFiles)
   onFilesRef.current = onFiles
+  const acceptsChatRef = useRef(acceptsChat)
+  acceptsChatRef.current = acceptsChat
+  const onChatRef = useRef(onChat)
+  onChatRef.current = onChat
 
   useEffect(() => {
     const anchor = anchorRef.current
@@ -69,41 +85,59 @@ export function useFileDrop({
     // so a boolean flickers the highlight off over every control in the pane.
     let depth = 0
 
+    const refuses = (kind: DropKind) =>
+      disabledRef.current ||
+      (kind === 'chat' && !acceptsChatRef.current(draggedChatId()))
+
     // A file drag is consumed whether or not the composer will accept it.
     // Returning early while disabled leaves the browser's own handling in
     // place, and the browser's handling of a dropped PDF is to navigate to it:
     // the console is replaced by a document viewer and the conversation is
     // gone. Disabled means "do not attach", not "let the page eat itself".
     const handleDragEnter = (e: DragEvent) => {
-      if (!carriesFiles(e)) return
+      const kind = dropKind(e)
+      if (!kind) return
       e.preventDefault()
-      if (disabledRef.current) return
+      if (refuses(kind)) return
       depth += 1
-      setDragging(true)
+      setDragging(kind)
     }
 
     const handleDragOver = (e: DragEvent) => {
-      if (!carriesFiles(e)) return
+      const kind = dropKind(e)
+      if (!kind) return
       // Without a prevented `dragover` the browser never fires `drop` at all.
       e.preventDefault()
       e.stopPropagation()
-      if (disabledRef.current) return
+      if (refuses(kind)) {
+        // The pointer says no before the chat is let go.
+        if (kind === 'chat' && e.dataTransfer) {
+          e.dataTransfer.dropEffect = 'none'
+        }
+        return
+      }
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
     }
 
     const handleDragLeave = (e: DragEvent) => {
-      if (!carriesFiles(e)) return
+      if (!dropKind(e)) return
       depth = Math.max(0, depth - 1)
-      if (depth === 0) setDragging(false)
+      if (depth === 0) setDragging(null)
     }
 
     const handleDrop = (e: DragEvent) => {
-      if (!carriesFiles(e)) return
+      const kind = dropKind(e)
+      if (!kind) return
       e.preventDefault()
       e.stopPropagation()
       depth = 0
-      setDragging(false)
+      setDragging(null)
       if (disabledRef.current) return
+      if (kind === 'chat') {
+        const id = e.dataTransfer?.getData(CHAT_DRAG_MIME)
+        if (id && acceptsChatRef.current(id)) onChatRef.current(id)
+        return
+      }
       const files = Array.from(e.dataTransfer?.files ?? [])
       if (files.length > 0) onFilesRef.current(files)
     }
@@ -139,5 +173,5 @@ export function useFileDrop({
     }
   }, [anchorRef])
 
-  return dragging && !disabled
+  return disabled ? null : dragging
 }

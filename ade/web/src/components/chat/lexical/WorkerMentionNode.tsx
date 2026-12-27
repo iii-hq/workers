@@ -1,4 +1,13 @@
+import { $isCodeNode } from '@lexical/code-core'
 import {
+  $createParagraphNode,
+  $createTextNode,
+  $getPreviousSelection,
+  $getRoot,
+  $getSelection,
+  $isParagraphNode,
+  $isRangeSelection,
+  $setSelection,
   DecoratorNode,
   type DOMConversion,
   type DOMConversionMap,
@@ -7,6 +16,7 @@ import {
   type EditorConfig,
   type LexicalNode,
   type NodeKey,
+  type PointType,
   type SerializedLexicalNode,
   type Spread,
 } from 'lexical'
@@ -161,4 +171,57 @@ export function $isWorkerMentionNode(
   node: LexicalNode | null | undefined,
 ): node is WorkerMentionNode {
   return node instanceof WorkerMentionNode
+}
+
+/**
+ * Puts a mention where the caret is, with the space after it that a pick from
+ * the `@` menu gets; at the draft's end when there is no caret, or it is in
+ * code, which holds only text. Selected words stay: the mention goes behind
+ * them.
+ */
+export function $insertWorkerMention(
+  provider: string,
+  mentionId: string,
+): void {
+  // During a drop Lexical reads the browser's selection, which may have left
+  // the editor with the drag; the caret it had before still counts.
+  let selection = $getSelection() ?? $getPreviousSelection()?.clone() ?? null
+  if (
+    $isRangeSelection(selection) &&
+    !$isCodeNode(selection.focus.getNode().getTopLevelElement())
+  ) {
+    $setSelection(selection)
+    const { anchor, focus } = selection
+    const [start, end] = selection.isBackward()
+      ? [focus, anchor]
+      : [anchor, focus]
+    start.set(end.key, end.offset, end.type)
+  } else {
+    const last = $getRoot().getLastChild()
+    const paragraph = $isParagraphNode(last) ? last : $createParagraphNode()
+    if (paragraph !== last) $getRoot().append(paragraph)
+    selection = paragraph.selectEnd()
+  }
+  const mention = $createWorkerMentionNode(provider, mentionId)
+  const trailing = $createTextNode(' ')
+  selection.insertNodes(
+    $touchesWord(selection.anchor)
+      ? [$createTextNode(' '), mention, trailing]
+      : [mention, trailing],
+  )
+}
+
+/** Something stands right before `point`: an `@` there would not be a mention. */
+function $touchesWord(point: PointType): boolean {
+  let before: string | undefined
+  if (point.type === 'text' && point.offset > 0) {
+    before = point.getNode().getTextContent().slice(0, point.offset)
+  } else {
+    const previous =
+      point.type === 'text'
+        ? point.getNode().getPreviousSibling()
+        : point.getNode().getChildAtIndex(point.offset - 1)
+    before = previous?.getTextContent()
+  }
+  return before !== undefined && !/[\s(]$/.test(before)
 }
