@@ -1,5 +1,5 @@
-//! iii's hooks for Claude Code's tool calls. Every call passes the PreToolUse
-//! gate (`hooks.rs`) before it runs; the worker asks the harness there
+//! iii's hooks for Claude Code's tool calls. Claude Code asks the PreToolUse
+//! gate (`hooks.rs`) before a tool call runs; the worker asks the harness there
 //! (`harness::hook::report`), which asks whoever observes
 //! `harness::hook::on-pre-call` for Claude Code's chats.
 //!
