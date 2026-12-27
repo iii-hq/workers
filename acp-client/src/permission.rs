@@ -20,7 +20,7 @@ const MAX_LABEL_CHARS: usize = 80;
 /// Leaves room for ` (<n>)` within `MAX_LABEL_CHARS`.
 const REPEATED_LABEL_CHARS: usize = 74;
 /// A v2 request's question: its title and the tool call's.
-const MAX_QUESTION_CHARS: usize = 300;
+pub(crate) const MAX_QUESTION_CHARS: usize = 300;
 
 /// The card for one request, and the ACP option each label stands for.
 #[derive(Debug, Clone, PartialEq)]
