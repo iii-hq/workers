@@ -1488,15 +1488,18 @@ export function ChatView({
   // place, and one that was taken out before goes to the draft.
   const idleRef = useRef(true)
   idleRef.current = !isStreaming && !serverWorking
+  const holdQueued = chatCaps.holdQueued ? backend.holdQueued : undefined
   const queuedEdits = useQueuedEdits({
     conversationId: conversation.id,
     isPaused: useCallback(
       (id: string) =>
-        heldQueue.isHeld(id) ||
-        (idleRef.current &&
-          serverQueuedRef.current.some((r) => r.id === id && r.afterTurn)),
-      [heldQueue.isHeld],
+        !holdQueued &&
+        (heldQueue.isHeld(id) ||
+          (idleRef.current &&
+            serverQueuedRef.current.some((r) => r.id === id && r.afterTurn))),
+      [holdQueued, heldQueue.isHeld],
     ),
+    holdQueued,
     editPaused: useCallback(
       (conversationId: string, id: string, payload: QueuedEditPayload) => {
         const draft = queuedDraftsRef.current.find((d) => d.id === id)

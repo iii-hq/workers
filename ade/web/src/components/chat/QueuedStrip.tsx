@@ -82,7 +82,8 @@ export function QueuedStrip({
     undefined,
   )
 
-  const paused = rows.filter((row) => row.held).length
+  // One that is being edited is held as well, but goes on by itself.
+  const paused = rows.filter((row) => row.held && !row.editing).length
 
   const endDrag = () => {
     setDragging(null)

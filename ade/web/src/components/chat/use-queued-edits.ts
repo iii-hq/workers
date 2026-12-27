@@ -30,6 +30,16 @@ export interface QueuedEditsOptions {
     id: string,
     payload: QueuedEditPayload,
   ) => Promise<boolean> | undefined
+  /**
+   * `harness::hold_queued`: hold the message at its place in the queue while it is
+   * edited (`true`), or let it go on. Resolves to whether it is held. Absent with an
+   * older harness: the message is taken out of the queue for the edit then.
+   */
+  holdQueued?: (
+    conversationId: string,
+    id: string,
+    held: boolean,
+  ) => Promise<boolean>
   /** `harness::unqueue`: true only when the message left the queue unsent. */
   removeQueued?: (conversationId: string, id: string) => Promise<boolean>
   /**
@@ -72,13 +82,14 @@ function samePayload(a: QueuedEditPayload, b: QueuedEditPayload) {
 }
 
 /**
- * Where an unqueue left the message: `removed` (out of the queue, the
+ * Where opening the message left it: `kept` (held in the queue, which has it until
+ * the edit is saved), or, taken out of it, `removed` (out of the queue, the
  * composer holds the only copy), `queued` (still queued or already
  * delivered, so the composer must not send it), or `unknown` (the call
  * failed and the queue could not prove the message is still there; it may
  * have been removed with the answer lost, so it is kept, never resent).
  */
-type Outcome = 'removed' | 'queued' | 'unknown'
+type Outcome = 'kept' | 'removed' | 'queued' | 'unknown'
 
 /** One browse's claim on a message: only the newest may let go of it. */
 interface Hold {
@@ -88,10 +99,11 @@ interface Hold {
 }
 
 /**
- * Editing a queued message. Browsing into one (↑) takes it back out of the
- * harness's queue (`reserve`), so a step boundary cannot deliver the
- * original while the person is still typing the edit; from then on the
- * composer holds the only copy. Submitting sends the edit (`edit`); leaving
+ * Editing a queued message. Browsing into one (↑) holds it in the harness's
+ * queue (`reserve`), so a step boundary cannot deliver the original while the
+ * person is still typing the edit; the edit is saved in its place, and a page
+ * that goes away leaves it there, paused. A harness that cannot hold one gives
+ * it back instead: from then on the composer has the only copy. Submitting sends the edit (`edit`); leaving
  * it unchanged sends the original back (`release`); a composer that goes
  * away mid-edit leaves it in the chat's draft (`abandon`). An edited message
  * rejoins the queue at the end. A paused one (`isPaused`) stays queued all
@@ -112,6 +124,7 @@ export function useQueuedEdits({
   conversationId,
   isPaused,
   editPaused,
+  holdQueued,
   removeQueued,
   listQueued,
   storedOriginal,
@@ -216,6 +229,40 @@ export function useQueuedEdits({
     [removeQueued, listQueued, conversationId],
   )
 
+  // Held for the edit until now: the harness goes on with it. A new hold of the
+  // same message waits for this, or it could be let go right after it.
+  const lettingGoRef = useRef(new Map<string, Promise<void>>())
+  const letGo = useCallback(
+    (id: string) => {
+      const done = (
+        holdQueued?.(conversationId, id, false) ?? Promise.resolve()
+      )
+        .then(
+          () => {},
+          () =>
+            warn(
+              conversationId,
+              'could not send the queued message on — it may stay paused in the queue',
+            ),
+        )
+        .then(() => {
+          if (lettingGoRef.current.get(id) === done) {
+            lettingGoRef.current.delete(id)
+          }
+        })
+      lettingGoRef.current.set(id, done)
+    },
+    [holdQueued, conversationId, warn],
+  )
+  const keepInQueue = useCallback(
+    async (id: string): Promise<boolean> => {
+      if (!holdQueued) return false
+      await lettingGoRef.current.get(id)
+      return holdQueued(conversationId, id, true).catch(() => false)
+    },
+    [holdQueued, conversationId],
+  )
+
   const reserve = useCallback(
     (id: string): Promise<boolean> => {
       if (!removeQueued) return Promise.resolve(false)
@@ -235,7 +282,9 @@ export function useQueuedEdits({
       const existing = reservationsRef.current.get(id) ?? releasing?.reservation
       const reservation =
         existing ??
-        unqueue(id).then((outcome) => {
+        keepInQueue(id).then(async (kept): Promise<Outcome> => {
+          if (kept) return 'kept'
+          const outcome = await unqueue(id)
           if (outcome === 'queued') {
             warn(
               conversationId,
@@ -265,6 +314,7 @@ export function useQueuedEdits({
       hold,
       unhold,
       warn,
+      keepInQueue,
       unqueue,
       originalOf,
     ],
@@ -287,7 +337,8 @@ export function useQueuedEdits({
         // reservation, and the message stays where it is.
         if (releasingRef.current.get(id) !== releasing) return
         releasingRef.current.delete(id)
-        if (outcome !== 'queued') {
+        if (outcome === 'kept') letGo(id)
+        else if (outcome !== 'queued') {
           const original = originalOf(id)
           drop(id)
           if (original) {
@@ -306,7 +357,7 @@ export function useQueuedEdits({
         unhold(id, claim)
       })
     },
-    [originalOf, drop, deliver, keepAsDraft, conversationId, unhold],
+    [originalOf, drop, letGo, deliver, keepAsDraft, conversationId, unhold],
   )
 
   // Enter on a browsed message: send the edit (`payload`), or remove the
@@ -332,6 +383,24 @@ export function useQueuedEdits({
         return
       }
       void take(id).then(async (reserved) => {
+        const inPlace =
+          payload && reserved === 'kept'
+            ? editPaused?.(conversationId, id, payload)
+            : undefined
+        if (payload && inPlace) {
+          const there = await inPlace.catch(() => undefined)
+          if (there) letGo(id)
+          else {
+            // It stays paused when nobody can tell: the edit may be in it.
+            keepAsDraft(
+              conversationId,
+              payload,
+              there === false ? 'edit' : 'unsure',
+            )
+          }
+          unhold(id, claim)
+          return
+        }
         // Enter before the reservation landed, or a reservation that said
         // no: the edit may go only once the original is confirmed out.
         const outcome =
@@ -368,6 +437,7 @@ export function useQueuedEdits({
       editPaused,
       originalOf,
       drop,
+      letGo,
       unhold,
       deliver,
       keepAsDraft,
@@ -383,7 +453,7 @@ export function useQueuedEdits({
     (id: string, payload: QueuedEditPayload, delivered = false) => {
       const claim = holdsRef.current.get(id)
       const original = originalOf(id)
-      void take(id).then((reserved) => {
+      void take(id).then(async (reserved) => {
         const empty =
           payload.text.trim().length === 0 && payload.attachments.length === 0
         // The chat has the original (`delivered`): only a change is kept.
@@ -393,7 +463,14 @@ export function useQueuedEdits({
           unhold(id, claim)
           return
         }
-        if (reserved === 'removed' || reserved === 'unknown') {
+        if (reserved === 'kept' && nothingNew) {
+          letGo(id)
+          unhold(id, claim)
+          return
+        }
+        // A change goes to the draft, so the original must not go out as well.
+        const outcome = reserved === 'kept' ? await unqueue(id) : reserved
+        if (outcome === 'removed' || outcome === 'unknown') {
           drop(id)
           // An emptied editor is not a decision to remove (that takes
           // Enter), so the original is what comes back.
@@ -411,7 +488,16 @@ export function useQueuedEdits({
         unhold(id, claim)
       })
     },
-    [take, originalOf, drop, keepAsDraft, conversationId, unhold],
+    [
+      take,
+      unqueue,
+      originalOf,
+      drop,
+      letGo,
+      keepAsDraft,
+      conversationId,
+      unhold,
+    ],
   )
 
   // A Stop came in: a release that settles after it puts the original in

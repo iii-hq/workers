@@ -499,6 +499,16 @@ export interface ChatBackend {
    */
   sendQueued?(sessionId: string, entryId: string): Promise<SentNow>
   /**
+   * Hold one queued message at its place while the person edits it, or let it go on
+   * (`harness::hold_queued`). Resolves to whether it is held now: `false` for `true` when
+   * it has left the queue or can't be held.
+   */
+  holdQueued?(
+    sessionId: string,
+    entryId: string,
+    held: boolean,
+  ): Promise<boolean>
+  /**
    * Edit a still-parked queued message in place (`harness::edit_queued`),
    * preserving its delivery position — unlike remove + re-queue, which moves
    * it to the tail. `prompt` + `attachedBlocks` rebuild the content exactly

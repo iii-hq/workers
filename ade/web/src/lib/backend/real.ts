@@ -857,6 +857,21 @@ async function realSendQueued(
   return res.sent
 }
 
+/** `harness::hold_queued` — keep one in the queue while it is edited. */
+async function realHoldQueued(
+  sessionId: string,
+  entryId: string,
+  held: boolean,
+): Promise<boolean> {
+  const client = await getIiiClient()
+  const res = await client.call<{ held?: boolean } | null>(
+    'harness::hold_queued',
+    { session_id: sessionId, entry_id: entryId, held },
+    { timeoutMs: 30_000 },
+  )
+  return res?.held === true
+}
+
 /**
  * `harness::edit_queued` — replace a still-parked message's content in place,
  * preserving its queue position. Rebuilds the message the same way a send
@@ -1418,6 +1433,7 @@ export const realBackend: ChatBackend = {
   removeQueued: realRemoveQueued,
   moveQueued: realMoveQueued,
   sendQueued: realSendQueued,
+  holdQueued: realHoldQueued,
   editQueued: realEditQueued,
   onQueuedMessage: realOnQueuedMessage,
   onTurnAutocompact,

@@ -54,6 +54,8 @@ function setup(opts: {
   listQueued?: (cid: string) => Promise<{ id: string }[]>
   canSend?: boolean
   isPaused?: (id: string) => boolean
+  holdQueued?: (cid: string, id: string, held: boolean) => Promise<boolean>
+  editPaused?: (cid: string, id: string) => Promise<boolean> | undefined
 }) {
   const send = vi.fn()
   const keepAsDraft = vi.fn()
@@ -64,6 +66,8 @@ function setup(opts: {
     const edits = useQueuedEdits({
       conversationId: 'c1',
       isPaused: opts.isPaused,
+      holdQueued: opts.holdQueued,
+      editPaused: opts.editPaused,
       removeQueued: opts.removeQueued,
       listQueued: opts.listQueued,
       queuedDraftsRef: ref,
@@ -500,5 +504,102 @@ describe('useQueuedEdits', () => {
       'edit',
       'q1',
     )
+  })
+})
+
+describe('with a harness that holds a message while it is edited', () => {
+  const edited = { text: 'edited', attachments: [] }
+  function held(more: Partial<Parameters<typeof setup>[0]> = {}) {
+    const holdQueued = vi.fn(async (_c: string, _id: string, on: boolean) => on)
+    const removeQueued = vi.fn(async () => true)
+    const editPaused = vi.fn(async () => true)
+    const all = setup({ holdQueued, removeQueued, editPaused, ...more })
+    const edits = () => all.hook.result.current.edits
+    return { ...all, holdQueued, removeQueued, editPaused, edits }
+  }
+
+  it('saves the edit in its place and lets it go on', async () => {
+    const t = held()
+    act(() => void t.edits().reserve('q1'))
+    await flush()
+    act(() => t.edits().edit('q1', edited))
+    await flush()
+    expect(t.editPaused).toHaveBeenCalledExactlyOnceWith('c1', 'q1', edited)
+    expect(t.holdQueued.mock.calls).toEqual([
+      ['c1', 'q1', true],
+      ['c1', 'q1', false],
+    ])
+    expect(t.removeQueued).not.toHaveBeenCalled()
+    expect(t.send).not.toHaveBeenCalled()
+    expect(t.edits().held.size).toBe(0)
+  })
+
+  it('lets an unchanged one go on, and holds it again only after that', async () => {
+    const gone = deferred<boolean>()
+    const holdQueued = vi.fn((_c: string, _id: string, on: boolean) =>
+      on ? Promise.resolve(true) : gone.promise,
+    )
+    const t = held({ holdQueued })
+    act(() => void t.edits().reserve('q1'))
+    await flush()
+    act(() => t.edits().release('q1'))
+    await flush()
+    act(() => void t.edits().reserve('q1'))
+    await flush()
+    expect(holdQueued).toHaveBeenCalledTimes(2)
+    await act(async () => gone.resolve(false))
+    expect(holdQueued).toHaveBeenLastCalledWith('c1', 'q1', true)
+    expect(t.removeQueued).not.toHaveBeenCalled()
+    expect(t.hook.result.current.drafts).toEqual([queued])
+  })
+
+  it('takes it out for an edit that cannot be saved in its place', async () => {
+    const t = held({ editPaused: () => undefined })
+    act(() => void t.edits().reserve('q1'))
+    await flush()
+    act(() => t.edits().edit('q1', edited))
+    await flush()
+    expect(t.removeQueued).toHaveBeenCalledOnce()
+    expect(t.send).toHaveBeenCalledExactlyOnceWith(edited, 'edit', 'q1')
+  })
+
+  it('leaves it paused, with the edit in the draft, when nobody can tell', async () => {
+    const t = held({ editPaused: () => Promise.reject(new Error('away')) })
+    act(() => void t.edits().reserve('q1'))
+    await flush()
+    act(() => t.edits().edit('q1', edited))
+    await flush()
+    expect(t.keepAsDraft).toHaveBeenCalledExactlyOnceWith(
+      'c1',
+      edited,
+      'unsure',
+    )
+    expect(t.holdQueued).toHaveBeenCalledOnce()
+  })
+
+  it('a composer that goes away lets it go on, or takes a change along', async () => {
+    const t = held()
+    act(() => void t.edits().reserve('q1'))
+    await flush()
+    act(() =>
+      t.edits().abandon('q1', { text: 'original ask', attachments: [] }),
+    )
+    await flush()
+    expect(t.holdQueued).toHaveBeenLastCalledWith('c1', 'q1', false)
+    expect(t.keepAsDraft).not.toHaveBeenCalled()
+
+    act(() => void t.edits().reserve('q1'))
+    await flush()
+    act(() => t.edits().abandon('q1', edited))
+    await flush()
+    expect(t.removeQueued).toHaveBeenCalledOnce()
+    expect(t.keepAsDraft).toHaveBeenCalledExactlyOnceWith('c1', edited, 'edit')
+  })
+
+  it('takes it out when it cannot be held', async () => {
+    const t = held({ holdQueued: async () => false })
+    act(() => void t.edits().reserve('q1'))
+    await flush()
+    expect(t.removeQueued).toHaveBeenCalledOnce()
   })
 })

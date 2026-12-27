@@ -36,7 +36,8 @@
 - **Edit a queued message while you are writing another.** Its Edit works with words or files in the
   message box: they are set aside, and come back whole once you save the message, press Cancel on
   its row, or it has already gone. The row stays in the list meanwhile. ↑ still opens the newest one
-  from an empty box only.
+  from an empty box only. With a harness that has `harness::hold_queued` the message also stays in
+  the queue, at its place: reload the page in the middle of it, and the message is there, paused.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
