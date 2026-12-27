@@ -54,6 +54,7 @@ const DRAWN: Record<string, string[]> = {
   Text: ['size'],
   Scroll: ['snap', 'at'],
   Button: ['keys'],
+  ListRow: ['time', 'zone', 'timeTone', 'hue', 'depth', 'expandable', 'expanded', 'subtitleTone', 'titleLines'],
 }
 /** What catalogues 5 and 6 added to a type this host draws, by type and prop (or slot), and it doesn't draw. */
 const NOT_DRAWN = new Map(

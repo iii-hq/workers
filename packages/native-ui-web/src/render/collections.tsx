@@ -29,6 +29,7 @@ import type { HostNode, JsonObjectItem } from '../host/tree'
 import { itemPath } from '../host/tree'
 import {
   common,
+  hueColor,
   Icon,
   InVerticalScrollContext,
   InWidgetContext,
@@ -47,6 +48,7 @@ import {
 import { RefreshRow, usePullToRefresh } from './layout'
 import { Children, type NodeComponent, type NodeProps, NodeView } from './node'
 import { hueOf, PartBlockBox, toneOf } from './parts'
+import { clockText } from './timefmt'
 
 // ── List ─────────────────────────────────────────────────────────────────────
 
@@ -379,13 +381,36 @@ function List({ p, parent }: NodeProps): ReactNode {
 
 // ── ListRow ──────────────────────────────────────────────────────────────────
 
-function MiddleText({ text, className }: { text: string; className: string }): ReactNode {
+function MiddleText({ text, className, style }: { text: string; className: string; style?: CSSProperties }): ReactNode {
   const keep = Math.min(12, Math.floor(text.length / 2))
-  if (keep < 2) return <span className={`${className} nui-one-line`}>{text}</span>
+  if (keep < 2)
+    return (
+      <span className={`${className} nui-one-line`} style={style}>
+        {text}
+      </span>
+    )
   return (
-    <span className={`${className} nui-middle`} title={text}>
+    <span className={`${className} nui-middle`} style={style} title={text}>
       <span className="nui-middle-start">{text.slice(0, text.length - keep)}</span>
       <span className="nui-middle-end">{text.slice(text.length - keep)}</span>
+    </span>
+  )
+}
+
+/** The time of a row, in a column as wide as the widest there is, so rows line up. */
+function RowTime(props: { at: number; zone: string | null; tone: string; height?: number }): ReactNode {
+  const { at, zone, tone, height } = props
+  const { locale } = useHost().getState().env
+  // Ten at night and ten in the morning: AM and PM differ in width, in the format that has them.
+  const widest = [22, 10].map((h) => clockText(Date.UTC(2026, 0, 1, h), locale, 'UTC'))
+  return (
+    <span className="nui-t-code nui-list-row-time" style={{ color: toneColor(tone), height }}>
+      {widest.map((text) => (
+        <span key={text} aria-hidden>
+          {text}
+        </span>
+      ))}
+      <time dateTime={new Date(at).toISOString()}>{clockText(at, locale, zone)}</time>
     </span>
   )
 }
@@ -401,39 +426,79 @@ function ListRow({ p, parent }: NodeProps): ReactNode {
   const handlers = usePress(press, long, { enabled, role: press ? 'button' : undefined })
   const leading = (node.slots.get(1)?.length ?? 0) > 0
   const trailing = (node.slots.get(2)?.length ?? 0) > 0
+  const time = p.num('time')
+  const hue = hueColor(p.en('hue'))
+  const depth = Math.max(0, Math.min(8, Math.round(p.num('depth') ?? 0)))
+  const lines = Math.max(1, Math.min(3, Math.round(p.num('titleLines') ?? 1)))
+  // A schedule is no tree: with a time there is no chevron.
+  const opens = p.bool('expandable') && time === null
+  const expanded = p.bool('expanded')
+  const subtitleTone = p.en('subtitleTone')
   const style: CSSProperties = { minHeight: subtitle !== null ? 56 : 48 }
+  // The time and the chevron stay where they are in a row of one line, however many the title takes.
+  const first = lines > 1 ? (style.minHeight as number) : undefined
   if (paddingIsZero(p.raw('padding'))) style.paddingInline = 14
   const attrs = common(p, parent, press || long ? 'nui-list-row nui-pressable' : 'nui-list-row', style)
+  const under = {
+    className: `${p.bool('subtitleMono') ? 'nui-t-idSmall' : 'nui-t-small'} nui-faint`,
+    style: subtitleTone && subtitleTone !== 'default' ? { color: toneColor(subtitleTone) } : undefined,
+  }
   return (
     <div
       {...attrs}
       {...handlers}
+      {...(opens && press ? { 'aria-expanded': expanded } : null)}
       data-selected={p.bool('selected') || undefined}
       data-disabled={!enabled || undefined}
+      data-lines={lines > 1 ? lines : undefined}
       aria-disabled={!enabled || undefined}
     >
+      {time !== null ? (
+        <RowTime at={time} zone={p.str('zone')} tone={p.en('timeTone') ?? 'default'} height={first} />
+      ) : null}
+      {depth ? <span style={{ width: 20 * depth - 12, flexShrink: 0 }} /> : null}
+      {opens ? (
+        <span className="nui-list-row-opens" data-open={expanded || undefined} style={{ height: first }}>
+          <Icon name="chevron-right" size={12} color="var(--nui-muted)" />
+        </span>
+      ) : null}
+      {hue || time !== null ? (
+        <span
+          className="nui-list-row-stroke"
+          style={{ background: hue ?? undefined, marginBlock: subtitle !== null || lines > 1 ? 8 : 14 }}
+        />
+      ) : null}
       {leading ? (
         <Children node={node} slot={1} parent="row" />
       ) : icon ? (
         <Icon name={icon} size={18} color="var(--nui-muted)" />
       ) : null}
       <div className="nui-list-row-text">
-        <span className="nui-t-strong nui-one-line" style={{ color: toneColor(p.en('tone')) }}>
+        <span
+          className={lines > 1 ? 'nui-t-strong nui-clamp' : 'nui-t-strong nui-one-line'}
+          style={{ color: toneColor(p.en('tone')), WebkitLineClamp: lines > 1 ? lines : undefined }}
+        >
           {p.text('title')}
         </span>
-        {subtitle !== null ? (
-          <MiddleText
-            text={subtitle}
-            className={p.bool('subtitleMono') ? 'nui-t-idSmall nui-faint' : 'nui-t-small nui-faint'}
-          />
-        ) : null}
+        {depth ? <span className="nui-sr">{`, level ${depth + 1}`}</span> : null}
+        {subtitle === null ? null : p.bool('subtitleMono') ? (
+          <MiddleText text={subtitle} {...under} />
+        ) : (
+          <span {...under} className={`${under.className} nui-one-line`}>
+            {subtitle}
+          </span>
+        )}
       </div>
       {trailing ? (
         <div className="nui-list-row-trailing">
           <Children node={node} slot={2} parent="row" />
         </div>
       ) : null}
-      {p.bool('chevron') ? <Icon name="chevron-right" size={16} color="var(--nui-dim)" /> : null}
+      {p.bool('chevron') ? (
+        <span className="nui-list-row-end" style={{ height: first }}>
+          <Icon name="chevron-right" size={16} color="var(--nui-dim)" />
+        </span>
+      ) : null}
     </div>
   )
 }

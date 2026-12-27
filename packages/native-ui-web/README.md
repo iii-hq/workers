@@ -38,7 +38,7 @@ app.unmount()
 | `bundle` / `src` | The bundle's text, or a URL to fetch it from. |
 | `ns` | The namespace the bundle was built with: `iii.call` and `iii.on` reach `<ns>::…` only. |
 | `page`, `params` | The first card's page (default `root`) and its params. |
-| `env` | Env over the defaults: `platform: 'web'`, the browser's locale, `posture: 'flat'`. |
+| `env` | Env over the defaults: `platform: 'web'`, the browser's locale, `posture: 'flat'`. `width` and `height` are those of the preview's box, said again as it is resized, unless given here. |
 | `theme` | `dark` or `light`. By default the page's: `<html data-theme>`, `class="dark"`, else the system's. |
 | `windowClass` | Forces `compact` or `wide`. By default it follows the preview's width (`wide` from 720 px). |
 | `calls` | Fake engine functions by id. Return a value or a promise; throw `new HostError(code, message)` to fail. |
@@ -61,9 +61,10 @@ app; `env`, `theme`, `windowClass`, `calls` and `observers` go to the running on
   features, `host: "web 0.1.0"`, the env) and mounts the first page. A bundle that declares a newer catalogue fails
   to load with "Needs a newer iii app", as on an older iii app. Of catalogues 5 and 6 it draws HtmlView, Timeline,
   HeatGrid, Sentence, a Meter's `tones` and `selected`, a Chart's `tones` and `zeros`, an Image's
-  `file`, `aspect` and `anchor`, a Text's `size`, a Scroll's `snap` and `at`, a Button's `keys` and a held button
-  (`onHold`), and nothing else: another of their types is a box with its name ("Slider: only in the iii app"), and
-  what else they added to an older type (a ListRow's `time`, an Image's `region`) is logged once and not drawn. Look
+  `file`, `aspect` and `anchor`, a Text's `size`, a Scroll's `snap` and `at`, a Button's `keys`, all of a ListRow and
+  a held button (`onHold`), and nothing else: another of their types is a box with its name ("Slider: only in the iii
+  app"), and what else they added to an older type (an Image's `region`, a Divider's `now`) is logged once and not
+  drawn. Look
   at the log before a picture of the preview goes anywhere. A Button's `keys` are drawn as on the desktop app: with a
   mouse and `windowClass: 'wide'`, or with `env: { platform: 'macos' }`, which also writes them as a Mac does (⇧C).
   It applies the ops to its tree (`HostTree`, the same rules as the SDK's test harness: violations are logged,

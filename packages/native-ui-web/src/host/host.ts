@@ -31,6 +31,9 @@ export interface Env {
   locale: string
   online: boolean
   timeZone?: string
+  /** The box the pages are drawn in, in px. NativeUiPreview measures its own; 0 for a host that says none. */
+  width?: number
+  height?: number
   /** Where the screen bends, for a preview of a foldable (with `posture: 'book'`). */
   hinge?: { at: number; size: number } | null
 }
