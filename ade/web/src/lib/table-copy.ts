@@ -1,9 +1,5 @@
-import {
-  escapeHtml,
-  inlineMarkdown,
-  plainText,
-  textHtml,
-} from '@/lib/markdown-copy'
+import { escapeHtml, inlineMarkdown, plainText } from '@/lib/markdown-copy'
+import { cleanHtml } from '@/lib/markdown-html'
 
 /*
  * A rendered Markdown table as text to paste elsewhere. Adapted from T3 Code's
@@ -44,12 +40,23 @@ const FORMULA_START = /^\s*[=+\-@＝＋－＠]/
 const SIGNED_VALUE =
   /^(?:[+-]\s?\p{Sc}?(?:\d[\d.,\s]*|\.\d+)(?:e[+-]?\d+)?\s?[\p{L}\p{Sc}°%]*|[+-]+)$/iu
 
+const isFormula = (text: string) =>
+  FORMULA_START.test(text) && !SIGNED_VALUE.test(text)
+
 function csvField(text: string): string {
-  // The quote is the spreadsheet's own mark for "this is text".
-  const value =
-    FORMULA_START.test(text) && !SIGNED_VALUE.test(text) ? `'${text}` : text
+  // Where a comma writes decimals, a spreadsheet begins a new cell at ";" and
+  // doesn't look at our quotes, so what follows one is guarded as well. The
+  // "'" is the spreadsheet's own mark for "this is text".
+  const value = text
+    .split(/([;\t])/)
+    .map((part, index) =>
+      isFormula(index === 0 ? part : part.replace(/^[\s"]+/, ''))
+        ? `'${part}`
+        : part,
+    )
+    .join('')
   // Quoted too when code ends in a space, so a reader keeps it.
-  return /[",\r\n\u2028\u2029]/.test(value) || value !== value.trim()
+  return /[",;\t\r\n\u2028\u2029]/.test(value) || value !== value.trim()
     ? `"${value.replaceAll('"', '""')}"`
     : value
 }
@@ -73,7 +80,7 @@ export function tableToHtml(table: HTMLTableElement): string {
       // Said for a header too: a paste target would centre it.
       const align = alignOf(cell) || (tag === 'th' ? 'left' : '')
       const style = `${tag === 'th' ? HEADER_STYLE : CELL_STYLE}${align && `;text-align:${align}`}`
-      return `<${tag} style="${style}">${textHtml(cell)}</${tag}>`
+      return `<${tag} style="${style}">${cleanHtml(cell.childNodes).trim()}</${tag}>`
     })
     return `    <tr>${content.join('')}</tr>`
   }

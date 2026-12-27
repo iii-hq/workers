@@ -148,10 +148,17 @@ describe('a table as Markdown', () => {
     expect(tableToMarkdown(table)).toBe(markdown)
   })
 
-  it('names a footnote the way the reply does', async () => {
-    const table = await render(`${oneCell('12[^why]')}\n\n[^why]: Because.`)
-    expect(tableToMarkdown(table)).toContain('| 12[^why] |')
-    expect(tableToCsv(table)).toBe('Cell\n12[why]')
+  it.each([
+    ['why', 'why'],
+    // Footnotes ignore case, and to the parser "ß" is a small "SS".
+    ['Größe', 'grösse'],
+    ['100%', '100%'],
+  ])('names the footnote %s the way the reply does', async (name, shown) => {
+    const table = await render(
+      `${oneCell(`12[^${name}]`)}\n\n[^${name}]: Because.`,
+    )
+    expect(tableToMarkdown(table)).toContain(`| 12[^${shown}] |`)
+    expect(tableToCsv(table)).toBe(`Cell\n12[${shown}]`)
   })
 })
 
@@ -183,6 +190,16 @@ describe('a table as CSV', () => {
     ['&#9;=1+1', "'=1+1"],
     ['`\t=1+1`', "'    =1+1"],
   ])('leaves no formula behind: %s', async (cell, expected) => {
+    expect(await csvOf(cell)).toBe(expected)
+  })
+
+  it.each([
+    ['a; =1+1', `"a;' =1+1"`],
+    ['x;\\-2+3+cmd', `"x;'-2+3+cmd"`],
+    ['x;"=1+1"', `"x;'""=1+1"""`],
+    ['1;-5;+3 %', '"1;-5;+3 %"'],
+    ['a;b', '"a;b"'],
+  ])('is safe where ";" begins a new cell: %s', async (cell, expected) => {
     expect(await csvOf(cell)).toBe(expected)
   })
 
@@ -286,11 +303,31 @@ describe('a table as HTML', () => {
         '  </thead>',
         '  <tbody>',
         '    <tr><td>A &amp; B &lt;&quot;Ltd&quot;&gt;</td><td align="right">1,200</td></tr>',
-        '    <tr><td>one<br>two</td><td align="right">a&nbsp; b c</td></tr>',
+        '    <tr><td>one<br>two</td><td align="right"><code>a\u00a0 b c</code></td></tr>',
         '  </tbody>',
         '</table>',
       ].join('\n'),
     )
+  })
+})
+
+describe('the cells of a table as HTML', () => {
+  it.each([
+    [
+      '[docs](https://example.com/?a=1&b=2) and **bold *both***',
+      '<a href="https://example.com/?a=1&amp;b=2">docs</a> and <strong>bold <em>both</em></strong>',
+    ],
+    ['`<b>` in [the app](src/app.ts)', '<code>&lt;b&gt;</code> in the app'],
+    ['@fn(shell::exec)', 'shell::exec'],
+    [
+      '[![build](/a.svg)](https://a.example)![coverage](/b.svg)',
+      '<a href="https://a.example">build</a> coverage',
+    ],
+    // Not loaded by the person, so not by what it is pasted into either.
+    ['![Sales](https://stranger.example/a.png)', 'Sales'],
+  ])('keep what the reply says: %s', async (cell, html) => {
+    const copied = tableToHtml(await render(oneCell(cell)))
+    expect(/<td [^>]*>(.*)<\/td>/.exec(copied)?.[1]).toBe(html)
   })
 })
 

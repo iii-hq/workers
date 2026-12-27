@@ -114,6 +114,50 @@ describe('copying a table', () => {
     expect(alert()).toBeNull()
   })
 
+  it('says so too when the table cannot be read', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await render(<Markdown>{TABLE}</Markdown>)
+    await open()
+    const table = container.querySelector('table') as HTMLTableElement
+    Object.defineProperty(table, 'rows', {
+      get: () => {
+        throw new Error('unreadable')
+      },
+    })
+    await pick('Copy as CSV')
+    expect(alert()?.textContent).toContain('Could not copy the table.')
+    error.mockRestore()
+  })
+
+  it('keeps "Copied" for its full time after a second copy', async () => {
+    const started = vi.spyOn(window, 'setTimeout')
+    const cleared = vi.spyOn(window, 'clearTimeout')
+    const timers = () =>
+      started.mock.results
+        .filter((_, index) => started.mock.calls[index][1] === 1200)
+        .map(({ value }) => value)
+    await render(<Markdown>{TABLE}</Markdown>)
+    await open()
+    await pick('Copy as CSV')
+    const copied = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Copied"]',
+    )
+    if (copied) await open(copied)
+    await pick('Copy as Markdown')
+    expect(timers()).toHaveLength(2)
+    expect(cleared).toHaveBeenCalledWith(timers()[0])
+    started.mockRestore()
+    cleared.mockRestore()
+  })
+
+  it('keeps the room for its button inside, whatever follows', async () => {
+    // A last block's margin is taken away, and a box cuts off what overflows.
+    await render(<Markdown>{TABLE}</Markdown>)
+    const shell = container.querySelector('[data-markdown-table]')
+    expect(shell?.className).toMatch(/(?:^| )pb-7(?: |$)/)
+    expect(shell?.className).not.toMatch(/(?:^| )mb-/)
+  })
+
   it('copies its own table where the same text is shown twice', async () => {
     const text = `${TABLE}\n\n${TABLE.replace('Ada', 'Bob')}`
     await render(

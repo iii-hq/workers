@@ -13,8 +13,8 @@ OpenRouter, Ollama and Anthropic are Simple Icons' drawings
 (https://simpleicons.org, CC0 1.0).
 
 web/src/components/ui/MarkdownTable.tsx, web/src/lib/table-copy.ts,
-web/src/lib/markdown-copy.ts and their tests are adapted from T3 Code (commit
-80e9d12fb79): apps/web/src/components/chat/MarkdownTable.tsx,
+web/src/lib/markdown-copy.ts, web/src/lib/markdown-html.ts and their tests are
+adapted from T3 Code (commit 80e9d12fb79): apps/web/src/components/chat/MarkdownTable.tsx,
 packages/shared/src/markdownClipboard.ts, apps/web/src/markdown-clipboard.test.ts
 and apps/web/src/markdown-clipboard.browser.test.ts.
 

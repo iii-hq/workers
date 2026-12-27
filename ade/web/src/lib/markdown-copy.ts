@@ -18,7 +18,7 @@ interface Place {
 }
 
 /** Drawn around the content, never part of it. */
-const CHROME =
+export const CHROME =
   'svg, [aria-hidden="true"], [role="alert"], .select-none, .sr-only, button:not([data-markdown-href])'
 
 const EMPHASIS: Record<string, string> = { STRONG: '**', EM: '*', DEL: '~~' }
@@ -31,12 +31,12 @@ const ESCAPED = /\\([!-/:-@[-`{-~])/g
 /** One tilde strikes text out only when a second one closes it: "~5 min" stays. */
 const TILDE_PAIR = /~\S(?:.*\S)?~/
 
-const isElement = (node: Node): node is Element =>
+export const isElement = (node: Node): node is Element =>
   node.nodeType === Node.ELEMENT_NODE
 
 /** The renderer shows raw HTML as text, each tag in a node of its own, and
     `<br>` is the only line break a Markdown table has. */
-const isLineBreak = (node: Node): boolean =>
+export const isLineBreak = (node: Node): boolean =>
   node.nodeName === 'BR' ||
   (node.nodeType === Node.TEXT_NODE &&
     /^<br\s*\/?>$/i.test(node.nodeValue ?? ''))
@@ -114,12 +114,21 @@ function linksBare(link: Element, shown: string, href: string): boolean {
     : /^[?!.,:]*(?:\s|$)/.test(text)
 }
 
-const linkAddress = (link: Element): string =>
+export const linkAddress = (link: Element): string =>
   link.getAttribute('data-markdown-href') ?? link.getAttribute('href') ?? ''
+
+/** The address of a note holds its name encoded: `gr%C3%B6sse`. */
+function noteName(encoded: string | undefined): string | undefined {
+  try {
+    return encoded && decodeURIComponent(encoded)
+  } catch {
+    return encoded
+  }
+}
 
 /** A footnote's reference is a link to the note, by the note's own name. */
 const footnoteName = (link: Element): string | undefined =>
-  /^#user-content-fn-(.+)$/.exec(linkAddress(link))?.[1]
+  noteName(/^#user-content-fn-(.+)$/.exec(linkAddress(link))?.[1])
 
 function linkMarkdown(link: Element, place: Place): string {
   const note = footnoteName(link)
@@ -179,13 +188,9 @@ export function inlineMarkdown(element: Node, place: Place = {}): string {
   return out
 }
 
-const LINE_BREAK = '\u0002'
-/** A nonbreaking space in prose: HTML keeps it, plain text folds it. */
-const PROSE_NBSP = '\u0003'
-
 /** What a pill shows, its parts a space apart. One still looking up its name
     shows a cut id, so its Markdown says more. */
-function pillText(pill: Element): string {
+export function pillText(pill: Element): string {
   const text = pill.getAttribute('data-copy-text')
   if (text !== null) return text
   const unnamed = '[data-mention-state]:not([data-mention-state="ready"])'
@@ -204,11 +209,11 @@ function pillText(pill: Element): string {
 }
 
 /** Code keeps the spaces HTML would fold: at its edges and repeated ones. */
-const codeText = (text: string): string =>
+export const codeText = (text: string): string =>
   text.replaceAll('\t', '    ').replace(/^ | $| (?= )/g, '\u00a0')
 
-/** An element's words, one entry per line it shows, spaces folded. */
-function textLines(element: Element): string[] {
+/** An element's words on one line. */
+export function plainText(element: Element): string {
   let out = ''
   let afterPicture = false
   const add = (text: string) => {
@@ -220,10 +225,10 @@ function textLines(element: Element): string[] {
     for (const child of node.childNodes) {
       // In code `<br>` is the text itself.
       if (!inCode && isLineBreak(child)) {
-        add(LINE_BREAK)
+        add(' ')
       } else if (child.nodeType === Node.TEXT_NODE) {
         const text = child.nodeValue ?? ''
-        add(inCode ? codeText(text) : text.replaceAll('\u00a0', PROSE_NBSP))
+        add(inCode ? codeText(text) : text.replaceAll('\u00a0', ' '))
       } else if (isElement(child)) {
         if (child.matches('img, [data-image-chip]')) {
           const label =
@@ -245,18 +250,10 @@ function textLines(element: Element): string[] {
   }
   collect(element, false)
   return out
-    .split(LINE_BREAK)
-    .map((line) => line.replace(/[ \t\n\r\f]+/g, ' ').replace(/^ | $/g, ''))
-}
-
-/** An element's words on one line. */
-export const plainText = (element: Element): string =>
-  textLines(element)
-    .join(' ')
-    .replaceAll(PROSE_NBSP, ' ')
-    .replace(/ +/g, ' ')
+    .replace(/[ \t\n\r\f]+/g, ' ')
     .replace(/^ | $/g, '')
     .replaceAll('\u00a0', ' ')
+}
 
 export const escapeHtml = (text: string): string =>
   text
@@ -264,14 +261,3 @@ export const escapeHtml = (text: string): string =>
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
-
-/** An element's words as HTML: text and line breaks, no links or formatting. */
-export const textHtml = (element: Element): string =>
-  textLines(element)
-    .map((line) =>
-      escapeHtml(line.replaceAll(PROSE_NBSP, '\u00a0')).replaceAll(
-        '\u00a0',
-        '&nbsp;',
-      ),
-    )
-    .join('<br>')

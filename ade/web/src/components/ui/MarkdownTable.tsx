@@ -49,11 +49,12 @@ export function MarkdownTable({ className, ...rest }: ComponentProps<'table'>) {
   const table = useRef<HTMLTableElement>(null)
   const writing = useContext(MermaidStreamingContext)
   return (
-    // The margin below holds the button, while a reply is written too, so
-    // nothing moves when it appears.
+    // The room below holds the button, while a reply is written too, so nothing
+    // moves when it appears. Padding, not a margin: the last block of a text
+    // loses its margin, and a box around it would cut the button off.
     <div
       data-markdown-table=""
-      className="group/table relative mt-4 mb-7 pointer-coarse:mb-11"
+      className="group/table relative mt-4 pb-7 not-last:-mb-3 pointer-coarse:pb-11"
     >
       <TableViewport
         variant="framed"
@@ -118,13 +119,20 @@ function CopyTableButton({
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
   const [failed, setFailed] = useState(false)
+  const copiedTimer = useRef<number>(undefined)
   const label = copied ? 'Copied' : 'Copy table'
 
   const run = async (copy: (table: HTMLTableElement) => Promise<boolean>) => {
-    const ok = table.current !== null && (await copy(table.current))
+    window.clearTimeout(copiedTimer.current)
+    let ok = false
+    try {
+      ok = table.current !== null && (await copy(table.current))
+    } catch (cause) {
+      console.error('a table could not be read', cause)
+    }
+    setCopied(ok)
     if (ok) {
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1200)
+      copiedTimer.current = window.setTimeout(() => setCopied(false), 1200)
     } else {
       // The click closed the menu; what went wrong is said in it.
       setFailed(true)
@@ -133,11 +141,10 @@ function CopyTableButton({
   }
 
   return (
-    // The padding, not a gap, so the pointer never leaves the table on its way
-    // down. Under a finger it is the button's 44px reach that clears the cells.
+    // Under a finger it is the button's 44px reach that clears the cells.
     <div
       className={cn(
-        'absolute top-full right-0 pt-0.5 transition-opacity select-none pointer-coarse:pt-2.5',
+        'absolute right-0 bottom-0.5 transition-opacity select-none pointer-coarse:bottom-2.5',
         !open &&
           !copied &&
           'opacity-0 group-focus-within/table:opacity-100 group-hover/table:opacity-100 pointer-coarse:opacity-100',
