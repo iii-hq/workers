@@ -418,6 +418,7 @@ pub fn create_project(
         created_at: at.to_string(),
         updated_at: at.to_string(),
         archived_at: None,
+        moved_to: None,
     };
     let view = project_view(board, &project, context);
     board.projects.insert(project.id.clone(), project);
@@ -961,6 +962,7 @@ pub fn apply_convert(
                             created_at: at.to_string(),
                             updated_at: at.to_string(),
                             archived_at: None,
+                            moved_to: None,
                         },
                     );
                 }

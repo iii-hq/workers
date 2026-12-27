@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use iii_config_client::{EntrySpec, Reload};
-use iii_sdk::IIIClient;
-use serde_json::Value;
+use iii_sdk::CallRequest;
+use serde_json::{Value, json};
 
 use crate::config::{self, CONFIG_DESCRIPTION, CONFIG_ID, CONFIG_NAME, KanbanConfig};
 use crate::events;
@@ -27,12 +27,14 @@ pub fn config_id() -> &'static str {
     .as_str()
 }
 
+const TIMEOUT_MS: u64 = 5_000;
+
 pub const RELOAD_FN_ID: &str = "kanban::on-config-change";
 
 /// Keep the Kanban form family stable while using the Compose-assigned entry ID.
-fn entry_spec() -> EntrySpec {
+fn entry_spec(id: &'static str) -> EntrySpec {
     EntrySpec {
-        id: config_id(),
+        id,
         form_id: CONFIG_ID,
         name: CONFIG_NAME,
         description: CONFIG_DESCRIPTION,
@@ -43,15 +45,15 @@ fn entry_spec() -> EntrySpec {
 
 /// Register the schema every boot; `seed` (a `--config` value) or the built-in
 /// default becomes `initial_value` only when nothing is stored yet.
-pub async fn register(iii: &IIIClient, seed: Option<Value>) -> Result<(), String> {
+pub async fn register(ctx: &Ctx, seed: Option<Value>) -> Result<(), String> {
     let seed = seed.map(|value| config::normalize(&value).to_json());
-    iii_config_client::ensure(iii, &entry_spec(), seed).await
+    iii_config_client::ensure(&ctx.iii, &entry_spec(ctx.config_id), seed).await
 }
 
 /// The live value, repaired by [`config::normalize`]; the built-in default
 /// when nothing is stored.
-pub async fn fetch(iii: &IIIClient) -> Result<KanbanConfig, String> {
-    Ok(iii_config_client::fetch(iii, config_id())
+pub async fn fetch(ctx: &Ctx) -> Result<KanbanConfig, String> {
+    Ok(iii_config_client::fetch(&ctx.iii, ctx.config_id)
         .await?
         .map(|value| config::normalize(&value))
         .unwrap_or_default())
@@ -61,39 +63,80 @@ fn swap(cell: &ConfigCell, next: KanbanConfig) {
     *cell.write().unwrap_or_else(|p| p.into_inner()) = next;
 }
 
-/// Observe `configuration::on-updated` for the entry → refetch → swap the
-/// cell → follow its team board, if any ([`crate::remote`]) → tell the pages
-/// (`config.updated` on `kanban::on-change`). Call `.run()` on the returned
-/// handle once right after to close the boot gap.
+/// Take the stored value up: swap the cell, follow its team board, if any
+/// ([`crate::remote`]), and tell the pages (`config.updated` on
+/// `kanban::on-change`).
+async fn reload(ctx: &Arc<Ctx>) {
+    match fetch(ctx).await {
+        Ok(next) => {
+            let board_file = next.board_file();
+            let remote = next.remote.clone();
+            swap(&ctx.config, next);
+            ctx.remote.apply(ctx, remote);
+            tracing::info!(board_file = %board_file.display(), "kanban configuration reloaded");
+            events::announce_reload(ctx).await;
+        }
+        Err(error) => {
+            tracing::error!(error = %error, "kanban configuration reload failed; keeping previous config");
+        }
+    }
+}
+
+/// Change fields of the stored entry for a person, and take them up before
+/// returning. The value is read raw: its `${VAR}` placeholders stay.
+pub async fn change(
+    ctx: &Arc<Ctx>,
+    edit: impl FnOnce(&mut serde_json::Map<String, Value>),
+) -> Result<(), String> {
+    let call = async |function_id: &str, payload: Value| {
+        ctx.iii
+            .call(
+                CallRequest {
+                    function_id: function_id.to_string(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(TIMEOUT_MS),
+                }
+                .namespace("default"),
+            )
+            .await
+            .map_err(|error| format!("{function_id}: {error}"))
+    };
+    let stored = call(
+        "configuration::get",
+        json!({ "id": ctx.config_id, "raw": true }),
+    )
+    .await?;
+    let mut value = match stored.get("value").cloned() {
+        Some(Value::Object(value)) => value,
+        _ => KanbanConfig::default()
+            .to_json()
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+    };
+    edit(&mut value);
+    call(
+        "configuration::set",
+        json!({ "id": ctx.config_id, "value": value }),
+    )
+    .await?;
+    reload(ctx).await;
+    Ok(())
+}
+
+/// Observe `configuration::on-updated` for the entry → [`reload`]. Call
+/// `.run()` on the returned handle once right after to close the boot gap.
 pub fn observe_reload(ctx: &Arc<Ctx>) -> Reload {
     let ctx = ctx.clone();
     iii_config_client::on_change(
         &ctx.iii.clone(),
-        config_id(),
+        ctx.config_id,
         RELOAD_FN_ID,
         "Internal: re-read the kanban configuration after an operator change.",
         move || {
             let ctx = ctx.clone();
-            async move {
-                match fetch(&ctx.iii).await {
-                    Ok(next) => {
-                        let board_file = next.board_file();
-                        let remote = next.remote.clone();
-                        if remote.is_some() && !next.dispatch.is_empty() {
-                            tracing::warn!(
-                                "dispatch rules run where the board is; the ones here are not used"
-                            );
-                        }
-                        swap(&ctx.config, next);
-                        ctx.remote.apply(&ctx, remote);
-                        tracing::info!(board_file = %board_file.display(), "kanban configuration reloaded");
-                        events::emit_config_updated(&ctx.iii).await;
-                    }
-                    Err(error) => {
-                        tracing::error!(error = %error, "kanban configuration reload failed; keeping previous config");
-                    }
-                }
-            }
+            async move { reload(&ctx).await }
         },
     )
 }

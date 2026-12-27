@@ -31,7 +31,7 @@ iii-worker-paths = { path = "../crates/worker-paths" }
 iii-native-ui = { path = "../crates/native-ui" }
 # Chat mention provider descriptor + search/get wire types (`@kanban(id=…)`).
 mention-contract = { path = "../crates/mention-contract" }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "fs", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
@@ -42,6 +42,8 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 clap = { version = "4", features = ["derive", "env"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 uuid = { version = "1", features = ["v4"] }
+# A team board keeps only the hashes of its members' tokens (src/members.rs).
+sha2 = "0.10"
 # Board file keeps ticket insertion order across rewrites.
 indexmap = { version = "2", features = ["serde"] }
 

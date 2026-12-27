@@ -13,8 +13,9 @@ use serde_json::{Value, json};
 pub const CONFIG_ID: &str = "kanban";
 pub const CONFIG_NAME: &str = "Kanban";
 pub const CONFIG_DESCRIPTION: &str = "Board file, ticket keys and columns.";
+/// What every kanban numbers its tickets with until told otherwise.
+pub const DEFAULT_PREFIX: &str = "KAN";
 pub const DEFAULT_PRIORITIES: [&str; 4] = ["low", "medium", "high", "urgent"];
-const DEFAULT_PREFIX: &str = "KAN";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Column {
@@ -24,19 +25,16 @@ pub struct Column {
     pub label: String,
 }
 
-/// The team board this kanban works on instead of its own file: a kanban
-/// worker on another engine ([`crate::remote`]).
+/// The team board this kanban works on next to its own: a kanban worker on
+/// another engine ([`crate::remote`]).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RemoteConfig {
     /// Engine address of the server, `wss://` (or `ws://`).
     pub url: String,
-    /// Bearer token the server asks for: a `secret://NAME` or `env://NAME`
-    /// reference, or the token itself. Empty sends none.
+    /// This machine's token there: a `secret://NAME` or `env://NAME`
+    /// reference, or the token itself. The server knows the person by it.
     #[serde(default)]
     pub token: String,
-    /// The name this person has on the team board.
-    #[serde(default)]
-    pub user: String,
 }
 
 /// Never prints the token, nor the URL, which can carry one.
@@ -44,7 +42,6 @@ impl std::fmt::Debug for RemoteConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RemoteConfig")
             .field("host", &crate::remote::host_of(&self.url))
-            .field("user", &self.user)
             .finish_non_exhaustive()
     }
 }
@@ -76,11 +73,23 @@ pub struct KanbanConfig {
     /// Board dispatch rules ([`crate::dispatch`]); empty turns dispatch off.
     #[serde(default)]
     pub dispatch: Vec<crate::dispatch::DispatchRule>,
-    /// Set: the board is the server's, and nothing here reads or writes the
-    /// local board file. The server's columns, priorities, key prefix and
-    /// dispatch rules apply, not the ones above.
+    /// Days a daily copy of the board file is kept ([`crate::backup`]); 0
+    /// makes none.
+    #[serde(default = "default_backups")]
+    pub backups: u32,
+    /// Folder of the copies. Unset: `backups` next to the board file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_path: Option<String>,
+    /// The board of a team, next to the local one. Its server's columns,
+    /// priorities, key prefix and dispatch rules apply there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<RemoteConfig>,
+}
+
+const DEFAULT_BACKUPS: u32 = 14;
+
+fn default_backups() -> u32 {
+    DEFAULT_BACKUPS
 }
 
 pub fn default_columns() -> Vec<Column> {
@@ -116,6 +125,8 @@ impl Default for KanbanConfig {
             priorities: default_priorities(),
             agents_path: iii_worker_paths::default_path("agents"),
             dispatch: Vec::new(),
+            backups: DEFAULT_BACKUPS,
+            backup_path: None,
             remote: None,
         }
     }
@@ -132,6 +143,13 @@ impl KanbanConfig {
 
     pub fn board_file(&self) -> PathBuf {
         self.data_path_resolved().join("board.json")
+    }
+
+    pub fn backup_folder(&self) -> PathBuf {
+        match &self.backup_path {
+            Some(path) => iii_worker_paths::resolve_path(path),
+            None => self.data_path_resolved().join("backups"),
+        }
     }
 
     pub fn agents_path_resolved(&self) -> PathBuf {
@@ -209,10 +227,20 @@ pub fn schema() -> Value {
                 "description": "Fallback folder of agent profiles used when iii-directory is unavailable."
             },
             "dispatch": crate::dispatch::schema(),
+            "backups": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 3650,
+                "description": "Days a daily copy of the board file is kept. The first write of a day makes it. 0 makes none."
+            },
+            "backup_path": {
+                "type": ["string", "null"],
+                "description": "Folder of the copies, e.g. on another disk. Relative paths resolve from the project root. Unset: `backups` next to the board file."
+            },
             "remote": {
                 "type": ["object", "null"],
                 "additionalProperties": false,
-                "description": "Work on the board of a kanban worker on another engine, shared by a team, instead of the board file here. Its columns, priorities, key prefix and dispatch rules apply. Unset, null or an empty url: the local board.",
+                "description": "A team's board on another engine, next to the board here. Joining with an invite (kanban::team::join) writes it. Unset, null or an empty url: only the local board.",
                 "properties": {
                     "url": {
                         "type": "string",
@@ -220,11 +248,7 @@ pub fn schema() -> Value {
                     },
                     "token": {
                         "type": "string",
-                        "description": "Bearer token the server asks for: a secret://NAME or env://NAME reference (the secret must list `kanban` among its consumers), or the token itself."
-                    },
-                    "user": {
-                        "type": "string",
-                        "description": "Your name on the team board: what you do here is recorded under it. Required with a url; use a name no agent profile has."
+                        "description": "This machine's token there: a secret://NAME or env://NAME reference (the secret must list `kanban` among its consumers), or the token itself."
                     }
                 }
             }
@@ -240,22 +264,20 @@ fn clean_string(value: Option<&Value>) -> String {
         .to_string()
 }
 
-fn valid_prefix(prefix: &str) -> bool {
+pub fn valid_prefix(prefix: &str) -> bool {
     let mut chars = prefix.chars();
     matches!(chars.next(), Some(first) if first.is_ascii_uppercase())
         && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
 }
 
-/// A `remote` with a URL, as written: one that cannot work (a bad URL, no
-/// user) is kept and reported by the connection. Dropping it would put the
-/// team's next ticket on the local board.
+/// A `remote` with a URL, as written: one that cannot work is kept and
+/// reported by the connection.
 fn normalize_remote(raw: Option<&Value>) -> Option<RemoteConfig> {
     let field = |key: &str| clean_string(raw.and_then(|remote| remote.get(key)));
     let url = field("url");
     (!url.is_empty()).then(|| RemoteConfig {
         url,
         token: field("token"),
-        user: field("user"),
     })
 }
 
@@ -358,6 +380,11 @@ pub fn normalize(raw: &Value) -> KanbanConfig {
             agents_path
         },
         dispatch: crate::dispatch::normalize(field("dispatch")),
+        backups: field("backups")
+            .and_then(Value::as_u64)
+            .and_then(|days| u32::try_from(days).ok())
+            .unwrap_or(DEFAULT_BACKUPS),
+        backup_path: Some(clean_string(field("backup_path"))).filter(|path| !path.is_empty()),
         remote: normalize_remote(field("remote")),
     }
 }
@@ -479,7 +506,7 @@ mod tests {
         for local in [
             json!({}),
             json!({ "remote": null }),
-            json!({ "remote": { "url": "  ", "user": "ana" } }),
+            json!({ "remote": { "url": "  ", "token": "t" } }),
         ] {
             assert_eq!(normalize(&local).remote, None, "{local}");
         }
@@ -489,7 +516,6 @@ mod tests {
             Some(RemoteConfig {
                 url: "not a url".into(),
                 token: String::new(),
-                user: String::new(),
             })
         );
         assert_eq!(normalize(&broken.to_json()), broken);
@@ -500,7 +526,6 @@ mod tests {
         let config = normalize(&json!({ "remote": {
             "url": "wss://ana:hunter2@kanban.example.com/?token=hunter2",
             "token": "hunter2",
-            "user": "ana",
         } }));
         let printed = format!("{config:?}");
         assert!(!printed.contains("hunter2"), "{printed}");

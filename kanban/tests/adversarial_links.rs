@@ -25,6 +25,7 @@ fn comment(ticket: &str, n: usize, body: &str) -> Comment {
         parent_id: None,
         body: body.into(),
         author: "user".into(),
+        owner: None,
         created_at: "2026-01-01T00:00:00.000Z".into(),
         question: None,
         answer: None,
@@ -58,6 +59,10 @@ fn mk(prefix: &str, number: u64, title: &str, description: &str, comments: &[&st
         created_at: "2026-01-01T00:00:00.000Z".into(),
         updated_at: "2026-01-01T00:00:00.000Z".into(),
         deleted_at: None,
+        former_keys: vec![],
+        assignee_owner: None,
+        claim: None,
+        moved_to: None,
         created_by: "user".into(),
         activity: vec![],
     }

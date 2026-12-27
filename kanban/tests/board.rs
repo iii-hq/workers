@@ -1032,7 +1032,7 @@ async fn the_board_file_round_trips_and_a_missing_file_is_an_empty_board() {
     write_board(&file, &board).await.unwrap();
 
     let raw: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(raw["version"], 3);
+    assert_eq!(raw["version"], 4);
     assert_eq!(raw["next_number"], 2);
     assert!(
         raw["tickets"][&created.id]["activity"][0]
@@ -1098,6 +1098,7 @@ fn change_event(event: &str) -> ChangeEvent {
         activity: None,
         at: at(9),
         releases: vec![],
+        board: None,
     }
 }
 
@@ -1113,6 +1114,7 @@ fn comment_event(author: &str, parent: Option<&str>) -> CommentEvent {
             parent_id: parent.map(String::from),
             body: "hello".into(),
             author: author.into(),
+            owner: None,
             created_at: at(9),
             question: None,
             answer: None,
@@ -1120,6 +1122,7 @@ fn comment_event(author: &str, parent: Option<&str>) -> CommentEvent {
         },
         author: author.into(),
         at: at(9),
+        board: None,
     }
 }
 
@@ -1455,7 +1458,7 @@ fn matches_ticket_treats_an_empty_reference_as_no_filter() {
 #[test]
 fn the_catalog_names_every_function_once_with_typed_object_schemas() {
     let ids = functions::FUNCTION_IDS;
-    assert_eq!(ids.len(), 35);
+    assert_eq!(ids.len(), 52);
     let mut unique = ids.to_vec();
     unique.sort();
     unique.dedup();

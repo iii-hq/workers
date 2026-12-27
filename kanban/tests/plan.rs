@@ -393,20 +393,20 @@ async fn a_v2_board_gains_question_and_repository_fields_without_losing_data() {
         V2_BOARD
     );
     let raw: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(raw["version"], 3);
+    assert_eq!(raw["version"], 4);
 }
 
 #[tokio::test]
 async fn a_board_from_a_newer_worker_is_refused_and_never_overwritten() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("board.json");
-    // Not even shaped like a v3 board: the version is what the error names.
-    let newer = r#"{"version": 4, "next_number": 9, "tickets": [1, 2, 3]}"#;
+    // Not even shaped like a v4 board: the version is what the error names.
+    let newer = r#"{"version": 5, "next_number": 9, "tickets": [1, 2, 3]}"#;
     std::fs::write(&file, newer).unwrap();
 
     let error = read_board(&file).await.unwrap_err();
+    assert!(error.contains("version 5"), "{error}");
     assert!(error.contains("version 4"), "{error}");
-    assert!(error.contains("version 3"), "{error}");
 
     let config = KanbanConfig {
         data_path: dir.path().display().to_string(),
@@ -420,7 +420,8 @@ async fn a_board_from_a_newer_worker_is_refused_and_never_overwritten() {
         })
         .await
         .unwrap_err();
-    assert!(written.contains("version 4"), "{written}");
+    let written = written.0.to_string();
+    assert!(written.contains("version 5"), "{written}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
@@ -439,7 +440,7 @@ async fn the_first_write_over_a_v1_board_keeps_a_copy_and_never_replaces_it() {
 
     // A mutation that fails writes nothing, so it keeps nothing either.
     store
-        .update(|_, _| Err::<(), _>("refused".to_string()))
+        .update(|_, _| Err::<(), _>("refused".to_string().into()))
         .await
         .unwrap_err();
     assert!(!copy.exists());
@@ -2466,6 +2467,7 @@ fn event_of(board: &Board, key: &str) -> ChangeEvent {
         activity: ticket.activity.last().cloned(),
         at: ticket.updated_at.clone(),
         releases: event_releases(board, ticket, &ticket.updated_at),
+        board: None,
     }
 }
 
@@ -2491,6 +2493,7 @@ fn comment_event_of(env: &mut Env, key: &str, author: &str) -> CommentEvent {
         comment: result.comment,
         author: author.into(),
         at,
+        board: None,
     }
 }
 

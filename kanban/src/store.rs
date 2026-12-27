@@ -12,6 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
+use iii_sdk::errors::Error;
 use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,9 @@ pub struct Comment {
     pub body: String,
     /// Agent profile id, or `user`.
     pub author: String,
+    /// See [`Activity::owner`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     pub created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<Question>,
@@ -54,9 +58,9 @@ pub struct Question {
     pub about: Option<crate::questions::AskAbout>,
     /// Unix epoch milliseconds, as stored by the harness.
     pub asked_at: i64,
-    /// On a team board, whose machine the asking agent runs on (the `user` of
-    /// that machine's `remote` setting): only its harness can take the answer.
-    /// Absent when the agent runs next to the board.
+    /// On a team board, the machine the asking agent runs on
+    /// ([`crate::members::Machine::id`]): only its harness can take the
+    /// answer. Absent when the agent runs next to the board.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_on: Option<String>,
 }
@@ -77,6 +81,10 @@ pub struct Activity {
     #[serde(rename = "type")]
     pub kind: String,
     pub actor: String,
+    /// On a team board, whose agent `actor` is: the member on whose machine it runs. Absent for a person, and
+    /// for an agent of the machine that holds the board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     pub at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<Vec<Change>>,
@@ -99,21 +107,48 @@ pub struct Pill {
     pub text: String,
 }
 
+/// Who is working on a ticket, from `kanban::ticket::claim` until the ticket
+/// goes back a column, is closed, or is given to someone else.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Claim {
+    /// Agent profile id, or `user`.
+    pub by: String,
+    /// See [`Activity::owner`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// The agent session that claimed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// The column the ticket was in once claimed.
+    pub status: String,
+    pub at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Ticket {
     /// Internal uuid.
     pub id: String,
     /// Human-readable id, e.g. KAN-1.
     pub key: String,
+    /// The keys it had before its board got another prefix, oldest first; they still find it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub former_keys: Vec<String>,
     pub title: String,
     #[serde(default)]
     pub description: String,
     /// Column id.
     pub status: String,
     pub priority: String,
-    /// Agent profile id.
+    /// Agent profile id, `user`, or a member of the team board.
     #[serde(default)]
     pub assignee: Option<String>,
+    /// On a team board, the member whose agent the assignee is: the one who
+    /// assigned it. See [`Activity::owner`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee_owner: Option<String>,
+    /// Who is working on it now ([`Claim`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim: Option<Claim>,
     #[serde(default)]
     pub labels: Vec<String>,
     /// Small icon-and-text badges another worker pins on the ticket (a due
@@ -137,6 +172,10 @@ pub struct Ticket {
     /// Set when soft-deleted; the row stays on disk.
     #[serde(default)]
     pub deleted_at: Option<String>,
+    /// The key this ticket has on the team board it was moved to. The row
+    /// here is deleted, and a reference to it leads there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_to: Option<String>,
     #[serde(default = "default_actor")]
     pub created_by: String,
     #[serde(default)]
@@ -174,6 +213,9 @@ pub struct Project {
     /// Set when archived; an archived project refuses new tickets.
     #[serde(default)]
     pub archived_at: Option<String>,
+    /// Its id on the team board it was moved to; it is archived here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_to: Option<String>,
 }
 
 /// A deliverable that tickets are filed under. Its status is derived from the
@@ -198,7 +240,7 @@ pub struct Release {
 }
 
 /// The newest board file version this worker reads and writes.
-pub const BOARD_VERSION: u32 = 3;
+pub const BOARD_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Board {
@@ -337,20 +379,43 @@ pub fn config_snapshot(cell: &ConfigCell) -> KanbanConfig {
     cell.read().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
-/// The local board file, refused while a team board is configured: a path
-/// that forgot to go to the server fails instead of splitting the board.
-fn local(config: &KanbanConfig) -> Result<PathBuf, String> {
-    match &config.remote {
-        None => Ok(config.board_file()),
-        Some(_) => {
-            Err("this kanban works on a team board; its local board file is not used".into())
-        }
+/// Why a mutation was refused: a plain message, or an error with a code of
+/// its own. `?` on a `Result<_, String>` makes the first.
+#[derive(Debug)]
+pub struct Refused(pub Error);
+
+impl Refused {
+    pub fn coded(code: &str, message: impl Into<String>) -> Self {
+        Self(Error::Remote {
+            code: code.to_string(),
+            message: message.into(),
+            stacktrace: None,
+        })
+    }
+}
+
+impl From<String> for Refused {
+    fn from(message: String) -> Self {
+        Self(Error::Handler(message))
+    }
+}
+
+impl From<Refused> for Error {
+    fn from(refused: Refused) -> Self {
+        refused.0
     }
 }
 
 pub struct BoardStore {
     config: ConfigCell,
     write_lock: tokio::sync::Mutex<()>,
+}
+
+/// The board under the write lock, for a change that waits on something else
+/// in between: every other write waits for it.
+pub struct Exclusive<'a> {
+    store: &'a BoardStore,
+    _serialized: tokio::sync::MutexGuard<'a, ()>,
 }
 
 impl BoardStore {
@@ -366,24 +431,49 @@ impl BoardStore {
     }
 
     pub async fn read(&self) -> Result<Board, String> {
-        read_board(&local(&self.config())?).await
+        read_board(&self.config().board_file()).await
+    }
+
+    pub async fn exclusive(&self) -> Exclusive<'_> {
+        Exclusive {
+            store: self,
+            _serialized: self.write_lock.lock().await,
+        }
     }
 
     /// Read → mutate → write, serialized. The file is rewritten only when the
     /// mutation succeeds, so a rejected call leaves the board untouched.
     pub async fn update<T>(
         &self,
-        mutate: impl FnOnce(&mut Board, &KanbanConfig) -> Result<T, String>,
-    ) -> Result<T, String> {
-        let _serialized = self.write_lock.lock().await;
-        let config = self.config();
-        let file = local(&config)?;
+        mutate: impl FnOnce(&mut Board, &KanbanConfig) -> Result<T, Refused>,
+    ) -> Result<T, Refused> {
+        self.exclusive().await.update(mutate).await
+    }
+}
+
+impl Exclusive<'_> {
+    pub async fn read(&self) -> Result<Board, String> {
+        self.store.read().await
+    }
+
+    pub async fn update<T>(
+        &self,
+        mutate: impl FnOnce(&mut Board, &KanbanConfig) -> Result<T, Refused>,
+    ) -> Result<T, Refused> {
+        let config = self.store.config();
+        let file = config.board_file();
         let (mut board, stored) = read_stored(&file).await?;
         let result = mutate(&mut board, &config)?;
         if stored < BOARD_VERSION {
             keep_old_version(&file, stored).await?;
         }
+        crate::backup::daily(&config).await;
         write_board(&file, &board).await?;
         Ok(result)
+    }
+
+    /// Put another board in place of the whole file.
+    pub async fn replace(&self, board: &Board) -> Result<(), String> {
+        write_board(&self.store.config().board_file(), board).await
     }
 }

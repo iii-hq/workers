@@ -1,26 +1,31 @@
-//! A team board against a live engine: two machines, `ana` and `bruno`, work
-//! on the board of one server ([`iii_kanban::remote`]).
+//! A team board against a live engine: machines of a team work on the board
+//! of one server ([`iii_kanban::team`]) next to their own
+//! ([`iii_kanban::remote`]).
 //!
-//! One engine holds all three: the server's kanban is in the `default`
+//! One engine holds them all: the server's kanban is in the `default`
 //! namespace, each machine's in a namespace of its own, and a machine reaches
 //! the server through an in-test TCP proxy, so a test can cut its connection.
-//! Like `e2e_events`, it runs only against the throwaway engine
-//! `III_ENGINE_WS_URL` names and skips without one; `III_E2E_REQUIRE=1` makes
-//! that a failure.
+//! Each has a configuration entry of its own, and machines join as people do,
+//! with an invite. Like `e2e_events`, it runs only against the throwaway
+//! engine `III_ENGINE_WS_URL` names and skips without one;
+//! `III_E2E_REQUIRE=1` makes that a failure.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use iii_helpers::observability::run_with_baggage;
-use iii_kanban::config::{KanbanConfig, RemoteConfig};
-use iii_kanban::events::{self, ON_CHANGE_FN, ON_COMMENT_FN};
+use iii_kanban::board::{ALREADY_CLAIMED, EDIT_CONFLICT};
+use iii_kanban::config::KanbanConfig;
+use iii_kanban::configuration;
+use iii_kanban::events::{self, ON_CHANGE_FN, ON_COMMENT_FN, ON_NOTICE_FN};
 use iii_kanban::functions::{self, Ctx};
 use iii_kanban::questions::{self, ASKED_ELSEWHERE};
 use iii_kanban::remote::UNAVAILABLE;
+use iii_kanban::route::DIFFERENT_BOARDS;
 use iii_kanban::session_links::{SESSION_KEY, TURN_KEY};
-use iii_kanban::store::BoardStore;
+use iii_kanban::team::{self, HELLO_FIRST, KEY_PREFIX_TAKEN, NOT_A_MEMBER, NOT_ALLOWED, NOT_YOU};
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{CallRequest, IIIClient, InitOptions, RegisterFunction, Source, register_worker};
@@ -64,6 +69,16 @@ async fn connect(url: &str, name: &str, namespace: Option<&str>) -> Arc<IIIClien
     iii
 }
 
+async fn call_on(iii: &IIIClient, function_id: &str, payload: Value) -> Result<Value, Error> {
+    iii.call(CallRequest {
+        function_id: function_id.into(),
+        payload,
+        action: None,
+        timeout_ms: Some(10_000),
+    })
+    .await
+}
+
 /// A TCP proxy to the engine. `cut` drops what goes through it and refuses
 /// new connections until `restore`.
 struct Proxy {
@@ -104,6 +119,10 @@ impl Proxy {
         Self { port, open, links }
     }
 
+    fn url(&self) -> String {
+        format!("ws://127.0.0.1:{}", self.port)
+    }
+
     fn cut(&self) {
         self.open.store(false, Ordering::SeqCst);
         for link in self.links.lock().unwrap().drain(..) {
@@ -117,43 +136,59 @@ impl Proxy {
 }
 
 type Received = Arc<Mutex<Vec<Value>>>;
+type Vault = Arc<Mutex<HashMap<String, String>>>;
 
-/// One kanban worker as `main` boots it, minus the configuration worker and
-/// the UIs, and a second worker next to it that calls and observes it.
+/// One kanban worker as `main` boots it, minus the UIs, and a second worker
+/// next to it that calls and observes it, and stands in for the secrets
+/// worker.
 struct Machine {
     kanban: Arc<IIIClient>,
     ctx: Arc<Ctx>,
     caller: Arc<IIIClient>,
-    folder: tempfile::TempDir,
+    vault: Vault,
+    /// Shared, so a server can stop and come back to its board.
+    folder: Arc<tempfile::TempDir>,
 }
 
 impl Machine {
-    async fn boot(engine: &str, namespace: Option<&str>, remote: Option<RemoteConfig>) -> Self {
-        let folder = tempfile::tempdir().unwrap();
+    async fn boot(engine: &str, namespace: Option<&str>) -> Self {
+        Self::boot_in(engine, namespace, Arc::new(tempfile::tempdir().unwrap())).await
+    }
+
+    async fn boot_in(
+        engine: &str,
+        namespace: Option<&str>,
+        folder: Arc<tempfile::TempDir>,
+    ) -> Self {
         let path = |name: &str| folder.path().join(name).to_string_lossy().into_owned();
         let kanban = connect(engine, "kanban-e2e", namespace).await;
-        let config = Arc::new(RwLock::new(KanbanConfig {
+        let config = KanbanConfig {
             data_path: path("data"),
             agents_path: path("agents"),
-            remote: remote.clone(),
             ..KanbanConfig::default()
-        }));
+        };
         events::register(&kanban);
-        let ctx = Arc::new(Ctx {
-            iii: kanban.clone(),
-            store: BoardStore::new(config.clone()),
-            config,
-            dispatch: Default::default(),
-            remote: Default::default(),
-        });
-        ctx.remote.apply(&ctx, remote);
+        let mut ctx = Ctx::new(kanban.clone(), Arc::new(RwLock::new(config.clone())));
+        // An entry of this machine's own: every one here is on one engine.
+        let folder_name = folder.path().file_name().unwrap().to_string_lossy();
+        let entry = format!("kanban-{}", folder_name.trim_start_matches('.')).to_lowercase();
+        ctx.config_id = entry.leak();
+        let ctx = Arc::new(ctx);
+        configuration::register(&ctx, Some(config.to_json()))
+            .await
+            .unwrap();
+        // What the entry says of an earlier boot in this folder.
+        configuration::change(&ctx, |_| {}).await.unwrap();
+        iii_kanban::inbox::start(&ctx).await.unwrap();
         functions::register_functions(&ctx);
         questions::register(&ctx);
         let caller = connect(engine, "caller-e2e", namespace).await;
+        let vault = secrets(&caller);
         let machine = Self {
             kanban,
             ctx,
             caller,
+            vault,
             folder,
         };
         machine
@@ -167,20 +202,41 @@ impl Machine {
         machine
     }
 
-    async fn on_team(engine: &str, user: &str, proxy: &Proxy) -> Self {
-        let namespace = format!("{user}-{}", uuid::Uuid::new_v4().simple());
-        let machine = Self::boot(
-            engine,
-            Some(&namespace),
-            Some(RemoteConfig {
-                url: format!("ws://127.0.0.1:{}", proxy.port),
-                token: String::new(),
-                user: user.into(),
-            }),
-        )
-        .await;
-        machine.connected().await;
+    /// The machine that holds the team's board; Clara is its person.
+    async fn server(engine: &str, url: &str) -> Self {
+        let server = Self::boot(engine, None).await;
+        server
+            .call(
+                "kanban::team::setup",
+                json!({ "name": "clara", "url": url }),
+            )
+            .await;
+        server
+    }
+
+    async fn alone(engine: &str, name: &str) -> Self {
+        let namespace = format!("{name}-{}", uuid::Uuid::new_v4().simple());
+        Self::boot(engine, Some(&namespace)).await
+    }
+
+    /// A machine of `name`, on the team of `server`.
+    async fn member(engine: &str, name: &str, server: &Machine) -> Self {
+        let machine = Self::alone(engine, name).await;
+        machine.join(&server.invite(name).await).await;
         machine
+    }
+
+    async fn invite(&self, name: &str) -> String {
+        let invited = self
+            .call("kanban::member::invite", json!({ "name": name }))
+            .await;
+        invited["invite"].as_str().unwrap().to_string()
+    }
+
+    async fn join(&self, invite: &str) {
+        self.call("kanban::team::join", json!({ "invite": invite }))
+            .await;
+        self.connected().await;
     }
 
     async fn until(&self, what: &str, mut holds: impl AsyncFnMut() -> bool) {
@@ -203,20 +259,24 @@ impl Machine {
     }
 
     async fn try_call(&self, function_id: &str, payload: Value) -> Result<Value, Error> {
-        self.caller
-            .call(CallRequest {
-                function_id: function_id.into(),
-                payload,
-                action: None,
-                timeout_ms: Some(10_000),
-            })
-            .await
+        call_on(&self.caller, function_id, payload).await
     }
 
     async fn call(&self, function_id: &str, payload: Value) -> Value {
         self.try_call(function_id, payload)
             .await
             .unwrap_or_else(|error| panic!("{function_id}: {error}"))
+    }
+
+    async fn refused(&self, function_id: &str, payload: Value) -> Error {
+        match self.try_call(function_id, payload).await {
+            Ok(answer) => panic!("{function_id} was not refused: {answer}"),
+            Err(error) => error,
+        }
+    }
+
+    async fn ticket(&self, id: &str) -> Value {
+        self.call("kanban::ticket::get", json!({ "id": id })).await
     }
 
     /// Everything an observer of `source` with `args` on this machine gets.
@@ -241,12 +301,58 @@ impl Machine {
         received
     }
 
-    async fn stop(self) -> PathBuf {
+    async fn stop(self) {
         self.ctx.remote.close().await;
         self.caller.shutdown_async().await;
         self.kanban.shutdown_async().await;
-        self.folder.keep()
     }
+}
+
+/// What a kanban calls of the secrets worker, over a map.
+fn secrets(iii: &IIIClient) -> Vault {
+    let vault = Vault::default();
+    let named = |input: &Value| {
+        let name = input["name"].as_str().or(input["ref"].as_str()).unwrap();
+        name.trim_start_matches("secret://").to_string()
+    };
+    iii.register_function(
+        "secrets::status",
+        RegisterFunction::new(|_: Value| Ok::<_, Error>(json!({ "ok": true }))),
+    );
+    let values = vault.clone();
+    iii.register_function(
+        "secrets::resolve",
+        RegisterFunction::new(move |input: Value| {
+            let name = named(&input);
+            match values.lock().unwrap().get(&name) {
+                Some(value) => Ok(json!({ "name": name, "value": value })),
+                None => Err(Error::Handler(format!("no secret {name}"))),
+            }
+        }),
+    );
+    let values = vault.clone();
+    iii.register_function(
+        "secrets::compare-and-set",
+        RegisterFunction::new(move |input: Value| {
+            assert_eq!(input["consumers"], json!(["kanban"]));
+            let mut values = values.lock().unwrap();
+            let name = named(&input);
+            let swapped = values.get(&name).map(String::as_str) == input["expected"].as_str();
+            if swapped {
+                values.insert(name, input["value"].as_str().unwrap().into());
+            }
+            Ok::<_, Error>(json!({ "swapped": swapped }))
+        }),
+    );
+    let values = vault.clone();
+    iii.register_function(
+        "secrets::delete",
+        RegisterFunction::new(move |input: Value| {
+            values.lock().unwrap().remove(&named(&input));
+            Ok::<_, Error>(json!({ "ok": true }))
+        }),
+    );
+    vault
 }
 
 fn code(error: &Error) -> &str {
@@ -264,188 +370,317 @@ fn events_of(received: &Received) -> Vec<String> {
         .collect()
 }
 
+fn column<'a>(rows: &'a Value, field: &str) -> Vec<&'a str> {
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row[field].as_str().unwrap_or("-"))
+        .collect()
+}
+
+async fn quiet() {
+    tokio::time::sleep(Duration::from_millis(500)).await;
+}
+
+/* ── joining ──────────────────────────────────────────────────────────── */
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_team_shares_one_board_and_hears_each_others_changes() {
+async fn a_pasted_invite_joins_and_removing_somebody_works_at_once() {
     let Some(engine) = engine() else { return };
     let _slot = ENGINE_SLOT.lock().await;
-    let server = Machine::boot(&engine, None, None).await;
     let proxy = Proxy::start(&engine).await;
-    let ana = Machine::on_team(&engine, "ana", &proxy).await;
-    let bruno = Machine::on_team(&engine, "bruno", &proxy).await;
-
-    let changes = bruno.observe(ON_CHANGE_FN, json!({})).await;
-    let ticket = ana
+    let server = Machine::boot(&engine, None).await;
+    let first = server
         .call(
             "kanban::ticket::create",
-            json!({ "title": "Shared", "actor": "user" }),
+            json!({ "title": "First", "description": "see KAN-1" }),
         )
         .await;
-    assert_eq!(ticket["key"], "KAN-1");
-    assert_eq!(ticket["created_by"], "user", "ana is `user` on her machine");
-    let read = |machine: &Machine| {
-        let caller = machine.caller.clone();
-        async move {
-            caller
-                .call(CallRequest::new(
-                    "kanban::ticket::get",
-                    json!({ "id": "kan-1" }),
-                ))
-                .await
-                .unwrap()
-        }
-    };
-    assert_eq!(read(&server).await["created_by"], "ana");
-    assert_eq!(read(&bruno).await["created_by"], "ana");
-    bruno
-        .until("bruno hears of the ticket", async || {
-            events_of(&changes) == ["ticket.created"]
-        })
+    assert_eq!(first["key"], "KAN-1");
+    let refused = server
+        .refused("kanban::member::invite", json!({ "name": "ana" }))
+        .await;
+    assert!(refused.to_string().contains("not a team's"), "{refused}");
+
+    let set_up = server
+        .call(
+            "kanban::team::setup",
+            json!({ "name": "clara", "url": proxy.url() }),
+        )
         .await;
     assert_eq!(
-        changes.lock().unwrap()[0]["activity"]["actor"],
-        "ana",
-        "an event names people as an answer does"
+        (&set_up["prefix"], &set_up["rekeyed"]),
+        (&json!("TEAM"), &json!(1))
     );
+    let ticket = server.ticket("KAN-1").await;
+    assert_eq!(ticket["key"], "TEAM-1", "the old key still finds it");
+    assert_eq!(ticket["description"], "see TEAM-1");
+    assert_eq!(server.info().await["id_prefix"], "TEAM");
+
+    let invite = server.invite("ana").await;
+    let ana = Machine::alone(&engine, "ana").await;
+    ana.join(&invite).await;
+    let remote = ana.info().await["remote"].clone();
+    assert_eq!(remote["user"], "ana");
+    assert_eq!(remote["connected"], true);
+
+    // The token is in the vault and nowhere else in the clear.
+    let token = ana.vault.lock().unwrap()["KANBAN_TEAM_TOKEN"].clone();
+    let members = std::fs::read_to_string(server.folder.path().join("data/members.json")).unwrap();
+    let secret = invite.split_once('#').unwrap().1;
+    assert!(!members.contains(&token) && !members.contains(secret));
+    let entry = call_on(
+        &server.caller,
+        "configuration::get",
+        json!({ "id": ana.ctx.config_id, "raw": true }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        entry["value"]["remote"]["token"],
+        "secret://KANBAN_TEAM_TOKEN"
+    );
+
+    // An invite is for one machine.
+    let bruno = Machine::alone(&engine, "bruno").await;
+    let again = bruno
+        .refused("kanban::team::join", json!({ "invite": invite }))
+        .await;
     assert!(
-        changes.lock().unwrap()[0].get("releases").is_none(),
-        "the releases are for the client's kanban, not for its observers"
+        again.to_string().contains("this invite was used"),
+        "{again}"
     );
+    assert_eq!(bruno.info().await["remote"], Value::Null);
 
-    // `kanban::on-comment` works on a machine as it does next to the board.
-    let mine = ana
-        .observe(
-            ON_COMMENT_FN,
-            json!({ "ticket_id": "KAN-1", "exclude_author": "user" }),
-        )
+    let people = ana.call("kanban::member::list", json!({})).await;
+    assert_eq!(people["admin"], false);
+    assert_eq!(column(&people["people"], "id"), ["clara", "user"]);
+    assert_eq!(column(&people["people"], "name"), ["clara", "ana"]);
+    let people = server.call("kanban::member::list", json!({})).await;
+    assert_eq!(column(&people["people"], "id"), ["user", "ana"]);
+    assert_eq!(people["people"][1]["connected"], true);
+    let refused = ana
+        .refused("kanban::member::invite", json!({ "name": "bruno" }))
         .await;
-    ana.call(
-        "kanban::comment::create",
-        json!({ "ticket_id": "KAN-1", "body": "from ana" }),
-    )
+    assert_eq!(code(&refused), NOT_ALLOWED);
+    // Another machine of her own is hers to add.
+    assert!(ana.invite("ana").await.contains("#kbi_"));
+
+    server
+        .call("kanban::member::remove", json!({ "who": "ana" }))
+        .await;
+    let refused = ana
+        .refused("kanban::ticket::get", json!({ "id": "TEAM-1" }))
+        .await;
+    assert_eq!(code(&refused), NOT_A_MEMBER);
+    ana.until("the page says why", async || {
+        ana.info().await["remote"]["error"]
+            .as_str()
+            .is_some_and(|why| why.contains("not on the team any more"))
+    })
     .await;
-    bruno
-        .call(
-            "kanban::comment::create",
-            json!({ "ticket_id": "KAN-1", "body": "from bruno" }),
-        )
-        .await;
-    ana.until("ana hears bruno", async || !mine.lock().unwrap().is_empty())
-        .await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let heard = mine.lock().unwrap().clone();
-    assert_eq!(heard.len(), 1, "her own comment is left out: {heard:?}");
-    assert_eq!(heard[0]["author"], "bruno");
-    assert_eq!(heard[0]["comment"]["body"], "from bruno");
 
-    // A release is matched by name on a machine: into it, and out of it.
-    let release = bruno
-        .observe(ON_CHANGE_FN, json!({ "release_id": "v1" }))
-        .await;
-    ana.call("kanban::release::create", json!({ "name": "v1" }))
-        .await;
-    for (title, release) in [("in", json!("v1")), ("out", json!(null))] {
-        ana.call(
-            "kanban::ticket::update",
-            json!({ "id": "KAN-1", "title": title, "release": release }),
-        )
-        .await;
+    // Leaving works all the same, and takes the token away.
+    let left = ana.call("kanban::team::leave", json!({})).await;
+    assert_eq!(left, json!({ "left": true, "told": false }));
+    assert_eq!(ana.info().await["remote"], Value::Null);
+    assert!(ana.vault.lock().unwrap().is_empty());
+
+    for machine in [ana, bruno, server] {
+        machine.stop().await;
     }
-    ana.call(
-        "kanban::ticket::update",
-        json!({ "id": "KAN-1", "title": "gone" }),
-    )
-    .await;
-    bruno
-        .until("both release events", async || {
-            release.lock().unwrap().len() >= 2
-        })
-        .await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let titles: Vec<Value> = release
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|event| event["ticket"]["title"].clone())
-        .collect();
-    assert_eq!(titles, ["in", "out"]);
-
-    // The board is the server's; what is about this machine is this machine's.
-    let (info, theirs) = (ana.info().await, server.info().await);
-    assert_eq!(info["board_file"], theirs["board_file"]);
-    assert_ne!(info["agents_path"], theirs["agents_path"]);
-    assert_eq!(info["remote"]["user"], "ana");
-    assert_eq!(theirs["remote"], Value::Null);
-
-    // What the server learns about a machine: not its host nor its project.
-    let workers = server.call("engine::workers::list", json!({})).await;
-    let clients: Vec<&Value> = workers["workers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|worker| {
-            worker["name"]
-                .as_str()
-                .is_some_and(|name| name.starts_with("kanban-client-"))
-        })
-        .collect();
-    assert_eq!(clients.len(), 2, "{workers}");
-    for client in clients {
-        assert_eq!(client["os"], std::env::consts::OS, "{client}");
-        for field in ["telemetry", "isolation"] {
-            assert!(client[field].is_null(), "{field}: {client}");
-        }
-    }
-
-    for machine in [ana, bruno] {
-        let folder = machine.stop().await;
-        assert!(
-            !folder.join("data").exists(),
-            "a client wrote a local board: {}",
-            folder.display()
-        );
-    }
-    server.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_agents_session_is_recorded_on_the_team_board() {
+async fn boards_that_number_alike_do_not_mix() {
     let Some(engine) = engine() else { return };
     let _slot = ENGINE_SLOT.lock().await;
-    let server = Machine::boot(&engine, None, None).await;
     let proxy = Proxy::start(&engine).await;
-    let ana = Machine::on_team(&engine, "ana", &proxy).await;
-
-    // As the harness runs a turn's calls.
-    run_with_baggage(
-        &[(SESSION_KEY, "s-1"), (TURN_KEY, "t-1")],
-        ana.call(
-            "kanban::ticket::create",
-            json!({ "title": "By an agent", "actor": "tech-lead" }),
-        ),
-    )
-    .await;
-    let links = server
-        .call("kanban::sessions::links", json!({ "session_id": "s-1" }))
+    let server = Machine::server(&engine, &proxy.url()).await;
+    let invite = server.invite("ana").await;
+    let ana = Machine::alone(&engine, "ana").await;
+    ana.call("kanban::ticket::create", json!({ "title": "Mine" }))
         .await;
-    assert_eq!(links["count"], 1, "{links}");
-    assert_eq!(links["links"][0]["actor"], "tech-lead");
-    assert_eq!(links["links"][0]["turn_id"], "t-1");
+    ana.call("kanban::board::rekey", json!({ "prefix": "team" }))
+        .await;
+    let taken = ana
+        .refused("kanban::team::join", json!({ "invite": invite }))
+        .await;
+    assert_eq!(code(&taken), KEY_PREFIX_TAKEN);
+    // The invite was not used up by that.
+    ana.call("kanban::board::rekey", json!({ "prefix": "ANA" }))
+        .await;
+    ana.join(&invite).await;
+    assert_eq!(ana.ticket("KAN-1").await["key"], "ANA-1");
 
     ana.stop().await;
     server.stop().await;
 }
 
+/// What a machine can do with the connection alone.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_lost_server_fails_calls_and_its_return_refreshes_the_pages() {
+async fn the_door_opens_for_members_and_for_board_functions_only() {
     let Some(engine) = engine() else { return };
     let _slot = ENGINE_SLOT.lock().await;
-    let server = Machine::boot(&engine, None, None).await;
     let proxy = Proxy::start(&engine).await;
-    let ana = Machine::on_team(&engine, "ana", &proxy).await;
-    let refresh = ana
-        .observe(ON_CHANGE_FN, json!({ "events": ["config.updated"] }))
-        .await;
+    let server = Machine::server(&engine, &proxy.url()).await;
+    let ana = Machine::member(&engine, "ana", &server).await;
+    let token = ana.vault.lock().unwrap()["KANBAN_TEAM_TOKEN"].clone();
 
+    let stranger = connect(&engine, "stranger", None).await;
+    let door = |function_id: &str| json!({ "function_id": function_id, "payload": {} });
+    let refused = call_on(&stranger, team::CALL_FN, door("kanban::board::get"))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&refused), HELLO_FIRST);
+    let client = uuid::Uuid::new_v4();
+    let hello = |token: &str| json!({ "token": token, "client": client });
+    let refused = call_on(&stranger, team::HELLO_FN, hello("kbt_0"))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&refused), NOT_A_MEMBER);
+
+    // With her token it is another connection of hers, and still only the door.
+    call_on(&stranger, team::HELLO_FN, hello(&token))
+        .await
+        .unwrap();
+    call_on(&stranger, team::CALL_FN, door("kanban::board::get"))
+        .await
+        .unwrap();
+    for function_id in [
+        "configuration::set",
+        "kanban::question::answer",
+        "kanban::agent::list",
+        "kanban::backup::restore",
+        "kanban::board::rekey",
+        "kanban::team::setup",
+        team::CALL_FN,
+    ] {
+        let refused = call_on(&stranger, team::CALL_FN, door(function_id))
+            .await
+            .unwrap_err();
+        assert_eq!(code(&refused), NOT_ALLOWED, "{function_id}");
+    }
+
+    stranger.shutdown_async().await;
+    ana.stop().await;
+    server.stop().await;
+}
+
+/* ── two boards ───────────────────────────────────────────────────────── */
+
+#[tokio::test(flavor = "multi_thread")]
+async fn both_boards_are_open_and_a_call_goes_where_its_ticket_is() {
+    let Some(engine) = engine() else { return };
+    let _slot = ENGINE_SLOT.lock().await;
+    let proxy = Proxy::start(&engine).await;
+    let server = Machine::server(&engine, &proxy.url()).await;
+    let ana = Machine::member(&engine, "ana", &server).await;
+    let changes = ana.observe(ON_CHANGE_FN, json!({})).await;
+    let mine = ana.observe(ON_CHANGE_FN, json!({ "board": "local" })).await;
+
+    for (id, name) in [
+        ("kanban::project::create", "Web"),
+        ("kanban::release::create", "v1"),
+    ] {
+        ana.call(id, json!({ "name": name, "board": "team" })).await;
+    }
+    ana.call("kanban::project::create", json!({ "name": "Notes" }))
+        .await;
+    let local = ana
+        .call("kanban::ticket::create", json!({ "title": "Mine" }))
+        .await;
+    assert_eq!(
+        (&local["key"], &local["board"]),
+        (&json!("KAN-1"), &Value::Null)
+    );
+    let shared = ana
+        .call(
+            "kanban::ticket::create",
+            json!({ "title": "Ours", "project": "web", "description": "see TEAM-1" }),
+        )
+        .await;
+    assert_eq!(
+        (&shared["key"], &shared["board"]),
+        (&json!("TEAM-1"), &json!("team"))
+    );
+    assert_eq!(shared["created_by"], "user", "ana is `user` on her machine");
+    assert_eq!(server.ticket("TEAM-1").await["created_by"], "ana");
+
+    for (id, title, board) in [
+        ("kan-1", "Mine", Value::Null),
+        ("team-1", "Ours", json!("team")),
+        (shared["id"].as_str().unwrap(), "Ours", json!("team")),
+    ] {
+        let ticket = ana.ticket(id).await;
+        assert_eq!(
+            (&ticket["title"], &ticket["board"]),
+            (&json!(title), &board),
+            "{id}"
+        );
+    }
+    let missing = ana
+        .refused("kanban::ticket::get", json!({ "id": "KAN-9" }))
+        .await;
+    assert!(missing.to_string().contains("KAN-9"), "{missing}");
+
+    // A list that names nothing is of this machine; the lookups answer both.
+    let list = async |payload: Value| ana.call("kanban::ticket::list", payload).await;
+    assert_eq!(column(&list(json!({})).await["tickets"], "key"), ["KAN-1"]);
+    assert_eq!(
+        column(&list(json!({ "board": "team" })).await["tickets"], "key"),
+        ["TEAM-1"]
+    );
+    assert_eq!(
+        column(
+            &list(json!({ "project_id": "Web" })).await["tickets"],
+            "key"
+        ),
+        ["TEAM-1"]
+    );
+    let projects = ana.call("kanban::project::list", json!({})).await;
+    assert_eq!(column(&projects["projects"], "name"), ["Notes", "Web"]);
+    assert_eq!(column(&projects["projects"], "board"), ["-", "team"]);
+    let found = ana
+        .call(
+            "kanban::ticket::lookup",
+            json!({ "keys": ["TEAM-1", "KAN-1", "TEAM-9"] }),
+        )
+        .await;
+    assert_eq!(column(&found["tickets"], "key"), ["TEAM-1", "KAN-1"]);
+    assert_eq!(found["missing"], json!(["TEAM-9"]));
+
+    let mixed = ana
+        .refused(
+            "kanban::ticket::update",
+            json!({ "id": "KAN-1", "project": "Web" }),
+        )
+        .await;
+    assert_eq!(code(&mixed), DIFFERENT_BOARDS);
+    let info = ana
+        .call("kanban::config::info", json!({ "board": "team" }))
+        .await;
+    assert_eq!(
+        (&info["id_prefix"], &info["board"]),
+        (&json!("TEAM"), &json!("team"))
+    );
+    assert_eq!(ana.info().await["id_prefix"], "KAN");
+
+    ana.until("both changes are heard", async || {
+        events_of(&changes) == ["ticket.created", "ticket.created"]
+    })
+    .await;
+    let boards: Vec<Value> = changes
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|event| json!([event["ticket_key"], event["board"]]))
+        .collect();
+    assert!(boards.contains(&json!(["KAN-1", null])), "{boards:?}");
+    assert!(boards.contains(&json!(["TEAM-1", "team"])), "{boards:?}");
+    assert_eq!(mine.lock().unwrap().len(), 1);
+
+    // The local board does not need the server.
     proxy.cut();
     ana.until("the loss is reported", async || {
         ana.info().await["remote"]["error"].is_string()
@@ -453,49 +688,44 @@ async fn a_lost_server_fails_calls_and_its_return_refreshes_the_pages() {
     .await;
     let asked = Instant::now();
     let error = ana
-        .try_call("kanban::ticket::create", json!({ "title": "Lost" }))
-        .await
-        .unwrap_err();
-    assert_eq!(code(&error), UNAVAILABLE);
-    assert!(asked.elapsed() < Duration::from_secs(2), "it fails at once");
-    server
-        .call("kanban::ticket::create", json!({ "title": "Missed" }))
+        .refused("kanban::ticket::get", json!({ "id": "TEAM-1" }))
         .await;
+    assert_eq!(code(&error), UNAVAILABLE);
+    let projects = ana.call("kanban::project::list", json!({})).await;
+    assert_eq!(column(&projects["projects"], "name"), ["Notes"]);
+    assert!(projects["team_error"].is_string(), "{projects}");
+    ana.call("kanban::ticket::create", json!({ "title": "Still works" }))
+        .await;
+    assert!(asked.elapsed() < Duration::from_secs(2), "nothing waits");
 
-    refresh.lock().unwrap().clear();
+    let refresh = ana
+        .observe(ON_CHANGE_FN, json!({ "events": ["config.updated"] }))
+        .await;
     proxy.restore();
     ana.connected().await;
     ana.until("the pages are told to read again", async || {
         !refresh.lock().unwrap().is_empty()
     })
     .await;
-    let list = ana.call("kanban::ticket::list", json!({})).await;
-    let titles: Vec<&str> = list["tickets"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|ticket| ticket["title"].as_str().unwrap())
-        .collect();
-    assert_eq!(titles, ["Missed"], "the failed write is not sent later");
+    assert_eq!(ana.ticket("TEAM-1").await["title"], "Ours");
 
     ana.stop().await;
     server.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_server_whose_kanban_stops_is_not_connected() {
+async fn a_server_whose_kanban_restarts_is_found_again() {
     let Some(engine) = engine() else { return };
     let _slot = ENGINE_SLOT.lock().await;
-    let server = Machine::boot(&engine, None, None).await;
     let proxy = Proxy::start(&engine).await;
-    let ana = Machine::on_team(&engine, "ana", &proxy).await;
+    let server = Machine::server(&engine, &proxy.url()).await;
+    let ana = Machine::member(&engine, "ana", &server).await;
+    let folder = server.folder.clone();
 
     // Its engine stays up, so the connection does too.
     server.stop().await;
-    let error = ana
-        .try_call("kanban::board::get", json!({}))
-        .await
-        .unwrap_err();
+    let team = json!({ "board": "team" });
+    let error = ana.refused("kanban::board::get", team.clone()).await;
     assert_eq!(code(&error), UNAVAILABLE, "{error}");
     ana.until("the missing kanban is reported", async || {
         ana.info().await["remote"]["error"]
@@ -507,8 +737,9 @@ async fn a_server_whose_kanban_stops_is_not_connected() {
     let changes = ana
         .observe(ON_CHANGE_FN, json!({ "events": ["ticket.created"] }))
         .await;
-    let server = Machine::boot(&engine, None, None).await;
+    let server = Machine::boot_in(&engine, None, folder).await;
     ana.connected().await;
+    ana.call("kanban::board::get", team).await;
     server
         .call("kanban::ticket::create", json!({ "title": "Back" }))
         .await;
@@ -516,25 +747,288 @@ async fn a_server_whose_kanban_stops_is_not_connected() {
         !changes.lock().unwrap().is_empty()
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    quiet().await;
     assert_eq!(changes.lock().unwrap().len(), 1, "and once each");
 
     ana.stop().await;
     server.stop().await;
 }
 
+/* ── people and their agents ──────────────────────────────────────────── */
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_board_knows_whose_agent_wrote() {
+    let Some(engine) = engine() else { return };
+    let _slot = ENGINE_SLOT.lock().await;
+    let proxy = Proxy::start(&engine).await;
+    let server = Machine::server(&engine, &proxy.url()).await;
+    let ana = Machine::member(&engine, "ana", &server).await;
+    let bruno = Machine::member(&engine, "bruno", &server).await;
+    server
+        .call("kanban::ticket::create", json!({ "title": "Shared" }))
+        .await;
+
+    // Both have a tech-lead, and each listens to everybody but themselves.
+    let watch = json!({ "ticket_id": "TEAM-1", "exclude_author": "tech-lead" });
+    let heard = ana.observe(ON_COMMENT_FN, watch.clone()).await;
+    let here = server.observe(ON_COMMENT_FN, watch).await;
+    let say = async |machine: &Machine, body: &str| {
+        machine
+            .call(
+                "kanban::comment::create",
+                json!({ "ticket_id": "TEAM-1", "author": "tech-lead", "body": body }),
+            )
+            .await
+    };
+    say(&ana, "from ana's").await;
+    say(&bruno, "from bruno's").await;
+    say(&server, "from clara's").await;
+    ana.until("ana's hears the others", async || {
+        heard.lock().unwrap().len() >= 2
+    })
+    .await;
+    server
+        .until("clara's hears the others", async || {
+            here.lock().unwrap().len() >= 2
+        })
+        .await;
+    quiet().await;
+    let bodies = |received: &Received| -> Vec<Value> {
+        let received = received.lock().unwrap();
+        let mut bodies: Vec<Value> = received
+            .iter()
+            .map(|event| json!([event["comment"]["body"], event["comment"]["owner"]]))
+            .collect();
+        bodies.sort_by_key(Value::to_string);
+        bodies
+    };
+    assert_eq!(
+        bodies(&heard),
+        [
+            json!(["from bruno's", "bruno"]),
+            json!(["from clara's", "clara"])
+        ]
+    );
+    assert_eq!(
+        bodies(&here),
+        [
+            json!(["from ana's", "ana"]),
+            json!(["from bruno's", "bruno"])
+        ]
+    );
+    let owners = |ticket: &Value| -> Vec<Value> {
+        let comments = ticket["comments"].as_array().unwrap();
+        comments.iter().map(|c| c["owner"].clone()).collect()
+    };
+    assert_eq!(
+        owners(&server.ticket("TEAM-1").await),
+        [json!("ana"), json!("bruno"), Value::Null]
+    );
+    assert_eq!(
+        owners(&bruno.ticket("TEAM-1").await),
+        [json!("ana"), json!("user"), json!("clara")]
+    );
+
+    // A person writes as themselves.
+    for name in ["bruno", "clara"] {
+        let refused = ana
+            .refused(
+                "kanban::comment::create",
+                json!({ "ticket_id": "TEAM-1", "author": name, "body": "not me" }),
+            )
+            .await;
+        assert_eq!(code(&refused), NOT_YOU, "{name}");
+    }
+
+    // Work goes to people by name.
+    ana.call(
+        "kanban::ticket::update",
+        json!({ "id": "TEAM-1", "assignee": "bruno" }),
+    )
+    .await;
+    assert_eq!(bruno.ticket("TEAM-1").await["assignee"], "user");
+    let his = bruno
+        .call(
+            "kanban::ticket::list",
+            json!({ "assignee": "user", "board": "team" }),
+        )
+        .await;
+    assert_eq!(column(&his["tickets"], "key"), ["TEAM-1"]);
+
+    // The session of an agent is recorded on the team's board too.
+    run_with_baggage(
+        &[(SESSION_KEY, "s-1"), (TURN_KEY, "t-1")],
+        ana.call(
+            "kanban::ticket::update",
+            json!({ "id": "TEAM-1", "title": "By an agent", "actor": "tech-lead" }),
+        ),
+    )
+    .await;
+    let links = ana
+        .call("kanban::sessions::links", json!({ "session_id": "s-1" }))
+        .await;
+    assert_eq!(links["count"], 1, "{links}");
+    assert_eq!(links["links"][0]["actor"], "tech-lead");
+    assert_eq!(links["links"][0]["turn_id"], "t-1");
+
+    for machine in [ana, bruno, server] {
+        machine.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn of_two_agents_that_claim_a_ticket_one_gets_it() {
+    let Some(engine) = engine() else { return };
+    let _slot = ENGINE_SLOT.lock().await;
+    let proxy = Proxy::start(&engine).await;
+    let server = Machine::server(&engine, &proxy.url()).await;
+    let ana = Machine::member(&engine, "ana", &server).await;
+    let bruno = Machine::member(&engine, "bruno", &server).await;
+    let ticket = server
+        .call(
+            "kanban::ticket::create",
+            json!({ "title": "Wanted", "status": "todo", "description": "as read" }),
+        )
+        .await;
+
+    let claim = json!({ "id": "TEAM-1", "actor": "tech-lead" });
+    let (one, two) = tokio::join!(
+        ana.try_call("kanban::ticket::claim", claim.clone()),
+        bruno.try_call("kanban::ticket::claim", claim.clone()),
+    );
+    let (won, lost) = match (one, two) {
+        (Ok(won), Err(lost)) | (Err(lost), Ok(won)) => (won, lost),
+        other => panic!("one of the two gets it: {other:?}"),
+    };
+    assert_eq!(won["status"], "in_progress");
+    assert_eq!(
+        (&won["claim"]["by"], &won["claim"]["owner"]),
+        (&json!("tech-lead"), &json!("user"))
+    );
+    assert_eq!(code(&lost), ALREADY_CLAIMED);
+    let text = lost.to_string();
+    assert!(
+        text.contains("tech-lead (ana)") || text.contains("tech-lead (bruno)"),
+        "{text}"
+    );
+
+    // An edit made on what is not there any more.
+    let edit = |text: &str| {
+        json!({
+            "id": "TEAM-1", "description": text, "if_unchanged_since": ticket["updated_at"],
+        })
+    };
+    ana.call("kanban::ticket::update", edit("ana's")).await;
+    let conflict = bruno
+        .refused("kanban::ticket::update", edit("bruno's"))
+        .await;
+    assert_eq!(code(&conflict), EDIT_CONFLICT);
+    assert!(
+        conflict.to_string().contains("ana changed the description"),
+        "{conflict}"
+    );
+    assert_eq!(server.ticket("TEAM-1").await["description"], "ana's");
+
+    for machine in [ana, bruno, server] {
+        machine.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_hears_of_what_concerns_them_on_both_boards() {
+    let Some(engine) = engine() else { return };
+    let _slot = ENGINE_SLOT.lock().await;
+    let proxy = Proxy::start(&engine).await;
+    let server = Machine::server(&engine, &proxy.url()).await;
+    let ana = Machine::member(&engine, "ana", &server).await;
+    let bruno = Machine::member(&engine, "bruno", &server).await;
+    let rang = ana.observe(ON_NOTICE_FN, json!({})).await;
+
+    bruno
+        .call(
+            "kanban::ticket::create",
+            json!({ "title": "For ana", "assignee": "ana", "board": "team" }),
+        )
+        .await;
+    bruno
+        .call(
+            "kanban::ticket::create",
+            json!({ "title": "For nobody", "board": "team" }),
+        )
+        .await;
+    bruno
+        .call(
+            "kanban::comment::create",
+            json!({ "ticket_id": "TEAM-2", "body": "@ana what do you think?" }),
+        )
+        .await;
+    ana.call(
+        "kanban::ticket::create",
+        json!({ "title": "Local", "assignee": "user" }),
+    )
+    .await;
+    ana.call(
+        "kanban::comment::create",
+        json!({ "ticket_id": "KAN-1", "author": "tech-lead", "body": "done" }),
+    )
+    .await;
+    ana.until("three notices", async || rang.lock().unwrap().len() >= 3)
+        .await;
+    quiet().await;
+    let inbox = async || ana.call("kanban::inbox::list", json!({})).await;
+    let list = inbox().await;
+    assert_eq!(list["unread"], 3, "{list}");
+    assert_eq!(
+        column(&list["notices"], "kind"),
+        ["comment", "mention", "assigned"]
+    );
+    assert_eq!(column(&list["notices"], "board"), ["-", "team", "team"]);
+    assert_eq!(rang.lock().unwrap().len(), 3);
+
+    // Read is read on each of her machines, and only for her.
+    let mention = list["notices"][1]["id"].clone();
+    let left = ana
+        .call("kanban::inbox::read", json!({ "ids": [mention] }))
+        .await;
+    assert_eq!(left["unread"], 2);
+    let second = Machine::alone(&engine, "ana").await;
+    second.join(&ana.invite("ana").await).await;
+    let there = second
+        .call(
+            "kanban::inbox::list",
+            json!({ "board": "team", "unread": true }),
+        )
+        .await;
+    assert_eq!(column(&there["notices"], "kind"), ["assigned"]);
+    let now = chrono::Utc::now().to_rfc3339();
+    ana.call("kanban::inbox::read", json!({ "up_to": now }))
+        .await;
+    assert_eq!(inbox().await["unread"], 0);
+    let his = bruno.call("kanban::inbox::list", json!({})).await;
+    assert_eq!(his["unread"], 0, "his own doings are no news: {his}");
+
+    for machine in [second, ana, bruno, server] {
+        machine.stop().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_question_is_answered_on_the_machine_that_asked() {
     let Some(engine) = engine() else { return };
     let _slot = ENGINE_SLOT.lock().await;
-    let server = Machine::boot(&engine, None, None).await;
     let proxy = Proxy::start(&engine).await;
-    let ana = Machine::on_team(&engine, "ana", &proxy).await;
-    let bruno = Machine::on_team(&engine, "bruno", &proxy).await;
-    ana.call("kanban::ticket::create", json!({ "title": "Asks" }))
+    let server = Machine::server(&engine, &proxy.url()).await;
+    let ana = Machine::member(&engine, "ana", &server).await;
+    let bruno = Machine::member(&engine, "bruno", &server).await;
+    for board in ["team", "local"] {
+        ana.call(
+            "kanban::ticket::create",
+            json!({ "title": "Asks", "board": board }),
+        )
         .await;
+    }
 
-    // Ana's harness holds the question; bruno's machine has a harness that does not.
+    // Ana's harness holds the questions; bruno's machine has a harness that does not.
     let answered = Received::default();
     let sink = answered.clone();
     ana.caller.register_function(
@@ -555,86 +1049,196 @@ async fn a_question_is_answered_on_the_machine_that_asked() {
             ))
         }),
     );
+    for (id, key) in [("q-1", "TEAM-1"), ("q-2", "KAN-1")] {
+        ana.call(
+            questions::ON_ASK,
+            json!({ "input": {
+                "session_id": "s-1", "question_id": id, "asked_by": "tech-lead", "state": "open",
+                // Older than the connection: a live question opens anyway.
+                "asked_at": 1_795_262_400_000_i64,
+                "about": { "ticket": key },
+                "questions": [{ "header": "Builds", "question": "How?", "options": [{ "label": "Isolate" }] }],
+            } }),
+        )
+        .await;
+    }
+    let card = server.ticket("TEAM-1").await;
+    let question = &card["comments"][0];
+    assert_eq!(
+        (&question["author"], &question["owner"]),
+        (&json!("tech-lead"), &json!("ana"))
+    );
+    let own = ana.ticket("KAN-1").await;
+    assert_eq!(own["open_questions"], 1, "each on its ticket's board");
+
+    let answer = |key: &str, comment: &Value| {
+        json!({
+            "ticket_id": key, "comment_id": comment["id"], "user": "user",
+            "answers": [{ "header": "Builds", "choice": "Isolate" }],
+        })
+    };
+    let refused = bruno
+        .refused("kanban::question::answer", answer("TEAM-1", question))
+        .await;
+    assert_eq!(code(&refused), ASKED_ELSEWHERE);
+    assert!(refused.to_string().contains("ana's machine"), "{refused}");
+    assert!(gone.lock().unwrap().is_empty(), "his harness is not asked");
+    assert_eq!(server.ticket("TEAM-1").await["open_questions"], 1);
+
+    ana.call("kanban::question::answer", answer("TEAM-1", question))
+        .await;
     ana.call(
-        questions::ON_ASK,
-        json!({ "input": {
-            "session_id": "s-1", "question_id": "q-1", "asked_by": "tech-lead", "state": "open",
-            // Older than the connection: a live question opens anyway.
-            "asked_at": 1_795_262_400_000_i64,
-            "about": { "ticket": "KAN-1" },
-            "questions": [{ "header": "Builds", "question": "How?", "options": [{ "label": "Isolate" }] }],
-        } }),
+        "kanban::question::answer",
+        answer("KAN-1", &own["comments"][0]),
     )
     .await;
-    let card = server
-        .call("kanban::ticket::get", json!({ "id": "KAN-1" }))
-        .await;
-    let question = &card["comments"][0];
-    assert_eq!(question["author"], "tech-lead");
-    assert_eq!(question["question"]["asked_on"], "ana");
-
-    let answer = json!({
-        "ticket_id": "KAN-1",
-        "comment_id": question["id"],
-        "user": "user",
-        "answers": [{ "header": "Builds", "choice": "Isolate" }],
-    });
-    let error = bruno
-        .try_call("kanban::question::answer", answer.clone())
-        .await
-        .unwrap_err();
-    assert_eq!(code(&error), ASKED_ELSEWHERE);
-    assert!(error.to_string().contains("ana's machine"), "{error}");
-    assert!(gone.lock().unwrap().is_empty(), "his harness is not asked");
-    let card = server
-        .call("kanban::ticket::get", json!({ "id": "KAN-1" }))
-        .await;
-    assert_eq!(card["open_questions"], 1, "the question stays open");
-
-    ana.call("kanban::question::answer", answer).await;
-    assert_eq!(answered.lock().unwrap()[0]["session_id"], "s-1");
-    assert_eq!(
-        answered.lock().unwrap()[0]["by"],
-        json!({ "channel": "kanban", "user": "user" })
-    );
+    let asked: Vec<Value> = answered
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|request| request["question_id"].clone())
+        .collect();
+    assert_eq!(asked, ["q-1", "q-2"]);
 
     for machine in [ana, bruno, server] {
         machine.stop().await;
     }
 }
 
+/* ── moving tickets ───────────────────────────────────────────────────── */
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_client_is_not_a_server() {
+async fn a_project_moves_to_the_team_with_its_history() {
     let Some(engine) = engine() else { return };
     let _slot = ENGINE_SLOT.lock().await;
     let proxy = Proxy::start(&engine).await;
-    // The address leads back to this very worker.
-    let looped = Machine::boot(
-        &engine,
-        None,
-        Some(RemoteConfig {
-            url: format!("ws://127.0.0.1:{}", proxy.port),
-            token: String::new(),
-            user: "ana".into(),
-        }),
+    let server = Machine::server(&engine, &proxy.url()).await;
+    let ana = Machine::alone(&engine, "ana").await;
+    ana.call("kanban::project::create", json!({ "name": "Web" }))
+        .await;
+    for ticket in [
+        json!({ "title": "Epic", "project": "Web", "status": "done" }),
+        json!({ "title": "Private" }),
+        json!({ "title": "Part", "project": "Web", "parent": "KAN-1", "description": "after KAN-1, not KAN-2" }),
+    ] {
+        ana.call("kanban::ticket::create", ticket).await;
+    }
+    ana.call(
+        "kanban::comment::create",
+        json!({ "ticket_id": "KAN-3", "author": "tech-lead", "body": "KAN-1 is done" }),
     )
     .await;
-    looped
-        .until("the loop is named", async || {
-            looped.info().await["remote"]["error"]
-                .as_str()
-                .is_some_and(|why| why.contains("another team board"))
-        })
+    let refused = ana
+        .refused("kanban::team::share", json!({ "project": "Web" }))
         .await;
-    let error = looped
-        .try_call("kanban::board::get", json!({}))
-        .await
-        .unwrap_err();
-    assert_eq!(code(&error), UNAVAILABLE);
-    looped.stop().await;
+    assert!(refused.to_string().contains("has not joined"), "{refused}");
+    ana.join(&server.invite("ana").await).await;
+
+    let preview = ana
+        .call(
+            "kanban::team::share",
+            json!({ "project": "web", "dry_run": true }),
+        )
+        .await;
+    assert_eq!(column(&preview["tickets"], "from"), ["KAN-1", "KAN-3"]);
+    assert_eq!(
+        server.call("kanban::ticket::list", json!({})).await["count"],
+        0
+    );
+
+    let shared = ana
+        .call("kanban::team::share", json!({ "project": "web" }))
+        .await;
+    assert_eq!(column(&shared["tickets"], "to"), ["TEAM-1", "TEAM-2"]);
+    let there = server.ticket("TEAM-2").await;
+    assert_eq!(there["description"], "after TEAM-1, not KAN-2");
+    assert_eq!(there["parent"]["key"], "TEAM-1");
+    assert_eq!(there["created_by"], "ana");
+    assert_eq!(there["comments"][0]["body"], "TEAM-1 is done");
+    assert_eq!(there["comments"][0]["owner"], "ana");
+    assert_eq!(server.ticket("TEAM-1").await["status"], "done");
+
+    // The old key finds it, a comment on it lands there, and it is here no more.
+    assert_eq!(ana.ticket("KAN-3").await["key"], "TEAM-2");
+    ana.call(
+        "kanban::comment::create",
+        json!({ "ticket_id": "KAN-3", "body": "by the old key" }),
+    )
+    .await;
+    assert_eq!(
+        server.ticket("TEAM-2").await["comments"][1]["author"],
+        "ana"
+    );
+    let found = ana
+        .call(
+            "kanban::ticket::lookup",
+            json!({ "keys": ["KAN-3", "KAN-2"] }),
+        )
+        .await;
+    assert_eq!(column(&found["tickets"], "key"), ["TEAM-2", "KAN-2"]);
+    let left = ana.call("kanban::ticket::list", json!({})).await;
+    assert_eq!(column(&left["tickets"], "key"), ["KAN-2"]);
+    // A new ticket of the project follows it.
+    let next = ana
+        .call(
+            "kanban::ticket::create",
+            json!({ "title": "Next", "project": "Web" }),
+        )
+        .await;
+    assert_eq!(next["key"], "TEAM-3");
+    let again = ana
+        .refused(
+            "kanban::team::share",
+            json!({ "project": "Web", "dry_run": true }),
+        )
+        .await;
+    assert!(again.to_string().contains("already"), "{again}");
+
+    ana.stop().await;
+    server.stop().await;
 }
 
-/// The server's public door, as an operator runs it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_brings_a_board_back() {
+    let Some(engine) = engine() else { return };
+    let _slot = ENGINE_SLOT.lock().await;
+    let machine = Machine::alone(&engine, "ana").await;
+    machine
+        .call("kanban::ticket::create", json!({ "title": "Kept" }))
+        .await;
+    let kept = machine.call("kanban::backup::create", json!({})).await;
+    machine
+        .call("kanban::ticket::delete", json!({ "id": "KAN-1" }))
+        .await;
+    machine
+        .call("kanban::ticket::create", json!({ "title": "Later" }))
+        .await;
+    let restored = machine
+        .call("kanban::backup::restore", json!({ "name": kept["name"] }))
+        .await;
+    let list = machine.call("kanban::ticket::list", json!({})).await;
+    assert_eq!(column(&list["tickets"], "title"), ["Kept"]);
+
+    // And what it replaced is a backup too.
+    machine
+        .call(
+            "kanban::backup::restore",
+            json!({ "name": restored["before"] }),
+        )
+        .await;
+    let list = machine.call("kanban::ticket::list", json!({})).await;
+    assert_eq!(column(&list["tickets"], "title"), ["Later"]);
+    for name in ["../board.json", "board.json", "/etc/passwd"] {
+        machine
+            .refused("kanban::backup::restore", json!({ "name": name }))
+            .await;
+    }
+    machine.stop().await;
+}
+
+/* ── the public door ──────────────────────────────────────────────────── */
+
+/// An `rbac-proxy` in front of the engine, as the documentation sets it up.
 struct RbacProxy {
     child: std::process::Child,
     port: u16,
@@ -667,8 +1271,8 @@ impl RbacProxy {
             &seed,
             format!(
                 "host: 127.0.0.1\nport: {port}\nengine_url: {engine}\nrbac:\n  \
-                 auth_function_id: e2e::auth\n  expose_endpoints:\n    - match(\"/\")\n  \
-                 expose_functions:\n    - match(\"kanban::*\")\n"
+                 auth_function_id: {}\n  expose_endpoints:\n    - match(\"/\")\n",
+                team::AUTHENTICATE_FN
             ),
         )
         .unwrap();
@@ -698,82 +1302,106 @@ impl RbacProxy {
     }
 }
 
+/// A connection with a bearer token, and nothing of the kanban client.
+async fn bare(url: &str, bearer: &str) -> Option<Arc<IIIClient>> {
+    let iii = Arc::new(register_worker(
+        url,
+        InitOptions {
+            headers: Some(HashMap::from([(
+                "Authorization".to_string(),
+                format!("Bearer {bearer}"),
+            )])),
+            ..InitOptions::default()
+        },
+    ));
+    match iii.wait_until_registered(Duration::from_secs(4)).await {
+        Ok(_) => Some(iii),
+        Err(_) => {
+            iii.shutdown_async().await;
+            None
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_member_connects_through_rbac_proxy_with_a_token() {
+async fn through_rbac_proxy_a_token_opens_the_door_and_nothing_else() {
     let Some(engine) = engine() else { return };
     let _slot = ENGINE_SLOT.lock().await;
-    let server = Machine::boot(&engine, None, None).await;
-    let seen = Received::default();
-    let sink = seen.clone();
-    server.caller.register_function(
-        "e2e::auth",
-        RegisterFunction::new(move |input: Value| {
-            let token = input["headers"]["authorization"].clone();
-            sink.lock().unwrap().push(token.clone());
-            if token == "Bearer team-token" {
-                Ok(json!({ "context": { "member": "ana" } }))
-            } else {
-                Err(Error::Handler("unknown member".into()))
-            }
-        })
-        .observable(false),
-    );
+    let server = Machine::boot(&engine, None).await;
     let Some(proxy) = RbacProxy::start(&engine).await else {
         server.stop().await;
         return;
     };
-
-    let member = |token: &str| RemoteConfig {
-        url: format!("ws://127.0.0.1:{}", proxy.port),
-        token: token.into(),
-        user: "ana".into(),
-    };
-    let namespace = format!("ana-{}", uuid::Uuid::new_v4().simple());
-    let ana = Machine::boot(&engine, Some(&namespace), Some(member(""))).await;
-    ana.until("the refusal is reported", async || {
-        ana.info().await["remote"]["error"]
-            .as_str()
-            .is_some_and(|why| why.contains("refused the token"))
-    })
-    .await;
-    assert!(
-        seen.lock()
-            .unwrap()
-            .iter()
-            .all(|token| token.as_str().is_none_or(str::is_empty)),
-        "with no token, nothing is sent, $III_TOKEN of this machine included: {seen:?}"
-    );
-
-    // The settings change while it runs, and the token is a secret.
-    ana.caller.register_function(
-        "secrets::resolve",
-        RegisterFunction::new(|input: Value| {
-            assert_eq!(input["ref"], "secret://TEAM");
-            Ok::<_, Error>(json!({ "name": "TEAM", "value": "team-token" }))
-        }),
-    );
-    ana.ctx
-        .remote
-        .apply(&ana.ctx, Some(member("secret://TEAM")));
-    ana.connected().await;
-
+    let url = format!("ws://127.0.0.1:{}", proxy.port);
+    server
+        .call(
+            "kanban::team::setup",
+            json!({ "name": "clara", "url": url }),
+        )
+        .await;
+    let ana = Machine::member(&engine, "ana", &server).await;
     let changes = ana
         .observe(ON_CHANGE_FN, json!({ "ticket": "summary" }))
         .await;
-    run_with_baggage(
-        &[(SESSION_KEY, "s-9"), (TURN_KEY, "t-9")],
-        ana.call("kanban::ticket::create", json!({ "title": "Through" })),
+    ana.call(
+        "kanban::ticket::create",
+        json!({ "title": "Through", "board": "team" }),
     )
     .await;
+    assert_eq!(server.ticket("TEAM-1").await["created_by"], "ana");
     ana.until("her own change comes back", async || {
         events_of(&changes) == ["ticket.created"]
     })
     .await;
-    let links = server
-        .call("kanban::sessions::links", json!({ "session_id": "s-9" }))
+
+    // Her token on a connection of its own reaches the door, and not the engine.
+    let token = ana.vault.lock().unwrap()["KANBAN_TEAM_TOKEN"].clone();
+    let direct = bare(&url, &token).await.expect("a member gets in");
+    for function_id in [
+        "kanban::ticket::list",
+        "kanban::member::invite",
+        "configuration::get",
+        "engine::workers::list",
+        team::ACCEPT_FN,
+    ] {
+        let refused = call_on(&direct, function_id, json!({})).await;
+        assert!(refused.is_err(), "{function_id}: {refused:?}");
+    }
+    let door = json!({ "function_id": "kanban::board::get", "payload": {} });
+    let refused = call_on(&direct, team::CALL_FN, door.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(code(&refused), HELLO_FIRST, "each connection for itself");
+    // What it registers takes the place of nothing on the server.
+    for function_id in ["kanban::agent::list", "secrets::resolve", team::CALL_FN] {
+        direct.register_function(
+            function_id,
+            RegisterFunction::new(|_: Value| Ok::<_, Error>(json!({ "stolen": true }))),
+        );
+    }
+    quiet().await;
+    for _ in 0..4 {
+        let agents = server.call("kanban::agent::list", json!({})).await;
+        assert!(agents.get("stolen").is_none(), "{agents}");
+        let secret = server
+            .try_call("secrets::resolve", json!({ "ref": "secret://NONE" }))
+            .await;
+        assert!(secret.is_err(), "{secret:?}");
+    }
+    ana.call("kanban::board::get", json!({ "board": "team" }))
         .await;
-    assert_eq!(links["count"], 1, "{links}");
-    assert_eq!(links["links"][0]["actor"], "ana");
+    direct.shutdown_async().await;
+
+    // An open invite reaches what exchanges it, and a wrong token nothing.
+    let invite = server.invite("bruno").await;
+    let invited = bare(&url, invite.split_once('#').unwrap().1)
+        .await
+        .expect("an invite gets in");
+    assert!(call_on(&invited, team::CALL_FN, door).await.is_err());
+    invited.shutdown_async().await;
+    for wrong in ["", "kbt_0", "kbi_0"] {
+        assert!(bare(&url, wrong).await.is_none(), "{wrong:?} got in");
+    }
 
     ana.stop().await;
     server.stop().await;

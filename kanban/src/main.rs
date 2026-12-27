@@ -16,7 +16,6 @@ use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
 
 use iii_kanban::functions::{self, Ctx};
-use iii_kanban::store::BoardStore;
 use iii_kanban::{configuration, native_ui, ui};
 
 #[derive(Parser, Debug)]
@@ -83,15 +82,9 @@ async fn main() -> Result<()> {
     let config = Arc::new(RwLock::new(iii_kanban::config::KanbanConfig::default()));
     iii_kanban::events::register(&iii);
 
-    let ctx = Arc::new(Ctx {
-        iii: iii.clone(),
-        store: BoardStore::new(config.clone()),
-        config: config.clone(),
-        dispatch: Default::default(),
-        remote: Default::default(),
-    });
+    let ctx = Arc::new(Ctx::new(iii.clone(), config.clone()));
 
-    configuration::register(&iii, seed)
+    configuration::register(&ctx, seed)
         .await
         .map_err(anyhow::Error::msg)
         .context("registering kanban configuration schema")?;
@@ -99,15 +92,15 @@ async fn main() -> Result<()> {
     // Closes the boot gap: fetch the authoritative value through the same
     // serialized path every later update takes.
     reload.run().await;
+    if let Err(error) = iii_kanban::inbox::start(&ctx).await {
+        tracing::error!(error, "kanban cannot keep what was read");
+    }
     // Only now: a write that came before the value was known would land on the
-    // default local board, also when the board is a team's.
+    // default board.
     functions::register_functions(&ctx);
     iii_kanban::dispatch::register(&ctx);
     iii_kanban::questions::register(&ctx);
-    // A team board runs its own on every connection.
-    if ctx.remote.link().is_none() {
-        iii_kanban::questions::spawn_reconcile(ctx.clone());
-    }
+    iii_kanban::questions::spawn_reconcile(ctx.clone());
     // Finish claims a restart interrupted, park cards whose session ended
     // meanwhile, start what the rules call for, and keep checking.
     iii_kanban::dispatch::spawn_sweep(ctx.clone());

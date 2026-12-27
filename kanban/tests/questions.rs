@@ -222,7 +222,14 @@ async fn boot_replay_of_list_entries_repairs_missed_ask_and_settlement_and_survi
         .unwrap();
     // The first live event reached kanban, the settlement did not.
     store
-        .update(|board, _| questions::mirror(board, &entry(Some("KAN-1"), None), None, AT))
+        .update(|board, _| {
+            Ok(questions::mirror(
+                board,
+                &entry(Some("KAN-1"), None),
+                None,
+                AT,
+            )?)
+        })
         .await
         .unwrap();
     let mut missed = entry(None, Some("not_delivered"));
@@ -233,7 +240,7 @@ async fn boot_replay_of_list_entries_repairs_missed_ask_and_settlement_and_survi
         for raw in page["entries"].as_array().unwrap() {
             let entry: AskEntry = serde_json::from_value(raw.clone()).unwrap();
             store
-                .update(|board, _| questions::mirror(board, &entry, Some("KAN-2"), LATER))
+                .update(|board, _| Ok(questions::mirror(board, &entry, Some("KAN-2"), LATER)?))
                 .await
                 .unwrap();
         }
@@ -689,32 +696,22 @@ fn a_client_opens_only_its_new_questions_and_settles_the_ones_on_the_board() {
 
 #[test]
 fn a_question_is_answered_only_where_its_harness_is() {
-    assert!(questions::asked_here(None, None).is_ok(), "a local board");
-    assert!(questions::asked_here(Some("ana"), Some("ana")).is_ok());
-    for (asked_on, me, place) in [
-        (Some("ana"), Some("bruno"), "ana's machine"),
-        (Some("ana"), None, "ana's machine"),
-        (None, Some("ana"), "the server"),
+    let asked = questions::asked_here;
+    assert!(asked(None, None, None).is_ok(), "a question of this board");
+    assert!(asked(Some("m1"), Some("m1"), Some("user")).is_ok());
+    for (asked_on, me, whose, place) in [
+        (Some("m1"), Some("m2"), Some("ana"), "ana's machine"),
+        (Some("m1"), None, Some("ana"), "ana's machine"),
+        (None, Some("m1"), Some("clara"), "clara's machine"),
+        (
+            Some("m1"),
+            Some("m2"),
+            Some("user"),
+            "another machine of yours",
+        ),
     ] {
-        let error = questions::asked_here(asked_on, me).unwrap_err().to_string();
+        let error = asked(asked_on, me, whose).unwrap_err().to_string();
         assert!(error.contains(questions::ASKED_ELSEWHERE), "{error}");
         assert!(error.contains(place), "{error}");
     }
-}
-
-#[tokio::test]
-async fn a_team_board_never_touches_the_local_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = BoardStore::new(Arc::new(RwLock::new(KanbanConfig {
-        data_path: dir.path().to_string_lossy().into_owned(),
-        remote: Some(iii_kanban::config::RemoteConfig {
-            url: "wss://kanban.example.com".into(),
-            token: String::new(),
-            user: "ana".into(),
-        }),
-        ..KanbanConfig::default()
-    })));
-    assert!(store.read().await.is_err());
-    assert!(store.update(|_, _| Ok(())).await.is_err());
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
