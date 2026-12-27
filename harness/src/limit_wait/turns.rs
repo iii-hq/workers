@@ -7,7 +7,7 @@ use super::{Ended, How, Limit, Trier, WaitState, control, decide, store};
 use crate::child_report::ChildTurn;
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::functions::ext_turn::ExtTurnRecord;
+use crate::functions::ext_turn::{ExtTurnRecord, TURN_START_TIMEOUT_MS};
 use crate::types::message::AgentMessage;
 use crate::types::turn::{TurnFailure, TurnRecord, TurnStatus};
 
@@ -61,7 +61,6 @@ pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) {
         record.abort || record.stopped_at.is_some() || deps.cancels.is_fired(&record.turn_id);
     let how = how(record.status, stopped, record.failure.as_ref(), false);
     let concerns = matches!(how, How::Limit(_)) || deps.limit_waits.has(&record.session_id);
-    let first_request = record.step == 0 && record.transient_resumes_total == 0;
     settle(
         deps,
         Ended {
@@ -73,7 +72,6 @@ pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) {
             account: record.account.as_ref().map(|account| account.id.clone()),
             can_carry_on: concerns && !consults(deps, &record.session_id).await,
             worked: false,
-            untouched: how == How::Unreached && first_request,
             how,
         },
         record.created_at,
@@ -109,8 +107,16 @@ pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord, noti
     // Once its worker took the turn, a failure is only what the agent made of
     // it, and may call an expired sign-in passing too.
     let taken = notice.is_none() && record.undelivered_entry_id.is_none();
+    // A worker that is away says so at once. One that never answered may have
+    // started its agent all the same.
+    let ended_at = record.ended_at.unwrap_or_else(AgentMessage::now_ms);
+    let unanswered = not_started && ended_at - record.started_at >= TURN_START_TIMEOUT_MS as i64;
     if matches!(how, How::Unreached | How::Unclear) {
-        how = if taken { How::Unclear } else { How::Unreached };
+        how = if taken || unanswered {
+            How::Unclear
+        } else {
+            How::Unreached
+        };
     }
     let known = deps.limit_waits.has(session_id);
     if !known && !matches!(how, How::Limit(_)) {
@@ -118,7 +124,9 @@ pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord, noti
     }
     if record.status == TurnStatus::Failed
         && !record.stopping
-        && compacted(deps, record).await
+        // Unreadable, it counts as a `/compact` only where that starts no wait:
+        // a chat that waits already goes by how the turn ended.
+        && compacted(deps, record).await.unwrap_or(!known)
         && !tried_by_harness(deps, session_id).await
     {
         // One the harness's worker never took is what a retry would hand over
@@ -139,11 +147,10 @@ pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord, noti
             account: record.account.as_ref().map(|account| account.id.clone()),
             can_carry_on: record.retry,
             worked: false,
-            untouched: how == How::Unreached,
             how,
         },
         record.started_at,
-        record.ended_at.unwrap_or_else(AgentMessage::now_ms),
+        ended_at,
     )
     .await;
 }
@@ -180,20 +187,21 @@ fn how(status: TurnStatus, stopped: bool, failure: Option<&TurnFailure>, not_sta
     }
 }
 
-/// Whether the turn's message was `/compact`. Unreadable, it counts as one:
-/// then nothing starts by itself.
-async fn compacted(deps: &Deps, record: &ExtTurnRecord) -> bool {
+/// Whether the turn's message was `/compact`; `None` when it can't be read.
+async fn compacted(deps: &Deps, record: &ExtTurnRecord) -> Option<bool> {
     let Some(entry_id) = record.user_entry_id.as_deref() else {
-        return false;
+        return Some(false);
     };
     let session = deps.session().await;
     match session.message(&record.session_id, entry_id).await {
-        Ok(message) => message
-            .as_ref()
-            .is_some_and(|message| crate::compaction::parse_message(message).is_some()),
+        Ok(message) => Some(
+            message
+                .as_ref()
+                .is_some_and(|message| crate::compaction::parse_message(message).is_some()),
+        ),
         Err(error) => {
             tracing::warn!(session_id = %record.session_id, %error, "could not read the message a failed turn started with");
-            true
+            None
         }
     }
 }
@@ -210,9 +218,6 @@ async fn tried_by_harness(deps: &Deps, session_id: &str) -> bool {
 /// would do its work again and again. `None` when the conversation can't be
 /// read: nobody can tell.
 async fn wrote(deps: &Deps, ended: &Ended, since: i64) -> Option<bool> {
-    if ended.untouched {
-        return Some(false);
-    }
     let session = deps.session().await;
     let entries = match session.messages(&ended.session_id, false).await {
         Ok(entries) => entries,
@@ -245,8 +250,8 @@ async fn settle(deps: &Deps, mut ended: Ended, since: i64, until: i64) {
     let known = deps.limit_waits.has(&session_id);
     let long = known && until - since >= decide::WORKED_MS;
     let met_again = matches!(ended.how, How::Limit(_)) && long;
-    // Unknown never starts the chat again: a passing failure is the end then, and a
-    // limit met again counts as refused.
+    // Unknown counts against going on: a passing failure is the end then, and a
+    // limit met again one more refusal, not a new limit.
     if passing && wrote(deps, &ended, since).await != Some(false) {
         ended.how = How::Over;
     } else if met_again && wrote(deps, &ended, since).await == Some(true) {

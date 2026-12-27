@@ -194,8 +194,6 @@ struct Ended {
     can_carry_on: bool,
     /// It got real work done before it ended ([`decide::WORKED_MS`]).
     worked: bool,
-    /// It never got as far as its agent or the provider, so it wrote nothing.
-    untouched: bool,
     how: How,
 }
 

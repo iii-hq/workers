@@ -1,12 +1,12 @@
 //! The loop, over the stand-ins of the parent's `tests.rs`.
 use super::*;
-use crate::functions::ext_turn::swap_record;
-use crate::functions::ext_turn::tests::{Stack, codex_accounts, codex_harness, request};
+use crate::functions::ext_turn::tests::{Stack, codex_accounts, codex_harness, request, start};
+use crate::functions::ext_turn::{TURN_START_TIMEOUT_MS, swap_record};
 use crate::limit_wait::tests::{
     HOUR, TURN, agent, at_limit, came, describe, end, failed_at_limit, hear_ends, hit,
     limit_failure, put_turn, set_carry_on, state, status, stored, told,
 };
-use crate::limit_wait::{CarryOnRequest, carry_on, turn_ended};
+use crate::limit_wait::{CarryOnRequest, carry_on, foreign_turn_ended, turn_ended};
 use serde_json::json;
 
 /// One round of the loop that has held nothing back so far.
@@ -468,27 +468,73 @@ async fn a_chat_in_iiis_own_loop_carries_on_too() {
 
 // Prevents: work done twice, because nobody could read that it was done.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_failed_try_nobody_can_read_is_not_run_again() {
+async fn a_failed_turn_nobody_can_read_is_not_run_again() {
     let passing = json!({ "status": "failed", "reason": "connection lost",
         "failure": { "code": "router/provider_transient", "retryable": true } });
-    // Its agent took the turn: it may have worked. One it never took has not.
-    for taken in [true, false] {
+    // The chat's own try, or a message of the person's.
+    for tried in [true, false] {
+        let stack = agent().await;
+        hit(&stack).await;
+        let turn = if tried {
+            came(&stack, "s1", 0).await;
+            round(&stack).await;
+            stack.record("s1").await.turn_id
+        } else {
+            start(&stack, "and this").await
+        };
+        stack.data.lock().unwrap().fail_messages = true;
+        end(&stack, "s1", &turn, passing.clone()).await;
+        assert_eq!(state(&stack).await, None, "tried: {tried}");
+    }
+
+    // The limit itself says no: a refusal, and the time it names now counts.
+    let stack = agent().await;
+    hit(&stack).await;
+    let turn = start(&stack, "and this").await;
+    stack.data.lock().unwrap().fail_messages = true;
+    let resets = AgentMessage::now_ms() + 2 * HOUR;
+    end(&stack, "s1", &turn, at_limit(resets)).await;
+    let wait = stored(&stack, "s1").await.unwrap();
+    assert_eq!((wait.shown.due_at_ms, wait.refused), (Some(resets), 1));
+}
+
+// Prevents: an agent started every minute for a day, because its worker always
+// answers too late.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_nobody_answered_in_time_uses_up_a_step() {
+    for (late, step) in [(false, None), (true, Some(0))] {
         let stack = agent().await;
         hit(&stack).await;
         came(&stack, "s1", 0).await;
-        stack.data.lock().unwrap().fail_turn = !taken;
-        if taken {
-            round(&stack).await;
-            stack.data.lock().unwrap().fail_messages = true;
-            let turn = stack.record("s1").await.turn_id;
-            end(&stack, "s1", &turn, passing.clone()).await;
-        } else {
-            stack.data.lock().unwrap().fail_messages = true;
-            round(&stack).await;
-        }
-        let expected = (!taken).then_some(WaitState::Waiting);
-        assert_eq!(state(&stack).await, expected, "taken: {taken}");
+        round(&stack).await;
+        let mut failed = stack.record("s1").await;
+        failed.status = TurnStatus::Failed;
+        let took = if late { TURN_START_TIMEOUT_MS } else { 5 };
+        failed.ended_at = Some(failed.started_at + i64::try_from(took).unwrap());
+        failed.undelivered_entry_id = Some("e_hello".into());
+        foreign_turn_ended(&stack.deps, &failed, Some("harness_start_failed")).await;
+        let wait = stored(&stack, "s1").await.unwrap().shown;
+        let expected = (WaitState::Waiting, step);
+        assert_eq!((wait.state, wait.step), expected, "late: {late}");
     }
+}
+
+// Prevents: an agent that works although its worker answered too late, and is
+// started again every minute.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_that_failed_after_the_agent_wrote_is_not_repeated() {
+    let stack = agent().await;
+    hit(&stack).await;
+    came(&stack, "s1", 0).await;
+    reply(&stack, "the next one");
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.fail_turn = true;
+        let written = data.messages.get_mut("s1").unwrap().last_mut().unwrap();
+        written["message"]["timestamp"] = json!(AgentMessage::now_ms() + 60_000);
+    }
+    round(&stack).await;
+    assert_eq!(state(&stack).await, None);
 }
 
 // Prevents: a provider that is down asked every minute for a day, which it may
