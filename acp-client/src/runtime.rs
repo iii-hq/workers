@@ -117,6 +117,10 @@ pub struct LastMessage {
     /// The agent wrote something after it, or took in another one behind it:
     /// it has the message.
     pub taken: bool,
+    /// What was said aloud before it, which the harness hands over only once:
+    /// kept until the agent has the message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
 }
 
 impl SessionRow {
@@ -623,6 +627,7 @@ impl Manager {
         }
         let (session_id, turn_id) = (req.session_id.clone(), req.turn_id.clone());
         let message = (!req.retry).then(|| req.user_entry_id.clone());
+        let said = req.said.clone();
         let (conv, replaced) = self.runs.conversation(&session_id, key)?;
         let (events, events_rx) = mpsc::unbounded_channel();
         // The task waits for its row, so the slot is claimed before the
@@ -731,6 +736,7 @@ impl Manager {
                     Some(entry_id) => Some(LastMessage {
                         entry_id,
                         taken: false,
+                        said,
                     })
                     .filter(|last| !last.entry_id.is_empty()),
                     None => row.last_message,

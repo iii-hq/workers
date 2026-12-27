@@ -128,6 +128,24 @@ async fn a_message_that_is_tried_again_is_held_to_the_same() {
     assert_eq!(run(&s, "t3", again(true)).await["status"], "completed");
 }
 
+// Prevents: "do that" tried again without what "that" was: the harness hands over what was
+// said aloud once.
+#[tokio::test]
+async fn what_was_said_aloud_goes_again_with_its_message() {
+    let steps = json!([{"error": limit()}, {"updates": [says("Done")]}, {}]);
+    let s = boot(json!({"prompts": steps}), json!({}), fast_run()).await;
+    keeps_the_message(&s);
+    run(&s, "t1", json!({"said": "Said aloud: fix the header"})).await;
+    assert_eq!(retry(&s, "t2").await["status"], "completed");
+    run(&s, "t3", json!({"user_entry_id": "e_t3_user"})).await;
+
+    let told: Vec<bool> = prompts(&s)
+        .iter()
+        .map(|prompt| prompt.to_string().contains("fix the header"))
+        .collect();
+    assert_eq!(told, [true, true, false]);
+}
+
 // Prevents: a message done twice because the agent had already begun with it.
 #[tokio::test]
 async fn an_agent_that_had_begun_is_asked_to_go_on() {
