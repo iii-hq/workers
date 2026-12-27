@@ -7,8 +7,9 @@
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
-  any device answers. A card of `ask` offers "Always allow this here", for that
-  function in that conversation. A policy that asks stays with its conversation
+  any device answers; only that answer runs it (`harness::function::resolve` does
+  not). A card of `ask` offers "Always allow this here", for that function in that
+  conversation. A policy that asks stays with its conversation
   whatever policy a later client sends, and its sub-agents are held to it; `rev`
   numbers a client's editions of it, so that a message sent under an older one does
   not bring that back. After the `pre_call` hooks, which are told of it

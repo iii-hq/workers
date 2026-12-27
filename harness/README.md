@@ -1696,7 +1696,8 @@ queue's topic calls is not in the payload: `code-runner::*`, `sandbox-code-runne
 
 A call that asks waits for a permission card in the conversation ("The agent asks"), in
 Needs you too, and any device answers it: **Allow once**, **Always allow this here** and
-**Deny**. "Always" is kept for this conversation and that exact function (and its machine),
+**Deny**. Only that answer runs it: `harness::function::resolve` with `execute` leaves it
+waiting. "Always" is kept for this conversation and that exact function (and its machine),
 in the private state scope `harness_limits/<session id>`; a function `ask_each` names is
 never offered it, one that is denied later is denied all the same, and neither a sub-agent
 nor a new conversation has it. `deny` is read again when the answer comes. What no agent may

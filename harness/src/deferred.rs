@@ -128,6 +128,9 @@ pub async fn resolve(
             let Some(held_by) = checkpoint.held_by.clone() else {
                 return Ok(not_resolved());
             };
+            if held_by == crate::limits::HOLDER && !req.by_card {
+                return Ok(not_resolved());
+            }
             let function_id = checkpoint.function_id.clone().unwrap_or_default();
             let namespace = crate::clients::engine::resolve_namespace(
                 &function_id,
@@ -708,6 +711,7 @@ pub async fn resolve_parent(
         content: Some(content),
         is_error: Some(is_error),
         details: Some(details),
+        by_card: false,
     };
     // Boxed: every child finalize awaits this inline, and a debug build reserves
     // `resolve`'s large state in each of their frames (`turn_loop::stack_tests`).
@@ -781,6 +785,7 @@ pub async fn sweep_expired(
             )]),
             is_error: Some(true),
             details: Some(json!({ "error": "pending_timeout" })),
+            by_card: false,
         };
         match resolve(deps, req).await {
             Ok(r) if r.resolved => resolved += 1,

@@ -1450,7 +1450,8 @@ async fn a_step_parked_on_a_held_call_stops_claiming_to_run_tools() {
 
 /// A conversation's limits judge what the hooks let through: what a hook
 /// denies or holds is its own to answer for, and a yes on approval-gate's card
-/// is not asked for twice.
+/// is not asked for twice. What waits for their own card runs by its answer
+/// alone, and not because another worker releases the call.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_conversations_limits_come_after_the_hooks() {
     let gate = crate::hooks::APPROVAL_GATE_ID;
@@ -1484,7 +1485,31 @@ async fn a_conversations_limits_come_after_the_hooks() {
     ] {
         let mut held = held_call();
         held["held_by"] = json!(holder);
-        let (_, calls, turn) = release(json!({"call_hold": held}), hooks.clone()).await;
+        let checkpoints = json!({"call_hold": held});
+        let by_card = holder == crate::limits::HOLDER;
+        if by_card {
+            let (result, calls, turn) = release(checkpoints.clone(), hooks.clone()).await;
+            assert!(!result.unwrap().resolved);
+            assert!(!calls.iter().any(|(f, _)| f == "test::hold"), "{calls:?}");
+            assert_eq!(turn["calls"]["call_hold"]["state"], "pending");
+            let said = json!({ "session_id": "s", "turn_id": "t1",
+                "function_call_id": "call_hold", "action": "execute", "by_card": true });
+            let request: crate::functions::function_resolve::FunctionResolveRequest =
+                serde_json::from_value(said).unwrap();
+            assert!(!request.by_card, "nobody says so from outside");
+        }
+        let (_, calls, turn) = run_on_fake_engine(
+            checkpoints,
+            json!([]),
+            None,
+            hooks.clone(),
+            |deps| async move {
+                let mut request = resolve_request("call_hold", "execute");
+                request.by_card = by_card;
+                crate::deferred::resolve(&deps, request).await
+            },
+        )
+        .await;
         let ran = calls.iter().any(|(f, _)| f == "test::hold");
         assert_eq!(ran, runs, "{holder}: {calls:?}");
         if !runs {

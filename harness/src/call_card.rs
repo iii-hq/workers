@@ -241,6 +241,7 @@ pub fn settle(deps: &Deps, entry: &Entry, answer: Answer) {
         turn_id: entry.turn_id.clone(),
         function_call_id: answer.call_id,
         action: Some("execute".into()),
+        by_card: true,
         ..FunctionResolveRequest::default()
     };
     if !matches!(answer.kind.as_str(), "allow_once" | "allow_always") {

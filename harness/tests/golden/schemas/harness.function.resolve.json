@@ -255,7 +255,7 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
       "resolved": {
-        "description": "False when the call is unknown, already done, or (execute) not held.",
+        "description": "False when the call is unknown, already done, or (execute) not held or held for the person's own card.",
         "type": "boolean"
       },
       "turn_resumed": {
