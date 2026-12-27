@@ -1,0 +1,362 @@
+//! The server's door, and what goes through it.
+//!
+//! A member's machine reaches two functions: [`HELLO`] says who it is, with a
+//! token of the `identity` worker and a proof that it holds a machine's key,
+//! and [`CALL`] runs one of the functions below for it. The server knows the
+//! caller by the connection, which the engine names, so no request says who
+//! makes it.
+
+use std::collections::BTreeMap;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::chain::PersonBox;
+use crate::keys::{Machine, MachineKeys};
+use crate::{ChatError, PROTOCOL, Res, Signed};
+
+pub const HELLO: &str = "chat-server::team::hello";
+pub const CALL: &str = "chat-server::team::call";
+
+/// These need no machine in the chat yet: a new one uses them to come in.
+pub const PERSON_GET: &str = "chat-server::person::get";
+pub const PERSON_CREATE: &str = "chat-server::person::create";
+pub const MACHINE_ASK: &str = "chat-server::machine::ask";
+
+pub const PERSON_EXTEND: &str = "chat-server::person::extend";
+pub const MACHINE_DISMISS: &str = "chat-server::machine::dismiss";
+pub const STATE: &str = "chat-server::state";
+pub const ENTRIES: &str = "chat-server::entry::list";
+pub const APPEND: &str = "chat-server::entry::append";
+pub const KEYS_ADD: &str = "chat-server::key::add";
+pub const READ: &str = "chat-server::read::mark";
+pub const MUTE: &str = "chat-server::mute::set";
+pub const TYPING: &str = "chat-server::typing";
+pub const FILE_PUT: &str = "chat-server::file::put";
+pub const FILE_GET: &str = "chat-server::file::get";
+
+pub const PROOF_DOMAIN: &str = "chat/hello/v1";
+pub const ASK_DOMAIN: &str = "chat/machine-ask/v1";
+/// How long a new machine's request waits.
+pub const ASK_TTL_MS: i64 = 60 * 60 * 1000;
+/// How far a machine's clock may be from the server's.
+pub const CLOCK_SLACK_MS: i64 = 10 * 60 * 1000;
+/// A client says hello at least this often; the server forgets one that did not for three times as long.
+pub const HELLO_EVERY_SECS: u64 = 30;
+
+/// The function the server calls with its events. Built from the id a client gives, never taken from it.
+pub fn sink(client: &str) -> Option<String> {
+    let hex: String = client.chars().filter(|c| *c != '-').collect();
+    (hex.len() == 32 && hex.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| format!("chat-client-{}::on-event", hex.to_ascii_lowercase()))
+}
+
+/// Signed by a machine of the chat for one connection ([`PROOF_DOMAIN`]).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Proof {
+    pub client: String,
+    pub machine: String,
+    pub at: i64,
+}
+
+impl Proof {
+    pub fn make(keys: &MachineKeys, client: &str, at: i64) -> Res<Signed> {
+        Signed::make(
+            keys,
+            PROOF_DOMAIN,
+            &Proof {
+                client: client.to_owned(),
+                machine: keys.id(),
+                at,
+            },
+        )
+    }
+
+    /// The machine a proof is of, for this connection and now.
+    pub fn check(
+        signed: &Signed,
+        client: &str,
+        now: i64,
+        key_of: impl FnOnce(&str) -> Option<String>,
+    ) -> Res<String> {
+        let proof: Proof = signed.read()?;
+        let key = key_of(&proof.machine).ok_or_else(|| {
+            ChatError::new("MACHINE_NOT_IN_USE", "This machine is not in the chat.")
+        })?;
+        signed.check(PROOF_DOMAIN, &key)?;
+        if proof.client != client {
+            return Err(ChatError::untrusted("this proof is of another connection"));
+        }
+        if (now - proof.at).abs() > CLOCK_SLACK_MS {
+            return Err(ChatError::new(
+                "CLOCK_OFF",
+                "This machine's clock is more than 10 minutes off. Set it and try again.",
+            ));
+        }
+        Ok(proof.machine)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Hello {
+    /// From `identity::token`.
+    pub token: String,
+    /// A uuid of this connection; events are called on `chat-client-<uuid>::on-event`.
+    pub client: String,
+    /// The version of the format the client speaks.
+    pub protocol: u32,
+    /// None while the machine is not in the chat yet.
+    #[serde(default)]
+    pub proof: Option<Signed>,
+}
+
+impl Hello {
+    pub fn new(token: String, client: String, proof: Option<Signed>) -> Self {
+        Self {
+            token,
+            client,
+            protocol: PROTOCOL,
+            proof,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Welcome {
+    /// The caller's name on this server.
+    pub name: String,
+    pub team: String,
+    pub protocol: u32,
+    pub version: String,
+    /// The server's clock, milliseconds since 1970.
+    pub now: i64,
+    /// The machine of the proof, once it checked.
+    pub machine: Option<String>,
+    pub max_file_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Call {
+    /// One of the functions of `chat-server` a member may use.
+    pub function_id: String,
+    #[serde(default)]
+    pub payload: Value,
+}
+
+/// A person of the team, as the `identity` worker has them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Member {
+    pub name: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    /// False once they left the team; what they wrote stays.
+    pub active: bool,
+    #[serde(default)]
+    pub admin: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PersonRecord {
+    pub person: String,
+    /// The person's chains, oldest first. The last is in use; an earlier one ended when the person started over.
+    pub chains: Vec<Vec<Signed>>,
+}
+
+/// Asks for the caller's own record.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct PersonGet {
+    /// Also give the boxes made for this machine.
+    #[serde(default)]
+    pub machine: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct PersonGetAnswer {
+    /// None: this person is not in the chat yet.
+    pub record: Option<PersonRecord>,
+    pub boxes: Vec<PersonBox>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PersonCreate {
+    pub link: Signed,
+    pub boxes: Vec<PersonBox>,
+    /// Replace the chain in use. Everybody is told that the person's key changed.
+    #[serde(default)]
+    pub start_over: bool,
+}
+
+/// A new machine that asks to be let in ([`ASK_DOMAIN`]), signed by itself.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Ask {
+    pub person: String,
+    pub machine: Machine,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MachineAsk {
+    pub ask: Signed,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct Done {
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PersonExtend {
+    pub links: Vec<Signed>,
+    pub boxes: Vec<PersonBox>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MachineDismiss {
+    pub machine: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct StateGet {
+    /// The version the client has; the answer has no `full` when it is still the current one.
+    #[serde(default)]
+    pub known: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct StateAnswer {
+    pub version: u64,
+    pub now: i64,
+    /// The last number of each conversation the person may read.
+    pub heads: BTreeMap<String, u64>,
+    pub full: Option<FullState>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct FullState {
+    /// Everybody of the team, also who is not in the chat yet.
+    pub team: Vec<Member>,
+    /// Who is in the chat, with their machines.
+    pub people: Vec<PersonRecord>,
+    /// The key batches with a grant for this person.
+    pub keys: Vec<Signed>,
+    pub reads: BTreeMap<String, u64>,
+    pub muted: Vec<String>,
+    /// New machines of this person that wait for an answer.
+    pub asks: Vec<Signed>,
+    /// The person's shared secrets, sealed to the calling machine.
+    pub boxes: Vec<PersonBox>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct EntriesGet {
+    pub conversation: String,
+    #[serde(default)]
+    pub after: u64,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// An entry with its place. `signed` is none when its author took it back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Stored {
+    pub conversation: String,
+    pub seq: u64,
+    /// When the server got it.
+    pub at: i64,
+    pub signed: Option<Signed>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct EntriesAnswer {
+    pub entries: Vec<Stored>,
+    pub head: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Append {
+    pub entry: Signed,
+    /// Kept together with the entry: the key of a new conversation, or of its new members.
+    #[serde(default)]
+    pub keys: Vec<Signed>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Appended {
+    pub seq: u64,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct KeysAdd {
+    pub keys: Vec<Signed>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ReadMark {
+    pub conversation: String,
+    pub seq: u64,
+    /// Put the mark back, to make messages unread again.
+    #[serde(default)]
+    pub back: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MuteSet {
+    pub conversation: String,
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Typing {
+    pub conversation: String,
+    #[serde(default)]
+    pub thread: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FilePut {
+    pub conversation: String,
+    pub id: String,
+    pub index: u32,
+    pub total: u32,
+    /// Base64url.
+    pub data: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FileGet {
+    pub conversation: String,
+    pub id: String,
+    pub index: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FileChunk {
+    pub total: u32,
+    pub data: String,
+}
+
+/// What the server calls a client's [`sink`] with.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    /// Something of [`StateAnswer`] changed.
+    State {
+        version: u64,
+    },
+    Entry {
+        entry: Stored,
+    },
+    Read {
+        conversation: String,
+        seq: u64,
+    },
+    Typing {
+        conversation: String,
+        thread: Option<String>,
+        person: String,
+    },
+}
