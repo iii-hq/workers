@@ -144,6 +144,13 @@ describe('the list of running servers', () => {
     expect(ports()).toBeNull()
   })
 
+  it('leaves out ports no browser opens a page from', () => {
+    const { iii, event } = worker()
+    followServers(iii)
+    event(answer(1, [22, 53, 80, 5173, 6000, 8080]))
+    expect(ports()).toEqual([80, 5173, 8080])
+  })
+
   it('leaves out what it can’t open', () => {
     const { iii, event } = worker()
     followServers(iii)
