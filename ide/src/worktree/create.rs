@@ -8,8 +8,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::base::{self, Remote, Start};
-use super::git::{At, QUICK, git, git_for, hold};
-use super::setup::{CHECKOUT, FETCH, Setup, Status};
+use super::git::{At, QUICK, git, git_for, hold_for};
+use super::setup::{CHECKOUT, FETCH, Setup, Status, cancelled};
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
 use crate::functions::workspace::{WorkspaceValidateRequest, handle_validate};
@@ -180,10 +180,6 @@ pub async fn create(
     made
 }
 
-fn cancelled() -> FsError {
-    FsError::new("S224", "it was cancelled")
-}
-
 async fn make(
     req: CreateRequest,
     cfg: Arc<ShellConfig>,
@@ -237,7 +233,9 @@ async fn make(
         });
     }
     let folder = folder_for(repo.dir, &branch);
-    let _one_at_a_time = hold(&folder).await;
+    let Some(_one_at_a_time) = hold_for(&folder, setup).await else {
+        return Err(cancelled());
+    };
     if folder.symlink_metadata().is_ok() {
         return Err(FsError::new(
             "S213",

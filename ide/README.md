@@ -385,9 +385,9 @@ It answers `{ path, folder, branch, created, base?, commit?, note? }`. `folder` 
 
 `{ id, revision, phase, started_at_ms, ended_at_ms?, branch?, base?, path?, steps, error? }`
 
-`phase` is `running`, `done`, `failed` or `cancelled`, and `revision` goes up with every change. Each step is `{ id, label, status, started_at_ms?, ended_at_ms?, percent?, detail? }`: `fetch` and `checkout` today. Show whatever steps there are by their `label`. `status` is `pending`, `running`, `done`, `skipped`, `warning` (done, but not as asked for, such as an unreachable remote) or `failed`. `percent` is git's own, of the files it writes.
+`phase` is `running`, `done`, `failed` or `cancelled`, and `revision` goes up with every change. Each step is `{ id, label, status, started_at_ms?, ended_at_ms?, percent?, detail? }`: `fetch` and `checkout` today. Show whatever steps there are by their `label`. `status` is `pending`, `running`, `done`, `skipped`, `warning` (done, but not as asked for, such as an unreachable remote) or `failed`. `percent` is git's own, of the files it writes, and gone while a hook runs after them.
 
-`shell::worktree::setup::cancel { id }` stops it and answers `{ cancelled, setup }` once everything the call made is gone; the call itself fails with `S224`. A branch that existed before stays. One that had ended already stays as it is, with `cancelled: false`. An id that is still running is refused for a second worktree. Setups are kept in memory, the last 50 after their end.
+`shell::worktree::setup::cancel { id }` stops it and answers `{ cancelled, setup }` once the folder and the branch the call made are gone (a base branch it has fetched stays fetched); the call itself fails with `S225`. A branch that existed before stays. One that had ended already stays as it is, with `cancelled: false`. An id that is still running is refused for a second worktree. Setups are kept in memory, the last 50 after their end.
 
 ## Two surfaces, one contract
 
@@ -747,7 +747,7 @@ Returned error bodies carry a stable `code` field. Denylist rejections come back
 | `S220` | Path (or a per-call `cwd`) is inside an allowed root but outside the session's `fs_scope.root` and grants (`workspace` boundary). |
 | `S222` | A scoped host exec under `fs.exec_confinement: landlock` could not be confined (no Landlock: kernel, seccomp, non-Linux); it did not run. Set `fs.exec_confinement: off` to run unconfined. |
 | `S223` | `shell::worktree::create` cannot make a worktree of this folder: no git repository, no commit yet, a submodule, or a git that is missing or older than 2.36. |
-| `S224` | A `shell::worktree::create` was stopped with `shell::worktree::setup::cancel`; nothing it made is left. |
+| `S225` | A `shell::worktree::create` was stopped with `shell::worktree::setup::cancel`; nothing it made is left. |
 | `S300` | Sandbox VM boot failed (needs a virtualization host: Apple Silicon or `/dev/kvm`). |
 
 Sandbox-forwarded `fs::*`/`exec` errors can also surface engine codes verbatim instead of collapsing to `S216`: `S001`–`S004` (sandbox lifecycle), `S100`–`S102` (image/VM/resource), `S300`, `S400`, and the sandbox router's `S301` (adapter not connected; retryable), `S302` (adapter on another contract major), `S303` (no adapter bound) and `S304` (adapter lacks the operation). Branch on the specific code where relevant; only an unrecognized engine code falls back to `S216`.

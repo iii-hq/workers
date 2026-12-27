@@ -157,7 +157,7 @@ async fn cancelling_takes_back_what_the_call_made_and_nothing_else() {
         assert!(!folder.exists());
         assert_eq!(sh(&repo, &["worktree", "list"]).lines().count(), 1);
         assert_eq!(!sh(&repo, &["branch", "--list", branch]).is_empty(), stays);
-        assert_eq!(made.await.unwrap().unwrap_err().code, "S224");
+        assert_eq!(made.await.unwrap().unwrap_err().code, "S225");
     }
 }
 
@@ -209,4 +209,56 @@ async fn only_the_last_ones_are_kept_and_none_that_runs_goes() {
     assert_eq!(all.get("running").unwrap().phase, Phase::Running);
     running.end(Ok(()));
     assert_eq!(all.lock().len(), KEPT);
+}
+
+#[tokio::test]
+async fn the_end_of_one_try_is_not_the_end_of_the_next() {
+    let all = Setups::new(None);
+    let first = all.begin("chat").unwrap();
+    // What `end` does before the first one is dropped.
+    first.change(|snapshot| snapshot.phase = Phase::Failed);
+    let second = all.begin("chat").unwrap();
+    first.step(FETCH, Status::Failed, None);
+    drop(first);
+    let told = all.get("chat").unwrap();
+    assert_eq!((told.phase, told.error.as_deref()), (Phase::Running, None));
+    assert_eq!(step(&told, FETCH).status, Status::Pending);
+    second.end(Ok(()));
+    assert_eq!(all.get("chat").unwrap().phase, Phase::Done);
+}
+
+#[tokio::test]
+async fn a_cancel_does_not_wait_in_the_line_of_others() {
+    let (_dir, repo) = cloned();
+    let all = Setups::new(None);
+    // Somebody else fetches from a slow remote.
+    let others = super::super::git::hold(&repo).await;
+    let made = {
+        let (all, repo) = (all.clone(), repo.clone());
+        tokio::spawn(async move { make(&all, &repo, "chat", "a").await })
+    };
+    until(&all, "chat", |s| step(s, FETCH).status == Status::Running).await;
+    let answer = tokio::time::timeout(Duration::from_secs(5), all.cancel("chat"));
+    assert!(answer.await.unwrap().cancelled);
+    assert_eq!(made.await.unwrap().unwrap_err().code, "S225");
+    assert!(!repo.with_file_name("repo.a").exists());
+    drop(others);
+}
+
+#[tokio::test]
+async fn a_percent_is_told_once_and_goes_with_the_last_file() {
+    let all = Setups::new(None);
+    let setup = all.begin("chat").unwrap();
+    let percent = || step(&all.get("chat").unwrap(), CHECKOUT).percent;
+    // Nothing is being written yet.
+    setup.percent(Some(3));
+    assert_eq!(percent(), None);
+    setup.step(CHECKOUT, Status::Running, None);
+    setup.percent(Some(43));
+    let revision = all.get("chat").unwrap().revision;
+    setup.percent(Some(43));
+    assert_eq!(all.get("chat").unwrap().revision, revision);
+    assert_eq!(percent(), Some(43));
+    setup.percent(None);
+    assert_eq!(percent(), None);
 }

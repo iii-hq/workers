@@ -6,6 +6,7 @@
 //! are adapted from T3 Code (`WorktreeSetupTracker.ts`), Copyright (c) 2026
 //! T3 Tools Inc., MIT License; see NOTICE.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -121,6 +122,8 @@ fn now_ms() -> u64 {
 }
 
 struct Kept {
+    /// Of this try: the same id can come again.
+    number: u64,
     snapshot: Snapshot,
     cancel: watch::Sender<bool>,
     ended: watch::Sender<bool>,
@@ -133,6 +136,12 @@ pub struct Setups {
     /// `None` in unit tests.
     iii: Option<IIIClient>,
     kept: Mutex<Vec<Kept>>,
+    next: AtomicU64,
+}
+
+/// The error of a call that was cancelled, wherever it was.
+pub fn cancelled() -> FsError {
+    FsError::new("S225", "it was cancelled")
 }
 
 impl Setups {
@@ -140,6 +149,7 @@ impl Setups {
         Arc::new(Self {
             iii,
             kept: Mutex::new(Vec::new()),
+            next: AtomicU64::new(0),
         })
     }
 
@@ -151,7 +161,7 @@ impl Setups {
     /// show and end each other's.
     pub fn begin(self: &Arc<Self>, id: &str) -> Result<Setup, FsError> {
         let refuse = |why: &str| Err(FsError::new("S210", why.to_string()));
-        if id.trim().is_empty() || id.len() > MAX_ID {
+        if id.trim().is_empty() || id.chars().count() > MAX_ID {
             return refuse("setup is an id of 1 to 200 characters");
         }
         let step = |id: &str, label: &str| Step {
@@ -176,7 +186,9 @@ impl Setups {
         // page never takes the old one's last word for newer.
         let old = kept.iter().position(|k| k.snapshot.id == id);
         let revision = old.map_or(0, |at| kept.remove(at).snapshot.revision + 1);
+        let number = self.next.fetch_add(1, Ordering::Relaxed);
         kept.push(Kept {
+            number,
             snapshot: Snapshot {
                 id: id.into(),
                 revision,
@@ -200,6 +212,7 @@ impl Setups {
         let setup = Setup {
             all: self.clone(),
             id: id.into(),
+            number,
             cancelled,
         };
         setup.change(|_| {});
@@ -246,6 +259,10 @@ impl Setups {
     /// One call for all that changes within [`COALESCE`], with what it is by
     /// then. The last word is never left out.
     fn announce(self: &Arc<Self>, id: &str) {
+        // Without a runtime the worker is going down.
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
         if !self.observed() {
             return;
         }
@@ -260,7 +277,7 @@ impl Setups {
         }
         let this = self.clone();
         let id = id.to_string();
-        tokio::spawn(async move {
+        runtime.spawn(async move {
             tokio::time::sleep(COALESCE).await;
             let snapshot = {
                 let mut kept = this.lock();
@@ -290,6 +307,7 @@ impl Setups {
 pub struct Setup {
     all: Arc<Setups>,
     id: String,
+    number: u64,
     cancelled: watch::Receiver<bool>,
 }
 
@@ -297,7 +315,7 @@ impl Setup {
     fn change(&self, change: impl FnOnce(&mut Snapshot)) {
         {
             let mut kept = self.all.lock();
-            let Some(one) = kept.iter_mut().find(|k| k.snapshot.id == self.id) else {
+            let Some(one) = kept.iter_mut().find(|k| k.number == self.number) else {
                 return;
             };
             change(&mut one.snapshot);
@@ -326,19 +344,23 @@ impl Setup {
         });
     }
 
-    /// Of the files, while git writes them. Only when it moves on.
-    pub fn percent(&self, percent: u8) {
-        let known = self.all.get(&self.id).is_some_and(|snapshot| {
-            let mut steps = snapshot.steps.iter();
-            steps.any(|s| s.id == CHECKOUT && s.percent == Some(percent))
-        });
-        if known {
+    /// Of the files, and `None` while git writes none. Only a new one is told.
+    pub fn percent(&self, percent: Option<u8>) {
+        let moves = |step: &Step| {
+            step.id == CHECKOUT && step.status == Status::Running && step.percent != percent
+        };
+        let moved = {
+            let kept = self.all.lock();
+            let mine = kept.iter().find(|k| k.number == self.number);
+            mine.is_some_and(|k| k.snapshot.steps.iter().any(moves))
+        };
+        if !moved {
             return;
         }
         self.change(|snapshot| {
             for step in &mut snapshot.steps {
-                if step.id == CHECKOUT && step.status == Status::Running {
-                    step.percent = Some(percent.min(100));
+                if moves(step) {
+                    step.percent = percent;
                 }
             }
         });
@@ -398,9 +420,11 @@ impl Setup {
 impl Drop for Setup {
     /// Also when its call was dropped half-way: nobody waits for it forever.
     fn drop(&mut self) {
+        let mut interrupted = false;
         let mut kept = self.all.lock();
-        if let Some(one) = kept.iter_mut().find(|k| k.snapshot.id == self.id) {
+        if let Some(one) = kept.iter_mut().find(|k| k.number == self.number) {
             if one.snapshot.phase == Phase::Running {
+                interrupted = true;
                 one.snapshot.phase = Phase::Failed;
                 one.snapshot.ended_at_ms = Some(now_ms());
                 one.snapshot.revision += 1;
@@ -419,6 +443,10 @@ impl Drop for Setup {
             over -= usize::from(goes);
             !goes
         });
+        drop(kept);
+        if interrupted {
+            self.all.announce(&self.id);
+        }
     }
 }
 

@@ -116,9 +116,7 @@ pub async fn git_for(
                 ended = &mut ended => break Some(ended),
                 () = setup.cancelled() => break None,
                 () = tokio::time::sleep(LOOK_AGAIN) => {
-                    if let Some(percent) = stderr.with(written_percent) {
-                        setup.percent(percent);
-                    }
+                    setup.percent(stderr.with(written_percent));
                 }
             }
         }
@@ -151,14 +149,22 @@ const LOOK_AGAIN: Duration = Duration::from_millis(100);
 
 const WRITING: &str = "Updating files:";
 
-/// The newest `Updating files:  43% (1290/3000)`. Git draws it over itself,
-/// so these end in a bare `\r`.
+/// Where git draws its percent; a hook behind it can print without an end.
+const NEWEST: usize = 4096;
+
+/// The newest `Updating files:  43% (1290/3000)`, which git draws over itself,
+/// so these end in a bare `\r`. `None` once they are written: what lasts then
+/// is a hook.
 fn written_percent(stderr: &[u8]) -> Option<u8> {
-    let text = String::from_utf8_lossy(stderr);
-    let newest = text.rfind(WRITING)? + WRITING.len();
-    // Without its sign it may be cut off in the middle.
-    let (number, _) = text[newest..].split_once('%')?;
-    number.trim().parse().ok().filter(|percent| *percent <= 100)
+    let newest = &stderr[stderr.len().saturating_sub(NEWEST)..];
+    let text = String::from_utf8_lossy(newest);
+    // One without its sign is cut off in the middle, and the one before counts.
+    let (number, rest) = text
+        .rmatch_indices(WRITING)
+        .find_map(|(at, _)| text[at + WRITING.len()..].split_once('%'))?;
+    let line = rest.split(['\r', '\n']).next().unwrap_or_default();
+    let number = number.trim().parse().ok();
+    number.filter(|percent| *percent <= 100 && !line.contains("done"))
 }
 
 /// What git said, without how far it was: each line as it looked in the end.
@@ -233,6 +239,21 @@ fn kill_group(pid: Option<u32>) {
 
 type PathLock = Arc<tokio::sync::Mutex<()>>;
 
+/// [`hold`], or `None` when `setup` was cancelled while it waited.
+pub async fn hold_for(
+    path: &Path,
+    setup: Option<&Setup>,
+) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    let Some(setup) = setup else {
+        return Some(hold(path).await);
+    };
+    tokio::select! {
+        biased;
+        () = setup.cancelled() => None,
+        held = hold(path) => Some(held),
+    }
+}
+
 /// Lets one caller at a time work on `path`; the others wait.
 pub async fn hold(path: &Path) -> tokio::sync::OwnedMutexGuard<()> {
     static LOCKS: Mutex<Option<HashMap<PathBuf, PathLock>>> = Mutex::new(None);
@@ -254,7 +275,14 @@ mod tests {
         let said = b"Preparing worktree\nUpdating files:   1% (30/3000)\rUpdating files:  43% (1290/3000)\r";
         assert_eq!(written_percent(said), Some(43));
         // Cut in the middle of a write.
+        let cut = b"Updating files:  43% (1290/3000)\rUpdating files:  4";
+        assert_eq!(written_percent(cut), Some(43));
         assert_eq!(written_percent(b"Updating files:  4"), None);
+        // Written, and a hook goes on.
+        let hook = b"Updating files:  99% (9/9)\rUpdating files: 100% (9/9), done.\nnpm install";
+        assert_eq!(written_percent(hook), None);
+        let loud = [&hook[..], &vec![b'x'; 2 * NEWEST]].concat();
+        assert_eq!(written_percent(&loud), None);
         assert_eq!(written_percent(b"Updating files:"), None);
         assert_eq!(written_percent(b"Preparing worktree\n"), None);
     }

@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
-use super::git::{At, QUICK, git, git_for, hold};
-use super::setup::Setup;
+use super::git::{At, QUICK, git, git_for, hold_for};
+use super::setup::{Setup, cancelled};
 use crate::fs::error::FsError;
 
 /// A remote that does not answer by then is treated as unreachable.
@@ -205,7 +205,9 @@ async fn fetched(
     let out = {
         // Chats started at once fetch the same branch, and one would trip
         // over the other's ref lock.
-        let _one_at_a_time = hold(repo.dir).await;
+        let Some(_one_at_a_time) = hold_for(repo.dir, setup).await else {
+            return Err(cancelled());
+        };
         let args = ["fetch", "--quiet", "--no-tags", "--", remote, &refspec];
         git_for(repo, &args, FETCH_LIMIT, setup).await?
     };

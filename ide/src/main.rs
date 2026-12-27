@@ -737,7 +737,7 @@ fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState) {
              fetch. An existing branch is checked out, or its worktree returned with `created: \
              false`. Returns { path, folder, branch, created, base?, commit?, note? }; `folder` is \
              the asked-for subfolder inside it. With `setup`, an id of the caller's choice, \
-             shell::worktree::setup::* follow the call and can stop it (S224). S223: no worktree \
+             shell::worktree::setup::* follow the call and can stop it (S225). S223: no worktree \
              can be made of this folder.",
         )
         .metadata(serde_json::json!({ "internal": true })),
