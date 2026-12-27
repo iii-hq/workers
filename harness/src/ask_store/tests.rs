@@ -1136,6 +1136,30 @@ async fn a_dismissal_after_the_answer_is_refused() {
     server.abort();
 }
 
+// Prevents: every open question keeping an earlier harness from closing its
+// card, for a field that says what is true of all of them.
+#[tokio::test]
+async fn only_a_workers_question_stores_that_it_takes_files() {
+    let (deps, _db, server) = fixture().await;
+    let asked = request(json!({ "takes_files": true }));
+    accept(&deps, "s", "t", "own", &asked).await.unwrap();
+    accept_with(&deps, "s", "t", "worker", &asked, Some("codex".into()))
+        .await
+        .unwrap();
+    for (question, stored) in [("own", Value::Null), ("worker", json!(true))] {
+        let key = format!("s/{question}");
+        let row = crate::state::state_get(&deps.iii, SCOPE, &key, 1000)
+            .await
+            .unwrap();
+        assert_eq!(row["state"], "open", "{question}");
+        assert_eq!(row["takes_files"], stored, "{question}");
+        assert!(get(&deps, "s", question).await.unwrap().takes_files);
+    }
+    let listed = list(&deps, ListRequest::default()).await.unwrap().entries;
+    assert!(listed.iter().all(|entry| entry.takes_files), "{listed:?}");
+    server.abort();
+}
+
 #[tokio::test]
 async fn recovery_replays_a_sent_reservation_with_the_same_key() {
     let (deps, db, server) = fixture().await;

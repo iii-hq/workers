@@ -297,6 +297,26 @@ impl Entry {
         format!("{}/{}", self.session_id, self.question_id)
     }
 
+    /// The entry as the store keeps it: without `takes_files` on a question of
+    /// the iii model, which always takes them, so that a harness from before
+    /// files can still close it.
+    fn to_row(&self) -> Result<Value, HarnessError> {
+        let mut row = serde_json::to_value(self).map_err(|e| HarnessError::State(e.to_string()))?;
+        if self.deliver_to.is_none()
+            && let Some(row) = row.as_object_mut()
+        {
+            row.remove("takes_files");
+        }
+        Ok(row)
+    }
+
+    /// The entry of a stored `row`.
+    fn from_row(row: Value) -> serde_json::Result<Self> {
+        let mut entry: Self = serde_json::from_value(row)?;
+        entry.takes_files |= entry.deliver_to.is_none();
+        Ok(entry)
+    }
+
     /// Open, or expired with the blocking notice delivered: the card still
     /// takes an answer.
     pub(crate) fn is_open(&self) -> bool {
@@ -461,7 +481,7 @@ async fn get(deps: &Deps, session: &str, question: &str) -> Result<Entry, Harnes
     if value.is_null() {
         return Err(invalid("ask entry not found"));
     }
-    serde_json::from_value(value).map_err(|e| HarnessError::State(format!("ask entry: {e}")))
+    Entry::from_row(value).map_err(|e| HarnessError::State(format!("ask entry: {e}")))
 }
 
 /// The entry, or `None` when there is none (purged, or never asked).
@@ -487,7 +507,7 @@ pub(crate) async fn all(deps: &Deps) -> Result<Vec<Entry>, HarnessError> {
         // settlements, keyed by session. Those rows still serve old cards.
         // The person-stamp marker ([`PERSON_STAMPS_KEY`]) is no entry either.
         .filter(|row| !row.is_array() && row.get(PERSON_STAMPS_FIELD).is_none())
-        .filter_map(|row| match serde_json::from_value(row) {
+        .filter_map(|row| match Entry::from_row(row) {
             Ok(entry) => Some(entry),
             Err(error) => {
                 tracing::warn!(%error, "skipping unreadable ask entry");
@@ -498,11 +518,8 @@ pub(crate) async fn all(deps: &Deps) -> Result<Vec<Entry>, HarnessError> {
 }
 
 async fn cas(deps: &Deps, before: Option<&Entry>, after: &Entry) -> Result<bool, HarnessError> {
-    let expected = before
-        .map(serde_json::to_value)
-        .transpose()
-        .map_err(|e| HarnessError::State(e.to_string()))?;
-    let value = serde_json::to_value(after).map_err(|e| HarnessError::State(e.to_string()))?;
+    let expected = before.map(Entry::to_row).transpose()?;
+    let value = after.to_row()?;
     Ok(crate::state::cas_value(
         &deps.iii,
         SCOPE,
@@ -2689,7 +2706,7 @@ pub async fn purge(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
             if value.is_null() {
                 break;
             }
-            let current: Entry = serde_json::from_value(value.clone())
+            let current = Entry::from_row(value.clone())
                 .map_err(|error| HarnessError::State(format!("ask entry: {error}")))?;
             if current.is_open() || current.state == AskState::Answering {
                 let mut settled = Entry {

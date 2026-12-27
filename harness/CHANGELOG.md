@@ -9,11 +9,11 @@
   arrive as blocks of the message the answer becomes. A harness worker says
   `takes_files: true` in `harness::ask::open` when its agent gets them; without
   it an answer with files is refused and the card stays open.
-  Before going back to an earlier harness, answer or dismiss every open question,
-  not only those with files: the entry says `takes_files`, and that harness can't
-  close a card with a field it doesn't know. A question answered with files is
-  missing from its lists, and its entry stays when the chat is deleted there.
-  Starting this version again puts both right.
+  Before going back to an earlier harness, answer or dismiss every open question
+  of another harness's agent that takes files (`takes_files` on its entry): that
+  harness can't close a card with a field it doesn't know. A question answered
+  with files is missing from its lists, and its entry stays when the chat is
+  deleted there. Starting this version again puts both right.
 - **A question can leave the agent working.** `harness::ask` takes
   `keep_working: true`: the turn goes on, and the answer joins it or starts a
   new one. The entry and the result details carry it. A chat message with a line
