@@ -248,9 +248,59 @@ pub struct Plan {
     #[serde(default = "default_actor")]
     pub by: String,
     pub at: String,
+    /// The sessions that wrote it, each with its last write, the newest last.
+    /// In the file only: who works on what goes by it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
+    pub writers: Vec<PlanWriter>,
     #[serde(flatten)]
     #[schemars(skip)]
     pub extra: Extra,
+}
+
+/// A session's last write of a plan.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanWriter {
+    pub session_id: String,
+    pub by: String,
+    pub at: String,
+}
+
+/// The sessions a plan remembers.
+const MAX_WRITERS: usize = 8;
+
+impl Plan {
+    /// Cleared: it stays in the file for when that was and who did it, and is
+    /// shown nowhere.
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty() && self.doing.is_none()
+    }
+
+    /// As an answer has it.
+    pub fn shown(&self) -> Option<Self> {
+        (!self.is_empty()).then(|| Self {
+            writers: Vec::new(),
+            ..self.clone()
+        })
+    }
+
+    /// Stamp a write of the caller's.
+    pub fn written(&mut self, session_id: Option<String>, by: &str, at: &str) {
+        if let Some(session_id) = &session_id {
+            self.writers
+                .retain(|writer| writer.session_id != *session_id);
+            self.writers.push(PlanWriter {
+                session_id: session_id.clone(),
+                by: by.to_string(),
+                at: at.to_string(),
+            });
+            let old = self.writers.len().saturating_sub(MAX_WRITERS);
+            self.writers.drain(..old);
+        }
+        self.session_id = session_id;
+        self.by = by.to_string();
+        self.at = at.to_string();
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -417,6 +467,11 @@ impl Board {
         Self::default()
     }
 
+    /// A ticket's plan, `None` when it has none or it was cleared.
+    pub fn plan(&self, ticket_id: &str) -> Option<&Plan> {
+        self.plans.get(ticket_id).filter(|plan| !plan.is_empty())
+    }
+
     /// Whether everything the board file holds (the plans are not in it) is what
     /// `other` holds, untouched since one was cloned from the other.
     fn same_rows(&self, other: &Self) -> bool {
@@ -480,7 +535,8 @@ async fn read_stored(file: &Path, config: &KanbanConfig) -> Result<(Board, u32),
 }
 
 /// When a ticket was started and when it was done, by its moves and by what its
-/// columns mean now. A column the board no longer has says nothing.
+/// columns mean now. A column the board no longer has says only that the ticket
+/// was not done there.
 pub(crate) fn worked<'a>(
     ticket: &'a Ticket,
     stages: &Stages,
@@ -490,11 +546,14 @@ pub(crate) fn worked<'a>(
     let (mut started, mut done) = (None, None);
     for entry in entries {
         for change in entry.changes.iter().flatten() {
-            let Some(stage) = (change.field == "status")
+            let Some(status) = (change.field == "status")
                 .then(|| change.to.as_str())
                 .flatten()
-                .and_then(|status| stages.known(status))
             else {
+                continue;
+            };
+            let Some(stage) = stages.known(status) else {
+                done = None;
                 continue;
             };
             if stage.is_started() && started.is_none() {
@@ -789,9 +848,11 @@ impl BoardStore {
         let mut kept = self.load(&config).await?;
         let mut board = kept.board.clone();
         let result = mutate(&mut board, &config)?;
-        if board.plans != kept.board.plans {
-            kept.plans = write_plans(&config.plans_file(), &kept.plans, &board).await?;
-        }
+        let plans = match board.plans == kept.board.plans {
+            true => None,
+            false => Some(next_plans(&config.plans_file(), &kept.plans, &board)?),
+        };
+        // The board first: when it can't be brought to this version, a refused plan is in no file.
         if kept.stored < BOARD_VERSION || !board.same_rows(&kept.board) || !kept.file.exists() {
             if kept.stored < BOARD_VERSION {
                 keep_old_version(&kept.file, kept.stored).await?;
@@ -800,16 +861,22 @@ impl BoardStore {
             kept.stored = BOARD_VERSION;
             kept.board = board;
         }
+        if let Some(content) = plans {
+            kept.plans = KeptPlans {
+                seen: replace(&config.plans_file(), &content).await?,
+                content: Ok(content),
+            };
+        }
         kept.board.plans = kept.plans.plans();
         *self.kept() = Some(kept);
         Ok(result)
     }
 }
 
-/// Write the board's plans over `before`, what the file has. The plan of a
+/// The plans file with the board's plans in the place of `before`, what it has. The plan of a
 /// ticket the board no longer has goes: nothing would show it again. One
 /// that is only marked as deleted keeps its own.
-async fn write_plans(file: &Path, before: &KeptPlans, board: &Board) -> Result<KeptPlans, String> {
+fn next_plans(file: &Path, before: &KeptPlans, board: &Board) -> Result<PlansFile, String> {
     let mut content = before.content.clone().map_err(|error| {
         format!(
             "the plans file {} cannot be read ({error}), so nothing was written over it; ask a person to put it right or move it away, and go on with the ticket without a plan",
@@ -825,11 +892,7 @@ async fn write_plans(file: &Path, before: &KeptPlans, board: &Board) -> Result<K
     {
         content.plans.retain(|id, _| board.tickets.contains_key(id));
     }
-    let seen = replace(file, &content).await?;
-    Ok(KeptPlans {
-        seen,
-        content: Ok(content),
-    })
+    Ok(content)
 }
 
 #[cfg(test)]

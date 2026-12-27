@@ -208,6 +208,40 @@ fn what_it_does_is_what_its_own_plan_says() {
     );
 }
 
+/// The agent wrote the plan; a person or another agent changing it leaves the agent on the ticket.
+#[test]
+fn a_plan_that_another_writes_too_keeps_its_agents_at_work() {
+    let mut board = board(vec![("KAN-1", "todo", vec![])]);
+    let sessions = running(&[("s1", 0), ("s2", 1)]);
+    let mut plan = Plan {
+        doing: Some("Reading the verifier".into()),
+        ..Plan::default()
+    };
+    let mut told_after = |session: Option<&str>, by: &str, minute: u32| {
+        plan.written(session.map(String::from), by, &at(minute));
+        board.plans.insert("id-KAN-1".into(), plan.clone());
+        told(&who_works(&board, &context(), &sessions))
+    };
+    let first = "s1 on KAN-1 as qa: Reading the verifier";
+    assert_eq!(told_after(Some("s1"), "qa", 2), [first]);
+    assert_eq!(told_after(None, "user", 3), [first]);
+    assert_eq!(
+        told_after(Some("s2"), "tech-lead", 4),
+        [
+            "s1 on KAN-1 as qa: -",
+            "s2 on KAN-1 as tech-lead: Reading the verifier"
+        ]
+    );
+    // It remembers the last ones, in the file alone.
+    for n in 0..20 {
+        plan.written(Some(format!("later-{n}")), "qa", &at(5));
+    }
+    let kept: Vec<&str> = plan.writers.iter().map(|w| w.session_id.as_str()).collect();
+    assert_eq!((kept.len(), *kept.last().unwrap()), (8, "later-19"));
+    let answered = serde_json::to_value(plan.shown().unwrap()).unwrap();
+    assert!(answered.get("writers").is_none(), "{answered}");
+}
+
 #[test]
 fn a_write_is_said_in_words() {
     let mut ticket = Ticket::default();

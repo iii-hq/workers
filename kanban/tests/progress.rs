@@ -95,7 +95,7 @@ fn step(title: &str, state: StepState) -> StepInput {
 }
 
 fn plan_of<'a>(board: &'a Board, key: &str) -> Option<&'a iii_kanban::store::Plan> {
-    board.plans.get(&find_ticket(board, key).unwrap().id)
+    board.plan(&find_ticket(board, key).unwrap().id)
 }
 
 fn store(dir: &Path) -> BoardStore {
@@ -282,6 +282,26 @@ fn a_plan_has_an_end_and_long_words_are_cut_to_a_line() {
     assert!(error.contains("KAN-2 was deleted"), "{error}");
 }
 
+/// In the same millisecond the clock says the same twice.
+#[test]
+fn two_writes_of_a_milestone_never_have_one_time() {
+    let mut board = board();
+    let id = board.milestones.keys().next().unwrap().clone();
+    let mut stamps = vec![board.milestones[&id].updated_at.clone()];
+    for name in ["Signed", "Signed and dated"] {
+        let before = board.clone();
+        let stamp = next_at(&board, 0);
+        let fields = MilestoneFields {
+            name: Some(name.into()),
+            ..MilestoneFields::default()
+        };
+        milestones::update(&mut board, &id, None, &fields, None, &stamp).unwrap();
+        assert_eq!(plan_events(&before, &board, &stamp).len(), 1, "{name}");
+        stamps.push(stamp);
+    }
+    assert!(stamps.is_sorted() && stamps[1] != stamps[2], "{stamps:?}");
+}
+
 #[test]
 fn a_ticket_changes_when_its_plan_does() {
     let mut board = board();
@@ -318,6 +338,25 @@ fn a_ticket_changes_when_its_plan_does() {
 
     // The next write is stamped after it, whatever the clock says.
     assert_eq!(next_at(&board, 0), "2026-12-15T14:09:00.001Z");
+    // Clearing it is a write too, told by the same stamp, and the plan is nowhere.
+    let clear = |board: &mut Board, minute: u32| {
+        let cleared = set_plan(board, "KAN-1", Some(&[]), Some(None), "qa", &at(minute));
+        cleared.unwrap().unwrap().1
+    };
+    assert!(clear(&mut board, 10));
+    let since = TicketFilter {
+        updated_since: Some(at(9)),
+        ..TicketFilter::default()
+    };
+    assert_eq!(list_tickets(&board, &since).len(), 1);
+    let ticket = find_ticket(&board, "KAN-1").unwrap();
+    let row = summarize(ticket, board.plans.get(&ticket.id));
+    assert_eq!((row.plan, row.updated_at), (None, at(10)));
+    let view = view_of(&board, &ticket.id, "done", None).unwrap();
+    assert_eq!((view.plan, view.ticket.updated_at), (None, at(10)));
+    assert!(!clear(&mut board, 11), "there is none to clear");
+    assert_eq!(newest_write(&board), at(10));
+
     let bare =
         serde_json::to_value(summarize(find_ticket(&board, "KAN-2").unwrap(), None)).unwrap();
     assert_eq!(bare["plan"], Value::Null);
@@ -520,6 +559,34 @@ async fn the_plan_of_a_ticket_that_is_gone_goes_with_the_next_plan_written() {
         .await
         .unwrap();
     assert_eq!(plans(), [ids[0].clone()]);
+}
+
+/// A call that fails says that nothing was saved, so nothing is.
+#[tokio::test]
+async fn a_plan_is_not_saved_when_the_board_cannot_be() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(dir.path());
+    store
+        .update(|kept, _| {
+            *kept = board();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    // An older board, whose copy can't be kept: something else has the name.
+    let mut old: Value = serde_json::from_str(&read(dir.path(), "board.json")).unwrap();
+    old["version"] = json!(3);
+    std::fs::write(dir.path().join("board.json"), old.to_string()).unwrap();
+    std::fs::create_dir(dir.path().join("board.v3.json.tmp")).unwrap();
+    let write =
+        || store.update(|board, _| set_plan(board, "KAN-1", None, Some(Some("x")), "qa", &at(5)));
+    let error = write().await.unwrap_err();
+    assert!(error.contains("cannot keep a copy"), "{error}");
+    assert!(!dir.path().join("plans.json").exists());
+    assert!(plan_of(&store.read().await.unwrap(), "KAN-1").is_none());
+    std::fs::remove_dir(dir.path().join("board.v3.json.tmp")).unwrap();
+    write().await.unwrap();
+    assert!(plan_of(&store.read().await.unwrap(), "KAN-1").is_some());
 }
 
 /// The board's folder changes while a plan is being written: the plans of
@@ -788,15 +855,21 @@ fn progress_carries_the_summary_and_is_selected_as_any_ticket_event() {
         (json!({ "release_id": "december" }), true),
         (json!({ "project_id": "webhooks V2" }), true),
         (json!({ "project_id": "Search v2" }), false),
-        (json!({ "events": ["ticket.progress"] }), true),
-        (json!({ "events": ["ticket.updated"] }), false),
     ] {
-        assert_eq!(matches_change(&args, event), wanted, "{args}");
+        let mut asked = args.clone();
+        asked["events"] = json!(["ticket.updated", "ticket.progress"]);
+        assert_eq!(matches_change(&asked, event), wanted, "{asked}");
         assert_eq!(
-            wants_change(&args, &call(event)),
+            wants_change(&asked, &call(event)),
             wanted,
-            "{args}, as called"
+            "{asked}, as called"
         );
+        // One that names no events, or others, is not woken by every step.
+        for events in [Value::Null, json!([]), json!(["ticket.updated"])] {
+            asked["events"] = events;
+            assert!(!matches_change(&asked, event), "{asked}");
+            assert!(!wants_change(&asked, &call(event)), "{asked}, as called");
+        }
     }
 }
 
@@ -901,13 +974,17 @@ fn events_without_a_ticket_reach_no_observer_of_one() {
         at: at(5),
         projects: of(PlanKind::Project).projects.clone(),
     };
-    let as_call = |input: Value, projects: &[iii_kanban::board::EntityRef]| Call {
+    let as_call = |input: Value, metadata: Value| Call {
         input,
-        metadata: Some(json!({ "projects": projects })),
+        metadata: Some(metadata),
         ..Call::default()
     };
-    let check = |args: Value, plan: &PlanEvent, expected: bool| {
-        let call = as_call(serde_json::to_value(plan).unwrap(), &plan.projects);
+    let check = |mut args: Value, plan: &PlanEvent, expected: bool| {
+        if args.get("events").is_none() {
+            args["events"] = json!(["plan.updated"]);
+        }
+        let names = json!({ "projects": plan.projects, "releases": plan.releases });
+        let call = as_call(serde_json::to_value(plan).unwrap(), names);
         assert_eq!(matches_plan(&args, plan), expected, "{args} {plan:?}");
         assert_eq!(
             wants_change(&args, &call),
@@ -920,7 +997,7 @@ fn events_without_a_ticket_reach_no_observer_of_one() {
         check(json!({ "ticket_id": "KAN-1" }), event, false);
         check(json!({ "parent_id": "KAN-1" }), event, false);
         check(json!({ "events": ["ticket.moved"] }), event, false);
-        check(json!({ "events": ["plan.updated"] }), event, true);
+        check(json!({ "events": [] }), event, false);
         check(
             json!({ "project_id": "Webhooks v2" }),
             event,
@@ -928,21 +1005,61 @@ fn events_without_a_ticket_reach_no_observer_of_one() {
         );
         check(json!({ "project_id": "Docs site" }), event, false);
     }
-    check(json!({ "release_id": release.id }), release, true);
+    let mut other = after.clone();
+    let fields = ProjectFields {
+        name: Some("Webhooks v3".into()),
+        ..ProjectFields::default()
+    };
+    plan::update_project(&mut other, "Webhooks v2", &fields, &context(), &at(6)).unwrap();
+    let renaming = plan_events(&after, &other, &at(6)).remove(0);
+    for (name, wanted) in [("webhooks v2", true), ("Webhooks v3", true), ("v4", false)] {
+        check(json!({ "project_id": name }), &renaming, wanted);
+    }
+    // By any name it had: an observer keeps the one it was given.
+    let named = |board: &mut Board, before: &Board, name: &str| -> PlanEvent {
+        let fields = ReleaseFields {
+            name: Some(name.into()),
+            ..ReleaseFields::default()
+        };
+        plan::update_release(board, &release.id, &fields, &context(), &at(6)).unwrap();
+        plan_events(before, board, &at(6)).remove(0)
+    };
+    let mut renamed = after.clone();
+    let renaming = named(&mut renamed, &after, "New year");
+    let mut gone = renamed.clone();
+    gone.releases.shift_remove(&release.id);
+    let deletion = plan_events(&renamed, &gone, &at(7)).remove(0);
+    for (event, names) in [
+        (release, &["december"][..]),
+        (&renaming, &["December", "new year"]),
+        (&deletion, &["New year"]),
+    ] {
+        check(json!({ "release_id": release.id }), event, true);
+        for name in ["january", "January", "new year", "New year", "december"] {
+            let wanted = names.iter().any(|known| known.eq_ignore_ascii_case(name));
+            check(json!({ "release_id": name }), event, wanted);
+        }
+    }
     check(
         json!({ "release_id": release.id }),
         of(PlanKind::Milestone),
         false,
     );
+    let asked = json!(["working.updated"]);
     for (args, wanted) in [
-        (json!({}), true),
-        (json!({ "project_id": "webhooks v2" }), true),
-        (json!({ "project_id": "Docs site" }), false),
-        (json!({ "release_id": release.id }), false),
-        (json!({ "ticket_id": "KAN-1" }), false),
-        (json!({ "events": ["working.updated"] }), true),
+        (json!({}), false),
+        (json!({ "project_id": "webhooks v2" }), false),
+        (json!({ "events": asked }), true),
+        (
+            json!({ "events": asked, "project_id": "webhooks v2" }),
+            true,
+        ),
+        (json!({ "events": asked, "project_id": "Docs site" }), false),
+        (json!({ "events": asked, "release_id": release.id }), false),
+        (json!({ "events": asked, "ticket_id": "KAN-1" }), false),
     ] {
-        let call = as_call(serde_json::to_value(&working).unwrap(), &working.projects);
+        let names = json!({ "projects": working.projects });
+        let call = as_call(serde_json::to_value(&working).unwrap(), names);
         assert_eq!(matches_working(&args, &working), wanted, "{args}");
         assert_eq!(wants_change(&args, &call), wanted, "{args}, as called");
     }
