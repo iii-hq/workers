@@ -160,11 +160,9 @@ pub async fn digest(deps: &Deps, req: DigestRequest) -> Result<DigestResponse, H
         .summary(&record.conversation_id)
         .await?;
     let title = conversation.map(|c| c.title).unwrap_or_default();
-    let whole = || source.digest(&title);
     let told = match &req.after {
-        None => whole(),
-        // Gone back to an earlier message: it is told anew.
-        Some(after) => source.note(after).unwrap_or_else(|()| whole()),
+        None => source.digest(&title),
+        Some(after) => source.note(after),
     };
     let (text, position) = match told {
         Some((text, position)) => (Some(text).filter(|text| !text.is_empty()), Some(position)),

@@ -247,6 +247,8 @@ jobs:
       - name: Detect bundled frontends
         id: frontends
         shell: bash
+        env:
+          WORKER: ${{ matrix.worker }}
         run: |
           set -euo pipefail
           roots=(.)
@@ -257,6 +259,8 @@ jobs:
               | sed 's|.*"\.\./||; s|"||' \
               | sort -u
           )
+          # Its end-to-end tests run State, whose build embeds its frontends.
+          if [[ "$WORKER" == home ]]; then roots+=(../state); fi
 
           bundles=()
           for root in "${roots[@]}"; do
@@ -471,8 +475,8 @@ jobs:
       # cron: its saved schedules against an engine and a State that the tests
       # kill themselves. Without both the suite above skips them.
       # approval-gate: its handlers on an engine, which skip the same way.
-      - name: Install pinned iii engine and build State (cron, approval-gate)
-        if: matrix.worker == 'cron' || matrix.worker == 'approval-gate'
+      - name: Install pinned iii engine and build State (cron, home, approval-gate)
+        if: matrix.worker == 'cron' || matrix.worker == 'home' || matrix.worker == 'approval-gate'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           III_RELEASE_TAG: ${{ matrix.worker == 'approval-gate' && 'iii/v0.28.0' || env.III_RELEASE_TAG }}
@@ -507,6 +511,12 @@ jobs:
           set -euo pipefail
           cargo test --locked --all-features --lib --test engine_bootstrap --test integration --test mark_lookup_bench --test seed_config -- --nocapture 2>&1 | tee "$RUNNER_TEMP/engine-tests.log"
           ! grep -q 'skipping:' "$RUNNER_TEMP/engine-tests.log" || { echo "::error::engine tests skipped themselves"; exit 1; }
+
+      - name: End to end (home)
+        if: matrix.worker == 'home'
+        env:
+          III_E2E_REQUIRE: '1'
+        run: cargo test --locked --test e2e
 
       # sandbox-libkrun: --all-features would turn on embed-init and
       # embed-libkrunfw without a built guest init, so it gets its own steps.
@@ -1286,6 +1296,19 @@ jobs:
         # on 4 cores took a script past even the scaled deadline.
         # iii cloud's are in the job below.
         run: pnpm --workspace-concurrency=1 --filter '@iii-workers/*-native-ui' --filter '!@iii-workers/iii-cloud-native-ui' test
+
+      - name: Every widget has its row in the home worker's table
+        # home/src/widgets.json: what a widget answers, the words to find it by
+        # and its settings as one sentence. Without a row a widget works with
+        # what it declares, so a change of another worker is only told the row
+        # to add; one of home's own fails.
+        env:
+          OF_HOME: ${{ contains(fromJSON(needs.discover.outputs.source_changed), 'home') }}
+        run: |
+          pnpm --filter '@iii-workers/*-native-ui' exec node build.mjs
+          warn=()
+          if [[ "$OF_HOME" != true ]]; then warn=(--warn); fi
+          node home/tests/declared.mjs "${warn[@]}"
 
   # iii cloud's screens open every page in every state and room, 12 minutes here: a job of
   # its own, beside the one above, so that no other app waits for them. Same gate and setup.
