@@ -201,6 +201,7 @@ impl Worker {
             s.left = saved.left;
             s.delegated = saved.delegated;
             s.limited = saved.limited;
+            s.hooks_off_told = saved.hooks_off_told;
             s.instructions = saved.instructions;
             s.said = saved.said;
             s.steers = saved
@@ -417,6 +418,7 @@ impl Worker {
                 left: s.left.clone(),
                 delegated: s.delegated,
                 limited: s.limited,
+                hooks_off_told: s.hooks_off_told,
                 instructions: s.instructions.clone(),
                 said: s.said.clone(),
                 steers: s.steers.clone(),

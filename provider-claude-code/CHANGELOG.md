@@ -153,6 +153,9 @@
 
 ### Fixed
 
+- **A project's `disableAllHooks` no longer turns off the hooks iii adds.** When
+  your own Claude Code settings turn hooks off, that stays so, and the
+  conversation says once that iii's hooks don't run there.
 - **A message to a continued conversation is no longer left unsent.** When
   Claude Code had to be continued (after a restart of the computer, say), the
   message could be typed before Claude Code read its input: it stood in the
