@@ -1,0 +1,133 @@
+import { useId } from 'react'
+import { Checkbox } from '@/components/shadcn/checkbox'
+import { Input } from '@/components/shadcn/input'
+import { Label } from '@/components/shadcn/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/shadcn/select'
+import { Textarea } from '@/components/shadcn/textarea'
+import type { ChoicesRequest, Need } from '../types'
+import { ChoicePicker } from './ChoicePicker'
+
+const FROM_CHOICES: Partial<
+  Record<NonNullable<Need['of']>, ChoicesRequest['field']>
+> = { people: 'assignee', labels: 'label', milestone: 'milestone' }
+
+/** One thing an action needs before it can be done. */
+export function ActionField({
+  need: { name, required, values, of },
+  names,
+  value,
+  onChange,
+}: {
+  need: Need
+  /** What the values are called. */
+  names?: { id: string; name: string }[]
+  value: unknown
+  onChange: (value: unknown) => void
+}) {
+  const id = useId()
+  const label = required ? name : `${name} (optional)`
+  const from = of ? FROM_CHOICES[of] : undefined
+
+  if (of === 'boolean')
+    return (
+      <Label htmlFor={id}>
+        <Checkbox
+          id={id}
+          checked={value === true}
+          onCheckedChange={(checked) => onChange(checked)}
+        />
+        {name}
+      </Label>
+    )
+  if (from) {
+    const several = from !== 'milestone'
+    const picked = several ? ((value as string[]) ?? []) : value ? [value] : []
+    return (
+      <div className="flex min-w-0 items-center gap-2 text-sm">
+        <span className="font-medium">{label}</span>
+        <ChoicePicker
+          label={name}
+          field={from}
+          isPicked={(choice) => picked.includes(choice.id)}
+          onPick={(choice) => {
+            const without = picked.filter((one) => one !== choice.id)
+            if (several)
+              onChange(
+                without.length < picked.length
+                  ? without
+                  : [...picked, choice.id],
+              )
+            else onChange(picked.includes(choice.id) ? undefined : choice.id)
+          }}
+        />
+        <span className="min-w-0 truncate text-xs text-ink-faint">
+          {picked.join(', ') || 'None'}
+        </span>
+      </div>
+    )
+  }
+  if (values) {
+    const items = values.map((one) => ({
+      value: one,
+      label: names?.find((entry) => entry.id === one)?.name ?? one,
+    }))
+    return (
+      <div className="space-y-1.5">
+        <Label htmlFor={id}>{label}</Label>
+        <Select
+          items={items}
+          value={(value as string | undefined) ?? null}
+          onValueChange={(next) => onChange(next ?? undefined)}
+        >
+          <SelectTrigger id={id} className="w-full">
+            <SelectValue placeholder="Choose…" />
+          </SelectTrigger>
+          <SelectContent>
+            {items.map((item) => (
+              <SelectItem key={item.value} value={item.value}>
+                {item.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+    )
+  }
+  if (of === 'number')
+    return (
+      <div className="space-y-1.5">
+        <Label htmlFor={id}>{label}</Label>
+        <Input
+          id={id}
+          type="number"
+          required={required}
+          value={(value as number | undefined) ?? ''}
+          onChange={(event) =>
+            onChange(
+              event.target.value ? Number(event.target.value) : undefined,
+            )
+          }
+        />
+      </div>
+    )
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor={id}>{label}</Label>
+      <Textarea
+        id={id}
+        dir="auto"
+        rows={1}
+        required={required}
+        className="min-h-9 max-h-60"
+        value={(value as string | undefined) ?? ''}
+        onChange={(event) => onChange(event.target.value)}
+      />
+    </div>
+  )
+}

@@ -6,6 +6,7 @@ import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { cn } from '@/lib/utils'
 import type { Problem } from '../types'
 import { ChecksList, ChecksPopover } from './ChecksList'
+import { Composer, type ComposerMode } from './Composer'
 import { Conversation, type Order, OrderButton } from './Conversation'
 import { Crumbs } from './Crumbs'
 import { Description } from './Description'
@@ -14,10 +15,11 @@ import { Facts, Ties } from './Facts'
 import { HeaderActions } from './HeaderActions'
 import { HeaderFacts } from './HeaderFacts'
 import { useItemActions } from './item-actions'
+import { MergeNote, useMethod } from './merging'
 import { News, Notices } from './Notices'
 import { Section } from './Section'
 import { TimelineTab } from './TimelineTab'
-import { Title } from './Title'
+import { TitleEditor } from './TitleEditor'
 import { useFoldingHeader } from './use-folding-header'
 
 // It brings the diff library along.
@@ -52,9 +54,11 @@ export function PullRequestDetail({
   const [tab, setTab] = useState<Tab>('summary')
   // A tab that was open keeps its place.
   const [opened, setOpened] = useState<readonly Tab[]>(['summary'])
+  const [composer, setComposer] = useState<ComposerMode | null>(null)
   const [order, setOrder] = useState<Order>('oldest')
   const talk = useEarlierTalk(worker, answer)
   const { folded, facts, onScroll, fold } = useFoldingHeader()
+  const method = useMethod()
   const [frame, narrow] = useContainerNarrow(NARROW)
   const files = item.size?.files
 
@@ -78,11 +82,17 @@ export function PullRequestDetail({
           <div className="flex min-w-0 items-center gap-2 pr-3 pl-4">
             <Crumbs item={item} condensed={folded} />
             <HeaderActions
+              method={method}
               reading={reading}
               onRefresh={onRefresh}
+              onFinishReview={() => {
+                setTab('summary')
+                setComposer('review')
+              }}
               onClose={onClose}
             />
           </div>
+          <MergeNote method={method} />
           <div
             inert={folded}
             className={cn(
@@ -93,7 +103,7 @@ export function PullRequestDetail({
             )}
           >
             <div ref={facts} className="min-h-0 overflow-hidden">
-              <HeaderFacts item={item} title={<Title />} />
+              <HeaderFacts item={item} title={<TitleEditor />} />
               <Notices
                 failed={failed}
                 // The code says itself which conversations are missing.
@@ -185,6 +195,7 @@ export function PullRequestDetail({
             </ErrorBoundary>
           </TabsContent>
         </div>
+        <Composer mode={composer} onChange={setComposer} />
       </div>
     </Tabs>
   )

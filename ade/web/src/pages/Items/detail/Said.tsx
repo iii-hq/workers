@@ -1,11 +1,19 @@
 // From T3 Code (MIT), see ade/NOTICE.
-import { FileCode } from '@iii-workers/icons'
+import { FileCode, Trash2 } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
+import { Button } from '@/components/shadcn/button'
 import { cn } from '@/lib/utils'
+import { Hint } from '../list/hint'
 import { MetaLine, PersonLabel } from '../list/presentation'
 import type { OnLines, Talk, TalkReply } from '../types'
 import { Ago } from './Ago'
+import { findAction } from './allowed-actions'
 import { CommentBody } from './CommentBody'
+import { EditButton } from './EditButton'
+import { useEdit } from './edits'
+import { textField } from './files/actions'
+import { useItemActions } from './item-actions'
+import { TextEditor } from './TextEditor'
 import { placeOf, verdictOf } from './talk-order'
 
 /** Whose it is, and from when. */
@@ -43,6 +51,7 @@ export function Place({ on }: { on: OnLines }) {
   )
 }
 
+/** Its text, with what its own `can` allows: change it, delete it. */
 export function SaidBody({
   entry,
   className,
@@ -50,7 +59,67 @@ export function SaidBody({
   entry: Talk | TalkReply
   className?: string
 }) {
-  return entry.body ? (
-    <CommentBody text={entry.body} className={className} />
-  ) : null
+  const { busy, drafts, run, ask } = useItemActions()
+  const { edit: typed, ...typing } = useEdit(drafts, entry.id)
+  // Saving a cut text would lose its rest; other markup would open raw.
+  const edit =
+    entry.body?.markup === 'markdown' && !entry.body.cut
+      ? findAction(entry.can, 'edit')
+      : undefined
+  const remove = findAction(entry.can, 'delete')
+  const value = entry.body?.value ?? ''
+  if (typed)
+    return (
+      <div className={className}>
+        <TextEditor
+          {...typed}
+          label="Edit the comment"
+          now={entry.body}
+          edit={edit}
+          onChange={typing.write}
+          onCancel={typing.cancel}
+          onSave={(edit, text) =>
+            void run(edit, { [textField(edit)]: text }, entry.id, () =>
+              typing.saved(text),
+            )
+          }
+        />
+      </div>
+    )
+  if (!entry.body && !edit && !remove) return null
+  return (
+    <div className={cn('group flex min-w-0 items-start gap-1', className)}>
+      {entry.body ? (
+        <CommentBody text={entry.body} className="flex-1" />
+      ) : (
+        <span className="flex-1" />
+      )}
+      <EditButton
+        action={edit}
+        label="Edit the comment"
+        onClick={() => typing.begin(value)}
+      />
+      {remove ? (
+        <span className="shrink-0 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100 motion-reduce:transition-none">
+          <Hint label={remove.blocked?.why ?? 'Delete the comment'}>
+            <Button
+              size="icon-xs"
+              variant="quiet"
+              aria-label="Delete the comment"
+              aria-disabled={remove.blocked ? true : undefined}
+              aria-description={remove.blocked?.why}
+              disabled={!!busy}
+              onClick={
+                remove.blocked
+                  ? undefined
+                  : () => ask({ action: remove, filled: {}, about: entry.id })
+              }
+            >
+              <Trash2 />
+            </Button>
+          </Hint>
+        </span>
+      ) : null}
+    </div>
+  )
 }
