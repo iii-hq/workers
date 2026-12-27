@@ -1,5 +1,5 @@
 {
-  "description": "Resolve a review thread on the code of a pull request, or open it again. With auto-merge on, an open thread can be the last thing it waits for: GitHub merges it when that is resolved.",
+  "description": "Resolve a review thread on the code of a pull request, or open it again. Reply in it first (github::pr::reply), and leave a person's thread open unless they agreed. With auto-merge on, an open thread can be the last thing it waits for: GitHub merges it when that is resolved.",
   "function_id": "github::pr::resolve",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
