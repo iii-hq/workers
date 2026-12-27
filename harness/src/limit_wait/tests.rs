@@ -143,7 +143,13 @@ async fn a_stop_that_comes_while_the_turn_ends_at_the_limit_counts() {
             .await
             .unwrap()
     });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let waits = async {
+        while !stack.deps.locks.wanted("s1") {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let waits = tokio::time::timeout(Duration::from_secs(10), waits).await;
+    waits.expect("the stop waits for the turn's end");
     let resets_at_ms = u64::try_from(AgentMessage::now_ms() + HOUR).ok();
     let end = TurnEnd {
         status: TurnStatus::Failed,

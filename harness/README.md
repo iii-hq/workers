@@ -2122,21 +2122,22 @@ refusals in a row. A turn that wrote something and ran 15 minutes or more
 before it met the limit is no refusal: that limit is a new one, and the setting
 decides again whether the chat waits for it, unless the person asked for that
 while a turn they had started themselves before the reset ran (`carry-on`; with
-no reset ahead it answers `limit_is_back`). Their `dont-wait` or `harness::stop`
-holds until the wait is gone or they ask again. A person's own try
-(`harness::retry`, a message) starts at once and uses up no `step`: refused, a
-waiting chat waits on, and one that did not wait does not start to.
+no reset ahead it answers `limit_is_back`). Their `dont-wait` or
+`harness::stop` holds until the wait is gone or they ask again. A person's own
+try (`harness::retry`, a message) starts at once and uses up no `step`:
+refused, a waiting chat waits on, and one that did not wait does not start to.
 A turn the harness started that never left the machine (the router, the queue,
 the worker that holds the accounts or the one of another harness is away) is no
 try: it looks again every minute. One that wrote something and then failed is a
-failure of its own, and ends the wait. One that wrote nothing and failed for a
-passing reason (no connection, a busy provider, another harness's agent that
-says so) may have reached the provider, and an expired sign-in can look the
-same: that uses up a `step`, and after the last one the failure stands. The
-harness also looks again every minute, and starts nothing, while the chat is
-archived or a question, a permission or a held call is open. A chat stops
-waiting when it would go on with another account by then, picked for the chat,
-its project or as the default.
+failure of its own, and ends the wait; so does one that may have, where the
+conversation can't be read. One that wrote nothing and failed for a passing
+reason (no connection, a busy provider, another harness's agent that says so)
+may have reached the provider, and an expired sign-in can look the same: that
+uses up a `step`, and after the last one the failure stands. The harness also
+looks again every minute, and starts nothing, while the chat is archived or a
+question, a permission or a held call is open. A chat stops waiting when it
+would go on with another account by then, picked for the chat, its project or
+as the default.
 
 The queue waits along. While the chat waits, its queued messages keep their
 place, held for the `limit`, and none starts into it; nor does what no person

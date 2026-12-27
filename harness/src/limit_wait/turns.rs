@@ -69,6 +69,7 @@ pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) -> bool {
         record.abort || record.stopped_at.is_some() || deps.cancels.is_fired(&record.turn_id);
     let how = how(record.status, stopped, record.failure.as_ref(), false);
     let concerns = matches!(how, How::Limit(_)) || deps.limit_waits.has(&record.session_id);
+    let first_request = record.step == 0 && record.transient_resumes_total == 0;
     let waits = settle(
         deps,
         Ended {
@@ -80,6 +81,7 @@ pub(crate) async fn turn_ended(deps: &Deps, record: &TurnRecord) -> bool {
             account: record.account.as_ref().map(|account| account.id.clone()),
             can_carry_on: concerns && !consults(deps, &record.session_id).await,
             worked: false,
+            untouched: how == How::Unreached && first_request,
             how,
         },
         record.created_at,
@@ -147,6 +149,7 @@ pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord, noti
             account: record.account.as_ref().map(|account| account.id.clone()),
             can_carry_on: record.retry,
             worked: false,
+            untouched: how == How::Unreached,
             how,
         },
         record.started_at,
@@ -215,18 +218,21 @@ async fn tried_by_harness(deps: &Deps, session_id: &str) -> bool {
 
 /// Whether the turn, started at `since`, wrote anything. Then it got through,
 /// and its failure is one of its own, however passing: run again and again, it
-/// would do its work again and again. With no way to read the conversation, no
-/// turn gets as far as the provider, so then it did not.
-async fn wrote(deps: &Deps, ended: &Ended, since: i64) -> bool {
+/// would do its work again and again. `None` when the conversation can't be
+/// read: nobody can tell.
+async fn wrote(deps: &Deps, ended: &Ended, since: i64) -> Option<bool> {
+    if ended.untouched {
+        return Some(false);
+    }
     let session = deps.session().await;
     let entries = match session.messages(&ended.session_id, false).await {
         Ok(entries) => entries,
         Err(error) => {
             tracing::warn!(session_id = %ended.session_id, %error, "could not read what a turn at a usage limit wrote");
-            return false;
+            return None;
         }
     };
-    entries.iter().rev().any(|entry| {
+    Some(entries.iter().rev().any(|entry| {
         let origin = entry.origin.as_ref();
         let own = origin.is_some_and(|origin| origin["turn_id"] == ended.turn_id.as_str());
         match &entry.message {
@@ -235,7 +241,7 @@ async fn wrote(deps: &Deps, ended: &Ended, since: i64) -> bool {
             }
             _ => false,
         }
-    })
+    }))
 }
 
 /// `since` and `until`: when the turn started and ended, which can be long ago
@@ -251,12 +257,12 @@ async fn settle(deps: &Deps, mut ended: Ended, since: i64, until: i64, got_throu
     let known = deps.limit_waits.has(&session_id);
     let long = known && until - since >= decide::WORKED_MS;
     let met_again = matches!(ended.how, How::Limit(_)) && long;
-    if (passing || met_again) && wrote(deps, &ended, since).await {
-        if passing {
-            ended.how = How::Over;
-        } else {
-            ended.worked = true;
-        }
+    // Unknown never starts the chat again: a passing failure is the end then, and a
+    // limit met again counts as refused.
+    if passing && wrote(deps, &ended, since).await != Some(false) {
+        ended.how = How::Over;
+    } else if met_again && wrote(deps, &ended, since).await == Some(true) {
+        ended.worked = true;
     }
     let carry_on = deps.cfg().await.limits.carry_on;
     let mut waited = false;
