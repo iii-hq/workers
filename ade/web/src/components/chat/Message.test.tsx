@@ -209,7 +209,9 @@ describe('the link to a message', () => {
   // Prevents: "Copy message" on the keyboard, which presses the row's `copy`,
   // putting the link on the clipboard.
   it('is another action than the copy of the message', () => {
-    const copies = labels(sent).match(/<button[^>]*data-message-action="copy"[^>]*>/g)
+    const copies = labels(sent).match(
+      /<button[^>]*data-message-action="copy"[^>]*>/g,
+    )
     expect(copies).toEqual([
       expect.stringContaining('aria-label="copy message"'),
     ])
