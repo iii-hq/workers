@@ -641,7 +641,10 @@ export function App({
         openWorkspaceScreen(chatSessionScreen(conversationId))
       }}
     >
-      <WindowTitle tab={workspace.activeTab} />
+      <WindowTitle
+        screens={view === 'configuration' ? [] : workspace.activeTab.screens}
+        shown={mobilePanelIndex}
+      />
       <Sheet>
         <WorkspaceHeader
           workspace={workspace}

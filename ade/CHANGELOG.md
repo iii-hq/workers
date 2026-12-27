@@ -4,8 +4,8 @@
 
 ### Changed
 
-- **The browser's tab says which chat is open.** Its name stands first, then "iii ADE", so tabs, the
-  history and the list of windows can be told apart. Without a chat on screen, or before it has a
+- **The browser's tab says which chat is open.** Its name stands first, then "iii ADE", so tabs and
+  the list of windows can be told apart. Without a chat on screen, or before it has a
   name, it is "iii ADE" as before.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
