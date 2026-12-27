@@ -384,6 +384,33 @@ async fn a_set_auto_allow_does_not_read_the_chats_mode() {
 }
 
 #[tokio::test]
+async fn a_request_too_long_to_read_whole_is_declined_and_says_why() {
+    for (padding, shown) in [(19_000, true), (20_000, false)] {
+        let command = format!("echo {}; rm -rf x; echo", "x".repeat(padding));
+        let mut request = permission(allow_reject());
+        request["toolCall"]["title"] = json!(command);
+        let script = json!({"prompts": [{"permission": request}]});
+        let s = boot_following(script, mode("manual")).await;
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        if shown {
+            carded(&s).await;
+            let question = &calls_to(&s, OPEN)[0]["request"]["questions"][0]["question"];
+            assert_eq!(question, &json!(command));
+            continue;
+        }
+        assert_eq!(permission_answer(&s).await, selected("reject"));
+        assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+        assert!(calls_to(&s, OPEN).is_empty());
+        let notice = entry(&s, "e_t1_declined_1").expect("a notice");
+        let message = notice["custom"]["data"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("too long for a card") && message.len() < 1_500,
+            "{message}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_mode_picked_in_a_chat_on_full_still_shows_the_card() {
     let s = boot_following(asks(allow_reject()), mode("full")).await;
     pick_mode(&s, "s1").await;
