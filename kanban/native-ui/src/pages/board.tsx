@@ -25,6 +25,7 @@ import {
   Row,
   Show,
   Spinner,
+  StatusDot,
   Text,
 } from '@iii-dev/native-ui'
 import { answerCard, newTicket, openTicket, ticketMenu } from '../actions'
@@ -352,7 +353,7 @@ function CardFoot(props: { row: Bound<TicketRow> }) {
         <Swatch block={r.square} label="" size={8} visible={r.hasProject} />
         <Text role="small" tone="muted" maxLines={1} weight={1} text={r.project} visible={r.hasProject} />
       </Row>
-      <Icon name="circle" size={8} tone="accent" a11yLabel="Changed since you were here" visible={r.changed} />
+      <StatusDot tone="ink" size={7} a11yLabel="Changed since you were here" visible={r.changed} />
       <Text role="small" tone="muted" text={r.subs} a11yLabel="Subtasks done" visible={r.hasSubs} />
       <Priority row={r} />
       <Face row={r} size={22} />
