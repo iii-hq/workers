@@ -11,9 +11,9 @@
 use crate::types::{AgentMessage, Role};
 
 /// One conversation turn: starts at a user message, ends right before
-/// the next turn (exclusive). User messages in a row are one turn: what a
-/// hook or the harness tells the model beside a question stands right after
-/// it, in the user role, and is no question of its own.
+/// the next turn (exclusive). User messages that were answered together are
+/// one turn: what a hook or the harness tells the model beside a question
+/// stands right after it, in the user role, and is no question of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Turn {
     pub start: usize,
@@ -34,8 +34,7 @@ pub struct Selection {
 pub fn turns(messages: &[AgentMessage]) -> Vec<Turn> {
     let mut result: Vec<Turn> = Vec::new();
     for (i, m) in messages.iter().enumerate() {
-        let goes_on = i > 0 && is_question(&messages[i - 1]);
-        if m.role() == Role::User && !(goes_on && is_question(m)) {
+        if m.role() == Role::User && !answered_with_the_one_before(messages, i) {
             result.push(Turn {
                 start: i,
                 end: messages.len(),
@@ -46,6 +45,17 @@ pub fn turns(messages: &[AgentMessage]) -> Vec<Turn> {
         result[i].end = result[i + 1].start;
     }
     result
+}
+
+/// Whether user message `i` follows another one and an answer follows both.
+fn answered_with_the_one_before(messages: &[AgentMessage], i: usize) -> bool {
+    i > 0
+        && is_question(&messages[i - 1])
+        && is_question(&messages[i])
+        && messages[i + 1..]
+            .iter()
+            .find(|m| !is_question(m))
+            .is_some_and(|m| m.role() == Role::Assistant)
 }
 
 /// A user message that isn't there to carry a function's result.
@@ -321,6 +331,11 @@ mod tests {
             result("c2", 40_000, 6),
         ];
         assert_eq!(select_est(&messages, 100, 2).tail_start_index, Some(4));
+
+        // Nobody answered these: a chat stuck on a message that was too long
+        // can still be compacted.
+        let messages = vec![user("far too long", 1), user("again", 2), user("hello?", 3)];
+        assert_eq!(turns(&messages).len(), 3);
     }
 
     #[test]
