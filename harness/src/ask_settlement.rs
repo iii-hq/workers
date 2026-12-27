@@ -73,13 +73,18 @@ pub async fn list(deps: &Deps, session_id: &str) -> Result<Vec<AskSettlement>, H
 }
 
 /// Record a settlement and return the session's list after it. Under the
-/// session lock: two cards settling at once must not lose one another.
+/// session lock: two cards settling at once must not lose one another. The
+/// first answer to a card without an entry is reserved under it too, so a
+/// dismissal that comes after that is refused instead of acknowledged.
 pub async fn settle(
     deps: &Deps,
     session_id: &str,
     next: AskSettlement,
 ) -> Result<Vec<AskSettlement>, HarnessError> {
     let _guard = deps.locks.guard(session_id).await;
+    if next.outcome == AskOutcome::Dismissed {
+        crate::ask_store::check_not_answered(deps, session_id, &next.question_id).await?;
+    }
     let settlements = with_settlement(list(deps, session_id).await?, next);
     let cfg = deps.cfg().await;
     let value = serde_json::to_value(&settlements)

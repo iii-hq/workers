@@ -567,6 +567,11 @@ describe('durable asks', () => {
       { header: 'Approach', skipped: true },
     ])
     expect(structuredAnswers(viewOf(APPROACH), [{ picked: [] }])).toBeNull()
+    // Trimmed as the harness trims it: its copy has to read the same.
+    const typed = (other: string) => structuredAnswers(viewOf(APPROACH), [{ picked: [], other }])?.[0].other
+    expect(typed('\u0085 Pear\u3000\n')).toBe('Pear')
+    expect(typed('\ufeffPear')).toBe('\ufeffPear')
+    expect(typed('\u0085')).toBeUndefined()
   })
 
   it('offers dismissal only for scope, routine and run health', () => {

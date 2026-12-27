@@ -239,6 +239,16 @@ export interface AskAnswer {
   skipped?: boolean
 }
 
+/**
+ * Trims what Rust's `trim` does. JavaScript's own keeps U+0085 and takes U+FEFF,
+ * so a delivered answer read as another one than the page had sent.
+ */
+function trimAsHarness(text: string): string {
+  return text.replace(ENDS, '')
+}
+const SPACE = '[\\t-\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]+'
+const ENDS = new RegExp(`^${SPACE}|${SPACE}$`, 'g')
+
 /** The answers as `harness::ask::answer` takes them: option order, trimmed free text. */
 export function structuredAnswers(view: AskView, selections: readonly AskSelection[]): AskAnswer[] | null {
   if (view.questions.length === 0) return null
@@ -251,7 +261,7 @@ export function structuredAnswers(view: AskView, selections: readonly AskSelecti
       answers.push({ header, skipped: true })
       continue
     }
-    const other = question.freeText === false ? '' : (selection.other?.trim() ?? '')
+    const other = question.freeText === false ? '' : trimAsHarness(selection.other ?? '')
     const picked = question.options.map((option) => option.label).filter((label) => selection.picked.includes(label))
     if (!other && picked.length === 0) return null
     answers.push(

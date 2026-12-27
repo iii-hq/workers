@@ -119,6 +119,12 @@
 
 ### Fixed
 
+- **An old message closes only the card that must have sent it.** A question from
+  before entries were kept can be answered by a message that names no card. Where
+  another card could have sent it as well, the question stays open now, instead
+  of its answer being refused and lost. `harness::ask::settle` refuses to record a
+  dismissal once the question's answer is given or on its way (`already answered
+  by …`).
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one
