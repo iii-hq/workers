@@ -104,7 +104,13 @@ describe('a stored device', () => {
     expect(sentFromText({ device: { form: 'phone' }, app: 'iii Mobile' })).toBe(
       'phone · iii Mobile',
     )
-    for (const nothing of [undefined, null, 'mac', {}, { device: { name: '' } }])
+    for (const nothing of [
+      undefined,
+      null,
+      'mac',
+      {},
+      { device: { name: '' } },
+    ])
       expect(parseSentFrom(nothing)).toBeUndefined()
   })
 })

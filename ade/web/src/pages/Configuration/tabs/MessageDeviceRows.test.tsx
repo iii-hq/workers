@@ -43,7 +43,10 @@ async function flush() {
 
 async function render(settings: Record<string, unknown>) {
   setChatCapabilitiesForTests({ chatSettings: true })
-  seedChatSettingsForTests({ descriptions: { agent_writes: true }, ...settings })
+  seedChatSettingsForTests({
+    descriptions: { agent_writes: true },
+    ...settings,
+  })
   const host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
