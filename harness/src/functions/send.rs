@@ -947,8 +947,11 @@ async fn start_with_delivery_lock(
     let voice = req
         .options
         .as_ref()
-        .and_then(|o| o.voice.clone())
-        .filter(|_| side_chat.is_some());
+        .and_then(|o| o.voice.as_ref())
+        .and_then(|voice| match &side_chat {
+            Some(_) => Some(voice.clone()),
+            None => voice.outside_side_chats(),
+        });
     if voice.as_ref().is_some_and(|voice| voice.settles) && req.idempotency_key.is_none() {
         return Err(HarnessError::InvalidRequest(
             "options.voice.settles needs an idempotency_key: settling names the message".into(),

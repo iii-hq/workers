@@ -462,6 +462,9 @@ pub struct Sess {
     pub delegated: bool,
     /// The harness holds its iii calls to limits (`limited.rs`).
     pub limited: bool,
+    /// What was said aloud in it and Claude Code has not read, for the hook of
+    /// its next prompt ([`crate::cli::turns::keep_said`]).
+    pub said: Option<String>,
     /// What its client tells Claude Code about it, after the iii note in the
     /// system prompt (chat-harnesses Part 9, H47). Claude Code keeps the
     /// system prompt of the conversation's first request until it compacts
@@ -657,6 +660,7 @@ impl Sess {
             delegated: false,
             limited: false,
             instructions: None,
+            said: None,
             parent: None,
             agent_id: None,
             file: None,
@@ -800,6 +804,8 @@ pub struct SavedSession {
     pub limited: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
     /// Messages sent into the turn that Claude Code had not shown yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steers: Vec<Steer>,

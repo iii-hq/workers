@@ -767,6 +767,7 @@ async fn generate_step(
                 record.parent.as_ref(),
                 record.display_parent_session_id.as_deref(),
                 record.message_preview.as_deref(),
+                None,
                 record.depth,
                 record.account.as_ref(),
             )

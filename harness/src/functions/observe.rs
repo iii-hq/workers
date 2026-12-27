@@ -618,6 +618,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // permissions.
         || is_foreign_harness_control(function_id)
         || function_id == crate::functions::ext_turn::REPORT_ID
+        // It writes in a conversation as the person.
+        || function_id == crate::side_chat::consult::talk::SAID_ID
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
         || function_id == crate::functions::agent_named::ID
         // Only the worker an answer went to reports its relay; and the
@@ -650,6 +652,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             crate::handoff::HANDOFF_PREFIX,
             // An import with `continue_in`, and an attach, make the ADE call `<ns>::harness::adopt` one hop later.
             "ade::conversations::",
+            // A call that is charged by the minute, and the person's yes to it.
+            "voice::talk::",
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))
@@ -3585,6 +3589,9 @@ pub(crate) mod tests {
             "claude::harness::adopt",
             "acp-x::harness::sessions",
             "session::set-harness",
+            "voice::talk::options",
+            "voice::talk::start",
+            "voice::talk::push",
             "approval::let-through",
             "approval::set-mode",
         ] {

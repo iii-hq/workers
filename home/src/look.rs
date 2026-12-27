@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::catalog::Catalog;
 use crate::model::{Board, Item, View};
 use crate::presence::Looking;
-use crate::words::line;
+use crate::words::{line, unquoted};
 
 /// Bytes in the whole text.
 const MAX_TEXT: usize = 6 * 1024;
@@ -22,14 +22,40 @@ const MAX_NAME: usize = 64;
 /// Characters of a widget's kind.
 const MAX_KIND: usize = 128;
 
-/// What `home::look` says of `view`, or that Home is empty.
-pub fn text(board: &Board, view: Option<&View>, looking: &[Looking], catalog: &Catalog) -> String {
-    let mut text = Text::default();
+/// What `home::look` says of `view`, or that Home is empty, and `now` at the
+/// end: a board of any size leaves room for it.
+pub fn text(
+    board: &Board,
+    view: Option<&View>,
+    looking: &[Looking],
+    catalog: &Catalog,
+    now: &str,
+) -> String {
+    let mut text = Text {
+        said: String::new(),
+        most: MAX_TEXT.saturating_sub(now.len()),
+        full: false,
+    };
+    describe(&mut text, board, view, looking, catalog);
+    if !now.is_empty() {
+        text.said += "\n";
+        text.said += now;
+    }
+    text.said
+}
+
+fn describe(
+    text: &mut Text,
+    board: &Board,
+    view: Option<&View>,
+    looking: &[Looking],
+    catalog: &Catalog,
+) {
     text.part([format!("Home, revision {}.", board.rev)]);
     text.part(who(board, looking));
     let Some(view) = view else {
         text.part(["It has no views yet: add one with add_view.".to_string()]);
-        return text.said;
+        return;
     };
     text.part(views(board, view));
     text.part(
@@ -47,14 +73,13 @@ pub fn text(board: &Board, view: Option<&View>, looking: &[Looking], catalog: &C
                 .map(|(at, item)| format!("{}. {}", at + 1, widget(item, catalog))),
         ),
     );
-    text.said
 }
 
-/// Paragraphs, up to [`MAX_TEXT`]: the first that does not fit says how many
-/// of its lines are left, and is the last.
-#[derive(Default)]
+/// Paragraphs, up to `most` bytes: the first that does not fit says how many of
+/// its lines are left, and is the last.
 struct Text {
     said: String,
+    most: usize,
     full: bool,
 }
 
@@ -68,7 +93,7 @@ impl Text {
             self.said += "\n";
         }
         for (at, line) in lines.iter().enumerate() {
-            if self.said.len() + line.len() + LEFT > MAX_TEXT {
+            if self.said.len() + line.len() + LEFT > self.most {
                 let left = lines.len() - at;
                 self.full = true;
                 self.said +=
@@ -137,7 +162,7 @@ fn views(board: &Board, open: &View) -> Vec<String> {
 }
 
 fn widget(item: &Item, catalog: &Catalog) -> String {
-    let kind = line(&item.kind, MAX_KIND);
+    let kind = unquoted(&item.kind, MAX_KIND);
     let what = match catalog.title(&item.kind) {
         Some(title) => format!("{} ({kind})", name(&title)),
         None => format!("{kind} (its worker is not here now)"),
@@ -160,13 +185,13 @@ fn widget(item: &Item, catalog: &Catalog) -> String {
 }
 
 fn name(text: &str) -> String {
-    line(text, MAX_NAME)
+    unquoted(text, MAX_NAME)
 }
 
 fn plain(value: &Value) -> String {
     match value {
         Value::String(text) if text.is_empty() => "\"\"".to_string(),
-        Value::String(text) => text.clone(),
+        Value::String(text) => text.replace('"', "’"),
         Value::Array(all) => all.iter().map(plain).collect::<Vec<_>>().join(", "),
         other => other.to_string(),
     }
