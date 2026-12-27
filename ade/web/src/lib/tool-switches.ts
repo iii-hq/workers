@@ -246,12 +246,14 @@ export function choiceOf(
   return on === undefined ? 'inherit' : on ? 'on' : 'off'
 }
 
-/** The names a draft changes: in the project, and in general for `only`. */
-export function draftPatches(
-  draft: ToolDraft,
-  stored: ToolSwitches,
-  general: ToolSwitches,
-): { project?: ToolsPatch; general?: ToolsPatch } {
+/**
+ * What a draft writes: in the project, and in general for `only`. Every chosen
+ * name goes, also one that looks unchanged: another window may have switched it.
+ */
+export function draftPatches(draft: ToolDraft): {
+  project?: ToolsPatch
+  general?: ToolsPatch
+} {
   const patches: { project?: ToolsPatch; general?: ToolsPatch } = {}
   const put = (
     level: 'project' | 'general',
@@ -263,13 +265,8 @@ export function draftPatches(
     patches[level] = { ...patch, [kind]: { ...patch[kind], [name]: on } }
   }
   for (const { kind, name, choice } of Object.values(draft)) {
-    const on = choice === 'inherit' ? null : choice !== 'off'
-    if (on !== (switchOf(stored, kind, name) ?? null)) {
-      put('project', kind, name, on)
-    }
-    if (choice === 'only' && switchOf(general, kind, name) !== false) {
-      put('general', kind, name, false)
-    }
+    put('project', kind, name, choice === 'inherit' ? null : choice !== 'off')
+    if (choice === 'only') put('general', kind, name, false)
   }
   return patches
 }
@@ -317,8 +314,8 @@ export function projectToolsText(
   }
   const [skills, servers] = [own('skills'), own('servers')]
   if (skills + servers === 0) return 'Same as everywhere.'
-  const verb = skills + servers === 1 ? 'differs' : 'differ'
-  return `${countText(skills, servers)} ${verb} here.`
+  const have = skills + servers === 1 ? 'has its' : 'have their'
+  return `${countText(skills, servers)} ${have} own switch here.`
 }
 
 /** A choice's label; `general` is undefined while the settings aren't read. */
@@ -343,10 +340,16 @@ export function toolChoiceLabel(
 export const ONLY_HERE_HINT =
   'Saving switches it off in every other project and in chats without one. A project that says “On here” keeps it.'
 
-/** The project was saved, the general "off" of `patch` was not. */
-export function stillOnText(patch: ToolsPatch, why: string): string {
+/**
+ * The project was saved, the general "off" of `patch` was not. `why` is null
+ * when no answer came in time: then it may be off after all.
+ */
+export function stillOnText(patch: ToolsPatch, why: string | null): string {
   const names = Object.values(patch).flatMap((kind) => Object.keys(kind))
   const list = new Intl.ListFormat('en').format(names.map((n) => `“${n}”`))
+  if (why === null) {
+    return `The project is saved. It isn't certain that ${list} ${names.length === 1 ? 'is' : 'are'} off everywhere else.`
+  }
   return `The project is saved. Still on everywhere: ${list}. ${why}`
 }
 

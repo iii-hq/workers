@@ -40,7 +40,7 @@ import {
   updateProject,
 } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
-import { errText } from '@/lib/errors'
+import { errText, isCallTimeout } from '@/lib/errors'
 import {
   type ProjectSkipPermissions,
   parseProjectSkipPermissions,
@@ -244,6 +244,17 @@ export function ProjectDialog({
   const nameRef = useRef<HTMLInputElement>(null)
   const ids = useId()
 
+  // A save's answer belongs to the opening it was sent from: closed or opened
+  // anew, the dialog shows something else by then.
+  const opening = useRef(0)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: counts each opening and closing
+  useEffect(
+    () => () => {
+      opening.current += 1
+    },
+    [open],
+  )
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: seeded once per open
   useEffect(() => {
     if (!open) return
@@ -367,7 +378,9 @@ export function ProjectDialog({
         autocompact = { mode: autocompactMode }
       }
     }
-    const tools = draftPatches(toolDraft, storedTools, chatSettings.tools)
+    const tools = draftPatches(toolDraft)
+    const sentFrom = opening.current
+    const stillHere = () => opening.current === sentFrom
     setSaving(true)
     try {
       const trimmed = name.trim()
@@ -421,20 +434,24 @@ export function ProjectDialog({
         try {
           await chatSettings.setTools(tools.general)
         } catch (err) {
-          const why = parseProjectError(err)?.message ?? errText(err)
+          if (!stillHere()) return
+          const why = isCallTimeout(err)
+            ? null
+            : (parseProjectError(err)?.message ?? errText(err))
           setSaved(result.project)
           setErrors({ stillOn: stillOnText(tools.general, why) })
           return
         }
       }
-      onOpenChange(false)
+      if (stillHere()) onOpenChange(false)
     } catch (err) {
+      if (!stillHere()) return
       const shown = describeProjectError(err, { name, folders: added })
       setErrors({ [shown.field]: shown.message })
       if (shown.field === 'name') nameRef.current?.focus()
       if (shown.field === 'autocompact') autocompactFieldRef.current?.focus()
     } finally {
-      setSaving(false)
+      if (stillHere()) setSaving(false)
     }
   }
 
@@ -693,6 +710,8 @@ export function ProjectDialog({
                 }))
               }}
               general={chatSettings.loaded ? chatSettings.tools : undefined}
+              generalFailed={chatSettings.failed}
+              onRetryGeneral={chatSettings.retry}
               error={errors.tools}
               stillOn={errors.stillOn}
               saving={saving}

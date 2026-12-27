@@ -178,6 +178,9 @@ function ToolRowItem({
   error?: string
 }) {
   const place = placesLine(row)
+  // Stays once it was there, so a screen reader hears it change.
+  const [hinted, setHinted] = useState(false)
+  if (hint && !hinted) setHinted(true)
   return (
     <li
       data-tool-row={row.key}
@@ -208,10 +211,11 @@ function ToolRowItem({
         {row.note ? (
           <p className="text-xs leading-5 text-ink-faint">{row.note}</p>
         ) : null}
-        {/* Always there, so a screen reader hears it when it fills. */}
-        <p role="status" className="text-xs leading-5 text-ink">
-          {hint}
-        </p>
+        {hint || hinted ? (
+          <p role="status" className="text-xs leading-5 text-ink">
+            {hint}
+          </p>
+        ) : null}
         {error ? (
           <p role="alert" className="text-xs text-alert">
             {error}

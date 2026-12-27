@@ -109,14 +109,16 @@ async function flush() {
   })
 }
 
-async function render(project: ChatProject | null = web) {
-  host = document.body.appendChild(document.createElement('div'))
-  root = createRoot(host)
+async function render(project: ChatProject | null = web, open = true) {
+  if (!root) {
+    host = document.body.appendChild(document.createElement('div'))
+    root = createRoot(host)
+  }
   act(() =>
     root?.render(
       <TooltipProvider delay={0}>
         <ProjectDialog
-          open
+          open={open}
           onOpenChange={onOpenChange}
           project={project}
           projects={project ? [project] : []}
@@ -140,9 +142,7 @@ const press = async (text: string) => {
   await flush()
 }
 const dropdown = (name: string) =>
-  document.querySelector<HTMLSelectElement>(
-    `select[aria-label="${name} in this project"]`,
-  )
+  document.querySelector<HTMLSelectElement>(`select[aria-label^="${name}, "]`)
 const labels = (name: string) =>
   [...(dropdown(name)?.options ?? [])].map((o) => o.textContent)
 const choose = (name: string, choice: string) => {
@@ -152,6 +152,31 @@ const choose = (name: string, choice: string) => {
     select.value = choice
     select.dispatchEvent(new Event('change', { bubbles: true }))
   })
+}
+const typeName = (text: string) => {
+  const input = document.querySelector<HTMLInputElement>(
+    'input[name="project-name"]',
+  )
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set?.call(input, text)
+    input?.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+/** The function's answer, held back until the test gives it. */
+const hold = (fn: string) => {
+  const held = {
+    resolve: (_: unknown) => {},
+    reject: (_: unknown) => {},
+  }
+  engine.answers[fn] = () =>
+    new Promise((resolve, reject) => {
+      held.resolve = resolve
+      held.reject = reject
+    })
+  return held
 }
 const sent = (...fns: string[]) =>
   engine.calls.filter(([fn]) => fns.includes(fn))
@@ -197,7 +222,7 @@ describe("the project's skills and servers", () => {
 
   it('says how many differ, and shows those first', async () => {
     await render()
-    expect(section()?.textContent).toContain('1 skill differs here.')
+    expect(section()?.textContent).toContain('1 skill has its own switch here.')
     // Closed, nothing is read.
     expect(sent('directory::skills::list')).toEqual([])
     await press('Show')
@@ -227,21 +252,26 @@ describe("the project's skills and servers", () => {
     ])
   })
 
-  it('sends only the names that changed', async () => {
+  it('sends the names that were chosen, whatever was stored', async () => {
     await render()
     await press('Show')
     choose('zebra', 'inherit')
     choose('linear', 'off')
     choose('alpha', 'off')
     choose('alpha', 'inherit')
-    expect(section()?.textContent).toContain('1 MCP server differs here.')
+    expect(section()?.textContent).toContain(
+      '1 MCP server has its own switch here.',
+    )
     await press('Save')
     expect(sent(UPDATE, SET)).toEqual([
       [
         UPDATE,
         {
           id: 'prj_web',
-          tools: { skills: { zebra: null }, servers: { linear: false } },
+          tools: {
+            skills: { zebra: null, alpha: null },
+            servers: { linear: false },
+          },
         },
       ],
     ])
@@ -275,16 +305,7 @@ describe("the project's skills and servers", () => {
       throw new Error('The disk is full')
     }
     await render(null)
-    const name = document.querySelector<HTMLInputElement>(
-      'input[name="project-name"]',
-    )
-    act(() => {
-      Object.getOwnPropertyDescriptor(
-        HTMLInputElement.prototype,
-        'value',
-      )?.set?.call(name, 'fresh')
-      name?.dispatchEvent(new Event('input', { bubbles: true }))
-    })
+    typeName('fresh')
     await press('Show')
     choose('linear', 'only')
     await press('Create project')
@@ -301,5 +322,108 @@ describe("the project's skills and servers", () => {
     })
     expect(sent(SET)).toHaveLength(2)
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('a late failure leaves the next opening alone', async () => {
+    const second = hold(SET)
+    await render()
+    await press('Show')
+    choose('linear', 'only')
+    await press('Save')
+    await render(web, false)
+    await render(null)
+    second.reject(new Error('The disk is full'))
+    await flush()
+    expect(section()?.querySelector('[role="alert"]')).toBeNull()
+    typeName('fresh')
+    await press('Create project')
+    // A project of its own, and the saved one is written once.
+    expect(sent(CREATE)).toHaveLength(1)
+    expect(sent(UPDATE)).toHaveLength(1)
+  })
+
+  it('a late success does not close the next opening, nor does a late first failure mark it', async () => {
+    const second = hold(SET)
+    await render()
+    await press('Show')
+    choose('linear', 'only')
+    await press('Save')
+    await render(web, false)
+    await render(null)
+    second.resolve({ settings: settings() })
+    await flush()
+    expect(onOpenChange).not.toHaveBeenCalled()
+
+    const first = hold(CREATE)
+    typeName('fresh')
+    await press('Create project')
+    await render(null, false)
+    await render()
+    first.reject({ code: 'name_taken', message: 'taken' })
+    await flush()
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it('says why "only" is missing until the general settings are read', async () => {
+    const get = 'harness::chat-settings::get'
+    seedChatSettingsForTests(null)
+    const reading = hold(get)
+    await render()
+    await press('Show')
+    expect(section()?.textContent).toContain(
+      'Reading the settings for every project…',
+    )
+    expect(labels('linear')).toEqual(['As everywhere', 'On here', 'Off here'])
+    reading.reject(new Error('gone'))
+    await flush()
+    expect(section()?.textContent).toContain(
+      'could not be read, so “Only in this project” is missing.',
+    )
+    engine.answers[get] = () => ({ settings: settings() })
+    await press('Try again')
+    expect(labels('linear')).toContain('Only in this project')
+    expect(section()?.textContent).not.toContain('could not be read')
+  })
+
+  it('does not claim more than it knows after a timeout', async () => {
+    engine.answers[SET] = () => {
+      throw { code: 'TIMEOUT', message: 'Invocation timeout' }
+    }
+    await render()
+    await press('Show')
+    choose('linear', 'only')
+    await press('Save')
+    expect(section()?.querySelector('[role="alert"]')?.textContent).toBe(
+      "The project is saved. It isn't certain that “linear” is off everywhere else.",
+    )
+  })
+
+  it('tells a skill from a server of the same name', async () => {
+    engine.answers['mcp-client::servers::list'] = () => ({
+      servers: [{ name: 'alpha', target: 'https://a', state: 'ready' }],
+    })
+    await render()
+    await press('Show')
+    expect(
+      [...document.querySelectorAll('select[aria-label^="alpha, "]')].map((s) =>
+        s.getAttribute('aria-label'),
+      ),
+    ).toEqual([
+      'alpha, skill: in this project',
+      'alpha, MCP server: in this project',
+    ])
+  })
+
+  it('has a status only in a row that has or had something to say', async () => {
+    await render()
+    await press('Show')
+    const statuses = () =>
+      document.querySelectorAll('[data-tool-row] [role="status"]')
+    expect(statuses()).toHaveLength(0)
+    choose('linear', 'only')
+    expect(statuses()).toHaveLength(1)
+    choose('linear', 'off')
+    expect(statuses()).toHaveLength(1)
+    expect(statuses()[0].textContent).toBe('')
   })
 })

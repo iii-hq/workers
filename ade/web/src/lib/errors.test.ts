@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { errText, isFunctionNotFound } from './errors'
+import { errText, isCallTimeout, isFunctionNotFound } from './errors'
 
 describe('isFunctionNotFound', () => {
   it('recognises the engine code on the outer envelope', () => {
@@ -28,6 +28,13 @@ describe('isFunctionNotFound', () => {
     expect(isFunctionNotFound(new Error('function_not_found'))).toBe(false)
     expect(isFunctionNotFound('function_not_found')).toBe(false)
     expect(isFunctionNotFound(null)).toBe(false)
+  })
+})
+
+describe('isCallTimeout', () => {
+  it('is true only for a call that got no answer in time', () => {
+    expect(isCallTimeout({ code: 'TIMEOUT', message: 'late' })).toBe(true)
+    expect(isCallTimeout(new Error('The disk is full'))).toBe(false)
   })
 })
 

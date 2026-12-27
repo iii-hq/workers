@@ -9,6 +9,7 @@ import {
 import { FormSelectTrigger } from '@/components/ui/FormDialog'
 import {
   choiceOf,
+  KIND_WORDS,
   ONLY_HERE_HINT,
   projectToolsText,
   switchOf,
@@ -26,10 +27,11 @@ import { ToolSwitchList } from './ToolSwitchList'
 const focusOnMount = (button: HTMLButtonElement | null) => button?.focus()
 
 /**
- * The project dialog's "Skills and servers": how many differ here, and behind
- * "Show" the settings' table with a choice per row. The dialog keeps the draft
- * and sends the names that changed with `harness::projects::create|update`;
- * "Only in this project" also switches the name off in the Chat settings.
+ * The project dialog's "Skills and servers": how many have their own switch
+ * here, and behind "Show" the settings' table with a choice per row. The dialog
+ * keeps the draft and sends the chosen names with
+ * `harness::projects::create|update`; "Only in this project" also switches the
+ * name off in the Chat settings.
  */
 export function ProjectToolsSection({
   kinds,
@@ -37,6 +39,8 @@ export function ProjectToolsSection({
   draft,
   onChoose,
   general,
+  generalFailed,
+  onRetryGeneral,
   error,
   stillOn,
   saving,
@@ -48,6 +52,9 @@ export function ProjectToolsSection({
   onChoose: (row: ToolRow, choice: ToolChoice) => void
   /** The general switches; undefined while the settings aren't read. */
   general: ToolSwitches | undefined
+  /** They could not be read; `onRetryGeneral` reads them again. */
+  generalFailed: boolean
+  onRetryGeneral: () => void
   error?: string
   /** The project is saved, but a name is still on everywhere. */
   stillOn?: string
@@ -102,7 +109,26 @@ export function ProjectToolsSection({
         </p>
       ) : null}
       {shown ? (
-        <div id={`${ids}-table`} className="min-w-0">
+        <div id={`${ids}-table`} className="flex min-w-0 flex-col gap-2">
+          {general ? null : (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-ink-faint">
+              <p role="status">
+                {generalFailed
+                  ? 'The settings for every project could not be read, so “Only in this project” is missing.'
+                  : 'Reading the settings for every project…'}
+              </p>
+              {generalFailed ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={onRetryGeneral}
+                >
+                  Try again
+                </Button>
+              ) : null}
+            </div>
+          )}
           <ToolSwitchList
             inForm
             kinds={kinds}
@@ -153,7 +179,7 @@ function ChoiceSelect({
       items={items}
     >
       <FormSelectTrigger
-        aria-label={`${row.name} in this project`}
+        aria-label={`${row.name}, ${KIND_WORDS[row.kind]}: in this project`}
         className="h-9 w-48"
       >
         <SelectValue />

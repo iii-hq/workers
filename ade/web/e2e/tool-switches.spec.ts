@@ -64,7 +64,7 @@ async function openProject(page: Page, query: string) {
 }
 
 async function choose(page: Page, name: string, choice: string) {
-  await page.getByRole('combobox', { name: `${name} in this project` }).click()
+  await page.getByRole('combobox', { name: `${name}, ` }).click()
   await page.getByRole('option', { name: choice }).click()
 }
 
@@ -149,7 +149,7 @@ test("a project's own switches come first, and only what changed is sent", async
   page,
 }, info) => {
   await openProject(page, 'edit')
-  await expect(project(page)).toContainText('1 skill differs here.')
+  await expect(project(page)).toContainText('1 skill has its own switch here.')
   await expect(page.locator('[data-tool-row]').first()).toHaveAttribute(
     'data-tool-row',
     'skills:sandbox',

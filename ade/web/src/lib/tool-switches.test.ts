@@ -187,21 +187,21 @@ describe("a project's draft", () => {
     'servers:files': { kind: 'servers', name: 'files', choice: 'inherit' },
   }
 
-  it('sends what differs from the stored, and "only" to the settings', () => {
-    expect(draftPatches(draft, stored, NONE)).toEqual({
-      project: { skills: { release: true } },
+  it('sends every chosen name, and "only" to the settings too', () => {
+    expect(draftPatches(draft)).toEqual({
+      project: {
+        skills: { review: false, release: true },
+        servers: { linear: true, files: null },
+      },
       general: { servers: { linear: false } },
     })
-    // Off in general by now: nothing is left of it.
-    const general = parseToolSwitches({ servers: { Linear: false } })
-    expect(draftPatches(draft, stored, general).general).toBeUndefined()
-    expect(draftPatches({}, stored, NONE)).toEqual({})
+    expect(draftPatches({})).toEqual({})
   })
 
   it('counts what will differ', () => {
     expect(projectToolsText(NONE, {})).toBe('Same as everywhere.')
     expect(projectToolsText(stored, draft)).toBe(
-      '2 skills and 1 MCP server differ here.',
+      '2 skills and 1 MCP server have their own switch here.',
     )
   })
 
@@ -213,6 +213,10 @@ describe("a project's draft", () => {
       ),
     ).toBe(
       'The project is saved. Still on everywhere: “a” and “b”. The disk is full.',
+    )
+    // No answer in time: it may have worked.
+    expect(stillOnText({ servers: { b: false } }, null)).toBe(
+      "The project is saved. It isn't certain that “b” is off everywhere else.",
     )
   })
 })
