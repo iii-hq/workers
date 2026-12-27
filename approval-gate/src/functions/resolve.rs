@@ -436,6 +436,7 @@ async fn floor_refusal(deps: &Deps, record: &PendingApprovalRecord) -> Option<De
         namespace: record.namespace.as_deref(),
         implicit_namespace: record.implicit_namespace.as_deref(),
         arguments: args,
+        limited: false,
     };
     let function_id = &record.function_id;
     Some(match ladder::floor_denial(&cfg, &view)? {
@@ -648,6 +649,7 @@ mod tests {
             let allow =
                 json!({ "session_id": "s_1", "function_call_id": "c_1", "decision": "allow" });
             let full = json!({ "session_id": "s_1", "mode": "full" });
+            let limits = json!({ "session_id": "s_1", "limits": true });
             for (name, why) in [
                 ("some-worker", "is not in the gate's `deciders`"),
                 ("harness", "never decides"),
@@ -664,9 +666,11 @@ mod tests {
                 crate::testkit::call(&other, "approval::list-pending", json!({}))
                     .await
                     .unwrap();
-                for (function_id, payload) in
-                    [("approval::resolve", &allow), ("approval::set-mode", &full)]
-                {
+                for (function_id, payload) in [
+                    ("approval::resolve", &allow),
+                    ("approval::set-mode", &full),
+                    ("approval::let-through", &limits),
+                ] {
                     let refused = crate::testkit::call(&other, function_id, payload.clone())
                         .await
                         .unwrap_err()

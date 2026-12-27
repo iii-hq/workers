@@ -307,7 +307,7 @@ The engine stamps every call with the name of the connection that made it
 one through `mcp-server` as `mcp-server`, an observer's delivery as `iii-engine`, `iii call` as
 `iii-cli:call` (`<hostname>:<pid>` when the CLI's telemetry is off), and a page the console hosts as
 `browser:` and eight hex characters that change with every connection. `approval::resolve`,
-`approval::approve-always`, `approval::set-mode`, `approval::add-always-allow`,
+`approval::approve-always`, `approval::let-through`, `approval::set-mode`, `approval::add-always-allow`,
 `approval::remove-always-allow` and `approval::clear-settings` accept only a caller the
 configuration's `deciders` names, and refuse anyone else with `approval/not_a_decider` before they
 change anything. The default is `["*"]`,
