@@ -310,7 +310,7 @@ jobs:
           # pnpm-lock.yaml); the glob also covers standalone web/ locks.
           cache-dependency-path: '**/pnpm-lock.yaml'
 
-      - name: Pre-build frontend bundle (web/, ui/, native-ui/ and/or cursor/)
+      - name: Pre-build frontend bundle (web/, ui/ and/or native-ui/)
         if: steps.frontends.outputs.found == 'true'
         run: |
           set -euo pipefail

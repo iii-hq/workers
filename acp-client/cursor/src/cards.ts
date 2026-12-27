@@ -22,7 +22,7 @@ const TOOLS = new Map<string, [ToolKind, string]>([
   ['task', ['think', 'Sub-agent']],
 ])
 /** The inputs that say what a call is about, the most telling first. */
-const ABOUT = ['path', 'pattern', 'globPattern', 'query', 'url', 'description']
+const ABOUT = ['pattern', 'globPattern', 'query', 'path', 'url', 'description']
 
 type Fields = Record<string, unknown>
 
