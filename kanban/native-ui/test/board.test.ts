@@ -76,6 +76,15 @@ describe('the header', () => {
     }
   })
 
+  // The desktop app draws a bar's own child at the top of it when that child has a width, and in the middle when not.
+  it('nothing that stands in a header itself has a width, only what is inside it', async () => {
+    const { host } = await start({ env: { windowClass: 'wide', width: 1320 } })
+    const leading = () => host.tree()?.slots?.leading?.map((n) => n.props?.width)
+    expect(leading()).toEqual([undefined])
+    await openCard(host, 'in_progress', 't1')
+    expect(leading()).toEqual([undefined])
+  })
+
   it('a project in amber or green is drawn grey, so amber only says what waits', async () => {
     const fake = sample()
     fake.projects.push({ id: 'p3', name: 'Docs site', color: 'amber', lead: null, archived_at: null })

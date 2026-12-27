@@ -140,17 +140,20 @@ export function RootPage() {
       testTag="board"
       // The project, then the ways to look at it; what is done with them is at the end.
       leading={
-        // Always with a width: on an iPhone and an iPad the page's title, which this one leaves empty, takes its share of
-        // what is free from a row without one, and cuts the name or the views.
-        <Row testTag="header" gap={8} width={nameRoom() + (isWide() ? VIEWS_ROOM : 0)}>
-          <ProjectButton />
-          <Segmented
-            testTag="views-wide"
-            visible={isWide()}
-            options={VIEWS.map((v) => v.label)}
-            selected={VIEWS.findIndex((v) => shows(v.id))}
-            onSelect={(i: number) => VIEWS[i] && setView(VIEWS[i].id)}
-          />
+        // The inner row always has a width: on an iPhone and an iPad the page's title, which this one leaves empty, takes
+        // its share of what is free from a row without one, and cuts the name or the views. The outer one has none: the
+        // desktop app draws a bar's child with a width at the top of the bar, and one without in the middle.
+        <Row>
+          <Row testTag="header" gap={8} width={nameRoom() + (isWide() ? VIEWS_ROOM : 0)}>
+            <ProjectButton />
+            <Segmented
+              testTag="views-wide"
+              visible={isWide()}
+              options={VIEWS.map((v) => v.label)}
+              selected={VIEWS.findIndex((v) => shows(v.id))}
+              onSelect={(i: number) => VIEWS[i] && setView(VIEWS[i].id)}
+            />
+          </Row>
         </Row>
       }
       actions={
