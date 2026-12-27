@@ -17,7 +17,7 @@ import {
   onCleanup,
   onMount,
 } from '@iii-dev/native-ui'
-import { tell } from './actions'
+import { setMilestone, tell } from './actions'
 import type { Who } from './activity'
 import {
   type AskAnswer,
@@ -33,13 +33,16 @@ import {
 } from './api'
 import { answersOf, EMPTY_PICK, endOf, endWords, type Pick } from './asks'
 import { allRows, isOlder, subtaskStats, type WriteKind } from './board'
-import { scene } from './derived'
+import { asksOf, scene } from './derived'
 import { type Around, follow } from './follow'
 import { cut, mark, priorityLabel, shareText, statusLabel } from './format'
-import { type Item, type TicketLink, ticketItems } from './items'
+import { type Item, ringItem, stepsSaid, type TicketLink, ticketItems } from './items'
 import { type LinkedTicket, TICKET_HREF } from './links'
 import { faceHue } from './look'
+import { pickDay } from './pages/day'
 import { pick, pickAgent } from './pages/pick'
+import { hueOfProject } from './progress'
+import { followProject, projectAt, when } from './pulse'
 import { subtaskDefaults } from './rules'
 import {
   agentOf,
@@ -54,6 +57,7 @@ import {
   projects,
   readable,
   releases,
+  summaryOf,
   toast,
   unsure,
   wrote,
@@ -319,7 +323,31 @@ export function createDesk(key: string) {
     return p?.total ? `${p.done} of ${p.total}` : ''
   })
 
-  const items = (withLinks: boolean): Item[] => {
+  // ── What it is part of ────────────────────────────────────────────────────
+
+  const projectId = createMemo(() => ticket()?.project_id ?? '')
+  // How its milestones go: said by the worker for the whole project.
+  createEffect(() => {
+    const id = projectId()
+    if (id && ticket()?.milestone_ids.length) onCleanup(followProject(id))
+  })
+  const hue = () => hueOfProject(projectAt(projectId()))
+  const milestones = createMemo(() => {
+    const ids = ticket()?.milestone_ids ?? []
+    return projectAt(projectId())?.milestones.filter((m) => ids.includes(m.id)) ?? []
+  })
+  const steps = createMemo(() => {
+    const t = ticket()
+    return t ? stepsSaid(t, !!asksOf().get(t.id)?.length || t.open_questions > 0, when()) : []
+  })
+
+  const ring = createMemo(() => {
+    const t = ticket()
+    return t ? ringItem(t, steps(), hue()) : null
+  })
+
+  /** `aside`: a side of the page shows what it is part of. */
+  const items = (aside: boolean, wide: boolean): Item[] => {
     const t = ticket()
     const m = meta()
     if (!t) return []
@@ -331,7 +359,13 @@ export function createDesk(key: string) {
       canceled: m?.canceled ?? null,
       who,
       linked: linked(),
-      links: withLinks ? links() : [],
+      links: aside ? [] : links(),
+      steps: aside ? [] : steps(),
+      milestones: aside ? [] : milestones(),
+      ring: aside ? null : ring(),
+      hue: hue(),
+      when: when(),
+      wide,
       expanded: expanded(),
       unfolded: unfolded(),
       allSubtasks: allSubtasks(),
@@ -520,6 +554,68 @@ export function createDesk(key: string) {
     if (picked && picked.value !== current) await patch({ [kind]: picked.value })
   }
 
+  const changeMilestones = async () => {
+    const t = ticket()
+    // The ticket as it is when its turn to be written comes.
+    if (t && (await setMilestone([summaryOf(t)], () => summaryOf(ticket() ?? t)))) void read(true)
+  }
+
+  const changeDue = async () => {
+    const t = ticket()
+    const day = t && (await pickDay(`${t.key} is due`, t.due_at))
+    if (t && day !== undefined && day !== t.due_at) await patch({ due_at: day })
+  }
+
+  /** What done means, a line for each: a line left as it was keeps its proof. */
+  const editMeans = async () => {
+    const t = ticket()
+    if (!online()) return toast(OFFLINE, 'error')
+    if (!t || !editable()) return
+    const was = t.criteria.map((c) => c.text)
+    const said = await iii.nav.push<{ text: string }>('text', {
+      title: 'What done means',
+      initial: was.join('\n'),
+      multiline: true,
+      plain: true,
+      placeholder: 'One thing that has to be true on each line',
+    })
+    if (typeof said?.text !== 'string') return
+    const criteria = [
+      ...new Set(
+        said.text
+          .split('\n')
+          .map((l) => l.trim())
+          .filter(Boolean),
+      ),
+    ]
+    if (criteria.join('\n') !== was.join('\n')) await patch({ criteria })
+  }
+
+  /** The person says a thing is met, or takes it back: the proof somebody gave for it goes then. */
+  const meet = async (id: string, met: boolean): Promise<void> => {
+    const t = ticket()
+    const c = t?.criteria.find((x) => x.id === id)
+    if (!t || !c || c.met === met) return
+    if (!online()) return toast(OFFLINE, 'error')
+    if (!met && c.proof) {
+      const ok = await iii.ui.confirm({
+        title: 'Take it back?',
+        message: `${cut(c.text, 120)}. It isn't met any more, and its proof goes: ${c.proof.text}.`,
+        confirm: 'Take it back',
+      })
+      if (!ok) return
+    }
+    setBusy((b) => b + 1)
+    try {
+      await kanban.criterion(t.id, id, met)
+    } catch (err) {
+      toast(`Couldn't save: ${readable(err)}`, 'error')
+    } finally {
+      setBusy((b) => b - 1)
+      await read(true)
+    }
+  }
+
   /** A slot of the sentence of its state. */
   const change = (slot: string, anchor: NodeRef | null) =>
     tell(() => {
@@ -528,6 +624,8 @@ export function createDesk(key: string) {
       if (slot === 'status') return changeStatus(anchor)
       if (slot === 'priority') return changePriority(anchor)
       if (slot === 'who') return changeAssignee()
+      if (slot === 'milestones') return changeMilestones()
+      if (slot === 'due') return changeDue()
       return changeFacet(slot === 'project' ? 'project' : 'release')
     })
 
@@ -631,6 +729,9 @@ export function createDesk(key: string) {
     if (!t.deleted_at) {
       entries.push([{ label: 'Edit title', icon: 'pencil' }, () => edit('title')])
       entries.push([{ label: 'Edit description', icon: 'pencil' }, () => edit('description')])
+      entries.push([{ label: 'What done means…', icon: 'list-checks' }, editMeans])
+      if (t.project_id) entries.push([{ label: 'Milestones…', icon: 'milestone' }, changeMilestones])
+      entries.push([{ label: 'Due date…', icon: 'calendar' }, changeDue])
       if (!t.parent_id) {
         entries.push([{ label: 'Add subtask', icon: 'circle-plus' }, addSubtask])
         entries.push([{ label: 'Add existing ticket…', icon: 'list-tree' }, addExisting])
@@ -797,6 +898,12 @@ export function createDesk(key: string) {
     links,
     parentProgress,
     items,
+    ring,
+    steps,
+    milestones,
+    hue,
+    meet,
+    editMeans,
     showSubtasks: () => setAllSubtasks(true),
     toggleComment: (id: string) => setExpanded(flip(expanded(), id)),
     toggleRun: (id: string) => setUnfolded(flip(unfolded(), id)),

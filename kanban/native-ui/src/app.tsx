@@ -8,7 +8,9 @@
  */
 
 import { defineApp } from '@iii-dev/native-ui'
+import { DayPage } from './pages/day'
 import { FiltersPage } from './pages/filters'
+import { MilestonePage } from './pages/milestone'
 import { NewPage } from './pages/new'
 import { NewProjectPage } from './pages/new-project'
 import { PickPage } from './pages/pick'
@@ -24,6 +26,8 @@ defineApp({
     ticket: TicketPage,
     new: { component: NewPage, modal: true },
     'new-project': { component: NewProjectPage, modal: true },
+    milestone: { component: MilestonePage, modal: true },
+    day: { component: DayPage, modal: true },
     text: TextPage,
     pick: PickPage,
     filters: FiltersPage,

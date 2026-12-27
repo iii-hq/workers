@@ -113,7 +113,7 @@ describe('the head', () => {
   it('threads the conversation: a comment, its reply under it, in their places', async () => {
     const { host } = await openReview()
     expect(talkOf(host).map((i) => [i.kind, i.isReply, i.who, i.text])).toEqual([
-      [0, false, 'You', 'You created this in In review'],
+      [3, false, 'You', 'You created this in In review'],
       [1, false, 'Backend Engineer', 'Pushed the fix; ready for review.'],
       [1, true, 'You', 'Looks good, **merging**.'],
     ])
@@ -288,7 +288,7 @@ describe('comments', () => {
     expect(callsOf(host, 'comment::create').at(-1)).toMatchObject({ parent_id: 'c6', body: 'One more thing' })
     expect(host.findAll('replying')).toHaveLength(0)
     expect(talkOf(host).map((i) => [i.kind, i.isReply])).toEqual([
-      [0, false],
+      [3, false],
       [1, false],
       [1, true],
       [1, true],

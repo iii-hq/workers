@@ -24,9 +24,11 @@ export interface Filters {
   projects: string[]
   /** Release ids; `''` = no release. */
   releases: string[]
+  /** Milestone ids; `''` = in none. */
+  milestones: string[]
 }
 
-export type FacetKey = 'labels' | 'assignees' | 'priorities' | 'updated' | 'projects' | 'releases'
+export type FacetKey = 'labels' | 'assignees' | 'priorities' | 'updated' | 'projects' | 'releases' | 'milestones'
 type FilterKey = 'q' | FacetKey
 
 /** `lastVisit`: when the board was last seen here; `own`: ticket id → the `updated_at` of this app's last write to it. */
@@ -45,6 +47,7 @@ export const EMPTY_FILTERS: Filters = {
   updated: 'any',
   projects: [],
   releases: [],
+  milestones: [],
 }
 
 export const UPDATED_WINDOWS: { id: UpdatedWindow; label: string }[] = [
@@ -136,6 +139,9 @@ function labelMode(f: Filters): 'any' | 'all' {
   return new Set(f.labels).size > 1 ? f.labelMode : 'any'
 }
 
+/** The milestones a ticket counts for: `''` when it is in none. */
+export const milestonesOf = (t: Summary): readonly string[] => (t.milestone_ids.length ? t.milestone_ids : [''])
+
 /** Whether `ticket` passes every filter but `skip` (the facet counts skip their own). */
 export function matches(ticket: Summary, f: Filters, ctx: MatchContext, skip?: FilterKey): boolean {
   if (skip !== 'q' && !matchesQuery(ticket, f.q)) return false
@@ -147,6 +153,8 @@ export function matches(ticket: Summary, f: Filters, ctx: MatchContext, skip?: F
   if (skip !== 'priorities' && f.priorities.length > 0 && !f.priorities.includes(ticket.priority)) return false
   if (skip !== 'projects' && f.projects.length > 0 && !f.projects.includes(ticket.project_id ?? '')) return false
   if (skip !== 'releases' && f.releases.length > 0 && !f.releases.includes(ticket.release_id ?? '')) return false
+  if (skip !== 'milestones' && f.milestones.length > 0 && !milestonesOf(ticket).some((m) => f.milestones.includes(m)))
+    return false
   if (skip !== 'updated') {
     const since = updatedSince(f.updated, ctx)
     if (since !== null && !updatedAfter(ticket, f.updated, since, ctx)) return false
@@ -170,6 +178,7 @@ export function facetCounts(
     else if (key === 'priorities') bump(ticket.priority)
     else if (key === 'projects') bump(ticket.project_id ?? '')
     else if (key === 'releases') bump(ticket.release_id ?? '')
+    else if (key === 'milestones') milestonesOf(ticket).forEach(bump)
     else {
       for (const window of UPDATED_WINDOWS) {
         const since = updatedSince(window.id, ctx)
@@ -195,7 +204,8 @@ export function isEmpty(f: Filters): boolean {
     !f.assignees.length &&
     !f.priorities.length &&
     !f.projects.length &&
-    !f.releases.length
+    !f.releases.length &&
+    !f.milestones.length
   )
 }
 
@@ -211,7 +221,8 @@ export function activeCount(f: Filters): number {
     f.assignees.length +
     f.priorities.length +
     f.projects.length +
-    f.releases.length
+    f.releases.length +
+    f.milestones.length
   )
 }
 
@@ -228,6 +239,7 @@ export function coerceFilters(value: unknown): Filters {
     updated: UPDATED_WINDOWS.some((w) => w.id === v.updated) ? (v.updated as UpdatedWindow) : 'any',
     projects: strings(v.projects),
     releases: strings(v.releases),
+    milestones: strings(v.milestones),
   }
 }
 

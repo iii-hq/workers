@@ -14,6 +14,7 @@ import {
   hueOfProject,
   MOST_BLOCKS,
   milestoneHealth,
+  milestoneWords,
   offWords,
   partsOf,
   percentOf,
@@ -63,14 +64,6 @@ const endOf = (m: Milestone) =>
 
 const seen = (m: Milestone, axis: Axis) =>
   (m.start ?? 0) < axis.to && Math.max(endOf(m) ?? axis.to, m.lands ?? 0) > axis.from
-
-/** `Signed payloads, 7 of 12 done, due Dec 20, 2 days late`. */
-export function milestoneWords(m: Milestone, when: When): string {
-  const due = m.due === null || m.state === 'completed' ? '' : `due ${endWords(when, m.due)}`
-  return [m.name, `${m.counts.done} of ${m.counts.total} done`, due, milestoneHealth(m, when).text]
-    .filter(Boolean)
-    .join(', ')
-}
 
 /** The day it lands, told only when that is late: the diamond says the rest. */
 function spanOf(m: Milestone, when: When, note: (lands: string, off: number) => string): TimelineSpan {

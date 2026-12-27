@@ -264,16 +264,17 @@ describe('the board', () => {
 
   it('on a wide screen the backlog stands aside until it is asked for, and that is kept', async () => {
     const { host } = await start({ env: wide })
-    expect(laneOrder(host)).toEqual(['todo', 'in_progress', 'in_review', 'done'])
-    // An empty one says nothing: no Canceled.
-    expect(host.findAll('aside:canceled')).toHaveLength(0)
-    expect(host.prop('aside:backlog', 'a11yLabel')).toBe('Backlog, 1. Show the column')
-    await host.press('aside:backlog')
+    // Folded in its place, with its count. An empty one says nothing: no Canceled.
     expect(laneOrder(host)).toEqual(['backlog', 'todo', 'in_progress', 'in_review', 'done'])
+    expect(host.prop('lanes', 'folded')).toEqual([true, false, false, false, false])
+    expect(countOf(host, 'backlog')).toBe('1')
+    await host.select('lanes', 0)
+    expect(host.prop('lanes', 'folded')).toEqual([false, false, false, false, false])
     expect(keysOf(host, 'backlog')).toEqual(['KAN-5'])
     expect(host.storage.get('unfolded')).toEqual(['backlog'])
-    await host.press('aside:backlog')
-    expect(laneOrder(host)).toEqual(['todo', 'in_progress', 'in_review', 'done'])
+    await host.press('fold:backlog')
+    expect(host.prop('lanes', 'folded')).toEqual([true, false, false, false, false])
+    expect(host.storage.get('unfolded')).toEqual([])
   })
 
   it('draws a card with its title, who, its key and what is above the rest, computed in the script', async () => {

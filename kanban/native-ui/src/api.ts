@@ -6,8 +6,8 @@
  */
 
 import { IiiError, iii, type JsonObject, type Unsubscribe } from '@iii-dev/native-ui'
-import { type Overview, overviewOf } from './overview'
-import { arr, each, num, obj, type Raw, str, strings, strOrNull } from './read'
+import { type Milestone, milestoneOf, type Overview, overviewOf, type PlanCount, planOf } from './overview'
+import { arr, countOf, each, num, obj, type Raw, str, strings, strOrNull } from './read'
 
 export interface Column {
   id: string
@@ -41,6 +41,29 @@ export interface Summary {
   release_id: string | null
   /** Questions on it that nobody answered yet. */
   open_questions: number
+  milestone_ids: string[]
+  /** `YYYY-MM-DD`. */
+  due_at: string | null
+  /** How many of the things done means are met. */
+  met: { met: number; total: number }
+  plan: PlanCount | null
+}
+
+/** One thing done means, and how it is known to be so. */
+export interface Criterion {
+  id: string
+  text: string
+  met: boolean
+  proof: { text: string; link: string | null } | null
+  by: string | null
+}
+
+export interface PlanStep {
+  id: string
+  title: string
+  state: 'todo' | 'doing' | 'done'
+  /** When it came to that state. */
+  at: string | null
 }
 
 /** A ticket in short: a parent, a child (`Brief`). */
@@ -137,6 +160,8 @@ export interface Ticket extends Summary {
   parent: Brief | null
   children: Brief[]
   progress: { done: number; total: number }
+  criteria: Criterion[]
+  steps: PlanStep[]
   /** Activity entries the worker has; `activity` holds fewer when old changes were left out. */
   activity_total: number
 }
@@ -187,6 +212,8 @@ export interface BoardRead {
   as_of: string
   projects: Project[]
   releases: Release[]
+  /** Of every project, each in its order; without their tickets. */
+  milestones: Milestone[]
 }
 
 export interface Config {
@@ -261,8 +288,38 @@ export function summaryOf(raw: Raw): Summary | null {
     project_id: strOrNull(raw.project_id),
     release_id: strOrNull(raw.release_id),
     open_questions: num(raw.open_questions),
+    milestone_ids: strings(raw.milestone_ids),
+    due_at: strOrNull(raw.due_at),
+    // A whole ticket has the things themselves, a card how many.
+    met: Array.isArray(raw.criteria)
+      ? { met: raw.criteria.filter((c) => obj(c)?.met === true).length, total: raw.criteria.length }
+      : { met: countOf(obj(raw.criteria)?.met), total: countOf(obj(raw.criteria)?.total) },
+    plan: planOf(raw.plan),
   }
 }
+
+function criterionOf(raw: Raw): Criterion | null {
+  const proof = obj(raw.proof)
+  return typeof raw.id === 'string' && raw.id && str(raw.text).trim()
+    ? {
+        id: raw.id,
+        text: str(raw.text),
+        met: raw.met === true,
+        proof: proof && str(proof.text) ? { text: str(proof.text), link: strOrNull(proof.link) } : null,
+        by: strOrNull(raw.by),
+      }
+    : null
+}
+
+const stepOf = (raw: Raw): PlanStep | null =>
+  typeof raw.id === 'string' && raw.id
+    ? {
+        id: raw.id,
+        title: str(raw.title) || raw.id,
+        state: raw.state === 'done' || raw.state === 'doing' ? raw.state : 'todo',
+        at: strOrNull(raw.at),
+      }
+    : null
 
 export const summariesOf = (v: unknown): Summary[] => each(v, summaryOf)
 
@@ -393,6 +450,8 @@ export function ticketOf(v: unknown): Ticket | null {
     parent: parent ? briefOf(parent) : null,
     children: each(raw.children, briefOf),
     progress: { done: num(progress?.done), total: num(progress?.total) },
+    criteria: each(raw.criteria, criterionOf),
+    steps: each(obj(raw.plan)?.steps, stepOf),
     activity_total: Math.max(num(raw.activity_total), activity.length),
   }
 }
@@ -489,6 +548,7 @@ export function boardOf(v: unknown, rowsOf = (column: Raw) => summariesOf(column
     as_of: str(raw.as_of) || str(raw.updated_at),
     projects: projectsOf(raw.projects),
     releases: releasesOf(raw.releases),
+    milestones: each(raw.milestones, milestoneOf),
   }
 }
 
@@ -632,6 +692,15 @@ export const kanban = {
         .map((r) => ({ agent: str(r.agent), from: num(r.from), to: num(r.to) })),
     }
   },
+  /** Makes, changes, completes, opens again or deletes a milestone; which one, and what, is in `payload`. */
+  milestone: async (what: 'create' | 'update' | 'complete' | 'reopen' | 'delete', payload: JsonObject): Promise<Raw> =>
+    obj(await call(`milestone::${what}`, payload)) ?? {},
+  /** What a milestone's own page needs besides what the overview says. */
+  milestoneText: async (id: string): Promise<string> =>
+    str(obj(await call('milestone::get', { milestone: id }))?.description),
+  /** The person says it is met, or not any more: they need no proof, whoever else does. */
+  criterion: (id: string, criterion: string, met: boolean) =>
+    call('ticket::criterion', { id, criterion, met, actor: 'user' }),
   createProject: async (payload: JsonObject): Promise<Project> => {
     const [project] = projectsOf([await call('project::create', payload)])
     if (!project) throw new Error("The kanban worker didn't return the project")

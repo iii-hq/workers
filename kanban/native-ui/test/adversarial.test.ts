@@ -100,7 +100,7 @@ describe('malformed worker data', () => {
     expect(piecesOf(host)).toEqual([])
     expect(itemOf(host, '@d-none')).toMatchObject({ isNote: true, note: 'No description yet.' })
     expect(talkOf(host).map((i) => [i.kind, i.text])).toEqual([
-      [0, 'You updated this'],
+      [3, 'You updated this'],
       [1, 'dup'],
     ])
   })

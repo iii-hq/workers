@@ -3,7 +3,7 @@
  * are called, and the small block that draws one. Pure: no `iii`.
  */
 
-import type { Hue } from '@iii-dev/native-ui'
+import type { Block, Hue } from '@iii-dev/native-ui'
 import type { Column } from './api'
 import { last } from './format'
 
@@ -53,11 +53,6 @@ export function asideOf(board: Board): string[] {
   return board.columns
     .filter((c) => stages.get(c.id) === 'canceled' || (stages.get(c.id) === 'todo' && c.id !== next))
     .map((c) => c.id)
-}
-
-export interface Block {
-  state: 'done' | 'review' | 'doing' | 'todo' | 'past'
-  hue?: Hue
 }
 
 /** A stage's block. */

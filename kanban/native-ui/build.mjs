@@ -11,6 +11,9 @@ const result = await buildNativeUi({
   shortChildren: true,
   dropUnusedTypes: true,
   shareStrings: true,
+  // The usual 256 KiB is short for the four views, the milestones and the six widgets of the approved boards, with what
+  // was written twice taken out. The apps take 1 MiB.
+  failBytes: 327_680,
   watch: process.argv.includes('--watch'),
 })
 if (result.sha256) console.log(`dist/native.js: ${result.bytes} bytes, sha256 ${result.sha256}`)

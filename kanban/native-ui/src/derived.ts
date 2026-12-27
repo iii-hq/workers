@@ -10,8 +10,10 @@ import { allRows, subtaskStats } from './board'
 import { opened } from './choices'
 import { matches } from './filters'
 import { faceHue, isShown, type Names, ordered, type Scene } from './look'
+import type { Need } from './overview'
+import { overview, when } from './pulse'
 import type { RowContext } from './rows'
-import { stagesOf } from './stages'
+import { isOpen, type Stage, stagesOf } from './stages'
 import {
   agents,
   complete,
@@ -20,6 +22,8 @@ import {
   lanes,
   matchContext,
   meta,
+  milestoneOf,
+  milestones,
   nameOf,
   projectOf,
   projects,
@@ -75,10 +79,64 @@ const board = createRoot(() =>
 const sameWaits = (a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number>) =>
   a.size === b.size && [...a].every(([id, at]) => b.get(id) === at)
 
-/** The same map until something starts or stops to wait. */
-const waiting = createRoot(() => createMemo(() => waitsOf(all(), asksOf()), new Map(), { equals: sameWaits }))
+/** What the worker says of the tickets on screen. */
+const told = createRoot(() =>
+  createMemo(() => {
+    const o = overview()
+    return {
+      needs: new Map(o?.for_you.map((n) => [n.ticket.id, n])),
+      work: new Map(o?.working.map((w) => [w.ticket.id, w])),
+    }
+  }),
+)
 
-export const scene = createRoot(() => createMemo((): Scene => ({ ...board(), waits: waiting() })))
+/** Whether a thing that waited when the worker looked still does: the card is newer than what it said. */
+const still = (need: Need, t: Summary, stage: Stage | undefined) =>
+  need.kind === 'ready' ? stage === 'review' : need.kind === 'yours' && t.assignee === 'user' && isOpen(stage)
+
+/** What waits besides a question: a ticket to look at, and the person's own that are due. */
+const needs = createRoot(() =>
+  createMemo((): ReadonlyMap<string, Need> => {
+    const said = told().needs
+    if (!said.size) return said
+    const { stages } = board()
+    return new Map(
+      all().flatMap((t): [string, Need][] => {
+        const need = said.get(t.id)
+        return need && still(need, t, stages.get(t.status)) ? [[t.id, need]] : []
+      }),
+    )
+  }),
+)
+
+/** Every thing done means is met, and the person hasn't said so yet. */
+export const isReady = (id: string): boolean => needs().get(id)?.kind === 'ready'
+/** What the worker says waits on a ticket. */
+export const needOf = (id: string) => told().needs.get(id)
+/** Who is at work on a ticket, and at what. */
+export const workOf = (id: string) => told().work.get(id)
+
+/** The same map until something starts or stops to wait. */
+const waiting = createRoot(() =>
+  createMemo(
+    () => {
+      const asked = waitsOf(all(), asksOf())
+      for (const [id, need] of needs()) if (!asked.has(id)) asked.set(id, need.at)
+      return asked
+    },
+    new Map(),
+    { equals: sameWaits },
+  ),
+)
+
+/** The same set until somebody starts or stops to work. */
+const busy = createRoot(() =>
+  createMemo((): ReadonlySet<string> => new Set(told().work.keys()), new Set(), {
+    equals: (a, b) => a.size === b.size && [...a].every((id) => b.has(id)),
+  }),
+)
+
+export const scene = createRoot(() => createMemo((): Scene => ({ ...board(), waits: waiting(), busy: busy() })))
 
 const shown = createRoot(() => createMemo(() => [...passing().values()].flat()))
 /** Every ticket that passes the filters, in the board's order. */
@@ -121,6 +179,8 @@ export const rowBase = createRoot(() =>
       stages: s.stages,
       priorities: s.priorities,
       oneProject: scope() !== null,
+      milestones: new Map(milestones().map((m) => [m.id, m])),
+      today: when().today,
     }
   }),
 )
@@ -144,6 +204,8 @@ export const rowContext = (chosen: ReadonlySet<string> = NONE): RowContext => ({
   ...lookups(),
   match: matchContext(),
   asks: asksOf(),
+  needs: needs(),
+  work: told().work,
   sending: sending(),
   selected: opened(),
   chosen,
@@ -153,6 +215,7 @@ export const names: Names = {
   person: nameOf,
   project: (id) => projectOf(id)?.name ?? 'a project that is gone',
   release: (id) => releases().find((r) => r.id === id)?.name ?? 'a release that is gone',
+  milestone: (id) => milestoneOf(id)?.name ?? 'a milestone that is gone',
 }
 
 export const personOf = (id: string): { name: string; hue: Hue } => {

@@ -219,7 +219,7 @@ describe('for you', () => {
     expect(keysOf(host, '@you')).toEqual(['KAN-4'])
     await host.itemPress('lane:@you', 't4', { type: 'Button', testTag: 'answer-0' })
     await host.settle()
-    expect(laneOrder(host)[0]).toBe('todo')
+    expect(laneOrder(host)).not.toContain('@you')
     expect(host.failed).toBeNull()
   })
 
@@ -235,7 +235,7 @@ describe('for you', () => {
   it('on a wide screen a line says how many, and goes through them', async () => {
     const { fake } = asked()
     const { host } = await start({ fake, env: WIDE })
-    expect(laneOrder(host)[0]).toBe('todo')
+    expect(laneOrder(host)).not.toContain('@you')
     expect(host.findAll({ type: 'Text', text: '1 for you' })).toHaveLength(1)
     await host.press('go-through')
     expect(topCard(host)).toMatchObject({ params: { key: 'KAN-1' } })

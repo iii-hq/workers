@@ -11,7 +11,6 @@ import {
   Column,
   createMemo,
   createSignal,
-  EmptyState,
   For,
   HeatGrid,
   Icon,
@@ -28,17 +27,17 @@ import { Switch as Choose } from 'solid-js'
 import { newProject, openTicket, showProject } from '../actions'
 import { setView } from '../choices'
 import { dateOf, WEEKDAYS, weekdayOf } from '../days'
-import { plural } from '../format'
+import { plural, sameIds } from '../format'
 import type { Need, Overview, ProjectRow, Recent } from '../overview'
 import {
-  AskCard,
   How,
   hueIn,
   Loading,
+  NeedCard,
+  Needs,
   nameOfPerson,
   Person,
   ProjectRing,
-  Since,
   Square,
   Title,
   WaitCard,
@@ -56,8 +55,8 @@ import {
   weekWords,
 } from '../progress'
 import { older, overview, projectRow, subject, when } from '../pulse'
-import { filters, online } from '../state'
-import { EDGE, isWide } from '../ui'
+import { filters } from '../state'
+import { Ago, Blank, EDGE, First, isWide, Later } from '../ui'
 import { ProjectPulse } from './project'
 
 /** What the view stands on: the answer, or why there is none. */
@@ -65,29 +64,21 @@ export function WithOverview(props: { every: JSX.Element; one: JSX.Element }) {
   return (
     <Choose fallback={<Loading />}>
       <Match when={older()}>
-        <EmptyState
-          testTag="older-worker"
+        <Blank
+          tag="older-worker"
           icon="refresh-cw"
           title="Update the kanban worker to see this"
-          description="The one on this engine doesn't know milestones and dates yet. Board and List work as before."
-          actions={
-            <Button testTag="to-board" small onPress={() => setView('board')}>
-              Open the board
-            </Button>
-          }
+          words="The one on this engine doesn't know milestones and dates yet. Board and List work as before."
+          act={{ tag: 'to-board', label: 'Open the board', run: () => setView('board') }}
         />
       </Match>
       <Match when={subject() === null}>
-        <EmptyState
-          testTag="no-project"
+        <Blank
+          tag="no-project"
           icon="folder"
           title="These tickets have no project"
-          description="A project has milestones, a date and a pace. Board and List show what has none."
-          actions={
-            <Button testTag="to-list" small onPress={() => setView('list')}>
-              Open the list
-            </Button>
-          }
+          words="A project has milestones, a date and a pace. Board and List show what has none."
+          act={{ tag: 'to-list', label: 'Open the list', run: () => setView('list') }}
         />
       </Match>
       <Match when={overview() && subject()}>{props.one}</Match>
@@ -159,7 +150,7 @@ function Every() {
         .slice(0, MOST)
         .map((p) => p.id),
     [],
-    { equals: (a, b) => a.length === b.length && a.every((id, i) => id === b[i]) },
+    { equals: sameIds },
   )
   const more = () => works().length - ids().length
   const first = () => (ids().length ? ids() : ['none'])
@@ -175,7 +166,11 @@ function Every() {
           <ForYou />
           <WorkingNow project />
           <For each={ids()} fallback={<FirstProject />}>
-            {(id) => <ProjectTile id={id} />}
+            {(id) => (
+              <Later>
+                <ProjectTile id={id} />
+              </Later>
+            )}
           </For>
           <Show when={more() > 0}>
             <Card gap={4} onPress={() => setView('list')}>
@@ -185,8 +180,12 @@ function Every() {
               </Text>
             </Card>
           </Show>
-          <JustNow />
-          <Week />
+          <Later>
+            <JustNow />
+          </Later>
+          <Later>
+            <Week />
+          </Later>
         </Tiles>
       </Column>
     </Show>
@@ -194,38 +193,22 @@ function Every() {
 }
 
 export const NoneOfThem = () => (
-  <EmptyState
-    testTag="none-of-them"
+  <Blank
+    tag="none-of-them"
     icon="folder"
     title="These projects are gone"
-    description="They were archived, or deleted."
-    actions={
-      <Button testTag="all-projects" small onPress={() => showProject(null)}>
-        Show all projects
-      </Button>
-    }
+    words="They were archived, or deleted."
+    act={{ tag: 'all-projects', label: 'Show all projects', run: () => showProject(null) }}
   />
 )
 
 export const FirstProject = () => (
-  <Card testTag="first-project" gap={10}>
-    <Text role="strong">No project yet</Text>
-    <Text role="small" tone="secondary">
-      A project gathers tickets in milestones, and gets a pace and a date from them.
-    </Text>
-    <Row>
-      <Button
-        testTag="new-first-project"
-        small
-        kind="primary"
-        icon="plus"
-        enabled={online()}
-        onPress={() => void newProject()}
-      >
-        New project
-      </Button>
-    </Row>
-  </Card>
+  <First
+    tag="first-project"
+    title="No project yet"
+    words="A project gathers tickets in milestones, and gets a pace and a date from them."
+    act={{ tag: 'new-first-project', label: 'New project', run: newProject, makes: true }}
+  />
 )
 
 // ── For you ─────────────────────────────────────────────────────────────────
@@ -233,27 +216,25 @@ export const FirstProject = () => (
 /** Things that wait beside the first one, before "Show all". */
 const REST = 3
 
-/** What waits, the question first: the one thing here that can be done right away. */
-export function needsInOrder(needs: readonly Need[]): Need[] {
-  const ask = needs.find((n) => n.kind === 'ask' && !n.more && n.ask?.items[0].options.length) ?? needs[0]
-  return ask ? [ask, ...needs.filter((n) => n !== ask)] : []
+/** What waits, the question first (the one thing here that can be done right away), and how many with the ones left out. */
+export function useNeeds() {
+  const o = () => overview() as Overview
+  const needs = createMemo(() => {
+    const all = o().for_you
+    const ask = all.find((n) => n.kind === 'ask' && !n.more && n.ask?.items[0].options.length) ?? all[0]
+    return ask ? [ask, ...all.filter((n) => n !== ask)] : []
+  })
+  return { needs, count: () => needs().length + o().left_out.for_you }
 }
 
 function ForYou() {
-  const o = () => overview() as Overview
-  const needs = createMemo(() => needsInOrder(o().for_you))
-  const count = () => needs().length + o().left_out.for_you
+  const { needs, count } = useNeeds()
   const [all, setAll] = createSignal(false)
   const rest = () => needs().slice(1, all() ? undefined : 1 + REST)
   const hidden = () => needs().length - 1 - rest().length
   /** Rows of three: with one card more they don't get narrower. */
   const rows = () =>
     Array.from({ length: Math.ceil(rest().length / REST) }, (_, i) => rest().slice(i * REST, (i + 1) * REST))
-  const first = () => (
-    <Show when={needs()[0]} keyed>
-      {(n: Need) => <NeedCard need={n} />}
-    </Show>
-  )
   return (
     <Show
       when={isWide()}
@@ -261,38 +242,7 @@ function ForYou() {
         <Column testTag="you" gap={8}>
           <Title note={count() || undefined}>For you</Title>
           <Show when={count()} fallback={<Nothing />}>
-            {first()}
-            <Show when={needs().length > 1}>
-              <Row gap={8} padding={[6, 2]}>
-                <Row gap={4}>
-                  <For
-                    each={[
-                      ...new Set(
-                        needs()
-                          .slice(1)
-                          .map((n) => hueIn(n.project_id)),
-                      ),
-                    ].slice(0, 4)}
-                  >
-                    {(hue) => <Square hue={hue} />}
-                  </For>
-                </Row>
-                <Text
-                  testTag="you-more"
-                  role="small"
-                  tone="secondary"
-                  weight={1}
-                  maxLines={1}
-                  onPress={() => setAll(!all())}
-                >
-                  {`${needs().length - 1} more: ${needWords(needs().slice(1))}`}
-                </Text>
-                <Icon name={all() ? 'chevron-down' : 'chevron-right'} size={16} tone="muted" />
-              </Row>
-              <Show when={all()}>
-                <For each={needs().slice(1)}>{(n) => <NeedCard need={n} />}</For>
-              </Show>
-            </Show>
+            <Needs needs={needs()} />
           </Show>
         </Column>
       }
@@ -317,7 +267,9 @@ function ForYou() {
           </Column>
           <Column weight={1} gap={8} justify={count() ? undefined : 'center'}>
             <Show when={count()} fallback={<Nothing />}>
-              {first()}
+              <Show when={needs()[0]} keyed>
+                {(n: Need) => <NeedCard need={n} />}
+              </Show>
               <For each={rows()}>
                 {(row) => (
                   <Row gap={8} align="stretch" weight={all() ? undefined : 1}>
@@ -334,16 +286,6 @@ function ForYou() {
           </Column>
         </Row>
       </Card>
-    </Show>
-  )
-}
-
-/** A question with its answers, or a small card. */
-export const NeedCard = (props: { need: Need; plain?: boolean; act?: boolean }) => {
-  const hue = () => (props.plain ? undefined : hueIn(props.need.project_id))
-  return (
-    <Show when={props.need.kind === 'ask'} fallback={<WaitCard {...props} hue={hue()} />}>
-      <AskCard need={props.need} hue={hue()} />
     </Show>
   )
 }
@@ -416,20 +358,22 @@ function ProjectTile(props: { id: string }) {
       <Card
         testTag={`project-${props.id}`}
         gap={4}
+        // Two on a phone's width: its name has every dp there is, and a second line before it is cut.
+        padding={isWide() ? undefined : [12, 10]}
         a11yLabel={`${p().name}, ${p().counts.done} of ${p().counts.total} done, ${health().text}${p().for_you ? `, ${p().for_you} for you` : ''}`}
         onPress={() => showProject(props.id)}
       >
-        <Row gap={8}>
+        <Row gap={isWide() ? 8 : 6}>
           <Square hue={hue()} />
-          <Text role="strong" weight={1} maxLines={1}>
+          <Text role={isWide() ? 'strong' : 'smallStrong'} weight={1} maxLines={isWide() ? 1 : 2}>
             {p().name}
           </Text>
-          <Show when={p().for_you}>
-            <Icon name="hand" size={15} tone="attention" />
+          <Row gap={3} visible={!!p().for_you}>
+            <Icon name="hand" size={14} tone="attention" />
             <Text role="smallStrong" tone="attention">
               {String(p().for_you)}
             </Text>
-          </Show>
+          </Row>
         </Row>
         <Show when={isWide()}>
           <How health={health()} />
@@ -512,7 +456,8 @@ function Dates(props: { project: ProjectRow }) {
 
 const NEWS = 4
 
-function JustNow() {
+/** `plain`: of one project, where who did it is in the words. */
+export function JustNow(props: { plain?: boolean }) {
   const [all, setAll] = createSignal(false)
   const o = () => overview() as Overview
   const news = () => o().recent.slice(0, all() ? undefined : NEWS)
@@ -523,7 +468,7 @@ function JustNow() {
           <Show when={o().recent.length > NEWS}>
             <IconButton
               testTag="news-all"
-              icon={all() ? 'chevrons-down-up' : 'chevrons-up-down'}
+              icon={all() ? 'chevron-up' : 'chevron-down'}
               label={all() ? 'Show less' : 'Show more of what happened'}
               size={24}
               tone="muted"
@@ -542,33 +487,36 @@ function JustNow() {
           </Text>
         }
       >
-        {(n) => <NewsRow news={n} />}
+        {(n) => <NewsRow news={n} plain={props.plain} />}
       </For>
     </Card>
   )
 }
 
-const titleOf = (n: Recent) => n.ticket?.title ?? n.milestone?.name ?? ''
-/** What a touch on a piece of news opens. */
-export const openNews = (n: Recent) => {
-  if (n.ticket) void openTicket(n.ticket.key)
-  else if (n.project_id) showProject(n.project_id)
-}
-
-function NewsRow(props: { news: Recent }) {
+function NewsRow(props: { news: Recent; plain?: boolean }) {
   const n = () => props.news
+  const open = () => {
+    const { ticket, project_id } = n()
+    if (ticket) void openTicket(ticket.key)
+    else if (project_id) showProject(project_id)
+  }
+  const title = (weight?: number) => (
+    <Text role="small" tone="default" weight={weight} maxLines={1} onPress={open}>
+      {n().ticket?.title ?? n().milestone?.name ?? ''}
+    </Text>
+  )
   const who = () => nameOfPerson(n().who)
   const project = () => projectRow(n().project_id)
   return (
     <Row gap={11}>
-      <Person id={n().who} size={22} />
+      <Show when={!props.plain}>
+        <Person id={n().who} size={22} />
+      </Show>
       <Show
-        when={isWide()}
+        when={isWide() && !props.plain}
         fallback={
           <Column gap={0} weight={1}>
-            <Text role="small" tone="default" maxLines={1} onPress={() => openNews(n())}>
-              {titleOf(n())}
-            </Text>
+            {title()}
             <Text role="small" tone="muted" maxLines={1}>
               {didWords(n(), who(), true)}
             </Text>
@@ -578,12 +526,12 @@ function NewsRow(props: { news: Recent }) {
         <Text role="small" tone="muted" maxLines={1}>
           {didWords(n(), who())}
         </Text>
-        <Text role="small" tone="default" weight={1} maxLines={1} onPress={() => openNews(n())}>
-          {titleOf(n())}
-        </Text>
+        {title(1)}
       </Show>
-      <Show when={project()}>{(p: () => ProjectRow) => <Square hue={hueOfProject(p())} size={8} />}</Show>
-      <Since at={n().at} />
+      <Show when={!props.plain && project()}>
+        {(p: () => ProjectRow) => <Square hue={hueOfProject(p())} size={8} />}
+      </Show>
+      <Ago at={n().at} />
     </Row>
   )
 }

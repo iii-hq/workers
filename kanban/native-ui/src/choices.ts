@@ -22,6 +22,14 @@ export const SPANS: { id: Span; label: string }[] = [
   { id: 'quarter', label: 'Quarter' },
 ]
 
+/** What the board's lanes are. */
+export type Group = 'state' | 'milestone' | 'who'
+export const GROUPS: { id: Group; label: string }[] = [
+  { id: 'state', label: 'State' },
+  { id: 'milestone', label: 'Milestone' },
+  { id: 'who', label: 'Who' },
+]
+
 /** The lane of what waits for the person, before the columns on a phone. */
 export const FOR_YOU = '@you'
 
@@ -35,13 +43,15 @@ export interface Sides {
 const [view, setViewSignal] = createSignal<View>('pulse')
 const [span, setSpanSignal] = createSignal<Span>('quarter')
 const [lane, setLaneSignal] = createSignal<string | null>(null)
+const [group, setGroupSignal] = createSignal<Group>('state')
+/** The lanes that start folded and the person opened. */
 const [unfolded, setUnfolded] = createSignal<readonly string[]>([])
 const [look, setLookSignal] = createSignal<Look>(DEFAULT_LOOK)
 const [sides, setSides] = createSignal<Sides>({ list: true, about: true })
 /** The ticket opened last: its card is marked when the person comes back. */
 const [opened, setOpened] = createSignal<string | null>(null)
 
-export { lane, look, opened, setOpened, sides, span, unfolded, view }
+export { group, lane, look, opened, setOpened, sides, span, unfolded, view }
 
 const keep = (key: string, value: unknown) => {
   iii.storage.set(key, value as never).catch(() => {})
@@ -61,6 +71,11 @@ export const visitView = (next: View): void => {
 export function setSpan(next: Span): void {
   setSpanSignal(next)
   keep('span', next)
+}
+
+export function setGroup(next: Group): void {
+  setGroupSignal(next)
+  keep('group', next)
 }
 
 export function setLane(id: string): void {
@@ -97,6 +112,7 @@ export async function restoreChoices(): Promise<void> {
   await Promise.all([
     read('view', (v) => VIEWS.some((x) => x.id === v) && setViewSignal(v as View)),
     read('span', (v) => SPANS.some((x) => x.id === v) && setSpanSignal(v as Span)),
+    read('group', (v) => GROUPS.some((x) => x.id === v) && setGroupSignal(v as Group)),
     read('lane', (v) => typeof v === 'string' && !lane() && setLaneSignal(v)),
     read('unfolded', (v) => Array.isArray(v) && setUnfolded(v.filter((x): x is string => typeof x === 'string'))),
     read('look', (v) => setLookSignal(coerceLook(v))),

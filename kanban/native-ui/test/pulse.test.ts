@@ -82,7 +82,7 @@ describe('pulse of every project', () => {
     expect(reads(host).at(-1)).toMatchObject({ project: 'webhooks' })
   })
 
-  it('a burst of changes is one more read; nothing is read while the board is looked at', async () => {
+  it('a burst of changes is one more read, on the board too, which says what waits and takes its time', async () => {
     const { host, fake } = await open()
     for (const id of ['ticket-61', 'ticket-62', 'ticket-58'])
       await fake.elsewhere('ticket::update', { id, title: 'New' })
@@ -90,14 +90,17 @@ describe('pulse of every project', () => {
     await host.tick(500)
     expect(reads(host)).toHaveLength(2)
     await host.select('views-wide', 2)
-    await fake.elsewhere('ticket::update', { id: 'ticket-61', title: 'Newer' })
-    await host.tick(500)
-    expect(reads(host)).toHaveLength(2)
+    const before = reads(host).length
+    for (const title of ['Newer', 'Newest']) await fake.elsewhere('ticket::update', { id: 'ticket-61', title })
+    await host.tick(1000)
+    expect(reads(host)).toHaveLength(before)
+    await host.tick(1000)
+    expect(reads(host)).toHaveLength(before + 1)
     // Back on it, what it had is there at once and it is read again.
     fake.hold('overview::get')
     await host.select('views-wide', 0)
     expect(host.findAll('pulse')).toHaveLength(1)
-    expect(reads(host)).toHaveLength(3)
+    expect(reads(host)).toHaveLength(before + 2)
   })
 
   it('on a phone the rest of what waits unfolds in its place, and the plus asks what is new', async () => {

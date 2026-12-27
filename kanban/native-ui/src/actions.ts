@@ -5,14 +5,17 @@ import { kanban, type Summary, type Ticket } from './api'
 import { quickAnswers } from './asks'
 import { allRows } from './board'
 import { setLane, setOpened } from './choices'
-import { mark, plural, priorityLabel, shareText } from './format'
+import { mark, numbered, plural, priorityLabel, shareText } from './format'
 import { pick, pickAgent } from './pages/pick'
 import { letAgents, trialOf } from './pulse'
 import type { TicketRow } from './rows'
+import { stagesOf } from './stages'
 import {
   filters,
   lanes,
   meta,
+  milestoneOf,
+  milestones,
   moveTicket,
   nameOf,
   OFFLINE,
@@ -70,13 +73,13 @@ export const findTicket = (key: string, found: () => void): Promise<void> =>
     await openTicket(known)
   })
 
-export async function newTicket(status?: string | null): Promise<void> {
+export async function newTicket({ status, milestone }: { status?: string; milestone?: string } = {}): Promise<void> {
   const m = meta()
   if (!m) return
   const project = projectOf(scope())
   const result = await iii.nav.push<{ key: string; status: string }>('new', {
     status: status ?? m.defaultStatus,
-    ...(project && !project.archived ? { project: project.id } : {}),
+    ...(project && !project.archived ? { project: project.id, ...(milestone ? { milestone } : {}) } : {}),
   })
   if (!result || typeof result.key !== 'string') return
   if (typeof result.status === 'string') setLane(result.status)
@@ -163,6 +166,9 @@ export async function ticketMenu(
     { label: 'Move to…', icon: 'columns-2', run: moveTo },
     { label: 'Assign…', icon: 'user-plus', run: (row) => assign([row]) },
     { label: 'Priority…', icon: 'signal-high', run: (row) => setPriority([row]) },
+    ...(m && live(item.key)?.project_id
+      ? [{ label: 'Milestone…', icon: 'milestone', run: (row: Summary) => setMilestone([row]) }]
+      : []),
     {
       label: 'Copy key',
       icon: 'copy',
@@ -211,6 +217,40 @@ export function answerCard(item: TicketRow, i: number): void {
   if (!ask || !option) toast('That question is over')
   else void answer(ask, item.ticketKey, [{ header: ask.items[0].header, choice: option.label }], option.label)
 }
+
+// ── A ticket that is ready ──────────────────────────────────────────────────
+
+/** Everything it had to be is met, and the person says so: it is done. */
+export async function approve(row: Summary): Promise<void> {
+  const done = meta()?.done
+  if (done && (await moveTicket(row.id, done))) toast(`${row.key} is done`, 'success')
+}
+
+/** Back to the one who worked on it, with what is missing. */
+export async function sendBack(row: Summary): Promise<void> {
+  const m = meta()
+  if (!m) return
+  const said = await iii.nav.push<{ text: string }>('text', {
+    title: `Send ${row.key} back`,
+    multiline: true,
+    plain: true,
+    placeholder: 'What is missing, or what to change',
+    save: 'Send it back',
+  })
+  if (typeof said?.text !== 'string') return
+  const stages = stagesOf({ columns: m.columns, done: m.done, canceled: m.canceled })
+  const to = m.columns.find((c) => stages.get(c.id) === 'doing')?.id ?? m.defaultStatus
+  // The words first: whoever takes it again reads them.
+  if (said.text.trim()) wrote(await kanban.comment(row.id, said.text.trim(), null))
+  if (await moveTicket(row.id, to)) toast(`${row.key} went back`)
+}
+
+/** The same from a card, where the ticket is only a row. */
+export const actOn = (item: TicketRow, act: (row: Summary) => Promise<void>): Promise<void> =>
+  tell(() => {
+    const row = live(item.key)
+    return row ? act(row) : toast(`${item.ticketKey} is no longer here`)
+  })
 
 // ── Many tickets ────────────────────────────────────────────────────────────
 
@@ -292,6 +332,49 @@ export const setPriority: Many = async (rows, still = live) => {
     still,
     (took) => `${what(took)}: ${priority} priority`,
     (row) => kanban.update(row.id, { priority }),
+  )
+}
+
+/** Makes a milestone and resolves with its id, or null after Back. */
+export async function newMilestone(project: string): Promise<string | null> {
+  const made = await iii.nav.push<{ id: string }>('milestone', { project })
+  return typeof made?.id === 'string' ? made.id : null
+}
+
+/** Puts tickets in a milestone of their project, or takes them out of one: a ticket can be in several. */
+export const setMilestone: Many = async (rows, still = live) => {
+  const project = shared(rows, (t) => t.project_id ?? '')
+  if (!project) {
+    toast(project === '' ? 'A milestone is of a project: choose one first' : 'These tickets are of several projects')
+    return null
+  }
+  const inAll = (id: string) => rows.every((t) => t.milestone_ids.includes(id))
+  const choices = milestones().filter(
+    (m) => m.project_id === project && (m.state !== 'completed' || rows.some((t) => t.milestone_ids.includes(m.id))),
+  )
+  const some = rows.some((t) => t.milestone_ids.length)
+  const choice = await iii.ui.actionMenu(null, {
+    title: `Milestones of ${what(rows)}`,
+    actions: [
+      ...choices.map((m) => ({ label: numbered(m), ...mark(inAll(m.id)) })),
+      ...(some ? [{ label: 'No milestone', icon: 'circle-dashed' }] : []),
+      { label: 'New milestone…', icon: 'plus' },
+    ],
+  })
+  if (choice < 0) return null
+  const picked = choices[choice]?.id ?? (some && choice === choices.length ? '' : await newMilestone(project))
+  if (picked === null) return null
+  const out = !!picked && inAll(picked)
+  const name = milestoneOf(picked)?.name ?? 'the milestone'
+  return each(
+    rows,
+    still,
+    (took) => (!picked ? `${what(took)} in no milestone` : `${what(took)} ${out ? 'out of' : 'in'} ${name}`),
+    (row) =>
+      kanban.update(
+        row.id,
+        !picked ? { milestones: [] } : out ? { remove_milestones: [picked] } : { add_milestones: [picked] },
+      ),
   )
 }
 

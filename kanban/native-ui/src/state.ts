@@ -7,7 +7,7 @@
  * waiting.ts, how the person looks at it all in choices.ts.
  */
 
-import { batch, createSignal, IiiError, iii } from '@iii-dev/native-ui'
+import { batch, createSignal, IiiError, iii, type JsonObject } from '@iii-dev/native-ui'
 import {
   type Agent,
   type BoardRead,
@@ -49,6 +49,7 @@ import {
   validVisit,
   withoutScope,
 } from './filters'
+import type { Milestone } from './overview'
 
 // ── Words ───────────────────────────────────────────────────────────────────
 
@@ -118,14 +119,17 @@ const [loadError, setLoadError] = createSignal<string | null>(null)
 const [agents, setAgents] = createSignal<Agent[]>([])
 const [projects, setProjects] = createSignal<Project[]>([])
 const [releases, setReleases] = createSignal<Release[]>([])
+/** Of every project, by name and place: their days are in the overview. */
+const [milestones, setMilestones] = createSignal<Milestone[]>([])
 const [paging, setPaging] = createSignal<ReadonlySet<string>>(new Set())
 const [readingAll, setReadingAll] = createSignal(false)
-/** What needs every card, besides a filter: the filters page's counts, the list, a question past the first rows. */
-const wholeFor = new Set<'filters' | 'list' | 'asks'>()
+/** What needs every card, besides a filter: the filters page's counts, the list, lanes that aren't the columns, a question past the first rows. */
+type Why = 'filters' | 'list' | 'lanes' | 'asks'
+const wholeFor = new Set<Why>()
 const wantAll = () => filtering() || wholeFor.size > 0
 
 /** `why` needs the whole board (read now, when it isn't here), or no longer does (reads page again). */
-export function needWhole(why: 'filters' | 'list' | 'asks', on: boolean): void {
+export function needWhole(why: Why, on: boolean): void {
   if (!on) wholeFor.delete(why)
   else if (!wholeFor.has(why)) {
     wholeFor.add(why)
@@ -136,7 +140,7 @@ export function needWhole(why: 'filters' | 'list' | 'asks', on: boolean): void {
 let pagedTo = FIRST_PAGE
 const [now, setNow] = createSignal(Date.now())
 
-export { agents, lanes, loadError, loaded, meta, now, paging, projects, readingAll, releases, setNow }
+export { agents, lanes, loadError, loaded, meta, milestones, now, paging, projects, readingAll, releases, setNow }
 
 const memo = newMemo()
 
@@ -164,27 +168,11 @@ export function write(summary: Summary, kind: WriteKind = {}): void {
   setLanes((current) => applyWrite(current, summary, memo, kind))
 }
 
-/** The card fields of a ticket (a write answers with the whole ticket). */
+/** The card of a ticket (a write answers with the whole ticket). */
 export function summaryOf(t: Ticket): Summary {
-  return {
-    id: t.id,
-    key: t.key,
-    title: t.title,
-    status: t.status,
-    priority: t.priority,
-    assignee: t.assignee,
-    labels: t.labels,
-    pills: t.pills,
-    order: t.order,
-    created_at: t.created_at,
-    updated_at: t.updated_at,
-    deleted_at: t.deleted_at,
-    comment_count: t.comment_count,
-    parent_id: t.parent_id,
-    project_id: t.project_id,
-    release_id: t.release_id,
-    open_questions: t.open_questions,
-  }
+  const { description, created_by, comments, activity, parent, children, progress, activity_total, ...rest } = t
+  const { criteria, steps, ...card } = rest
+  return card
 }
 
 function applyMeta(read: BoardRead): void {
@@ -198,6 +186,7 @@ function applyMeta(read: BoardRead): void {
   })
   setProjects(read.projects)
   setReleases(read.releases)
+  setMilestones(read.milestones)
 }
 
 let loadSeq = 0
@@ -327,7 +316,8 @@ function onEvent(event: ChangeEvent): void {
     })
     if (
       (s.project_id && !projects().some((p) => p.id === s.project_id)) ||
-      (s.release_id && !releases().some((r) => r.id === s.release_id))
+      (s.release_id && !releases().some((r) => r.id === s.release_id)) ||
+      s.milestone_ids.some((id) => !milestones().some((m) => m.id === id))
     )
       planSoon()
   }
@@ -412,12 +402,44 @@ export function moveTicket(id: string, status: string, index?: number, from?: st
       end()
     }
   }
+  return queued(id, save)
+}
+
+/** `save` once the writes of the card before it are over; it never rejects. */
+function queued<T>(id: string, save: () => Promise<T>): Promise<T> {
   const job = (tails.get(id) ?? Promise.resolve()).then(save)
   tails.set(id, job)
   void job.then(() => {
     if (tails.get(id) === job) tails.delete(id)
   })
   return job
+}
+
+/**
+ * Changes a card where it was dropped: on screen at once as `drawn` says, then the worker with `patch`; a failure says
+ * why and puts the card back as it was (unless something newer of it came). Resolves with whether it was saved.
+ */
+export function changeTicket(row: Summary, drawn: Partial<Summary>, patch: JsonObject): Promise<boolean> {
+  if (!online()) {
+    toast(OFFLINE, 'error')
+    return Promise.resolve(false)
+  }
+  const next = { ...row, ...drawn }
+  const put = (card: Summary) =>
+    setLanes((now) =>
+      now.map((l) => (l.id === card.status ? { ...l, rows: l.rows.map((r) => (r.id === card.id ? card : r)) } : l)),
+    )
+  put(next)
+  return queued(row.id, async () => {
+    try {
+      wrote(await kanban.update(row.id, patch))
+      return true
+    } catch (err) {
+      toast(`Couldn't change ${row.key}: ${readable(err)}`, 'error')
+      if (findRow(lanes(), row.id) === next) put(row)
+      return false
+    }
+  })
 }
 
 // ── Own writes and the last visit ───────────────────────────────────────────
@@ -519,11 +541,15 @@ export function saveable(f: Filters): { value: Filters; trimmed: boolean } {
     priorities: cut(f.priorities),
     projects: cut(f.projects),
     releases: cut(f.releases),
+    milestones: cut(f.milestones),
   }
   return { value, trimmed: true }
 }
 
-export function setFilters(next: Filters): void {
+export function setFilters(to: Filters): void {
+  // A milestone is of one project: with another one on screen it would keep nothing.
+  const moved = to.projects.join('\n') !== filters().projects.join('\n')
+  const next = moved && to.milestones === filters().milestones ? { ...to, milestones: [] } : to
   setFiltersSignal(next)
   if (!isEmpty(next)) readAll()
   if (saveTimer !== undefined) clearTimeout(saveTimer)
@@ -552,4 +578,8 @@ export async function restore(): Promise<void> {
 export const agentOf = (id: string | null | undefined) => (id ? agents().find((a) => a.id === id) : undefined)
 export const nameOf = (id: string) => agentOf(id)?.name ?? (id === 'user' ? 'You' : id)
 export const boardRows = () => allRows(lanes())
+export const milestoneOf = (id: string) => milestones().find((m) => m.id === id)
+/** The open milestones of a project, in their order. */
+export const openMilestones = (project: string | null | undefined) =>
+  milestones().filter((m) => m.project_id === project && m.state !== 'completed')
 export const projectOf = (id: string | null | undefined) => (id ? projects().find((p) => p.id === id) : undefined)

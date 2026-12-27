@@ -8,9 +8,11 @@
 
 import {
   Avatar,
+  Blocks,
   type Bound,
   Button,
   Card,
+  Checkbox,
   Chip,
   Column,
   createEffect,
@@ -30,6 +32,9 @@ import {
   Markdown,
   type NodeRef,
   Page,
+  Pin,
+  Ring,
+  Road,
   Row,
   Scroll,
   Segmented,
@@ -37,23 +42,28 @@ import {
   Show,
   Spinner,
   StatusPanel,
+  Steps,
   Text,
   TextField,
   Timestamp,
   untrack,
 } from '@iii-dev/native-ui'
+import { approve, sendBack, tell } from '../actions'
 import type { Brief, Summary, Ticket } from '../api'
 import { setOpened, sides, toggleSide } from '../choices'
-import { createOpenRows, forYou, names, rowBase, rowContext } from '../derived'
+import { createOpenRows, forYou, isReady, names, rowBase, rowContext, workOf } from '../derived'
 import { createDesk, type Desk } from '../desk'
 import { createFeeder } from '../feed'
 import { last, pillIcon, plural, projectHue, statusLabel } from '../format'
-import type { Item } from '../items'
-import { createRowCache, type TicketRow } from '../rows'
+import { type Item, milestoneItem } from '../items'
+import { milestoneMenu } from '../milestones'
+import type { PlanCount } from '../overview'
+import { when } from '../pulse'
+import { createRowCache, planWords, type TicketRow } from '../rows'
 import { doneWarning } from '../rules'
 import { stateSentence } from '../says'
 import { squareOf } from '../stages'
-import { agentOf, columns, meta, nameOf, online, projectOf } from '../state'
+import { agentOf, columns, meta, nameOf, online, projectOf, summaryOf } from '../state'
 import { Ago, EDGE, Face, isWide, room, Swatch } from '../ui'
 import { QuestionCard } from './question'
 
@@ -333,6 +343,14 @@ function Tags(props: { desk: Desk; ticket: Ticket }) {
         onPress={() => void d().change('project', null)}
       />
       <Chip
+        testTag="add-milestone"
+        visible={!!props.ticket.project_id && !props.ticket.milestone_ids.length}
+        icon="plus"
+        text="Milestone"
+        enabled={d().editable()}
+        onPress={() => void d().change('milestones', null)}
+      />
+      <Chip
         testTag="add-release"
         visible={!props.ticket.release_id}
         icon="plus"
@@ -343,6 +361,8 @@ function Tags(props: { desk: Desk; ticket: Ticket }) {
     </Row>
   )
 }
+
+const STEP_STATES = { done: 'done', doing: 'active', waits: 'blocked', todo: 'pending' } as const
 
 /** What happened to it, and when, in the host's words and the person's timezone. */
 const When = (props: { said: string; at: string }) => (
@@ -362,12 +382,41 @@ const Born = (props: { ticket: Ticket }) => (
 
 function About(props: { desk: Desk }) {
   const t = () => props.desk.ticket()
+  /** What it is at, in the agent's words, where they say more than the step. */
+  const doing = () => workOf(t()?.id ?? '')?.doing ?? t()?.plan?.doing ?? undefined
   return (
     <Column width={RIGHT} testTag="about">
       <Show when={t()}>
         {(ticket: () => Ticket) => (
           <Scroll>
             <Column gap={24} padding={[18, EDGE]}>
+              <Show when={props.desk.ring()}>{(ring: () => Item) => <Standing row={live(ring)} />}</Show>
+              <Show when={props.desk.steps().length > 0}>
+                <Column gap={10}>
+                  <Row gap={8}>
+                    <Text role="smallStrong">Plan</Text>
+                    <Text role="small" tone="muted" weight={1}>
+                      {ticket().plan ? planWords(ticket().plan as PlanCount) : ''}
+                    </Text>
+                  </Row>
+                  <Steps
+                    testTag="plan"
+                    items={props.desk.steps().map((s) => ({
+                      title: s.title,
+                      state: STEP_STATES[s.state],
+                      end: s.end,
+                      ...(s.state === 'doing' && doing() !== s.title && { detail: doing() }),
+                    }))}
+                  />
+                </Column>
+              </Show>
+              <Show when={props.desk.milestones().length > 0}>
+                <Column gap={10}>
+                  <For each={props.desk.milestones()}>
+                    {(m) => <Standing row={live(() => milestoneItem(m, ticket().id, props.desk.hue(), when()))} />}
+                  </For>
+                </Column>
+              </Show>
               <Column gap={10}>
                 <Text role="smallStrong">Labels</Text>
                 <Tags desk={props.desk} ticket={ticket()} />
@@ -409,7 +458,7 @@ function Body(props: { desk: Desk; aside: boolean; room: number }) {
   const d = props.desk
   const rows = createList<Item>({ key: 'key', kind: 'kind' })
   // Everything below the head is an item: the host draws only what is on screen.
-  createEffect(() => rows.set(d.items(!props.aside)))
+  createEffect(() => rows.set(d.items(props.aside, isWide())))
   const pad = () => (isWide() ? margin(props.room) : EDGE)
 
   return (
@@ -442,13 +491,7 @@ function Body(props: { desk: Desk; aside: boolean; room: number }) {
           contentPadding={[0, pad(), 20, pad()]}
           header={<Head desk={d} ticket={t()} aside={props.aside} />}
           templates={[
-            (row) => (
-              <Row gap={8} padding={[4, 0]}>
-                <Icon name={row.icon} size={15} tone="faint" />
-                <Text role="small" tone="muted" weight={1} text={row.text} />
-                <Ago at={row.at} visible={row.hasAt} />
-              </Row>
-            ),
+            (row) => <Standing row={row} />,
             (row) => <CommentRow row={row} desk={d} />,
             (row) => (
               <Markdown
@@ -488,7 +531,7 @@ function Head(props: { desk: Desk; ticket: Ticket; aside: boolean }) {
       ref={(node) => {
         sentence = node
       }}
-      parts={stateSentence(t(), columns(), names, d().deleted())}
+      parts={stateSentence(t(), columns(), names, d().deleted(), when().today)}
       onSelect={(slot: string) => void d().change(slot, sentence ?? null)}
     />
   )
@@ -549,6 +592,9 @@ function Head(props: { desk: Desk; ticket: Ticket; aside: boolean }) {
         <State />
         <Questions />
       </Show>
+      <Show when={isReady(t().id) && !d().deleted()}>
+        <Ready desk={d()} ticket={t()} />
+      </Show>
       <DoneWarning desk={d()} ticket={t()} />
       <Show when={!props.aside}>
         <Tags desk={d()} ticket={t()} />
@@ -557,14 +603,124 @@ function Head(props: { desk: Desk; ticket: Ticket; aside: boolean }) {
   )
 }
 
+/** Everything it had to be is met: the person says it is done, or what is missing. */
+function Ready(props: { desk: Desk; ticket: Ticket }) {
+  const act = (work: (row: Summary) => Promise<void>) => () => void tell(() => work(summaryOf(props.ticket)))
+  const { total } = props.ticket.met
+  return (
+    <Card testTag="ready" tone="attention" gap={12}>
+      <Row gap={8}>
+        <Icon name="circle-check" size={16} tone="attention" />
+        <Text role="strong" weight={1}>
+          {`Ready for you. ${total === 1 ? 'The one point is' : `All ${total} points are`} met.`}
+        </Text>
+      </Row>
+      <Row gap={8}>
+        <Button testTag="approve" weight={1} kind="primary" enabled={props.desk.free()} onPress={act(approve)}>
+          Approve
+        </Button>
+        <Button testTag="send-back" weight={1} enabled={props.desk.free()} onPress={act(sendBack)}>
+          Send it back
+        </Button>
+      </Row>
+    </Card>
+  )
+}
+
+/** What a template takes, from an item outside a list: each part follows it. */
+const live = (item: () => Item): Bound<Item> =>
+  new Proxy({}, { get: (_, key) => item()[key as keyof Item] }) as Bound<Item>
+
+/** Template 0: how far it is (what done means inside, the plan around it), or a milestone it is in, its own block marked. */
+function Standing(props: { row: Bound<Item> }) {
+  const r = props.row
+  const Said = (p: { words: Bound<Item>['inside']; on: Bound<Item>['hasInside']; what: string }) => (
+    <Column gap={0} visible={p.on}>
+      <Text role="smallStrong" text={p.words} />
+      <Text role="small" tone="muted">
+        {p.what}
+      </Text>
+    </Column>
+  )
+  return (
+    <Column gap={0}>
+      <Row testTag="progress" gap={18} padding={[10, 0]} visible={r.isRing}>
+        <Ring
+          size={112}
+          label={r.count}
+          hue={r.hue as never}
+          parts={r.parts as never}
+          total={r.total as never}
+          arcs={r.arcs as never}
+          text={r.text}
+          unit={r.unit}
+        />
+        <Column gap={8} weight={1}>
+          <Said words={r.inside} on={r.hasInside} what="Inside: what done means" />
+          <Said words={r.outside} on={r.hasOutside} what="Outside: the plan" />
+        </Column>
+      </Row>
+      <Card
+        testTag="part-of"
+        gap={10}
+        visible={r.isMilestone}
+        onLongPress={(item: Item) => item.milestone && void milestoneMenu(item.milestone)}
+      >
+        <Row gap={10}>
+          <Pin n={r.n as never} hue={r.hue as never} />
+          <Text role="strong" maxLines={1} weight={1} text={r.heading} />
+          <Icon name={r.metIcon} size={14} tone={r.metTone} />
+          <Text role="small" tone={r.metTone} maxLines={1} text={r.note} />
+        </Row>
+        <Blocks
+          size="line"
+          hue={r.hue as never}
+          items={r.blocks as never}
+          selected={r.own}
+          label={r.count}
+          visible={r.hasBlocks}
+        />
+        <Road
+          hue={r.hue as never}
+          label={r.roadLabel}
+          words={r.road as never}
+          from={r.from as never}
+          due={r.due as never}
+          lands={r.lands as never}
+          visible={r.hasRoad}
+        />
+      </Card>
+    </Column>
+  )
+}
+
 /** Template 3: a heading, a thing done means, a ticket, a note, the subtasks' buttons, changes on one line. */
 function Part(props: { row: Bound<Item>; desk: Desk }) {
   const r = props.row
+  /** What proves it, where there is something to open. */
+  const see = (item: Item) => item.link && props.desk.openLink(item.link)
   return (
     <Column gap={4}>
       <Row gap={8} padding={[14, 0, 2, 0]} visible={r.isHeading}>
         <Text role="smallStrong" text={r.heading} />
-        <Text role="small" tone="muted" visible={r.hasCount} text={r.count} />
+        <Text role="small" tone="muted" weight={1} visible={r.hasCount} text={r.count} />
+        <Button testTag="edit-means" small kind="ghost" visible={r.canEdit} onPress={() => void props.desk.editMeans()}>
+          Edit
+        </Button>
+      </Row>
+      <Row gap={10} padding={[4, 0]} visible={r.isPoint}>
+        <Column gap={2} weight={1}>
+          <Checkbox
+            text={r.criterion}
+            checked={r.checked}
+            enabled={r.free}
+            onChange={itemHandler(
+              (item: Item, on: boolean) => item.point && void tell(() => props.desk.meet(item.point as string, on)),
+            )}
+          />
+          <Text role="small" tone="muted" padding={[0, 0, 0, 30]} text={r.proof} visible={r.isUnder} onPress={see} />
+        </Column>
+        <Text testTag="proof" role="small" tone="muted" text={r.proof} visible={r.hasProof} onPress={see} />
       </Row>
       <Row gap={10} padding={[4, 0]} align="start" visible={r.isCriterion}>
         <Icon name={r.metIcon} size={18} tone={r.metTone} a11yLabel={r.met} />
@@ -574,9 +730,10 @@ function Part(props: { row: Bound<Item>; desk: Desk }) {
           text={r.criterion}
           onLink={itemHandler((_item: Item, href: string) => props.desk.openLink(href))}
         />
+        <Text role="small" tone="muted" text={r.proof} visible={r.hasProof} />
       </Row>
       <Text role="small" tone="faint" visible={r.isNote} text={r.note} />
-      <Row gap={8} padding={[4, 0]} visible={r.isRun}>
+      <Row gap={8} padding={[4, 0]} visible={r.isChange}>
         <Icon name={r.icon} size={15} tone="faint" />
         <Text
           testTag="changes"
@@ -586,7 +743,7 @@ function Part(props: { row: Bound<Item>; desk: Desk }) {
           text={r.text}
           onPress={(item: Item) => item.run && props.desk.toggleRun(item.run)}
         />
-        <Icon name={r.runIcon} size={14} tone="muted" />
+        <Icon name={r.runIcon} size={14} tone="muted" visible={r.isRun} />
         <Ago at={r.at} visible={r.hasAt} />
       </Row>
       <ListRow

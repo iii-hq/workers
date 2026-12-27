@@ -10,7 +10,6 @@ import {
   Chart,
   Column,
   createMemo,
-  createSignal,
   For,
   Row,
   Sentence,
@@ -21,10 +20,11 @@ import {
   Tiles,
   type TilesLayout,
 } from '@iii-dev/native-ui'
-import { letMoreWork } from '../actions'
+import { letMoreWork, newMilestone } from '../actions'
+import { sameIds } from '../format'
 import type { Overview, ProjectRow } from '../overview'
-import { Landing, Legend, MilestoneCard, nameOfPerson, ProjectRing, Since, Title } from '../pieces'
-import { curveOf, didWords, endWords, hueOfProject, needWords, offWords, paceWords } from '../progress'
+import { Landing, Legend, MilestoneCard, Needs, ProjectRing, Title } from '../pieces'
+import { curveOf, endWords, hueOfProject, offWords, paceWords } from '../progress'
 import {
   changing,
   endTrial,
@@ -39,8 +39,8 @@ import {
   when,
 } from '../pulse'
 import { online } from '../state'
-import { EDGE, isWide } from '../ui'
-import { NeedCard, needsInOrder, openNews, WorkingNow } from './pulse'
+import { EDGE, First, isWide, Later } from '../ui'
+import { JustNow, useNeeds, WorkingNow } from './pulse'
 
 const layouts = (milestones: readonly string[], you: boolean): TilesLayout[] => {
   const waits = you ? ['you'] : []
@@ -73,9 +73,7 @@ export function ProjectPulse() {
   const hue = () => hueOfProject(p())
   const picked = () => pickedOf(p()) ?? null
   const setPicked = (id: string | null) => pickMilestone(p().id, id)
-  const ids = createMemo(() => p()?.milestones.map((m) => m.id) ?? [], [], {
-    equals: (a, b) => a.length === b.length && a.every((id, i) => id === b[i]),
-  })
+  const ids = createMemo(() => p()?.milestones.map((m) => m.id) ?? [], [], { equals: sameIds })
   const names = () => (ids().length ? ids() : ['none'])
   const of = (id: string) => p() && tried(p()).milestones.find((m) => m.id === id)
   const waits = () => o().for_you.length > 0
@@ -91,21 +89,29 @@ export function ProjectPulse() {
           <Progress project={p()} picked={picked()} onPick={setPicked} />
           <For each={ids()} fallback={<FirstMilestone />}>
             {(id) => (
-              <Show when={of(id)}>
-                <MilestoneCard
-                  milestone={of(id) as never}
-                  hue={hue()}
-                  roomy={isWide()}
-                  selected={picked() === id}
-                  onPress={() => setPicked(picked() === id ? null : id)}
-                />
-              </Show>
+              <Later>
+                <Show when={of(id)}>
+                  <MilestoneCard
+                    milestone={of(id) as never}
+                    hue={hue()}
+                    roomy={isWide()}
+                    selected={picked() === id}
+                    onPress={() => setPicked(picked() === id ? null : id)}
+                  />
+                </Show>
+              </Later>
             )}
           </For>
-          <WillItLand project={p()} />
+          <Later>
+            <WillItLand project={p()} />
+          </Later>
           <Waits />
-          <WorkingNow />
-          <News />
+          <Later>
+            <WorkingNow />
+          </Later>
+          <Later>
+            <JustNow plain />
+          </Later>
         </Tiles>
       </Column>
     </Show>
@@ -113,12 +119,17 @@ export function ProjectPulse() {
 }
 
 export const FirstMilestone = () => (
-  <Card testTag="first-milestone" gap={6}>
-    <Text role="strong">Give it a first milestone and it gets a date</Text>
-    <Text role="small" tone="secondary">
-      A milestone is a few tickets that make one thing true, and the day it should be.
-    </Text>
-  </Card>
+  <First
+    tag="first-milestone"
+    title="Give it a first milestone and it gets a date"
+    words="A milestone is a few tickets that make one thing true, and the day it should be."
+    act={{
+      tag: 'new-first-milestone',
+      label: 'New milestone',
+      run: () => newMilestone(subject() as string),
+      makes: true,
+    }}
+  />
 )
 
 function Progress(props: { project: ProjectRow; picked: string | null; onPick: (id: string | null) => void }) {
@@ -316,29 +327,12 @@ const WillItLand = (props: { project: ProjectRow }) => (
   </Card>
 )
 
-// ── What waits and what happened ────────────────────────────────────────────
+// ── What waits ──────────────────────────────────────────────────────────────
 
-const REST = 3
-
-/** What waits in the project: the first thing, `rest` more, and the others behind a touch. */
-export function Waits(props: { rest?: number }) {
-  const o = () => overview() as Overview
-  const needs = createMemo(() => needsInOrder(o().for_you))
-  const [all, setAll] = createSignal(false)
-  const shown = () => needs().slice(0, all() ? undefined : 1 + (props.rest ?? REST))
-  const count = () => needs().length + o().left_out.for_you
-  const body = () => (
-    <>
-      <For each={shown()}>{(n) => <NeedCard need={n} plain={isWide()} />}</For>
-      <Show when={needs().length > shown().length}>
-        <Row>
-          <Button testTag="you-all" small kind="soft" onPress={() => setAll(true)}>
-            {`${needs().length - shown().length} more: ${needWords(needs().slice(shown().length))}`}
-          </Button>
-        </Row>
-      </Show>
-    </>
-  )
+/** What waits in the project: the first ones (one on a phone), and the others behind a touch. */
+export function Waits(props: { first?: number }) {
+  const { needs, count } = useNeeds()
+  const body = () => <Needs needs={needs()} first={props.first ?? (isWide() ? 4 : 1)} plain={isWide()} />
   return (
     <Show
       when={isWide()}
@@ -353,38 +347,5 @@ export function Waits(props: { rest?: number }) {
         {body()}
       </Card>
     </Show>
-  )
-}
-
-const NEWS = 4
-
-function News() {
-  const news = () => (overview() as Overview).recent.slice(0, NEWS)
-  return (
-    <Card testTag="news" gap={12}>
-      <Title>Just now</Title>
-      <For
-        each={news()}
-        fallback={
-          <Text role="small" tone="muted">
-            Nothing happened yet.
-          </Text>
-        }
-      >
-        {(n) => (
-          <Row gap={8}>
-            <Column gap={0} weight={1}>
-              <Text role="small" tone="default" maxLines={1} onPress={() => openNews(n)}>
-                {n.ticket?.title ?? n.milestone?.name ?? ''}
-              </Text>
-              <Text role="small" tone="muted" maxLines={1}>
-                {didWords(n, nameOfPerson(n.who), true)}
-              </Text>
-            </Column>
-            <Since at={n.at} />
-          </Row>
-        )}
-      </For>
-    </Card>
   )
 }

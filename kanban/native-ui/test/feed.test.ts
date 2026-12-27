@@ -103,8 +103,8 @@ describe('a big board', () => {
       storage: { filters: { priorities: ['medium'] } },
     })
     await host.tick(50)
-    // The first rows of each, then what they share.
-    expect(sent(host, 0).filter((n) => n > 0)).toEqual([400, 200, 200, 4])
+    // The first rows of each, in a step of its own, then what they share.
+    expect(sent(host, 0).filter((n) => n > 0)).toEqual([100, 100, 100, 100, 200, 200, 4])
     expect(columns.map((c) => cards(host, c).length)).toEqual(columns.map(() => 201))
   })
 

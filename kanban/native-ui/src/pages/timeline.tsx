@@ -8,7 +8,6 @@
 
 import {
   Avatar,
-  Blocks,
   Button,
   Card,
   Column,
@@ -23,7 +22,6 @@ import {
   Pin,
   Row,
   Scroll,
-  Segmented,
   Sentence,
   Show,
   Spine,
@@ -35,26 +33,36 @@ import {
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
 import { openTicket, showProject } from '../actions'
-import { type Summary, zoneOfDays } from '../api'
+import { zoneOfDays } from '../api'
 import { SPANS, setSpan, setView, span } from '../choices'
 import { dateOf } from '../days'
-import { personOf } from '../derived'
-import { plural } from '../format'
+import { needOf, personOf, workOf } from '../derived'
+import { plural, sameIds } from '../format'
 import { type Overview, PARTS, type Part, type Piece, type ProjectRow } from '../overview'
 import {
   Bar,
   How,
-  hueIn,
   Legend,
+  NeedCard,
+  Needs,
   nameOfPerson,
   PART_NAMES,
   Person,
   ProjectRing,
   Square,
+  Tickets,
   Title,
   WorkRow,
 } from '../pieces'
-import { blocksOf, currentOf, endWords, hueOfProject, milestoneHealth, needWords } from '../progress'
+import {
+  currentOf,
+  endWords,
+  hueOfProject,
+  milestoneHealth,
+  milestoneSaid,
+  milestoneWords,
+  needWords,
+} from '../progress'
 import { overview, pickedOf, pickMilestone, projectRow, subject, tried, when } from '../pulse'
 import { boardRows, filters } from '../state'
 import {
@@ -65,15 +73,14 @@ import {
   headline,
   leftWords,
   milestoneTracks,
-  milestoneWords,
   type Next,
   nextOf,
   projectHeadline,
   projectTracks,
 } from '../timeline'
-import { EDGE, isRoomy, isWide, room } from '../ui'
+import { Choice, EDGE, isRoomy, isWide, Later, room } from '../ui'
 import { Agents, FirstMilestone, LandingOf, Waits } from './project'
-import { FirstProject, NeedCard, NoneOfThem, needsInOrder, WithOverview, worksOf } from './pulse'
+import { FirstProject, NoneOfThem, useNeeds, WithOverview, worksOf } from './pulse'
 
 export const TimelineView = () => (
   <WithOverview
@@ -117,14 +124,7 @@ function Head(props: { of: Headline; end?: JSX.Element }) {
 }
 
 /** Month or Quarter: at the end of the header, or under the headline where that has no room. */
-export const SpanPicker = () => (
-  <Segmented
-    testTag="span"
-    options={SPANS.map((s) => s.label)}
-    selected={SPANS.findIndex((s) => s.id === span())}
-    onSelect={(i: number) => SPANS[i] && setSpan(SPANS[i].id)}
-  />
-)
+export const SpanPicker = () => <Choice tag="span" of={SPANS} now={span()} onPick={setSpan} />
 
 const openMilestone = (project: string, milestone: string) => {
   pickMilestone(project, milestone)
@@ -195,7 +195,9 @@ function Every() {
           milestone && !milestone.startsWith('@') ? openMilestone(track, milestone) : showProject(track)
         }
       />
-      <Foot />
+      <Later>
+        <Foot />
+      </Later>
     </>
   )
   return (
@@ -251,8 +253,7 @@ function NextTile(props: { next: Next }) {
 
 /** What waits, under the lanes: gone when nothing does. */
 function Foot() {
-  const needs = createMemo(() => needsInOrder(all().for_you))
-  const count = () => needs().length + all().left_out.for_you
+  const { needs, count } = useNeeds()
   /** As many cards as there is room for beside the words. */
   const fit = () => Math.max(1, Math.min(4, Math.floor((room() - 252) / 236)))
   const shown = () => needs().slice(0, fit())
@@ -351,7 +352,7 @@ function One() {
               <Agents project={p()} />
               <LandingOf project={p()} height={136} />
             </Card>
-            <Waits rest={0} />
+            <Waits first={1} />
           </Tiles>
           <Show when={p().milestones.length} fallback={<FirstMilestone />}>
             <Timeline
@@ -371,9 +372,11 @@ function One() {
               }}
             />
           </Show>
-          <Show when={one()}>
-            <Picked project={p()} milestone={one() as never} />
-          </Show>
+          <Later>
+            <Show when={one()}>
+              <Picked project={p()} milestone={one() as never} />
+            </Show>
+          </Later>
         </Column>
       </Scroll>
     </Show>
@@ -386,15 +389,12 @@ interface Told {
   words: string
 }
 
-/** Told of the tickets on screen, from who works, what waits and the board. */
-function useTold() {
-  const work = createMemo(() => new Map(all().working.map((w) => [w.ticket.id, w])))
-  const need = createMemo(() => new Map(all().for_you.map((n) => [n.ticket.id, n])))
-  const rows = createMemo(() => new Map(boardRows().map((s): [string, Summary] => [s.id, s])))
-  return (t: Piece): Told => {
-    const [w, n] = [work().get(t.id), need().get(t.id)]
-    const row = rows().get(t.id)
-    return { who: w?.who || n?.ticket.assignee || row?.assignee || null, words: n?.ask ? n.title : (w?.doing ?? '') }
+const toldOf = (t: Piece): Told => {
+  const [work, need] = [workOf(t.id), needOf(t.id)]
+  const row = boardRows().find((s) => s.id === t.id)
+  return {
+    who: work?.who || need?.ticket.assignee || row?.assignee || null,
+    words: need?.ask ? need.title : (work?.doing ?? ''),
   }
 }
 
@@ -407,7 +407,6 @@ type Milestones = ProjectRow['milestones'][number]
 /** The tickets of the milestone picked, by state. */
 function Picked(props: { project: ProjectRow; milestone: Milestones }) {
   const m = () => props.milestone
-  const told = useTold()
   const hue = () => hueOfProject(props.project)
   const left = () => m().counts.total - m().counts.done
   const words = () => {
@@ -432,7 +431,7 @@ function Picked(props: { project: ProjectRow; milestone: Milestones }) {
         when={part === 'done'}
         fallback={
           <>
-            <For each={of(part).slice(0, MOST.card)}>{(t) => <PieceCard piece={t} told={told(t)} />}</For>
+            <For each={of(part).slice(0, MOST.card)}>{(t) => <PieceCard piece={t} />}</For>
             {more(m().counts[part] - Math.min(MOST.card, of(part).length))}
           </>
         }
@@ -487,8 +486,9 @@ function Picked(props: { project: ProjectRow; milestone: Milestones }) {
   )
 }
 
-function PieceCard(props: { piece: Piece; told: Told }) {
+function PieceCard(props: { piece: Piece }) {
   const t = () => props.piece
+  const told = createMemo(() => toldOf(t()))
   return (
     <Card
       testTag={`piece-${t().key}`}
@@ -502,9 +502,9 @@ function PieceCard(props: { piece: Piece; told: Told }) {
           {t().key}
         </Text>
         <Text role="small" tone={t().ask ? 'attention' : 'muted'} weight={1} maxLines={1}>
-          {props.told.words}
+          {told().words}
         </Text>
-        <Show when={props.told.who}>{(who: () => string) => <Person id={who()} size={20} />}</Show>
+        <Show when={told().who}>{(who: () => string) => <Person id={who()} size={20} />}</Show>
       </Row>
     </Card>
   )
@@ -532,10 +532,8 @@ interface DownProps {
 function Down(props: DownProps) {
   const [past, setPast] = createSignal(false)
   const [work, setWork] = createSignal(false)
-  const [rest, setRest] = createSignal(false)
   const [most, setMost] = createSignal(FIRST)
-  const needs = createMemo(() => needsInOrder(all().for_you))
-  const count = () => needs().length + all().left_out.for_you
+  const { needs, count } = useNeeds()
   const shown = () => props.next.slice(0, most())
   const lines = createMemo(
     (): Line[] => [
@@ -548,7 +546,7 @@ function Down(props: DownProps) {
       ...(props.end ? ['@end'] : []),
     ],
     [],
-    { equals: (a, b) => a.length === b.length && a.every((id, i) => id === b[i]) },
+    { equals: sameIds },
   )
   const byId = createMemo(() => new Map(props.next.map((n) => [n.milestone.id, n])))
   const item = (id: Line): SpineItem => {
@@ -576,7 +574,13 @@ function Down(props: DownProps) {
         <Spine testTag="spine" items={lines().map(item)}>
           <For each={lines()}>
             {(id) => (
-              <Choose fallback={<Show when={byId().get(id)}>{(n: () => Next) => props.card(n())}</Show>}>
+              <Choose
+                fallback={
+                  <Later>
+                    <Show when={byId().get(id)}>{(n: () => Next) => props.card(n())}</Show>
+                  </Later>
+                }
+              >
                 <Match when={id === '@over'}>
                   <Over over={props.over} open={past()} onOpen={() => setPast(!past())} />
                 </Match>
@@ -603,16 +607,7 @@ function Down(props: DownProps) {
                 </Match>
                 <Match when={id === '@you'}>
                   <Column testTag="you" gap={8}>
-                    <For each={rest() ? needs() : needs().slice(0, 1)}>
-                      {(n) => <NeedCard need={n} plain={!!subject()} />}
-                    </For>
-                    <Show when={needs().length > 1 && !rest()}>
-                      <Row padding={[2, 4]}>
-                        <Text testTag="you-more" role="small" tone="secondary" onPress={() => setRest(true)}>
-                          {`${needs().length - 1} more: ${needWords(needs().slice(1))}`}
-                        </Text>
-                      </Row>
-                    </Show>
+                    <Needs needs={needs()} plain={!!subject()} />
                   </Column>
                 </Match>
                 <Match when={id === '@more'}>
@@ -714,35 +709,6 @@ function EveryDown() {
   )
 }
 
-/** A milestone among those of every project: whose it is, how far, and whether it lands in time. */
-function LineCard(props: { next: Next; onPress: () => void }) {
-  const m = () => props.next.milestone
-  const p = () => props.next.project
-  return (
-    <Card
-      testTag={`ms-${m().id}`}
-      gap={10}
-      a11yLabel={`${milestoneWords(m(), when())}, ${p().name}`}
-      onPress={props.onPress}
-    >
-      <Row gap={8}>
-        <Square hue={hueOfProject(p())} />
-        <Text role="strong" weight={1} maxLines={1}>
-          {m().name}
-        </Text>
-        <Text role="small" tone="muted">{`${m().counts.done}/${m().counts.total}`}</Text>
-      </Row>
-      <Bar counts={m().counts} hue={hueOfProject(p())} />
-      <Row gap={8}>
-        <Text role="small" tone="muted" weight={1} maxLines={1}>
-          {p().name}
-        </Text>
-        <How health={milestoneHealth(m(), when())} />
-      </Row>
-    </Card>
-  )
-}
-
 function OneDown() {
   const p = createMemo(() => projectRow(subject()) as ProjectRow)
   const { id, one } = useMilestone(p)
@@ -754,7 +720,7 @@ function OneDown() {
         over={overOf([p()])}
         end={p().milestones.length ? undefined : <FirstMilestone />}
         card={(n) => (
-          <StepCard
+          <LineCard
             next={n}
             open={one()?.id === n.milestone.id && pickedOf(p()) !== undefined}
             onPress={() =>
@@ -767,37 +733,48 @@ function OneDown() {
   )
 }
 
-/** A milestone of the project: its tickets as blocks, and by name once it is picked. */
-function StepCard(props: { next: Next; open: boolean; onPress: () => void }) {
+/**
+ * A milestone on a phone's line: how far it is, and whether it lands in time. Among those of every project, whose it is;
+ * in its own (`open` is said), its tickets as blocks, and by name once it is picked.
+ */
+function LineCard(props: { next: Next; open?: boolean; onPress: () => void }) {
   const m = () => props.next.milestone
-  const hue = () => hueIn(props.next.project.id)
-  const told = useTold()
+  const p = () => props.next.project
+  const hue = () => hueOfProject(p())
+  const own = () => props.open !== undefined
   const health = () => {
-    const now = milestoneHealth(m(), when())
-    const late = (m().off_days ?? 0) > 0 && m().lands !== null
-    return late ? { ...now, text: `Lands ${endWords(when(), m().lands as number)}, ${now.text}` } : now
+    const { health: now, lands } = milestoneSaid(m(), when())
+    return own() && lands && (m().off_days ?? 0) > 0 ? { ...now, text: `${lands}, ${now.text}` } : now
   }
-  const open = () => (m().tickets ?? []).filter((t) => t.stage !== 'done')
-  const inOrder = () => PARTS.flatMap((part) => open().filter((t) => t.stage === part))
+  const left = () => PARTS.flatMap((part) => (m().tickets ?? []).filter((t) => t.stage === part && part !== 'done'))
   return (
-    <Card testTag={`ms-${m().id}`} gap={10} selected={props.open} onPress={props.onPress}>
+    <Card
+      testTag={`ms-${m().id}`}
+      gap={10}
+      selected={props.open}
+      a11yLabel={own() ? undefined : `${milestoneWords(m(), when())}, ${p().name}`}
+      onPress={props.onPress}
+    >
       <Row gap={9}>
-        <Pin n={m().n} hue={hue()} />
+        <Show when={own()} fallback={<Square hue={hue()} />}>
+          <Pin n={m().n} hue={hue()} />
+        </Show>
         <Text role="strong" weight={1} maxLines={1}>
           {m().name}
         </Text>
         <Text role="small" tone="muted">{`${m().counts.done}/${m().counts.total}`}</Text>
       </Row>
-      <Show when={blocksOf(m())} fallback={<Bar counts={m().counts} hue={hue()} />}>
-        {(items: () => NonNullable<ReturnType<typeof blocksOf>>) => (
-          <Blocks label={milestoneWords(m(), when())} size="line" height={20} hue={hue()} items={items()} />
-        )}
+      <Show when={own()} fallback={<Bar counts={m().counts} hue={hue()} />}>
+        <Tickets milestone={m()} hue={hue()} height={20} />
       </Show>
-      <Row justify="end">
+      <Row gap={8}>
+        <Text role="small" tone="muted" weight={1} maxLines={1}>
+          {own() ? '' : p().name}
+        </Text>
         <How health={health()} />
       </Row>
       <Show when={props.open}>
-        <For each={inOrder().slice(0, FIRST)}>{(t) => <PieceCard piece={t} told={told(t)} />}</For>
+        <For each={left().slice(0, FIRST)}>{(t) => <PieceCard piece={t} />}</For>
         <Row>
           <Button testTag="open-board" small kind="soft" onPress={() => setView('board')}>
             Open on the board

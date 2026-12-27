@@ -40,7 +40,7 @@ export const overview = createRoot(() =>
 const days = createRoot(() =>
   createMemo<{ of: Overview['offsets']; it: When }>(
     (before) => {
-      const o = overview() ?? { offsets: NO_ZONE, now: 0 }
+      const o = overview() ?? { offsets: NO_ZONE, now: Date.now() }
       const it = whenOf(o)
       return before.of === o.offsets && before.it.today === it.today ? before : { of: o.offsets, it }
     },
@@ -70,66 +70,101 @@ const keep = (key: string, value: Overview) => {
   setAnswers(next)
 }
 
-/** Pulse or the Timeline is on screen. */
+/** Pulse or the Timeline is on screen: pages that are this answer. The board and the list only take from it. */
 export const watching = () => view() === 'pulse' || view() === 'timeline'
 
-let turn = 0
-let reading = false
-let again = false
-let timer: number | undefined
+/**
+ * Keeps the answer for `keyOf()` (a project, `''` for all of them, null for nothing to read): one read for a burst of
+ * events, never two at once, and the newest one is the one that counts.
+ */
+function reader(keyOf: () => string | null, came: (key: string, read: Overview) => void, not: (err: unknown) => void) {
+  let turn = 0
+  let reading = false
+  let again = false
+  let timer: number | undefined
+  const read = async (): Promise<void> => {
+    const key = keyOf()
+    if (key === null) return
+    const mine = ++turn
+    reading = true
+    again = false
+    try {
+      const answer = await kanban.overview(key || null)
+      if (mine === turn)
+        batch(() => {
+          keep(key, answer)
+          came(key, answer)
+        })
+    } catch (err) {
+      if (mine === turn) not(err)
+    } finally {
+      if (mine === turn) {
+        reading = false
+        if (again) soon()
+      }
+    }
+  }
+  const soon = (): void => {
+    if (reading) again = true
+    // A worker that doesn't know the question won't learn it: a new one brings its own screens.
+    if (reading || timer !== undefined || older()) return
+    timer = setTimeout(
+      () => {
+        timer = undefined
+        void read()
+      },
+      watching() ? 400 : 1200,
+    )
+  }
+  return { read, soon }
+}
 
-export async function readPulse(): Promise<void> {
-  const key = subject()
-  if (!watching() || key === null) return
-  const mine = ++turn
-  reading = true
-  again = false
-  try {
-    const read = await kanban.overview(key || null)
-    if (mine !== turn) return
-    batch(() => {
-      keep(key, read)
-      setFailed(null)
-      setOlder(false)
-    })
+const onScreen = reader(
+  subject,
+  (key, read) => {
+    setFailed(null)
+    setOlder(false)
     // What is being tried out was worked out from what there was before.
     const t = trialOf(key)
     const limit = read.projects[0]?.limit
     if (t) limit ? tryAgents(key, t.agents, limit) : endTrial()
-  } catch (err) {
-    if (mine !== turn) return
+  },
+  (err) =>
     batch(() => {
       const unknown = err instanceof IiiError && err.code === 'function_not_found'
       setOlder(unknown)
       setFailed(unknown ? null : readable(err))
-    })
-  } finally {
-    if (mine === turn) {
-      reading = false
-      if (again) soon()
-    }
-  }
-}
-
-/** One read for a burst of events, and never two at once. */
-function soon(): void {
-  if (reading) {
-    again = true
-    return
-  }
-  if (timer !== undefined) return
-  timer = setTimeout(() => {
-    timer = undefined
-    void readPulse()
-  }, 400)
-}
+    }),
+)
+export const readPulse = onScreen.read
 
 /** Follows the board while the app is on screen. */
-export const followPulse = (): (() => void) => onChange(() => watching() && soon())
+export const followPulse = (): (() => void) => onChange(onScreen.soon)
+
+/** Keeps the answer for the project of a page on top (a ticket's), unless it is the one on screen. */
+export function followProject(id: string): () => void {
+  if (id === subject()) return () => {}
+  let live = true
+  const { read, soon } = reader(
+    () => (live ? id : null),
+    () => {},
+    // Without it the ticket says less, and works.
+    () => {},
+  )
+  void read()
+  const off = onChange(soon)
+  return () => {
+    live = false
+    off()
+  }
+}
+/** What is known of one project, on screen or not. */
+export const projectAt = (id: string | null | undefined): ProjectRow | undefined =>
+  id ? (answers().get(id) ?? answers().get(''))?.projects.find((p) => p.id === id) : undefined
 
 /** The day went by with the app open: every date is told from today. */
 export function turnDay(now: number): void {
-  if (overview() && watching() && when().calendar.day(now) !== when().today) void readPulse()
+  if (overview() && when().calendar.day(now) !== when().today) void readPulse()
 }
 
 // ── Agents at once ──────────────────────────────────────────────────────────

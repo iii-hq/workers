@@ -46,8 +46,10 @@ import {
   loadError,
   matchContext,
   meta,
+  milestones,
   needWhole,
   online,
+  projectOf,
   projects,
   readAll,
   readingAll,
@@ -138,6 +140,15 @@ export function FiltersPage() {
     options('releases', [
       { value: '', label: 'No release' },
       ...releases().map((r) => ({ value: r.id, label: r.name })),
+    ]),
+  )
+
+  const milestoneOptions = createMemo(() =>
+    options('milestones', [
+      { value: '', label: 'No milestone' },
+      ...milestones()
+        .filter((m) => !filters().projects.length || filters().projects.includes(m.project_id))
+        .map((m) => ({ value: m.id, label: m.name, hue: projectHue(projectOf(m.project_id)?.color) })),
     ]),
   )
 
@@ -269,6 +280,7 @@ export function FiltersPage() {
               </Button>
             </Show>
             {facet('Project', 'projects', projectOptions)}
+            <Show when={milestones().length > 0}>{facet('Milestone', 'milestones', milestoneOptions)}</Show>
             {facet('Release', 'releases', releaseOptions)}
           </Column>
         </Scroll>

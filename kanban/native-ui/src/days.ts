@@ -20,6 +20,8 @@ export interface Calendar {
   endsAt(at: number): Day
   /** The instant a day begins. */
   starts(day: Day): number
+  /** The time of day of an instant: `09:12`. */
+  time(at: number): string
 }
 
 /** Since when (epoch ms) a zone is that many minutes east of UTC, the oldest first. */
@@ -33,7 +35,12 @@ export function calendar(offsets: Offsets): Calendar {
   }
   const day = (at: number) => Math.floor((at + east(at)) / DAY)
   const starts = (d: Day) => d * DAY - east(d * DAY - east(d * DAY))
-  return { day, startsAt: (at) => day(at + DAY / 2), endsAt: (at) => day(at - DAY / 2), starts }
+  const two = (n: number) => String(n).padStart(2, '0')
+  const time = (at: number) => {
+    const minutes = Math.floor((at + east(at)) / MINUTE) % (24 * 60)
+    return `${two(Math.floor(minutes / 60))}:${two(minutes % 60)}`
+  }
+  return { time, day, startsAt: (at) => day(at + DAY / 2), endsAt: (at) => day(at - DAY / 2), starts }
 }
 
 /** `offsets` as a worker gives them, or null when it gives none (one older than them). */

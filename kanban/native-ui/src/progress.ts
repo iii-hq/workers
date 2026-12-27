@@ -77,6 +77,28 @@ export function milestoneHealth(m: Milestone, when: When): Health {
   return calm(m.due === null ? 'No due date' : 'No pace yet')
 }
 
+/** What is said of a milestone wherever it is drawn: how much is done, its days, and how it goes. */
+export function milestoneSaid(m: Milestone, when: When) {
+  const day = (word: string, at: number | null) => (at === null ? '' : `${word} ${endWords(when, at)}`)
+  const count = `${m.counts.done} of ${m.counts.total}`
+  const [due, lands, health] = [day('Due', m.due), day('Lands', m.lands), milestoneHealth(m, when)]
+  return {
+    count,
+    label: `${m.name}, ${count} done`,
+    health,
+    due,
+    lands,
+    /** What a screen reader says of its road; empty when there is none to draw. */
+    road: m.state === 'completed' || !(due || lands) ? '' : [due, lands, health.text].filter(Boolean).join(', '),
+  }
+}
+
+/** `Signed payloads, 7 of 12 done, due Dec 20, 2 days late`: for who hears it. */
+export function milestoneWords(m: Milestone, when: When): string {
+  const { label, due, health } = milestoneSaid(m, when)
+  return [label, m.state === 'completed' ? '' : due.replace('D', 'd'), health.text].filter(Boolean).join(', ')
+}
+
 /** The parts in their one order, with what stays to do left as the track. */
 export const partsOf = (c: Counts): RingPart[] =>
   PARTS.filter((p) => p !== 'todo' && c[p] > 0).map((state) => ({ state, value: c[state] }))
@@ -86,7 +108,7 @@ export const percentOf = (c: Counts): number =>
   c.total ? Math.min(c.done === c.total ? 100 : 99, Math.round((c.done / c.total) * 100)) : 0
 
 /** The arcs a Ring draws at most (limits.maxRingArcs). */
-const MOST_ARCS = 24
+export const MOST_ARCS = 24
 
 /** A milestone is as long as its tickets; past the most there are arcs for, the first completed ones are left out. */
 export function arcsOf(milestones: readonly Milestone[], when: When): RingArc[] {
@@ -94,7 +116,7 @@ export function arcsOf(milestones: readonly Milestone[], when: When): RingArc[] 
   const shown = milestones.filter((m) => extra <= 0 || m.state !== 'completed' || extra-- <= 0)
   return shown.slice(0, MOST_ARCS).map((m) => ({
     id: m.id,
-    label: `${m.name}, ${m.counts.done} of ${m.counts.total} done, ${milestoneHealth(m, when).text}`,
+    label: milestoneWords(m, when),
     parts: partsOf(m.counts),
     total: Math.max(1, m.counts.total),
     ...(m.n > 0 && m.n < 1000 && { n: m.n }),

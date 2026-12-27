@@ -9,7 +9,6 @@ import {
   createEffect,
   createMemo,
   createSignal,
-  EmptyState,
   Icon,
   IconButton,
   iii,
@@ -20,7 +19,6 @@ import {
   onMount,
   Page,
   Row,
-  Segmented,
   Show,
   Spinner,
   StatusPanel,
@@ -28,12 +26,23 @@ import {
   TextField,
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
-import { chooseProject, findTicket, newProject, newTicket, openTicket, stopFinding, tell } from '../actions'
-import { restoreChoices, setView, VIEWS, type View, view, visitView } from '../choices'
+import {
+  chooseProject,
+  findTicket,
+  newMilestone,
+  newProject,
+  newTicket,
+  openTicket,
+  showProject,
+  stopFinding,
+  tell,
+} from '../actions'
+import { GROUPS, restoreChoices, setGroup, setView, VIEWS, type View, view, visitView } from '../choices'
 import { names, shownRows } from '../derived'
-import { activeCount, withoutScope } from '../filters'
-import { projectHue } from '../format'
-import { otherWords, whoWords } from '../look'
+import { activeCount, isEmpty, withoutScope } from '../filters'
+import { mark, projectHue } from '../format'
+import { grouping, groupings } from '../lanes'
+import { milestoneWords, otherWords, whoWords } from '../look'
 import { Square } from '../pieces'
 import { failed, followPulse, readPulse, subject, turnDay, watching } from '../pulse'
 import { keyNumber } from '../rules'
@@ -57,9 +66,9 @@ import {
   setNow,
   stampVisit,
 } from '../state'
-import { EDGE, isRoomy, isWide, room } from '../ui'
+import { Blank, Choice, EDGE, isRoomy, isWide, room } from '../ui'
 import { asks, followAsks, readAsks, settle } from '../waiting'
-import { Board, columnOnScreen } from './board'
+import { Board, startsIn, stripShown } from './board'
 import { ListBar, ListView, listKeys } from './list'
 import { Pulse } from './pulse'
 import { SpanPicker, TimelineView } from './timeline'
@@ -126,27 +135,46 @@ export function RootPage() {
   createEffect(on([view, () => filters().projects.join('\n')], () => ready() && void readPulse(), { defer: true }))
   // The list orders every ticket, so it needs them all.
   createEffect(() => ready() && needWhole('list', view() === 'list'))
+  // A lane that isn't a column takes its tickets from all of them.
+  createEffect(() => ready() && needWhole('lanes', view() === 'board' && grouping() !== 'state'))
   // A question whose ticket isn't here: looked for once the board or the questions change.
   createEffect(on([boardRows, asks], () => settle()))
 
   const shows = (name: View) => view() === name
+  /** Filters that nothing on the board says: a milestone over it is marked. */
+  const besides = () => !isEmpty(withoutScope(stripShown() ? { ...filters(), milestones: [] } : filters()))
   /** Every project is on screen: what is made here is another one. */
   const makesProject = () => watching() && !scope()
   /** A phone has room for one sign: it asks which when both make sense. */
   const make = async () => {
     // One lane is on screen: the new ticket starts there.
-    if (!makesProject()) return newTicket(shows('board') ? columnOnScreen() : null)
+    if (!watching() || !(makesProject() || projectOf(scope()))) return newTicket(shows('board') ? startsIn() : {})
     const items = [
       { label: 'New ticket', icon: 'square-check', run: () => newTicket() },
-      { label: 'New project', icon: 'folder', run: () => newProject() },
+      makesProject()
+        ? { label: 'New project', icon: 'folder', run: () => newProject() }
+        : { label: 'New milestone', icon: 'milestone', run: () => newMilestone(scope() as string) },
     ]
     const choice = await iii.ui.actionMenu(makeButton ?? null, {
       actions: items.map(({ label, icon }) => ({ label, icon })),
     })
     await items[choice]?.run()
   }
+  /** The lanes, where the header has no room for them. */
+  const chooseLanes = async () => {
+    const all = GROUPS.filter((g) => groupings().includes(g.id))
+    const choice = await iii.ui.actionMenu(menuButton ?? null, {
+      title: 'Lanes by',
+      actions: all.map((g) => ({ label: g.label, ...mark(g.id === grouping()) })),
+    })
+    if (all[choice]) setGroup(all[choice].id)
+  }
   const more = async () => {
-    const items: [string, string, () => unknown][] = [
+    const items: [string, string, () => unknown, string?][] = [
+      ...(shows('board') && !isRoomy()
+        ? [['Lanes by…', 'columns-2', chooseLanes, GROUPS.find((g) => g.id === grouping())?.label] as never]
+        : []),
+      ...(projectOf(scope()) ? [['New milestone', 'milestone', () => newMilestone(scope() as string)] as never] : []),
       ['Filters', 'funnel', () => iii.nav.push('filters')],
       ['Releases', 'rocket', () => iii.nav.push('releases')],
       ['Projects', 'folder', () => iii.nav.push('projects')],
@@ -156,7 +184,11 @@ export function RootPage() {
     if (narrowed() && !watching()) items.push(['Clear filters', 'x', clearFilters])
     const n = activeCount(withoutScope(filters()))
     const choice = await iii.ui.actionMenu(menuButton ?? null, {
-      actions: items.map(([label, icon]) => ({ label, icon, hint: label === 'Filters' && n ? `${n} on` : undefined })),
+      actions: items.map(([label, icon, , hint]) => ({
+        label,
+        icon,
+        hint: hint ?? (label === 'Filters' && n ? `${n} on` : undefined),
+      })),
     })
     await tell(() => items[choice]?.[2]())
   }
@@ -168,12 +200,7 @@ export function RootPage() {
       leading={[
         <ProjectButton />,
         <Row visible={isWide()} padding={[0, 8]}>
-          <Segmented
-            testTag="views-wide"
-            options={VIEWS.map((v) => v.label)}
-            selected={VIEWS.findIndex((v) => shows(v.id))}
-            onSelect={(i: number) => VIEWS[i] && setView(VIEWS[i].id)}
-          />
+          <Choice tag="views-wide" of={VIEWS} now={view()} onPick={setView} />
         </Row>,
       ]}
       actions={
@@ -182,6 +209,11 @@ export function RootPage() {
           <Show when={isRoomy() && shows('timeline') && subject() === ''}>
             <Row padding={[0, 8]}>
               <SpanPicker />
+            </Row>
+          </Show>
+          <Show when={isRoomy() && shows('board') && !!meta()}>
+            <Row padding={[0, 8]}>
+              <Lanes />
             </Row>
           </Show>
           <Show when={isRoomy()}>
@@ -222,7 +254,13 @@ export function RootPage() {
               makeButton = node
             }}
             icon="plus"
-            label={makesProject() ? 'New ticket or project' : 'New ticket'}
+            label={
+              !watching() || !(makesProject() || scope())
+                ? 'New ticket'
+                : makesProject()
+                  ? 'New ticket or project'
+                  : 'New ticket or milestone'
+            }
             enabled={online() && !!meta()}
             onPress={() => void tell(make)}
           />
@@ -241,19 +279,13 @@ export function RootPage() {
       top={[
         <Show when={!isWide()}>
           <Row padding={[8, EDGE, 4, EDGE]}>
-            <Segmented
-              testTag="views"
-              weight={1}
-              options={VIEWS.map((v) => v.label)}
-              selected={VIEWS.findIndex((v) => shows(v.id))}
-              onSelect={(i: number) => VIEWS[i] && setView(VIEWS[i].id)}
-            />
+            <Choice tag="views" weight={1} of={VIEWS} now={view()} onPick={setView} />
           </Row>
         </Show>,
         <Show when={searching() && !isRoomy()}>
           <Search testTag="search" padding={[4, EDGE]} autofocus />
         </Show>,
-        <Show when={shows('board') && narrowed() && meta()}>
+        <Show when={shows('board') && besides() && meta()}>
           <Narrowed />
         </Show>,
         <Show when={watching() && !loadError() ? failed() : null}>
@@ -324,11 +356,11 @@ function Tickets() {
     >
       <Choose>
         <Match when={!meta()?.columns.length}>
-          <EmptyState
-            testTag="no-columns"
+          <Blank
+            tag="no-columns"
             icon="columns-2"
             title="No columns configured"
-            description="Add one in the worker's configuration."
+            words="Add one in the worker's configuration."
           />
         </Match>
         <Match when={!boardRows().length && !readingAll()}>
@@ -338,16 +370,12 @@ function Tickets() {
           />
         </Match>
         <Match when={!shownRows().length && !readingAll() && gone()}>
-          <EmptyState
-            testTag="project-gone"
+          <Blank
+            tag="project-gone"
             icon="folder"
             title="This project is gone"
-            description="Its tickets, if they were kept, are in the other projects."
-            actions={
-              <Button testTag="all-projects" small onPress={() => setFilters({ ...filters(), projects: [] })}>
-                Show all projects
-              </Button>
-            }
+            words="Its tickets, if they were kept, are in the other projects."
+            act={{ tag: 'all-projects', label: 'Show all projects', run: () => showProject(null) }}
           />
         </Match>
         <Match when={!shownRows().length && !readingAll() && !narrowed()}>
@@ -357,16 +385,12 @@ function Tickets() {
           />
         </Match>
         <Match when={!shownRows().length && !readingAll()}>
-          <EmptyState
-            testTag="no-match"
+          <Blank
+            tag="no-match"
             icon="funnel"
             title="No ticket is like that"
-            description={`${projectName()} has others.`}
-            actions={
-              <Button testTag="clear" small onPress={clearFilters}>
-                Clear filters
-              </Button>
-            }
+            words={`${projectName()} has others.`}
+            act={{ tag: 'clear', label: 'Clear filters', run: clearFilters }}
           />
         </Match>
         <Match when={view() === 'list'}>
@@ -508,7 +532,8 @@ function Narrowed() {
     const f = filters()
     const who = f.assignees.length ? [`with ${whoWords(f, names)}`] : []
     const several = f.projects.length > 1 ? ['of several projects'] : []
-    return [...several, ...who, ...otherWords(f, names).map((o) => `${o.before} ${o.text}`)].join(', ')
+    const milestone = f.milestones.length ? [`in ${milestoneWords(f, names)}`] : []
+    return [...several, ...milestone, ...who, ...otherWords(f, names).map((o) => `${o.before} ${o.text}`)].join(', ')
   })
   return (
     <Row testTag="narrowed" gap={8} padding={[6, EDGE, 2, EDGE]}>
@@ -523,25 +548,17 @@ function Narrowed() {
   )
 }
 
-function Nothing(props: { title: string; words: string }) {
-  return (
-    <EmptyState
-      testTag="nothing"
-      icon="kanban"
-      title={props.title}
-      description={props.words}
-      actions={
-        <Button
-          testTag="first-ticket"
-          small
-          kind="primary"
-          icon="plus"
-          enabled={online()}
-          onPress={() => void newTicket()}
-        >
-          New ticket
-        </Button>
-      }
-    />
-  )
-}
+/** What the lanes are. */
+const Lanes = () => (
+  <Choice tag="group" of={GROUPS.filter((g) => groupings().includes(g.id))} now={grouping()} onPick={setGroup} />
+)
+
+const Nothing = (props: { title: string; words: string }) => (
+  <Blank
+    tag="nothing"
+    icon="kanban"
+    title={props.title}
+    words={props.words}
+    act={{ tag: 'first-ticket', label: 'New ticket', run: newTicket, makes: true }}
+  />
+)

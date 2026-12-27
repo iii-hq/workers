@@ -76,6 +76,9 @@ export function cut(text: string, max: number): string {
 /** Words that stay on one line. */
 export const whole = (text: string) => text.replace(/ /g, '\u00a0')
 
+export const sameIds = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((id, i) => id === b[i])
+
 export const last = <T>(list: readonly T[]): T | undefined => list[list.length - 1]
 
 /** `a`, `a and b`, `a, b and c`. */
@@ -123,3 +126,6 @@ export const pillIcon = (name: string): string => (PILL_ICONS.has(name.trim()) ?
 
 /** A ticket's one-line share text. */
 export const shareText = (key: string, title: string) => (title ? `${key}: ${title}` : key)
+
+/** A milestone where one is chosen: its place, then its name. */
+export const numbered = (m: { n: number; name: string }): string => `${m.n}. ${cut(m.name, 60)}`

@@ -1,7 +1,7 @@
 /**
  * A fake kanban worker behind the test host: columns, tickets with comments
  * and activity, agents, projects and releases that the calls read and
- * change the way kanban/src/board.rs does (a move renumbers its column and
+ * change the way kanban/src/board.rs and milestones.rs do (a move renumbers its column and
  * compacts the one it left; a create or a status change goes to the end),
  * the `kanban::on-change` calls those writes make, the questions agents ask
  * and how they end (kanban/src/questions.rs), and a way to hold a call open
@@ -39,6 +39,11 @@ export interface FakeTicket {
   parent_id: string | null
   project_id: string | null
   release_id: string | null
+  milestone_ids: string[]
+  due_at: string | null
+  /** The whole list, or only its counts (a row of the fixtures). */
+  criteria: Payload[] | Payload
+  plan: Payload | null
   comments: Payload[]
   activity: Payload[]
 }
@@ -74,6 +79,8 @@ export class FakeKanban {
     { id: 'p1', name: 'Webhooks v2', color: 'blue', lead: 'tech-lead', archived_at: null },
     { id: 'p2', name: 'Old site', color: 'rose', lead: null, archived_at: T(-100 * HOUR) },
   ]
+  /** The milestones of the projects, as `board::get` gives them. */
+  milestones: Payload[] = []
   releases: Payload[] = [
     { id: 'r1', name: 'Phase 2', target_at: '2026-10-30', released_at: null },
     { id: 'r0', name: 'Phase 1', target_at: '2026-09-01', released_at: T(-200 * HOUR) },
@@ -121,6 +128,10 @@ export class FakeKanban {
       parent_id: null,
       project_id: null,
       release_id: null,
+      milestone_ids: [],
+      due_at: null,
+      criteria: [],
+      plan: null,
       comments: [],
       activity: [
         {
@@ -156,8 +167,21 @@ export class FakeKanban {
   }
 
   summary(t: FakeTicket): Payload {
-    const { description: _d, comments, activity: _a, created_by: _c, ...rest } = t
-    return { ...rest, comment_count: comments.length, open_questions: this.open(t).length }
+    const { description: _d, comments, activity: _a, created_by: _c, criteria, plan, ...rest } = t
+    const counts = Array.isArray(criteria)
+      ? { met: criteria.filter((c) => c.met).length, total: criteria.length }
+      : criteria
+    const steps: Payload[] | undefined = plan?.steps
+    const how = steps
+      ? { done: steps.filter((s) => s.state === 'done').length, total: steps.length, doing: plan?.doing ?? null }
+      : plan
+    return {
+      ...rest,
+      criteria: counts,
+      plan: how,
+      comment_count: comments.length,
+      open_questions: this.open(t).length,
+    }
   }
 
   /** The questions no reply closed yet. */
@@ -369,6 +393,13 @@ export class FakeKanban {
       'project::agents',
       'release::list',
       'overview::get',
+      'ticket::criterion',
+      'milestone::get',
+      'milestone::create',
+      'milestone::update',
+      'milestone::complete',
+      'milestone::reopen',
+      'milestone::delete',
     ]
     const out: Record<string, (payload: any) => unknown> = {}
     for (const id of ids) {
@@ -386,6 +417,28 @@ export class FakeKanban {
       }
     }
     return out
+  }
+
+  /** By its id: a deleted one isn't there. */
+  private milestone(id: string): Payload {
+    const m = this.milestones.find((x) => x.id === id)
+    if (!m) throw new HostError('invocation_failed', `milestone not found: ${id}`)
+    return m
+  }
+
+  /** A project's milestones, in order. */
+  stepsOf(project: string): Payload[] {
+    return this.milestones.filter((m) => m.project_id === project).sort((a, b) => a.n - b.n)
+  }
+
+  /** Puts one at a place of its project (from 0): the others move over. */
+  private place(m: Payload, at: number): void {
+    const steps = this.stepsOf(m.project_id).filter((x) => x !== m)
+    steps.splice(at, 0, m)
+    steps.forEach((x, i) => {
+      x.n = i + 1
+    })
+    this.milestones = [...this.milestones.filter((x) => x.project_id !== m.project_id), ...steps]
   }
 
   private page<T>(rows: T[], p: Payload): T[] {
@@ -456,6 +509,7 @@ export class FakeKanban {
           // The newest write the read holds, like functions.rs `newest_write`.
           as_of: this.tickets.reduce((m, t) => (t.updated_at > m ? t.updated_at : m), '1970-01-01T00:00:00.000Z'),
           ...this.plan(),
+          milestones: this.milestones,
         }
       case 'ticket::list': {
         const rows = this.column(p.status)
@@ -496,6 +550,7 @@ export class FakeKanban {
           parent_id: p.parent ? found(p.parent).id : null,
           project_id: p.project ?? null,
           release_id: p.release ?? null,
+          milestone_ids: p.milestones ?? [],
           created_by: p.actor ?? 'user',
         })
         void this.emit('ticket.created', t)
@@ -534,6 +589,29 @@ export class FakeKanban {
         if ('parent' in p) set('parent_id', p.parent === null ? null : found(p.parent).id, 'parent')
         if ('project' in p) set('project_id', p.project, 'project')
         if ('release' in p) set('release_id', p.release, 'release')
+        if ('due_at' in p) set('due_at', p.due_at)
+        if (p.criteria) {
+          // The same words keep what they had.
+          const was = Array.isArray(t.criteria) ? t.criteria : []
+          set(
+            'criteria',
+            p.criteria.map(
+              (c: string) => was.find((x) => x.text === c) ?? { id: `m${this.seq++}`, text: c, met: false },
+            ),
+          )
+        }
+        if (p.milestones || p.add_milestones || p.remove_milestones) {
+          const ids = new Set<string>(p.milestones ?? t.milestone_ids)
+          for (const id of p.remove_milestones ?? []) ids.delete(this.milestone(id).id)
+          for (const id of p.add_milestones ?? []) ids.add(this.milestone(id).id)
+          for (const id of ids)
+            if (this.milestone(id).project_id !== t.project_id) fail('milestone/other_project: not in this project')
+          // In the project's order (milestones.rs `file`).
+          set(
+            'milestone_ids',
+            this.milestones.filter((m) => ids.has(m.id)).map((m) => m.id),
+          )
+        }
         if (changes.length) {
           t.updated_at = at
           this.record(t, 'ticket.updated', p.actor ?? 'user', at, changes)
@@ -586,6 +664,90 @@ export class FakeKanban {
         if (parent?.parent_id) parent = t.comments.find((c) => c.id === parent?.parent_id)
         const comment = this.append(t, { parent_id: parent?.id ?? null, body: p.body, author: p.author ?? 'user' })
         return { comment, ticket: this.view(t) }
+      }
+      case 'ticket::criterion': {
+        const t = found(p.id)
+        const c = (t.criteria as Payload[]).find((x) => x.id === p.criterion || x.text === p.criterion)
+        if (!c) return fail(`${t.key} has no such criterion: ${p.criterion}`)
+        if (p.met && !p.proof && p.actor !== 'user') fail('proof is required: say how you know it is met')
+        if (c.met !== p.met) {
+          const at = this.stamp()
+          Object.assign(c, { met: p.met, proof: p.met ? (p.proof ?? null) : null, by: p.actor ?? 'user', at })
+          t.updated_at = at
+          this.record(t, 'ticket.updated', p.actor ?? 'user', at, [
+            { field: 'criterion', from: p.met ? null : c.text, to: p.met ? c.text : null },
+          ])
+          void this.emit('ticket.progress', t)
+        }
+        return {
+          id: t.id,
+          key: t.key,
+          status: t.status,
+          criteria: this.summary(t).criteria,
+          plan: t.plan,
+          criterion: c,
+        }
+      }
+      case 'milestone::get':
+        return { description: '', ...this.milestone(p.milestone), tickets: [] }
+      case 'milestone::create': {
+        const steps = this.stepsOf(p.project)
+        if (steps.some((m) => m.name.toLowerCase() === p.name.toLowerCase()))
+          fail(`${p.project} already has a milestone named ${p.name}`)
+        const m: Payload = {
+          id: `ms${this.seq++}`,
+          project_id: p.project,
+          name: p.name,
+          description: p.description ?? '',
+          due: p.target_at ? Date.parse(`${p.target_at}T23:59:59.999Z`) : null,
+          start: null,
+          lands: null,
+          off_days: 0,
+          state: 'planned',
+          completed_at: null,
+          counts: { todo: 0, doing: 0, review: 0, done: 0, total: 0 },
+          for_you: 0,
+          reopened: 0,
+        }
+        const at = 'after' in p ? steps.findIndex((s) => s.id === p.after) + 1 : steps.length
+        this.place(m, at)
+        return m
+      }
+      case 'milestone::update': {
+        const m = this.milestone(p.milestone)
+        if (p.name) m.name = p.name
+        if ('description' in p) m.description = p.description
+        if ('target_at' in p) m.due = p.target_at ? Date.parse(`${p.target_at}T23:59:59.999Z`) : null
+        if (p.order) this.place(m, p.order - 1)
+        return m
+      }
+      case 'milestone::complete': {
+        const m = this.milestone(p.milestone)
+        if (m.state === 'completed') fail(`milestone ${m.name} is already completed`)
+        const open = this.tickets.filter(
+          (t) => !t.deleted_at && t.milestone_ids.includes(m.id) && !['done', 'canceled'].includes(t.status),
+        )
+        if (open.length && !('move_open_to' in p))
+          fail(`${open.length} tickets are not done; choose where they go (move_open_to: …)`)
+        for (const t of open) {
+          t.milestone_ids = t.milestone_ids.filter((id) => id !== m.id)
+          if (p.move_open_to) t.milestone_ids.push(p.move_open_to)
+        }
+        Object.assign(m, { state: 'completed', completed_at: Date.now(), lands: null })
+        m.counts = { ...m.counts, todo: 0, doing: 0, review: 0, total: m.counts.done }
+        return { milestone: m, moved: open.map((t) => ({ id: t.id, key: t.key })) }
+      }
+      case 'milestone::reopen':
+        return Object.assign(this.milestone(p.milestone), { state: 'active', completed_at: null })
+      case 'milestone::delete': {
+        const m = this.milestone(p.milestone)
+        if (m.state === 'completed') fail(`milestone ${m.name} is completed; reopen it before deleting it`)
+        for (const t of this.tickets) t.milestone_ids = t.milestone_ids.filter((id) => id !== m.id)
+        this.milestones = this.milestones.filter((x) => x !== m)
+        this.stepsOf(m.project_id).forEach((x, i) => {
+          x.n = i + 1
+        })
+        return { deleted: true, tickets: [] }
       }
       case 'question::list': {
         const all = this.tickets
@@ -861,7 +1023,7 @@ export const ticketList = (host: TestHost, list: string | number = 'conversation
 
 /** The changes (one line for several, unless unfolded) and the comments of a ticket's List, in order. */
 export const talkOf = (host: TestHost, list: string | number = 'conversation') =>
-  ticketList(host, list).filter((i) => i.kind === 0 || i.kind === 1 || i.isRun)
+  ticketList(host, list).filter((i) => i.kind === 1 || i.isChange)
 
 /** The description's pieces (kind 2). */
 export const piecesOf = (host: TestHost, list: string | number = 'conversation') =>

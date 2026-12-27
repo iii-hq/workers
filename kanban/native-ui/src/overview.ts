@@ -117,7 +117,14 @@ export interface Working {
   milestone_id: string | null
   doing: string
   since: number | null
-  plan: { done: number; total: number; doing: string | null } | null
+  plan: PlanCount | null
+}
+
+/** How far a plan is, and what is being done of it. */
+export interface PlanCount {
+  done: number
+  total: number
+  doing: string | null
 }
 
 export interface Recent {
@@ -303,11 +310,19 @@ function needOf(v: unknown): Need | null {
   }
 }
 
+/** A plan as a card counts it, or with its steps as a whole ticket has it; null when it has none. */
+export function planOf(v: unknown): PlanCount | null {
+  const raw = obj(v)
+  const steps = arr(raw?.steps).map((s) => obj(s)?.state)
+  const doneSteps = steps.filter((s) => s === 'done').length
+  const [done, total] = steps.length ? [doneSteps, steps.length] : [countOf(raw?.done), countOf(raw?.total)]
+  return total ? { done, total, doing: strOrNull(raw?.doing) } : null
+}
+
 function workingOf(v: unknown): Working | null {
   const raw = obj(v)
   const ticket = refOf(raw?.ticket)
   if (!raw || !ticket) return null
-  const plan = obj(raw.plan)
   return {
     session_id: str(raw.session_id),
     who: str(raw.who),
@@ -316,10 +331,7 @@ function workingOf(v: unknown): Working | null {
     milestone_id: strOrNull(raw.milestone_id),
     doing: str(raw.doing),
     since: numOrNull(raw.since),
-    plan:
-      plan && countOf(plan.total) > 0
-        ? { done: countOf(plan.done), total: countOf(plan.total), doing: strOrNull(plan.doing) }
-        : null,
+    plan: planOf(raw.plan),
   }
 }
 

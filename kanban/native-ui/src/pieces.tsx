@@ -2,16 +2,21 @@
 
 import {
   Avatar,
+  type Block,
   Blocks,
   Button,
   Card,
   Chart,
   Column,
+  createMemo,
+  createSignal,
   For,
   type Hue,
   Icon,
+  IconButton,
   type JSX,
   Meter,
+  type NodeRef,
   Pin,
   Ring,
   Road,
@@ -19,11 +24,11 @@ import {
   Show,
   Spinner,
   Text,
-  Timestamp,
 } from '@iii-dev/native-ui'
 import { openTicket } from './actions'
 import { lead, quickAnswers } from './asks'
 import { personOf } from './derived'
+import { milestoneMenu } from './milestones'
 import type { Counts, Milestone, Need, Part, ProjectRow, Working } from './overview'
 import { PARTS } from './overview'
 import {
@@ -33,13 +38,17 @@ import {
   endWords,
   type Health,
   hueOfProject,
-  milestoneHealth,
+  milestoneSaid,
+  milestoneWords,
   needTitle,
+  needWords,
   partsOf,
   percentOf,
   projectHealth,
 } from './progress'
 import { projectRow, when } from './pulse'
+import { planBlocks, planWords } from './rows'
+import { Ago } from './ui'
 import { answer, refused, said, sending } from './waiting'
 
 export const PART_NAMES: Record<Part, string> = {
@@ -80,13 +89,6 @@ export const How = (props: { health: Health }) => (
       {props.health.text}
     </Text>
   </Row>
-)
-
-/** How long ago, kept by the host: too small to pull the eye. */
-export const Since = (props: { at: number | null }) => (
-  <Show when={props.at}>
-    <Timestamp at={props.at as number} style="short" role="codeSmall" tone="muted" />
-  </Show>
 )
 
 export const nameOfPerson = (id: string) => (id ? personOf(id).name : 'An agent')
@@ -130,7 +132,7 @@ export function AskCard(props: { need: Need; hue?: Hue }) {
         <Text role="small" tone="secondary" weight={1} maxLines={1}>
           {told() ? `You said ${told()}` : needTitle(n(), nameOfPerson(n().who), when().today)}
         </Text>
-        <Since at={n().at} />
+        <Ago at={n().at} />
       </Row>
       <Text role="strong" maxLines={3}>
         {lead(n().title).ask}
@@ -188,7 +190,7 @@ export const WaitCard = (props: { need: Need; hue?: Hue; weight?: number; act?: 
       <Text role="small" tone="secondary" weight={1} maxLines={1}>
         {needTitle(props.need, nameOfPerson(props.need.who), when().today)}
       </Text>
-      <Since at={props.need.at} />
+      <Ago at={props.need.at} />
     </Row>
     <Text maxLines={2}>{lead(props.need.title).ask}</Text>
     <Show when={props.act}>
@@ -202,6 +204,45 @@ export const WaitCard = (props: { need: Need; hue?: Hue; weight?: number; act?: 
     </Show>
   </Card>
 )
+
+/** A question with its answers, or a small card. `plain`: without its project's colour. */
+export const NeedCard = (props: { need: Need; plain?: boolean; act?: boolean }) => {
+  const hue = () => (props.plain ? undefined : hueIn(props.need.project_id))
+  return (
+    <Show when={props.need.kind === 'ask'} fallback={<WaitCard {...props} hue={hue()} />}>
+      <AskCard need={props.need} hue={hue()} />
+    </Show>
+  )
+}
+
+/** What waits, one under the other: the first ones, and a line for the rest, which a touch unfolds. */
+export function Needs(props: { needs: readonly Need[]; first?: number; plain?: boolean }) {
+  const [all, setAll] = createSignal(false)
+  const first = () => props.first ?? 1
+  const rest = () => props.needs.slice(first())
+  const card = (n: Need) => <NeedCard need={n} plain={props.plain} />
+  return (
+    <>
+      <For each={props.needs.slice(0, first())}>{card}</For>
+      <Show when={rest().length > 0}>
+        <Row gap={8} padding={[6, 2]}>
+          <Row gap={4} visible={!props.plain}>
+            <For each={[...new Set(rest().map((n) => hueIn(n.project_id)))].slice(0, 4)}>
+              {(hue) => <Square hue={hue} />}
+            </For>
+          </Row>
+          <Text testTag="you-more" role="small" tone="secondary" weight={1} maxLines={1} onPress={() => setAll(!all())}>
+            {`${rest().length} more: ${needWords(rest())}`}
+          </Text>
+          <Icon name={all() ? 'chevron-down' : 'chevron-right'} size={16} tone="muted" />
+        </Row>
+        <Show when={all()}>
+          <For each={rest()}>{card}</For>
+        </Show>
+      </Show>
+    </>
+  )
+}
 
 /** The colour of the project something belongs to. */
 export const hueIn = (projectId: string | null): Hue => hueOfProject(projectRow(projectId))
@@ -266,70 +307,110 @@ export function Legend(props: { counts: Counts; hue: Hue; two?: boolean }) {
 
 // ── A milestone ─────────────────────────────────────────────────────────────
 
-/** Its number, a block for each ticket, and where it is between its start, today, the day it is due and the one it lands. */
+/**
+ * Its number, a block for each ticket, and where it is between its start, today, the day it is due and the one it
+ * lands. `brief`: without its dates, over the board.
+ */
 export function MilestoneCard(props: {
   milestone: Milestone
   hue: Hue
   roomy: boolean
+  brief?: boolean
   selected?: boolean
+  weight?: number
+  width?: number
   onPress?: () => void
 }) {
   const m = () => props.milestone
-  const blocks = () => blocksOf(m())
-  const over = () => m().state === 'completed'
-  const due = () => (m().due === null ? '' : `Due ${endWords(when(), m().due as number)}`)
-  const lands = () => (m().lands === null ? '' : `Lands ${endWords(when(), m().lands as number)}`)
-  const health = () => milestoneHealth(m(), when())
-  const count = () => `${m().counts.done} of ${m().counts.total}`
+  const words = createMemo(() => milestoneSaid(m(), when()))
+  const squares = () => props.roomy && !props.brief
+  let dots: NodeRef | undefined
   return (
-    <Card testTag={`ms-${m().id}`} gap={10} selected={props.selected} onPress={props.onPress}>
+    <Card
+      testTag={`ms-${m().id}`}
+      gap={10}
+      weight={props.weight}
+      width={props.width}
+      selected={props.selected}
+      a11yLabel={props.brief ? milestoneWords(m(), when()) : undefined}
+      onPress={props.onPress}
+      onLongPress={() => void milestoneMenu(m().id)}
+    >
       <Row gap={10}>
         <Pin n={m().n} hue={props.hue} />
         <Row gap={10} weight={1}>
           <Text role="strong" maxLines={1}>
             {m().name}
           </Text>
-          <Text role="small" tone="muted" maxLines={1} visible={props.roomy}>
-            {count()}
+          <Text role="small" tone="muted" maxLines={1} visible={squares()}>
+            {words().count}
           </Text>
         </Row>
-        <How health={health()} />
+        <How health={words().health} />
+        <IconButton
+          testTag={`ms-menu-${m().id}`}
+          visible={!props.brief}
+          ref={(node) => {
+            dots = node
+          }}
+          icon="ellipsis"
+          label={`${m().name}: change it`}
+          size={24}
+          tone="muted"
+          onPress={() => void milestoneMenu(m().id, dots)}
+        />
       </Row>
-      <Show
-        when={blocks()}
-        fallback={
-          <Show when={m().counts.total}>
-            <Bar counts={m().counts} hue={props.hue} />
-          </Show>
-        }
-      >
-        {(items: () => NonNullable<ReturnType<typeof blocksOf>>) => (
-          <Blocks
-            testTag={`blocks-${m().id}`}
-            label={`${m().name}, ${count()} done`}
-            size={props.roomy ? 'square' : 'line'}
-            side={props.roomy ? (items().length > 40 ? 14 : over() ? 16 : 22) : undefined}
-            hue={props.hue}
-            items={items()}
-            onSelect={(id: string) => {
-              const t = m().tickets?.find((x) => x.id === id)
-              if (t) void openTicket(t.key)
-            }}
-          />
-        )}
-      </Show>
-      <Show when={!over() && (due() || lands())}>
+      <Tickets
+        milestone={m()}
+        hue={props.hue}
+        side={squares() ? (m().counts.total > 40 ? 14 : m().state === 'completed' ? 16 : 22) : undefined}
+        height={props.brief ? 16 : undefined}
+        opens={!props.brief}
+      />
+      <Show when={!props.brief && words().road}>
         <Road
           testTag={`road-${m().id}`}
-          label={[due(), lands(), health().text].filter(Boolean).join(', ')}
+          label={words().road}
           hue={props.hue}
           from={m().start ?? undefined}
           due={m().due ?? undefined}
           lands={m().lands ?? undefined}
-          words={{ ...(props.roomy && { now: 'Today' }), due: due(), lands: lands() }}
+          words={{ ...(props.roomy && { now: 'Today' }), due: words().due, lands: words().lands }}
         />
       </Show>
     </Card>
+  )
+}
+
+/** The tickets of a milestone, a block each, or a bar where they are too many. `side`: squares, not one line. */
+export function Tickets(props: { milestone: Milestone; hue: Hue; side?: number; height?: number; opens?: boolean }) {
+  const m = () => props.milestone
+  const open = (id: string) => {
+    const t = m().tickets?.find((x) => x.id === id)
+    if (t) void openTicket(t.key)
+  }
+  return (
+    <Show
+      when={blocksOf(m())}
+      fallback={
+        <Show when={m().counts.total}>
+          <Bar counts={m().counts} hue={props.hue} />
+        </Show>
+      }
+    >
+      {(items: () => Block[]) => (
+        <Blocks
+          testTag={`blocks-${m().id}`}
+          label={milestoneSaid(m(), when()).label}
+          size={props.side ? 'square' : 'line'}
+          side={props.side}
+          height={props.height}
+          hue={props.hue}
+          items={items()}
+          onSelect={props.opens ? open : undefined}
+        />
+      )}
+    </Show>
   )
 }
 
@@ -382,16 +463,14 @@ export function WorkRow(props: { work: Working; project?: boolean }) {
             testTag={`plan-${w().ticket.key}`}
             width={props.project ? 96 : 56}
             height={8}
-            label={`Step ${Math.min(p().done + 1, p().total)} of ${p().total}`}
+            label={planWords(p())}
             hue="none"
-            items={Array.from({ length: Math.min(p().total, 24) }, (_, i) => ({
-              state: i < p().done ? 'done' : i === p().done && p().doing ? 'doing' : 'todo',
-            }))}
+            items={planBlocks(p())}
           />
         )}
       </Show>
       <Row width={30} justify="end">
-        <Since at={w().since} />
+        <Ago at={w().since} />
       </Row>
     </Row>
   )
