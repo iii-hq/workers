@@ -206,6 +206,11 @@ import {
 import { cn } from '@/lib/utils'
 import { VOICE_ACTION_ID } from '@/lib/voice-setup'
 import {
+  keepWaitingText,
+  keptOverReload,
+  takeWaitingText,
+} from '@/lib/waiting-text'
+import {
   activateWorkingDir,
   fetchDefaultWorkingDir,
   fetchNewChatWorkingDir,
@@ -2678,6 +2683,54 @@ export function ChatView({
     },
     [conversationsCtx, putBack, conversation.id],
   )
+  // The page goes away while a message still waits: it is in no draft then.
+  // A new chat's draft is this browser's; another chat takes its text back
+  // below.
+  const keepText = useCallback(
+    (payload: ComposerSubmitPayload, isNew: boolean) => {
+      const prefix = sendingQuoteRef.current?.prefix
+      const text =
+        prefix && payload.text.startsWith(prefix)
+          ? payload.text.slice(prefix.length)
+          : payload.text
+      if (isNew) putBack(conversation.id, [{ id: 'not-sent', text }])
+      else
+        keepWaitingText(conversation.id, {
+          text,
+          files: payload.attachments.length > 0,
+        })
+    },
+    [putBack, conversation.id],
+  )
+  const lookedForText = useRef<string | null>(null)
+  useEffect(() => {
+    if (!conversationsCtx || conversation.draft) return
+    if (lookedForText.current === conversation.id) return
+    lookedForText.current = conversation.id
+    const back = takeWaitingText(
+      conversation.id,
+      conversationsCtx.getDraftText(conversation.id),
+    )
+    if (!back) return
+    // Not in the effect itself: the composer is replaced at once.
+    queueMicrotask(() => {
+      if (back.text) restoreDraft({ text: back.text, attachments: [] })
+      if (back.files)
+        onAppendMessage(
+          conversation.id,
+          makeSystemNotice(
+            'the page was reloaded before your message went out. Add its files again.',
+            'warn',
+          ),
+        )
+    })
+  }, [
+    conversationsCtx,
+    conversation.id,
+    conversation.draft,
+    restoreDraft,
+    onAppendMessage,
+  ])
   // An engine side chat sends no model or option: the harness runs it on
   // its lock (chat-projects §2.2), and refuses a different value.
   const sideLocked = Boolean(side?.locked)
@@ -2707,10 +2760,11 @@ export function ChatView({
         onAppendMessage(conversationId, makeSystemNotice(pulledBackNotice(1)))
         return true
       }
+      const isNew = Boolean(conversation.draft)
       const optionsChange = optionChanges(conversationId, harnessBefore)
       if (optionsChange) {
         try {
-          await optionsChange
+          await keptOverReload(optionsChange, () => keepText(payload, isNew))
         } catch (err) {
           restoreDraft(payload)
           onAppendMessage(
@@ -2728,7 +2782,7 @@ export function ChatView({
       const modeHolds = modeSettled()
       if (modeHolds) {
         try {
-          await modeHolds
+          await keptOverReload(modeHolds, () => keepText(payload, isNew))
         } catch (err) {
           restoreDraft(payload)
           onAppendMessage(
@@ -3689,6 +3743,8 @@ export function ChatView({
       sideLockedModel,
       harnessSwitch.followMove,
       modeSettled,
+      keepText,
+      conversation.draft,
     ],
   )
 

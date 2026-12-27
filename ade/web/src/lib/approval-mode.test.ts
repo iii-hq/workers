@@ -120,6 +120,62 @@ describe('what is shown, and what a message waits for', () => {
     expect(shown()).toBe('manual')
   })
 
+  it('asks once more when a read from before the message fails', async () => {
+    let fail = () => {}
+    vi.mocked(getApprovalSettings).mockReturnValueOnce(
+      new Promise((_, reject) => (fail = () => reject(new Error('away')))),
+    )
+    watchApprovalState('s', () => {})
+    await answers()
+    const sent = outcome(approvalModeSettled('s'))
+    fail()
+    expect(await sent).toBe('goes')
+    expect(shown()).toBe('manual')
+  })
+
+  it('keeps every message that waits until the mode is known', async () => {
+    const reads: ((err?: Error) => void)[] = []
+    vi.mocked(getApprovalSettings).mockImplementation(
+      () =>
+        new Promise((resolve, reject) =>
+          reads.push((err) => (err ? reject(err) : resolve(record))),
+        ),
+    )
+    watchApprovalState('s', () => {})
+    await answers()
+    const gone = vi.fn()
+    const sent = [1, 2].map(() => outcome(approvalModeSettled('s')).then(gone))
+    reads[0]?.(new Error('away'))
+    await answers()
+    expect(reads).toHaveLength(2)
+    expect(gone).not.toHaveBeenCalled()
+    reads[1]?.()
+    await Promise.all(sent)
+    expect(gone.mock.calls).toEqual([['goes'], ['goes']])
+  })
+
+  it('sends neither of two messages when the mode stays unknown', async () => {
+    const reads: (() => void)[] = []
+    vi.mocked(getApprovalSettings).mockImplementation(
+      () =>
+        new Promise((_, reject) =>
+          reads.push(() => reject(new Error(`away ${reads.length}`))),
+        ),
+    )
+    watchApprovalState('s', () => {})
+    await answers()
+    reads[0]?.()
+    await answers()
+    expect(shown()).toBe('unread')
+    // The first one has it read, the second comes while that is under way.
+    const sent = [1, 2].map(() => outcome(approvalModeSettled('s')))
+    await answers()
+    reads[1]?.()
+    await answers()
+    reads[2]?.()
+    expect(await Promise.all(sent)).toEqual(['away 2', 'away 3'])
+  })
+
   it('lets a message go with a gate too old to keep a mode per chat', async () => {
     vi.mocked(getApprovalSettings).mockRejectedValue({
       code: 'function_not_found',
@@ -202,6 +258,30 @@ describe('a pick that was not taken', () => {
     expect(shown()).toBe('reading')
     const sent = outcome(approvalModeSettled('s'))
     hold = null
+    go()
+    expect(await sent).toBe('refused')
+    expect(shown()).toBe('full')
+    expect(await outcome(approvalModeSettled('s'))).toBe('holds')
+  })
+})
+
+describe('a pick that was not taken, with more asked behind it', () => {
+  it('counts until an answer of the gate is shown', async () => {
+    record = { ...record, mode: 'full' }
+    watchApprovalState('s', () => {})
+    await answers()
+    let go = () => {}
+    vi.mocked(setApprovalMode).mockRejectedValueOnce(new Error('refused'))
+    void pickApprovalMode('s', 'manual').catch(() => {})
+    void changeAllowlist(
+      's',
+      (s) => s,
+      () => new Promise((resolve) => (go = () => resolve(record))),
+    )
+    await answers()
+    // The pick has failed, and is still what the person sees.
+    expect(shown()).toBe('manual')
+    const sent = outcome(approvalModeSettled('s'))
     go()
     expect(await sent).toBe('refused')
     expect(shown()).toBe('full')
