@@ -158,7 +158,8 @@ impl From<Problem> for String {
     }
 }
 
-const NOT_AGREED: &str = "not_agreed";
+pub(crate) const NOT_AGREED: &str = "not_agreed";
+pub(crate) const STAYS_ON_ENGINE: &str = "stays_on_engine";
 
 /// Why a service did not do it, whatever its protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,9 +244,31 @@ impl Problem {
     /// for.
     pub fn stays_on_the_engine() -> Self {
         Self::new(
-            "stays_on_engine",
+            STAYS_ON_ENGINE,
             "These are your words as you said them: a step of a pipe opened or ended this dictation, \
              or Voice could not tell who did, so its text goes to no service to be tidied.",
+            &[],
+        )
+    }
+
+    /// The same for who summarizes a message before it is read.
+    pub fn not_agreed_to_summarize(service: Service) -> Self {
+        let message = format!(
+            "This is the message as it was written: you have not said yes to {} yet, which would summarize it.",
+            service.name
+        );
+        Self {
+            service: Some(service),
+            ..Self::new(NOT_AGREED, message, &[WayOut::Agree])
+        }
+    }
+
+    /// A message that a step wants summarized: [`Self::stays_on_the_engine`].
+    pub fn message_stays_on_the_engine() -> Self {
+        Self::new(
+            STAYS_ON_ENGINE,
+            "This is the message as it was written: a step of a pipe asked for its summary, or Voice \
+             could not tell who did, so it goes to no service.",
             &[],
         )
     }
