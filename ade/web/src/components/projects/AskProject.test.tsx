@@ -455,4 +455,13 @@ describe('one window with the search', () => {
     expect(field()).toBeNull()
     expect(chatNow()?.workingDir).toBe('/w/web')
   })
+
+  it('leaves the chord with Shift alone, which switches chats in the list', async () => {
+    await mount([web, api], { chat: draft({ workingDir: '/w/web' }) })
+    await ask()
+    await press('2', { altKey: true, shiftKey: true, code: 'Digit2' })
+    expect(field()).not.toBeNull()
+    expect(chatNow()?.workingDir).toBe('/w/web')
+    expect(spies.onWorkingDir).not.toHaveBeenCalled()
+  })
 })
