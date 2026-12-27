@@ -48,10 +48,15 @@ rules:
   - '!kanban::milestone::complete'
   - '!kanban::milestone::reopen'
   - '!kanban::milestone::delete'
-  # The chat mention provider is console plumbing; agents read a mentioned
-  # ticket through kanban::ticket::get (the provider's declared details).
+  # The chat mention providers are console plumbing; agents read what is
+  # mentioned through each provider's declared details: kanban::ticket::get,
+  # kanban::overview::get and kanban::milestone::get.
   - '!kanban::mention::search'
   - '!kanban::mention::get'
+  - '!kanban::mention::project::search'
+  - '!kanban::mention::project::get'
+  - '!kanban::mention::milestone::search'
+  - '!kanban::mention::milestone::get'
   # Reads and the ticket working loop are safe to allow by default.
   - kanban::config::info
   - kanban::board::get

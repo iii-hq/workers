@@ -17,7 +17,7 @@
 //! - [`agents`] — assignable profiles via iii-directory or the agents folder.
 //! - [`dispatch`] — opt-in: start the agent assigned to a To do card;
 //!   [`limits`] — how many a project may have at once.
-//! - [`mentions`] — the `@kanban(id=…)` chat mention provider.
+//! - [`mentions`] — the chat mention providers: tickets, projects and milestones.
 //! - [`session_links`] — the agent session behind each change, and ticket ↔ session links.
 //! - [`working`] — who works on which ticket, now.
 //! - [`ui`] — the injected console UI; [`native_ui`] — the app for the iii app.

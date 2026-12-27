@@ -45,7 +45,7 @@ use crate::store::{
 };
 use crate::working::{AtWork, Moment};
 
-pub const FUNCTION_IDS: [&str; 44] = [
+pub const FUNCTION_IDS: [&str; 48] = [
     "kanban::config::info",
     "kanban::board::get",
     "kanban::overview::get",
@@ -90,6 +90,10 @@ pub const FUNCTION_IDS: [&str; 44] = [
     "kanban::label::convert",
     mentions::SEARCH_FN,
     mentions::GET_FN,
+    mentions::PROJECT_SEARCH_FN,
+    mentions::PROJECT_GET_FN,
+    mentions::MILESTONE_SEARCH_FN,
+    mentions::MILESTONE_GET_FN,
 ];
 
 pub struct Ctx {
@@ -1892,6 +1896,45 @@ async fn mention_get(
     Ok(board::find_ticket(&board, &input.id).map(|ticket| mentions::view(&board, ticket, &config)))
 }
 
+async fn mention_project_search(
+    ctx: Arc<Ctx>,
+    input: MentionSearchRequest,
+) -> Result<MentionSearchResponse, Error> {
+    let context = BoardContext::from(&config_snapshot(&ctx.config));
+    let board = read(&ctx).await?;
+    Ok(MentionSearchResponse {
+        items: mentions::search_projects(&board, &context, &input),
+    })
+}
+
+async fn mention_project_get(
+    ctx: Arc<Ctx>,
+    input: MentionGetRequest,
+) -> Result<Option<MentionView>, Error> {
+    let context = BoardContext::from(&config_snapshot(&ctx.config));
+    let board = read(&ctx).await?;
+    Ok(mentions::project_view(&board, &context, &input.id))
+}
+
+async fn mention_milestone_search(
+    ctx: Arc<Ctx>,
+    input: MentionSearchRequest,
+) -> Result<MentionSearchResponse, Error> {
+    let board = read(&ctx).await?;
+    Ok(MentionSearchResponse {
+        items: mentions::search_milestones(&board, &input),
+    })
+}
+
+async fn mention_milestone_get(
+    ctx: Arc<Ctx>,
+    input: MentionGetRequest,
+) -> Result<Option<MentionView>, Error> {
+    let context = BoardContext::from(&config_snapshot(&ctx.config));
+    let board = read(&ctx).await?;
+    Ok(mentions::milestone_view(&board, &context, &input.id))
+}
+
 /* ── registration ─────────────────────────────────────────────────────── */
 
 fn register<I, O, F, Fut>(ctx: &Arc<Ctx>, id: &'static str, description: &'static str, handler: F)
@@ -2226,5 +2269,33 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         "Resolve a @kanban(id=…) chat mention to its pill, preview card and agent summary; null for an unknown id. Declares the kanban mention provider.",
         Some(mentions::provider().metadata()),
         mention_get,
+    );
+    register_with(
+        ctx,
+        mentions::PROJECT_SEARCH_FN,
+        "Search the projects that are not archived for the chat @kanban-project mention menu, by name; best match first.",
+        Some(mention_search_metadata()),
+        mention_project_search,
+    );
+    register_with(
+        ctx,
+        mentions::PROJECT_GET_FN,
+        "Resolve a @kanban-project(id=…) chat mention to its pill, preview card and agent summary; null for an unknown id. Declares the kanban-project mention provider.",
+        Some(mentions::project_provider().metadata()),
+        mention_project_get,
+    );
+    register_with(
+        ctx,
+        mentions::MILESTONE_SEARCH_FN,
+        "Search milestones for the chat @kanban-milestone mention menu, by their name or their project's; best match first, open ones before completed ones.",
+        Some(mention_search_metadata()),
+        mention_milestone_search,
+    );
+    register_with(
+        ctx,
+        mentions::MILESTONE_GET_FN,
+        "Resolve a @kanban-milestone(id=…) chat mention to its pill, preview card and agent summary; null for an unknown id. Declares the kanban-milestone mention provider.",
+        Some(mentions::milestone_provider().metadata()),
+        mention_milestone_get,
     );
 }

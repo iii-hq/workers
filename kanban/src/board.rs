@@ -668,7 +668,23 @@ fn search_tier(ticket: &Ticket, query: &str) -> Option<u8> {
     if key.starts_with(query) || (is_number && number.starts_with(digits)) {
         return Some(1);
     }
-    let title = ticket.title.to_lowercase();
+    if let Some(tier) = name_tier(&ticket.title, query) {
+        return Some(tier);
+    }
+    let in_labels = ticket
+        .labels
+        .iter()
+        .any(|label| label.to_lowercase().contains(query));
+    if in_labels || ticket.description.to_lowercase().contains(query) {
+        return Some(5);
+    }
+    None
+}
+
+/// The part of [`search_tier`] that reads a title or a name, from 2 (it starts
+/// with the query, lowercased) to 4 (the query is somewhere in it).
+pub(crate) fn name_tier(name: &str, query: &str) -> Option<u8> {
+    let title = name.to_lowercase();
     if title.starts_with(query) {
         return Some(2);
     }
@@ -680,17 +696,7 @@ fn search_tier(ticket: &Ticket, query: &str) -> Option<u8> {
     if terms.peek().is_some() && terms.all(|term| words.iter().any(|word| word.starts_with(term))) {
         return Some(3);
     }
-    if title.contains(query) {
-        return Some(4);
-    }
-    let in_labels = ticket
-        .labels
-        .iter()
-        .any(|label| label.to_lowercase().contains(query));
-    if in_labels || ticket.description.to_lowercase().contains(query) {
-        return Some(5);
-    }
-    None
+    title.contains(query).then_some(4)
 }
 
 /// Live tickets matching `query` (case-insensitive), best first, the most
