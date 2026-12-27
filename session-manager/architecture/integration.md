@@ -352,7 +352,13 @@ each `file` block to the model as an `<attachment>` text block naming
 not touch `message_count` / `updated_at` — the attachment surfaces through
 the message that references it. `session::delete` removes a session's
 attachments; `session::fork` copies exactly the attachments the copied
-path references, under the same ids, so no reference dangles.
+path references, under the same ids and names, so no reference dangles.
+
+No two files of a session share a name, open uploads included, so a message
+can point at a file by it. A name is stored trimmed and in Unicode NFC, and
+compared without case; a taken one is numbered before its extension
+(`report-2.pdf`, `backup-2.tar.gz`, `notes-2`), and the answer carries the
+name given. Attachments stored before this keep theirs.
 
 ```typescript
 type AttachmentMeta = { attachment_id, session_id, name, mime, size, sha256, created_at };
@@ -364,9 +370,40 @@ type AttachmentMeta = { attachment_id, session_id, name, mime, size, sha256, cre
 { session_id, name, mime, data }
   -> { attachment: AttachmentMeta, block: { type: "file", attachment_id, name, mime, size } }
 
+// session::upload-start — a file too large for one message, in parts. size
+// (the whole file's) above the configured max_upload_bytes (209715200, 200 MiB,
+// by default) => session/attachment_too_large; 32 uploads open in the session
+// or 128 in all => session/too_many_uploads. name is final and reserved.
+// expires_at: 24 hours after the last byte (epoch ms). No event.
+{ session_id, name, mime, size } -> { upload_id, name, chunk_bytes, received, expires_at }
+
+// session::upload-chunk — at most chunk_bytes (8388608) decoded, from offset =
+// the received last answered. Bytes already held are answered again without
+// effect; any other offset => session/upload_offset_mismatch, whose message
+// ends in "send from offset <received>".
+{ session_id, upload_id, offset, data } -> { received, expires_at }
+
+// session::upload-status — where to go on after a dropped connection.
+{ session_id, upload_id } -> { received, expires_at }
+
+// session::upload-finish — the attachment, answered as put-attachment does,
+// and again when sent again (for 24 hours). Missing bytes =>
+// session/upload_incomplete, and the upload stays open; another sha256 =>
+// session/upload_checksum_mismatch, and it is removed.
+{ session_id, upload_id, sha256? } -> { attachment: AttachmentMeta, block }
+
+// session::upload-abort — aborted: false when it is not open.
+{ session_id, upload_id } -> { aborted: boolean }
+
 // session::get-attachment — null when session or attachment is unknown.
 // include_data: false (default true) is a metadata-only read (data: null).
-{ session_id, attachment_id, include_data? } -> { attachment: AttachmentMeta, data: string | null } | null
+// offset and/or length (at most 8388608, the default) read a piece, shorter at
+// the end of the file and empty past it; the answer then has offset. Without
+// them the file comes whole, and one above 47 MiB, which the engine could not
+// carry, is session/attachment_too_large. (The browser and mobile SDKs take
+// messages of 16 MiB: read a file above 12 MiB in pieces there.)
+{ session_id, attachment_id, include_data?, offset?, length? }
+  -> { attachment: AttachmentMeta, data: string | null, offset?: number } | null
 
 // session::list-attachments — oldest first.
 { session_id } -> { attachments: AttachmentMeta[] }
@@ -390,7 +427,8 @@ type AttachmentMeta = { attachment_id, session_id, name, mime, size, sha256, cre
 // session::get-attachment, so the bytes stay worker-side) that convert it with
 // pdf::to-markdown or save a copy through shell::exec in a temporary folder
 // outside the working folder and print its path, or the worker to install when
-// the engine lacks one. null when unknown.
+// the engine lacks one. A file above 47 MiB is not converted; how_to_read then
+// saves it with a series of calls, four parts of 8 MiB each. null when unknown.
 { attachment_id, session_id?, offset?, max_chars? }
   -> { attachment: AttachmentMeta, kind: "text" | "image" | "pdf" | "document" | "binary",
        text: string | null, offset: number, next_offset: number | null,
@@ -402,7 +440,7 @@ an attachment under the same id, so a lookup by id alone (`read-attachment`,
 the `@attachment` mention's get) answers from the first session that holds it
 — the bytes are identical — unless `session_id` names one of the holders.
 The fs store answers it from an index (attachment id → sessions) built by one
-walk of `attachments/` on first use and kept by every put and delete; a
+walk of `attachments/` on first use and kept by every write and delete; a
 bridged instance walks the main's sessions per lookup.
 
 The `@attachment(id="a_…")` chat mention is session-manager's second
@@ -513,6 +551,14 @@ Filters (iii's filter language; every clause must hold):
 | `session/details_not_supported` | `details` supplied for a role without details (user/assistant). |
 | `session/empty_batch` | `append_many` with `[]`. |
 | `session/invalid_cursor` | Malformed cursor, cursor for a different order, or cursor entry no longer on the requested path. |
+| `session/attachment_too_large` | Above `max_attachment_bytes` (`put-attachment`) or `max_upload_bytes` (`upload-start`, `upload-chunk`), or read whole above 47 MiB (`get-attachment`: use `offset` / `length`). |
+| `session/attachment_in_use` | `delete-attachment` of a file a transcript entry references. |
+| `session/upload_not_found` | No such open upload: finished, aborted, idle for over 24 hours, or its session deleted. Start again. |
+| `session/upload_offset_mismatch` | The chunk is neither the next one nor already held. The message says how much is; so does `upload-status`. |
+| `session/upload_incomplete` | `upload-finish` before the last byte. Send the rest. |
+| `session/upload_checksum_mismatch` | The bytes received are not the ones hashed. Start again. |
+| `session/too_many_uploads` | 32 uploads open in the session, or 128 in all. |
+| `session/uploads_unavailable` | A bridged instance whose main is older than uploads in parts. |
 | `session/invalid_request` | Shape violations beyond serde (e.g. both/neither of `message`/`custom`; empty `ensure` id). |
 | `session/storage` | Backend failure (disk error; bridge main unreachable). Retryable. |
 
