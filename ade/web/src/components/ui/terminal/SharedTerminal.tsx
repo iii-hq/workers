@@ -15,6 +15,11 @@ import { cn } from '@/lib/utils'
 import type { PageShortcut } from '@/types/injectable-ui'
 import type { TerminalBackend } from './backend'
 import { isConsoleShortcut } from './console-keys'
+import {
+  createFinder,
+  type TerminalFindResult,
+  type TerminalFindStep,
+} from './finder'
 import { isTerminalUrl } from './src/links'
 import type { GhosttyAssetLoader } from './src/runtime'
 import { GhosttyTerminalSurface } from './src/surface'
@@ -73,7 +78,10 @@ function observeResize(element: Element, callback: () => void): () => void {
 
 /** The Ghostty surface, as the backend the component drives. */
 function ghosttyBackend(surface: GhosttyTerminalSurface): TerminalBackend {
+  const finder = createFinder(surface)
   return {
+    find: finder.find,
+    endFind: finder.end,
     write: (text) => surface.write(text),
     setGrid: (grid) => surface.setSharedGrid(grid),
     focus: () => surface.focus(),
@@ -106,6 +114,13 @@ export interface SharedTerminalHandle {
   isAtBottom(): boolean
   /** The text the user has marked, as plain text; '' without a mark. */
   getSelection(): string
+  /**
+   * Shows a match of `query` in the scrollback and the screen, and marks it. Null
+   * where it can't search: before the engine is there, and in the xterm fallback.
+   */
+  find(query: string, step: TerminalFindStep): TerminalFindResult | null
+  /** Ends the search: nothing stays marked. */
+  endFind(): void
   /** Ends the terminal for good; unmounting does the same. */
   dispose(): void
   /**
@@ -263,6 +278,21 @@ export function SharedTerminal({
       },
       getSelection() {
         return backendRef.current?.getSelection() ?? ''
+      },
+      find(query, step) {
+        try {
+          return backendRef.current?.find?.(query, step) ?? null
+        } catch (error) {
+          giveUpRef.current?.(error)
+          return null
+        }
+      },
+      endFind() {
+        try {
+          backendRef.current?.endFind?.()
+        } catch (error) {
+          giveUpRef.current?.(error)
+        }
       },
       dispose() {
         disposedRef.current = true

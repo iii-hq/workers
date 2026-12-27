@@ -2059,6 +2059,16 @@ export interface SharedTerminalHandle {
   isAtBottom(): boolean
   /** The text the user has marked, as plain text; '' without a mark. */
   getSelection(): string
+  /** Shows a match of `query` in the scrollback and the screen, and marks it.
+      `newest` starts at the one nearest the prompt. Null where it can't search:
+      before the engine is there, and in the xterm fallback. Absent on a console
+      from before it. */
+  find?(
+    query: string,
+    step: 'newest' | 'next' | 'previous',
+  ): { index: number; total: number } | null
+  /** Ends the search: nothing stays marked. */
+  endFind?(): void
   /** Ends the terminal for good; unmounting does the same. */
   dispose(): void
   /** Bytes for the PTY (typed input and the terminal's own query answers);

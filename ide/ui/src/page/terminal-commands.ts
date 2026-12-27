@@ -7,6 +7,7 @@ export interface TerminalVerbs {
   create: () => void
   split: (direction: 'horizontal' | 'vertical') => void
   close: () => void
+  find: () => void
   step: (delta: 1 | -1) => void
 }
 
@@ -41,6 +42,7 @@ export function terminalCommands(verbs: () => TerminalVerbs, enabled: () => bool
       TERMINAL_KEYS.close,
       () => verbs().close(),
     ),
+    command('terminal-find', 'Find in the terminal', ['search', 'scrollback'], TERMINAL_KEYS.find, () => verbs().find()),
     command('terminal-next', 'Next terminal', ['tab', 'switch'], TERMINAL_KEYS.next, () => verbs().step(1)),
     command('terminal-previous', 'Previous terminal', ['tab', 'switch'], TERMINAL_KEYS.previous, () => verbs().step(-1)),
   ]

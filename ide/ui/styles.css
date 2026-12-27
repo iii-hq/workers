@@ -4217,6 +4217,28 @@
   .shui-terminal-pane-bar { padding-left: 9px; }
   .shui-terminal-pane-cwd { flex: 1; min-width: 0; font-family: var(--font-mono); }
   .shui-terminal-pane-bar .shui-terminal-action { width: 20px; height: 20px; }
+  .shui-terminal-find {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    width: min(22rem, calc(100% - 16px));
+    padding: 4px;
+    background: var(--color-panel);
+    border: 1px solid var(--color-edge);
+    border-radius: var(--radius-sm);
+  }
+  .shui-terminal-find > :first-child { flex: 1; min-width: 0; }
+  .shui-terminal-find-count {
+    min-width: 44px;
+    text-align: center;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: var(--color-ink-faint);
+  }
   .shui-terminal-jump {
     position: absolute;
     right: 12px;

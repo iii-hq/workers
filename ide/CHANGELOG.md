@@ -9,6 +9,8 @@
   it leaves the programs running, and it comes back with its splits and its output. A chat without
   a folder asks for one first. In a second window with the same chat it asks before it takes the
   terminal over. Side chats and chats you can only read have no button.
+- **Find in the terminal.** ⌘F (Ctrl+Shift+F off a Mac) searches everything the terminal still has,
+  the newest match first; Enter and Shift+Enter step through them.
 - **Keys for the terminals,** here and in the IDE's dock while a terminal has the keyboard: split
   with ⌘D and ⇧⌘D (Alt+Shift+= and Alt+Shift+- off a Mac), a new one with Ctrl+Shift+`, close with
   Ctrl+Shift+W (Alt+Shift+X), and Ctrl+Alt+] and [ to switch.

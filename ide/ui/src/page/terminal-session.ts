@@ -120,6 +120,9 @@ export type UnmountTerminalSession = Omit<
 >
 
 export interface TerminalSession {
+  /** Shows a match of the query; null where this terminal can't be searched. */
+  find: NonNullable<TerminalView['find']>
+  endFind: () => void
   atBottom: boolean
   cwd: string
   error: string | null
@@ -1223,6 +1226,8 @@ export function useTerminalSession(
   }, [connectionCoordinator, forget])
 
   const focus = useCallback(() => viewRef.current?.focus(), [])
+  const find = useCallback<TerminalSession['find']>((query, step) => viewRef.current?.find?.(query, step) ?? null, [])
+  const endFind = useCallback(() => viewRef.current?.endFind?.(), [])
   const jumpToLatest = useCallback(() => {
     viewRef.current?.scrollToBottom()
     viewRef.current?.focus()
@@ -1234,6 +1239,8 @@ export function useTerminalSession(
   return useMemo(
     () => ({
       atBottom,
+      find,
+      endFind,
       cwd: state.cwd,
       error: loadError ?? state.error,
       focus,
@@ -1247,6 +1254,8 @@ export function useTerminalSession(
     }),
     [
       atBottom,
+      find,
+      endFind,
       close,
       focus,
       forget,

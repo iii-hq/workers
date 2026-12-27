@@ -1,3 +1,4 @@
+import type { TerminalFindResult, TerminalFindStep } from './finder'
 import type { GhosttyTheme } from './src/core'
 import type { GhosttyTerminalFont } from './src/surface'
 
@@ -21,6 +22,10 @@ export interface TerminalBackend {
   isAtBottom(): boolean
   /** The marked text, wrapped lines joined; '' without a mark. */
   getSelection(): string
+  /** Searches the scrollback and the screen; absent where the engine can't. */
+  find?(query: string, step: TerminalFindStep): TerminalFindResult
+  /** Ends the search: nothing stays marked. */
+  endFind?(): void
   /** Ends the backend for good. */
   dispose(): void
 }

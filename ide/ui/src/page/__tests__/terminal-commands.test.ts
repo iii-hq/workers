@@ -11,7 +11,7 @@ import { isTerminalPageKey } from '../terminal-keys'
 
 afterEach(() => vi.unstubAllGlobals())
 
-const verbs = () => ({ create: vi.fn(), split: vi.fn(), close: vi.fn(), step: vi.fn() })
+const verbs = () => ({ create: vi.fn(), split: vi.fn(), close: vi.fn(), find: vi.fn(), step: vi.fn() })
 
 describe('the terminal keys', () => {
   it('act on the verbs of the moment, not on those they were registered with', () => {
@@ -24,6 +24,7 @@ describe('the terminal keys', () => {
     expect(second.create).toHaveBeenCalledOnce()
     expect(second.split.mock.calls).toEqual([['horizontal'], ['vertical']])
     expect(second.close).toHaveBeenCalledOnce()
+    expect(second.find).toHaveBeenCalledOnce()
     expect(second.step.mock.calls).toEqual([[1], [-1]])
     expect(first.create).not.toHaveBeenCalled()
   })
@@ -37,7 +38,7 @@ describe('the terminal keys', () => {
     expect(keys('other')).not.toContain('Mod+D')
     expect(keys('other')).not.toContain('Ctrl+D')
     for (const platform of ['mac', 'other'] as const) {
-      expect(new Set(keys(platform)).size).toBe(6)
+      expect(new Set(keys(platform)).size).toBe(7)
       for (const reserved of ['Mod+T', 'Mod+N', 'Mod+W', 'Mod+Shift+W']) expect(keys(platform)).not.toContain(reserved)
     }
     // Off a Mac Ctrl is the browser's own modifier.
@@ -97,6 +98,7 @@ describe('the terminal keys', () => {
     expect(isTerminalPageKey({ key: 'X', code: 'KeyB', ...held }, false)).toBe(true)
     for (const [code, held] of [
       ['KeyD', 'ctrl'],
+      ['KeyF', 'ctrl'],
       ['KeyC', 'ctrl'],
       ['BracketLeft', 'ctrl'],
       ['KeyX', 'alt'],

@@ -30,6 +30,7 @@ import {
   useState,
 } from 'react'
 import type { ChatRef } from './chat-terminals'
+import { TerminalFindBar } from './TerminalFindBar'
 import { TerminalPane } from './TerminalPane'
 import { useTerminalCommands } from './terminal-commands'
 import {
@@ -109,10 +110,14 @@ interface PaneContext {
   storageKey: string
   chatRef?: ChatRef
   registerSession: (paneId: string, session: TerminalSession | null) => void
+  closeFind: () => void
   closePane: (paneId: string) => Promise<void>
   removePane: (paneId: string) => void
   connectionCoordinator: (paneId: string) => TerminalConnectionCoordinator
 }
+
+/** The pane that is searched, and how often find was asked for there. */
+type Finding = { paneId: string; id: number }
 
 type SplitDrag = { splitId: string; ratio: number }
 
@@ -211,6 +216,7 @@ const TerminalPaneSlot = memo(function TerminalPaneSlot({
   cwd,
   focused,
   docked,
+  findId,
   splitDisabled,
   left,
   top,
@@ -222,6 +228,8 @@ const TerminalPaneSlot = memo(function TerminalPaneSlot({
   cwd: string
   focused: boolean
   docked: boolean
+  /** The find bar is open over this pane; see `TerminalFindBar.focusId`. */
+  findId: number | null
   splitDisabled: boolean
   left: number
   top: number
@@ -266,6 +274,9 @@ const TerminalPaneSlot = memo(function TerminalPaneSlot({
       <TerminalPane
         session={session}
         docked={docked}
+        find={
+          findId === null ? null : <TerminalFindBar session={session} focusId={findId} onClose={context.closeFind} />
+        }
         actions={
           <>
             <Tooltip>
@@ -437,6 +448,7 @@ const TerminalTabLayout = memo(function TerminalTabLayout({
   layout,
   hidden,
   focusedPaneId,
+  finding,
   panes,
   root,
   sessionsFull,
@@ -446,6 +458,7 @@ const TerminalTabLayout = memo(function TerminalTabLayout({
   layout: TerminalLayoutNode
   hidden: boolean
   focusedPaneId: string | null
+  finding: Finding | null
   panes: Record<string, TerminalPaneState>
   root: string
   sessionsFull: boolean
@@ -469,6 +482,7 @@ const TerminalTabLayout = memo(function TerminalTabLayout({
             cwd={panes[item.paneId]?.cwd ?? root}
             focused={item.paneId === focusedPaneId}
             docked={paneCount > 1}
+            findId={finding?.paneId === item.paneId ? finding.id : null}
             splitDisabled={splitDisabled}
             left={item.rect.left}
             top={item.rect.top}
@@ -689,8 +703,12 @@ export const TerminalWorkspace = forwardRef<
     [closeDisconnected],
   )
 
+  const [finding, setFinding] = useState<Finding | null>(null)
+  const closeFind = useCallback(() => setFinding(null), [])
+
   const context = useMemo<PaneContext>(
     () => ({
+      closeFind,
       dispatch,
       visible,
       router,
@@ -704,6 +722,7 @@ export const TerminalWorkspace = forwardRef<
     }),
     [
       chatRef,
+      closeFind,
       closePane,
       connectionCoordinator,
       dispatch,
@@ -792,6 +811,10 @@ export const TerminalWorkspace = forwardRef<
             ? closeTab(selectedTab.id)
             : closePane(state.focusedPaneId)
         void closing.then(focusSoon)
+      },
+      find: () => {
+        const { focusedPaneId: paneId } = state
+        if (paneId) setFinding((last) => ({ paneId, id: last?.paneId === paneId ? last.id + 1 : 0 }))
       },
       step: (delta) => {
         const at = state.tabs.findIndex((tab) => tab.id === state.activeTabId)
@@ -971,6 +994,7 @@ export const TerminalWorkspace = forwardRef<
               layout={tab.layout}
               hidden={!active}
               focusedPaneId={active ? state.focusedPaneId : null}
+              finding={finding}
               panes={state.panes}
               root={root}
               sessionsFull={totalPaneCount >= MAX_TERMINAL_SESSIONS}

@@ -10,6 +10,8 @@ export const TERMINAL_KEYS = {
   create: 'Ctrl+Shift+`',
   splitRight: { mac: ['Mod+D'], other: ['Alt+Shift+='] },
   splitDown: { mac: ['Mod+Shift+D'], other: ['Alt+Shift+-'] },
+  /** Ctrl+F is the shell's (one character on) off a Mac, and vim's (a page on). */
+  find: { mac: ['Mod+F'], other: ['Ctrl+Shift+F'] },
   close: { mac: ['Ctrl+Shift+W'], other: ['Alt+Shift+X'] },
   next: 'Ctrl+Alt+]',
   previous: 'Ctrl+Alt+[',

@@ -19,6 +19,9 @@ export interface TerminalView {
   focus(): void
   scrollToBottom(): void
   setFontSize(size: number): void
+  /** Absent where this terminal can't be searched. */
+  find?: SharedTerminalHandle['find']
+  endFind?: () => void
 }
 
 const TEXT_FIELD = 'input, textarea, [contenteditable="true"]'
@@ -121,6 +124,8 @@ export function createSharedView(options: SharedViewOptions): {
       focus: () => next.focus(),
       scrollToBottom: () => next.scrollToBottom(),
       setFontSize: render,
+      find: next.find ? (query, step) => next.find?.(query, step) ?? null : undefined,
+      endFind: () => next.endFind?.(),
     })
   }
 

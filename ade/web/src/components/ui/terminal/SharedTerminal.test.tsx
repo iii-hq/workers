@@ -462,6 +462,15 @@ describe('SharedTerminal', () => {
     expect(changed).toHaveBeenCalledOnce()
   })
 
+  it('searches with the engine, and says when it cannot', async () => {
+    const terminal = mount()
+    expect(terminal.find('error', 'newest')).toBeNull()
+    await surfaces[0].fail(new Error('no WebAssembly'))
+    await settle()
+    expect(terminal.find('error', 'newest')).toBeNull()
+    expect(() => terminal.endFind()).not.toThrow()
+  })
+
   it('does not load the engine until a terminal is shown', () => {
     expect(GhosttyTerminalSurface.create).not.toHaveBeenCalled()
     mount()
