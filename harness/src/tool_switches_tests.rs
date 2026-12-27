@@ -46,6 +46,7 @@ async fn policy_off(deps: &Deps, off: ToolsOff) -> CompiledPolicy {
         allow: vec!["*".into()],
         deny: Vec::new(),
         expose: ExposeMode::AgentCall,
+        ..Default::default()
     };
     policy_with(deps, Some(&functions), Some(&off)).await
 }
