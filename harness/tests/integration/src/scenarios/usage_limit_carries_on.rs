@@ -95,15 +95,16 @@ fn verify(run: &RunEvidence) -> anyhow::Result<()> {
         "the first turn failed for another reason: {error}"
     );
     let resets_at_ms = error["details"]["resets_at_ms"].as_u64();
-    let replied_at_ms = run
-        .transcript
+    let asked = run.traces.spans_named("execute router::chat");
+    let asked_at_ms = asked
         .iter()
-        // The failed turn leaves an empty one that ends with `error`.
-        .filter(|item| item["message"]["stop_reason"] == "end")
-        .find_map(|item| item["message"]["timestamp"].as_u64());
+        .map(|span| span.start_time_unix_nano / 1_000_000)
+        .max();
     anyhow::ensure!(
-        resets_at_ms.is_some() && replied_at_ms >= resets_at_ms,
-        "it did not wait for the limit: over at {resets_at_ms:?}, replied at {replied_at_ms:?}"
+        asked.len() == 2 && resets_at_ms.is_some() && asked_at_ms >= resets_at_ms,
+        "it did not wait for the limit: over at {resets_at_ms:?}, the model was asked {} times, \
+         last at {asked_at_ms:?}",
+        asked.len()
     );
     anyhow::ensure!(
         run.status["status"] == "completed" && run.status["waiting_for_limit"].is_null(),

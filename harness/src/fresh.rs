@@ -121,7 +121,7 @@ pub(crate) async fn begin(
     let silent = |entry: &LoadedEntry| entry.message.is_none();
     if since_line(&path).iter().all(silent) {
         // A wait is from before the line then: a crash can have come between the two.
-        crate::limit_wait::forget(deps, session_id).await;
+        forget_wait(deps, session_id).await;
         return Ok(false);
     }
     if drawn {
@@ -144,11 +144,17 @@ pub(crate) async fn begin(
         .append_custom(session_id, COMPACTION, line, &line_id, None)
         .await?;
     // An answer that met a usage limit stands above the line: nothing carries it on.
-    crate::limit_wait::forget(deps, session_id).await;
+    forget_wait(deps, session_id).await;
     if let Err(error) = tell_what_goes_on(deps, session_id, &line_id).await {
         tracing::warn!(session_id, %error, "the fresh session was not told what still runs from before");
     }
     Ok(true)
+}
+
+async fn forget_wait(deps: &Deps, session_id: &str) {
+    if let Err(error) = crate::limit_wait::forget(deps, session_id).await {
+        tracing::warn!(session_id, %error, "could not drop a cleared chat's wait for its usage limit");
+    }
 }
 
 /// Refuses a chat that never starts a fresh session, before one waits in its queue.

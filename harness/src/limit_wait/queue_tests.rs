@@ -280,7 +280,7 @@ async fn a_wait_that_ends_without_an_answer_leaves_the_queue_paused() {
             }
             "setting" => {
                 set_carry_on(deps, false).await;
-                setting_changed(deps, false).await;
+                setting_changed(deps, false).await.unwrap();
             }
             _ => {
                 came(&stack, "s1", 25 * HOUR).await;

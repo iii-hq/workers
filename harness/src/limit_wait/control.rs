@@ -1,6 +1,8 @@
 //! What a person does about a chat's wait for its usage limit: the functions
 //! clients call, Stop, and the Chat setting.
 
+use std::time::Duration;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -9,6 +11,7 @@ use super::{AskedBy, LimitWait, Wait, WaitState, account, decide, queue, store};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::message::AgentMessage;
+use crate::types::turn::{TurnFailure, TurnStatus};
 
 // No `deny_unknown_fields`: the engine injects `_caller_worker_id`.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -57,8 +60,9 @@ pub(crate) async fn waiting(
     if !deps.limit_waits.has(session_id) {
         return Ok(None);
     }
-    let wait = store::get(deps, session_id).await?.map(|wait| wait.shown);
+    let wait = store::get(deps, session_id).await?;
     Ok(wait
+        .map(|wait| wait.shown)
         .filter(|wait| wait.state == WaitState::Waiting)
         .filter(|wait| wait.turn_id == turn_id)
         .and_then(|wait| {
@@ -68,6 +72,46 @@ pub(crate) async fn waiting(
             })
         }))
 }
+
+/// Whether what a failed turn left behind can be told already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EndNoted {
+    Yes,
+    /// Now it is: read the turn again, another may have followed.
+    Since,
+    /// Something still holds the session: it is not over yet.
+    NotYet,
+}
+
+/// A turn is stored as failed a moment before what the chat does about it is, or
+/// before the next message starts, all under the session's lock. Whoever asks in
+/// between waits for that here, not for long.
+pub(crate) async fn end_noted(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    status: TurnStatus,
+    failure: Option<&TurnFailure>,
+) -> Result<EndNoted, HarnessError> {
+    let known = deps.limit_waits.has(session_id);
+    let at_limit = failure.is_some_and(|failure| failure.code == crate::accounts::USAGE_LIMIT_CODE);
+    if status != TurnStatus::Failed || !(known || at_limit) {
+        return Ok(EndNoted::Yes);
+    }
+    if known
+        && let Some(wait) = store::get(deps, session_id).await?
+        && wait.shown.turn_id == turn_id
+    {
+        return Ok(EndNoted::Yes);
+    }
+    let lock = deps.locks.guard(session_id);
+    Ok(match tokio::time::timeout(END_NOTED_WITHIN, lock).await {
+        Ok(_) => EndNoted::Since,
+        Err(_) => EndNoted::NotYet,
+    })
+}
+
+const END_NOTED_WITHIN: Duration = Duration::from_secs(2);
 
 pub async fn list(deps: &Deps, req: LimitsListRequest) -> Result<LimitsListResponse, HarnessError> {
     let waits: Vec<Wait> = match &req.session_id {
@@ -161,15 +205,10 @@ async fn refuse_wait(
 /// The Chat setting `limits.carry_on` was switched. Off: those that wait
 /// because of it stop. On: those whose limit is still ahead wait from now on,
 /// but not where the person said no; one that is back already does not start.
-pub(crate) async fn setting_changed(deps: &Deps, carry_on: bool) {
-    let waits = match store::all(deps).await {
-        Ok(waits) => waits,
-        Err(error) => {
-            tracing::warn!(%error, "could not read the chats that wait for a usage limit");
-            return;
-        }
-    };
-    for wait in waits {
+/// An error when one of them could not be changed, after all the others.
+pub(crate) async fn setting_changed(deps: &Deps, carry_on: bool) -> Result<(), HarnessError> {
+    let mut all = Ok(());
+    for wait in store::all(deps).await? {
         let session_id = wait.shown.session_id;
         let changed = if carry_on {
             let now = AgentMessage::now_ms();
@@ -193,8 +232,10 @@ pub(crate) async fn setting_changed(deps: &Deps, carry_on: bool) {
         };
         if let Err(error) = changed {
             tracing::warn!(%session_id, %error, "could not switch a chat's wait for its usage limit");
+            all = Err(error);
         }
     }
+    all
 }
 
 /// Where `applies` says so, the chat no longer starts by itself, and `state`

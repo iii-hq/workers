@@ -33,6 +33,8 @@ pub(crate) struct Data {
     pub(crate) metadata: Value,
     /// A compare-and-set of the foreign turn record answers an error.
     pub(crate) fail_record_swap: bool,
+    /// Reading this state scope fails.
+    pub(crate) fail_scope: Option<&'static str>,
     /// Writing a chat's wait for its usage limit fails.
     pub(crate) fail_limit_swap: bool,
     /// `session::append` answers an error.
@@ -138,6 +140,11 @@ impl Data {
             ),
             "acp-two::harness::turn" => Ok(json!({"accepted":true})),
             "acp-two::harness::cancel" => Ok(json!({"cancelling":true})),
+            "state::get" | "harness::state::get" | "state::list" | "harness::state::list"
+                if self.fail_scope == Some(scope) =>
+            {
+                Err("state unavailable".into())
+            }
             "state::get" | "harness::state::get" => Ok(self.get(scope, key)),
             "state::set" => {
                 self.state
@@ -462,6 +469,8 @@ impl Stack {
             crate::events::TurnEvents::register(&iii),
             crate::hooks::HookRegistry::register(&iii),
         );
+        // No gate here: nothing is held.
+        deps.needs_you.note_approvals_read(false);
         Self { deps, data, server }
     }
     /// `acp-fake`'s functions in the registry snapshot routing reads.
@@ -1053,6 +1062,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        error_notice: None,
     };
     assert!(
         swap_record(&stack.deps, None, Some(&finished))
@@ -1187,6 +1197,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        error_notice: None,
     };
     let snapshot = foreign_snapshot(&record).unwrap();
     assert_eq!(
@@ -2021,6 +2032,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        error_notice: None,
     }
 }
 

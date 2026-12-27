@@ -60,7 +60,10 @@ pub struct StatusReport {
     /// NOT the run's outcome — a later turn in this session carries it.
     /// Mirrors the `terminal` flag on `harness::on-turn-completed`
     /// (`observing == !terminal`). Pollers (e.g. workflow reconcile) must
-    /// treat `completed && observing` as still running.
+    /// treat `completed && observing` as still running. Also true while the
+    /// session waits for its usage limit (`waiting_for_limit`) and carries on by
+    /// itself: a `failed` turn is not the outcome then. That event says
+    /// `terminal: true` all the same.
     ///
     /// Serialized under `observing` and, as a deprecated alias of `observing`
     /// kept for workers built before the rename, under `expects_wake` with the
@@ -293,6 +296,21 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         crate::session_status::spawn_reconcile(deps, &req.session_id);
         return Ok(None);
     };
+    let end = crate::limit_wait::end_noted(
+        deps,
+        &record.session_id,
+        &record.turn_id,
+        record.status,
+        record.failure.as_ref(),
+    )
+    .await?;
+    if end == crate::limit_wait::EndNoted::Since
+        && let Some(again) =
+            crate::state::get_turn_unhydrated(&deps.iii, &req.session_id, cfg.session_timeout_ms)
+                .await?
+    {
+        record = again;
+    }
     // `None` (unreadable store) fails closed, same as `session_observing`.
     let mut active = crate::bindings::active_observers(deps, &record).await;
     // A fired observer retires only after seeding the next turn, so a newer turn here means the observers read missed it.
@@ -373,6 +391,10 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         .then(|| active.unwrap_or_default())
         .filter(|observers| !observers.is_empty());
     let queued = queued.filter(|messages| !messages.is_empty());
+    let waiting_for_limit =
+        crate::limit_wait::waiting(deps, &record.session_id, &record.turn_id).await?;
+    let observing =
+        observing || waiting_for_limit.is_some() || end == crate::limit_wait::EndNoted::NotYet;
     Ok(Some(StatusReport {
         session_id: record.session_id.clone(),
         turn_id: Some(record.turn_id.clone()),
@@ -408,8 +430,7 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         result_error: claude_code_text(&record, record.result_error.as_deref()),
         stop_reason: claude_code_text(&record, record.stop_reason.as_deref()),
         failure: record.failure.clone(),
-        waiting_for_limit: crate::limit_wait::waiting(deps, &record.session_id, &record.turn_id)
-            .await?,
+        waiting_for_limit,
         observing,
         expects_wake: observing,
         open_asks: crate::ask_store::open_count(deps, &record.session_id).await?,

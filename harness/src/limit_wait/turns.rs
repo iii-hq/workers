@@ -1,6 +1,8 @@
 //! Where the turns meet a chat's wait for its usage limit: a turn starts, a
 //! turn ends, a chat goes. None of it fails a turn.
 
+use std::sync::atomic::Ordering;
+
 use serde_json::json;
 
 use super::{Ended, How, Limit, Trier, WaitState, control, decide, queue, store};
@@ -19,6 +21,7 @@ pub async fn recover(deps: &Deps) -> Vec<QueuedMessage> {
     let read = || async { store::all(deps).await };
     let what = "read the chats that wait for a usage limit";
     if let Err(error) = crate::needs_you::at_boot(what, read).await {
+        deps.limit_waits.unread.store(true, Ordering::SeqCst);
         tracing::warn!(%error, "could not read the chats that wait for a usage limit");
     }
     queue::recover(deps).await.unwrap_or_else(|error| {
@@ -113,10 +116,10 @@ async fn consults(deps: &Deps, session_id: &str) -> bool {
     )
 }
 
-/// [`turn_ended`] for a turn another harness ran, once its record says so. `notice`: the code of the
-/// error the harness ended it with, when its worker did not.
-pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord, notice: Option<&str>) {
+/// [`turn_ended`] for a turn another harness ran, once its record says so.
+pub(crate) async fn foreign_turn_ended(deps: &Deps, record: &ExtTurnRecord) {
     let session_id = record.session_id.as_str();
+    let notice = record.error_notice.as_deref();
     let not_started = notice == Some("harness_start_failed");
     let failure = record.failure.as_ref();
     let mut how = how(record.status, record.stopping, failure, not_started);
@@ -281,7 +284,17 @@ async fn settle(deps: &Deps, mut ended: Ended, since: i64, until: i64, got_throu
     let settled = store::update(deps, &session_id, |wait| {
         // What the person wrote after their Stop is not held for the limit.
         waited = !ended.stopped && wait.is_some_and(|wait| wait.shown.state == WaitState::Waiting);
-        Ok(decide::next(wait, &ended, carry_on, now))
+        // A harness that went down before the turn's end was through tells of it
+        // again: it is noted already, with what the person has said since.
+        let noted = wait.filter(|wait| {
+            wait.shown.turn_id == ended.turn_id
+                && wait.shown.trying.is_none()
+                && ended.how != How::Over
+        });
+        Ok(match noted {
+            Some(wait) => Some(wait.clone()),
+            None => decide::next(wait, &ended, carry_on, now),
+        })
     })
     .await;
     match settled {
@@ -307,7 +320,7 @@ pub(super) async fn missed_end(deps: &Deps, last: &ChildTurn) -> Result<(), Harn
             Ok(())
         }
         ChildTurn::Foreign(record) => {
-            foreign_turn_ended(deps, record, None).await;
+            foreign_turn_ended(deps, record).await;
             if record.status != TurnStatus::Completed {
                 return Ok(());
             }
@@ -325,23 +338,19 @@ pub(super) async fn missed_end(deps: &Deps, last: &ChildTurn) -> Result<(), Harn
 /// Whether the chat still waits, so its failure is not told to the
 /// conversation that started it as a sub-agent: it hears the end, or that the
 /// chat no longer waits ([`crate::child_report::tell_held_end`]).
-pub(crate) async fn holds_report(deps: &Deps, session_id: &str) -> bool {
+pub(crate) async fn holds_report(deps: &Deps, session_id: &str) -> Result<bool, HarnessError> {
     if !deps.limit_waits.has(session_id) {
-        return false;
+        return Ok(false);
     }
-    let wait = store::get(deps, session_id).await.ok().flatten();
-    wait.is_some_and(|wait| wait.shown.state == WaitState::Waiting)
+    let wait = store::get(deps, session_id).await?;
+    Ok(wait.is_some_and(|wait| wait.shown.state == WaitState::Waiting))
 }
 
 /// The chat is deleted, or its last turn's record is: nothing of it may start.
-pub(crate) async fn forget(deps: &Deps, session_id: &str) {
-    if !deps.limit_waits.has(session_id) {
-        return;
+pub(crate) async fn forget(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    if deps.limit_waits.has(session_id) {
+        store::update(deps, session_id, |_| Ok(None)).await?;
+        queue::pause(deps, session_id).await;
     }
-    match store::update(deps, session_id, |_| Ok(None)).await {
-        Ok(_) => queue::pause(deps, session_id).await,
-        Err(error) => {
-            tracing::warn!(session_id, %error, "could not drop a chat's wait for its usage limit");
-        }
-    }
+    Ok(())
 }

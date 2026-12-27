@@ -6,7 +6,9 @@ use crate::limit_wait::tests::{
     HOUR, TURN, agent, at_limit, came, describe, end, failed_at_limit, hear_ends, hit,
     limit_failure, put_turn, set_carry_on, state, status, stored, told,
 };
-use crate::limit_wait::{CarryOnRequest, carry_on, foreign_turn_ended, turn_ended};
+use crate::limit_wait::{
+    CarryOnRequest, TryAccount, carry_on, foreign_turn_ended, starting, try_account, turn_ended,
+};
 use serde_json::json;
 
 /// One round of the loop that has held nothing back so far.
@@ -360,9 +362,83 @@ async fn a_chat_that_would_go_on_with_another_account_does_not_start() {
     assert_eq!(state(&stack).await, Some(WaitState::Waiting));
 
     stack.data.lock().unwrap().tmux = accounts("work");
-    round(&stack).await;
+    // Picked between the look at the account and the start.
+    let went = start(&stack.deps, "s1").await;
+    assert_eq!(went.unwrap(), Look::Settled);
     assert_eq!(state(&stack).await, Some(WaitState::Off));
     assert_eq!(stack.calls(TURN).len(), 1);
+}
+
+// Prevents: work on an account the person picked just as the chat's own try got
+// its first step, which is when iii's loop resolves it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_in_iiis_own_loop_checks_the_account_it_got() {
+    let stack = Stack::new().await;
+    set_carry_on(&stack.deps, true).await;
+    let mut turn = failed_at_limit("s1", "t1");
+    let on = |id: &str, source: &str| {
+        Some(serde_json::from_value(json!({ "id": id, "source": source })).unwrap())
+    };
+    turn.account = on("main", "global");
+    put_turn(&stack, &turn).await;
+    turn_ended(&stack.deps, &turn).await;
+    turn.account = on("work", "session");
+    // A person's own message goes where they want it.
+    let checked = async |turn: &_| try_account(&stack.deps, turn).await.unwrap();
+    assert_eq!(checked(&turn).await, TryAccount::Same);
+
+    came(&stack, "s1", 0).await;
+    let trier = crate::limit_wait::Trier::Harness;
+    starting(&stack.deps, "s1", trier).await.unwrap();
+    assert_eq!(checked(&turn).await, TryAccount::Another);
+    turn.account = on("default", "fallback");
+    assert_eq!(checked(&turn).await, TryAccount::Gone);
+    turn.account = None;
+    assert_eq!(checked(&turn).await, TryAccount::Gone);
+    turn.account = on("main", "global");
+    assert_eq!(checked(&turn).await, TryAccount::Same);
+}
+
+// Prevents: a turn started beside a call the gate holds, because the harness has
+// just come up and the gate has not said so yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_starts_before_the_gate_has_said_what_it_holds() {
+    let mut stack = agent().await;
+    stack.deps.needs_you = crate::needs_you::NeedsYou::default();
+    hit(&stack).await;
+    came(&stack, "s1", 0).await;
+    round(&stack).await;
+    assert_eq!(stack.calls(TURN).len(), 1);
+    // An engine that has no gate may only have none yet.
+    assert!(!stack.deps.needs_you.note_approvals_read(true));
+    round(&stack).await;
+    assert_eq!(stack.calls(TURN).len(), 1);
+    stack.deps.needs_you.note_approvals_read(false);
+    round(&stack).await;
+    assert_eq!(stack.calls(TURN).len(), 2);
+}
+
+// Prevents: one refusal counted twice, because a harness that went down in the
+// middle of it tells of the turn's end again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turns_end_told_again_counts_once() {
+    let stack = agent().await;
+    hit(&stack).await;
+    came(&stack, "s1", 0).await;
+    round(&stack).await;
+    let turn = stack.record("s1").await.turn_id;
+    end(&stack, "s1", &turn, at_limit(AgentMessage::now_ms() + HOUR)).await;
+    let noted = stored(&stack, "s1").await;
+    assert_eq!(noted.as_ref().unwrap().refused, 1);
+    foreign_turn_ended(&stack.deps, &stack.record("s1").await).await;
+    assert_eq!(stored(&stack, "s1").await, noted);
+
+    // One that failed to start keeps why, for a harness that comes up after it.
+    came(&stack, "s1", 0).await;
+    stack.data.lock().unwrap().fail_turn = true;
+    round(&stack).await;
+    let notice = stack.record("s1").await.error_notice;
+    assert_eq!(notice.as_deref(), Some("harness_start_failed"));
 }
 
 // Prevents: a default account whose worker restarts just then taken for one the
@@ -558,7 +634,8 @@ async fn a_start_nobody_answered_in_time_uses_up_a_step() {
         let took = if late { TURN_START_TIMEOUT_MS } else { 5 };
         failed.ended_at = Some(failed.started_at + i64::try_from(took).unwrap());
         failed.undelivered_entry_id = Some("e_hello".into());
-        foreign_turn_ended(&stack.deps, &failed, Some("harness_start_failed")).await;
+        failed.error_notice = Some("harness_start_failed".into());
+        foreign_turn_ended(&stack.deps, &failed).await;
         let wait = stored(&stack, "s1").await.unwrap().shown;
         let expected = (WaitState::Waiting, step);
         assert_eq!((wait.state, wait.step), expected, "late: {late}");

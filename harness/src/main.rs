@@ -170,7 +170,8 @@ async fn main() -> Result<()> {
     // Claim the private state namespace before its first read (the next line), so
     // that read never misses the not-yet-registered `harness::state::*`.
     harness::state::claim_private_namespace_at_boot(&iii, cfg.session_timeout_ms).await;
-    // Before `harness::turn` is there to end or start a turn of theirs.
+    // Before a Stop or a status asks for them, and before `harness::turn` is there
+    // to end or start a turn of theirs.
     held.extend(harness::limit_wait::recover(&deps).await);
     functions::register_all(&iii, &deps);
     // iii's model list is llm-router's: announce its changes as

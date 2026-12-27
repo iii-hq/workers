@@ -1,6 +1,8 @@
 //! The records in iii state, one per chat, keyed by its session id. Every
 //! write is a compare-and-set, tells the clients and wakes the loop.
 
+use std::sync::atomic::Ordering;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -49,6 +51,7 @@ pub(super) async fn all(deps: &Deps) -> Result<Vec<Wait>, HarnessError> {
     for wait in &waits {
         deps.limit_waits.note(&wait.shown.session_id, true);
     }
+    deps.limit_waits.unread.store(false, Ordering::SeqCst);
     Ok(waits)
 }
 

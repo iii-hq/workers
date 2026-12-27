@@ -232,8 +232,7 @@ async fn ends_as(
     let next = account::next_account(deps, last).await?;
     if next.is_none() && wait.picked.is_some() {
         // The worker that holds the accounts is not back yet, most likely.
-        let gone = "the account of the conversation is not there";
-        return Err(HarnessError::Dependency(gone.into()));
+        return Err(HarnessError::Dependency(account::GONE.into()));
     }
     // The person picked another account meanwhile, for the chat, its project or
     // everything. That limit is not its, and nothing starts by itself on what
@@ -242,7 +241,11 @@ async fn ends_as(
 }
 
 /// A question or a permission is open in the chat, or a call held for approval.
+/// Yes until approval-gate has said once what it holds.
 async fn waits_on_person(deps: &Deps, session_id: &str) -> Result<bool, HarnessError> {
+    if !deps.needs_you.approvals_read() {
+        return Ok(true);
+    }
     let of_chat = crate::needs_you::ListRequest {
         root_session_id: None,
         session_id: Some(session_id.to_string()),
@@ -291,7 +294,10 @@ async fn start(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
     match error.rejected_code().as_deref() {
         // Someone's press came first.
         Some("limit_changed") => Ok(Look::Settled),
-        Some("unsupported_by_harness") => leave(deps, session_id, WaitState::Off).await,
+        // The account, between the look at it and the start.
+        Some("unsupported_by_harness" | account::ACCOUNT_CHANGED) => {
+            leave(deps, session_id, WaitState::Off).await
+        }
         Some("nothing_to_retry") => drop_wait(deps, session_id).await,
         _ => Err(error),
     }

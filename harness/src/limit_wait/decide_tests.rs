@@ -124,7 +124,7 @@ fn refused_without_a_time_it_tries_three_times_and_gives_up() {
 fn it_gives_up_after_twenty_refusals_whatever_times_are_named() {
     let mut wait = waiting(None);
     let at = Some(NOW + HOUR);
-    for _ in 0..MAX_REFUSED {
+    for _ in 1..MAX_REFUSED {
         wait = again(&tried_by(wait, Trier::Harness), at, NOW);
         assert_eq!(wait.shown.state, WaitState::Waiting);
     }
