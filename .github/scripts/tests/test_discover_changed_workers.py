@@ -147,6 +147,22 @@ def test_fp_sources_run_the_workflow_suite(
     assert "workflow" not in payload["source_changed"]
 
 
+@pytest.mark.parametrize(
+    "path",
+    ["session-manager/Cargo.toml", "session-manager/src/archive.rs", "crates/mention-contract/Cargo.toml"],
+)
+def test_session_manager_sources_run_the_harness_suite(
+    path: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert {"harness", "session-manager"} <= set(payload["changed_workers"])
+    assert "harness" not in payload["source_changed"]
+
+
 def test_package_dependents_find_workers_whose_sub_projects_depend_on_the_package(tmp_path: Path) -> None:
     files = {
         "packages/native-ui/package.json": '{"name": "@iii-dev/native-ui"}',

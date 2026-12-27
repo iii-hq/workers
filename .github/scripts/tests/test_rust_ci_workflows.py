@@ -547,7 +547,8 @@ def test_the_harness_tests_run_side_by_side_and_leave_none_out() -> None:
     run = named_step(steps, "Run tests (harness)")["run"]
     selections = re.findall(r"^start \w+ (.+)$", run, re.M)
     # `cargo test` alone: the library, the binaries, tests/ and the doc tests.
-    assert selections == ["--lib --bins", "--test '*'", "--doc"]
+    # tests/sessions is a package of its own.
+    assert selections == ["--lib --bins", "--test '*'", "--doc", "-p harness-session-tests"]
     assert 'exit "$failed"' in run
 
 

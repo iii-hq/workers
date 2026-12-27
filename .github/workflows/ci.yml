@@ -376,6 +376,10 @@ jobs:
         if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun'
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
+      - name: Run clippy (harness session tests)
+        if: matrix.worker == 'harness'
+        run: cargo clippy --locked --all-targets -p harness-session-tests -- -D warnings
+
       - name: Run clippy (default features)
         if: matrix.worker == 'browser'
         run: cargo clippy --locked --all-targets -- -D warnings
@@ -426,13 +430,15 @@ jobs:
       # `cargo test` runs one test binary at a time, and the harness's mostly
       # wait. Its unit and integration tests take as long as each other and
       # share nothing (an integration test starts its own engine on a free
-      # port), so they run side by side, in half the time. The three
-      # selections together are all that `cargo test` runs.
+      # port), so they run side by side, in half the time. The first three
+      # selections together are all that `cargo test` runs; `sessions` is a
+      # package of its own (harness/tests/sessions).
       - name: Run tests (harness)
         if: matrix.worker == 'harness'
         run: |
           set -euo pipefail
           cargo test --locked --all-features --no-run
+          cargo test --locked --all-features --no-run -p harness-session-tests
           declare -A running
           start() {
             cargo test --locked --all-features "${@:2}" > "$RUNNER_TEMP/$1.log" 2>&1 &
@@ -441,8 +447,9 @@ jobs:
           start unit --lib --bins
           start integration --test '*'
           start doc --doc
+          start sessions -p harness-session-tests
           failed=0
-          for tests in unit integration doc; do
+          for tests in unit integration doc sessions; do
             if wait "${running[$tests]}"; then
               echo "::group::$tests tests"
             else

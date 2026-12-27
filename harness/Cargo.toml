@@ -1,5 +1,5 @@
 [workspace]
-members = ["tests/e2e", "tests/integration"]
+members = ["tests/e2e", "tests/integration", "tests/sessions"]
 resolver = "2"
 
 [package]
