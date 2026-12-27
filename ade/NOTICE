@@ -36,7 +36,9 @@ SOFTWARE.
 
 T3 Code's too, under the same license (commit 77834a41996): the ranges of the
 appearance settings and the two wider chat columns
-(web/src/lib/appearance-prefs.ts, web/src/index.css).
+(web/src/lib/appearance-prefs.ts, web/src/index.css). From commit 65724f4a03d:
+the words of "Shared panel width"
+(web/src/pages/Configuration/tabs/AppearanceRows.tsx).
 
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at

@@ -73,7 +73,7 @@ import {
   type UseWorkspaceTabsReturn,
   useWorkspaceTabs,
 } from '@/hooks/use-workspace-tabs'
-import { MAX_PANEL_MS } from '@/lib/appearance-prefs'
+import { MAX_PANEL_MS, readAppearance } from '@/lib/appearance-prefs'
 import { chatPaneKey } from '@/lib/chat-pane-selection'
 import { columnForChat, isSharedScreen } from '@/lib/chat-panels'
 import { requestChatDialog } from '@/lib/chat-requests'
@@ -1187,11 +1187,17 @@ export function WorkspacePanes({
   const resizePair = (index: number, delta: number) => {
     if (enteringPanel || exitingPanelRef.current) return
     const current = dragSizesRef.current ?? tabSizes(activeTab)
-    // A pair that is narrower than that already shares what it has.
-    const minFraction = Math.min(
-      minColumnFraction(columns),
-      (current[index] + current[index + 1]) / 4,
-    )
+    // One width for every chat leaves each column the least width
+    // (`projectTab`), so the divider stops there. Otherwise a pair that is
+    // narrower than that already shares what it has.
+    const least = minColumnFraction(columns)
+    const oneWidth =
+      readAppearance().sharedPanelWidth &&
+      activeTab.paneChats !== undefined &&
+      chatsShownIn(activeTab).length === 1
+    const minFraction = oneWidth
+      ? least
+      : Math.min(least, (current[index] + current[index + 1]) / 4)
     const bounded = Math.max(
       -(current[index] - minFraction),
       Math.min(current[index + 1] - minFraction, delta),

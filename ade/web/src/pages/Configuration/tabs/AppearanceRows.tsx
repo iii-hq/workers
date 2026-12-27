@@ -7,6 +7,7 @@ import {
   SelectValue,
 } from '@/components/shadcn/select'
 import { Slider } from '@/components/shadcn/slider'
+import { Switch } from '@/components/shadcn/switch'
 import { IconButton } from '@/components/ui/IconButton'
 import {
   type AppearancePrefs,
@@ -106,9 +107,9 @@ function ChoiceRow<K extends 'chatWidth' | 'contrast'>({
   )
 }
 
-/** Contrast, chat width and panel speed: this device's, like the theme. */
+/** Contrast, widths and panel speed: this device's, like the theme. */
 export function AppearanceRows() {
-  const [{ chatWidth, contrast, panelMs }] = useAppearance()
+  const [{ chatWidth, contrast, panelMs, sharedPanelWidth }] = useAppearance()
   return (
     <>
       <ChoiceRow
@@ -124,6 +125,28 @@ export function AppearanceRows() {
         description="How wide messages and the composer can grow."
         items={CHAT_WIDTHS}
         value={chatWidth}
+      />
+      <SettingsRow
+        id={GENERAL_ANCHOR.sharedPanelWidth}
+        label="Shared panel width"
+        description="Use one side panel width in every chat. When off, each chat keeps its own width."
+        layout="inline"
+        control={
+          <div className="flex items-center gap-2">
+            <ResetButton
+              label="shared panel width"
+              field="sharedPanelWidth"
+              value={sharedPanelWidth}
+            />
+            <Switch
+              aria-label="Shared panel width"
+              checked={sharedPanelWidth}
+              onCheckedChange={(checked) =>
+                writeAppearance({ sharedPanelWidth: checked })
+              }
+            />
+          </div>
+        }
       />
       <SettingsRow
         id={GENERAL_ANCHOR.panelSpeed}

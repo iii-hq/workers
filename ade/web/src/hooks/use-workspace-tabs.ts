@@ -29,6 +29,7 @@ import {
   WORKSPACE_LAYOUT_QUERY_KEY,
   workspaceLayoutWriter,
 } from '@/hooks/lib/workspace-layout-writer'
+import { useAppearance, writeAppearance } from '@/lib/appearance-prefs'
 import {
   publishChatDraftSeeds,
   registerChatDraftRetirer,
@@ -44,7 +45,12 @@ import {
   withPaneChat,
   withPanelOpened,
 } from '@/lib/chat-panels'
-import { inChatView, projectTab, shownOnly } from '@/lib/chat-panels-view'
+import {
+  inChatView,
+  panelShareOf,
+  projectTab,
+  shownOnly,
+} from '@/lib/chat-panels-view'
 import {
   askingChatIn,
   chatsShown,
@@ -85,6 +91,7 @@ import {
   type TabScreen,
   tabColumns,
   tabPaneIds,
+  tabSizes,
   type WorkspaceLayoutSource,
   type WorkspaceState,
   type WorkspaceTab,
@@ -528,12 +535,18 @@ export function useWorkspaceTabs({
     () => (panelsFollowChat ? chatsShown(stored.tabs) : {}),
     [stored.tabs, chatsVersion, panelsFollowChat],
   )
+  const [{ sharedPanelWidth, panelShare }] = useAppearance()
+  // One width for the panels of every chat, or each chat its own.
+  const share = sharedPanelWidth ? panelShare : undefined
   const tabs = useMemo(
-    () => stored.tabs.map((tab) => projectTab(tab, chatPanels, shown[tab.id])),
-    [stored.tabs, chatPanels, shown],
+    () =>
+      stored.tabs.map((tab) =>
+        projectTab(tab, chatPanels, shown[tab.id], share),
+      ),
+    [stored.tabs, chatPanels, shown, share],
   )
-  const latestRef = useRef({ shown, isSharedScreen, panelsFollowChat })
-  latestRef.current = { shown, isSharedScreen, panelsFollowChat }
+  const latestRef = useRef({ shown, isSharedScreen, panelsFollowChat, share })
+  latestRef.current = { shown, isSharedScreen, panelsFollowChat, share }
 
   const serverActivation = available ? parseActivation(data) : undefined
   const pointer = available
@@ -616,20 +629,29 @@ export function useWorkspaceTabs({
       update: WorkspaceTransform,
       asking: string | null,
       onlyAskingChat = false,
+      share?: number,
     ): WorkspaceTransform => {
       const { shown, isSharedScreen } = latestRef.current
       return inChatView(update, {
         shown: onlyAskingChat && asking ? shownOnly(shown, asking) : shown,
         asking,
         isShared: isSharedScreen,
+        share,
       })
     },
     [],
   )
   const persist = useCallback(
-    (update: WorkspaceTransform) => {
+    (update: WorkspaceTransform, share?: number) => {
       const asking = askingIn(activeTabIdRef.current)
-      write(() => inView(update, asking ?? askingIn(activeTabIdRef.current)))
+      write(() =>
+        inView(
+          update,
+          asking ?? askingIn(activeTabIdRef.current),
+          false,
+          share,
+        ),
+      )
     },
     [askingIn, inView, write],
   )
@@ -851,14 +873,28 @@ export function useWorkspaceTabs({
 
   const resizeColumns = useCallback(
     (id: string, sizes: number[]) => {
-      persist((state) => ({
-        ...state,
-        tabs: state.tabs.map((tab) =>
-          tab.id === id && sizes.length === tabColumns(tab)
-            ? { ...tab, sizes }
-            : tab,
-        ),
-      }))
+      const { shown, share } = latestRef.current
+      const tab = tabsRef.current.find((candidate) => candidate.id === id)
+      let dragged: number | undefined
+      if (share !== undefined && tab?.paneChats && shown[id]?.length === 1) {
+        const before = panelShareOf(tab, tabSizes(tab))
+        dragged = panelShareOf(tab, sizes)
+        // Another divider leaves the width alone, also where the tab had no
+        // room to draw all of it.
+        if (Math.abs(dragged - before) >= 0.001)
+          writeAppearance({ panelShare: dragged })
+      }
+      persist(
+        (state) => ({
+          ...state,
+          tabs: state.tabs.map((tab) =>
+            tab.id === id && sizes.length === tabColumns(tab)
+              ? { ...tab, sizes }
+              : tab,
+          ),
+        }),
+        dragged,
+      )
     },
     [persist],
   )
@@ -1029,11 +1065,14 @@ export function useWorkspaceTabs({
   )
 
   const editTab = useCallback(
-    (id: string, edit: (tab: WorkspaceTab) => WorkspaceTab) => {
-      persist((state) => ({
-        ...state,
-        tabs: state.tabs.map((tab) => (tab.id === id ? edit(tab) : tab)),
-      }))
+    (id: string, edit: (tab: WorkspaceTab) => WorkspaceTab, share?: number) => {
+      persist(
+        (state) => ({
+          ...state,
+          tabs: state.tabs.map((tab) => (tab.id === id ? edit(tab) : tab)),
+        }),
+        share,
+      )
     },
     [persist],
   )
@@ -1066,8 +1105,21 @@ export function useWorkspaceTabs({
   )
 
   const givePaneToChat = useCallback(
-    (id: string, paneId: string, chatId: string | null) =>
-      editTab(id, (tab) => withPaneChat(tab, paneId, chatId)),
+    (id: string, paneId: string, chatId: string | null) => {
+      const { shown, share } = latestRef.current
+      const pinnedAt = chatId === null ? share : undefined
+      const tab = tabsRef.current.find((candidate) => candidate.id === id)
+      if (pinnedAt !== undefined && tab?.paneChats && shown[id]?.length === 1) {
+        // Made every chat's, a panel takes its part of the one width along, so
+        // that nothing moves on screen.
+        const left = panelShareOf(
+          withPaneChat(tab, paneId, null),
+          tabSizes(tab),
+        )
+        if (left > 0) writeAppearance({ panelShare: left })
+      }
+      editTab(id, (tab) => withPaneChat(tab, paneId, chatId), pinnedAt)
+    },
     [editTab],
   )
 

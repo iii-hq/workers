@@ -11,6 +11,7 @@ export const GENERAL_ANCHOR = {
   theme: 'settings-general-theme',
   contrast: 'settings-general-contrast',
   chatWidth: 'settings-general-chat-width',
+  sharedPanelWidth: 'settings-general-shared-panel-width',
   panelSpeed: 'settings-general-panel-speed',
   date: 'settings-general-date',
   clock: 'settings-general-clock',
@@ -72,6 +73,14 @@ const BASE_FIELDS: SettingsSearchField[] = [
     description: 'How wide messages and the composer can grow.',
     keywords: ['wide', 'full', 'comfortable', 'column', 'messages'],
     anchor: A.chatWidth,
+  },
+  {
+    key: 'shared-panel-width',
+    label: 'Shared panel width',
+    trail: ['Appearance'],
+    description: 'Use one side panel width in every chat.',
+    keywords: ['right', 'side', 'panel', 'browser', 'resize', 'size', 'every'],
+    anchor: A.sharedPanelWidth,
   },
   {
     key: 'panel-speed',

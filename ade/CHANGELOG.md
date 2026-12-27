@@ -24,6 +24,10 @@
   (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
   wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and
   has a reset. Nothing changes until something is chosen.
+- **Shared panel width in Settings, Appearance.** One side panel width in every chat: set it in one
+  chat and it is the same in the next. Off by default, so each chat keeps the width its panel was
+  given, and gets it back when the setting goes off. It counts for this device. Chats side by side
+  in one tab keep their own.
 - **Panels belong to their chat.** A browser or IDE panel opened from a chat is that chat's: switch
   chats and it leaves with it, switch back and the same panel is there, at its width. The browser
   page still lists every open browser tab. Two chats side by side each have their own. "Show in

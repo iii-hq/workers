@@ -30,6 +30,27 @@ function sameSizes(a: readonly number[], b: readonly number[]): boolean {
   )
 }
 
+/** `sizes` scaled to `total` together, with at least `least` for each: what a
+    narrow one lacks, the others give up. Sizes that fit stay as they are. */
+function withLeast(
+  sizes: readonly number[],
+  total: number,
+  least: number,
+): number[] {
+  const narrow = new Set<number>()
+  for (;;) {
+    const wide = sizes.filter((_, index) => !narrow.has(index))
+    const scale =
+      (total - narrow.size * least) / wide.reduce((sum, size) => sum + size, 0)
+    const next = sizes.map((size, index) =>
+      narrow.has(index) ? least : size * scale,
+    )
+    const found = next.findIndex((size) => size < least - 1e-9)
+    if (found < 0) return next
+    narrow.add(found)
+  }
+}
+
 /** The chat columns `tab` still has, one per chat, in column order. */
 function chatColumns(
   tab: WorkspaceTab,
@@ -46,14 +67,24 @@ function chatColumns(
   })
 }
 
-/** A tab as this browser draws it: its columns plus its chats' panels. */
+/**
+ * A tab as this browser draws it: its columns plus its chats' panels.
+ *
+ * `share` is one width for every chat ("Shared panel width"): the part of the
+ * tab a chat's panels take together, instead of the widths they are stored
+ * with. Every column then has at least the least width, and the shared width
+ * gives way for it. Chats side by side keep their own, so that a divider moves
+ * only the panel beside it.
+ */
 export function projectTab(
   tab: WorkspaceTab,
   all: ChatPanels,
   shown: readonly ShownChat[] = [],
+  share?: number,
 ): WorkspaceTab {
   const paneIds = tabPaneIds(tab)
   const slots = new Map<string, { panel: ChatPanel; chatId: string }[]>()
+  const panels: ChatPanel[] = []
   let count = paneIds.length
   let own = 0
   for (const { paneId, chatId } of chatColumns(tab, shown)) {
@@ -69,6 +100,7 @@ export function projectTab(
             ? paneId
             : beforeChat
       slots.set(anchor, [...(slots.get(anchor) ?? []), { panel, chatId }])
+      panels.push(panel)
       own += panel.size
       count += 1
     }
@@ -77,11 +109,24 @@ export function projectTab(
 
   // Panels that ask for more than a divider could give them (two chats side by
   // side, each with half a tab of panels) leave every shared column its least
-  // width. A width somebody dragged is drawn as it is.
+  // width. A width somebody dragged is drawn as it is. One for every chat may
+  // come from a tab with fewer columns, so it leaves every column that much.
   const least = minColumnFraction(count)
-  const shrink =
-    own > 1 - least + SAME_SIZE ? (1 - paneIds.length * least) / own : 1
-  const sharedSizes = tabSizes(tab)
+  const most = 1 - paneIds.length * least
+  const shared = share !== undefined && shown.length === 1
+  const drawn = shared
+    ? Math.min(most, Math.max(panels.length * least, share))
+    : own > 1 - least + SAME_SIZE
+      ? most
+      : own
+  const widths = (sizes: number[], total: number, scale: number) =>
+    shared ? withLeast(sizes, total, least) : sizes.map((size) => size * scale)
+  const panelSizes = widths(
+    panels.map((panel) => panel.size),
+    drawn,
+    drawn / own,
+  )
+  const sharedSizes = widths(tabSizes(tab), 1 - drawn, 1 - drawn)
   const screens: (TabScreen | null)[] = []
   const drawnIds: string[] = []
   const sizes: number[] = []
@@ -91,7 +136,7 @@ export function projectTab(
     for (const { panel, chatId } of slots.get(anchor) ?? []) {
       screens.push(panel.screen)
       drawnIds.push(panel.id)
-      sizes.push(panel.size * shrink)
+      sizes.push(panelSizes[panels.indexOf(panel)])
       paneChats[panel.id] = chatId
       if (panel.tabs) paneTabs[panel.id] = panel.tabs
     }
@@ -100,7 +145,7 @@ export function projectTab(
   paneIds.forEach((paneId, index) => {
     screens.push(tab.screens[index] ?? null)
     drawnIds.push(paneId)
-    sizes.push(sharedSizes[index] * (1 - own * shrink))
+    sizes.push(sharedSizes[index])
     drawSlot(paneId)
   })
   return {
@@ -114,6 +159,18 @@ export function projectTab(
   }
 }
 
+/** The part of a drawn tab its chats' panels take together at `sizes`. */
+export function panelShareOf(
+  tab: WorkspaceTab,
+  sizes: readonly number[],
+): number {
+  return tabPaneIds(tab).reduce(
+    (sum, paneId, index) =>
+      tab.paneChats?.[paneId] === undefined ? sum : sum + sizes[index],
+    0,
+  )
+}
+
 /** Which chat asked for an edit, and which pages are every chat's. */
 export interface ChatViewRules {
   shown: ShownChats
@@ -121,6 +178,10 @@ export interface ChatViewRules {
   asking: string | null
   /** Pages that stay the same whichever chat is on screen. */
   isShared: (screen: TabScreen) => boolean
+  /** One width for every chat, when the edit is made on tabs drawn that way
+      (`projectTab`). The width a chat's panels are stored with, all together,
+      then stays; an edit only changes how they split it. */
+  share?: number
 }
 
 /** Whose each pane of an edited tab is, in column order (`null`: every chat's). */
@@ -181,9 +242,23 @@ function settleTab(
     ownIds.map((id) => sizes[paneIds.indexOf(id)]),
     ownIds.map((id) => beforeSizes[beforeIds.indexOf(id)] ?? -1),
   )
+  const keptAt = (index: number) =>
+    all[owners[index] ?? '']?.panels.find(
+      (panel) => panel.id === paneIds[index],
+    )
+  const sumOwn = (sizeAt: (index: number) => number) =>
+    owners.reduce(
+      (sum, owner, index) => (owner === null ? sum : sum + sizeAt(index)),
+      0,
+    )
+  const toStored =
+    resized && rules.share !== undefined
+      ? sumOwn((index) => keptAt(index)?.size ?? sizes[index]) /
+        sumOwn((index) => sizes[index])
+      : 1
   const panelAt = (index: number, chatId: string): ChatPanel => {
     const id = paneIds[index]
-    const kept = all[chatId]?.panels.find((panel) => panel.id === id)
+    const kept = keptAt(index)
     const chatPane = chats.find((chat) => chat.chatId === chatId)?.paneId ?? ''
     const left = paneIds.slice(0, index).filter((id) => sharedIds.includes(id))
     const behind = left[left.length - 1] ?? ''
@@ -198,7 +273,7 @@ function settleTab(
       ...rest,
       id,
       screen: after.screens[index] as TabScreen,
-      size: resized || !kept ? sizes[index] : kept.size,
+      size: resized || !kept ? sizes[index] * toStored : kept.size,
       side: index > paneIds.indexOf(chatPane) ? 'right' : 'left',
       ...(place === undefined ? {} : { after: place }),
       ...(drawnTabs?.[id] ? { tabs: drawnTabs[id] } : {}),
@@ -241,6 +316,16 @@ function settleTab(
   const total = sharedSizes.reduce((sum, size) => sum + size, 0)
   const nextSizes = sharedSizes.map((size) => size / total)
   const storedSizes = stored ? tabSizes(stored) : []
+  // One width for every chat may have lifted a narrow column. Where the edit
+  // left them alone, the tab's own columns stay as they are stored.
+  const untouched =
+    rules.share !== undefined &&
+    stored !== undefined &&
+    tabPaneIds(stored).join() === sharedIds.join() &&
+    sameSizes(
+      sharedSizes,
+      sharedIds.map((id) => beforeSizes[beforeIds.indexOf(id)] ?? -1),
+    )
   const paneTabs = Object.fromEntries(
     Object.entries(drawnTabs ?? {}).filter(([id]) => sharedIds.includes(id)),
   )
@@ -250,7 +335,10 @@ function settleTab(
       columns: sharedIds.length,
       screens: after.screens.filter((_, index) => owners[index] === null),
       paneIds: sharedIds,
-      sizes: sameSizes(nextSizes, storedSizes) ? storedSizes : nextSizes,
+      sizes:
+        untouched || sameSizes(nextSizes, storedSizes)
+          ? storedSizes
+          : nextSizes,
       ...(Object.keys(paneTabs).length > 0 ? { paneTabs } : {}),
     },
     panels,
@@ -266,7 +354,7 @@ export function inChatView(
   return (state) => {
     const stored = state.chatPanels ?? {}
     const drawn = state.tabs.map((tab) =>
-      projectTab(tab, stored, rules.shown[tab.id]),
+      projectTab(tab, stored, rules.shown[tab.id], rules.share),
     )
     const next = update({ ...state, tabs: drawn })
     let panels = stored

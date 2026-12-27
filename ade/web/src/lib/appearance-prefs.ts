@@ -2,8 +2,8 @@ import { createPrefStore } from '@iii-workers/editor-prefs'
 
 /**
  * How the console looks on this device, beside light and dark
- * (`use-theme.ts`): the width of the chat, the contrast, and how fast panels
- * open. One localStorage value, like the theme, because a phone, a dark room
+ * (`use-theme.ts`): the width of the chat and of its panels, the contrast, and
+ * how fast panels open. One localStorage value, like the theme, because a phone, a dark room
  * and a wide screen each want something else, and more than one person can
  * use a console.
  *
@@ -22,12 +22,21 @@ export interface AppearancePrefs {
   contrast: Contrast
   /** How long a panel takes to open or close, in milliseconds; 0 is at once. */
   panelMs: number
+  /** One side panel width in every chat; off, each chat keeps its own. */
+  sharedPanelWidth: boolean
+  /** That one width, as a part of the workspace tab (0..1). Not a setting of
+      its own: dragging a divider sets it while `sharedPanelWidth` is on, and
+      it is kept while that is off. */
+  panelShare: number
 }
 
 export const DEFAULT_APPEARANCE: AppearancePrefs = {
   chatWidth: 'comfortable',
   contrast: 'system',
   panelMs: 220,
+  sharedPanelWidth: false,
+  // What a panel gets when it opens beside a chat alone.
+  panelShare: 0.5,
 }
 
 export const MAX_PANEL_MS = 400
@@ -46,6 +55,12 @@ function parsePanelMs(value: unknown): number {
   return Math.min(MAX_PANEL_MS, Math.max(0, Math.round(value)))
 }
 
+function parsePanelShare(value: unknown): number {
+  return typeof value === 'number' && value > 0 && value < 1
+    ? value
+    : DEFAULT_APPEARANCE.panelShare
+}
+
 const store = createPrefStore<AppearancePrefs>({
   key: APPEARANCE_KEY,
   event: 'iii:appearance',
@@ -58,6 +73,8 @@ const store = createPrefStore<AppearancePrefs>({
       ? (value.contrast as Contrast)
       : DEFAULT_APPEARANCE.contrast,
     panelMs: parsePanelMs(value.panelMs),
+    sharedPanelWidth: value.sharedPanelWidth === true,
+    panelShare: parsePanelShare(value.panelShare),
   }),
 })
 

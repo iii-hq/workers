@@ -60,6 +60,14 @@ describe('what is stored', () => {
     expect([speed(-5), speed(0), speed(9999)]).toEqual([0, 0, 400])
   })
 
+  it('takes a panel width only between nothing and the whole tab', () => {
+    const share = (panelShare: unknown) =>
+      stored(JSON.stringify({ panelShare })).panelShare
+    expect([share(0.3), share(0), share(1), share(-2), share('0.3')]).toEqual([
+      0.3, 0.5, 0.5, 0.5, 0.5,
+    ])
+  })
+
   it('keeps a choice until the reload when storage is full', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('full')
@@ -74,7 +82,12 @@ describe('what is stored', () => {
 
 describe('what the page draws', () => {
   it('leaves nothing on the page for the defaults', () => {
-    applyAppearance({ chatWidth: 'wide', contrast: 'more', panelMs: 0 })
+    applyAppearance({
+      ...DEFAULT_APPEARANCE,
+      chatWidth: 'wide',
+      contrast: 'more',
+      panelMs: 0,
+    })
     expect(root.dataset.chatWidth).toBe('wide')
     expect(root.dataset.contrast).toBe('more')
     expect(root.style.getPropertyValue('--panel-duration')).toBe('0ms')

@@ -791,7 +791,8 @@ pub struct OpenInput {
     /// the screen, so there is no window for another writer in between. Omit
     /// to let the ADE worker share the widths out. A conversation's own panel
     /// (`belongs_to`) takes the same, or just two: the chat's and the panel's, in
-    /// screen order.
+    /// screen order. A browser may draw one width for every chat instead
+    /// ("Shared panel width" in its settings); these are stored all the same.
     #[serde(default)]
     pub sizes: Option<Vec<f64>>,
     /// Make the tab holding the screen the active one in every connected

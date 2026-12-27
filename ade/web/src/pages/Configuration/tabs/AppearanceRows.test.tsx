@@ -62,11 +62,23 @@ it('is found by the settings search, each entry at its own row', () => {
   for (const anchor of [
     GENERAL_ANCHOR.contrast,
     GENERAL_ANCHOR.chatWidth,
+    GENERAL_ANCHOR.sharedPanelWidth,
     GENERAL_ANCHOR.panelSpeed,
   ]) {
     expect(anchors).toContain(anchor)
     expect(host.querySelector(`#${anchor}`)).not.toBeNull()
   }
+})
+
+it('switches to one panel width for every chat, and back', () => {
+  const toggle = () =>
+    host.querySelector<HTMLElement>('[aria-label="Shared panel width"]')
+  expect(toggle()?.getAttribute('aria-checked')).toBe('false')
+  act(() => toggle()?.click())
+  expect(readAppearance().sharedPanelWidth).toBe(true)
+  expect(toggle()?.getAttribute('aria-checked')).toBe('true')
+  act(() => reset('shared panel width')?.click())
+  expect(readAppearance()).toEqual(DEFAULT_APPEARANCE)
 })
 
 it('names the slider where the focus lands, and moves with the keyboard', () => {

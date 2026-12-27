@@ -4,6 +4,11 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  DEFAULT_APPEARANCE,
+  readAppearance,
+  writeAppearance,
+} from '@/lib/appearance-prefs'
+import {
   resetChatsOnScreenForTest,
   setPaneChatShown,
 } from '@/lib/chats-on-screen'
@@ -89,7 +94,10 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  await act(async () => root.unmount())
+  await act(async () => {
+    root.unmount()
+    writeAppearance(DEFAULT_APPEARANCE)
+  })
   host.remove()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -221,5 +229,111 @@ describe('panels follow the chat on screen', () => {
     await show('b')
     expect(api.activeTab.screens).toEqual(['chat', 'ext:browser'])
     expect(server.chatPanels).toBeUndefined()
+  })
+})
+
+describe('Shared panel width', () => {
+  const panelWidth = () => api.activeTab.sizes?.[1]
+  const drag = async (width: number) => {
+    await act(async () => api.resizeColumns('tab-home', [1 - width, width]))
+    await settle()
+  }
+
+  const twoPanels = () => ({
+    a: {
+      at: 1,
+      panels: [
+        { id: 'one', screen: 'ext:ide', size: 0.2, side: 'right' },
+        { id: 'two', screen: 'ext:browser', size: 0.2, side: 'right' },
+      ],
+    },
+  })
+  const expectWidths = (widths: number[]) =>
+    expect(api.activeTab.sizes).toEqual(
+      widths.map((width) => expect.closeTo(width)),
+    )
+
+  it('off, each chat keeps the width it was given', async () => {
+    await render()
+    await show('a')
+    await open('ext:browser')
+    await drag(0.3)
+    await show('b')
+    await open('ext:browser')
+    await drag(0.7)
+    await show('a')
+    expect(panelWidth()).toBeCloseTo(0.3)
+    expect(readAppearance()).toEqual(DEFAULT_APPEARANCE)
+  })
+
+  it('on, a width set in one chat is every chat’s; off, each has its own again', async () => {
+    await render()
+    await show('a')
+    await open('ext:browser')
+    await drag(0.3)
+    await show('b')
+    await open('ext:browser')
+    await act(async () => void writeAppearance({ sharedPanelWidth: true }))
+    expect(panelWidth()).toBeCloseTo(0.5)
+    await drag(0.7)
+    expect(panelWidth()).toBeCloseTo(0.7)
+    await show('a')
+    expect(panelWidth()).toBeCloseTo(0.7)
+
+    await act(async () => void writeAppearance({ sharedPanelWidth: false }))
+    expect(panelWidth()).toBeCloseTo(0.3)
+    await show('b')
+    expect(panelWidth()).toBeCloseTo(0.5)
+  })
+
+  it('a drag in a chat with two panels leaves them as wide as they were, together', async () => {
+    server.chatPanels = twoPanels()
+    await render()
+    await show('a')
+    await act(
+      async () =>
+        void writeAppearance({ sharedPanelWidth: true, panelShare: 0.7 }),
+    )
+    expectWidths([0.3, 0.35, 0.35])
+    await act(async () => api.resizeColumns('tab-home', [0.4, 0.25, 0.35]))
+    await settle()
+    expectWidths([0.4, 0.25, 0.35])
+    expect(readAppearance().panelShare).toBeCloseTo(0.6)
+
+    await act(async () => void writeAppearance({ sharedPanelWidth: false }))
+    // 40 % again, split the way it was dragged.
+    expectWidths([0.6, 0.4 * (25 / 60), 0.4 * (35 / 60)])
+  })
+
+  it('a chat’s only panel, given to every chat, stays as wide as it was', async () => {
+    await render()
+    await show('a')
+    await open('ext:browser')
+    await act(
+      async () =>
+        void writeAppearance({ sharedPanelWidth: true, panelShare: 0.7 }),
+    )
+    const pane = api.activeTab.paneIds?.[1] ?? ''
+    await act(async () => api.givePaneToChat('tab-home', pane, null))
+    await settle()
+    await show('b')
+    expect(api.activeTab.screens).toEqual(['chat', 'ext:browser'])
+    expect(panelWidth()).toBeCloseTo(0.7)
+  })
+
+  it('one of two panels, given to every chat, moves nothing on screen', async () => {
+    server.chatPanels = twoPanels()
+    await render()
+    await show('a')
+    await act(
+      async () =>
+        void writeAppearance({ sharedPanelWidth: true, panelShare: 0.7 }),
+    )
+    expectWidths([0.3, 0.35, 0.35])
+    await act(async () => api.givePaneToChat('tab-home', 'one', null))
+    await settle()
+    expect(api.activeTab.paneChats).toEqual({ two: 'a' })
+    expectWidths([0.3, 0.35, 0.35])
+    expect(readAppearance().panelShare).toBeCloseTo(0.35)
   })
 })

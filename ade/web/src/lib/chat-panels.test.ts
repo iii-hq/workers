@@ -236,6 +236,123 @@ describe('an edit', () => {
   })
 })
 
+describe('one width for every chat', () => {
+  const at = (state: WorkspaceState, chatId: string, share: number) =>
+    projectTab(
+      state.tabs[0],
+      state.chatPanels ?? {},
+      showing(chatId).home,
+      share,
+    )
+
+  it('is drawn instead of a chat’s own, which stays stored', () => {
+    let state = open(start(withTraces), 'a', 'ext:ide')
+    state = editTab(state, 'a', (tab) => withTabSizes(tab, [30, 40, 30]))
+    state = open(state, 'b', 'ext:browser')
+    for (const chatId of ['a', 'b']) {
+      const sizes = tabSizes(at(state, chatId, 0.6))
+      expect(sizes[1]).toBeCloseTo(0.6)
+      expect(sizes.reduce((sum, size) => sum + size, 0)).toBeCloseTo(1)
+    }
+    expect(tabSizes(drawn(state, 'a'))[1]).toBeCloseTo(0.4)
+  })
+
+  it('leaves the other columns their least width, also one from a tab with fewer', () => {
+    let state = open(start(withTraces), 'a', 'ext:ide')
+    state = editTab(state, 'a', (tab) => withTabSizes(tab, [1, 1, 1]))
+    // 0.88 is the widest beside a chat alone.
+    for (const share of [0.88, 0.95]) {
+      expect(tabSizes(at(state, 'a', share))).toEqual([
+        expect.closeTo(0.12),
+        expect.closeTo(0.76),
+        expect.closeTo(0.12),
+      ])
+    }
+  })
+
+  it('lifts a narrow column to the least width, at the wide one’s cost', () => {
+    const tab = { ...withTraces, sizes: [0.3, 0.7] }
+    const state = open(start(tab), 'a', 'ext:ide')
+    // The chat would get 0.09.
+    expect(tabSizes(at(state, 'a', 0.7))).toEqual([
+      expect.closeTo(0.12),
+      expect.closeTo(0.7),
+      expect.closeTo(0.18),
+    ])
+    // Off, they split what is left as they are stored.
+    const [chat, panel, traces] = tabSizes(drawn(state, 'a'))
+    expect(chat / (1 - panel)).toBeCloseTo(0.3)
+    expect(traces / (1 - panel)).toBeCloseTo(0.7)
+  })
+
+  it('an edit that leaves the tab’s own columns alone doesn’t store them lifted', () => {
+    const tab = { ...withTraces, sizes: [0.3, 0.7] }
+    const state: WorkspaceState = {
+      ...start(tab),
+      chatPanels: {
+        a: {
+          at: 1,
+          panels: [
+            { id: 'one', screen: 'ext:ide', size: 0.2, side: 'right' },
+            { id: 'two', screen: 'ext:browser', size: 0.2, side: 'right' },
+          ],
+        },
+      },
+    }
+    const next = inChatView(
+      (view) => ({
+        ...view,
+        tabs: view.tabs.map((one) =>
+          withTabSizes(one, [0.12, 0.25, 0.45, 0.18]),
+        ),
+      }),
+      { shown: showing('a'), asking: 'a', isShared, share: 0.7 },
+    )(state)
+    expect(tabSizes(next.tabs[0])).toEqual([0.3, 0.7])
+    expect(tabSizes(at(next, 'a', 0.7))).toEqual(
+      [0.12, 0.25, 0.45, 0.18].map((size) => expect.closeTo(size)),
+    )
+  })
+
+  it('has room for each of a chat’s panels, also one from a chat with fewer', () => {
+    const panels: ChatPanels = {
+      a: {
+        at: 1,
+        panels: [
+          { id: 'one', screen: 'ext:ide', size: 0.1, side: 'right' },
+          { id: 'two', screen: 'ext:browser', size: 0.5, side: 'right' },
+        ],
+      },
+    }
+    // The least width for each.
+    expect(
+      tabSizes(projectTab(alone, panels, showing('a').home, 0.12)),
+    ).toEqual([
+      expect.closeTo(0.76),
+      expect.closeTo(0.12),
+      expect.closeTo(0.12),
+    ])
+  })
+
+  it('splits between two panels of a chat as they are stored', () => {
+    const panels: ChatPanels = {
+      a: {
+        at: 1,
+        panels: [
+          { id: 'left', screen: 'ext:ide', size: 0.1, side: 'left' },
+          { id: 'right', screen: 'ext:browser', size: 0.3, side: 'right' },
+        ],
+      },
+    }
+    const sizes = tabSizes(projectTab(alone, panels, showing('a').home, 0.6))
+    expect(sizes).toEqual([
+      expect.closeTo(0.15),
+      expect.closeTo(0.4),
+      expect.closeTo(0.45),
+    ])
+  })
+})
+
 describe('Show in every chat', () => {
   it('gives a pane to all, and back to one, under the same id', () => {
     const opened = open(start(alone), 'a', 'ext:ide')
@@ -283,6 +400,13 @@ describe('two chats side by side', () => {
     expect(columnForChat(both, 'ext:ide', 'b')).toBe(3)
     expect(columnForChat(both, 'ext:ide', 'c')).toBe(-1)
     expect(tabSizes(both).reduce((sum, size) => sum + size, 0)).toBeCloseTo(1)
+  })
+
+  it('keep their own widths where every other chat has one width', () => {
+    const all = { a: panel('ide-a'), b: panel('ide-b') }
+    expect(projectTab(tab, all, shown.home, 0.6)).toEqual(
+      projectTab(tab, all, shown.home),
+    )
   })
 
   it('never squeeze the chats below the least width of a column', () => {
