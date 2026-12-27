@@ -1,6 +1,7 @@
 //! The checked-in integration fixtures.
 
 mod account_usage_limit_retry;
+mod acp_side_chat;
 mod adversarial_content_rendering;
 mod agent_functions_policy;
 mod agent_identity;
@@ -79,6 +80,7 @@ pub enum ScenarioDriver {
 pub fn all() -> Vec<ScenarioFixture> {
     let mut fixtures = vec![
         account_usage_limit_retry::scenario(),
+        acp_side_chat::scenario(),
         adversarial_content_rendering::scenario(),
         agent_functions_policy::scenario(),
         agent_identity::scenario(),
@@ -151,7 +153,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 64);
+        assert_eq!(fixtures.len(), 65);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {

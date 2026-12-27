@@ -337,7 +337,7 @@ where:
 # Builds the subject stack + the harness workspace's integration runner and runs every
 # scenario against the supplied engine binary. CI downloads the latest iii @rc;
 # locally install that channel with `make install-iii-rc` and pass III_BIN.
-INTEGRATION_WORKERS := queue iii-directory session-manager context-manager cron state database
+INTEGRATION_WORKERS := queue iii-directory session-manager context-manager cron state database acp-client
 INTEGRATION_PROFILE ?= release
 INTEGRATION_FLAG    := $(if $(filter release,$(INTEGRATION_PROFILE)),--release,)
 # ONE target directory for every crate the stack needs. Each worker is its own
@@ -391,6 +391,7 @@ integration-run:
 	  --worker-bin "cron=$(INTEGRATION_BIN_DIR)/cron" \
 	  --worker-bin "state=$(INTEGRATION_BIN_DIR)/state" \
 	  --worker-bin "database=$(INTEGRATION_BIN_DIR)/database" \
+	  --worker-bin "acp-client=$(INTEGRATION_BIN_DIR)/acp-client" \
 	  --scenario "$(INTEGRATION_SCENARIO)" \
 	  --jobs "$(INTEGRATION_JOBS)" \
 	  --artifacts-dir "$(INTEGRATION_ARTIFACTS)"
@@ -444,6 +445,7 @@ integration-playground:
 	  --worker-bin "cron=$(INTEGRATION_BIN_DIR)/cron" \
 	  --worker-bin "state=$(INTEGRATION_BIN_DIR)/state" \
 	  --worker-bin "database=$(INTEGRATION_BIN_DIR)/database" \
+	  --worker-bin "acp-client=$(INTEGRATION_BIN_DIR)/acp-client" \
 	  --scenario "$(INTEGRATION_PLAYGROUND_SCENARIO)" \
 	  --artifacts-dir "$(INTEGRATION_PLAYGROUND_ARTIFACTS)"
 
