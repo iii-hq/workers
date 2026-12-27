@@ -257,7 +257,10 @@ pub fn script_chat(job_id: &str) -> Option<String> {
     for part in [script, name, run] {
         percent_decoded(part)?;
     }
-    percent_decoded(chat).filter(|chat| !chat.is_empty() && !chat.contains(char::is_control))
+    // Everywhere else a chat's id loses the spaces around it, so with some it would
+    // be taken for another one.
+    let plain = |chat: &String| chat.trim() == chat && !chat.contains(char::is_control);
+    percent_decoded(chat).filter(|chat| !chat.is_empty() && plain(chat))
 }
 
 /// As JavaScript's `decodeURIComponent`: `None` for a broken escape, and for what
