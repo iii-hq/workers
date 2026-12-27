@@ -2103,6 +2103,7 @@ esac
                 crate::cli::sess::Pending {
                     request: json!({}),
                     tx: None,
+                    by_sub_agent: false,
                 },
             ))
         });
@@ -2187,6 +2188,7 @@ esac
                         crate::cli::sess::Pending {
                             request: json!({}),
                             tx: None,
+                            by_sub_agent: false,
                         },
                     ))
                 });
@@ -2468,6 +2470,7 @@ esac
                 crate::cli::sess::Pending {
                     request: json!({}),
                     tx: None,
+                    by_sub_agent: false,
                 },
             ))
         });
@@ -2702,6 +2705,7 @@ esac
                 crate::cli::sess::Pending {
                     request: serde_json::json!({}),
                     tx: Some(tx),
+                    by_sub_agent: false,
                 },
             ))
         });

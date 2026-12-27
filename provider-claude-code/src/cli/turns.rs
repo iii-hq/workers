@@ -2111,11 +2111,15 @@ impl Worker {
                     at: now_ms(),
                     wake: turn.wake,
                 });
-                let asks = if keep_cards {
-                    Vec::new()
-                } else {
-                    std::mem::take(&mut s.asks)
+                // A finished turn is not the end of a sub-agent that works on
+                // in the background: what it asks waits on.
+                let stays = |card: &crate::cli::sess::Pending| {
+                    keep_cards || status == "completed" && card.by_sub_agent
                 };
+                let (stay, asks) = std::mem::take(&mut s.asks)
+                    .into_iter()
+                    .partition(|(_, card)| stays(card));
+                s.asks = stay;
                 let model = s.launch.as_ref().and_then(|l| l.model.clone());
                 // A turn that ends for a card goes on after its answer.
                 let failure = if keep_cards { None } else { s.failure.take() };
@@ -2174,9 +2178,10 @@ impl Worker {
             _ => (status, extra),
         };
         if !keep_cards {
-            // A card the turn leaves open has nobody left to answer it, also one
-            // a previous worker opened (the harness keeps it open after the turn).
-            // Claude Code gone, its hook went with it; anything else stopped the turn.
+            // Any other card the turn leaves open has nobody left to answer it,
+            // also one a previous worker opened (the harness keeps it open after
+            // the turn). Claude Code gone, its hook went with it; anything else
+            // stopped the turn.
             let gone = extra["error_kind"] == "agent_exited";
             let reason = if gone {
                 crate::cli::cards::WITHDRAW_HOOK_GONE
@@ -2221,9 +2226,14 @@ impl Worker {
                     let Ok(list) = me.open_asks(&sid).await else {
                         return;
                     };
+                    let waits = me.with(&sid, |s| {
+                        s.asks.iter().map(|(q, _)| q.clone()).collect::<Vec<_>>()
+                    });
+                    let waits = waits.unwrap_or_default();
                     let left = (list["entries"].as_array().into_iter().flatten())
                         .filter(|e| e["state"] == "open" && e["turn_id"] == tid.as_str())
                         .filter_map(|e| e["question_id"].as_str())
+                        .filter(|q| !waits.iter().any(|w| w == q))
                         .filter(|q| gone || !q.starts_with(crate::cli::held::MSG_PREFIX));
                     futures::future::join_all(left.map(&withdraw)).await;
                 };

@@ -283,6 +283,7 @@ impl Worker {
         id: &str,
         question: &str,
         request: &Value,
+        by_sub_agent: bool,
         tx: oneshot::Sender<Option<CardAnswer>>,
     ) -> Option<()> {
         self.with(id, |s| {
@@ -292,6 +293,7 @@ impl Worker {
                 Pending {
                     request: request.clone(),
                     tx: Some(tx),
+                    by_sub_agent,
                 },
             ));
         })
@@ -457,8 +459,9 @@ impl Worker {
         let mut late = false;
         let mut since = now_ms();
         let (tx, mut rx) = oneshot::channel();
+        let by_sub_agent = call.as_ref().is_some_and(|call| call.agent.is_some());
         if let Some(open) = self.card_still_open(id, question).await {
-            self.await_card(id, question, &request, tx)?;
+            self.await_card(id, question, &request, by_sub_agent, tx)?;
             tracing::info!(%question, "question card picked up again");
             // The harness took the card (`asked_at`) after the hook came.
             since = (open["permission"]["asked_ms"].as_u64())
@@ -478,7 +481,7 @@ impl Worker {
             // `on-ask`) show it at once, and an answer that finds no waiter
             // closes the card as not delivered, with the hook still waiting.
             // Not before `turn_for_card`: a waiting card holds back its wake.
-            self.await_card(id, question, &request, tx)?;
+            self.await_card(id, question, &request, by_sub_agent, tx)?;
             // A terminal card whose dialog closed during the waits above (the
             // tick let go of it, and found no waiter to settle): no card.
             if !self.terminal_card_wanted(id, question) {
@@ -1469,6 +1472,44 @@ mod tests {
         let mut withdrawn = order[..order.len() - 1].to_vec();
         withdrawn.sort();
         assert_eq!(withdrawn, ["cc_p_old", "cc_p_r1"]);
+    }
+
+    // Prevents: what a sub-agent in the background asks refused, and the
+    // sub-agent stopped, because the conversation's own turn finished just
+    // then. A Stop still takes it along.
+    #[tokio::test]
+    async fn a_finished_turn_leaves_a_sub_agents_card_open() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let mut event = bash_event(&cwd, "r1");
+        event["agent_id"] = json!("a1");
+        let hook = asked(&w, event).await;
+        // The harness lists it with the turn it opened in.
+        tests_support::reply(
+            &w,
+            "harness::ask::list",
+            |_| json!({ "entries": [{ "question_id": "cc_p_r1", "turn_id": "t3", "state": "open" }] }),
+        );
+        w.with("c1", |s| s.turn = Some(Turn::new("t3", now_ms())));
+        w.end_turn("c1", "completed", json!({}), false).await;
+        assert!(
+            tests_support::turn_reports(&w)
+                .iter()
+                .any(|(turn, status)| turn == "t3" && status == "completed")
+        );
+        assert!(calls_to(&w, "harness::ask::withdraw").is_empty());
+        assert_eq!(w.with("c1", |s| s.asks.len()), Some(1));
+        assert!(!hook.is_finished());
+
+        w.with("c1", |s| s.turn = Some(Turn::new("t4", now_ms())));
+        w.end_turn("c1", "cancelled", json!({}), false).await;
+        let refused = hook.await.unwrap().unwrap();
+        assert_eq!(
+            refused["hookSpecificOutput"]["decision"]["behavior"],
+            "deny"
+        );
+        assert!(!calls_to(&w, "harness::ask::withdraw").is_empty());
     }
 
     // Prevents: one withdrawal the harness is slow to answer using up the

@@ -330,6 +330,8 @@ pub struct OpenCall {
 pub struct Pending {
     pub request: Value,
     pub tx: Option<oneshot::Sender<Option<CardAnswer>>>,
+    /// One of Claude Code's sub-agents asks, not the conversation itself.
+    pub by_sub_agent: bool,
 }
 
 /// Runs a session's Chat writes one after another, in order.
