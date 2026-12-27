@@ -182,7 +182,7 @@ the first message moves it to the bottom. Attached files are chips in the draft 
 caret, selectable and deletable like the mention pills; a picture's chip shows a 150px
 thumbnail card on hover. The desktop toolbar reads left to right as what the message goes out
 as, then what you do with it: the model trigger (the harness's mark, the model and its
-effort; how the model is paid for is behind the details button beside it), the agent, memory and permission pickers; then injected
+effort; how the model is paid for is the last line of its picker), the agent, memory and permission pickers; then injected
 actions, the `+` attach button and send on the right. The model picker (`ModelPicker`, over `components/chat/model-picker/`) is T3
 Code's, on iii's harnesses and models: a rail with the favorites and every harness, the chosen
 one's models beside it, and every option of the current model in a column of its own (effort
