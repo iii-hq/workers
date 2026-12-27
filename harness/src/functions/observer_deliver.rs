@@ -245,7 +245,7 @@ where
 }
 
 /// Whether a standing observer of a conversation with limits would be told of
-/// what the conversation did itself: woken by that it does it again, a turn or
+/// what the conversation did itself: told of that it does it again, a turn or
 /// a call each time, with nobody writing. A call names the session it was made
 /// for, and an event of a session is about it; what a worker tells of a change
 /// (`state::on-changed`) says neither, so a loop through one is not seen here.

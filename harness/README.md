@@ -3164,7 +3164,7 @@ another worker relays for it does, and `provider::*` is never observable; see
 architecture/observer-bindings.md § Whose calls reach a binding). In a conversation
 with limits an observer that stays (`once: false`) is not told of what the conversation
 and its sub-agents did themselves, nor of its own `session::*` events (`own-call`): it
-would wake itself for as long as nobody looks. The
+would notify itself for as long as nobody looks. The
 session's dispatch policy must allow that function, as it must allow a target
 or a condition; functions no agent may call (credential and private state
 accessors, `harness::observer::deliver`) are refused either way. `workflow::start`

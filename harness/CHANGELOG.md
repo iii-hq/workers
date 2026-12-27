@@ -15,7 +15,7 @@
   (`limited: true`), so a yes given on approval-gate's card is enough. A pipe, a
   batch, a schedule, a queued message, a bridge or a command of iii's shell is judged
   as the strictest of the calls it names. An observer that stays is not told of what
-  such a conversation did itself, so that it can't wake itself in a loop. An older
+  such a conversation did itself, so that it can't notify itself in a loop. An older
   harness refuses what only the new lists reach.
 - **Another harness's conversation can be told what it is for, and held to such a
   policy.** `capabilities.instructions`: the turn carries the send's

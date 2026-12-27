@@ -89,7 +89,7 @@ only narrows delivery. A dropped call writes no `observer_fired` record.
 One more rule holds a conversation with limits (chat-harnesses H73): a binding
 that stays (`once: false`) is not told of what its own session did, nor a
 descendant of it (rule 3), nor of a `session::*` event about one of them. It
-would wake itself for as long as nobody looks. A `once` binding and a sub-agent's
+would notify itself for as long as nobody looks. A `once` binding and a sub-agent's
 report still are. What a worker does in answer to such a call carries no stamp, so
 a loop through it is not seen (rule 5).
 
