@@ -1,0 +1,82 @@
+{
+  "function_id": "harness::side-chat::said",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "SaidBy": {
+        "enum": [
+          "person",
+          "voice"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "answers": {
+        "default": null,
+        "description": "The voice's words tell the answer of this message (the entry id of the message the side chat answered).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "by": {
+        "$ref": "#/definitions/SaidBy"
+      },
+      "id": {
+        "description": "The caller's id of these words, letters, digits, `_` and `-`: written once however often they are sent.",
+        "type": "string"
+      },
+      "model": {
+        "default": null,
+        "description": "Who the voice is, as the provider names it (`gpt-live-1.2`, `openai`).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "provider": {
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "session_id": {
+        "description": "The side chat.",
+        "type": "string"
+      },
+      "text": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "by",
+      "id",
+      "session_id",
+      "text"
+    ],
+    "title": "SaidRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "entry_id": {
+        "description": "Its entry in the side chat, once written.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "written": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "written"
+    ],
+    "title": "SaidResponse",
+    "type": "object"
+  }
+}
