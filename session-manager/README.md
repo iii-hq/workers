@@ -202,7 +202,9 @@ resets_at_ms? }` for a client that acts on it. The session keeps them as
 (`llm.usage_limit`, with the time its limit resets when the provider says
 it) from any other failure without reading the transcript. The harness
 writes the code `harness::status` answers. `failure` is kept on `error` only:
-the next status clears it. One without a code of 1 to 128 characters is left
+the next status clears it. A write that only adds or changes the `failure` of
+the same status and reason is announced and keeps `updated_at`, so an old
+failed session stays where it is in a list. One without a code of 1 to 128 characters is left
 out, a reset that is no whole number is dropped from it, and the status is
 written all the same.
 

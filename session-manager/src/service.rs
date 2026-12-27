@@ -1132,10 +1132,8 @@ impl SessionService {
         // Spec-strict no-op: same status AND same stored reason and failure
         // fires no event. A reason change alone re-emits so UIs can render
         // live phase updates within one `working` stretch.
-        if meta.status == req.status
-            && meta.status_reason == new_reason
-            && meta.status_failure == new_failure
-        {
+        let only_the_failure = meta.status == req.status && meta.status_reason == new_reason;
+        if only_the_failure && meta.status_failure == new_failure {
             return Ok((
                 SetStatusResponse {
                     status: meta.status,
@@ -1149,8 +1147,13 @@ impl SessionService {
         meta.status = req.status;
         meta.status_reason = new_reason;
         meta.status_failure = new_failure;
-        let now = self.clock.now_ms();
-        meta.updated_at = now;
+        // The same failure, now with its code: a harness that is asked for an
+        // old turn's status writes it again. That is no activity, and must not
+        // move the session up in a list, nor may the event, whose time a
+        // client takes for the session's.
+        if !only_the_failure {
+            meta.updated_at = self.clock.now_ms();
+        }
         self.store.put_meta(&meta).await?;
 
         let event = EmittableEvent {
@@ -1160,7 +1163,7 @@ impl SessionService {
                 previous_status,
                 status_reason: meta.status_reason.clone(),
                 status_failure: meta.status_failure.clone(),
-                timestamp: now,
+                timestamp: meta.updated_at,
             }),
             session_metadata: meta.metadata.clone(),
         };

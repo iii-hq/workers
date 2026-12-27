@@ -6,7 +6,8 @@
 
 - **The session's status says which failure a turn ended on.** The write of
   `error` carries `failure { code, resets_at_ms? }` beside the words, for iii's
-  turns and for another harness's, so a chat list can tell a used-up usage limit
+  turns and for those another harness reports a code for, so a chat list can
+  tell a used-up usage limit
   (`llm.usage_limit`) from any other failure. Needs a session-manager that keeps
   it (`status_failure`); an older one ignores the field.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A

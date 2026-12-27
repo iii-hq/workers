@@ -159,6 +159,28 @@ Feature: session::set-status — the coarse lifecycle status
     Then function "ui::status" received 2 "session::on-status-changed" deliveries
     And delivery 1 to "ui::status" has "status_failure.resets_at_ms" = 7
 
+  # Prevents: a chat that failed long ago jumping to the top of the list when
+  # it is opened, because its status is written again, now with the code.
+  Scenario: a code for a failure that is there already keeps updated_at
+    Given I call "session::set-status" with:
+      """
+      { "session_id": "s_001", "status": "error", "reason": "limit reached" }
+      """
+    And the clock advances by 60000 ms
+    And an observer "b1" of "session::on-status-changed" delivering to "ui::status"
+    When I call "session::set-status" with:
+      """
+      { "session_id": "s_001", "status": "error", "reason": "limit reached", "failure": { "code": "llm.usage_limit" } }
+      """
+    And I call "session::get" with:
+      """
+      { "session_id": "s_001" }
+      """
+    Then the response field "meta.status_failure.code" is "llm.usage_limit"
+    And the response field "meta.updated_at" is 1000000
+    And function "ui::status" received 1 "session::on-status-changed" deliveries
+    And delivery 0 to "ui::status" has "timestamp" = 1000000
+
   # Prevents: a chat that works again, or failed for another reason, still
   # reading as limited.
   Scenario Outline: the next status clears the failure
