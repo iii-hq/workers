@@ -14,6 +14,7 @@
 //! surviving binding's observer from this store. So does a harness away past
 //! the engine's grace period, once it is back ([`crate::observers`]).
 
+pub mod brake;
 pub mod compose;
 pub mod expiry;
 pub mod gc;
@@ -442,6 +443,10 @@ pub struct Binding {
     /// claimed observer against its session's turns, see [`parks_turn`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claimed_at: Option<i64>,
+    /// What a standing rule has counted against itself. Absent on every other
+    /// binding, and on a rule that never fired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brake: Option<brake::Brake>,
     pub created_at: i64,
 }
 
@@ -465,6 +470,28 @@ impl Binding {
             .and_then(|key| key.get("rule")?.get("text"))
             .and_then(Value::as_str)
             .filter(|rule| !rule.trim().is_empty())
+    }
+
+    /// Whether it collects what comes too fast ([`brake`]): an observer that
+    /// notifies again and again and either asked for it or carries a rule. A
+    /// call target costs no turn, and a clock ticks as often as it was told to.
+    pub fn has_brake(&self) -> bool {
+        let clock = self.source.as_ref().is_some_and(|source| {
+            matches!(
+                source.function_id.as_str(),
+                "cron::on-tick" | crate::timer::ON_TIMER_FN
+            )
+        });
+        let collect = self.dedup_key.as_ref().and_then(|key| key.get("collect"));
+        (self.rule().is_some() || collect == Some(&Value::Bool(true)))
+            && !clock
+            && !self.lifecycle.once
+            && self.target.function_id == crate::functions::SEND_ID
+    }
+
+    /// Whether the brake stopped it.
+    pub fn is_stopped(&self) -> bool {
+        self.brake.as_ref().is_some_and(|b| b.stopped.is_some())
     }
 
     /// What the agent settled for the rule when it observed.
@@ -570,6 +597,7 @@ mod tests {
             dedup_key: None,
             fires: 0,
             claimed_at: None,
+            brake: None,
             created_at: 0,
         }
     }

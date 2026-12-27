@@ -1658,6 +1658,8 @@ mod tests {
             stopped_at: None,
             written_at: None,
             opened_at: None,
+            opened_by: None,
+            last_from: None,
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),

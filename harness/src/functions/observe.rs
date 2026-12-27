@@ -119,6 +119,11 @@ pub struct ObserveRequest {
     /// for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule: Option<Rule>,
+    /// For an observer that notifies again and again: deliver the first event
+    /// at once and what comes right after it together, as
+    /// `{ collected, events }`. On by itself with a `rule`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collect: bool,
     /// Remove the observer after its first delivery; defaults to true for a
     /// notifying observer (no `target`) and `harness::on-timer`, false for a call target and
     /// `cron::on-tick`.
@@ -1173,6 +1178,7 @@ async fn handle(
     validate_lifecycle(req.lifecycle.as_ref())?;
     validate_event_action(req.action.as_deref())?;
     validate_rule(req.rule.as_ref())?;
+    validate_collect(&req, effective_once(&req))?;
     let once = effective_once(&req);
     // Idempotency is based on the caller's RELATIVE request (timer `in_ms`,
     // lifecycle `expires_in_ms`). Resolving first would mint a different
@@ -1221,10 +1227,15 @@ async fn handle(
     // that double-delivers forever.
     let store = deps.bindings().await;
     if let Some(existing) = store.find_duplicate(session_id, &dedup).await? {
+        let stopped = store
+            .get(&existing)
+            .await?
+            .is_some_and(|binding| binding.is_stopped());
+        let note = stopped.then(|| STOPPED_NOTE.to_string());
         return Ok(ObserveResponse {
             observer_id: existing,
             once,
-            note: None,
+            note,
         });
     }
     let mut binding = Binding {
@@ -1254,6 +1265,7 @@ async fn handle(
         dedup_key: Some(dedup),
         fires: 0,
         claimed_at: None,
+        brake: None,
         created_at: crate::types::message::AgentMessage::now_ms(),
     };
     // Durable BEFORE the observer exists: a delivery that arrives before the
@@ -1666,8 +1678,27 @@ fn validate_event_action(action: Option<&str>) -> Result<(), HarnessError> {
     }
 }
 
+/// The answer when the same rule is set up again after its brake stopped it.
+const STOPPED_NOTE: &str = "This observer is there already, and it is stopped: nothing but itself \
+     set it off. When the user wants it to go on, remove it with `harness::unobserve` and observe \
+     again.";
+
 /// The longest `rule.text` and `rule.how`, in characters: they come back with every notification.
 const RULE_MAX: usize = 1_000;
+
+/// `collect` where nothing is ever collected is a mistake the agent can mend.
+fn validate_collect(req: &ObserveRequest, once: bool) -> Result<(), HarnessError> {
+    let why = match req.function_id.as_str() {
+        _ if !req.collect => return Ok(()),
+        crate::timer::ON_TIMER_FN | CRON_ON_TICK_FN => "a clock is delivered as often as it ticks",
+        _ if !is_notify_shape(req) => "a call `target` gets every event by itself",
+        _ if once => "it delivers once: give `once: false` as well",
+        _ => return Ok(()),
+    };
+    Err(HarnessError::InvalidRequest(format!(
+        "`collect` has no effect on this observer: {why}"
+    )))
+}
 
 /// A rule is refused rather than cut: half a request can ask for something else.
 fn validate_rule(rule: Option<&Rule>) -> Result<(), HarnessError> {
@@ -1840,6 +1871,9 @@ fn registration_dedup_key(req: &ObserveRequest, once: bool) -> Value {
     if let Some(rule) = &req.rule {
         key["rule"] = json!(rule);
     }
+    if req.collect {
+        key["collect"] = json!(true);
+    }
     key
 }
 
@@ -1855,9 +1889,9 @@ async fn observe_post_turn(
     session_id: &str,
     policy: &CompiledPolicy,
 ) -> Result<ObserveResponse, HarnessError> {
-    if req.rule.is_some() {
+    if req.rule.is_some() || req.collect {
         return Err(HarnessError::InvalidRequest(format!(
-            "`rule` has no place on {}: a validator notifies nobody",
+            "`rule` and `collect` have no place on {}: a validator notifies nobody",
             crate::hooks::ON_POST_TURN_FN
         )));
     }
@@ -4206,6 +4240,24 @@ pub(crate) mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn collecting_is_refused_where_nothing_is_collected() {
+        let check = |mut observe: Value| {
+            observe["collect"] = json!(true);
+            let req = req(observe);
+            validate_collect(&req, effective_once(&req))
+        };
+        let row = "database::on-row-changed";
+        assert!(check(json!({ "function_id": row, "once": false })).is_ok());
+        assert!(check(json!({ "function_id": row })).is_err());
+        assert!(check(json!({ "function_id": CRON_ON_TICK_FN, "once": false })).is_err());
+        let call =
+            json!({ "function_id": row, "once": false, "target": { "function_id": "x::y" } });
+        assert!(check(call).is_err());
+        let plain = req(json!({ "function_id": row }));
+        assert!(validate_collect(&plain, true).is_ok());
     }
 
     #[test]

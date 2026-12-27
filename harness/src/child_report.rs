@@ -1181,6 +1181,7 @@ pub(crate) async fn add_report(
         ),
         fires: 0,
         claimed_at: None,
+        brake: None,
         created_at: now,
     };
     match store.reserve(&binding).await {
@@ -1461,6 +1462,7 @@ pub(crate) mod tests {
             dedup_key: Some(json!({ "label": "child Reader", "action": "child Reader ends" })),
             fires: 0,
             claimed_at: None,
+            brake: None,
             created_at: 1000,
         }
     }

@@ -656,6 +656,14 @@ pub struct TurnRecord {
     /// The `written_at` this turn started with. See [`Self::began_after`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_at: Option<i64>,
+    /// The binding whose notification opened this turn. Another one that joins
+    /// it later does not change whose turn it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_by: Option<String>,
+    /// The binding of the last message this turn took in, a notification's:
+    /// whoever a turn that continues this one is opened by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_from: Option<String>,
     /// The sends with an idempotency key that this turn took in, written with
     /// the turn itself: the harness can die before it notes them under
     /// `harness_idem`. Read them through [`Self::taken`].
@@ -832,7 +840,32 @@ pub struct TurnRecord {
     pub updated_at: i64,
 }
 
+/// The binding a notification of the harness's own is from.
+pub fn notified_by(origin: Option<&Value>) -> Option<String> {
+    origin?.get("binding")?.as_str().map(str::to_string)
+}
+
 impl TurnRecord {
+    /// Note a message this turn takes in, in the order they come. `origin` is
+    /// that of a notification the harness wrote itself. True when it changed
+    /// something.
+    pub fn take_in(&mut self, by_person: bool, origin: Option<&Value>) -> bool {
+        let before = (self.last_from.clone(), self.opened_by.clone());
+        self.last_from = notified_by(origin);
+        if by_person {
+            // A turn the person writes into is theirs from then on.
+            self.opened_by = None;
+        }
+        before != (self.last_from.clone(), self.opened_by.clone())
+    }
+
+    /// Take over what `durable`, this turn's stored record, took in while the
+    /// step generated: a message that skips the queue is noted only there.
+    pub fn take_in_from(&mut self, durable: &TurnRecord) {
+        self.last_from = durable.last_from.clone();
+        self.opened_by = durable.opened_by.clone();
+    }
+
     /// Whether a person's message came after this turn was stopped: the stop
     /// was not about it, so it gets a turn of its own. One that came before is
     /// dropped with the turn.
@@ -971,6 +1004,37 @@ pub(crate) mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_turn_knows_which_observer_opened_it() {
+        let origin = json!({ "notification": true, "binding": "sub_1" });
+        let mut turn = record();
+        assert!(turn.take_in(false, Some(&origin)));
+        assert_eq!(turn.last_from.as_deref(), Some("sub_1"));
+        assert_eq!(turn.opened_by, None, "one that joins did not open it");
+        assert!(!turn.take_in(false, Some(&origin)), "nothing new");
+        // A step that generated meanwhile takes it over from the store.
+        let mut stale = record();
+        stale.take_in_from(&turn);
+        assert_eq!(stale.last_from, turn.last_from);
+        // A turn the person writes into is theirs.
+        turn.opened_by = Some("sub_1".into());
+        assert!(turn.take_in(true, None));
+        assert_eq!(turn.opened_by, None);
+    }
+
+    /// Prevents: a harness that cannot read the turns or the observers another
+    /// version stored, after an update or a rollback.
+    #[test]
+    fn a_turn_reads_with_fields_it_does_not_know_and_without_new_ones() {
+        let mut stored = serde_json::to_value(record()).unwrap();
+        for new in ["opened_by", "last_from"] {
+            assert_eq!(stored.get(new), None, "{new} is left out while empty");
+        }
+        stored["from_a_later_harness"] = json!({ "x": 1 });
+        let read: TurnRecord = serde_json::from_value(stored).unwrap();
+        assert_eq!((read.opened_by, read.last_from), (None, None));
+    }
+
+    #[test]
     fn a_ledger_row_stores_a_repeat_count_only_when_there_is_one() {
         let legacy = json!({
             "contract_digest": "digest",
@@ -1065,6 +1129,8 @@ pub(crate) mod tests {
             stopped_at: None,
             written_at: None,
             opened_at: None,
+            opened_by: None,
+            last_from: None,
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),

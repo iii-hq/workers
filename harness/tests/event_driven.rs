@@ -329,6 +329,7 @@ fn call_binding(id: &str, once: bool, expires_at: i64) -> Binding {
         dedup_key: Some(json!({ "function_id": "state::on-changed" })),
         fires: 0,
         claimed_at: None,
+        brake: None,
         created_at: 0,
     }
 }

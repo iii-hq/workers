@@ -1167,6 +1167,7 @@ async fn observe_session(stack: &Stack, id: &str, session_id: &str) {
         dedup_key: None,
         fires: 0,
         claimed_at: None,
+        brake: None,
         created_at: 0,
     };
     stack.deps.bindings().await.reserve(&binding).await.unwrap();

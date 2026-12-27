@@ -237,6 +237,8 @@ default_max_turns: 16            # per-turn generate-step cap when a send omits 
 default_pending_timeout_ms: 1800000  # legacy parked-call (hold / pre-deploy child) wait guard
 max_depth: 3                     # sub-agent depth budget
 max_children: 8                  # sub-agent spawns-per-turn budget
+rule_turns_per_hour: 20          # how often one standing rule wakes its session within an hour before it slows down to every five minutes
+rule_turns_per_day: 100          # the same within a day, before every half hour
 max_transient_resumes: 3         # recovery generations per run of consecutive retryable provider failures (a success resets it); a turn that still fails reports failure.retryable: true on harness::status
 max_result_bytes: 262144         # function-result byte cap at capture; oversized results become an elision marker (0 = off)
 prompt_cache_sections: true      # send the frozen profile prefix as its own cacheable section (+ digest) on router::chat
@@ -3159,7 +3161,11 @@ The request:
   target?: { function_id: string; payload?: object; event_into?: string }  // omitted: notify this session
   label?: string
   action?: string               // user-facing text shown with each delivery
-  rule?: { text: string, how?: string } // the user's words, and what the agent settled beside them; both come back
+  rule?: {
+    text: string                // what the user asked for, in their words; comes back with each notification
+    how?: string                // what the agent settled beside it: addresses, limits, where counts are kept
+  }
+  collect?: boolean             // deliver what comes right after the first event together; on by itself with a rule
   once?: boolean
   conditions?: { function_id: string; config?: object }[]
   lifecycle?: { once?: boolean; max_fires?: number; expires_in_ms?: number }
@@ -3174,8 +3180,42 @@ more text block after the event: the rule, quoted, with the words that the event
 data and never changes the rule. So the session knows what to do after a
 compaction too. "After it is merged, publish it" is the same with `once: true`. Its expiry and removal notices name the rule as well. `rule` is
 what the agent wrote down, at most 1000 characters: the harness does not check
-that a person said it, and it grants nothing. `harness::observers::list` and the
+that a person said it, and the text grants nothing.
+`harness::observers::list` and the
 `observer_fired` records carry it; an observer without a `rule` works as before.
+
+**Collecting.** An observer that notifies more than once delivers what comes too
+fast together when it asks for `collect: true`, and by itself when it carries a
+`rule`. One that watches a clock (`cron::on-tick`, `harness::on-timer`) never
+does:
+
+- The first event is delivered at once. What comes within 30 seconds after it,
+  or while the turn it started still runs, is collected and delivered as one
+  event `{ collected, events, left_out? }`. It carries as many whole events as a
+  notification shows; the others come with the next one. Of a flood the first 50
+  are kept, up to 64 KiB, and `left_out` counts the rest. They survive a restart,
+  unless the observer's own end passes meanwhile. A batch that cannot be
+  delivered is tried four times, one, two and four minutes apart, and counts
+  as one fire once it arrived.
+- After `rule_turns_per_hour` (20) deliveries within an hour the next one waits
+  five minutes, after `rule_turns_per_day` (100) within a day half an hour. A
+  busy rule is slowed down, never stopped.
+- A call the session makes itself in a turn the rule started is certainly its
+  own echo and is not delivered. An event from a worker while that turn runs, or
+  within a minute after it, may be one. After five such turns in a row the rule
+  waits five minutes. An event at any other time, or a sub-agent's, and it goes
+  on. Otherwise what it collected goes out once more, and if that brings the next
+  echo and another quiet five minutes, it stops: nothing but itself set it off.
+
+A stopped rule stays in `harness::observers::list` with
+`stopped: { at, missed }`, and an `observer_fired` record in the transcript says
+why. When the user wants it to go on, the agent removes it and observes again;
+events it missed are counted, not made up for. It is a brake, not a lock: a rule
+made anew starts with a clean count, two rules that set each other off are only
+slowed down, and so is a circle in a session another harness runs or one of
+one-time observers. `collect: true` on a clock, a one-time observer or
+a call `target` is refused. Without `collect`
+and without a `rule` every event is delivered by itself, as before.
 
 Each observer is a durable binding in the harness's state; its engine
 observer targets `harness::observer::deliver` with the binding id as observer

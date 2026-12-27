@@ -618,6 +618,7 @@ mod tests {
             dedup_key: None,
             fires: 0,
             claimed_at: None,
+            brake: None,
             created_at: 0,
         }
     }

@@ -18,6 +18,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::bindings::brake::Stopped;
 use crate::bindings::{Binding, ConditionSpec};
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -71,6 +72,14 @@ pub struct ObserverRow {
     /// The rule the observer carries out, declared as `rule`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rule: Option<Rule>,
+    /// Events a busy rule has collected and delivers together, soon.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collected: Option<u64>,
+    /// Set when the rule set itself off again and again and was stopped: when,
+    /// and how many events it missed since. When the user wants it to go on, remove it and observe
+    /// again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<Stopped>,
     pub once: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_fires: Option<u64>,
@@ -130,6 +139,8 @@ fn row_from(binding: &Binding) -> ObserverRow {
             text: text.into(),
             how: binding.rule_how().map(str::to_string),
         }),
+        collected: binding.brake.as_ref().and_then(|brake| brake.collected()),
+        stopped: binding.brake.as_ref().and_then(|brake| brake.stopped),
         once: binding.lifecycle.once,
         max_fires: binding.lifecycle.max_fires,
         expires_at: binding.lifecycle.expires_at,
@@ -183,7 +194,10 @@ fn waiting_sessions(mut bindings: Vec<Binding>) -> Vec<WaitingSession> {
     bindings.sort_by_key(|b| b.created_at);
     let mut sessions: Vec<WaitingSession> = Vec::new();
     for binding in &bindings {
-        if binding.target.function_id != crate::functions::SEND_ID || binding.is_spent() {
+        if binding.target.function_id != crate::functions::SEND_ID
+            || binding.is_spent()
+            || binding.is_stopped()
+        {
             continue;
         }
         let session_id = crate::bindings::expiry::notified_session(binding);
@@ -353,6 +367,7 @@ mod tests {
             })),
             fires: 3,
             claimed_at: None,
+            brake: None,
             created_at,
         }
     }

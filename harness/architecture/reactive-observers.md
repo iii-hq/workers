@@ -258,7 +258,9 @@ producer never arrived.
 
 ## What bounds a runaway
 
-Nothing throttles an observer. A standing observer delivers per matching call;
+A standing observer with a `rule` or `collect: true` has a brake (README § Agent observers): it
+collects what comes too fast, and stops when nothing but itself sets it off.
+Nothing throttles any other observer. A standing observer delivers per matching call;
 a cycle routed through a state write re-enters, and every lap is a paid
 delivery (measured live: a reaction that kept observing itself again ran **22 paid turns in 70
 seconds** and would not have stopped on its own). The engine's loop guard bounds

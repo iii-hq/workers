@@ -4,6 +4,13 @@
 
 ### Added
 
+- **An observer can collect.** With `collect: true` on `harness::observe`, and by
+  itself with a `rule`, a repeating observer that notifies delivers its first
+  event at once and what comes right after it together, `{ collected, events }`;
+  past `rule_turns_per_hour` (20) and `rule_turns_per_day` (100) it slows down.
+  One that only sets itself off stops: `harness::observers::list` has
+  `stopped { at, missed }`, and the transcript says why. Other observers are
+  delivered as before.
 - **A standing rule keeps the user's own words.** `harness::observe` takes
   `rule: { text }`, the sentence the user asked for ("every time the build
   fails, look why"). Each notification of that observer ends with it, so a session still

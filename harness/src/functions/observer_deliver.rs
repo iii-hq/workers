@@ -446,6 +446,15 @@ pub async fn handle(
         Err(stopped) => return Ok(stopped),
     };
 
+    let seen = if binding.has_brake() {
+        match Box::pin(brake_look(deps, &binding, origin)).await {
+            Ok(seen) => Some(seen),
+            Err(stopped) => return Ok(stopped),
+        }
+    } else {
+        None
+    };
+
     let event = match conditions::evaluate(deps, &binding, event).await {
         Ok(event) => event,
         Err(skip) => {
@@ -456,6 +465,27 @@ pub async fn handle(
         }
     };
 
+    // After the conditions: an event they skip starts no turn and counts for nothing.
+    let binding = match &seen {
+        Some(seen) => match Box::pin(brake_count(deps, &binding, seen, &event)).await {
+            Ok(binding) => binding,
+            Err(stopped) => return Ok(stopped),
+        },
+        None => binding,
+    };
+    // Boxed, as the two looks above: a delivery can start a turn whose end is
+    // delivered in turn, and each of them would hold all of this in its future.
+    Box::pin(claim_and_dispatch(deps, binding, event)).await
+}
+
+/// The second half of [`handle`]: take the fire's slot and deliver `event`.
+async fn claim_and_dispatch(
+    deps: &Deps,
+    binding: Binding,
+    event: Value,
+) -> Result<DeliverResult, crate::error::HarnessError> {
+    let store = deps.bindings().await;
+    let now = AgentMessage::now_ms();
     // Claim before dispatch, atomically. The incremented count is what makes a
     // redelivered fire find the budget spent — and the compare-and-set is what
     // stops two SIMULTANEOUS fires taking the same ordinal, which lost a
@@ -530,48 +560,400 @@ pub async fn handle(
         deps.kicks.bindings.notify_one();
     }
 
-    let note = outcome
-        .as_ref()
-        .err()
-        .map(|e| format!("dispatch failed: {e}"));
-    let record_outcome = if outcome.is_ok() {
-        fired::FireOutcome::Delivered
-    } else {
-        fired::FireOutcome::DeliveryFailed
+    let fire = Fire {
+        ordinal: fires_after,
+        fires: fires_after,
+        retired: retiring,
+        event: &event,
+        payload: &delivered,
+        error: outcome.as_ref().err(),
+        at: now,
     };
-    let retirement_reason = delivery_retirement_reason(&binding, fires_after);
-    let (function_id, args, filters) = fired::source_fields(&binding);
-    fired::emit(
-        &deps.session().await,
-        &binding.owner.session_id,
-        &record_entry_id(&binding.id, fires_after),
-        fired::ObserverFired {
-            observer_id: &binding.id,
-            target: &binding.target.function_id,
-            label: binding_label(&binding),
-            action: binding.event_action(),
-            rule: binding.rule(),
-            function_id,
-            args,
-            filters,
-            outcome: record_outcome,
-            once: binding.lifecycle.once,
-            fires: fires_after,
-            retired: retiring,
-            retirement_reason,
-            scope: fired::event_state_watch(&event).0,
-            key: fired::event_state_watch(&event).1,
-            note: note.as_deref(),
-            payload: Some(&delivered),
-            fired_at: now,
-        },
-    )
-    .await;
+    record_fire(deps, &binding, fire).await;
 
     Ok(match outcome {
         Ok(()) => DeliverResult::delivered(),
         Err(e) => DeliverResult::stopped("dispatch", e),
     })
+}
+
+/// One delivery, as its record in the transcript tells it.
+struct Fire<'a> {
+    ordinal: u64,
+    /// Deliveries so far, this one included.
+    fires: u64,
+    retired: bool,
+    event: &'a Value,
+    payload: &'a Value,
+    error: Option<&'a String>,
+    at: i64,
+}
+
+async fn record_fire(deps: &Deps, binding: &Binding, fire: Fire<'_>) {
+    let note = fire.error.map(|e| format!("dispatch failed: {e}"));
+    let (function_id, args, filters) = fired::source_fields(binding);
+    let (scope, key) = fired::event_state_watch(fire.event);
+    fired::emit(
+        &deps.session().await,
+        &binding.owner.session_id,
+        &record_entry_id(&binding.id, fire.ordinal),
+        fired::ObserverFired {
+            observer_id: &binding.id,
+            target: &binding.target.function_id,
+            label: binding_label(binding),
+            action: binding.event_action(),
+            rule: binding.rule(),
+            function_id,
+            args,
+            filters,
+            outcome: if fire.error.is_none() {
+                fired::FireOutcome::Delivered
+            } else {
+                fired::FireOutcome::DeliveryFailed
+            },
+            once: binding.lifecycle.once,
+            fires: fire.fires,
+            retired: fire.retired,
+            retirement_reason: delivery_retirement_reason(binding, fire.fires),
+            scope,
+            key,
+            note: note.as_deref(),
+            payload: Some(fire.payload),
+            fired_at: fire.at,
+        },
+    )
+    .await;
+}
+
+/// What a rule's brake sees of an event before anything runs for it.
+struct Seen {
+    cause: crate::bindings::brake::Cause,
+    turn_id: Option<String>,
+}
+
+/// A brake that cannot be read or written stops the delivery like a claim that
+/// cannot: letting it through would lift the brake exactly when the store is in
+/// trouble.
+fn brake_failed(binding: &Binding, error: &crate::error::HarnessError) -> DeliverResult {
+    tracing::warn!(binding = %binding.id, %error, "a rule's brake could not count; dropping the event");
+    DeliverResult::stopped(
+        "store",
+        format!("the rule's brake could not count: {error}"),
+    )
+}
+
+/// Look at an event for a rule with a brake, before its conditions run: the
+/// rule's own echo is not delivered, and a stopped rule only counts it.
+async fn brake_look(
+    deps: &Deps,
+    binding: &Binding,
+    origin: Option<&Origin>,
+) -> Result<Seen, DeliverResult> {
+    use crate::bindings::brake::{Caller, Cause, cause};
+    if binding.is_stopped() {
+        let missed = deps
+            .bindings()
+            .await
+            .update_brake(binding, |brake| {
+                if let Some(stopped) = &mut brake.stopped {
+                    stopped.missed += 1;
+                }
+            })
+            .await;
+        return Err(match missed {
+            Ok(_) => DeliverResult::stopped("brake", "the rule is stopped"),
+            Err(error) => brake_failed(binding, &error),
+        });
+    }
+    let owner = &binding.owner.session_id;
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, owner, timeout_ms)
+        .await
+        .map_err(|error| brake_failed(binding, &error))?;
+    // [`admits`] let through only the owner's calls and its sub-agents', but
+    // for `publish`, which crosses sessions.
+    let caller = match origin {
+        Some(origin)
+            if origin.function_id != PUBLISH_FN || origin.session.as_ref() == Some(owner) =>
+        {
+            match &origin.session {
+                Some(session) if session == owner => Caller::Session,
+                Some(_) => Caller::SubAgent,
+                None => Caller::Outside,
+            }
+        }
+        _ => Caller::Outside,
+    };
+    match cause(binding, turn.as_ref(), caller) {
+        Cause::OwnEcho => Err(DeliverResult::stopped(
+            "own-echo",
+            "the session made this call in the turn this rule started",
+        )),
+        cause => Ok(Seen {
+            cause,
+            turn_id: turn.map(|turn| turn.turn_id),
+        }),
+    }
+}
+
+async fn limits(deps: &Deps) -> crate::bindings::brake::Limits {
+    let cfg = deps.cfg().await;
+    crate::bindings::brake::Limits {
+        per_hour: cfg.rule_turns_per_hour as usize,
+        per_day: cfg.rule_turns_per_day as usize,
+    }
+}
+
+/// Count an event its conditions let through: the binding to go on with, or
+/// why it is not delivered now.
+async fn brake_count(
+    deps: &Deps,
+    binding: &Binding,
+    seen: &Seen,
+    event: &Value,
+) -> Result<Binding, DeliverResult> {
+    use crate::bindings::brake::Verdict;
+    let (limits, now) = (limits(deps).await, AgentMessage::now_ms());
+    let _writer = deps.brake_locks.guard(&binding.id).await;
+    let counted = deps
+        .bindings()
+        .await
+        .update_brake(binding, |brake| {
+            brake.on_event(now, seen.cause, seen.turn_id.as_deref(), limits, event)
+        })
+        .await
+        .map_err(|error| brake_failed(binding, &error))?;
+    let Some((verdict, counted)) = counted else {
+        return Err(DeliverResult::stopped(
+            "unknown-binding",
+            "binding retired while its brake counted",
+        ));
+    };
+    match verdict {
+        Verdict::Deliver => Ok(counted),
+        Verdict::Collect { moved, .. } => {
+            if moved || !deps.collect_timers.is_armed(&binding.id) {
+                schedule_release(deps, &counted);
+            }
+            Err(DeliverResult::stopped(
+                "collecting",
+                "delivered together with what comes until then",
+            ))
+        }
+        // Only a release sends a batch or stops a rule.
+        Verdict::Nothing | Verdict::Send(_) | Verdict::Stop => {
+            Err(DeliverResult::stopped("brake", "the rule is stopped"))
+        }
+    }
+}
+
+/// How soon a release looks again while the rule's turn still runs.
+const RELEASE_AGAIN_MS: i64 = 10_000;
+
+/// So long before a rule's end what it collected goes out.
+const BEFORE_END_MS: i64 = 2_000;
+
+/// When a release that could not reach the store looks again.
+const STORE_AGAIN_MS: i64 = 60_000;
+
+fn is_ending(binding: &Binding, now: i64) -> bool {
+    let end = binding.lifecycle.expires_at;
+    end.is_some_and(|end| end - BEFORE_END_MS <= now)
+}
+
+/// When what `binding` collected goes out; `None` when it has nothing.
+fn due(binding: &Binding) -> Option<i64> {
+    let brake = binding.brake.as_ref().filter(|b| b.stopped.is_none())?;
+    let at = match (&brake.sending, &brake.held) {
+        (Some(batch), _) => batch.next_at,
+        (None, Some(held)) => held.release_at,
+        (None, None) => return None,
+    };
+    let end = binding.lifecycle.expires_at;
+    Some(end.map_or(at, |end| at.min(end - BEFORE_END_MS)))
+}
+
+/// Set the timer that delivers what `binding` collected.
+pub fn schedule_release(deps: &Deps, binding: &Binding) {
+    if let Some(at) = due(binding) {
+        release_at(deps, &binding.id, at);
+    }
+}
+
+fn release_at(deps: &Deps, binding_id: &str, at: i64) {
+    let (worker, id) = (deps.clone(), binding_id.to_string());
+    deps.collect_timers
+        .arm(binding_id, at, async move { release(&worker, &id).await });
+}
+
+/// The timer of a rule's collected events: one at a time per rule, so a batch
+/// is never on its way twice. The next timer is set last: one that fires while
+/// this still counts as running would be dropped, and nothing would set it
+/// again.
+async fn release(deps: &Deps, binding_id: &str) {
+    let key = sending_key(binding_id);
+    if deps.deliveries.contains(&key) {
+        return;
+    }
+    let sending = deps.deliveries.enter(&key);
+    let next = try_release(deps, binding_id).await.unwrap_or_else(|error| {
+        tracing::warn!(binding = %binding_id, %error, "collected events wait for the store");
+        Some(AgentMessage::now_ms() + STORE_AGAIN_MS)
+    });
+    drop(sending);
+    if let Some(at) = next {
+        release_at(deps, binding_id, at);
+    }
+}
+
+fn sending_key(binding_id: &str) -> String {
+    format!("batch:{binding_id}")
+}
+
+/// Deliver what is due. Returns when to look again.
+async fn try_release(
+    deps: &Deps,
+    binding_id: &str,
+) -> Result<Option<i64>, crate::error::HarnessError> {
+    use crate::bindings::brake::{Caller, Cause, LastTurn, Verdict, cause, stopped_text};
+    let store = deps.bindings().await;
+    let Some(binding) = store.get(binding_id).await? else {
+        return Ok(None);
+    };
+    let owner = &binding.owner.session_id;
+    // As [`handle`] does before it delivers anything.
+    if super::delete_session_tree::guard_owner(deps, owner)
+        .await?
+        .is_some()
+        || crate::bindings::gc::Retirement::of(&binding).is_some()
+    {
+        return Ok(None);
+    }
+    let now = AgentMessage::now_ms();
+    let ending = is_ending(&binding, now);
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, owner, timeout_ms).await?;
+    let running = Cause::OwnTurn(LastTurn::Running);
+    if !ending && cause(&binding, turn.as_ref(), Caller::Outside) == running {
+        return Ok(Some(now + RELEASE_AGAIN_MS));
+    }
+    let decided = {
+        let _writer = deps.brake_locks.guard(binding_id).await;
+        store
+            .update_brake(&binding, |brake| brake.on_release(now, ending))
+            .await?
+    };
+    let (batch, binding) = match decided {
+        Some((Verdict::Send(batch), binding)) => (batch, binding),
+        Some((Verdict::Stop, binding)) => {
+            let skip = Skip {
+                gate: "brake",
+                reason: stopped_text(),
+                retire: false,
+            };
+            record_stop(deps, &binding, &Value::Null, skip, None).await;
+            deps.events
+                .emit_observers_changed(&binding.owner.session_id)
+                .await;
+            return Ok(None);
+        }
+        Some((Verdict::Collect { .. }, binding)) => return Ok(due(&binding)),
+        _ => return Ok(None),
+    };
+    // Marked for the whole delivery, as [`claim_and_dispatch`] marks its own.
+    let _in_flight = deps.deliveries.enter(binding_id);
+    let error = Box::pin(deliver_batch(deps, &binding, &batch)).await.err();
+    if let Some(error) = &error {
+        tracing::warn!(binding = %binding_id, %error, attempt = batch.attempts, "collected events not delivered");
+        if !batch.was_last_attempt() {
+            return Ok(due(&binding));
+        }
+    }
+    let limits = limits(deps).await;
+    let arrived = error.is_none().then_some(now);
+    let sent = {
+        let _writer = deps.brake_locks.guard(binding_id).await;
+        store
+            .update_brake(&binding, |brake| brake.sent(batch.number, arrived, limits))
+            .await?
+    };
+    let Some(((), binding)) = sent else {
+        return Ok(None);
+    };
+    let (binding, retired) = if error.is_none() {
+        take_slot(deps, binding).await
+    } else {
+        (binding, false)
+    };
+    let event = batch.event();
+    let fire = Fire {
+        ordinal: batch.ordinal(),
+        fires: binding.fires,
+        retired,
+        event: &event,
+        payload: &event,
+        error: error.as_ref(),
+        at: now,
+    };
+    record_fire(deps, &binding, fire).await;
+    // What came while they were on their way, or did not fit.
+    Ok(due(&binding).filter(|_| !retired))
+}
+
+/// Notify the session of a batch, under the same entry id at every attempt.
+async fn deliver_batch(
+    deps: &Deps,
+    binding: &Binding,
+    batch: &crate::bindings::brake::Batch,
+) -> Result<(), String> {
+    if batch.attempts > 1 && has_arrived(deps, binding, batch.ordinal()).await? {
+        return Ok(());
+    }
+    notify_target(deps, binding, &batch.event(), batch.ordinal()).await
+}
+
+/// Whether an earlier attempt arrived and only its answer was lost: another
+/// would start a second paid turn.
+async fn has_arrived(deps: &Deps, binding: &Binding, ordinal: u64) -> Result<bool, String> {
+    let (session_id, entry_id) = (
+        notified_session(binding),
+        fire_entry_id(&binding.id, ordinal),
+    );
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    let queued = crate::state::list_queued(&deps.iii, session_id, timeout_ms)
+        .await
+        .map_err(|e| e.to_string())?;
+    if queued.iter().any(|row| row.entry_id == entry_id) {
+        return Ok(true);
+    }
+    // After the queue: what leaves it goes into the transcript.
+    let session = deps.session().await;
+    let entry = session.entry(session_id, &entry_id).await;
+    entry.map(|e| e.is_some()).map_err(|e| e.to_string())
+}
+
+/// Count a delivered batch as one fire. After the delivery, unlike a single
+/// event's: nothing else of this rule is delivered meanwhile, and a batch that
+/// has to be tried again must not use up the rule's last fire. Returns whether
+/// that was the last one.
+async fn take_slot(deps: &Deps, binding: Binding) -> (Binding, bool) {
+    use crate::bindings::ClaimOutcome;
+    match deps.bindings().await.claim_fire(&binding).await {
+        Ok(ClaimOutcome::Claimed(claimed)) => {
+            let last = binding.retires_after_fire(claimed.fires);
+            if last && !retire(deps, &claimed).await {
+                deps.kicks.bindings.notify_one();
+            }
+            (*claimed, last)
+        }
+        // Its time ran out meanwhile, or somebody removed it: who did that
+        // tells it.
+        Ok(_) => (binding, false),
+        Err(error) => {
+            tracing::warn!(binding = %binding.id, %error, "a delivered batch was not counted as a fire");
+            (binding, false)
+        }
+    }
 }
 
 /// Dispatch the projected event to the binding's target: a notification into
@@ -582,7 +964,10 @@ pub async fn handle(
 /// payload alongside the outcome so the fired record can carry it.
 async fn dispatch(deps: &Deps, binding: &Binding, event: &Value) -> (Value, Result<(), String>) {
     match binding.target.function_id.as_str() {
-        crate::functions::SEND_ID => (event.clone(), notify_target(deps, binding, event).await),
+        crate::functions::SEND_ID => (
+            event.clone(),
+            notify_target(deps, binding, event, binding.fires).await,
+        ),
         other => call_target(deps, binding, other, project(binding, event)).await,
     }
 }
@@ -629,15 +1014,13 @@ pub(crate) fn inject_at(payload: Value, pointer: &str, value: Value) -> Value {
 /// `send::inject` rather than an engine call to `harness::send` so it keeps the
 /// notification origin marker (clients must not render it as human-typed) and a
 /// deterministic entry id (a redelivered event appends nothing new).
-async fn notify_target(deps: &Deps, binding: &Binding, event: &Value) -> Result<(), String> {
-    let session_id = binding
-        .target
-        .payload
-        .as_ref()
-        .and_then(|p| p.get("session_id"))
-        .and_then(Value::as_str)
-        .unwrap_or(&binding.owner.session_id)
-        .to_string();
+async fn notify_target(
+    deps: &Deps,
+    binding: &Binding,
+    event: &Value,
+    ordinal: u64,
+) -> Result<(), String> {
+    let session_id = notified_session(binding);
     // The rule in a block of its own: nothing in the event can write one. It
     // begins a line, because a client may put the blocks together as they are.
     let rule = binding
@@ -645,12 +1028,12 @@ async fn notify_target(deps: &Deps, binding: &Binding, event: &Value) -> Result<
         .map(|rule| format!("\n{}", rule_text(rule, binding.rule_how())));
     let texts = std::iter::once(notification_text(binding, event)).chain(rule);
     let message = AgentMessage::user_texts(texts);
-    let entry_id = fire_entry_id(&binding.id, binding.fires);
+    let entry_id = fire_entry_id(&binding.id, ordinal);
     let child_report = crate::child_report::read_origin_report(deps, binding).await;
     // Boxed: a send is a deep future inside a delivery's.
     Box::pin(crate::functions::send::inject(
         deps,
-        &session_id,
+        session_id,
         message,
         Some(&entry_id),
         Some(&notification_origin(binding, child_report)),
@@ -658,6 +1041,15 @@ async fn notify_target(deps: &Deps, binding: &Binding, event: &Value) -> Result<
     .await
     .map(|_| ())
     .map_err(|e| e.to_string())
+}
+
+/// The session a notifying binding tells.
+fn notified_session(binding: &Binding) -> &str {
+    let payload = binding.target.payload.as_ref();
+    let named = payload.and_then(|p| p.get("session_id"));
+    named
+        .and_then(Value::as_str)
+        .unwrap_or(&binding.owner.session_id)
 }
 
 /// A notification message's origin: a notification of `binding`, with the ended
@@ -1395,6 +1787,14 @@ mod tests {
     fn fire_entry_ids_are_stable_per_ordinal() {
         assert_eq!(fire_entry_id("sub_1", 2), "e_fire_sub_1_2");
         assert_ne!(fire_entry_id("sub_1", 2), fire_entry_id("sub_1", 3));
+        // The page pairs a notification with its record by a number at the end.
+        let batch: crate::bindings::brake::Batch =
+            serde_json::from_value(json!({ "number": 2, "events": [], "count": 1, "attempts": 1 }))
+                .unwrap();
+        assert_eq!(
+            fire_entry_id("sub_1", batch.ordinal()),
+            "e_fire_sub_1_1000002"
+        );
     }
 
     #[test]
@@ -1427,6 +1827,7 @@ mod tests {
             dedup_key: None,
             fires: 0,
             claimed_at: None,
+            brake: None,
             created_at: 0,
         };
         let big = json!({ "blob": "x".repeat(20_000) });
@@ -1978,6 +2379,7 @@ mod tests {
             dedup_key: Some(json!({ "function_id": function_id })),
             fires: 0,
             claimed_at: None,
+            brake: None,
             created_at: 0,
         }
     }

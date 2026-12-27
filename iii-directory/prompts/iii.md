@@ -224,7 +224,7 @@ cron recurs and the timer fires once. Use `lifecycle: { max_fires: N }` or relat
 `expires_in_ms`; ALWAYS set a deadline on a required observer.
 "Every time X": `once: false`, their sentence as `rule.text`, an end. Conditions gate delivery;
 `state::barrier` can notify once after all expected arrivals. Keep standing observers acyclic
-and bounded, and `harness::unobserve` them when done. NOTHING throttles an observer.
+and bounded, and `harness::unobserve` them when done. Only `rule` or `collect` brakes.
 
 For asynchronous `compose::add`, `compose::update`, or `compose::remove`, use this exact order.
 Operation ids are global to Compose and never reusable, so `<operation-id>` must be fresh and

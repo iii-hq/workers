@@ -60,6 +60,12 @@ pub struct Deps {
     /// ([`crate::bindings::expiry`]); the binding store cancels a binding's
     /// timer whenever it deletes the record.
     pub expiry_timers: crate::timer::OneShots,
+    /// When the collected events of a standing rule go out, by binding id; see
+    /// [`crate::bindings::brake`].
+    pub collect_timers: crate::timer::OneShots,
+    /// One writer of a rule's brake at a time, by binding id: a flood would
+    /// lose its compare-and-set again and again.
+    pub brake_locks: SessionLocks,
     pub ask_timers: crate::timer::OneShots,
     /// Coalesced signals for the recovery passes the engine's worker
     /// connect/disconnect/announce feed drives; see [`crate::engine_events`].
@@ -118,6 +124,8 @@ impl Deps {
             observer_handles: crate::bindings::ObserverHandles::default(),
             observing_again: crate::bindings::ObservingAgain::default(),
             expiry_timers: crate::timer::OneShots::new(),
+            collect_timers: crate::timer::OneShots::new(),
+            brake_locks: SessionLocks::new(),
             ask_timers: crate::timer::OneShots::new(),
             kicks: crate::engine_events::RecoveryKicks::default(),
             compactions: crate::compaction::Compactions::default(),

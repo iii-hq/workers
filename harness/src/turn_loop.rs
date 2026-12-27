@@ -2083,6 +2083,7 @@ async fn generate_step(
     {
         record.stopped_at = record.stopped_at.max(durable.stopped_at);
         record.written_at = record.written_at.max(durable.written_at);
+        record.take_in_from(durable);
         record.sends = durable.sends.clone();
         record.options.functions = durable.options.functions.clone();
         record.functions_acknowledged = durable.functions_acknowledged.clone();
@@ -3722,11 +3723,19 @@ async fn drain_rows(
 /// ([`crate::bindings::note_fired_observer`]), when a person last wrote and
 /// that they speak. True when something was new.
 fn note_delivered(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage]) -> bool {
-    note_written(record, rows)
-        | crate::side_chat::voice::mark_delivered(&mut record.options, rows)
-        | rows.iter().fold(false, |new, row| {
-            crate::bindings::note_fired_observer(record, &row.entry_id, row.origin.as_ref()) | new
-        })
+    let mut new = note_written(record, rows);
+    for row in rows {
+        let notified = row.channel == Some(crate::functions::send::DeliveryChannel::Notification);
+        let origin = row.origin.as_ref().filter(|_| notified);
+        new |= record.take_in(row.written_at.is_some(), origin);
+        new |= crate::bindings::note_fired_observer(record, &row.entry_id, row.origin.as_ref());
+    }
+    // A turn that continues with a person's message among these is theirs,
+    // whatever came after it.
+    if rows.iter().any(|row| row.written_at.is_some()) {
+        record.last_from = None;
+    }
+    new | crate::side_chat::voice::mark_delivered(&mut record.options, rows)
 }
 
 fn note_written(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage]) -> bool {
@@ -3819,6 +3828,7 @@ async fn reseed_after_finalize_drain(
         Some(&*record),
         crate::functions::send::Opening {
             written_at: record.written_at,
+            opened_by: record.last_from.clone(),
             ..Default::default()
         },
         &lineage,
@@ -9143,6 +9153,27 @@ mod tests {
             &mut record,
             std::slice::from_ref(&typed)
         ));
+        let fired = crate::state::QueuedMessage {
+            entry_id: "e_fire_sub_1_1".into(),
+            channel: Some(crate::functions::send::DeliveryChannel::Notification),
+            origin: Some(serde_json::json!({ "notification": true, "binding": "sub_1" })),
+            ..queued(AgentMessage::user_text("[notification] build: {}"))
+        };
+        assert!(super::note_delivered(
+            &mut record,
+            std::slice::from_ref(&fired)
+        ));
+        assert_eq!(record.fired_observers, ["sub_1"]);
+        assert_eq!(record.last_from.as_deref(), Some("sub_1"));
+        let persons = crate::state::QueuedMessage {
+            written_at: Some(5),
+            ..queued(AgentMessage::user_text("Go on"))
+        };
+        super::note_delivered(&mut record, &[persons, fired]);
+        assert_eq!(
+            record.last_from, None,
+            "a turn that continues here is theirs"
+        );
         let spoken = crate::state::QueuedMessage {
             entry_id: "e_said".into(),
             voice: Some(SpokenMessage {

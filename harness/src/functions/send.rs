@@ -2111,6 +2111,13 @@ pub(crate) struct Delivery<'a> {
 }
 
 impl Delivery<'_> {
+    /// The origin of a notification of the harness's own, for
+    /// [`TurnRecord::take_in`]: a caller may write any origin.
+    fn own_origin(&self) -> Option<&Value> {
+        self.origin
+            .filter(|_| self.channel == DeliveryChannel::Notification)
+    }
+
     /// What the turn that takes this send in keeps of it, `None` without a key.
     fn idem_record(&self, session_id: &str, turn_id: &str) -> Option<IdemRecord> {
         let entry_id = self.entry_id.filter(|_| self.keyed)?;
@@ -3184,6 +3191,9 @@ async fn seed_or_merge(
                     let after_stop = |at| deps.cancels.later_than(at, r.stopped_at);
                     let written_at = d.written_at.filter(|_| !queued).map(after_stop);
                     r.written_at = r.written_at.max(written_at);
+                    // A queued message counts when the queue hands it over.
+                    let changed =
+                        changed | (!queued && r.take_in(d.written_at.is_some(), d.own_origin()));
                     let send = d.idem_record(session_id, &r.turn_id).filter(|_| !queued);
                     if changed || written_at.is_some() || send.is_some() {
                         r.sends.extend(send);
@@ -3307,6 +3317,8 @@ pub(crate) struct Opening {
     pub preview: Option<String>,
     /// See [`TurnRecord::written_at`].
     pub written_at: Option<i64>,
+    /// See [`TurnRecord::opened_by`].
+    pub opened_by: Option<String>,
     /// The send that opens it, for [`TurnRecord::sends`]: the turn has its id
     /// only once it is seeded.
     pub send: Option<IdemRecord>,
@@ -3317,6 +3329,7 @@ impl Opening {
         Self {
             preview: message_preview(d.message),
             written_at: d.written_at,
+            opened_by: crate::types::turn::notified_by(d.own_origin()),
             // Whoever takes a queued message off the queue notes its key.
             send: d.idem_record(session_id, "").filter(|_| !queued),
         }
@@ -3451,6 +3464,8 @@ pub(crate) async fn seed_new(
         stopped_at,
         written_at,
         opened_at: written_at,
+        last_from: opening.opened_by.clone(),
+        opened_by: opening.opened_by,
         sends,
         dispatch_only_functions: lineage.dispatch_only_functions.clone(),
         native_names: Default::default(),
@@ -4575,6 +4590,8 @@ mod tests {
             stopped_at: None,
             written_at: None,
             opened_at: None,
+            opened_by: None,
+            last_from: None,
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),

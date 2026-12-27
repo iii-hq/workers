@@ -112,6 +112,10 @@
           "null"
         ]
       },
+      "collect": {
+        "description": "For an observer that notifies again and again: deliver the first event at once and what comes right after it together, as `{ collected, events }`. On by itself with a `rule`.",
+        "type": "boolean"
+      },
       "conditions": {
         "description": "Delivery-time gates, in order; each is an iii function answering `{ decision: \"allow\" | \"skip\", payload?, reason? }`.",
         "items": {

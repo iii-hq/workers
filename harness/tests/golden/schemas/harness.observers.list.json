@@ -44,6 +44,15 @@
             ]
           },
           "args": true,
+          "collected": {
+            "description": "Events a busy rule has collected and delivers together, soon.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "conditions": {
             "items": {
               "$ref": "#/definitions/ConditionSpec"
@@ -112,6 +121,17 @@
             ],
             "description": "The rule the observer carries out, declared as `rule`."
           },
+          "stopped": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Stopped"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when the rule set itself off again and again and was stopped: when, and how many events it missed since. When the user wants it to go on, remove it and observe again."
+          },
           "target": {
             "description": "The function a delivery calls. Absent for an observer that notifies — the delivery notifies the owner session.",
             "type": [
@@ -146,6 +166,26 @@
         },
         "required": [
           "text"
+        ],
+        "type": "object"
+      },
+      "Stopped": {
+        "description": "A rule that set itself off five times in a row while nothing else did.",
+        "properties": {
+          "at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "missed": {
+            "description": "Events that were not delivered since. They are counted, never made up for.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "at",
+          "missed"
         ],
         "type": "object"
       }
