@@ -498,7 +498,7 @@ Wherever a permission request would show as a card, the worker starts pi with an
 - A change of the chat's mode between Full and the others starts pi anew with the next message, in the same conversation. When it changes to one that asks before pi has the message, because pi is still starting, say, that message fails and says so.
 - **If you saved `~/.pi/agent/extensions/iii-approval.ts`** from an earlier version of this page, delete it: with both, each call asks twice.
 
-**The card.** Its header is "Permission". Its question names the tool, then the input's `command` when it has one, else its `path`, else the whole input as JSON, for example "Allow bash? npm test". Its options are Allow and Deny. Allow runs the call. Deny, dismissing the card, or stopping the turn blocks the call, and pi tells the model the person did not allow it. Calls to pi's own `read`, `grep`, `find`, `ls` and `tool_search` run with no card; a tool that an extension brings under one of these names asks. To check it, send "Run `echo gate-check` with bash." in a pi chat: a card should open.
+**The card.** Its header is "Permission". Its question names the tool, then the input's `command` when it has one, else its `path`, else the whole input as JSON, for example "Allow bash? npm test". Its options are Allow and Deny. Allow runs the call. Deny, dismissing the card, or stopping the turn blocks the call, and pi tells the model that it was not allowed. Calls to pi's own `read`, `grep`, `find`, `ls` and `tool_search` run with no card; a tool that an extension brings under one of these names asks. To check it, send "Run `echo gate-check` with bash." in a pi chat: a card should open.
 
 Limits:
 

@@ -31,7 +31,7 @@ export default function (pi: any) {
     if (choice !== "Allow") {
       return {
         block: true,
-        reason: `The person did not allow this ${event.toolName} call. Do not retry it unless the person asks.`,
+        reason: `This ${event.toolName} call was not allowed. Do not retry it unless the person asks.`,
       };
     }
   });
