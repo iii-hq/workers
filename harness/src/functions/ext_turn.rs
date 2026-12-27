@@ -509,7 +509,7 @@ async fn not_held(deps: &Deps, target: &ForeignTarget) -> String {
 
 /// Refuses what would start a turn, or join one, that nothing holds to
 /// `limits`.
-async fn refuse_unheld(
+pub(crate) async fn refuse_unheld(
     deps: &Deps,
     target: &ForeignTarget,
     limits: Option<&FunctionPolicy>,

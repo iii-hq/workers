@@ -9,7 +9,7 @@
  */
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 
-export { errorMessage as errText }
+export { errorCode, errorMessage as errText }
 
 /**
  * Whether a rejected `iii.call` says the function is not registered at

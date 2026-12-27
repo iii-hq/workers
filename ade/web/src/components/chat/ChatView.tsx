@@ -141,7 +141,7 @@ import {
 } from '@/lib/conversation-provider'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { syncEditorWorkspace } from '@/lib/editor-sync'
-import { errText } from '@/lib/errors'
+import { errorCode, errText } from '@/lib/errors'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import { expandFileMentions, parseFileMentions } from '@/lib/file-mentions'
 import { ChatFileNavigation, openChatFile } from '@/lib/file-navigation'
@@ -1834,7 +1834,12 @@ export function ChatView({
       if (!sendQueued) return
       const conversationId = conversation.id
       setSendingNow((current) => new Set(current).add(id))
-      const sent = await sendQueued(conversationId, id).catch(() => null)
+      let refused: string | null = null
+      const sent = await sendQueued(conversationId, id).catch((error) => {
+        // A chat whose limits the agent can't be held to: the harness says why.
+        if (errorCode(error) === 'limits_not_held') refused = errText(error)
+        return null
+      })
       setSendingNow((current) => {
         const next = new Set(current)
         next.delete(id)
@@ -1848,7 +1853,7 @@ export function ChatView({
             .filter((rowId) => rowId !== id),
         ])
       }
-      const notice = sentNowNotice(sent)
+      const notice = refused ?? sentNowNotice(sent)
       if (notice) {
         onAppendMessage(conversationId, makeSystemNotice(notice, 'warn'))
       }

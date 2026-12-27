@@ -2047,7 +2047,6 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         retry: false,
         steer: false,
         limits_came_late: false,
-        limits_came_late: false,
         said: false,
         account: None,
         skip_permissions: None,

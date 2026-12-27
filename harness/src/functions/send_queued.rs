@@ -136,6 +136,12 @@ async fn into_running(
         && row.voice.is_none()
         && !ext_turn::is_own_workers(&row);
     if takes {
+        // As for a send that joins the turn: never to an agent that nothing holds to the
+        // conversation's limits any more. The message waits on as it did.
+        let (route, _) = super::harnesses::resolve_route(deps, None, Some(session_id)).await?;
+        if let super::harnesses::Route::Foreign(target) = route {
+            ext_turn::refuse_unheld(deps, &target, record.limits.as_ref()).await?;
+        }
         // Noted before the worker gets it. Whatever cuts this short, the message is not
         // sent again by itself.
         let unconfirmed = QueuedMessage {
