@@ -409,14 +409,9 @@ See `architecture/reactive-observers.md` for the full payload.
 
 ## Hooks (policy siblings only)
 
-The harness hosts synchronous, in-path hook functions (`harness::hooks::list` names each with what an
-observer may answer):
-`harness::hook::on-pre-turn`, `harness::hook::on-pre-generate`,
-`harness::hook::on-post-generate`, `harness::hook::on-pre-call`,
-`harness::hook::on-post-call`, `harness::hook::on-post-call-batch`,
-`harness::hook::on-pre-subagent`, `harness::hook::on-pre-task-create`,
-`harness::hook::on-pre-task-complete`, `harness::hook::on-post-turn`, and
-`harness::hook::on-pre-compact`. A sibling
+The harness hosts synchronous, in-path hook functions, `harness::hook::on-*`;
+`harness::hooks::list` (internal, but may be called by id) names each in the order
+a turn reaches them, with what an observer may answer. A sibling
 observes one with args `{ functions?, sessions?, priority?, timeout_ms?,
 on_error?, inject_prompt?, ... }`; at each point the harness calls the function
 and its observers' targets run in `priority` order in the turn's critical path,
