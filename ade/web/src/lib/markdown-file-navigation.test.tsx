@@ -446,4 +446,36 @@ describe('chat file navigation', () => {
     expectFile('/new/b.ts')
     expect(opened).toHaveBeenCalledTimes(1)
   })
+
+  it('opens a whole path with a line from running text', async () => {
+    const file = '/home/ada/work/greet.txt'
+    await render(
+      <ChatFileNavigation workingDir="/repo" enabled>
+        <Markdown>{`- The greeting has no name — ${file}:1-1\n  It says only "hi".`}</Markdown>
+      </ChatFileNavigation>,
+    )
+    const button = container.querySelector('button')
+    expect(button?.textContent).toBe('greet.txt:1')
+    expect(button?.title).toContain(`${file}:1 `)
+    expect(container.textContent).toContain(
+      'The greeting has no name — greet.txt:1',
+    )
+    await click()
+    expectFile(file, 1, 1)
+  })
+  it('leaves such a path as written where no chat can open it, and in code', async () => {
+    const text = 'See /repo/src/a.ts:12-15 there.'
+    await render(<Markdown>{text}</Markdown>)
+    expect(container.textContent).toBe(text)
+    expect(container.querySelector('a, button')).toBeNull()
+    await render(
+      <ChatFileNavigation workingDir="/repo" enabled>
+        <Markdown>{'```\nat /repo/src/a.ts:12\n```'}</Markdown>
+      </ChatFileNavigation>,
+    )
+    expect(container.querySelector('pre')?.textContent).toContain(
+      '/repo/src/a.ts:12',
+    )
+    expect(container.querySelector('[title^="open /repo"]')).toBeNull()
+  })
 })

@@ -55,6 +55,7 @@ import {
 } from '@/lib/markdown-file-link'
 import { findMentions } from '@/lib/mentions/token'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import { findProsePaths, shortPathLabel } from '@/lib/prose-paths'
 import { remotePictureHost } from '@/lib/remote-picture'
 import { SKILL_PREFIX, SKILL_TOKEN_SOURCE } from '@/lib/slash-commands'
 import {
@@ -84,7 +85,8 @@ const MENTION_RE = new RegExp(
 )
 
 /* Inline rehype plugin: walks the hast tree and splits any `text` node that
- contains `@fn(<id>)`, `#file(<path>)` or `/skill:<id>` into a mix of
+ contains `@fn(<id>)`, `#file(<path>)`, `/skill:<id>` or a whole path with a
+ line into a mix of
  leftover text + a marker `span` element carrying the mention payload. The
  actual pill rendering happens in the `span` component override below.
  Code / pre subtrees stay verbatim; anchors are skipped to avoid nesting
@@ -199,8 +201,27 @@ function workerMentionSpans(value: string): MentionSpan[] {
   }))
 }
 
+/* A file named by its whole path and a line. The text stays inside, so where
+ no chat can open it, it reads as it was written. */
+function prosePathSpans(value: string): MentionSpan[] {
+  return findProsePaths(value).map(({ index, text }) => ({
+    index,
+    length: text.length,
+    element: {
+      type: 'element',
+      tagName: 'span',
+      properties: { className: ['prose-path'] },
+      children: [{ type: 'text', value: text }],
+    },
+  }))
+}
+
 function splitMention(value: string): Array<Text | Element> {
-  const spans = [...builtinMentionSpans(value), ...workerMentionSpans(value)]
+  const spans = [
+    ...builtinMentionSpans(value),
+    ...workerMentionSpans(value),
+    ...prosePathSpans(value),
+  ]
   if (spans.length === 0) return []
   spans.sort((a, b) => a.index - b.index)
   const out: Array<Text | Element> = []
@@ -546,6 +567,18 @@ function InlineCode({
     <code className={cn(INLINE_CODE_CLASS, className)} {...rest}>
       {children}
     </code>
+  )
+}
+
+/** A path with a line in running text: its short name, opening the file. */
+function ProsePathLink({ text }: { text: string }) {
+  const openFile = useOpenMessageFile()
+  const ref = findProsePaths(text)[0]?.ref
+  if (!openFile || !ref) return text
+  return (
+    <FileReferenceButton reference={ref} look="link" title={openFileTitle(ref)}>
+      {shortPathLabel(ref)}
+    </FileReferenceButton>
   )
 }
 
@@ -919,6 +952,7 @@ const components: Components = {
     if (
       classes.includes('fn-mention') ||
       classes.includes('file-mention') ||
+      classes.includes('prose-path') ||
       classes.includes('skill-mention')
     ) {
       const payload =
@@ -932,6 +966,9 @@ const components: Components = {
       }
       if (classes.includes('skill-mention')) {
         return <SlashCommandPill command={`${SKILL_PREFIX}${payload}`} />
+      }
+      if (classes.includes('prose-path')) {
+        return <ProsePathLink text={payload} />
       }
       const ref = parseFileMentionInner(payload)
       return <MarkdownFileMention path={ref.path} range={ref.range} />

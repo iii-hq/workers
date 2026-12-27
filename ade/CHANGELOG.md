@@ -4,6 +4,9 @@
 
 ### Changed
 
+- **A whole path with a line opens from running text.** Reviews and compilers write
+  `/repo/src/greet.ts:12-15` without backticks. A reply now shows it as `greet.ts:12-15`, with the
+  whole path on hover, and a click opens the file at that line.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
