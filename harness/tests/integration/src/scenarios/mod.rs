@@ -40,6 +40,8 @@ mod observer_after_spawn_silences_report;
 mod observer_expiry_notice;
 mod oversized_function_result;
 mod post_call_batch_appends_message;
+mod post_model_switch_hears_of_switch;
+mod pre_model_switch_denies_send;
 mod pre_subagent_appends_task;
 mod pre_subagent_denies_spawn;
 mod provider_family_errors;
@@ -115,6 +117,8 @@ pub fn all() -> Vec<ScenarioFixture> {
         multi_turn_traces::scenario(),
         oversized_function_result::scenario(),
         post_call_batch_appends_message::scenario(),
+        post_model_switch_hears_of_switch::scenario(),
+        pre_model_switch_denies_send::scenario(),
         pre_subagent_appends_task::scenario(),
         pre_subagent_denies_spawn::scenario(),
         call_argument_reconciliation::scenario(),
@@ -157,7 +161,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 67);
+        assert_eq!(fixtures.len(), 69);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {
