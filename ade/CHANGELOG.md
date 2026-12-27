@@ -20,6 +20,11 @@
 
 ### Added
 
+- **A marked part of a chat is copied as Markdown.** Links keep their address, lists their numbers,
+  code its fence, and tables, mentions and pictures what they mean; a mail or a document gets clean
+  HTML. Words marked inside one line stay just those words, and lines inside one code block just those
+  lines. Across several messages the names, times and buttons stay out. The bar over marked text
+  copies the same.
 - **A table in a reply can be copied.** Point at it (or reach it with the keyboard; on a touch screen
   the button is always there) and a button under its last column copies it as Markdown, CSV or HTML,
   or as aligned text for chat apps. Markdown and HTML keep links, bold and code; CSV and the aligned

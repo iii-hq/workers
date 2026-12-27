@@ -1,4 +1,9 @@
-import { escapeHtml, inlineMarkdown, plainText } from '@/lib/markdown-copy'
+import {
+  codeFence,
+  escapeHtml,
+  inlineMarkdown,
+  plainText,
+} from '@/lib/markdown-copy'
 import { cleanHtml } from '@/lib/markdown-html'
 
 /*
@@ -10,7 +15,7 @@ import { cleanHtml } from '@/lib/markdown-html'
 const rowsOf = (table: HTMLTableElement): HTMLTableCellElement[][] =>
   [...table.rows].map((row) => [...row.cells])
 
-function alignOf(cell: HTMLTableCellElement | undefined): string {
+export function alignOf(cell: HTMLTableCellElement | undefined): string {
   const align = cell?.style.textAlign || cell?.getAttribute('align') || ''
   return /^(?:left|center|right)$/.test(align) ? align : ''
 }
@@ -25,7 +30,11 @@ export function tableToMarkdown(table: HTMLTableElement): string {
   const line = (cells: string[]) => `| ${cells.join(' | ')} |`
   const [header = [], ...body] = rowsOf(table)
   const content = (cells: HTMLTableCellElement[]) =>
-    line(cells.map((cell) => inlineMarkdown(cell, { inCell: true }).trim()))
+    line(
+      cells.map((cell) =>
+        inlineMarkdown(cell.childNodes, { inCell: true }).trim(),
+      ),
+    )
   return [
     content(header),
     line(header.map((cell) => SEPARATORS[alignOf(cell)] ?? '---')),
@@ -144,13 +153,8 @@ export function tableToChatText(table: HTMLTableElement): {
     widths.map((width) => '-'.repeat(width)).join('  '),
     ...body.map(line),
   ].join('\n')
-  const longest = Math.max(
-    2,
-    ...(aligned.match(/`+/g) ?? []).map((run) => run.length),
-  )
-  const fence = '`'.repeat(longest + 1)
   return {
-    text: `${fence}\n${aligned}\n${fence}`,
+    text: codeFence(aligned),
     html: `<pre>${escapeHtml(aligned)}</pre>`,
   }
 }

@@ -64,6 +64,7 @@ import {
   assistantCopyText,
   functionCallsByAssistant,
 } from '@/lib/function-call-copy'
+import { copyMarkedMarkdown } from '@/lib/markdown-selection'
 import {
   entryIdOfMessage,
   notificationBindingId,
@@ -1881,6 +1882,7 @@ export function MessageList({
           listPad,
         )}
         onScroll={handleScroll}
+        onCopy={copyMarkedMarkdown}
         onClickCapture={pinInteractedRow}
         onFocusCapture={pinInteractedRow}
         onClick={(event) => {

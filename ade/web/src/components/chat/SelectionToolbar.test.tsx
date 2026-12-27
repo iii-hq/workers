@@ -95,4 +95,41 @@ describe('SelectionToolbar', () => {
     fire(document, 'selectionchange')
     expect(toolbar()).not.toBeNull()
   })
+
+  it('copies Markdown for a marked reply, and the plain words of anything else', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    const write = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { write, writeText },
+    })
+    const made = vi.fn()
+    vi.stubGlobal(
+      'ClipboardItem',
+      class {
+        constructor(data: Record<string, Blob>) {
+          made(Object.keys(data))
+        }
+      },
+    )
+    const press = () =>
+      act(async () =>
+        [...document.querySelectorAll('button')]
+          .find((b) => /^Cop/.test(b.textContent ?? ''))
+          ?.click(),
+      )
+    const text = container.querySelector('p') as HTMLElement
+    fire(document, 'selectionchange')
+    await press()
+    expect(writeText).toHaveBeenCalledWith('views')
+
+    text.innerHTML = '<span data-markdown="">see <strong>views</strong></span>'
+    document
+      .getSelection()
+      ?.selectAllChildren(text.firstElementChild as Element)
+    await press()
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(made).toHaveBeenCalledWith(['text/html', 'text/plain'])
+    Reflect.deleteProperty(navigator, 'clipboard')
+  })
 })

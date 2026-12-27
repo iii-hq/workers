@@ -1,11 +1,13 @@
 /**
- * Reads rendered Markdown back from the page, as Markdown or as plain words.
- * Adapted from T3 Code's `markdownClipboard.ts` (see ade/NOTICE), cut down to
- * the inline content a table cell can hold.
+ * Reads what a line of rendered Markdown holds back from the page, as Markdown
+ * or as plain words. Adapted from T3 Code's `markdownClipboard.ts` (see
+ * ade/NOTICE). Tables are in `table-copy.ts`, a marked part of a chat in
+ * `markdown-selection.ts`.
  *
  * What the renderer draws in place of its Markdown says so in the page:
- * - `data-markdown-copy`: the Markdown a pill or a picture's chip stands for,
- *   with `data-copy-text` for its words where they are not what is shown
+ * - `data-markdown-copy`: the Markdown a pill, a picture's chip or a diagram
+ *   stands for, with `data-copy-text` for its words where they are not what
+ *   is shown
  * - `data-markdown-href`: the address of a link drawn as a button; empty on a
  *   control the reply never wrote as a link (inline code naming a file)
  */
@@ -17,9 +19,9 @@ interface Place {
   inLink?: boolean
 }
 
-/** Drawn around the content, never part of it. */
+/** Drawn around the content, never part of it; also a footnote's way back. */
 export const CHROME =
-  'svg, [aria-hidden="true"], [role="alert"], .select-none, .sr-only, button:not([data-markdown-href])'
+  'svg, [aria-hidden="true"], [role="alert"], .select-none, .sr-only, button:not([data-markdown-href]), a[href^="#user-content-fnref-"]'
 
 const EMPHASIS: Record<string, string> = { STRONG: '**', EM: '*', DEL: '~~' }
 
@@ -73,12 +75,17 @@ const destination = (href: string): string =>
 export const pictureMarkdown = (alt: string, src: string): string =>
   `![${escapeProse(alt, true)}](${destination(src)})`
 
+const longestBackticks = (code: string): number =>
+  Math.max(0, ...(code.match(/`+/g) ?? []).map((run) => run.length))
+
+/** A code block whose fence is longer than any inside it. */
+export function codeFence(code: string, language = ''): string {
+  const fence = '`'.repeat(Math.max(3, longestBackticks(code) + 1))
+  return `${fence}${language}\n${code}\n${fence}`
+}
+
 function wrapInlineCode(code: string): string {
-  const longest = Math.max(
-    0,
-    ...(code.match(/`+/g) ?? []).map((run) => run.length),
-  )
-  const fence = '`'.repeat(longest + 1)
+  const fence = '`'.repeat(longestBackticks(code) + 1)
   // CommonMark strips one edge space from code that has both.
   const spaced = /^ .*[^ ].* $/.test(code)
   const pad = spaced || code.startsWith('`') || code.endsWith('`') ? ' ' : ''
@@ -134,7 +141,7 @@ function linkMarkdown(link: Element, place: Place): string {
   const note = footnoteName(link)
   if (note) return `[^${note}]`
   const href = linkAddress(link)
-  const label = inlineMarkdown(link, { ...place, inLink: true })
+  const label = inlineMarkdown(link.childNodes, { ...place, inLink: true })
   if (!href || !label) return label
   const shown = label.replace(ESCAPED, '$1')
   if (linksBare(link, shown, href)) return shown
@@ -142,7 +149,11 @@ function linkMarkdown(link: Element, place: Place): string {
 }
 
 function nodeMarkdown(node: Node, place: Place): string {
-  if (isLineBreak(node)) return place.inCell ? '<br>' : '\n'
+  if (node.nodeName === 'BR' && !place.inCell) {
+    // Two spaces make the break; the text after it brings the line's end.
+    return node.nextSibling?.nodeValue?.startsWith('\n') ? '  ' : '  \n'
+  }
+  if (isLineBreak(node)) return '<br>'
   if (node.nodeType === Node.TEXT_NODE) {
     const around = node.parentNode?.textContent ?? undefined
     return escapePipes(
@@ -169,16 +180,22 @@ function nodeMarkdown(node: Node, place: Place): string {
     case 'BUTTON':
       return linkMarkdown(node, place)
   }
-  const content = inlineMarkdown(node, place)
-  const marker = content && (EMPHASIS[node.tagName] ?? '')
-  return `${marker}${content}${marker}`
+  const content = inlineMarkdown(node.childNodes, place)
+  const marker = EMPHASIS[node.tagName]
+  const words = content.trim()
+  if (!marker || !words) return content
+  // A space inside the markers, left by a cut, would end the emphasis.
+  return content.replace(words, () => `${marker}${words}${marker}`)
 }
 
-/** The Markdown of what an element holds. */
-export function inlineMarkdown(element: Node, place: Place = {}): string {
+/** The Markdown of a line's nodes. */
+export function inlineMarkdown(
+  nodes: Iterable<Node>,
+  place: Place = {},
+): string {
   let out = ''
-  for (const child of element.childNodes) {
-    const next = nodeMarkdown(child, place)
+  for (const node of nodes) {
+    const next = nodeMarkdown(node, place)
     // "!" right before a link would turn it into a picture.
     if (next.startsWith('[') && /(?:^|[^\\])(?:\\\\)*!$/.test(out)) {
       out = `${out.slice(0, -1)}\\!`

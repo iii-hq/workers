@@ -78,7 +78,7 @@ import {
   sideChatsMadeHere,
   withSideChatQuote,
 } from '@/lib/chat-aside'
-import { copyTextToClipboard } from '@/lib/clipboard'
+import { copyHtmlToClipboard, copyTextToClipboard } from '@/lib/clipboard'
 import { composerForSession, insertIntoComposer } from '@/lib/composer-insert'
 import {
   allGroupsFolded,
@@ -91,6 +91,7 @@ import { useConversationsCtx } from '@/lib/conversations-context'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { bindingMatchesEvent } from '@/lib/keybindings/bindings'
+import { markedMarkdown } from '@/lib/markdown-selection'
 import {
   deleteSession,
   setSessionDraft,
@@ -1834,7 +1835,12 @@ export function SelectionToolbar({
         variant="quiet"
         size="sm"
         onClick={() => {
-          void copyTextToClipboard(quote.text).then((ok) => {
+          const marked = markedMarkdown(window.getSelection())
+          void (
+            marked
+              ? copyHtmlToClipboard(marked.html, marked.text)
+              : copyTextToClipboard(quote.text)
+          ).then((ok) => {
             if (ok) setCopied(true)
           })
         }}
