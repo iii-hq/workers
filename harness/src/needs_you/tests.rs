@@ -409,6 +409,12 @@ fn a_new_call_with_the_id_of_a_resolved_one_is_shown() {
     index.approval_resolved(&id, 1_000);
     assert_eq!(index.approval_created(again(), 1_002).len(), 1);
 
+    // The first one's event comes after the second one's.
+    let index = NeedsYou::starting_at(0);
+    assert_eq!(index.approval_created(again(), 1_002).len(), 1);
+    assert_eq!(index.approval_resolved(&id, 1_000), []);
+    assert_eq!(ids(&index), [id.clone()]);
+
     // Its event was lost, and the gate lists it.
     let index = NeedsYou::starting_at(0);
     index.approval_resolved(&id, 1_000);

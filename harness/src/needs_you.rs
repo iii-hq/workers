@@ -790,14 +790,22 @@ impl NeedsYou {
         apply_locked(&mut index, &id, Some(item))
     }
 
-    /// A live `on-pending-resolved`: clear the item, and remember it.
-    pub(crate) fn approval_resolved(&self, id: &str, now_ms: i64) -> Vec<NeedsYouEvent> {
+    /// A live `on-pending-resolved` of a call resolved at `resolved_at`: clear the item, and
+    /// remember it. One held after that has the id again, and stays.
+    pub(crate) fn approval_resolved(&self, id: &str, resolved_at: i64) -> Vec<NeedsYouEvent> {
         let mut index = self.index();
         index.generation += 1;
         let generation = index.generation;
+        index.forget_resolved(resolved_at);
+        index.resolved.insert(id.to_owned(), resolved_at);
+        if index
+            .items
+            .get(id)
+            .is_some_and(|item| item.since_ms > resolved_at)
+        {
+            return Vec::new();
+        }
         index.touched.insert(id.to_owned(), generation);
-        index.forget_resolved(now_ms);
-        index.resolved.insert(id.to_owned(), now_ms);
         apply_locked(&mut index, id, None)
     }
 
