@@ -64,7 +64,7 @@ const messagesOf = (row: FlatTimelineRow): Message[] => {
  * Claude Code (`e_idem_cc_wake_…`), a click on an A2UI surface. `harness::send`
  * names its message by the sender's key, the queue, or not at all, and so does a
  * fork every copy. One too few hides an answer. One too many, as in a fork,
- * leaves the work above it without a line.
+ * gives the work above it a line of its own.
  */
 const isSentNotice = (message: Message) =>
   message.role === 'system' &&
@@ -296,8 +296,8 @@ function readTurn(turn: Turn, chatTellsSteps: boolean): TurnFacts {
 
   const kept = new Set<Message>()
   const end = closing[0] ?? messages.length
-  // Stopped before it came to an answer: its last words stand in for one.
-  if (stopped && closing.length === 0 && answer) kept.add(answer)
+  // It came to no answer: its last words stand in for one.
+  if (closing.length === 0 && answer) kept.add(answer)
   for (const reply of earlierAnswers(messages, end)) kept.add(reply)
   let next: Message | undefined
   for (let index = messages.length - 1; index >= 0; index--) {
@@ -364,7 +364,7 @@ function isStep(message: Message): boolean {
 
 function foldsOf(
   turn: Turn,
-  { messages, end, answer, stopped, kept }: TurnFacts,
+  { messages, end, answer, wasClosed, stopped, kept }: TurnFacts,
   keepsInSight: (call: FunctionCallMessage) => boolean,
 ): Fold[] {
   const lastCompaction = messages.filter(isCompaction).at(-1)
@@ -383,7 +383,7 @@ function foldsOf(
   const [first] = turn
   const id =
     first.turn ?? first.opener?.id ?? answer?.id ?? messages[0]?.id ?? ''
-  const over = stopped ? messages.filter(isAgents).at(-1) : answer
+  const over = stopped || !wasClosed ? messages.filter(isAgents).at(-1) : answer
   const folds: Fold[] = []
   let index = 0
   turn.forEach((part, partIndex) => {
@@ -409,11 +409,12 @@ function foldsOf(
     const time = timeBetween(part.opener, partEnd)
     // Not "You stopped": another chat or a limit can do it as well.
     const did = partIndex > 0 ? 'Continued' : stopped ? 'Stopped' : 'Worked'
+    const soFar = did === 'Worked' && !wasClosed ? ' so far' : ''
     folds.push({
       key: partIndex === 0 ? `turn:${id}` : `turn:${id}:${part.opener?.id}`,
       label: !time
-        ? did
-        : `${did} ${did === 'Stopped' ? 'after' : 'for'} ${time}`,
+        ? did + soFar
+        : `${did} ${did === 'Stopped' ? 'after' : 'for'} ${time}${soFar}`,
       anchor: part.rows[0].key,
       hidden,
     })
@@ -489,6 +490,7 @@ const NO_FOLDS: readonly Fold[] = []
  * it: the chat rests a moment before the last rows arrive, and also while a
  * turn waits for an approval or a sub-agent. A turn that failed has none, and
  * neither has the last one when it was stopped: there is something to look at.
+ * What a message cut off in the middle of its work folds with the next answer.
  *
  * A list asks on every word of a reply, so it has its own of these: a turn whose
  * messages are the same is not read again, and the folds are the same array
@@ -516,6 +518,7 @@ export function createTurnFolds() {
     // Right after a message is sent nothing says yet whether it starts a turn
     // or lands in the running one: until then the one above may be at work.
     let atWork = !idle
+    let answeredBelow = false
     for (let index = turns.length - 1; index >= 0; index--) {
       const turn = turns[index]
       const [{ turn: name, opener, rows: own }] = turn
@@ -533,11 +536,14 @@ export function createTurnFolds() {
           // `/compact` keeps the chat busy and the turn above it as it was.
           (idle || facts.messages.slice(facts.end).some(isCommand))
         : facts.stopped ||
-          // Without closing words a message came into the middle of its work,
-          // and all of it is above that one. With them it may go on under the
-          // message, unless it had come to rest before, or was over when the
-          // list first saw it.
-          (facts.wasClosed && (!atWork || before?.over !== false))
+          // With closing words it may go on under the message, unless it had
+          // come to rest before, or was over when the list first saw it.
+          // Without them a message came into the middle of its work: it folds
+          // when a newer answer is below. Folded once, it stays so.
+          (facts.wasClosed
+            ? !atWork || before?.over !== false
+            : answeredBelow ||
+              (before?.over === true && !before.facts.wasClosed))
       if (facts.messages.some(isAgents)) atWork = false
       const entry: KnownTurn = {
         turn,
@@ -546,7 +552,9 @@ export function createTurnFolds() {
         folds: same && askedWith === keepsInSight ? before.folds : undefined,
       }
       next.set(id, entry)
-      if (!over || facts.stays || !(facts.answer || facts.stopped)) continue
+      if (!over || facts.stays) continue
+      if (!facts.stopped && !facts.messages.some(isAgents)) continue
+      if (facts.wasClosed) answeredBelow = true
       entry.folds ??= foldsOf(turn, facts, keepsInSight)
       found.push(entry.folds)
     }
