@@ -588,13 +588,14 @@ async fn notify_target(deps: &Deps, binding: &Binding, event: &Value) -> Result<
     let message = AgentMessage::user_text(notification_text(binding, event));
     let entry_id = fire_entry_id(&binding.id, binding.fires);
     let child_report = crate::child_report::read_origin_report(deps, binding).await;
-    crate::functions::send::inject(
+    // Boxed: a send is a deep future inside a delivery's.
+    Box::pin(crate::functions::send::inject(
         deps,
         &session_id,
         message,
         Some(&entry_id),
         Some(&notification_origin(binding, child_report)),
-    )
+    ))
     .await
     .map(|_| ())
     .map_err(|e| e.to_string())
@@ -652,6 +653,25 @@ async fn call_target(
             Ok(turn) => turn,
             Err(e) => return (payload, Err(e.to_string())),
         };
+    let now = match &turn {
+        Some(record) => Ok(record.options.functions.clone()),
+        // Never run, or run by another harness.
+        None => crate::limits::by_now(deps, binding).await,
+    };
+    // A starting scaffold runs compose::add inside the ide, which nobody asks
+    // about there.
+    let starts = crate::call::scaffold_starts(target, &payload);
+    let also = starts.then_some(crate::functions::observe::COMPOSE_ADD_ID);
+    let runs = now.and_then(|now| {
+        for function in std::iter::once(target).chain(also) {
+            crate::limits::still_runs(now.as_ref(), function, &payload)?;
+        }
+        Ok(now.is_some_and(|now| now.asks()))
+    });
+    let limited = match runs {
+        Ok(limited) => limited,
+        Err(e) => return (payload, Err(e)),
+    };
     let grants = if turn.is_some() {
         match crate::filesystem_grants::roots(
             &deps.iii,
@@ -684,18 +704,19 @@ async fn call_target(
         target,
         &binding.owner.session_id,
         &payload,
+        limited,
     )
     .await
     {
         return (payload, Err(e));
     }
-    // A starting scaffold runs compose::add inside the ide, unseen by approval.
-    if crate::call::scaffold_starts(target, &payload)
+    if starts
         && let Err(e) = crate::functions::observe::approval_allows_unattended(
             deps,
             crate::functions::observe::COMPOSE_ADD_ID,
             &binding.owner.session_id,
             &serde_json::json!({}),
+            limited,
         )
         .await
     {
@@ -1150,6 +1171,35 @@ fn skip_record_entry_id(binding_id: &str, gate: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Prevents: a worker added unasked, by an observer's scaffold, in a
+    // conversation that would have the person asked about compose::add.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_scaffold_that_starts_a_worker_is_judged_as_adding_it_too() {
+        use crate::side_chat::tests::{Fake, MAIN, main_record};
+        let scaffold = crate::clients::engine::SCAFFOLD_WORKER;
+        let fake = Fake::with_conversation().await;
+        for (allow, start, runs) in [
+            (vec![scaffold], true, false),
+            (vec![scaffold], false, true),
+            (vec![scaffold, "compose::add"], true, true),
+        ] {
+            let policy = json!({ "allow": allow, "ask": ["*"] });
+            let mut record = main_record();
+            record.options.functions = serde_json::from_value(policy.clone()).unwrap();
+            fake.put_turn(&record).await;
+            let binding = serde_json::from_value(json!({
+                "id": "b_1", "created_at": 0, "capability": policy,
+                "owner": { "session_id": MAIN }, "target": { "function_id": scaffold },
+            }))
+            .unwrap();
+            let payload = json!({ "name": "stock", "start": start });
+            let before = fake.calls_to(scaffold).len();
+            let (_, outcome) = call_target(&fake.deps, &binding, scaffold, payload).await;
+            let ran = fake.calls_to(scaffold).len() > before;
+            assert_eq!(ran, runs, "{allow:?} {start}: {outcome:?}");
+        }
+    }
 
     #[test]
     fn injection_creates_missing_objects_along_the_pointer() {
@@ -1719,6 +1769,7 @@ mod tests {
             allow: vec!["run::*".into(), "state::get".into()],
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         });
         assert!(call_allowed(&b, "run::record").is_ok());
         assert!(call_allowed(&b, "state::get").is_ok());
@@ -1747,6 +1798,7 @@ mod tests {
             allow: vec!["workflow::*".into()],
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         });
         let err = call_allowed(&b, "workflow::start").unwrap_err();
         assert!(err.contains("skips the pre-call hook"), "got: {err}");

@@ -49,6 +49,19 @@
         "description": "The conversation's harness (`claude-code`).",
         "type": "string"
       },
+      "instructions": {
+        "default": null,
+        "description": "What the conversation's client tells the agent about it, for the system prompt; on every turn of it.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "limited": {
+        "default": false,
+        "description": "The conversation has limits: the harness judges each iii call of its agent (`harness::limits::check`), on every turn of it (`limited.rs`).",
+        "type": "boolean"
+      },
       "message": {
         "default": null,
         "description": "The person's message (the transcript's user message); absent on a retry."
@@ -67,6 +80,11 @@
           "string",
           "null"
         ]
+      },
+      "person": {
+        "default": false,
+        "description": "A person wrote `message`; said in a conversation with limits alone, where any other one is no command of Claude Code's and answers no card.",
+        "type": "boolean"
       },
       "provider": {
         "default": null,
@@ -116,6 +134,13 @@
     "properties": {
       "accepted": {
         "type": "boolean"
+      },
+      "reason": {
+        "description": "Why it was not taken, as the person reads it.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [

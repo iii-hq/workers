@@ -467,6 +467,13 @@ pub struct Capabilities {
     /// conversation may (`claude-code::permissions::check`, chat-harnesses
     /// H34, H38).
     pub side_chats: bool,
+    /// Claude Code is told a turn's `instructions` (chat-harnesses Part 9,
+    /// H47).
+    pub instructions: bool,
+    /// The iii functions of a conversation with limits (`limited: true` in
+    /// its turns) are held to them: `harness::limits::check` judges each
+    /// shell command that calls one (chat-harnesses Part 9, H53).
+    pub limits: bool,
 }
 
 /// One Chat turn, as the harness hands it over.
@@ -506,12 +513,27 @@ pub struct TurnRequest {
     /// person answers its cards (`delegated.rs`).
     #[serde(default)]
     pub parent_session_id: Option<String>,
+    /// What the conversation's client tells the agent about it, for the
+    /// system prompt; on every turn of it.
+    #[serde(default)]
+    pub instructions: Option<String>,
+    /// The conversation has limits: the harness judges each iii call of its
+    /// agent (`harness::limits::check`), on every turn of it (`limited.rs`).
+    #[serde(default)]
+    pub limited: bool,
+    /// A person wrote `message`; said in a conversation with limits alone,
+    /// where any other one is no command of Claude Code's and answers no card.
+    #[serde(default)]
+    pub person: bool,
 }
 
 /// Whether the worker took the turn.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct TurnResponse {
     pub accepted: bool,
+    /// Why it was not taken, as the person reads it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// A message sent while the turn `turn_id` runs.
@@ -526,6 +548,9 @@ pub struct SteerRequest {
     /// The transcript entry the harness appends for `message` once it is
     /// taken.
     pub user_entry_id: String,
+    /// As a turn's.
+    #[serde(default)]
+    pub person: bool,
 }
 
 /// Whether the message went into the turn.
