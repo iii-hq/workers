@@ -302,7 +302,7 @@ describe('the list when things are not as usual', () => {
     for (let i = 0; i < 70; i++) fake.add({ title: `Ticket ${i}`, status: 'todo' })
     fake.hold('board::get')
     const { host } = await start({ fake })
-    await host.select('views', 2)
+    await host.select('views', 3)
     fake.release('board::get')
     await host.settle()
     await host.tick(50)

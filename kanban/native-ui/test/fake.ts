@@ -269,8 +269,7 @@ export class FakeKanban {
 
   /** The `kanban::on-change` call of a write, delivered by the host when one is attached. */
   emit(event: string, t: FakeTicket, at = t.updated_at, comment: Payload | null = null): Promise<void> {
-    if (!this.host || this.deaf) return Promise.resolve()
-    const sent = this.host.emitObserved('kanban::on-change', {
+    return this.post({
       event,
       ticket_id: t.id,
       ticket_key: t.key,
@@ -279,6 +278,26 @@ export class FakeKanban {
       activity: t.activity[t.activity.length - 1] ?? null,
       at,
     })
+  }
+
+  /** An event that names no ticket (`plan.updated`), delivered and drawn. */
+  async announce(event: string): Promise<void> {
+    void this.post({ event, at: new Date().toISOString() })
+    await this.told()
+  }
+
+  /** To the observers that asked for it: events.rs `selects_event`. */
+  private post(payload: Payload): Promise<void> {
+    const { host } = this
+    if (!host || this.deaf) return Promise.resolve()
+    const heard = [...(host.subscriptions?.values() ?? [])].some(({ fn, args }) => {
+      if (fn !== 'kanban::on-change') return false
+      const { events } = (args ?? {}) as { events?: string[] }
+      const asked = ['ticket.progress', 'plan.updated', 'working.updated']
+      return events?.length ? events.includes(payload.event) : !asked.includes(payload.event)
+    })
+    if (host.subscriptions && !heard) return Promise.resolve()
+    const sent = host.emitObserved('kanban::on-change', payload)
     this.sending.push(sent)
     return sent.then(() => {})
   }

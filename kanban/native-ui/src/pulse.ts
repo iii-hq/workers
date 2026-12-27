@@ -8,7 +8,7 @@
 import { batch, createMemo, createRoot, createSignal, IiiError } from '@iii-dev/native-ui'
 import { type AgentsChange, kanban } from './api'
 import { view } from './choices'
-import type { Overview, ProjectRow } from './overview'
+import { type Overview, type ProjectRow, partOf } from './overview'
 import { type When, whenOf } from './progress'
 import { shared } from './read'
 import { filters, OFFLINE, onChange, online, readable, toast } from './state'
@@ -30,7 +30,12 @@ export const subject = (): string | null => {
   return projects.length === 1 ? projects[0] || null : ''
 }
 /** The answer for what is on screen, or undefined until there is one. */
-export const overview = createRoot(() => createMemo((): Overview | undefined => answers().get(subject() ?? '')))
+export const overview = createRoot(() =>
+  createMemo((): Overview | undefined => {
+    const id = subject() ?? ''
+    return answers().get(id) ?? partOf(answers().get(''), id)
+  }),
+)
 /** The days of the answer on screen: the same object until the day or the zone changes. */
 const days = createRoot(() =>
   createMemo<{ of: Overview['offsets']; it: When }>(
@@ -46,6 +51,15 @@ export const when = (): When => days().it
 /** A project of the answer on screen. */
 export const projectRow = (id: string | null | undefined): ProjectRow | undefined =>
   id ? overview()?.projects.find((p) => p.id === id) : undefined
+
+/** The milestone picked on a project's pages; undefined until one is, null for the whole project. */
+const [pick, setPick] = createSignal<{ project: string; id: string | null } | null>(null)
+export const pickedOf = (p: Pick<ProjectRow, 'id' | 'milestones'>): string | null | undefined => {
+  const now = pick()
+  if (now?.project !== p.id) return undefined
+  return now.id === null || p.milestones.some((m) => m.id === now.id) ? now.id : undefined
+}
+export const pickMilestone = (project: string, id: string | null) => setPick({ project, id })
 
 const keep = (key: string, value: Overview) => {
   const next = new Map(answers())
@@ -134,7 +148,7 @@ export interface Trial {
 const [trial, setTrial] = createSignal<Trial | null>(null)
 const [changing, setChanging] = createSignal(false)
 let trying: number | undefined
-let tried = 0
+let attempt = 0
 
 /** The trial for `project`, unless it is of another one. */
 export const trialOf = (project: string): Trial | null => {
@@ -143,8 +157,11 @@ export const trialOf = (project: string): Trial | null => {
 }
 export { changing }
 
+/** The project as it is, or as it would be with the agents tried. */
+export const tried = (p: ProjectRow): ProjectRow => trialOf(p.id)?.answer?.projects[0] ?? p
+
 export function endTrial(): void {
-  tried++
+  attempt++
   clearTimeout(trying)
   setTrial(null)
 }
@@ -161,7 +178,7 @@ export function tryAgents(project: string, agents: number, now: number): void {
     return
   }
   const before = trialOf(project)
-  const mine = ++tried
+  const mine = ++attempt
   setTrial({
     project,
     agents,
@@ -174,7 +191,7 @@ export function tryAgents(project: string, agents: number, now: number): void {
   trying = setTimeout(async () => {
     const say = (said: Partial<Trial>) => {
       const t = trialOf(project)
-      if (mine === tried && t) setTrial({ ...t, ...said })
+      if (mine === attempt && t) setTrial({ ...t, ...said })
     }
     try {
       const [answer, change] = await Promise.all([

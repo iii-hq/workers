@@ -152,6 +152,8 @@ export interface Overview {
   by_day: number[]
   burn: Burn | null
   left_out: { for_you: number; projects: number; working: number }
+  /** Taken from the answer for every project, until the one for this project comes. */
+  partial?: boolean
 }
 
 const NO_COUNTS: Counts = { done: 0, review: 0, doing: 0, todo: 0, total: 0 }
@@ -168,7 +170,7 @@ function countsOf(v: unknown): Counts {
   return { ...parts, total: parts.done + parts.review + parts.doing + parts.todo }
 }
 
-const partOf = (v: unknown): Part | null => PARTS.find((p) => p === v) ?? null
+const stageOf = (v: unknown): Part | null => PARTS.find((p) => p === v) ?? null
 
 const pieceOf = (raw: Raw): Piece | null =>
   typeof raw.id === 'string' && raw.id
@@ -176,7 +178,7 @@ const pieceOf = (raw: Raw): Piece | null =>
         id: raw.id,
         key: str(raw.key),
         title: str(raw.title),
-        stage: partOf(raw.stage) ?? 'todo',
+        stage: stageOf(raw.stage) ?? 'todo',
         ask: raw.ask === true,
         live: raw.live === true,
       }
@@ -251,7 +253,7 @@ function refOf(v: unknown): TicketRef | null {
     key: raw.key,
     title: str(raw.title),
     priority: str(raw.priority),
-    stage: partOf(raw.stage),
+    stage: stageOf(raw.stage),
     status: str(raw.status),
     assignee: strOrNull(raw.assignee),
     criteria: { met: countOf(criteria?.met), total: countOf(criteria?.total) },
@@ -378,5 +380,22 @@ export function overviewOf(v: unknown): Overview | null {
     by_day: arr(done?.by_day).map(countOf),
     burn,
     left_out: { for_you: countOf(left?.for_you), projects: countOf(left?.projects), working: countOf(left?.working) },
+  }
+}
+
+/** What the answer for every project says of one of them: there at once, while its own is read. */
+export function partOf(o: Overview | undefined, id: string): Overview | undefined {
+  const row = o?.projects.find((p) => p.id === id)
+  if (!o || !row) return undefined
+  const its = (x: { project_id: string | null }) => x.project_id === id
+  return {
+    ...o,
+    projects: [row],
+    for_you: o.for_you.filter(its),
+    working: o.working.filter(its),
+    recent: o.recent.filter(its),
+    burn: null,
+    left_out: { for_you: 0, projects: 0, working: 0 },
+    partial: true,
   }
 }

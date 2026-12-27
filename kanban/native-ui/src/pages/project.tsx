@@ -16,6 +16,7 @@ import {
   Sentence,
   type SentencePart,
   Show,
+  Spinner,
   Text,
   Tiles,
   type TilesLayout,
@@ -24,7 +25,19 @@ import { letMoreWork } from '../actions'
 import type { Overview, ProjectRow } from '../overview'
 import { Landing, Legend, MilestoneCard, nameOfPerson, ProjectRing, Since, Title } from '../pieces'
 import { curveOf, didWords, endWords, hueOfProject, needWords, offWords, paceWords } from '../progress'
-import { changing, endTrial, overview, projectRow, subject, trialOf, tryAgents, when } from '../pulse'
+import {
+  changing,
+  endTrial,
+  overview,
+  pickedOf,
+  pickMilestone,
+  projectRow,
+  subject,
+  trialOf,
+  tried,
+  tryAgents,
+  when,
+} from '../pulse'
 import { online } from '../state'
 import { EDGE, isWide } from '../ui'
 import { NeedCard, needsInOrder, openNews, WorkingNow } from './pulse'
@@ -58,12 +71,13 @@ export function ProjectPulse() {
   const p = createMemo(() => projectRow(subject()) as ProjectRow)
   const o = () => overview() as Overview
   const hue = () => hueOfProject(p())
-  const [picked, setPicked] = createSignal<string | null>(null)
+  const picked = () => pickedOf(p()) ?? null
+  const setPicked = (id: string | null) => pickMilestone(p().id, id)
   const ids = createMemo(() => p()?.milestones.map((m) => m.id) ?? [], [], {
     equals: (a, b) => a.length === b.length && a.every((id, i) => id === b[i]),
   })
   const names = () => (ids().length ? ids() : ['none'])
-  const of = (id: string) => p()?.milestones.find((m) => m.id === id)
+  const of = (id: string) => p() && tried(p()).milestones.find((m) => m.id === id)
   const waits = () => o().for_you.length > 0
   return (
     <Show when={p()}>
@@ -98,7 +112,7 @@ export function ProjectPulse() {
   )
 }
 
-const FirstMilestone = () => (
+export const FirstMilestone = () => (
   <Card testTag="first-milestone" gap={6}>
     <Text role="strong">Give it a first milestone and it gets a date</Text>
     <Text role="small" tone="secondary">
@@ -197,11 +211,10 @@ const capital = (parts: SentencePart[]): SentencePart[] => {
 }
 
 /** With 4 agents it lands on Jan 9: the signs try another number, the button makes it so. */
-function Agents(props: { project: ProjectRow }) {
+export function Agents(props: { project: ProjectRow }) {
   const p = () => props.project
   const trial = () => trialOf(p().id)
   const agents = () => trial()?.agents ?? (p().limit as number)
-  const tried = () => trial()?.answer?.projects[0]
   // Until the worker has said what that many come to, what it said last is on its way out.
   const known = () => !trial() || !!trial()?.change
   const parts = (): SentencePart[] =>
@@ -217,7 +230,7 @@ function Agents(props: { project: ProjectRow }) {
             min: agents() <= 1 || !online(),
             max: agents() >= 99 || !online(),
           },
-          ...landingWords(tried() ?? p(), known()),
+          ...landingWords(tried(p()), known()),
         ]
   return (
     <Column gap={10}>
@@ -258,42 +271,61 @@ function Agents(props: { project: ProjectRow }) {
   )
 }
 
-function WillItLand(props: { project: ProjectRow }) {
+/** The line to the day it lands, or what draws it. */
+export function LandingOf(props: { project: ProjectRow; height: number }) {
   const p = () => props.project
-  const tried = () => trialOf(p().id)?.answer
-  const row = () => tried()?.projects[0] ?? p()
-  const burn = () => tried()?.burn ?? overview()?.burn ?? null
+  const row = () => tried(p())
+  const burn = () => trialOf(p().id)?.answer?.burn ?? overview()?.burn ?? null
   const curve = createMemo(() => {
     const b = burn()
     return b && curveOf(b, p().due, when())
   })
-  const title = () => (p().state.code === 'done' ? 'How it went' : 'Will it land?')
   return (
-    <Card testTag="land" gap={8}>
-      <Title>{title()}</Title>
-      <Show
-        when={curve() && p().counts.total}
-        fallback={
+    <Show
+      when={curve() && p().counts.total}
+      fallback={
+        <Show
+          when={!overview()?.partial}
+          fallback={
+            <Column height={props.height} justify="center">
+              <Spinner />
+            </Column>
+          }
+        >
           <Text role="small" tone="muted">
             Tickets draw this line as they are done.
           </Text>
-        }
-      >
-        <Landing curve={curve() as never} project={row()} due={p().due} lands={row().lands?.at ?? null} height={200} />
-      </Show>
-    </Card>
+        </Show>
+      }
+    >
+      <Landing
+        curve={curve() as never}
+        project={row()}
+        due={p().due}
+        lands={row().lands?.at ?? null}
+        height={props.height}
+      />
+    </Show>
   )
 }
+
+const WillItLand = (props: { project: ProjectRow }) => (
+  <Card testTag="land" gap={8}>
+    <Title>{props.project.state.code === 'done' ? 'How it went' : 'Will it land?'}</Title>
+    <LandingOf project={props.project} height={200} />
+  </Card>
+)
 
 // ── What waits and what happened ────────────────────────────────────────────
 
 const REST = 3
 
-function Waits() {
+/** What waits in the project: the first thing, `rest` more, and the others behind a touch. */
+export function Waits(props: { rest?: number }) {
   const o = () => overview() as Overview
   const needs = createMemo(() => needsInOrder(o().for_you))
   const [all, setAll] = createSignal(false)
-  const shown = () => needs().slice(0, all() ? undefined : 1 + REST)
+  const shown = () => needs().slice(0, all() ? undefined : 1 + (props.rest ?? REST))
   const count = () => needs().length + o().left_out.for_you
   const body = () => (
     <>

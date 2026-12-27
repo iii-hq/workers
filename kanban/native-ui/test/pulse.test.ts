@@ -33,7 +33,7 @@ const press = async (host: TestHost, target: Parameters<TestHost['press']>[0]) =
 describe('pulse of every project', () => {
   it('is where the app opens, in one read, with a ring for each project', async () => {
     const { host } = await open()
-    expect(host.prop('views-wide', 'options')).toEqual(['Pulse', 'Board', 'List'])
+    expect(host.prop('views-wide', 'options')).toEqual(['Pulse', 'Timeline', 'Board', 'List'])
     expect(host.prop('pulse', 'ids')).toEqual([
       ...['you', 'work', 'webhooks', 'billing', 'mobile', 'search', 'docs'],
       ...['news', 'week'],
@@ -86,10 +86,10 @@ describe('pulse of every project', () => {
     const { host, fake } = await open()
     for (const id of ['ticket-61', 'ticket-62', 'ticket-58'])
       await fake.elsewhere('ticket::update', { id, title: 'New' })
-    await host.emitObserved('kanban::on-change', { event: 'working.updated' } as never)
+    await fake.announce('working.updated')
     await host.tick(500)
     expect(reads(host)).toHaveLength(2)
-    await host.select('views-wide', 1)
+    await host.select('views-wide', 2)
     await fake.elsewhere('ticket::update', { id: 'ticket-61', title: 'Newer' })
     await host.tick(500)
     expect(reads(host)).toHaveLength(2)
@@ -206,7 +206,7 @@ describe('pulse of one project', () => {
     expect(none.findAll('no-project')).toHaveLength(1)
     expect(reads(none)).toHaveLength(1)
     await press(none, 'to-list')
-    expect(none.prop('views-wide', 'selected')).toBe(2)
+    expect(none.prop('views-wide', 'selected')).toBe(3)
   })
 })
 
@@ -242,7 +242,7 @@ describe('pulse when there is little to say', () => {
     expect(host.findAll('older-worker')).toHaveLength(1)
     await press(host, 'to-board')
     expect(host.findAll('lanes')).toHaveLength(1)
-    await host.select('views-wide', 2)
+    await host.select('views-wide', 3)
     expect(host.findAll('list')).toHaveLength(1)
   })
 

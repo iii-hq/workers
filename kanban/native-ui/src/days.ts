@@ -18,18 +18,22 @@ export interface Calendar {
   /** The day that begins at `at`, and the one that ends there: an hour more or less doesn't change them. */
   startsAt(at: number): Day
   endsAt(at: number): Day
+  /** The instant a day begins. */
+  starts(day: Day): number
 }
 
 /** Since when (epoch ms) a zone is that many minutes east of UTC, the oldest first. */
 export type Offsets = readonly (readonly [from: number, minutes: number])[]
 
 export function calendar(offsets: Offsets): Calendar {
-  const day = (at: number) => {
+  const east = (at: number) => {
     let minutes = offsets[0]?.[1] ?? 0
-    for (const [from, east] of offsets) if (from <= at) minutes = east
-    return Math.floor((at + minutes * MINUTE) / DAY)
+    for (const [from, now] of offsets) if (from <= at) minutes = now
+    return minutes * MINUTE
   }
-  return { day, startsAt: (at) => day(at + DAY / 2), endsAt: (at) => day(at - DAY / 2) }
+  const day = (at: number) => Math.floor((at + east(at)) / DAY)
+  const starts = (d: Day) => d * DAY - east(d * DAY - east(d * DAY))
+  return { day, startsAt: (at) => day(at + DAY / 2), endsAt: (at) => day(at - DAY / 2), starts }
 }
 
 /** `offsets` as a worker gives them, or null when it gives none (one older than them). */

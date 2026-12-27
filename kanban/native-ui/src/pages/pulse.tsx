@@ -193,7 +193,7 @@ function Every() {
   )
 }
 
-const NoneOfThem = () => (
+export const NoneOfThem = () => (
   <EmptyState
     testTag="none-of-them"
     icon="folder"
@@ -207,7 +207,7 @@ const NoneOfThem = () => (
   />
 )
 
-const FirstProject = () => (
+export const FirstProject = () => (
   <Card testTag="first-project" gap={10}>
     <Text role="strong">No project yet</Text>
     <Text role="small" tone="secondary">
@@ -339,10 +339,10 @@ function ForYou() {
 }
 
 /** A question with its answers, or a small card. */
-export const NeedCard = (props: { need: Need; plain?: boolean }) => {
+export const NeedCard = (props: { need: Need; plain?: boolean; act?: boolean }) => {
   const hue = () => (props.plain ? undefined : hueIn(props.need.project_id))
   return (
-    <Show when={props.need.kind === 'ask'} fallback={<WaitCard need={props.need} hue={hue()} />}>
+    <Show when={props.need.kind === 'ask'} fallback={<WaitCard {...props} hue={hue()} />}>
       <AskCard need={props.need} hue={hue()} />
     </Show>
   )

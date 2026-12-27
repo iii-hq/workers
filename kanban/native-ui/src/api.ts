@@ -223,6 +223,16 @@ export const PLAN_EVENT = 'plan.updated'
 export const WORKING_EVENT = 'working.updated'
 const WITHOUT_TICKET: readonly string[] = [CONFIG_EVENT, PLAN_EVENT, WORKING_EVENT]
 
+/**
+ * What this app follows. Named one by one: the worker tells of plans, projects
+ * and who works only to an observer that asks for them, and one that names
+ * some gets no other. Another event of the worker's is added here to be heard.
+ */
+const EVENTS: readonly string[] = [
+  ...['ticket.created', 'ticket.updated', 'ticket.moved', 'ticket.deleted', 'ticket.restored', 'ticket.progress'],
+  ...['comment.created', ...WITHOUT_TICKET],
+]
+
 // ── Reading values ──────────────────────────────────────────────────────────
 
 export function summaryOf(raw: Raw): Summary | null {
@@ -580,6 +590,8 @@ async function written(fn: string, payload: JsonObject): Promise<Ticket> {
 /** A timezone the worker didn't know: its days are UTC's then. */
 let refusedZone: string | null = null
 const zoned = (): JsonObject => (iii.env.timeZone === refusedZone ? {} : { zone: iii.env.timeZone })
+/** The timezone the worker's days are in. */
+export const zoneOfDays = (): string => (iii.env.timeZone === refusedZone ? 'Etc/UTC' : iii.env.timeZone)
 
 /** An answer whose days are the person's. */
 async function inZone(fn: string, payload: JsonObject): Promise<unknown> {
@@ -707,7 +719,7 @@ export function listen(
   handler: (event: ChangeEvent) => void,
   bad?: () => void,
 ): Unsubscribe & { ready: Promise<boolean> } {
-  const off = iii.on(CHANGE_FN, { args: { ticket: 'summary' } }, (payload) => {
+  const off = iii.on(CHANGE_FN, { args: { ticket: 'summary', events: [...EVENTS] } }, (payload) => {
     const event = changeOf(payload)
     if (event) handler(event)
     else bad?.()

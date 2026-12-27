@@ -6,13 +6,20 @@
 
 import { createSignal, iii } from '@iii-dev/native-ui'
 import { coerceLook, DEFAULT_LOOK, type Look } from './look'
+import type { Span } from './timeline'
 
 export type View = 'pulse' | 'timeline' | 'board' | 'list'
 
 export const VIEWS: { id: View; label: string }[] = [
   { id: 'pulse', label: 'Pulse' },
+  { id: 'timeline', label: 'Timeline' },
   { id: 'board', label: 'Board' },
   { id: 'list', label: 'List' },
+]
+
+export const SPANS: { id: Span; label: string }[] = [
+  { id: 'month', label: 'Month' },
+  { id: 'quarter', label: 'Quarter' },
 ]
 
 /** The lane of what waits for the person, before the columns on a phone. */
@@ -26,6 +33,7 @@ export interface Sides {
 }
 
 const [view, setViewSignal] = createSignal<View>('pulse')
+const [span, setSpanSignal] = createSignal<Span>('quarter')
 const [lane, setLaneSignal] = createSignal<string | null>(null)
 const [unfolded, setUnfolded] = createSignal<readonly string[]>([])
 const [look, setLookSignal] = createSignal<Look>(DEFAULT_LOOK)
@@ -33,7 +41,7 @@ const [sides, setSides] = createSignal<Sides>({ list: true, about: true })
 /** The ticket opened last: its card is marked when the person comes back. */
 const [opened, setOpened] = createSignal<string | null>(null)
 
-export { lane, look, opened, setOpened, sides, unfolded, view }
+export { lane, look, opened, setOpened, sides, span, unfolded, view }
 
 const keep = (key: string, value: unknown) => {
   iii.storage.set(key, value as never).catch(() => {})
@@ -48,6 +56,11 @@ export function setView(next: View): void {
 /** A view for a moment (what a search found): the one the person chose comes back the next time. */
 export const visitView = (next: View): void => {
   setViewSignal(next)
+}
+
+export function setSpan(next: Span): void {
+  setSpanSignal(next)
+  keep('span', next)
 }
 
 export function setLane(id: string): void {
@@ -83,6 +96,7 @@ export async function restoreChoices(): Promise<void> {
   }
   await Promise.all([
     read('view', (v) => VIEWS.some((x) => x.id === v) && setViewSignal(v as View)),
+    read('span', (v) => SPANS.some((x) => x.id === v) && setSpanSignal(v as Span)),
     read('lane', (v) => typeof v === 'string' && !lane() && setLaneSignal(v)),
     read('unfolded', (v) => Array.isArray(v) && setUnfolded(v.filter((x): x is string => typeof x === 'string'))),
     read('look', (v) => setLookSignal(coerceLook(v))),

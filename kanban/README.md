@@ -815,6 +815,13 @@ or a computer:
   changes are read. Everything on it is one `kanban::overview::get`, read
   again after a change; with a worker that lacks that function the app says to
   update it, and the board and the list still work.
+- **Timeline** is the same work in time. On a wide screen each project is a
+  lane, over a month or a quarter, with a capsule for each milestone: how much
+  of it is done, the diamond of the day it is due, and a dashed tail to the day
+  it lands when that is later. A touch on one opens its project, where each
+  milestone is a lane of blocks, one a ticket, and the milestone picked shows
+  its tickets by state under the lanes. On a phone it is a line down the page:
+  what is over, today, what waits for you, then each milestone at its day.
 - **What waits for you**: a ticket whose agent asked something is amber, with
   the question. One question with up to three short answers is answered on the
   card itself; any other opens the ticket. On a phone these are the first tab,

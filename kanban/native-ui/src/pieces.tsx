@@ -172,8 +172,10 @@ export function AskCard(props: { need: Need; hue?: Hue }) {
   )
 }
 
+const ACTS: Record<Need['kind'], string> = { ask: 'Answer', ready: 'Check', yours: 'Open' }
+
 /** Another thing that waits, small: what it is, and its ticket behind it. */
-export const WaitCard = (props: { need: Need; hue?: Hue; weight?: number }) => (
+export const WaitCard = (props: { need: Need; hue?: Hue; weight?: number; act?: boolean }) => (
   <Card
     testTag={`wait-${props.need.ticket.key}`}
     gap={6}
@@ -189,6 +191,15 @@ export const WaitCard = (props: { need: Need; hue?: Hue; weight?: number }) => (
       <Since at={props.need.at} />
     </Row>
     <Text maxLines={2}>{lead(props.need.title).ask}</Text>
+    <Show when={props.act}>
+      <Column weight={1} justify="end">
+        <Row>
+          <Button testTag="act" small kind="soft" onPress={() => void openTicket(props.need.ticket.key)}>
+            {ACTS[props.need.kind]}
+          </Button>
+        </Row>
+      </Column>
+    </Show>
   </Card>
 )
 

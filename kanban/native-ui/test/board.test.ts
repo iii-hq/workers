@@ -97,7 +97,7 @@ describe('the header', () => {
   it('the view is kept, and the rest is behind the menu', async () => {
     const started = await start()
     const { host, answers } = started
-    await host.select('views', 2)
+    await host.select('views', 3)
     expect(host.findAll('lanes')).toHaveLength(0)
     expect(host.findAll('list')).toHaveLength(1)
     expect(host.storage.get('view')).toBe('list')
@@ -248,7 +248,12 @@ describe('the board', () => {
   it('observes kanban::on-change, then reads the board with a first page per column', async () => {
     const { host } = await start()
     const subs = [...host.subscriptions.values()]
-    expect(subs).toEqual([{ fn: 'kanban::on-change', args: { ticket: 'summary' }, filters: {} }])
+    // The worker tells of plans, projects and who works only to who names them (events.rs `selects_event`).
+    const events = [
+      ...['ticket.created', 'ticket.updated', 'ticket.moved', 'ticket.deleted', 'ticket.restored', 'ticket.progress'],
+      ...['comment.created', 'config.updated', 'plan.updated', 'working.updated'],
+    ]
+    expect(subs).toEqual([{ fn: 'kanban::on-change', args: { ticket: 'summary', events }, filters: {} }])
     expect(callsOf(host, 'board::get')).toEqual([{ limit: 50 }])
     expect(callsOf(host, 'question::list')).toEqual([{ state: 'open', limit: 200 }])
     // A phone: a lane per page, the work first, the backlog and what was canceled last.

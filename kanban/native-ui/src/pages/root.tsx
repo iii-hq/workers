@@ -35,7 +35,7 @@ import { activeCount, withoutScope } from '../filters'
 import { projectHue } from '../format'
 import { otherWords, whoWords } from '../look'
 import { Square } from '../pieces'
-import { failed, followPulse, readPulse, turnDay, watching } from '../pulse'
+import { failed, followPulse, readPulse, subject, turnDay, watching } from '../pulse'
 import { keyNumber } from '../rules'
 import {
   boardRows,
@@ -62,6 +62,7 @@ import { asks, followAsks, readAsks, settle } from '../waiting'
 import { Board, columnOnScreen } from './board'
 import { ListBar, ListView, listKeys } from './list'
 import { Pulse } from './pulse'
+import { SpanPicker, TimelineView } from './timeline'
 
 /** The tickets on screen are the ones of every project, of some, or of none. */
 export const projectName = (): string => {
@@ -178,6 +179,11 @@ export function RootPage() {
       actions={
         // One row: the hosts put a page's actions at the top of the bar, where the field is the taller one.
         <Row gap={4}>
+          <Show when={isRoomy() && shows('timeline') && subject() === ''}>
+            <Row padding={[0, 8]}>
+              <SpanPicker />
+            </Row>
+          </Show>
           <Show when={isRoomy()}>
             <Search testTag="search" width={220} />
           </Show>
@@ -291,7 +297,14 @@ export function RootPage() {
       shortcuts={shows('list') ? KEYS : []}
       onShortcut={(id: string) => listKeys.press(id)}
     >
-      <Show when={!ready() || !watching()} fallback={<Pulse />}>
+      <Show
+        when={!ready() || !watching()}
+        fallback={
+          <Show when={shows('timeline')} fallback={<Pulse />}>
+            <TimelineView />
+          </Show>
+        }
+      >
         <Tickets />
       </Show>
     </Page>
