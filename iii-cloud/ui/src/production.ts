@@ -19,6 +19,8 @@ type LinkedEnvironment = {
 }
 export type LinkedProject = { id: string; team_id: string; environments: LinkedEnvironment[] }
 
+const READ_EVERY = 30_000
+
 /** The project of an environment, with what each of its environments runs. Null until the machine answers. */
 export function useLinkedProject(host: Host, folder: string | null | undefined, envId: string, at: unknown) {
   const [read, setRead] = useState<LinkedProject | null>(null)
@@ -26,16 +28,26 @@ export function useLinkedProject(host: Host, folder: string | null | undefined, 
   useEffect(() => {
     if (!folder) return
     let on = true
-    host.iii
-      .call<{ folders?: { projects: LinkedProject[] }[] } | null>('iii-cloud::project::status', { folders: [folder] })
-      .then((answer) => {
-        const projects = answer?.folders?.flatMap((f) => f.projects) ?? []
-        if (on) setRead(projects.find((p) => p.environments.some((e) => e.id === envId)) ?? null)
-      })
-      // An older worker, or no answer: nothing is said of production.
-      .catch(() => undefined)
+    const ask = () =>
+      host.iii
+        .call<{ folders?: { projects: LinkedProject[] }[] } | null>('iii-cloud::project::status', { folders: [folder] })
+        .then((answer) => {
+          const projects = answer?.folders?.flatMap((f) => f.projects) ?? []
+          if (on) setRead(projects.find((p) => p.environments.some((e) => e.id === envId)) ?? null)
+        })
+        // An older worker, or no answer: nothing is said of production.
+        .catch(() => undefined)
+    // Production is also made and deployed from iii cloud, and nothing of it is pushed here (D-368).
+    const again = () => {
+      if (document.visibilityState === 'visible') void ask()
+    }
+    void ask()
+    const every = setInterval(again, READ_EVERY)
+    document.addEventListener('visibilitychange', again)
     return () => {
       on = false
+      clearInterval(every)
+      document.removeEventListener('visibilitychange', again)
     }
   }, [host, folder, envId, at])
   return read?.environments.some((e) => e.id === envId) ? read : null

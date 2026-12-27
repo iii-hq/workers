@@ -758,6 +758,19 @@ describe('live, by the environment it is live in (D-346)', () => {
     ])
   })
 
+  it('hears of a production made from iii cloud when the person comes back to it (D-368)', async () => {
+    const environments: object[] = [test]
+    const read = () => ({ fixes: [fix({ environment_id: TEST, ...commits })], ...linked(...environments) })
+    await show([], { 'iii-cloud::project::status': read }, inTest({}, 'Admin'))
+    expect(bar()[1]).toBe('There is no production yet')
+    environments.push(production(null))
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await flush()
+    expect(bar()).toEqual(['Live in test', "Production doesn't have it yet", VISIT, 'Take it to production'])
+  })
+
   it('shows only the words to who may not do it', async () => {
     await at({}, [test, production(null)], inTest({}, 'Viewer'))
     expect(bar()).toEqual(['The fix is live in test', "Production doesn't have it yet", VISIT])
