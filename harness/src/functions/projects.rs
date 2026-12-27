@@ -859,6 +859,7 @@ mod tests {
             accounts: None,
             autocompact: None,
             skip_permissions,
+            icon: None,
             bring_existing: None,
         };
         let listed = |deps: &Deps| {
@@ -1193,6 +1194,7 @@ mod tests {
                 accounts: None,
                 autocompact: None,
                 skip_permissions: None,
+                icon: None,
                 bring_existing: Some(true),
             },
         )
@@ -1285,6 +1287,7 @@ mod tests {
             version: 2,
             revision: 3,
             projects: vec![],
+            icon_kinds: vec![],
         }))
         .unwrap();
         assert_eq!(v2, json!({ "version": 2, "revision": 3, "projects": [] }));

@@ -1,0 +1,38 @@
+{
+  "function_id": "harness::projects::icon",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "id": {
+        "description": "The project's id.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "title": "ProjectIconRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "data": {
+        "description": "The picture as a data URL.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "version": {
+        "description": "As the project's `icon.version`: another picture has another one. Null, as `data`, when its icon is no picture.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "ProjectIconResponse",
+    "type": "object"
+  }
+}

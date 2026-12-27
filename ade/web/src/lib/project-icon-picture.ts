@@ -71,15 +71,16 @@ export function sizedSvg(markup: string): string {
     // Another unit (100%, 1em) says nothing about the drawing's shape.
     return /^[\d.]+(px)?$/.test(value) ? Number.parseFloat(value) : 0
   }
+  const [width, height] = [of('width'), of('height')]
   const size = pictureSize(
-    of('width') || Number(box[2]),
-    of('height') || Number(box[3]),
+    width || Number(box[2]),
+    height || Number(box[3]),
     true,
   )
   svg.setAttribute('width', String(size.width))
   svg.setAttribute('height', String(size.height))
-  if (!svg.hasAttribute('viewBox') && of('width') && of('height'))
-    svg.setAttribute('viewBox', `0 0 ${of('width')} ${of('height')}`)
+  if (!svg.hasAttribute('viewBox') && width && height)
+    svg.setAttribute('viewBox', `0 0 ${width} ${height}`)
   return new XMLSerializer().serializeToString(svg)
 }
 
