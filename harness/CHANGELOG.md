@@ -23,15 +23,18 @@
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
-  any device answers. A card of `ask` offers "Always allow this here", for that
-  function in that conversation. A policy that asks stays with its conversation
+  any device answers; only that answer runs it (`harness::function::resolve` does
+  not). A card of `ask` offers "Always allow this here", for that function in that
+  conversation. A policy that asks stays with its conversation
   whatever policy a later client sends, and its sub-agents are held to it; `rev`
   numbers a client's editions of it, so that a message sent under an older one does
   not bring that back. After the `pre_call` hooks, which are told of it
   (`limited: true`), so a yes given on approval-gate's card is enough. A pipe, a
   batch, a schedule, a queued message, a bridge or a command of iii's shell is judged
-  as the strictest of the calls it names. An older harness refuses what only the new
-  lists reach. No agent calls or observes `approval::*`, in any conversation.
+  as the strictest of the calls it names. An observer that stays is not told of what
+  such a conversation did itself, so that it can't notify itself in a loop. An older
+  harness refuses what only the new lists reach. No agent calls or observes
+  `approval::*`, in any conversation.
 - **Another harness's conversation can be told what it is for, and held to such a
   policy.** `capabilities.instructions`: the turn carries the send's
   `options.system_prompt` as `instructions`. `capabilities.limits`: the turn
@@ -43,7 +46,18 @@
   internal: `harness::limits::check`, `::always`, `::get`, `::forget`. Such a
   conversation doesn't switch harness. One that doesn't declare `limits` gets no
   message under such a policy (`limits_not_held`), unless the policy says that the
-  person knows: `unheld: true`.
+  person knows: `unheld: true`, which its turns carry too. A worker may say why it
+  holds nobody to one now (`limits_detail` of its description, in
+  `harness::harnesses::list` and in the refusal).
+- **A voice call in any conversation, not only in a side chat** (home-views H60–H64).
+  `options.voice.returnable` gives words said aloud back in every conversation when
+  something waits for a tap. `harness::side-chat::said` takes `own: true`: what a call
+  heard and said is written there, and an agent that keeps a conversation of its own
+  gets it once, beside its next message (`said` of a turn and of a steer, for a harness
+  with `capabilities.said`; at the head of the message for any other).
+  `harness::on-turn-started` carries `entry_id` on another harness's turn. In a
+  conversation with limits iii is told that a card, not words, takes the yes. No agent
+  calls `voice::talk::*`.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that
