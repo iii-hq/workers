@@ -70,7 +70,7 @@ fn all_selection_returns_the_checked_in_fixtures() {
             "INT-062",
             "INT-068",
             "INT-069",
-            "INT-075",
+            "INT-081",
             "UI-001",
             "UI-002",
             "UI-003",

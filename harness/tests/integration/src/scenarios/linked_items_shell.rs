@@ -1,4 +1,4 @@
-//! INT-075 — the pull requests that an agent opens with `gh` are linked to its
+//! INT-081 — the pull requests that an agent opens with `gh` are linked to its
 //! chat, over the real engine, the real session worker and the real shell
 //! worker (`ide`): from a command that runs while the agent waits, and from a
 //! background job once the agent asks for it.
@@ -19,7 +19,7 @@ use super::dsl::{
 use crate::evidence_data::RunEvidence;
 use crate::fixtures::{GATE_ACTION, OBSERVE_ACTION, ScenarioFixture};
 
-const ID: &str = "INT-075";
+const ID: &str = "INT-081";
 const MESSAGE: &str = "Open the pull requests for the till and the sign.";
 const REPLY: &str = "Both pull requests are open.";
 const EXEC: &str = "shell::exec";
@@ -106,7 +106,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     .setup_call(EXEC, body, done)
     .send(
         Send::message(MESSAGE)
-            .idempotency_key("{{run_id}}:integration-075")
+            .idempotency_key("{{run_id}}:integration-081")
             .metadata(json!({ "fs_scope": { "root": FOLDER } }))
             .allow_id(EXEC)
             .allow_id(EXEC_BG)
