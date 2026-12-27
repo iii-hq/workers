@@ -282,6 +282,8 @@ folder_preload:                  # contracts a conversation in a folder starts w
 handoff_budget_bytes: 64000       # bytes of earlier conversation an agent session that starts on a chat with history gets as text (harness::handoff::render); absent: 64000
 claude_code:                     # the Chat's settings for the claude-code harness (harness::chat-settings::set changes them)
   skip_permissions: true         # its Claude Code runs with --dangerously-skip-permissions where a project does not say otherwise; absent: false
+compaction:                      # when conversations are compacted besides their size (harness::chat-settings::set changes it)
+  idle: never                    # over 200,000 tokens and no longer cached: on_return (clients offer it before the next message) or never; absent: on_return
 ```
 
 ## Anonymous usage reporting
@@ -972,6 +974,23 @@ notice and drops the budget for the rest of the turn (so does one that
 gained less than 10 %). A context-manager without the echo is older: the
 turn runs without the budget, and the end of the turn still compacts.
 
+**When a person returns** to a conversation its provider no longer has cached,
+the next request reads all of it again. The snapshot's `cache_expires_at_ms`
+says until when the provider has the last request cached: the request's time
+plus the provider's declared `prompt_cache_ttl_ms`
+(`router::provider::list`), from 200,000 tokens on and only for a request that
+used the cache; another harness's worker reports it as
+`context.cache_expires_at_ms`. It is absent where nobody knows. With
+`compaction.idle: "on_return"` (the default) a client offers to compact once
+that has passed (the console an hour after the last answer at the earliest, so
+that a short pause costs no history), and sends `options.compact_first: true`. The turn's first step
+then compacts with `trigger: "return"` ("Compacted before sending · 216k → 34k
+tokens") and runs the message, which stays word for word; when no summary
+comes, the message runs on the whole conversation. A harness that takes
+`/compact` gets it as a turn of its own, with the message queued behind it
+(the send answers `queued: true`): it waits, is taken back and is held there
+like any queued message.
+
 **Failures and the back-off.** A failed automatic compaction says why:
 "Auto-compact failed: <cause>. The conversation goes on and compacts at the
 model's limit." A usage limit names the account and no clock time
@@ -1550,12 +1569,12 @@ wrote since is never replaced.
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
-claude_code: { skip_permissions } }`
+claude_code: { skip_permissions }, compaction: { idle } }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations after their first turn);
 `harness::chat-settings::set { patch }` merges the patch into the stored
 configuration on the server, `descriptions` and `autocompact` into the
-`harness` entry and `default_model` and `claude_code` into `harness-chat` (an `autocompact` field set to `null`
+`harness` entry and `default_model`, `claude_code` and `compaction` into `harness-chat` (an `autocompact` field set to `null`
 is removed; `tokens` and `instructions` stay while the mode is `off`; the
 default, off with neither, is not stored). A harness older than 1.13 refuses
 a configuration that holds `autocompact`.
@@ -1572,6 +1591,11 @@ which is not stored. A `claude_code` that is not an object, another key in it,
 or a `skip_permissions` that is not a boolean is `bad_setting`, with `field`
 naming it (`claude_code`, `claude_code.<key>` or
 `claude_code.skip_permissions`).
+
+`compaction.idle` is `"on_return"` or `"never"` (see
+[Autocompact](#autocompact)); `null` goes back to the default, which is not
+stored. The key is always in the answer: a harness whose answer has no
+`compaction` does not know `options.compact_first` either.
 
 `default_model` is the model new conversations start with on this engine, for
 every device: the last one picked for a new conversation, also set from

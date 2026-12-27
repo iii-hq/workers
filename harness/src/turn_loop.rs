@@ -847,6 +847,17 @@ async fn generate_step(
         crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
     }
 
+    // A person came back to a long conversation and asked to compact first.
+    if payload.step == 0 && record.turn_count == 0 {
+        Box::pin(crate::autocompact::before_first_step(deps, &mut record)).await?;
+        if deps.cancels.is_fired(&record.turn_id) {
+            record.abort = true;
+            return Box::pin(finalize_cancelled(deps, &session, &mut record, "cancelled"))
+                .await
+                .map(PreparedStep::Finished);
+        }
+    }
+
     // max_turns guard: cap runaway loops with a synthetic notice.
     if record.turn_count >= record.options.max_turns {
         // At the cap too, a reply whose calls already ran replays: a replay is no new generation.
@@ -1966,6 +1977,14 @@ async fn generate_step(
                 + step_cost
         });
         crate::context_snapshot::carry_forward(snapshot, prior.ok().flatten().as_ref());
+        let provider = match snapshot.provider.as_deref() {
+            Some(provider) => provider,
+            None => outcome.message.provider.as_str(),
+        };
+        snapshot.cache_expires_at_ms = Box::pin(crate::autocompact::cache_expires_at(
+            deps, snapshot, provider,
+        ))
+        .await;
         let provider_note = outcome
             .message
             .warnings
@@ -6055,6 +6074,7 @@ fn build_context_snapshot(
             .as_ref()
             .map(|autocompact| autocompact.snapshot(assembled.usable)),
         inherited: None,
+        cache_expires_at_ms: None,
         timestamp: AgentMessage::now_ms(),
     }
 }

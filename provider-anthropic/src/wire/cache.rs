@@ -61,6 +61,21 @@ pub fn messages_ttl(
     }
 }
 
+/// How long Anthropic keeps a conversation's messages cached after a request
+/// of this worker, in ms, for its declaration; `None` with caching off. The
+/// messages' own marker decides: once it ran out, the conversation is read
+/// again whole, whatever is left of the shared prefix.
+pub fn conversation_ttl_ms() -> Option<u64> {
+    cache_enabled().then(|| ttl_ms(messages_ttl(cache_ttl(), messages_cache_ttl())))
+}
+
+fn ttl_ms(ttl: Option<&str>) -> u64 {
+    match ttl {
+        Some("1h") => 60 * 60_000,
+        _ => 5 * 60_000,
+    }
+}
+
 fn ephemeral() -> Value {
     json!({ "type": "ephemeral" })
 }
@@ -209,6 +224,13 @@ fn has_downstream_tool_result(later: &[Value], id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_declared_cache_time_is_that_of_the_messages() {
+        assert_eq!(ttl_ms(messages_ttl(Some("1h"), None)), 300_000);
+        assert_eq!(ttl_ms(messages_ttl(Some("1h"), Some("1h"))), 3_600_000);
+        assert_eq!(ttl_ms(messages_ttl(None, Some("1h"))), 300_000);
+    }
 
     #[test]
     fn system_blocks_mark_every_declared_boundary() {

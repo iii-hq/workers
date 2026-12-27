@@ -192,6 +192,11 @@ pub struct ProviderInfo {
     /// declaration. Absent when the provider declared none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_overflow_hint: Option<String>,
+    /// How long the provider keeps a conversation cached after a request, in
+    /// ms; copied from its declared defaults. Absent when it declared none:
+    /// nobody knows then, which is not the same as no cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_ttl_ms: Option<u64>,
     /// Where the provider runs requests, from its effective `api_url` and its
     /// declaration. Absent from an older router: read that as `unknown`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -212,6 +217,11 @@ pub struct ProviderListResponse {
 }
 
 // ── provider protocol ───────────────────────────────────────────────────────
+
+/// The key of [`ProviderDefaults::extra`] under which a provider declares how
+/// long it keeps a conversation cached after a request, in ms. Declared only
+/// by a provider that knows.
+pub const PROMPT_CACHE_TTL_KEY: &str = "prompt_cache_ttl_ms";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ProviderDefaults {

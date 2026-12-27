@@ -301,6 +301,21 @@ describe('Settings › Chat › Auto-compact (§3.3.1)', () => {
     ).toEqual(['116000', '916000'])
   })
 
+  it('has the idle-chat setting only where the harness has it', async () => {
+    await render()
+    expect(dialog().textContent).not.toContain('Compact idle chats')
+    act(() =>
+      seedChatSettingsForTests({
+        descriptions: { agent_writes: true },
+        autocompact: GLOBAL,
+        compaction: { idle: 'on_return' },
+      }),
+    )
+    const section = dialog().querySelector('[aria-label="Compact idle chats"]')
+    expect(section?.textContent).toContain('When you return')
+    expect(section?.textContent).toContain('one click keeps the full history')
+  })
+
   it('says so when no model ran here lately', async () => {
     await render({ models: async () => [] })
     expect(dialog().textContent).toContain(

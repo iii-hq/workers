@@ -165,6 +165,9 @@ pub enum Trigger {
     Inline,
     /// A turn's assembly, at the model's own limit (as before autocompact).
     Limit,
+    /// Before the first message after a pause, whose sender asked for it
+    /// (`options.compact_first`).
+    Return,
 }
 
 impl Trigger {
@@ -175,6 +178,7 @@ impl Trigger {
             Trigger::Auto => "auto",
             Trigger::Inline => "auto_inline",
             Trigger::Limit => "limit",
+            Trigger::Return => "return",
         }
     }
 }
@@ -743,7 +747,10 @@ async fn persist(
                 req,
                 compaction_id,
                 Status::Cancelled,
-                AUTO_STOPPED.into(),
+                match req.trigger {
+                    Trigger::Return => "Compacting before sending stopped.".into(),
+                    _ => AUTO_STOPPED.into(),
+                },
             ));
         }
     };
@@ -1072,6 +1079,7 @@ pub fn inline_outcome(
 fn started_message(req: &Request) -> String {
     match (req.trigger, req.threshold_tokens) {
         (Trigger::Command, _) => STARTED.into(),
+        (Trigger::Return, _) => "Compacting before sending…".into(),
         (_, Some(threshold)) => format!(
             "Auto-compacting at {}…",
             crate::autocompact::short_tokens(threshold)
@@ -1081,7 +1089,10 @@ fn started_message(req: &Request) -> String {
 }
 
 fn busy_message(req: &Request) -> String {
-    if req.is_auto() {
+    if req.trigger == Trigger::Return {
+        "Another compaction of this conversation is in progress. Your message runs beside it."
+            .into()
+    } else if req.is_auto() {
         "Auto-compact skipped: another compaction of this conversation is in progress.".into()
     } else {
         LEASE_BUSY.into()
@@ -1091,6 +1102,11 @@ fn busy_message(req: &Request) -> String {
 fn failed_message(req: &Request, reason: &str, failure: Option<&CompactFailure>) -> String {
     if !req.is_auto() {
         return failed(reason);
+    }
+    if req.trigger == Trigger::Return {
+        return format!(
+            "Compacting before sending failed: {reason}. Your message runs on the whole conversation."
+        );
     }
     let tail = if failure.is_some_and(CompactFailure::is_usage_limit) {
         AUTO_FAILED_LIMIT_TAIL
@@ -1132,6 +1148,7 @@ pub fn marker(
         Trigger::Inline => format!("Auto-compacted during the turn{at}{sizes}{rule}"),
         Trigger::Auto => format!("Auto-compacted{at}{sizes}{rule}"),
         Trigger::Command => format!("Compacted{sizes}"),
+        Trigger::Return => format!("Compacted before sending{sizes}"),
     }
 }
 

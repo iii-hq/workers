@@ -95,6 +95,7 @@ import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import { AutocompactTokenInput } from './AutocompactTokenInput'
 import { ConversationDetailsDialog } from './ConversationDetailsDialog'
+import { IdleCompactionRow } from './IdleCompactionRow'
 
 /** The two harness reads behind the page; tests and stories replace them. */
 export interface AutocompactSource {
@@ -488,6 +489,11 @@ export function AutocompactDialog({
                 {SETTINGS_HINT}
               </p>
             </section>
+
+            <IdleCompactionRow
+              value={chatSettings.idleCompaction}
+              onChange={chatSettings.setIdleCompaction}
+            />
 
             <section
               className="flex flex-col gap-2"

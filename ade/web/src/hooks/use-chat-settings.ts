@@ -20,6 +20,7 @@ import {
   setChatSettings,
 } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { type IdleCompaction, parseIdleCompaction } from '@/lib/idle-compaction'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   type ClaudeCodeSettings,
@@ -134,6 +135,22 @@ async function setSkipPermissions(on: boolean): Promise<void> {
   }
 }
 
+/** Write `compaction.idle`: shown at once, rolled back alone. */
+async function setIdleCompaction(idle: IdleCompaction): Promise<void> {
+  const show = (value: IdleCompaction) => {
+    if (state.settings) set({ ...state.settings, compaction: { idle: value } })
+  }
+  const was = parseIdleCompaction(state.settings)
+  show(idle)
+  try {
+    set(await setChatSettings({ compaction: { idle } }))
+  } catch (err) {
+    // Unless another change came meanwhile.
+    if (was && parseIdleCompaction(state.settings) === idle) show(was)
+    throw err
+  }
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
   return () => {
@@ -178,6 +195,13 @@ export interface ChatSettingsApi {
    * that key restored (the latest change only).
    */
   setSkipPermissions: (on: boolean) => Promise<void>
+  /**
+   * What happens with a long chat its provider no longer has cached: null
+   * until the settings are read, and on a harness without it.
+   */
+  idleCompaction: IdleCompaction | null
+  /** A rejection is thrown back with the shown value restored. */
+  setIdleCompaction: (idle: IdleCompaction) => Promise<void>
 }
 
 export function useChatSettings(enabled = true): ChatSettingsApi {
@@ -223,6 +247,8 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       },
       claudeCode: parseClaudeCodeSettings(current.settings),
       setSkipPermissions,
+      idleCompaction: parseIdleCompaction(current.settings),
+      setIdleCompaction,
     }),
     [available, current],
   )

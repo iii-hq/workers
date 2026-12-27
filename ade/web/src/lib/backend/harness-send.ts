@@ -63,6 +63,8 @@ export interface HarnessSendOptions {
   functions?: HarnessFunctionPolicy
   /** Omitted/empty means all model-invocable skills; otherwise exact IDs. */
   skills?: string[]
+  /** Compact the chat before this message runs. */
+  compact_first?: boolean
   /** Tracing passthrough (session_id / message_id propagate as baggage). */
   metadata?: Record<string, unknown>
 }
@@ -250,6 +252,14 @@ export interface HarnessStatusReport {
     total: number
     usable: number
     free: number
+    usage?: {
+      input?: number
+      cache_read?: number
+      cache_write?: number
+      output?: number
+    }
+    cache_expires_at_ms?: number
+    timestamp?: number
     categories?: { tools?: number; overhead?: number }
     /** Phase 3 (contract C): read it with `parseSnapshotAutocompact`. */
     autocompact?: unknown

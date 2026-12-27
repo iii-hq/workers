@@ -681,6 +681,92 @@ pub fn backoff_after(
     }
 }
 
+// ── before the first message after a pause ──
+
+/// From how much context a pause is worth compacting for, as Claude Code's
+/// own idle compaction: below it, reading everything again is cheap, and a
+/// summary mostly loses context.
+pub const IDLE_MIN_TOKENS: u64 = 200_000;
+
+/// The turn's `options.metadata` key a send with `options.compact_first` sets.
+const COMPACT_FIRST_KEY: &str = "compact_first";
+
+/// Mark a turn's options to compact before its first step.
+pub fn mark_compact_first(options: &mut crate::types::turn::TurnOptions) {
+    let metadata = options.metadata.get_or_insert_with(|| json!({}));
+    if !metadata.is_object() {
+        *metadata = json!({});
+    }
+    metadata[COMPACT_FIRST_KEY] = json!(true);
+}
+
+/// The mark is still there: the turn ended before its first step compacted.
+pub fn asks_to_compact_first(options: &crate::types::turn::TurnOptions) -> bool {
+    let metadata = options.metadata.as_ref();
+    metadata.is_some_and(|metadata| metadata[COMPACT_FIRST_KEY] == json!(true))
+}
+
+/// Take the mark off, so that neither a redelivered step nor a later turn
+/// with these options compacts again. True when it was there.
+fn take_compact_first(options: &mut crate::types::turn::TurnOptions) -> bool {
+    let marked = options
+        .metadata
+        .as_mut()
+        .and_then(Value::as_object_mut)
+        .and_then(|metadata| metadata.remove(COMPACT_FIRST_KEY));
+    marked == Some(json!(true))
+}
+
+/// Compact before a turn's first step when its send asked for it. The turn's
+/// message stays word for word; without a summary the turn goes on with the
+/// whole conversation.
+pub async fn before_first_step(deps: &Deps, record: &mut TurnRecord) -> Result<(), HarnessError> {
+    if !take_compact_first(&mut record.options) {
+        return Ok(());
+    }
+    let cfg = deps.cfg().await;
+    crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
+    crate::session_status::write_phase(deps, record, crate::compaction::STATUS_REASON).await;
+    let options = record.options.provider_options.as_ref();
+    let request = crate::compaction::Request {
+        instructions: global_instructions(&cfg.autocompact),
+        trigger: crate::compaction::Trigger::Return,
+        provider_options: options.and_then(|options| serde_json::to_value(options).ok()),
+        account: record.account.as_ref().map(|account| account.id.clone()),
+        stop_turn: Some(record.turn_id.clone()),
+        ..crate::compaction::Request::command(
+            record.session_id.clone(),
+            record.options.model.clone(),
+            record.options.provider.clone(),
+        )
+    };
+    let id = crate::ids::new_compaction_id();
+    Box::pin(crate::compaction::run(deps, request, id)).await;
+    Ok(())
+}
+
+/// Until when the provider has what `snapshot`'s request sent cached, asked
+/// only for a context worth compacting. `None` when the provider declares no
+/// time, or used no cache.
+pub async fn cache_expires_at(
+    deps: &Deps,
+    snapshot: &ContextSnapshotV1,
+    provider: &str,
+) -> Option<i64> {
+    let usage = snapshot.usage.as_ref()?;
+    let cached = usage.cache_read.unwrap_or(0) + usage.cache_write.unwrap_or(0);
+    if cached == 0 || measure(snapshot) < IDLE_MIN_TOKENS {
+        return None;
+    }
+    let router = deps.router().await;
+    let ttl = router
+        .provider_defaults(provider)
+        .await?
+        .prompt_cache_ttl_ms?;
+    // The time runs from the request, which went out right after the snapshot.
+    Some(snapshot.timestamp.saturating_add(i64::try_from(ttl).ok()?))
+}
+
 // ── the end of a turn (D158) ──
 
 /// Compact the conversation at the end of its turn when it passed its

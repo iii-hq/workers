@@ -161,6 +161,10 @@ impl TurnOpts {
 pub struct ReportedContext {
     pub used: u64,
     pub size: u64,
+    /// Until when the agent's provider has this window cached; absent when
+    /// the worker does not know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_expires_at_ms: Option<i64>,
 }
 
 /// A session's foreign turn. `name` and `worker` are the described ones, for
@@ -644,9 +648,9 @@ pub(crate) async fn swap_record(
 
 /// `harness::send` for a harness another worker runs (6.3 steps 1 to 5).
 /// Of the send's options only `thinking_level`, `require_existing_session`,
-/// `metadata.fs_scope.root`, `system_prompt` where the harness declares
-/// `instructions`, and a `functions` that asks the person apply; the rest
-/// belong to iii's loop. `person`: a person wrote it.
+/// `compact_first`, `metadata.fs_scope.root`, `system_prompt` where the harness
+/// declares `instructions`, and a `functions` that asks the person apply; the
+/// rest belong to iii's loop. `person`: a person wrote it.
 pub async fn send(
     deps: &Deps,
     req: SendRequest,
@@ -855,6 +859,41 @@ pub async fn send(
         keep_now(deps, record, &mut opts).await?;
         limits_begin = !had && record.limits.is_some();
     }
+    // Compact first: the agent's own `/compact` is the turn, and the message
+    // waits behind it.
+    let compacts = options.compact_first == Some(true)
+        && target.compact
+        && behind.is_none()
+        && last.is_some()
+        && crate::compaction::parse_message(&message).is_none();
+    let behind = if compacts {
+        let command =
+            super::send::normalize_message(crate::compaction::COMMAND.to_string().into())?;
+        let entry_id = format!("e_{}", uuid::Uuid::new_v4().simple());
+        Box::pin(start_turn_locked(
+            deps,
+            &target,
+            &session_id,
+            command,
+            entry_id,
+            opts.clone(),
+            None,
+        ))
+        .await?;
+        // A turn the worker did not take is over: the message starts its own,
+        // unless its end started one that waited already.
+        last = get_record(deps, &session_id).await?;
+        match last.as_mut().filter(|r| r.status == TurnStatus::Running) {
+            Some(record) => {
+                // That turn has what the send brings for the conversation.
+                keep_now(deps, record, &mut opts).await?;
+                Some(record.turn_id.clone())
+            }
+            None => None,
+        }
+    } else {
+        behind
+    };
     let steered = match last
         .as_ref()
         .filter(|r| was_running && !limits_begin && behind.as_ref() == Some(&r.turn_id))
@@ -2288,6 +2327,7 @@ pub(crate) fn foreign_snapshot(rec: &ExtTurnRecord) -> Option<ContextSnapshotV1>
         prefix_divergences: Vec::new(),
         autocompact: None,
         inherited: None,
+        cache_expires_at_ms: context.cache_expires_at_ms,
         // The end's numbers are the newest: a reader keeps the later of two.
         timestamp: rec
             .ended_at

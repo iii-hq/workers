@@ -258,6 +258,34 @@ export const AutoPermissions: Story = {
   render: () => <ComposerHarness initialPermissionMode="auto" />,
 }
 
+function BackInALongChat() {
+  const [keep, setKeep] = useState(false)
+  return (
+    <Composer
+      model="anthropic::claude-opus-4-7"
+      modelOptions={STORY_MODEL_OPTIONS}
+      permissionMode="manual"
+      thinkingLevel="high"
+      onThinkingLevelChange={fn()}
+      onModelChange={fn()}
+      onPermissionModeChange={fn()}
+      onSubmit={fn()}
+      initialContent={seedWithText}
+      compactBeforeSend={{
+        tokens: 216_000,
+        keep,
+        onToggle: () => setKeep(!keep),
+      }}
+    />
+  )
+}
+
+/** Over 200k tokens and no longer cached: Send compacts first; one click keeps it. */
+export const CompactBeforeSend: Story = {
+  name: 'back in a long chat (compact before sending)',
+  render: () => <BackInALongChat />,
+}
+
 export const PreSeededText: Story = {
   name: 'pre-seeded with plain text',
   render: () => (

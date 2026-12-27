@@ -92,6 +92,17 @@
             },
             "description": "The claude-code harness's settings (claude-code-skip-permissions §1): `skip_permissions`, false by default. Always in the answer: clients hide its controls on a harness whose answer has no `claude_code` (D8), which reads here as the default."
           },
+          "compaction": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/CompactionConfig"
+              }
+            ],
+            "default": {
+              "idle": "on_return"
+            },
+            "description": "When conversations are compacted besides their size: `idle`, `on_return` by default. Always in the answer: on a harness whose answer has no `compaction` clients neither show the setting nor offer to compact, since it would not know `options.compact_first`."
+          },
           "default_model": {
             "anyOf": [
               {
@@ -133,6 +144,21 @@
         },
         "type": "object"
       },
+      "CompactionConfig": {
+        "description": "[`ChatEntry::compaction`]: when a conversation is compacted besides its size ([`AutocompactConfig`]). Read leniently, as [`ClaudeCodeConfig`].",
+        "properties": {
+          "idle": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/IdleCompaction"
+              }
+            ],
+            "default": "on_return",
+            "description": "A conversation over 200,000 tokens that its provider no longer has cached."
+          }
+        },
+        "type": "object"
+      },
       "DefaultModel": {
         "additionalProperties": false,
         "description": "The model new conversations start with, and its thinking level ([`ChatEntry::default_model`]).",
@@ -166,6 +192,25 @@
           "agent_writes"
         ],
         "type": "object"
+      },
+      "IdleCompaction": {
+        "description": "[`CompactionConfig::idle`].",
+        "oneOf": [
+          {
+            "description": "Clients offer to compact before the next message, and do unless the person says to keep it whole.",
+            "enum": [
+              "on_return"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Nobody offers it.",
+            "enum": [
+              "never"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "Titles": {
         "description": "[`ChatSettings::titles`].",

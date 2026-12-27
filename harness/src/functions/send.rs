@@ -157,6 +157,15 @@ pub struct SendOptions {
     /// prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub force: Option<bool>,
+    /// Compact the conversation before this message runs (a person came back
+    /// to a long one the provider no longer has cached). In iii the turn's
+    /// first step compacts, then answers; when that fails the message runs on
+    /// the whole conversation. Another harness that takes `/compact` gets it
+    /// as a turn of its own with the message queued behind it (`queued`),
+    /// where it waits like any other. Ignored on a new session, on a message
+    /// a running turn takes in, and on `/compact`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_first: Option<bool>,
 }
 
 /// Session create/ensure options applied when this send creates the session.
@@ -1094,6 +1103,9 @@ async fn start_with_delivery_lock(
     }
     if req.options.as_ref().and_then(|o| o.parallel) == Some(true) {
         turn_loop::mark_parallel_request(&mut options);
+    }
+    if req.options.as_ref().and_then(|o| o.compact_first) == Some(true) && prev.is_some() {
+        crate::autocompact::mark_compact_first(&mut options);
     }
     if let Some(voice) = &voice {
         let entry_id = req.idempotency_key.as_deref().map(ids::idem_user_entry_id);

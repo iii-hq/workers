@@ -3,7 +3,10 @@
 //! `credential_error`).
 use std::sync::Arc;
 
-use crate::types::router::{ProviderInfo, ProviderListRequest, ProviderListResponse};
+use crate::types::router::{
+    PROMPT_CACHE_TTL_KEY, ProviderDeclaration, ProviderInfo, ProviderListRequest,
+    ProviderListResponse,
+};
 use futures::future::BoxFuture;
 use iii_sdk::errors::Error;
 
@@ -12,6 +15,17 @@ use crate::config::state::{ConfigCell, snapshot};
 use crate::registry::resolve::{provider_locality, referenced_secrets, resolve_provider_config};
 use crate::registry::store::RegistryStore;
 use crate::secrets::SecretCache;
+
+/// What the provider declared under [`PROMPT_CACHE_TTL_KEY`], when it is a
+/// time at all.
+fn prompt_cache_ttl_ms(declaration: &ProviderDeclaration) -> Option<u64> {
+    let declared = declaration
+        .defaults
+        .as_ref()?
+        .extra
+        .get(PROMPT_CACHE_TTL_KEY)?;
+    declared.as_u64().filter(|ms| *ms > 0)
+}
 
 pub fn make_provider_list(
     config: ConfigCell,
@@ -67,6 +81,7 @@ pub fn make_provider_list(
                     default_model,
                     default_thinking_level: rec.declaration.default_thinking_level,
                     context_overflow_hint: rec.declaration.context_overflow_hint.clone(),
+                    prompt_cache_ttl_ms: prompt_cache_ttl_ms(&rec.declaration),
                     locality: Some(provider_locality(&config, &rec.declaration)),
                     credential: resolved.status,
                 });
@@ -223,7 +238,7 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_default_model;
+    use super::{prompt_cache_ttl_ms, resolve_default_model};
     use crate::types::router::{CredentialOrigin, CredentialStatus, ProviderInfo};
     use serde_json::json;
 
@@ -544,6 +559,26 @@ mod tests {
         assert!(bare.get("context_overflow_hint").is_none());
     }
 
+    #[test]
+    fn the_cache_time_is_what_the_provider_declared() {
+        let declared = |extra: serde_json::Value| {
+            let declaration = serde_json::from_value(serde_json::json!({
+                "id": "anthropic", "defaults": extra,
+            }))
+            .unwrap();
+            prompt_cache_ttl_ms(&declaration)
+        };
+        let ms = serde_json::json!({ "prompt_cache_ttl_ms": 300_000 });
+        assert_eq!(declared(ms), Some(300_000));
+        assert_eq!(declared(serde_json::json!({})), None);
+        for odd in ["5m".into(), serde_json::json!(0), serde_json::json!(-1)] {
+            assert_eq!(
+                declared(serde_json::json!({ "prompt_cache_ttl_ms": odd })),
+                None
+            );
+        }
+    }
+
     fn info(credential: CredentialStatus) -> ProviderInfo {
         ProviderInfo {
             id: "anthropic".into(),
@@ -557,6 +592,7 @@ mod tests {
             default_model: None,
             default_thinking_level: None,
             context_overflow_hint: None,
+            prompt_cache_ttl_ms: None,
             locality: None,
             credential,
         }

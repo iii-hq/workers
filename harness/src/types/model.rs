@@ -87,6 +87,10 @@ pub struct ProviderDefaults {
     /// The level to pair with it when a send names no reasoning field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_thinking_level: Option<ThinkingLevel>,
+    /// How long it keeps a conversation cached after a request; absent when
+    /// nobody knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_ttl_ms: Option<u64>,
 }
 
 /// Function invocation schema — one provider `tools` array entry. The

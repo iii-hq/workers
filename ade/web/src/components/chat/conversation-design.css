@@ -896,6 +896,33 @@
   }
 }
 
+/* "Compact 216k" beside Send takes the room of a picker's name: while it is
+   there the others fold sooner. */
+@container (max-width: 52rem) {
+  .composer-desktop-toolbar:has([data-compact-before-send])
+    :is(
+      .composer-agent-label,
+      .composer-agent-trigger > [data-iii-icon="chevron-down"],
+      .composer-fold[data-fold="controls"] .composer-fold-label,
+      [data-harness-trigger] .composer-fold-label,
+      [data-harness-trigger] [data-iii-icon="chevron-down"]
+    ) {
+    display: none;
+  }
+}
+
+@container (max-width: 36rem) {
+  .composer-desktop-toolbar [data-compact-word] {
+    display: none;
+  }
+}
+
+@container (max-width: 26rem) {
+  .composer-desktop-toolbar [data-compact-size] {
+    display: none;
+  }
+}
+
 @container (max-width: 30rem) {
   /* The effort gives way before the model's name: a squeezed row read
      "S.. H", and picking an agent with its own effort shifted the row. */

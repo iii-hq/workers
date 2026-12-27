@@ -98,6 +98,10 @@ import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPicker } from './BankPicker'
 import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
+import {
+  type CompactBeforeSend,
+  CompactBeforeSendChip,
+} from './CompactBeforeSendChip'
 import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
 import {
@@ -292,6 +296,8 @@ const actionPressSpring = {
 /** The project row chevron folds the editor away on phones. */
 interface ComposerProps {
   model: ModelId | null
+  /** A long chat its provider no longer has cached: Send compacts first. */
+  compactBeforeSend?: CompactBeforeSend
   modelOptions: ModelOption[]
   catalogLoading?: boolean
   /** Increment to open the visible model picker from an external CTA. */
@@ -602,6 +608,7 @@ function chipsPlacedIn(
 
 export function Composer({
   model,
+  compactBeforeSend,
   modelOptions,
   catalogLoading,
   modelPickerOpenRequest,
@@ -1384,7 +1391,25 @@ export function Composer({
   }, [])
 
   const reduceMotion = useReducedMotion()
-  const renderActionButton = () =>
+  const compactsFirst =
+    !isStreaming && compactBeforeSend ? !compactBeforeSend.keep : false
+  const sendLabel = isStreaming
+    ? 'Queue message'
+    : compactsFirst
+      ? 'Compact and send'
+      : 'Send message'
+  const renderActionButton = () => (
+    <>
+      {compactBeforeSend && !isStreaming ? (
+        <CompactBeforeSendChip
+          {...compactBeforeSend}
+          narrow={compact || mobileLayout}
+        />
+      ) : null}
+      {renderSendOrStop()}
+    </>
+  )
+  const renderSendOrStop = () =>
     isStreaming &&
     !(queueWhileStreaming && (hasText || attachments.length > 0)) ? (
       <Tooltip>
@@ -1427,7 +1452,7 @@ export function Composer({
               transition={actionPressSpring}
               onClick={handleSubmit}
               disabled={submitDisabled}
-              aria-label={isStreaming ? 'queue message' : 'send message'}
+              aria-label={sendLabel.toLowerCase()}
               className={cn(
                 actionButtonClass,
                 hasText || attachments.length > 0
@@ -1439,7 +1464,7 @@ export function Composer({
             </MotionPressable>
           }
         />
-        <TooltipContent side="top">{`${isStreaming ? 'Queue message' : 'Send message'} · ${sendShortcutLabel(sendKey)}`}</TooltipContent>
+        <TooltipContent side="top">{`${sendLabel} · ${sendShortcutLabel(sendKey)}`}</TooltipContent>
       </Tooltip>
     )
 

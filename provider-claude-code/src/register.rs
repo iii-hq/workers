@@ -15,10 +15,10 @@ use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
 use llm_router::provider_scaffold::router_client::observe_router_ready;
 use llm_router::types::model::ThinkingLevel;
 use llm_router::types::router::{
-    ProviderDeclaration, ProviderDefaults, ProviderLocality, ProviderReadyAck, RouterReadyEvent,
+    PROMPT_CACHE_TTL_KEY, ProviderDeclaration, ProviderDefaults, ProviderLocality,
+    ProviderReadyAck, RouterReadyEvent,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -36,7 +36,10 @@ pub fn declaration() -> ProviderDeclaration {
         defaults: Some(ProviderDefaults {
             api_url: Some(DEFAULT_API_URL.into()),
             max_tokens: Some(DEFAULT_MAX_TOKENS),
-            extra: BTreeMap::new(),
+            extra: crate::wire::cache::conversation_ttl_ms()
+                .map(|ttl| (PROMPT_CACHE_TTL_KEY.to_string(), ttl.into()))
+                .into_iter()
+                .collect(),
         }),
         config_schema: None, // the router's default {api_url, max_tokens}
         // The authenticated /v1/models endpoint is reconciled after

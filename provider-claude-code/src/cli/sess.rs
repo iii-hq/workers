@@ -433,6 +433,8 @@ pub struct Sess {
     pub ended_without_turn: bool,
     pub last_activity: u64,
     pub last_child_scan: u64,
+    /// How long Claude last said it keeps this conversation cached.
+    pub cache_ttl_ms: Option<u64>,
     pub last_end: Option<LastEnd>,
     pub quiet_until: u64,
     pub compacted_at: u64,
@@ -647,6 +649,7 @@ impl Sess {
             ended_without_turn: false,
             last_activity: 0,
             last_child_scan: 0,
+            cache_ttl_ms: None,
             last_end: None,
             quiet_until: 0,
             compacted_at: 0,

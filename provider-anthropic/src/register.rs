@@ -14,10 +14,9 @@ use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
 use llm_router::provider_scaffold::router_client::observe_router_ready;
 use llm_router::types::model::ThinkingLevel;
 use llm_router::types::router::{
-    ProviderDeclaration, ProviderDefaults, ProviderReadyAck, RouterReadyEvent,
+    PROMPT_CACHE_TTL_KEY, ProviderDeclaration, ProviderDefaults, ProviderReadyAck, RouterReadyEvent,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 /// Env var the router (and, as a fallback, this provider) reads for the key.
@@ -36,7 +35,10 @@ pub fn declaration() -> ProviderDeclaration {
             // that still arrives without one gets DEFAULT_MAX_TOKENS
             // (config.rs).
             max_tokens: None,
-            extra: BTreeMap::new(),
+            extra: crate::wire::cache::conversation_ttl_ms()
+                .map(|ttl| (PROMPT_CACHE_TTL_KEY.to_string(), ttl.into()))
+                .into_iter()
+                .collect(),
         }),
         config_schema: None, // the router's default {api_key, api_url, max_tokens}
         supports_model_listing: Some(true),

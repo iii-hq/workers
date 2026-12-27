@@ -452,7 +452,12 @@ export function autocompactingNotice(threshold: number): string {
 
 /* ── words: the transcript's marker (contract C) ────────────────────── */
 
-export type CompactionTrigger = 'command' | 'auto' | 'inline' | 'limit'
+export type CompactionTrigger =
+  | 'command'
+  | 'auto'
+  | 'inline'
+  | 'limit'
+  | 'return'
 
 /** What a `compaction` record says about itself; absent from older records. */
 export interface CompactionFacts {
@@ -468,6 +473,7 @@ const TRIGGERS: readonly CompactionTrigger[] = [
   'auto',
   'inline',
   'limit',
+  'return',
 ]
 
 /** The record's phase-3 fields; null for an older record (no `trigger`). */
@@ -528,6 +534,9 @@ export function compactionMarkerText(facts: CompactionFacts): string {
       break
     case 'limit':
       head = "Compacted at the model's limit"
+      break
+    case 'return':
+      head = 'Compacted before sending'
       break
     default:
       head = 'Compacted'

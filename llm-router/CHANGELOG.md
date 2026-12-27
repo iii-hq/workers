@@ -4,6 +4,9 @@
 
 ### Added
 
+- **How long a provider caches a conversation.** A provider may declare
+  `defaults.prompt_cache_ttl_ms`; `router::provider::list` carries it as
+  `prompt_cache_ttl_ms`.
 - **Reasoning efforts for models whose provider does not list them.** The
   router ships a model file (`model-manifest.json`) and fills
   `reasoning_efforts`, `supports_xhigh` and `supports_thinking_off` from it

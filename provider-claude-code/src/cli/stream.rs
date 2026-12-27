@@ -149,15 +149,36 @@ impl Worker {
         if used == 0 {
             return;
         }
+        // A request read whole from the cache writes nothing and names no time,
+        // but it renews the cache for the time it had.
+        let ttl = cache_ttl_ms(usage).or_else(|| self.with(id, |s| s.cache_ttl_ms).flatten());
+        self.with(id, |s| s.cache_ttl_ms = ttl);
+        let mut context = json!({ "used": used });
+        if let Some(ttl) = ttl {
+            context["cache_expires_at_ms"] = json!(now_ms() + ttl);
+        }
         let model = model
             .and_then(crate::cli::catalog::model_id)
             .or(launch_model)
             .unwrap_or_else(|| "claude-opus-5-6".into());
         let size = crate::cli::catalog::context_window(&self.claude_config(id).config_dir, &model);
-        self.call_void(
-            "harness::turn::report",
-            json!({ "session_id": id, "turn_id": turn, "kind": "progress", "context": { "used": used, "size": size } }),
-        );
+        self.call_void("harness::turn::report", {
+            context["size"] = json!(size);
+            json!({ "session_id": id, "turn_id": turn, "kind": "progress", "context": context })
+        });
+    }
+}
+
+/// How long Claude keeps what this request wrote to its cache: an hour on a
+/// subscription, five minutes through an API key.
+fn cache_ttl_ms(usage: &Value) -> Option<u64> {
+    let written = |key: &str| usage["cache_creation"][key].as_u64().unwrap_or(0) > 0;
+    if written("ephemeral_1h_input_tokens") {
+        Some(60 * 60_000)
+    } else if written("ephemeral_5m_input_tokens") {
+        Some(5 * 60_000)
+    } else {
+        None
     }
 }
 
@@ -451,4 +472,21 @@ fn flush(w: &Arc<Worker>, id: &str, st: &Stream, ctx: &crate::cli::labels::Label
             me.write("session::update-message", payload).await;
         }
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cache_time_is_what_claude_wrote() {
+        let written = |hour: u64, minutes: u64| {
+            cache_ttl_ms(&json!({ "cache_creation": {
+                "ephemeral_1h_input_tokens": hour, "ephemeral_5m_input_tokens": minutes } }))
+        };
+        assert_eq!(written(900, 0), Some(3_600_000));
+        assert_eq!(written(0, 900), Some(300_000));
+        assert_eq!(written(0, 0), None, "read whole from the cache");
+        assert_eq!(cache_ttl_ms(&json!({ "input_tokens": 3 })), None);
+    }
 }

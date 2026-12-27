@@ -1758,3 +1758,110 @@ async fn models_lists_what_ran_this_week_with_the_catalog() {
     assert_eq!(models[1]["context_window"], 200_000);
     assert_eq!(models[1]["usable"], 116_000);
 }
+
+// ── before the first message after a pause (options.compact_first) ──
+
+/// S's finished conversation of 216k tokens, and what a step assembles.
+fn returned_world() -> Store {
+    let mut world = ended_world(216_000, 0, 916_000);
+    // No size of its own: only the send asks to compact.
+    world
+        .sessions
+        .insert(S.into(), session(S, "Fix the build", json!({})));
+    world.assemble_reply = json!({
+        "token_count": 30_000, "usable": 916_000, "effective_max_output_tokens": 64_000,
+        "applied": { "initial_token_count": 30_000, "compacted": false },
+        "compaction_budget": null,
+    });
+    let mut turn = turn_record(&world, S);
+    turn["status"] = json!("completed");
+    world.put("harness_turn", S, turn);
+    world
+}
+
+async fn send_back(stack: &Stack, compact_first: Option<bool>) {
+    let mut options = json!({});
+    if let Some(on) = compact_first {
+        options["compact_first"] = json!(on);
+    }
+    harness::functions::send::handle(
+        &stack.deps,
+        serde_json::from_value(
+            json!({ "session_id": S, "message": "And the docs.", "options": options }),
+        )
+        .unwrap(),
+    )
+    .await
+    .expect("the send is accepted");
+}
+
+/// The message runs on the summary, stays word for word itself, and only the
+/// turn whose send asked for it compacts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_can_compact_before_its_message_runs() {
+    let stack = Stack::new(returned_world(), projects(), global(None)).await;
+    send_back(&stack, Some(true)).await;
+    assert!(
+        stack.store().sent("context::compact").is_empty(),
+        "the turn does it"
+    );
+    stack.run(S, 0).await;
+    let done = stack.completions(1).await;
+    let store = stack.copy();
+    let compact = &store.sent("context::compact")[0];
+    assert_eq!(compact["options"]["instructions"], INSTRUCTIONS);
+    let record = store.custom(S, "compaction", None).unwrap()["data"].clone();
+    assert_eq!(record["trigger"], "return");
+    assert_eq!(record["context_before"], 216_000);
+    let started = store.custom(S, "notice", Some("compacting")).unwrap();
+    assert_eq!(started["data"]["message"], "Compacting before sending…");
+    assert_eq!(
+        done[0]["message"],
+        "Compacted before sending · 216k → 34k tokens"
+    );
+    let assemble = &store.sent("context::assemble")[0];
+    assert_eq!(
+        assemble["options"]["previous_summary"],
+        ok_compact()["summary"]
+    );
+    let last = assemble["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(last["content"][0]["text"], "And the docs.");
+
+    // The step is delivered again: no second summary.
+    stack.run(S, 0).await;
+    assert_eq!(stack.store().sent("context::compact").len(), 1);
+}
+
+/// Without the option nothing compacts, and a failed summary keeps no
+/// message back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_runs_on_the_whole_conversation_otherwise() {
+    for option in [None, Some(false)] {
+        let stack = Stack::new(returned_world(), projects(), global(None)).await;
+        send_back(&stack, option).await;
+        stack.run(S, 0).await;
+        let store = stack.copy();
+        assert!(store.sent("context::compact").is_empty(), "{option:?}");
+        assert_eq!(store.sent("context::assemble").len(), 1, "{option:?}");
+    }
+
+    let mut world = returned_world();
+    world.compact_reply = json!({ "status": "overflow", "failure": {
+        "kind": "rate_limited", "message": "Too many requests." } });
+    let stack = Stack::new(world, projects(), global(None)).await;
+    send_back(&stack, Some(true)).await;
+    stack.run(S, 0).await;
+    let done = stack.completions(1).await;
+    assert_eq!(
+        done[0]["message"],
+        "Compacting before sending failed: Too many requests. Your message runs on the whole conversation."
+    );
+    let store = stack.copy();
+    let assemble = &store.sent("context::assemble")[0];
+    assert!(assemble["options"].get("previous_summary").is_none());
+}

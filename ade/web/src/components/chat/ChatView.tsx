@@ -37,6 +37,7 @@ import { useApprovalSettings } from '@/hooks/use-approval-settings'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { harnessStartingModel, uid } from '@/hooks/use-conversations'
+import { useDeadlinePassed } from '@/hooks/use-deadline'
 import { useFilesystemGrants } from '@/hooks/use-filesystem-grants'
 import { useFunctionsCatalog } from '@/hooks/use-functions-catalog'
 import {
@@ -44,6 +45,7 @@ import {
   isChatBlockedByHarness,
   isHarnessAvailable,
 } from '@/hooks/use-harness-status'
+import { setKeepsHistory, useKeepsHistory } from '@/hooks/use-keeps-history'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import {
   DESKTOP_POINTER_QUERY,
@@ -156,6 +158,11 @@ import {
   refreshHarnessCatalog,
   useHarnessCatalog,
 } from '@/lib/harnesses'
+import {
+  compactsBeforeSend,
+  offerCompactionAt,
+  parseIdleCompaction,
+} from '@/lib/idle-compaction'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   dismissLimit,
@@ -506,6 +513,23 @@ const composerCleared = () => Promise.resolve()
  * a Stop and a failed send can both bring one back, from two views of a chat.
  */
 const backInComposer = new Set<string>()
+
+/**
+ * Messages shown as waiting whose files still upload, by entry id: a Stop
+ * leaves them to their send, which gives them back itself.
+ */
+const preparingSends = new Set<string>()
+
+/** Sends to the queue that have no answer yet, by entry id. */
+const queueingSends = new Map<string, Promise<unknown>>()
+
+/** The harness answered this send, or did not within three seconds. */
+const answered = (send: Promise<unknown> | undefined) =>
+  send &&
+  Promise.race([
+    send.catch(() => {}),
+    new Promise((resolve) => setTimeout(resolve, 3_000)),
+  ])
 
 /**
  * What was put back of messages that may have arrived, by entry id. One that
@@ -1360,18 +1384,38 @@ export function ChatView({
   // taken out of the queue and never drained: its row stays until the edit
   // settles, and it is not shown as sent. A draft whose `queueMessage` has
   // not answered yet waits too: a rejected enqueue removes it, an accepted
-  // one flushes here once the answer lands.
+  // one flushes here once the answer lands. And one the harness still has
+  // parked stays in the strip: its turn has not begun yet, or a failed turn
+  // holds the queue (an agent whose sign-in ran out).
   useEffect(() => {
     if (streamingIndicator) return
     const leaving = queuedDrafts.filter(
       (d) => !heldQueued.has(d.id) && !pendingQueueIds.has(d.id),
     )
     if (leaving.length === 0) return
-    const flushed = new Set(leaving.map((d) => d.id))
-    setQueuedDrafts((drafts) => drafts.filter((d) => !flushed.has(d.id)))
-    for (const draft of leaving) onAppendMessage(conversation.id, draft)
+    const flush = (gone: readonly UserMessage[]) => {
+      if (gone.length === 0) return
+      const flushed = new Set(gone.map((d) => d.id))
+      setQueuedDrafts((drafts) => drafts.filter((d) => !flushed.has(d.id)))
+      for (const draft of gone) onAppendMessage(conversation.id, draft)
+    }
+    if (!backend.listQueued) return flush(leaving)
+    let current = true
+    backend.listQueued(conversation.id).then(
+      (rows) => {
+        const parked = new Set(rows.map((row) => row.id))
+        if (current) flush(leaving.filter((d) => !parked.has(d.id)))
+      },
+      () => {
+        if (current) flush(leaving)
+      },
+    )
+    return () => {
+      current = false
+    }
   }, [
     streamingIndicator,
+    backend.listQueued,
     queuedDrafts,
     heldQueued,
     pendingQueueIds,
@@ -2054,6 +2098,34 @@ export function ChatView({
     contextReport.harness === conversation.harness
       ? contextReport.report
       : undefined
+  /* Back in a long chat its provider no longer has cached: Send compacts
+   * first, unless the person keeps it whole for that message. */
+  const keepsHistory = useKeepsHistory(conversation.id)
+  const compactionOffered = useDeadlinePassed(
+    offerCompactionAt({
+      setting: parseIdleCompaction(chatSettings.settings),
+      canCompact: harnessControls.compact,
+      idle:
+        !streamingIndicator &&
+        !conversation.draft &&
+        !harnessBlocked &&
+        browsedQueuedId === null &&
+        // One that still waits would run on what this one compacts.
+        queuedDrafts.length === 0 &&
+        !isWaitingOnAnswer(conversation, false),
+      context: reportedContext && {
+        tokens: reportedContext.tokens ?? reportedContext.total,
+        cacheExpiresAt: reportedContext.cacheExpiresAt,
+        // The numbers are from the request; its answer can take a while.
+        answeredAt: Math.max(
+          reportedContext.takenAt ?? 0,
+          conversation.messages.at(-1)?.createdAt ?? 0,
+        ),
+      },
+    }),
+  )
+  const compactionRef = useRef({ offered: false, keep: false })
+  compactionRef.current = { offered: compactionOffered, keep: keepsHistory }
   /* Auto-compact (chat-projects phase 3, D164): the setting chain as the
    * engine resolves it (conversation, project, global; a side chat follows
    * its conversation, read from the engine when it isn't loaded here),
@@ -2683,6 +2755,9 @@ export function ChatView({
   const sideLockedModel = side?.locked?.model ?? null
   const submit = useCallback(
     async (payload: ComposerSubmitPayload) => {
+      // What the composer shows as the person sends: read before any wait.
+      const { offered, keep } = compactionRef.current
+      const compactFirst = compactsBeforeSend(payload.text, offered, keep)
       if (submitBlockedRef.current) {
         await composerCleared()
         restoreDraft(payload)
@@ -2864,7 +2939,11 @@ export function ChatView({
       // `/compact` is never parked: the harness compacts beside a live turn.
       const willQueue =
         !isCompact &&
-        (isStreaming || serverWorking) &&
+        // Another agent compacts in a turn of its own: the message waits
+        // behind it, and a Stop gives it back like any that waits.
+        (isStreaming ||
+          serverWorking ||
+          (compactFirst && !harnessSendRef.current.compact)) &&
         Boolean(backend.queueMessage)
 
       // The send failed. Puts the message back in the composer and says why
@@ -2922,6 +3001,29 @@ export function ChatView({
             willQueue,
           })
 
+      // Behind a compaction nothing runs yet that would say the chat is busy:
+      // the message waits in the strip while its files upload.
+      const showWaiting = () => {
+        setQueuedDrafts((drafts) => [
+          ...drafts.filter((d) => d.id !== userMsg.id),
+          userMsg,
+        ])
+        setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
+      }
+      const stopWaiting = () => {
+        preparingSends.delete(userMsg.id)
+        setQueuedDrafts((drafts) => drafts.filter((d) => d.id !== userMsg.id))
+        setPendingQueueIds((ids) => {
+          if (!ids.has(userMsg.id)) return ids
+          const next = new Set(ids)
+          next.delete(userMsg.id)
+          return next
+        })
+      }
+      if (willQueue && compactFirst) {
+        preparingSends.add(userMsg.id)
+        showWaiting()
+      }
       if (!willQueue) {
         bindComposerHandoff(userMsg.id)
         onAppendMessage(conversationId, userMsg)
@@ -3206,11 +3308,11 @@ export function ChatView({
       // entry id) arrives via session events and pops it into the chat.
       if (willQueue && backend.queueMessage) {
         // Also a Stop pressed while this send was prepared.
-        if (stopped()) return
-        setQueuedDrafts((drafts) => [...drafts, userMsg])
-        setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
+        if (stopped()) return stopWaiting()
+        preparingSends.delete(userMsg.id)
+        showWaiting()
         try {
-          await backend.queueMessage(
+          const queueing = backend.queueMessage(
             payload.text || '(attachments only)',
             model,
             {
@@ -3227,6 +3329,7 @@ export function ChatView({
               workingDir: workingDirForSend,
               approvalGateAvailable: approvalEnabled,
               ...(sideLocked ? { sideChatLocked: true } : {}),
+              ...(compactFirst ? { compactFirst: true } : {}),
               ...(attachedBlocks && attachedBlocks.length > 0
                 ? { attachedBlocks }
                 : {}),
@@ -3238,6 +3341,9 @@ export function ChatView({
                 : {}),
             },
           )
+          // A Stop that finds nothing to take back yet waits for the answer.
+          queueingSends.set(userMsg.id, queueing)
+          await queueing
           markQuoteSent()
         } catch (err) {
           if (await notSent(`could not queue the message — ${errText(err)}`)) {
@@ -3255,6 +3361,7 @@ export function ChatView({
             )
           }
         } finally {
+          queueingSends.delete(userMsg.id)
           setPendingQueueIds((ids) => {
             if (!ids.has(userMsg.id)) return ids
             const next = new Set(ids)
@@ -3279,6 +3386,7 @@ export function ChatView({
       let assistantId: string | null = null
       let assistantBuffer = ''
       let streamEndedNormally = false
+      let sendFailed = false
 
       try {
         for await (const event of backend.stream(
@@ -3301,8 +3409,11 @@ export function ChatView({
             ...(sideLocked ? { sideChatLocked: true } : {}),
             approvalSessionMatcher,
             approvalEventsExternallyManaged: true,
-            onSendFailed: (error) =>
-              void notSent(`could not send the message — ${error.message}`),
+            onSendFailed: (error) => {
+              sendFailed = true
+              void notSent(`could not send the message — ${error.message}`)
+            },
+            ...(compactFirst ? { compactFirst: true } : {}),
             ...(attachedBlocks && attachedBlocks.length > 0
               ? { attachedBlocks }
               : {}),
@@ -3515,6 +3626,7 @@ export function ChatView({
               // The chat moved to another harness: its notice replaces the failure card.
               if (event.code === 'harness_mismatch') {
                 // Nothing was stored: the text goes back so it can be sent again.
+                sendFailed = true
                 restoreDraft(payload)
                 void harnessSwitch.followMove(event.message ?? '')
                 break
@@ -3529,6 +3641,7 @@ export function ChatView({
                   `could not send the message${event.message.slice(KICKOFF_FAILED_PREFIX.length)}`,
                 ))
               ) {
+                sendFailed = true
                 break
               }
               let noticeContent = formatStopReason(event.reason, event.message)
@@ -3623,6 +3736,10 @@ export function ChatView({
         }
         setIsStreaming(false)
         setTurnPhase(null)
+        // "Keep" was for this one message.
+        if (keep && streamEndedNormally && !sendFailed) {
+          setKeepsHistory(conversationId, false)
+        }
         // Turn finished cleanly with messages still parked: the harness is
         // delivering them now — flip the strip's rows to `delivering…`.
         if (
@@ -3756,7 +3873,9 @@ export function ChatView({
     // the queue BEFORE the stop lands, or the cancelled turn drains it into
     // the chat as a message nothing will answer.
     const removeQueued = backend.removeQueued
-    const queued = stopPullBackRef.current
+    const queued = stopPullBackRef.current.filter(
+      (row) => !preparingSends.has(row.id),
+    )
     if (!removeQueued || !conversationsCtx || queued.length === 0) {
       stopServer()
       return
@@ -3766,7 +3885,14 @@ export function ChatView({
     // flush would show them in the chat as sent.
     const pulling = new Set(queued.map((row) => row.id))
     setQueuedDrafts((drafts) => drafts.filter((d) => !pulling.has(d.id)))
-    void pullBackQueued(queued, (id) => removeQueued(conversationId, id))
+    void pullBackQueued(queued, async (id) => {
+      const queueing = queueingSends.get(id)
+      const removed = await removeQueued(conversationId, id)
+      if (removed !== false || !queueing) return removed
+      // The harness hadn't stored it yet: once it answers, it has.
+      await answered(queueing)
+      return removeQueued(conversationId, id)
+    })
       .then((outcome) => {
         const isBack = (row: QueuedRow) => backInComposer.has(row.id)
         const kept = outcome.kept.filter(
@@ -5320,6 +5446,16 @@ export function ChatView({
                 />
               ) : null}
               <Composer
+                compactBeforeSend={
+                  compactionOffered && reportedContext
+                    ? {
+                        tokens: reportedContext.tokens ?? reportedContext.total,
+                        keep: keepsHistory,
+                        onToggle: () =>
+                          setKeepsHistory(conversation.id, !keepsHistory),
+                      }
+                    : undefined
+                }
                 attachmentSessionId={conversation.id}
                 projectColor={composerProjectColor}
                 key={composerGeneration}
