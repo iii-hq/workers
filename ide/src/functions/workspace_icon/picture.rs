@@ -10,6 +10,8 @@ use regex::Regex;
 /// Pixels on a side. A small file can unpack to a picture that takes all the
 /// memory of whoever draws it.
 const MAX_SIDE: u32 = 2048;
+/// The same for all pictures in one drawing together.
+const MAX_PIXELS_INSIDE: u64 = 2048 * 2048;
 /// A drawing can use a part of itself, which can do the same: a dozen of them
 /// is plenty for a logo, and too few to grow out of hand.
 const MAX_USES: usize = 12;
@@ -24,7 +26,7 @@ pub fn media_type(bytes: &[u8]) -> Option<&'static str> {
     fits.then_some(media_type)
 }
 
-/// How many pixels a PNG, JPEG, WebP or ICO (its largest picture) has. `None`
+/// How many pixels a PNG, JPEG, WebP or ICO (the largest in it) has. `None`
 /// for an SVG, which has none, and when it can't be told.
 pub fn size(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.starts_with(PNG) {
@@ -37,11 +39,13 @@ pub fn size(bytes: &[u8]) -> Option<(u32, u32)> {
         return webp_size(bytes);
     }
     if bytes.starts_with(ICO) {
+        // The widest and the highest, which can be two.
         return (0..ico_count(bytes))
             .map(|index| ico_size(bytes, 6 + 16 * index))
-            .collect::<Option<Vec<_>>>()?
-            .into_iter()
-            .max();
+            .try_fold((0, 0), |(width, height), side| {
+                let side = side?;
+                Some((side.0.max(width), side.1.max(height)))
+            });
     }
     None
 }
@@ -156,15 +160,19 @@ fn pattern(source: &str) -> Regex {
 /// What may stand before the drawing.
 static SVG_START: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"(?i)^(?s:<\?xml.*?\?>|<!--.*?-->|\s)*<svg[\s>]"));
-/// What can run, bring in markup or change what an address means. A `\` hides
-/// a word from this list, and only a style has a use for one.
+/// What can run, bring in markup or change what an address means.
 static SVG_REFUSED: LazyLock<Regex> = LazyLock::new(|| {
     pattern(concat!(
         r"(?i)<!doctype|<!entity|<(?:[\w.-]+:)?(?:script|foreignobject)\b|1999/xhtml",
-        r#"|["'\s/]on[a-z]+\s*=|xml:base|@import|image-set|javascript:|\\"#,
-        r#"|attributename\s*=\s*["']\s*(?:[\w.-]+:)?href"#,
+        r#"|["'\s/]on[a-z]+\s*=|xml:base|@import|image-set|javascript:"#,
+        r#"|attributename\s*=\s*["'](?:\s*(?:[\w.-]+:)?href|[^"']*&)"#,
     ))
 });
+/// What an editor wrote down for itself, such as a path on somebody's disk.
+static SVG_NOTE: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r#"(?i)\s(?:inkscape|sodipodi):[\w-]+\s*=\s*(?:"[^"]*"|'[^']*')"#));
+static FONT_INSIDE: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"(?i)^data:(?:font/|application/(?:x-)?font-)"));
 static SVG_ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
     pattern(concat!(
         r#"(?i)(?:href|src)\s*=\s*["']\s*([^"']*)"#,
@@ -187,24 +195,35 @@ fn is_harmless_svg(bytes: &[u8]) -> bool {
     SVG_START.is_match(text)
         && text.to_ascii_lowercase().contains("</svg")
         && !SVG_REFUSED.is_match(text)
+        && !hides_a_word(text)
         && SVG_USE.find_iter(text).count() <= MAX_USES
-        && SVG_ADDRESS.captures_iter(text).all(|found| {
-            let address = found.get(1).or_else(|| found.get(2));
-            address.is_some_and(|address| is_harmless_address(address.as_str()))
-        })
+        && pixels_inside(text).is_some_and(|pixels| pixels <= MAX_PIXELS_INSIDE)
 }
 
-/// A part of the drawing itself, a font, or a picture that counts by itself.
-fn is_harmless_address(address: &str) -> bool {
+/// A `\` can hide a word from the list, in a style and in most attributes.
+fn hides_a_word(text: &str) -> bool {
+    let has_style = text.to_ascii_lowercase().contains("<style");
+    text.contains('\\') && (has_style || SVG_NOTE.replace_all(text, "").contains('\\'))
+}
+
+/// The pixels of all pictures in a drawing together; `None` when an address in
+/// it leads anywhere else.
+fn pixels_inside(text: &str) -> Option<u64> {
+    SVG_ADDRESS.captures_iter(text).try_fold(0, |sum, found| {
+        let address = found.get(1).or_else(|| found.get(2))?.as_str();
+        Some(sum + pixels_at(address)?)
+    })
+}
+
+/// None in a part of the drawing itself and in a font.
+fn pixels_at(address: &str) -> Option<u64> {
     if let Some(picture) = PICTURE_INSIDE.captures(address) {
         let digits: String = picture[1].split_ascii_whitespace().collect();
         let bytes = base64::engine::general_purpose::STANDARD.decode(digits);
-        return bytes.is_ok_and(|bytes| {
-            size(&bytes).is_some_and(|(width, height)| width.max(height) <= MAX_SIDE)
-        });
+        let (width, height) = size(&bytes.ok()?)?;
+        return Some(u64::from(width) * u64::from(height));
     }
-    let start = address.to_ascii_lowercase();
-    start.starts_with('#') || start.starts_with("data:font/")
+    (address.starts_with('#') || FONT_INSIDE.is_match(address)).then_some(0)
 }
 
 #[cfg(test)]
@@ -287,6 +306,7 @@ mod tests {
             jpeg(1, 60_000),
             // The table says 16 pixels, the picture in it more.
             ico(&png(30_000, 30_000)),
+            ico(&png(16, 30_000)),
         ] {
             assert_eq!(media_type(&bytes), None);
         }
@@ -298,6 +318,15 @@ mod tests {
         };
         assert!(inside(&png(64, 64)).is_some());
         assert_eq!(inside(&png(30_000, 30_000)), None);
+        assert_eq!(inside(&png(1, u32::MAX)), None);
+
+        let several = |count: usize| {
+            let digits = base64::engine::general_purpose::STANDARD.encode(png(1024, 1024));
+            let one = format!(r#"<image href="data:image/png;base64,{digits}"/>"#);
+            media_type(&svg(&one.repeat(count)))
+        };
+        assert!(several(4).is_some());
+        assert_eq!(several(5), None);
 
         let uses = |count: usize| media_type(&svg(&r##"<use href="#a"/>"##.repeat(count)));
         assert!(uses(MAX_USES).is_some());
@@ -312,7 +341,9 @@ mod tests {
             r##"<use xlink:href="#a"/><path fill="url(#b)" style="fill:url('#c')"/>"##,
             "<style>@font-face { src: url(data:font/woff2;base64,AAAA) }</style>",
             r#"<path style="fill:url(&quot;#c&quot;)"/>"#,
+            "<style>@font-face { src: url(data:application/x-font-woff;base64,AAAA) }</style>",
             r#"<g font-family="x" color="on"/>"#,
+            r#"<g inkscape:export-filename="C:\Users\ada\logo.png"/>"#,
         ] {
             assert_eq!(media_type(&svg(inside)), Some("image/svg+xml"), "{inside}");
         }
@@ -340,6 +371,9 @@ mod tests {
             "<style>@import 'https://example.com/a.css';</style>",
             r#"<g xml:base="https://example.com/"/>"#,
             r#"<set attributeName="href" to="https://example.com/a.png"/>"#,
+            r#"<set attributeName="&#104;ref" to="https://example.com/a.png"/>"#,
+            r"<path fill='u\72l(https://example.com/a.svg)'/>",
+            r#"<style>a { inkscape:b="\"} path { fill: u\72l(https://example.com/a.svg) } "}</style>"#,
             r#"<path style="fill:image-set('https://example.com/a.png')"/>"#,
             r"<style>path { fill: u\72l(https://example.com/a.svg) }</style>",
             r#"<h:iframe xmlns:h="http://www.w3.org/1999/xhtml" srcdoc="hi"/>"#,

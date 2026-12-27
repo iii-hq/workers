@@ -22,7 +22,7 @@ use regex::Regex;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 use super::workspace::{canonical_workspace_dir, is_denylisted};
 use crate::config::ShellConfig;
@@ -86,7 +86,8 @@ const MAX_KEPT: usize = 64;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct WorkspaceIconRequest {
-    /// A project's folders, absolute. The first one that has an icon wins.
+    /// A project's folders, absolute. The first one that has an icon and
+    /// answers in time wins.
     pub folders: Vec<String>,
     /// The version the caller has already.
     #[serde(default)]
@@ -113,14 +114,6 @@ struct Icon {
     data: String,
     dark: Option<String>,
     path: String,
-    dark_path: Option<String>,
-}
-
-impl Icon {
-    fn is_denied(&self, cfg: &ShellConfig) -> bool {
-        let mut paths = std::iter::once(&self.path).chain(&self.dark_path);
-        paths.any(|path| is_denylisted(Path::new(path), cfg))
-    }
 }
 
 /// A file that counts as an icon.
@@ -145,9 +138,8 @@ impl Picture {
                 .map(|byte| format!("{byte:02x}"))
                 .collect(),
             data: self.data_url(),
-            dark: dark.as_ref().map(Self::data_url),
+            dark: dark.map(|dark| dark.data_url()),
             path: self.path.to_string_lossy().into_owned(),
-            dark_path: dark.map(|dark| dark.path.to_string_lossy().into_owned()),
         }
     }
 
@@ -169,7 +161,7 @@ pub struct IconCache {
     /// The folders that are being searched. One that never answers (a network
     /// drive that is gone) holds one thread, however often it is asked for.
     searched: Mutex<HashSet<String>>,
-    /// So many threads at most, and none of them taken from anything else.
+    /// So many threads at most.
     places: Arc<Semaphore>,
     /// Told whenever a search ends.
     ended: watch::Sender<()>,
@@ -189,6 +181,22 @@ impl Default for IconCache {
 struct Kept {
     icon: Option<Arc<Icon>>,
     until: Instant,
+    /// What was denied then: with another list the folder is searched again.
+    denied: Vec<PathBuf>,
+}
+
+/// A running search, over when it is dropped, however it ends.
+struct Search {
+    cache: Arc<IconCache>,
+    folder: String,
+    _place: OwnedSemaphorePermit,
+}
+
+impl Drop for Search {
+    fn drop(&mut self) {
+        lock(&self.cache.searched).remove(&self.folder);
+        self.cache.ended.send_replace(());
+    }
 }
 
 /// `shell::workspace::icon`. An error when no folder has an icon as far as it
@@ -231,51 +239,65 @@ impl IconCache {
         let end = end.min(tokio::time::Instant::now() + FOLDER_LIMIT);
         let mut ended = self.ended.subscribe();
         loop {
-            // One that has been denied since is looked for once more.
-            let kept = self.kept(&folder, Instant::now());
-            let kept = kept.filter(|icon| !icon.as_ref().is_some_and(|icon| icon.is_denied(cfg)));
-            if let Some(icon) = kept {
+            if let Some(icon) = self.kept(&folder, cfg, Instant::now()) {
                 return Ok(icon);
             }
-            self.search(&folder, cfg);
-            if tokio::time::timeout_at(end, ended.changed()).await.is_err() {
+            if self.search(&folder, cfg)
+                && tokio::time::timeout_at(end, ended.changed()).await.is_err()
+            {
                 return Err(Slow);
             }
         }
     }
 
-    /// Starts a search, unless this folder is being searched already.
-    fn search(self: &Arc<Self>, folder: &str, cfg: &Arc<ShellConfig>) {
-        if !lock(&self.searched).insert(folder.to_string()) {
-            return;
+    /// Starts a search, unless this folder is being searched already. False
+    /// when one has just ended: there is an answer.
+    fn search(self: &Arc<Self>, folder: &str, cfg: &Arc<ShellConfig>) -> bool {
+        let mut searched = lock(&self.searched);
+        if self.kept(folder, cfg, Instant::now()).is_some() {
+            return false;
         }
+        if !searched.insert(folder.to_string()) {
+            return true;
+        }
+        drop(searched);
         let (cache, folder, cfg) = (self.clone(), folder.to_string(), cfg.clone());
         tokio::spawn(async move {
             let place = cache.places.clone().acquire_owned().await;
-            let search = tokio::task::spawn_blocking(move || {
-                let _place = place;
+            let search = Search {
+                cache,
+                folder,
+                _place: place.expect("never closed"),
+            };
+            // A thread of its own: one that never comes back holds up neither
+            // the others' files nor the worker's end.
+            let thread = std::thread::Builder::new().name("project-icon".into());
+            let started = thread.spawn(move || {
                 // The search looks at the clock between two files.
-                let found = find_icon(&folder, &cfg, Instant::now() + FOLDER_LIMIT);
-                (folder, found)
-            });
-            if let Ok((folder, found)) = search.await {
+                let found = find_icon(&search.folder, &cfg, Instant::now() + FOLDER_LIMIT);
                 if let Ok(icon) = found {
-                    cache.keep(folder.clone(), icon.map(Arc::new), Instant::now());
+                    let folder = search.folder.clone();
+                    let icon = icon.map(Arc::new);
+                    search.cache.keep(folder, icon, &cfg, Instant::now());
                 }
-                lock(&cache.searched).remove(&folder);
-                cache.ended.send_replace(());
+            });
+            if let Err(error) = started {
+                tracing::warn!(%error, "no thread to look for a project's icon");
             }
         });
+        true
     }
 
-    /// The outer `None`: nobody looked, or it was too long ago.
-    fn kept(&self, folder: &str, now: Instant) -> Option<Option<Arc<Icon>>> {
+    /// The outer `None`: nobody looked, or too long ago, or with another list
+    /// of what is denied.
+    fn kept(&self, folder: &str, cfg: &ShellConfig, now: Instant) -> Option<Option<Arc<Icon>>> {
         let folders = lock(&self.folders);
-        let kept = folders.get(folder).filter(|kept| kept.until > now)?;
-        Some(kept.icon.clone())
+        let kept = folders.get(folder)?;
+        let counts = kept.until > now && kept.denied == cfg.fs.denylist_paths;
+        counts.then(|| kept.icon.clone())
     }
 
-    fn keep(&self, folder: String, icon: Option<Arc<Icon>>, now: Instant) {
+    fn keep(&self, folder: String, icon: Option<Arc<Icon>>, cfg: &ShellConfig, now: Instant) {
         let mut folders = lock(&self.folders);
         folders.retain(|_, kept| kept.until > now);
         if folders.len() >= MAX_KEPT {
@@ -286,7 +308,13 @@ impl IconCache {
         }
         let time = if icon.is_some() { KEPT } else { KEPT_WITHOUT };
         let until = now + time;
-        folders.insert(folder, Kept { icon, until });
+        let denied = cfg.fs.denylist_paths.clone();
+        let kept = Kept {
+            icon,
+            until,
+            denied,
+        };
+        folders.insert(folder, kept);
     }
 }
 

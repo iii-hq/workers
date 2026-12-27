@@ -235,31 +235,49 @@ async fn an_answer_is_kept_for_a_while() {
     let now = Instant::now();
     let icon = find(&folder).map(Arc::new);
     let second = Duration::from_secs(1);
-    cache.keep("with".into(), icon, now);
-    cache.keep("without".into(), None, now);
-    assert!(cache.kept("with", now + KEPT - second).unwrap().is_some());
-    assert!(cache.kept("with", now + KEPT).is_none());
-    assert!(
-        cache
-            .kept("without", now + KEPT_WITHOUT - second)
-            .unwrap()
-            .is_none()
-    );
-    assert!(cache.kept("without", now + KEPT_WITHOUT).is_none());
+    let mut cfg = ShellConfig::default();
+    cache.keep("with".into(), icon, &cfg, now);
+    cache.keep("without".into(), None, &cfg, now);
+    let kept = |folder: &str, after: Duration| cache.kept(folder, &cfg, now + after);
+    assert!(kept("with", KEPT - second).unwrap().is_some());
+    assert!(kept("with", KEPT).is_none());
+    assert!(kept("without", KEPT_WITHOUT - second).unwrap().is_none());
+    assert!(kept("without", KEPT_WITHOUT).is_none());
+    cfg.fs.denylist_paths = vec!["/other".into()];
+    assert!(cache.kept("with", &cfg, now).is_none());
+}
+
+#[tokio::test]
+async fn an_icon_that_is_denied_later_makes_room_for_the_next() {
+    let folder = tempdir().unwrap();
+    put(&folder, "favicon.png", &png(1));
+    put(&folder, "public/favicon.png", &png(2));
+    let cache = Arc::new(IconCache::default());
+    let first = ask(&cache, &[&folder], None).await;
+    assert!(!first.path.unwrap().ends_with("public/favicon.png"));
+
+    let mut cfg = ShellConfig::default();
+    cfg.fs.denylist_paths = vec![folder.path().join("favicon.png")];
+    let req = WorkspaceIconRequest {
+        folders: vec![text(folder.path())],
+        version: None,
+    };
+    let next = handle_icon(req, Arc::new(cfg), cache).await.unwrap();
+    assert!(next.path.unwrap().ends_with("public/favicon.png"));
 }
 
 #[test]
 fn only_so_many_answers_are_kept() {
-    let cache = IconCache::default();
+    let (cache, cfg) = (IconCache::default(), ShellConfig::default());
     let start = Instant::now();
     for index in 0..=MAX_KEPT {
         let now = start + Duration::from_millis(index as u64);
-        cache.keep(format!("/{index}"), None, now);
+        cache.keep(format!("/{index}"), None, &cfg, now);
     }
     let now = start + Duration::from_secs(1);
     assert_eq!(lock(&cache.folders).len(), MAX_KEPT);
-    assert!(cache.kept("/0", now).is_none());
-    assert!(cache.kept("/1", now).is_some());
+    assert!(cache.kept("/0", &cfg, now).is_none());
+    assert!(cache.kept("/1", &cfg, now).is_some());
 }
 
 #[test]
@@ -327,43 +345,53 @@ fn a_search_ends_when_its_time_is_over() {
     assert_eq!(answer.err(), Some(Slow), "it doesn't say there is none");
 }
 
-/// The only thread for files is held, as a drive that doesn't answer holds it.
-#[test]
-fn a_folder_that_does_not_answer_is_left_behind() {
-    let (folder, other) = (tempdir().unwrap(), tempdir().unwrap());
-    put(&folder, "favicon.png", &png(1));
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .max_blocking_threads(1)
-        .enable_time()
-        .build()
-        .unwrap();
-    runtime.block_on(async {
-        let (release, held) = std::sync::mpsc::channel::<()>();
-        let holder = tokio::task::spawn_blocking(move || {
-            let _ = held.recv();
-        });
-        let cache = Arc::new(IconCache::default());
-        let asked = |folder: &TempDir| {
-            let folders = vec![text(folder.path())];
-            let req = WorkspaceIconRequest {
-                folders,
-                version: None,
-            };
-            handle_icon(req, Arc::new(ShellConfig::default()), cache.clone())
-        };
-        // Asked for by two, and once more: it is still one search.
-        let (one, two) = tokio::join!(asked(&folder), asked(&folder));
-        assert_eq!((one, two), (Err(Slow), Err(Slow)));
-        assert_eq!(asked(&folder).await, Err(Slow));
-        assert_eq!(lock(&cache.searched).len(), 1);
-        assert_eq!(cache.places.available_permits(), MAX_SEARCHES - 1);
+fn asked(
+    cache: &Arc<IconCache>,
+    folder: &TempDir,
+) -> impl Future<Output = Result<WorkspaceIconResponse, Slow>> {
+    let req = WorkspaceIconRequest {
+        folders: vec![text(folder.path())],
+        version: None,
+    };
+    handle_icon(req, Arc::new(ShellConfig::default()), cache.clone())
+}
 
-        drop(release);
-        holder.await.unwrap();
-        // The search that was late has an answer for the next who asks.
-        let answer = asked(&folder).await.unwrap();
-        assert!(answer.path.unwrap().ends_with("favicon.png"));
-        assert_eq!(asked(&other).await, Ok(WorkspaceIconResponse::default()));
-        assert!(lock(&cache.searched).is_empty());
+/// All places are taken, as by folders on a drive that doesn't answer.
+#[tokio::test]
+async fn a_folder_that_does_not_answer_is_left_behind() {
+    let folder = tempdir().unwrap();
+    put(&folder, "favicon.png", &png(1));
+    let cache = Arc::new(IconCache::default());
+    let all = cache.places.clone();
+    let all = all.acquire_many_owned(MAX_SEARCHES as u32).await.unwrap();
+    // Asked for by two, and once more.
+    let (one, two) = tokio::join!(asked(&cache, &folder), asked(&cache, &folder));
+    assert_eq!((one, two), (Err(Slow), Err(Slow)));
+    assert_eq!(asked(&cache, &folder).await, Err(Slow));
+
+    drop(all);
+    // The search that was late has an answer for the next who asks.
+    let answer = asked(&cache, &folder).await.unwrap();
+    assert!(answer.path.unwrap().ends_with("favicon.png"));
+}
+
+#[tokio::test]
+async fn a_search_that_breaks_off_leaves_room_for_the_next() {
+    let cache = Arc::new(IconCache::default());
+    lock(&cache.searched).insert("/a".into());
+    let mut ended = cache.ended.subscribe();
+    let search = Search {
+        cache: cache.clone(),
+        folder: "/a".into(),
+        _place: cache.places.clone().acquire_owned().await.unwrap(),
+    };
+    let thread = std::thread::spawn(move || {
+        let _search = search;
+        panic!("on purpose");
     });
+    assert!(thread.join().is_err());
+    assert!(ended.has_changed().unwrap());
+    ended.mark_unchanged();
+    assert!(lock(&cache.searched).is_empty());
+    assert_eq!(cache.places.available_permits(), MAX_SEARCHES);
 }
