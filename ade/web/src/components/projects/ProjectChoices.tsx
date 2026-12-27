@@ -66,7 +66,7 @@ export function ProjectChoices({
   phone,
 }: ProjectChoicesProps) {
   const inputRef = useRef<HTMLInputElement>(null)
-  const backRef = useRef<HTMLButtonElement>(null)
+  const closeRef = useRef<HTMLButtonElement>(null)
   // With no match only "No project" is left, and the list would light it: a
   // typing mistake and Enter must not start a chat without a project.
   const [reached, setReached] = useState(false)
@@ -81,8 +81,9 @@ export function ProjectChoices({
   // must not land in the composer behind it.
   useLayoutEffect(() => {
     // On a phone the field would bring up the keyboard; a button doesn't, and
-    // the focus is still in the window.
-    if (phone) backRef.current?.focus()
+    // the focus is still in the window. Enter there takes the marked project,
+    // as it does in the field.
+    if (phone) closeRef.current?.focus()
     else inputRef.current?.focus()
   }, [phone])
 
@@ -106,7 +107,6 @@ export function ProjectChoices({
         )}
       >
         <IconButton
-          ref={backRef}
           label="Back to search"
           tooltip={false}
           size={phone ? 'touch' : 'sm'}
@@ -171,6 +171,7 @@ export function ProjectChoices({
         />
         {phone ? (
           <IconButton
+            ref={closeRef}
             label={escapeLabel}
             tooltip={false}
             size="touch"
