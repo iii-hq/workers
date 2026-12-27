@@ -757,20 +757,26 @@ enum Piece {
 }
 
 /// What the sentence and the list call each of `sent`: the name it was written
-/// under, which no other file of the turn has, without brackets, which end a
-/// label.
+/// under, without brackets, which end a label. No two are the same.
 fn names(sent: &[Sent]) -> Vec<String> {
-    sent.iter()
-        .map(|file| {
-            let written = file.path.as_ref().and_then(|path| path.file_name());
-            written
-                .map_or_else(
-                    || safe_name(&file.name),
-                    |name| name.to_string_lossy().into_owned(),
-                )
-                .replace(['[', ']'], "")
-        })
-        .collect()
+    let mut names: Vec<String> = Vec::new();
+    for file in sent {
+        let written = file.path.as_ref().and_then(|path| path.file_name());
+        let own = written
+            .map_or_else(
+                || safe_name(&file.name),
+                |name| name.to_string_lossy().into_owned(),
+            )
+            .replace(['[', ']'], "");
+        let mut name = own.clone();
+        let mut n = 2;
+        while names.contains(&name) {
+            name = format!("{own} ({n})");
+            n += 1;
+        }
+        names.push(name);
+    }
+    names
 }
 
 /// The words with each file named where it stands, as in `make [image.png]
@@ -886,6 +892,15 @@ pub fn plain(blocks: &[&Value], images: bool) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_two_files_are_called_the_same() {
+        let sent = ["a[1].png", "a1.png"].map(|name| Sent {
+            name: name.to_string(),
+            path: Some(PathBuf::from("/tmp").join(name)),
+        });
+        assert_eq!(names(&sent), ["a1.png", "a1.png (2)"]);
+    }
 
     #[test]
     fn a_picked_skill_stays_beside_the_sentence() {
