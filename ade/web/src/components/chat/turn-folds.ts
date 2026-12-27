@@ -205,15 +205,20 @@ export function holdsMore({
 /** The entry a message is a block of: `<entry>:<index>`. */
 const entryOf = (message: Message) => message.id.replace(/:\d+$/, '')
 
+/** Replies whose steps can say `end` too: the claude-code worker's, and those
+ *  written without an id (the pi worker), imported from another app or copied
+ *  into a fork (`harness/contracts/entry-ids.json`). Any other one is believed. */
+const SAYS_END_ALWAYS = /^(?:cc-|e_[0-9a-f]{32}(?::|$))/
+
 /**
  * The replies the agent had come to an end on, though the turn goes on below:
  * something waited for it, or its harness went on by itself. With whatever there
  * is between, also nothing: not every harness writes down what woke it.
  *
  * A step ends on its calls, and they are blocks of the same entry. Where every
- * entry says `end` (the `claude-code` worker, a chat imported from Codex), a call
- * that comes next is taken for the step's own; `tellsSteps` rules that out. A
- * reply that the harness sent back for its form was no answer.
+ * entry says `end` (`SAYS_END_ALWAYS`), a call that comes next is taken for the
+ * step's own; `tellsSteps` rules that out. A reply that the harness sent back for
+ * its form was no answer.
  */
 function answersOnTheWay(
   messages: readonly Message[],
@@ -229,8 +234,7 @@ function answersOnTheWay(
       const ended =
         message.stopReason === 'end' || message.stopReason === 'length'
       const sameEntry = entryOf(next) === entryOf(message)
-      const tellsItsEnd =
-        tellsSteps || turnNameOf(message) || message.id.startsWith('cc_')
+      const tellsItsEnd = tellsSteps || !SAYS_END_ALWAYS.test(message.id)
       const isAnswer =
         sameEntry || (next.role === 'function-call' && !tellsItsEnd)
           ? found.has(next)
