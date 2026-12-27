@@ -53,8 +53,13 @@ pub const UPDATE_DESC: &str = "Internal control-plane: change a chat project (a 
      Claude Code (codex, ...), and a family left out keeps its own; \
      autocompact and skip_permissions are checked as on create (bad_setting, bad_tokens); an update \
      without skip_permissions, or with skip_permissions: null, keeps it (as for autocompact); \
+     icon is { kind: \"emoji\", emoji }, { kind: \"symbol\", name }, { kind: \"picture\", data } or \
+     { kind: \"none\" } (bad_icon otherwise); \
      bring_existing applies to the folders added in this call. \
      Answers { project, moved }.";
+pub const ICON_ID: &str = "harness::projects::icon";
+pub const ICON_DESC: &str = "Internal control-plane: the picture a chat project { id } has as its icon, as a data URL. \
+     Answers { version, data }, both null when its icon is no picture; the list names the version.";
 pub const DELETE_ID: &str = "harness::projects::delete";
 pub const DELETE_DESC: &str = "Internal control-plane: delete a chat project { id }; its conversations go to No project \
      ({ released }). { path } without an id forwards to harness::folders::delete (apps released \
@@ -86,6 +91,25 @@ pub struct ProjectsListV2 {
     /// Goes up on every change of the store.
     pub revision: u64,
     pub projects: Vec<Project>,
+    /// The kinds of icon `harness::projects::update` takes. Absent from a
+    /// harness without icons, which would drop one without a word.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub icon_kinds: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct ProjectIconRequest {
+    /// The project's id.
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectIconResponse {
+    /// As the project's `icon.version`: another picture has another one.
+    /// Null, as `data`, when its icon is no picture.
+    pub version: Option<String>,
+    /// The picture as a data URL.
+    pub data: Option<String>,
 }
 
 /// The saved folders, as `harness::projects::list` answered before projects.
@@ -164,6 +188,13 @@ pub struct ProjectUpdateRequest {
     #[serde(default)]
     #[schemars(with = "Option<Map<String, Value>>")]
     pub skip_permissions: Option<Value>,
+    /// Its icon: `{kind: "emoji", emoji}`, `{kind: "symbol", name}`,
+    /// `{kind: "picture", data}` with a PNG, JPEG or WebP of at most 48 KB as
+    /// a data URL, or `{kind: "none"}`. Anything else is `bad_icon`. Left
+    /// out, the stored icon stays.
+    #[serde(default)]
+    #[schemars(with = "Option<Map<String, Value>>")]
+    pub icon: Option<Value>,
     /// Bring the conversations in the folders this call adds.
     #[serde(default)]
     pub bring_existing: Option<bool>,
@@ -274,16 +305,19 @@ pub async fn list(
         version: 2,
         revision: document.revision,
         projects: document.projects.into_iter().map(shown).collect(),
+        icon_kinds: projects::icon::KINDS.map(String::from).to_vec(),
     }))
 }
 
-/// A project as the API answers it: `skip_permissions` is the `{mode}` a
+/// A project as the API answers it: a picture without its bytes
+/// ([`projects::icon`]), and `skip_permissions` is the `{mode}` a
 /// turn resolves (a stored value this harness cannot read shows as
 /// `{mode: "off"}`, D10). The stored value stays as written until an update
 /// sets it.
 fn shown(mut project: Project) -> Project {
     project.skip_permissions =
         crate::skip_permissions::shown_project_setting(&project.skip_permissions);
+    project.icon = projects::icon::shown(&project.icon);
     project
 }
 
@@ -354,6 +388,7 @@ pub async fn update(
                 accounts: request.accounts,
                 autocompact: request.autocompact,
                 skip_permissions: request.skip_permissions,
+                icon: request.icon,
             },
             home.as_deref(),
         )
@@ -376,6 +411,19 @@ pub async fn update(
         project: shown(written.project),
         moved,
     })
+}
+
+/// The picture a project has as its icon.
+pub async fn icon(
+    deps: &Deps,
+    request: ProjectIconRequest,
+) -> Result<ProjectIconResponse, HarnessError> {
+    let file_path = deps.cfg().await.projects_file_path.clone();
+    let document = deps.projects.list(&file_path).await?;
+    let project = document.projects.iter().find(|p| p.id == request.id);
+    let project = project.ok_or_else(|| projects::not_found(&request.id))?;
+    let (version, data) = projects::icon::picture_of(&project.icon).unzip();
+    Ok(ProjectIconResponse { version, data })
 }
 
 pub async fn delete(
@@ -648,6 +696,7 @@ mod tests {
             accounts: Value::Null,
             autocompact: projects::default_autocompact(),
             skip_permissions: crate::skip_permissions::default_project_setting(),
+            icon: Value::Null,
             created_at_ms: 1,
             updated_at_ms: 1,
             extra: Map::new(),

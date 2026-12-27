@@ -14,6 +14,8 @@
 //! folder may sit in only one project; a folder nested inside another
 //! project's folder is allowed.
 
+pub mod icon;
+
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -92,6 +94,12 @@ pub struct Project {
     #[serde(default = "crate::skip_permissions::default_project_setting")]
     #[schemars(with = "Map<String, Value>")]
     pub skip_permissions: Value,
+    /// Its icon: `{kind: "emoji", emoji}`, `{kind: "symbol", name}` (drawn in
+    /// `color`) or `{kind: "picture", version}`, whose bytes
+    /// `harness::projects::icon` answers. Absent: the folder in `color`.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    #[schemars(with = "Option<Map<String, Value>>")]
+    pub icon: Value,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     /// Fields a later harness wrote; kept on every write.
@@ -489,6 +497,8 @@ pub struct ProjectPatch {
     pub accounts: Option<BTreeMap<String, Value>>,
     pub autocompact: Option<Value>,
     pub skip_permissions: Option<Value>,
+    /// `{kind: "none"}` takes the icon away.
+    pub icon: Option<Value>,
 }
 
 /// What a write did.
@@ -556,6 +566,7 @@ impl ProjectsStore {
             accounts: Value::Null,
             autocompact,
             skip_permissions,
+            icon: Value::Null,
             created_at_ms: now,
             updated_at_ms: now,
             extra: Map::new(),
@@ -599,6 +610,7 @@ impl ProjectsStore {
             .as_ref()
             .map(crate::skip_permissions::validate_project_setting)
             .transpose()?;
+        let icon = patch.icon.as_ref().map(icon::validate).transpose()?;
         let path = storage_path(file_path)?;
         let _guard = self.gate.lock().await;
         let mut document = load(&path).await?;
@@ -641,6 +653,9 @@ impl ProjectsStore {
         }
         if let Some(skip_permissions) = skip_permissions {
             project.skip_permissions = skip_permissions;
+        }
+        if let Some(icon) = icon {
+            project.icon = icon;
         }
         if *project == before {
             let project = project.clone();
@@ -702,6 +717,7 @@ mod tests {
             accounts: Value::Null,
             autocompact: default_autocompact(),
             skip_permissions: crate::skip_permissions::default_project_setting(),
+            icon: Value::Null,
             created_at_ms: 1,
             updated_at_ms: 1,
             extra: Map::new(),
@@ -1174,6 +1190,41 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(inherit.project.autocompact, json!({ "mode": "inherit" }));
+    }
+
+    /// An update sets the icon and takes it away, one without it keeps it, and
+    /// a refused one changes nothing.
+    #[tokio::test]
+    async fn an_update_sets_keeps_and_takes_away_the_icon() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("projects.json");
+        let file = path.to_str().unwrap();
+        let store = ProjectsStore::default();
+        let document = ProjectsDocument {
+            projects: vec![project("prj_1", "acme-web", &["/w/acme"])],
+            ..Default::default()
+        };
+        json_file::persist(&path, &document).await.unwrap();
+        let update = async |patch: ProjectPatch| store.update(file, "prj_1", patch, None).await;
+        let icon = |icon: Value| ProjectPatch {
+            icon: Some(icon),
+            ..Default::default()
+        };
+
+        let duck = json!({ "kind": "emoji", "emoji": "🦆" });
+        let set = update(icon(duck.clone())).await.unwrap();
+        assert_eq!(set.project.icon, duck);
+        let renamed = ProjectPatch {
+            name: Some("acme".into()),
+            ..Default::default()
+        };
+        assert_eq!(update(renamed).await.unwrap().project.icon, duck);
+        assert!(update(icon(json!({ "kind": "video" }))).await.is_err());
+        assert_eq!(store.list(file).await.unwrap().projects[0].icon, duck);
+
+        update(icon(json!({ "kind": "none" }))).await.unwrap();
+        let stored = std::fs::read_to_string(&path).unwrap();
+        assert!(!stored.contains("\"icon\""), "{stored}");
     }
 
     /// claude-code-skip-permissions §2: create and update take
