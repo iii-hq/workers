@@ -6,7 +6,7 @@
 //! Each [`step`] makes at most one request per method and workspace, when its
 //! [`Pace`] allows one, for whichever conversation has waited longest.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -54,31 +54,58 @@ fn observed(deps: &Deps, cfg: &WorkerConfig) -> BTreeMap<Place, Look> {
 }
 
 /// iii keeps a filter as `{"$and": [{"input.channel": {"$eq": "C1"}}, …]}`.
-/// Only what is required at the top names a place.
+/// Only what is required at the top counts.
+fn values(filters: &Value, path: &str) -> Vec<Value> {
+    let clauses = filters["$and"].as_array().into_iter().flatten();
+    clauses
+        .filter_map(|clause| clause.get(path))
+        .flat_map(|rule| {
+            let listed = rule["$in"].as_array().cloned().unwrap_or_default();
+            listed.into_iter().chain([rule["$eq"].clone()])
+        })
+        .filter(|value| !value.is_null())
+        .collect()
+}
+
+fn strings(filters: &Value, path: &str) -> Vec<String> {
+    let values = values(filters, path).into_iter();
+    values
+        .filter_map(|value| value.as_str().map(str::to_string))
+        .collect()
+}
+
+/// The workspaces a filter names, and those of them that are not configured.
+pub fn workspaces(filters: &Value, cfg: &WorkerConfig) -> (Vec<String>, Vec<String>) {
+    let named = strings(filters, "input.workspace");
+    let configured = cfg.workspace_names();
+    let mut unknown = named.clone();
+    unknown.retain(|name| !configured.contains(name));
+    (named, unknown)
+}
+
+/// In words for a person, as [`no_user_token`].
+fn not_configured(deps: &Deps, cfg: &WorkerConfig) -> Vec<String> {
+    let observers = deps.iii.observers(ON_MESSAGE_FN).into_iter();
+    let unknown: BTreeSet<String> = observers
+        .flat_map(|observer| workspaces(observer.filters(), cfg).1)
+        .collect();
+    let configured = cfg.workspace_names().join(", ");
+    unknown
+        .iter()
+        .map(|name| format!(
+            "Workspace {name:?} is not configured, so whoever observes slack::on-message with it in input.workspace hears nothing from there; configured: {configured}."
+        ))
+        .collect()
+}
+
 fn places(filters: &Value, cfg: &WorkerConfig) -> Vec<Place> {
-    let values = |path: &str| -> Vec<Value> {
-        let clauses = filters["$and"].as_array().into_iter().flatten();
-        clauses
-            .filter_map(|clause| clause.get(path))
-            .flat_map(|rule| {
-                let listed = rule["$in"].as_array().cloned().unwrap_or_default();
-                listed.into_iter().chain([rule["$eq"].clone()])
-            })
-            .filter(|value| !value.is_null())
-            .collect()
-    };
-    let named = |path: &str| -> Vec<String> {
-        let strings = values(path).into_iter();
-        strings
-            .filter_map(|value| value.as_str().map(str::to_string))
-            .collect()
-    };
-    let for_me = values("input.for_me") == [json!(true)];
-    let mut workspaces = named("input.workspace");
+    let named = |path: &str| strings(filters, path);
+    let for_me = values(filters, "input.for_me") == [json!(true)];
+    let (mut workspaces, unknown) = workspaces(filters, cfg);
     if workspaces.is_empty() {
         workspaces.push(cfg.default_ws().name.to_string());
     }
-    workspaces.retain(|name| cfg.workspace(Some(name)).is_ok_and(|ws| ws.name == name));
+    workspaces.retain(|name| !unknown.contains(name));
     let threads = named("input.thread_ts");
     let channels = named("input.channel");
     let mut places = Vec::new();
@@ -141,7 +168,7 @@ pub async fn step_for(
     now: Instant,
 ) -> Vec<MessageArrived> {
     let cfg = deps.cfg().await;
-    let mut problems = Vec::new();
+    let mut problems = not_configured(deps, &cfg);
     wanted.retain(|place, _| {
         let missing = no_user_token(place, &cfg);
         let readable = missing.is_none();
@@ -408,6 +435,22 @@ mod tests {
         ] {
             assert!(places(&nothing, &cfg()).is_empty(), "{nothing}");
         }
+    }
+
+    #[test]
+    fn a_filter_tells_which_of_its_workspaces_are_not_configured() {
+        let mut cfg = cfg();
+        cfg.workspaces.insert("acme".into(), Default::default());
+        let unknown = |rule: Value, cfg: &WorkerConfig| {
+            workspaces(&json!({ "$and": [{ "input.workspace": rule }] }), cfg).1
+        };
+        assert_eq!(unknown(json!({ "$eq": "acmee" }), &cfg), ["acmee"]);
+        assert!(unknown(json!({ "$in": ["default", "acme"] }), &cfg).is_empty());
+        assert_eq!(unknown(json!({ "$in": ["acme", "nope"] }), &cfg), ["nope"]);
+        assert!(unknown(json!({ "$ne": "nope" }), &cfg).is_empty());
+        // The events of a default workspace with a name carry that name.
+        cfg.default_workspace = Some("acme".into());
+        assert_eq!(unknown(json!({ "$eq": "default" }), &cfg), ["default"]);
     }
 
     #[test]

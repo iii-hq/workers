@@ -179,7 +179,7 @@
         "type": "boolean"
       },
       "search_problems": {
-        "description": "Why an observer of `slack::on-message` that asks for messages for the person (`input.for_me`), or for what one person writes, hears nothing.",
+        "description": "Why an observer of `slack::on-message` hears nothing of what it asks for: messages for the person (`input.for_me`), what one person writes, or a workspace that is not configured.",
         "items": {
           "type": "string"
         },

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use slack::WorkerConfig;
 use slack::messages::poll::step;
 use support::pages::{cfg, matches, now_ms, page, said, slack, ts, with_person};
-use support::standin;
+use support::standin::{self, StandIn};
 
 type Told = Arc<Mutex<Vec<Value>>>;
 
@@ -237,4 +237,114 @@ async fn an_observer_hears_of_a_message_and_only_this_worker_may_call_it() {
     assert!(forged.is_err(), "private: {forged:?}");
     worker.shutdown_async().await;
     consumer.shutdown_async().await;
+}
+
+fn with_workspace(slack: &StandIn, name: &str) -> WorkerConfig {
+    let entry = json!({ "bot_token": "xoxb-other" });
+    let mut cfg = cfg(slack);
+    cfg.workspaces
+        .insert(name.into(), serde_json::from_value(entry).unwrap());
+    cfg
+}
+
+#[tokio::test]
+async fn a_new_observer_of_workspaces_nobody_configured_is_refused_and_told_which_there_are() {
+    let (slack, _) = slack(|_| page(vec![])).await;
+    let both =
+        json!({ "input.channel": { "$eq": "C1" }, "input.workspace": { "$in": ["acme", "nope"] } });
+    let Some(o) = observed(with_workspace(&slack, "acme"), vec![both]).await else {
+        return;
+    };
+    for unknown in [
+        json!({ "$eq": "acmee" }),
+        json!({ "$in": ["acmee", "nope"] }),
+    ] {
+        let source = iii_sdk::Source::function("slack::on-message")
+            .filters(json!({ "input.channel": { "$eq": "C1" }, "input.workspace": unknown }));
+        let refused = o.consumer.observe(source, "consumer::told-0").ready().await;
+        let why = refused.expect_err("refused").to_string();
+        for part in ["UNKNOWN_WORKSPACE", "acmee", "configured: default, acme"] {
+            assert!(why.contains(part), "{part} is not in {why}");
+        }
+    }
+    // The one that names a configured workspace too is there, and the other is said.
+    assert_eq!(o.deps.iii.observers("slack::on-message").len(), 1);
+    step(&o.deps, Instant::now(), now_ms()).await;
+    let problems = o.deps.messages.problems();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("\"nope\""), "{problems:?}");
+}
+
+#[tokio::test]
+async fn an_observer_that_waited_for_the_worker_is_kept_until_its_workspace_is_configured() {
+    let written: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let (slack, _) = slack({
+        let written = written.clone();
+        move |_| page(written.lock().unwrap().clone())
+    })
+    .await;
+    let engine = match support::engine::spawn().await {
+        Ok(engine) => engine,
+        Err(reason) => return support::engine::skip(&reason),
+    };
+    let consumer = engine.client("consumer");
+    let told = Told::default();
+    consumer.register_function("consumer::told", {
+        let told = told.clone();
+        iii_sdk::RegisterFunction::new(move |event: Value| {
+            told.lock().unwrap().push(event["output"].clone());
+            Ok::<_, iii_sdk::errors::Error>(json!(null))
+        })
+    });
+    let source = iii_sdk::Source::function("slack::on-message")
+        .filters(json!({ "input.channel": { "$eq": "C1" }, "input.workspace": { "$eq": "acme" } }))
+        .capture([iii_sdk::Capture::Output]);
+    let observer = consumer.observe(source, "consumer::told");
+    // The engine has it before the worker is there.
+    let listed = json!({ "function_id": "slack::on-message" });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let list = engine.call(&consumer, "engine::observers::list", listed.clone());
+        if !list.await.unwrap()["observers"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the engine has no observer");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let worker = engine.client("slack");
+    let config = Arc::new(tokio::sync::RwLock::new(Arc::new(cfg(&slack))));
+    let deps = Arc::new(slack::deps::Deps::with_secret_fetch(
+        worker.clone(),
+        config,
+        standin::fetch(Arc::default()),
+    ));
+    slack::messages::register(&worker, &deps);
+    observer.ready().await.expect("kept");
+    support::engine::until("the worker knows its observer", || {
+        worker.observers("slack::on-message").len() == 1
+    })
+    .await;
+
+    let now = Instant::now();
+    step(&deps, now, now_ms()).await;
+    let status = slack::functions::admin::config_status(&deps).await.unwrap();
+    assert_eq!(status.search_problems.len(), 1);
+    assert!(status.search_problems[0].contains("\"acme\" is not configured"));
+
+    *deps.config.write().await = Arc::new(with_workspace(&slack, "acme"));
+    written.lock().unwrap().push(said(30, "U1"));
+    step(&deps, now + Duration::from_secs(20), now_ms()).await;
+    assert!(deps.messages.problems().is_empty(), "it is configured now");
+    support::engine::until("the observer is told", || told.lock().unwrap().len() == 1).await;
+    assert_eq!(told.lock().unwrap()[0]["workspace"], "acme");
+
+    *deps.config.write().await = Arc::new(cfg(&slack));
+    step(&deps, now + Duration::from_secs(40), now_ms()).await;
+    assert_eq!(deps.messages.problems(), status.search_problems);
 }

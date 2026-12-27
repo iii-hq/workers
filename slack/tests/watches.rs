@@ -364,6 +364,12 @@ async fn a_running_watch_is_read_by_whom_the_last_call_says_or_goes_on_as_it_was
     t.pass(&deps, 10).await;
     assert!(t.heard().is_empty(), "the bot was removed");
 
+    let mut elsewhere = channel();
+    elsewhere["workspace"] = json!("nope");
+    let refused = t.call("slack::message::watch", elsewhere).await;
+    let why = refused.unwrap_err().to_string();
+    assert!(why.contains("\"nope\"; configured: default"), "{why}");
+
     let mut as_person = channel();
     as_person["use_user_token"] = json!(true);
     let changed = t.call("slack::message::watch", as_person).await.unwrap();
