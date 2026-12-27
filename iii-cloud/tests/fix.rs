@@ -7928,6 +7928,43 @@ async fn a_fix_that_is_all_on_github_asks_for_no_other_sending() {
     assert!(!more.allowed && more.unreadable.is_none());
 }
 
+/// Once live, its environment has the commit, and the check its agent makes after that sees no change: iii cloud was
+/// told that the work had failed, and "Live in test" left My work.
+#[tokio::test]
+async fn what_it_put_live_is_not_a_work_that_changed_nothing() {
+    let w = world(&["boom"]).await;
+    w.ask(w.deploy_fix(FAILED)).await;
+    w.ends(no_risk());
+    w.sends(2).await;
+    let commit = w.passes(None).await;
+    let h = w.handoff();
+    let test = |s: &mut State| s.handoffs[0].env.as_mut().unwrap().production = false;
+    w.h.ctx.store.update(test);
+    let told = async |by: &str, outcome: &str| {
+        let deploy: Deploy = serde_json::from_value(json!({
+            "id": "its", "number": 99, "environment_id": h.environment_id,
+            "commit": { "sha": commit, "message": null }, "type": "manual", "status": outcome,
+            "status_detail": null, "stages": [], "release_row": null, "outcome": outcome, "error": null,
+            "log_tail": [], "pr": null, "approved_by_worker": true, "checked_ready": true,
+            "created_at": "2026-12-23T22:00:00Z", "finished_at": null, "console_url": "",
+            "by": { "agent": by },
+        }))
+        .unwrap();
+        w.h.ctx.store.update(|s| s.deploys = vec![deploy]);
+        let fix = w.fixes().await.remove(0);
+        (fix.state, fix.why)
+    };
+    let nothing = (FixState::Failed, Some("nothing_changed".to_owned()));
+    assert_eq!(told(&h.id, "ready").await, (FixState::Ready, None));
+    assert_eq!(told(&h.id, "running").await, (FixState::Ready, None));
+    assert_eq!(told(&h.id, "failed").await, nothing);
+    assert_eq!(
+        told("another", "ready").await,
+        nothing,
+        "it was live before"
+    );
+}
+
 /// Nobody saw the cause: that the ready one fixes this too is not known, and is not said.
 #[tokio::test]
 async fn a_fix_that_did_not_find_the_cause_is_not_fixed_by_the_ready_one() {

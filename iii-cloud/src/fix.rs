@@ -2118,6 +2118,7 @@ pub(crate) async fn list_with(ctx: &Ctx, resting: Option<&str>) -> Vec<FixStatus
             // left the change in the worktree.
             if !kept
                 && fix.said_no != Some(SaidNo::Call)
+                && !ctx.store.read(|s| put_up_by(s, &h, c))
                 && (n == 0 || nothing_changed(Path::new(&h.workspace_path), fix, c).await)
             {
                 state = FixState::Failed;
@@ -2298,6 +2299,18 @@ pub(crate) fn deployment_of<'a>(s: &'a crate::store::State, c: &Check) -> Option
         c.ready && its && d.environment_id == c.environment_id
     };
     s.deploys.iter().filter(took).max_by_key(|d| d.number)
+}
+
+/// Whether a deployment of `h` itself took what `c` checked, and did not fail. From then on its environment has that
+/// commit, so a check made since sees no change in it: that says nothing of whether there was one.
+fn put_up_by(s: &crate::store::State, h: &Handoff, c: &Check) -> bool {
+    s.deploys.iter().any(|d| {
+        let its_check = || s.find_check(d.check_id.as_deref()?)?.handoff_id.as_ref();
+        d.environment_id == c.environment_id
+            && crate::deploy::same_commit(&d.commit.sha, &c.commit)
+            && matches!(d.outcome, Outcome::Running | Outcome::Ready)
+            && (d.by.as_ref().is_some_and(|by| by.agent == h.id) || its_check() == Some(&h.id))
+    })
 }
 
 /// The deployments that took the fixes in hand, whatever became of them, the newest first.
