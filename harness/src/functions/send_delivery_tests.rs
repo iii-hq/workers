@@ -1151,6 +1151,65 @@ async fn a_hook_stops_a_model_switch_or_hears_of_it() {
     );
 }
 
+/// Prevents: a conversation that must stay on its model leaving it by a copy,
+/// which has the words but no turn to compare with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_stops_a_model_switch_in_a_copy() {
+    use crate::hooks::HookPoint::{PostModelSwitch, PreModelSwitch};
+    let refusal = json!({"decision": "deny", "reason": "This chat stays local."});
+    let stack = Stack::with_hook(&[PreModelSwitch, PostModelSwitch], refusal).await;
+    stack.reset("s", TurnStatus::Completed).await;
+    let turn = |id: &'static str| {
+        let iii = stack.deps.iii.clone();
+        async move { crate::state::get_turn(&iii, id, 1000).await.unwrap() }
+    };
+    let model = turn("s").await.unwrap().options.model;
+    {
+        let mut data = stack.data.lock().unwrap();
+        // Nothing was written in the first copy.
+        data.forked_from.insert("copy".into(), "s".into());
+        data.forked_from.insert("copy-of-it".into(), "copy".into());
+    }
+    let send = |id: &str, model: &str| {
+        let send = json!({"session_id": id, "message": "go on", "model": model});
+        handle(&stack.deps, serde_json::from_value(send).unwrap())
+    };
+    let asked = |point: &str| -> Vec<Value> {
+        let data = stack.data.lock().unwrap();
+        let hooks = data.calls.iter().filter(|(f, _)| f == "test::hook");
+        let inputs = hooks.map(|(_, input)| input.clone());
+        inputs.filter(|input| input["point"] == point).collect()
+    };
+    for id in ["copy", "copy-of-it"] {
+        let error = send(id, "another-model").await.unwrap_err();
+        let code = error.rejected_code();
+        assert_eq!(code.as_deref(), Some("model_switch_refused"), "{id}");
+        assert!(turn(id).await.is_none(), "{id}");
+        let input = asked("pre_model_switch").pop().unwrap();
+        assert_eq!(input["session_id"], id);
+        assert_eq!(input["switch"]["from"]["model"], model.as_str());
+    }
+    // On the same model it goes on, and a conversation of its own is no copy.
+    send("copy-of-it", &model).await.unwrap();
+    send("new", "another-model").await.unwrap();
+    assert_eq!(asked("pre_model_switch").len(), 2);
+
+    stack.data.lock().unwrap().hook_answer = json!({"decision": "continue"});
+    send("copy", "another-model").await.unwrap();
+    let told = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Some(input) = asked("post_model_switch").pop() {
+                break input;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the hook hears of the copy's switch");
+    assert_eq!(told["session_id"], "copy");
+    assert_eq!(told["switch"]["to"]["model"], "another-model");
+}
+
 /// Another task for a conversation can change its model too, without naming it
 /// when a turn spawns: the same hook decides.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
