@@ -6,6 +6,12 @@ import { describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { EmptyState, type EmptyStateProps } from './EmptyState'
 
+// The picker reads the folders when it mounts; nothing may still be on its
+// way when the test is over.
+vi.mock('@/lib/backend/folders', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  listSavedFolders: async () => [],
+}))
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
 describe('EmptyState', () => {
@@ -56,12 +62,12 @@ describe('EmptyState', () => {
     expect(html).not.toContain('What should we')
   })
 
-  it('starts without a project in one click, and the focus goes to the picker', () => {
+  it('starts without a project in one click, and the focus goes to the picker', async () => {
     const host = document.createElement('div')
     document.body.append(host)
     const root = createRoot(host)
     const onSelect = vi.fn()
-    act(() =>
+    await act(async () =>
       root.render(
         <TooltipProvider>
           <EmptyState
@@ -75,19 +81,19 @@ describe('EmptyState', () => {
     )
     const [picker, without] = host.querySelectorAll('button')
     expect(without.textContent).toBe('or start without a project')
-    act(() => without.click())
+    await act(async () => without.click())
     expect(onSelect).toHaveBeenCalledOnce()
     expect(document.activeElement).toBe(picker)
-    act(() => root.unmount())
+    await act(async () => root.unmount())
     host.remove()
   })
 
-  it('keeps the picker, and the focus on it, when the project changes', () => {
+  it('keeps the picker, and the focus on it, when the project changes', async () => {
     const host = document.createElement('div')
     document.body.append(host)
     const root = createRoot(host)
     const draw = (workingDir: string | null) =>
-      act(() =>
+      act(async () =>
         root.render(
           <TooltipProvider>
             <EmptyState
@@ -98,13 +104,13 @@ describe('EmptyState', () => {
           </TooltipProvider>,
         ),
       )
-    draw(null)
+    await draw(null)
     const button = host.querySelector('button')
     button?.focus()
-    draw('/workspace/shop')
+    await draw('/workspace/shop')
     expect(host.querySelector('button')).toBe(button)
     expect(document.activeElement).toBe(button)
-    act(() => root.unmount())
+    await act(async () => root.unmount())
     host.remove()
   })
 
