@@ -333,8 +333,8 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
         .as_ref()
         .is_some_and(|record| record.limits.is_some())
     {
-        return Err(refuse(
-            "not_switchable",
+        return Err(not_switchable(
+            "limited",
             format!(
                 "What this chat may do was set where it started, so its harness can't change here. Start a new chat in {to_name} instead."
             ),

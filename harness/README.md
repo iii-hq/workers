@@ -2894,7 +2894,8 @@ Under the lock, `switch_refused { reason, session_id, from, to }`:
 
 - `same_harness`: the chat already runs in the target.
 - `not_switchable`: `why` says what the chat is: `iii`, `old_version` (it
-  does not say what ran it), `read_only`, `archived` or `sub_agent`.
+  does not say what ran it), `read_only`, `archived`, `sub_agent` or `limited`
+  (what it may do was set where it started).
 - `source_cannot_switch`: the chat's harness does not advertise
   `switch_from`.
 - `open_card`: a card waits for the person, also while its turn runs; `card`
