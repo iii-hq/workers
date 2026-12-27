@@ -709,6 +709,8 @@ async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> 
         Some(crate::side_chat::consult::judge::DELIVER_TO) => {
             crate::side_chat::consult::judge::answered(deps, &entry).await
         }
+        // So is the one a conversation's limits ask about.
+        Some(crate::limits::DELIVER_TO) => crate::limits::answered(deps, &entry).await,
         Some(namespace) => answer_worker(deps, &entry, namespace).await,
         None => send_answer(deps, &entry, block).await?,
     };
