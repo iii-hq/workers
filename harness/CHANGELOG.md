@@ -4,6 +4,10 @@
 
 ### Added
 
+- **An agent can say what only the person can do.** `harness::waiting::needs-person
+  { what, ids? }` marks what its conversation waits for: "Wake the Mac". The conversation
+  is then in `harness::needs-you::list` with the new kind `action`, and leaves it by itself
+  once the wait is over or the person writes. There is nothing to press or to type into.
 - **What a chat waits for, in one list.** `harness::waiting::list { session_id }`,
   internal, names a chat's sub-agents, commands, observers, timers and the cards
   that need a person, and says whether the agent goes on by itself afterwards

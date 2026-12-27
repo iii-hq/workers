@@ -110,8 +110,8 @@ pub(super) struct Running {
 
 impl Running {
     /// `ended`: sub-agents that nothing else names any more. What they left running
-    /// goes on in this chat's name.
-    pub async fn read(deps: &Deps, session_id: &str, ended: Vec<&str>) -> Self {
+    /// goes on in this chat's name. `shown`: a client shows the list.
+    pub async fn read(deps: &Deps, session_id: &str, ended: Vec<&str>, shown: bool) -> Self {
         let sessions: Vec<&str> = std::iter::once(session_id)
             .chain(ended.iter().copied())
             .collect();
@@ -135,9 +135,11 @@ impl Running {
         let ids = running.jobs.iter().map(|(_, job)| job.job_id.clone());
         reading.found(ids.collect(), !running.background.is_empty());
         running.servers = running.keep(Part::Servers, servers);
-        let servers_change =
-            running.may_have_a_server_later() || running.outlived(session_id).next().is_some();
-        hear_servers(deps, session_id, servers_change);
+        if shown {
+            let servers_change =
+                running.may_have_a_server_later() || running.outlived(session_id).next().is_some();
+            hear_servers(deps, session_id, servers_change);
+        }
         running
     }
 
@@ -226,6 +228,11 @@ async fn shell_jobs(
         .filter(|f| f.function_id == "shell::exec_bg")
         .map(|f| Some(f.namespace.clone()).filter(|namespace| *namespace != own))
         .collect();
+    if shells.is_empty() {
+        // Neither known absent nor there: the functions have not been read yet.
+        let error = "which shell workers there are is not known";
+        return vec![(None, Err(HarnessError::Dependency(error.into())))];
+    }
     for shell in &shells {
         listen(deps, shell.clone(), JOB_FINISHED.into(), None);
     }
@@ -326,6 +333,7 @@ fn jobs(
                 job_id: job.job_id.clone(),
             },
         };
+        let stands_for = observer.as_ref().map(|o| o.id.clone());
         let program = Some(job.program).filter(|program| !program.is_empty());
         let state = observer.as_ref().map_or(State::Running, |o| o.state);
         Entry {
@@ -336,6 +344,7 @@ fn jobs(
                 .or(program),
             since_ms: Some(job.started_at_ms),
             session_id: Some(job.session_id).filter(|owner| owner != session_id),
+            observer: stands_for,
             server_id: server.map(|server| server.id.clone()),
             ask_first: server.is_some_and(|server| server.ask_first),
             ..Entry::new(id, kind, state, Some(end))

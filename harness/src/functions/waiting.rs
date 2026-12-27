@@ -26,9 +26,15 @@ use crate::types::message::AgentMessage;
 
 mod commands;
 mod heard;
+mod person;
 
 use commands::{Running, ask};
 pub use heard::{Ears, ON_WORK_CHANGED_DESC, ON_WORK_CHANGED_ID, on_work_changed};
+pub(crate) use person::{Mark, clear as clear_needs_person, look_at_all as look_at_needs_person};
+pub use person::{
+    NEEDS_PERSON_DESC, NEEDS_PERSON_ID, NeedsPersonRequest, NeedsPersonResponse, needs_person,
+    start as start_needs_person,
+};
 
 pub const LIST_ID: &str = "harness::waiting::list";
 pub const LIST_DESC: &str = "Internal: what a chat waits for, as one list: sub-agents, commands, \
@@ -69,6 +75,9 @@ pub enum Kind {
     Question,
     /// Another card only a person can settle.
     Person,
+    /// The agent said what only the person can do (`harness::waiting::needs-person`).
+    /// `title` is that.
+    Action,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -113,12 +122,19 @@ pub struct Entry {
     /// then gets `asked`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ask_first: bool,
+    /// The `action` in this list hangs on it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_person: bool,
     /// Why the last stop of it failed, where its worker says so afterwards.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_error: Option<String>,
     #[serde(skip)]
     #[schemars(skip)]
     end: Option<End>,
+    /// The observer it stands for, which is no entry of its own.
+    #[serde(skip)]
+    #[schemars(skip)]
+    observer: Option<String>,
 }
 
 /// Who ends an entry.
@@ -150,8 +166,10 @@ impl Entry {
             server_id: None,
             can_stop: end.is_some(),
             ask_first: false,
+            needs_person: false,
             stop_error: None,
             end,
+            observer: None,
         }
     }
 }
@@ -197,7 +215,15 @@ pub struct ListResponse {
 }
 
 pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, HarnessError> {
-    let session_id = req.session_id.as_str();
+    read_list(deps, &req.session_id, true).await
+}
+
+/// `shown`: a client shows it, so its servers are looked for from now on.
+async fn read_list(
+    deps: &Deps,
+    session_id: &str,
+    shown: bool,
+) -> Result<ListResponse, HarnessError> {
     let now = AgentMessage::now_ms();
     let session = deps.session().await;
     let store = deps.bindings().await;
@@ -235,7 +261,7 @@ pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, Harness
     };
     let ended = children.iter().map(|child| &*child.session_id);
     let ended = ended.filter(|id| !listed(id)).collect();
-    let mut running = Running::read(deps, session_id, ended).await;
+    let mut running = Running::read(deps, session_id, ended, shown).await;
     for (part, error) in running.unread.drain(..) {
         read(part, error);
     }
@@ -245,6 +271,13 @@ pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, Harness
         .needs_you
         .list(&needs_you::ListRequest::default())
         .items;
+    for card in cards.iter().filter(|card| card.session_id == session_id) {
+        for item in &mut items {
+            let ids = &card.reference.entry_ids;
+            item.needs_person |=
+                ids.contains(&item.id) || item.observer.as_ref().is_some_and(|id| ids.contains(id));
+        }
+    }
     items.extend(cards.iter().filter_map(|card| for_person(session_id, card)));
     items.sort_by_key(|item| (item.state != State::NeedsYou, item.since_ms));
     Ok(ListResponse {
@@ -331,14 +364,33 @@ async fn running_since(deps: &Deps, session_id: &str) -> Option<i64> {
 
 /// When the turn that runs in the session began; `None` while none does.
 pub(super) async fn running(deps: &Deps, session_id: &str) -> Result<Option<i64>, HarnessError> {
+    let turn = last_turn(deps, session_id).await?;
+    Ok(turn.filter(|turn| turn.runs).map(|turn| turn.began_at))
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LastTurn {
+    began_at: i64,
+    runs: bool,
+}
+
+/// The session's last turn, in whichever harness: one that moved has a record of both.
+async fn last_turn(deps: &Deps, session_id: &str) -> Result<Option<LastTurn>, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
-    let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
-    if let Some(turn) = turn {
-        return Ok((!turn.status.is_terminal()).then_some(turn.created_at));
-    }
-    let foreign = super::ext_turn::get_record(deps, session_id).await?;
-    let running = foreign.filter(|turn| !turn.status.is_terminal());
-    Ok(running.map(|turn| turn.started_at))
+    let (own, foreign) = tokio::try_join!(
+        crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout),
+        super::ext_turn::get_record(deps, session_id)
+    )?;
+    let own = own.map(|turn| LastTurn {
+        began_at: turn.created_at,
+        runs: !turn.status.is_terminal(),
+    });
+    let foreign = foreign.map(|turn| LastTurn {
+        began_at: turn.started_at,
+        runs: !turn.status.is_terminal(),
+    });
+    let turns = own.into_iter().chain(foreign);
+    Ok(turns.max_by_key(|turn| (turn.runs, turn.began_at)))
 }
 
 /// Whether `b` still has to tell the agent something. A child's report is not among
@@ -394,6 +446,7 @@ fn for_person(session_id: &str, card: &needs_you::Item) -> Option<Entry> {
     let kind = match card.kind {
         ItemKind::Permission | ItemKind::Approval => Kind::Approval,
         ItemKind::Question => Kind::Question,
+        ItemKind::Action => Kind::Action,
         _ => Kind::Person,
     };
     is_here.then(|| Entry {

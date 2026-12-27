@@ -271,7 +271,9 @@ pub const OBSERVE_DIRECT_DESC: &str = "Observe a function for the harness sessio
      Without a `target`, set `lifecycle.expires_in_ms` (except on a timer); a one-shot observer \
      without it expires after 10 minutes with a notice. The session's last turn policy, or \
      `default_functions` when it ran none, decides what may be observed and called. Returns \
-     `{ observer_id, once }`; a `note` is advice about the observer, which was created either way.";
+     `{ observer_id, once }`; a `note` is advice about the observer, which was created either way. \
+     If only the person can end the wait (wake their computer), then say so with \
+     harness::waiting::needs-person.";
 pub const UNOBSERVE_DIRECT_DESC: &str = "Remove an observer the session named in `session_id` (required outside a turn) created; \
      `id` is the observer_id harness::observe returned.";
 
@@ -477,6 +479,7 @@ pub async fn invoke(
             crate::functions::observers_list::OBSERVERS_LIST_ID
             | crate::functions::observers_list::OBSERVERS_DISPOSE_ID
             | crate::ask_store::WITHDRAW_ID
+            | crate::functions::waiting::NEEDS_PERSON_ID
             | crate::functions::link_card::ID => {
                 // In-turn controls always target their caller. External console
                 // calls bypass this chokepoint and continue supplying session_id.

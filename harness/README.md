@@ -2805,7 +2805,7 @@ turn events.
 `{ items, revision }`: everything that waits on a person across this
 harness's sessions, ordered by `since_ms` (permission-requests §8). An item is
 `{ id, revision, kind, session_id, root_session_id, parent_session_id?,
-ref: { question_id? | function_call_id? }, since_ms, harness, title?,
+ref: { question_id? | function_call_id? | entry_ids? }, since_ms, harness, title?,
 summary, risk, subagent?, quick? }`:
 
 | `kind` | Source | `summary` | `risk` / `quick` |
@@ -2817,10 +2817,11 @@ summary, risk, subagent?, quick? }`:
 | `question` | any other open or answering card | the first question, up to its first `?` | `normal`, none |
 | `relay_failed` | an answered card whose `relay.state` is `failed` | `‹agent› didn't take your answer`, the agent's catalogue name (`Claude Code`) when known, else `The agent` | `normal`, none |
 | `approval` | a call approval-gate holds (`approval::on-pending-created` until `approval::on-pending-resolved`; a record already `approved` is left out) | `Call ‹function_id›`, or `Allow access to ‹root›` | `high`, none; `normal` with `approval::resolve` allow / deny (with the record's `namespace`) only for a record marked `ordinary: true`, which the gate does not set today |
+| `action` | an agent's `harness::waiting::needs-person`, until what it waits for is over or the person writes | what the person has to do, in the agent's words | `normal`, none: there is nothing to answer or to allow, and it holds back no spoken message |
 
 Ids are `ny_q_<n>_<session_id>.<question_id>` for a card (shared by its
-`relay_failed` item) and `ny_a_<n>_<session_id>.<function_call_id>` for a held
-call, `<n>` being the session id's length in bytes, so no two items share an
+`relay_failed` item), `ny_a_<n>_<session_id>.<function_call_id>` for a held
+call and `ny_w_<n>_<session_id>.waits` for a conversation's `action`, `<n>` being the session id's length in bytes, so no two items share an
 id. `title` is the root session's title, `harness` the session's stored
 harness (else the card's worker namespace, else `iii`), and `subagent` the
 card's `permission.subagent`, else the asking session when it is not the root;
@@ -3090,6 +3091,27 @@ call says `asked: true`, else it is refused (`ask_first`). So does every command
 the agent, which would start it: with nothing left to wait for, the chat ends as
 stopped. A turn that runs is told. `turn_started_ms` is when the running turn began;
 what is younger is that turn's own work.
+
+**What only the person can do.** `harness::waiting::needs-person { what, ids?, waiting? }` is the
+agent's: what it waits for goes on once the person does something, and `what` says what, as they
+read it in their chat list ("Wake the Mac"). It hangs on entries of the list that wake the agent
+(an observer, a timer, a monitor, a command that is waited for): those named in `ids` by the id of
+the observer, job or command, or without `ids` all that is waited for. The answer is `{ waiting,
+matched, unmatched }`; when nothing matches it is refused as `nothing_waits`, or as `unread` when
+the list could not be read. There is one per conversation, and a new one replaces it.
+
+It is an `action` in the [Needs-you index](#needs-you-index) and in the list, whose entries it
+hangs on say `needs_person`. It goes when none of them is there any more, though not while a turn
+runs, which can say it again (the same words keep their `since_ms` and ring nobody twice). A
+standing observer or a monitor is there for good: a mark on it goes once a turn that began after
+it was said ends without saying it again. It also goes when the person writes, with the
+conversation, with `waiting: false`, and when nobody could read for ten minutes what it hangs on.
+It is kept in state (`harness_needs_person`), and looked at on each ring and every minute.
+
+`what` is one line of at most 80 characters without a link. It is text and nothing else: no
+client offers a yes or a field beside it. So that an honest agent finds the right way, it is
+refused as `use_approval` when it asks for a yes that belongs to the call itself, and as
+`use_secret_card` when it names a secret.
 
 While a session is observing, `harness::status` answers `observing: true`,
 and its verbose report lists the active observers that park the turn under

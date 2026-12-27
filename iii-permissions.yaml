@@ -662,6 +662,9 @@ rules:
   # any session's.
   - harness::observe
   - harness::unobserve
+  # A line of text on something the calling session already waits for; the harness stamps
+  # the session.
+  - harness::waiting::needs-person
   # Public worker-registry catalogue reads — the system prompt's
   # search-before-build ladder starts here. compose::add stays approval-gated.
   - directory::registry::workers::list

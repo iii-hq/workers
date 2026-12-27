@@ -111,6 +111,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::link-card",
             "harness::observe",
             "harness::unobserve",
+            "harness::waiting::needs-person",
             "harness::turn",
             "harness::function::call",
             "harness::function::resolve",

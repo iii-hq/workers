@@ -308,6 +308,8 @@ pub(crate) async fn refuse_spawn_target(obs: Observer) -> Result<(), ObserveReje
 pub struct TurnEvents {
     iii: Arc<IIIClient>,
     ready: Arc<AtomicBool>,
+    /// Who hears inside the harness that what a session waits for may have changed.
+    waiting: Arc<std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<String>>>>,
 }
 
 impl TurnEvents {
@@ -481,6 +483,24 @@ impl TurnEvents {
         Self {
             iii: iii.clone(),
             ready,
+            waiting: Arc::default(),
+        }
+    }
+
+    /// The sessions [`Self::emit_waiting_changed`] names from now on, whether or not
+    /// anybody observes the event.
+    pub(crate) fn follow_waiting(&self) -> tokio::sync::mpsc::UnboundedReceiver<String> {
+        let (tell, told) = tokio::sync::mpsc::unbounded_channel();
+        *self.waiting.lock().unwrap_or_else(|p| p.into_inner()) = Some(tell);
+        told
+    }
+
+    /// Tell who follows the waiting inside the harness, and nobody else.
+    pub(crate) fn tell_waiting<'a>(&self, session_ids: impl IntoIterator<Item = &'a str>) {
+        if let Some(tell) = &*self.waiting.lock().unwrap_or_else(|p| p.into_inner()) {
+            for session_id in session_ids {
+                let _ = tell.send(session_id.to_string());
+            }
         }
     }
 
@@ -559,11 +579,13 @@ impl TurnEvents {
     /// Doorbell only: what these sessions wait for may have changed; consumers refetch
     /// `harness::waiting::list`. A turn rings for the session above it too.
     pub async fn emit_waiting_changed<'a>(&self, session_ids: impl IntoIterator<Item = &'a str>) {
+        // Once each: a card's session is often its own root.
+        let session_ids = session_ids.into_iter().collect::<BTreeSet<_>>();
+        self.tell_waiting(session_ids.iter().copied());
         if !self.iii.is_observed(ON_WAITING_CHANGED_FN) {
             return;
         }
-        // Once each: a card's session is often its own root.
-        for session_id in session_ids.into_iter().collect::<BTreeSet<_>>() {
+        for session_id in session_ids {
             let payload = serde_json::json!({
                 "session_id": session_id,
                 "timestamp": now_ms(),

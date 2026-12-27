@@ -95,6 +95,7 @@ pub async fn handle(
         .await?;
     }
     crate::ask_store::purge(deps, &event.session_id).await?;
+    super::waiting::clear_needs_person(deps, &event.session_id, None).await?;
     super::ext_turn::forget(deps, &event.session_id).await?;
     crate::state::delete_turn(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;
     // After the turn: while one can run, what judges its calls is there.

@@ -62,6 +62,7 @@ const FORBIDDEN: &[&str] = &[
     "shell::servers::stop",
     "harness::waiting::list",
     "harness::waiting::stop",
+    "harness::waiting::needs-person",
     "shell::list-session-jobs",
     "shell::stop-job",
     "kanban::question::answer",

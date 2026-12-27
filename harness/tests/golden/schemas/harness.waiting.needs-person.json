@@ -1,0 +1,74 @@
+{
+  "function_id": "harness::waiting::needs-person",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "ids": {
+        "default": [],
+        "description": "What waits for it: the id of an observer, a job, or a background command. Omitted: everything this conversation waits for now.",
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 20,
+        "type": "array"
+      },
+      "session_id": {
+        "default": null,
+        "description": "The conversation it is said in. A turn supplies its own.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "waiting": {
+        "default": null,
+        "description": "`false`: nobody has to do anything any more.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "what": {
+        "default": null,
+        "description": "What the person has to do: one line, at most 80 characters, no link.",
+        "maxLength": 80,
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "NeedsPersonRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "matched": {
+        "description": "The ids it hangs on.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "unmatched": {
+        "description": "The ids this conversation doesn't wait for.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "waiting": {
+        "description": "Whether the conversation is shown as one that needs the person.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "matched",
+      "unmatched",
+      "waiting"
+    ],
+    "title": "NeedsPersonResponse",
+    "type": "object"
+  }
+}

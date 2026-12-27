@@ -191,6 +191,7 @@ pub async fn reconcile(deps: &Deps) {
 pub async fn run(deps: Arc<Deps>) {
     loop {
         reconcile(&deps).await;
+        crate::functions::waiting::look_at_needs_person(&deps);
         next_round(&deps.kicks.needs_you).await;
     }
 }

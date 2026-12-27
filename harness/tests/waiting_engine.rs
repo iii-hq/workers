@@ -275,6 +275,7 @@ async fn harness(engine: &Engine) -> Arc<Deps> {
     harness::functions::register_all(&iii, &deps);
     connect(&iii).await;
     harness::discovery::seed(&iii, &deps.functions, 5_000).await;
+    harness::functions::waiting::start_needs_person(&deps);
     deps
 }
 
@@ -638,4 +639,112 @@ async fn another_harnesss_commands_ring_and_stop_there() {
     emit(&sessions, "session::on-status-changed", theirs).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(client.rang.lock().unwrap().is_empty());
+}
+
+// Prevents: a chat that waits for the person and looks like one at work, one that says so for
+// good once the wait is over, and one that forgets it when the harness restarts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_says_what_only_the_person_can_do_while_it_waits_for_that() {
+    let Some(engine) = isolated_engine_028().await else {
+        eprintln!("skipped: no iii 0.28+ engine binary");
+        return;
+    };
+    let rows = Rows::default();
+    let _backends = backends(&engine, &rows).await;
+    let runs = Runs::default();
+    *runs.commands.lock().unwrap() = vec![job("dev")];
+    let _shell = shell(&engine, &runs).await;
+    // Said before the harness was away: what it hung on is over, so it goes.
+    let old = json!({ "session_id": "old", "what": "Unlock the phone", "entries": ["observer:x"],
+        "since_ms": 1 });
+    let mark = |chat: &str| ("harness_needs_person".to_string(), chat.to_string());
+    rows.lock().unwrap().insert(mark("old"), old);
+    // And one that is still waited for.
+    let observe = |chat: &str, id: &str| {
+        let observer = json!({ "id": id, "owner": { "session_id": chat }, "created_at": 1,
+            "source": { "function_id": "harness::on-timer", "args": { "at": 9_000_000_000_000_i64 } },
+            "target": { "function_id": "harness::send" }, "lifecycle": { "once": true } });
+        let observer: Binding = serde_json::from_value(observer).unwrap();
+        let at = ("harness_binding".to_string(), id.to_string());
+        let observer = serde_json::to_value(observer).unwrap();
+        rows.lock().unwrap().insert(at, observer);
+    };
+    observe("kept", "o0");
+    let kept = json!({ "session_id": "kept", "what": "Plug in the phone",
+        "entries": ["observer:o0"], "since_ms": 1 });
+    rows.lock().unwrap().insert(mark("kept"), kept);
+    let _deps = harness(&engine).await;
+    let client = Client::new(&engine).await;
+    let needs = |of: &'static str| {
+        let client = &client;
+        async move {
+            let asked = json!({ "session_id": of });
+            let list = client
+                .call("harness::needs-you::list", asked)
+                .await
+                .unwrap();
+            let items = list["items"].as_array().unwrap().iter();
+            let said = items.map(|i| format!("{} {}", i["kind"], i["summary"]).replace('"', ""));
+            said.collect::<Vec<_>>()
+        }
+    };
+    let say = |payload: Value| client.call("harness::waiting::needs-person", payload);
+    let gone = async |chat: &'static str| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !needs(chat).await.is_empty() {
+            assert!(Instant::now() < deadline, "{chat} still needs somebody");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while needs("kept").await != ["action Plug in the phone"] {
+        assert!(Instant::now() < deadline, "a mark is lost with the harness");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // Its row, not the list: "old" can still be the one that hasn't been read back.
+    while rows.lock().unwrap().contains_key(&mark("old")) {
+        assert!(Instant::now() < deadline, "what is over is still kept");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    gone("old").await;
+    assert_eq!(needs("kept").await.len(), 1);
+
+    // A command that nobody waits for would wake nobody.
+    let what = json!({ "session_id": "s", "what": "Wake the Mac" });
+    let refused = say(what.clone()).await.unwrap_err();
+    assert!(refused.contains("nothing_waits"), "{refused}");
+
+    observe("s", "o1");
+    let said = say(what.clone()).await.unwrap();
+    let matched = json!({ "waiting": true, "matched": ["observer:o1"], "unmatched": [] });
+    assert_eq!(said, matched);
+    assert_eq!(needs("s").await, ["action Wake the Mac"]);
+    assert_eq!(
+        client.entries("s").await,
+        [
+            "command:dev command running",
+            "ny_w_1_s.waits action needs_you",
+            "observer:o1 timer waiting"
+        ]
+    );
+    let list = client.list("s").await;
+    let of_person = list["items"].as_array().unwrap().iter();
+    let of_person: Vec<&Value> = of_person.filter(|i| i["needs_person"] == true).collect();
+    assert_eq!(
+        (of_person.len(), &of_person[0]["id"]),
+        (1, &json!("observer:o1"))
+    );
+
+    // The wait is over.
+    client.stop("s", "observer:o1", false).await.unwrap();
+    gone("s").await;
+    assert!(!rows.lock().unwrap().contains_key(&mark("s")));
+
+    // The agent takes it back.
+    observe("s", "o2");
+    say(what.clone()).await.unwrap();
+    assert_eq!(needs("s").await.len(), 1);
+    let back = json!({ "session_id": "s", "waiting": false });
+    assert_eq!(say(back).await.unwrap()["waiting"], false);
+    assert!(needs("s").await.is_empty());
 }

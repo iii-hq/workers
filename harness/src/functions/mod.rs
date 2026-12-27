@@ -427,6 +427,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         observe::UNOBSERVE_DIRECT_DESC,
         |d, r| async move { observe::direct_unobserve(&d, r).await },
     );
+    register(
+        iii,
+        deps,
+        waiting::NEEDS_PERSON_ID,
+        waiting::NEEDS_PERSON_DESC,
+        |d, r| async move { waiting::needs_person(&d, r).await },
+    );
     // The ONE target every agent-created observer delivers to. Registered,
     // kept off the catalog: agents describe their target when they observe
     // and never call this themselves. It receives the Observed envelope from
@@ -1132,6 +1139,7 @@ mod tests {
                 "harness::status",
                 "harness::todo",
                 "harness::unobserve",
+                "harness::waiting::needs-person",
             ]
         );
     }

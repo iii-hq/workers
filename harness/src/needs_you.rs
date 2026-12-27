@@ -10,6 +10,8 @@
 //! - **Approvals.** A call approval-gate holds for a person is an `approval`
 //!   item from `approval::on-pending-created` until
 //!   `approval::on-pending-resolved` ([`approvals`]).
+//! - **Actions.** What an agent waits for that only the person can do is an
+//!   `action` item, by its own words (`harness::waiting::needs-person`).
 //!
 //! The index lives in memory: rebuilt at boot from the ask store and
 //! `approval::list-pending`, kept by a note after every ask entry write and
@@ -40,7 +42,8 @@ pub const LIST_ID: &str = "harness::needs-you::list";
 pub const LIST_DESC: &str = "Internal: what waits on a person across every session of this \
      harness, for the apps' Needs-you counts, rows and notifications: open question cards \
      (permission, question, trust, terminal, message), answers a worker's agent did not take \
-     (relay_failed) and calls approval-gate holds (approval). Filter by root_session_id or \
+     (relay_failed), calls approval-gate holds (approval) and what an agent waits for that only \
+     the person can do (action, nothing to answer). Filter by root_session_id or \
      session_id; items are ordered by since_ms. A permission item's quick holds two \
      harness::ask::answer call templates: the caller adds by before it calls. \
      harness::on-needs-you says when to read it again.";
@@ -49,6 +52,9 @@ pub const LIST_DESC: &str = "Internal: what waits on a person across every sessi
 const ASK_PREFIX: &str = "ny_q_";
 /// The id prefix of an approval's item.
 const APPROVAL_PREFIX: &str = "ny_a_";
+/// The id prefix of the item of a conversation whose agent waits for something only the
+/// person can do.
+const PERSON_PREFIX: &str = "ny_w_";
 /// How deep a session tree's root is looked for.
 const MAX_TREE_DEPTH: usize = 64;
 /// The risk marks that make a request high risk whatever level the
@@ -82,6 +88,9 @@ pub enum ItemKind {
     Message,
     RelayFailed,
     Approval,
+    /// The agent waits for something only the person can do
+    /// (`harness::waiting::needs-person`). Nothing to answer or to allow.
+    Action,
 }
 
 /// Whether a notification may carry actions (`normal`) or the person must
@@ -100,6 +109,9 @@ pub struct ItemRef {
     pub question_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub function_call_id: Option<String>,
+    /// The entries of `harness::waiting::list` that an `action` hangs on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entry_ids: Vec<String>,
 }
 
 /// The sub-agent that asks.
@@ -220,7 +232,7 @@ fn item_id(prefix: &str, session_id: &str, reference: &str) -> String {
 
 /// The session an [`item_id`] names.
 fn session_of(id: &str) -> Option<&str> {
-    let rest = [ASK_PREFIX, APPROVAL_PREFIX]
+    let rest = [ASK_PREFIX, APPROVAL_PREFIX, PERSON_PREFIX]
         .iter()
         .find_map(|prefix| id.strip_prefix(prefix))?;
     let (length, rest) = rest.split_once('_')?;
@@ -233,6 +245,11 @@ pub(crate) fn ask_item_id(session_id: &str, question_id: &str) -> String {
 
 pub(crate) fn approval_item_id(session_id: &str, function_call_id: &str) -> String {
     item_id(APPROVAL_PREFIX, session_id, function_call_id)
+}
+
+/// One per conversation.
+pub(crate) fn person_item_id(session_id: &str) -> String {
+    item_id(PERSON_PREFIX, session_id, "waits")
 }
 
 fn is_approval_id(id: &str) -> bool {
@@ -327,7 +344,7 @@ pub(crate) fn ask_draft(entry: &Entry, agent: Option<&str>) -> Option<Draft> {
         session_id: entry.session_id.clone(),
         reference: ItemRef {
             question_id: Some(entry.question_id.clone()),
-            function_call_id: None,
+            ..ItemRef::default()
         },
         since_ms,
         harness_hint: entry.deliver_to.clone(),
@@ -455,8 +472,8 @@ pub(crate) fn approval_draft(record: &Value) -> Option<Draft> {
         kind: ItemKind::Approval,
         session_id: session_id.clone(),
         reference: ItemRef {
-            question_id: None,
             function_call_id: Some(function_call_id.clone()),
+            ..ItemRef::default()
         },
         since_ms: record
             .get("pending_at")
@@ -609,6 +626,8 @@ pub struct NeedsYou {
     /// One write of the revision's high-water mark at a time, so the kept
     /// value only grows.
     persist: Arc<tokio::sync::Mutex<()>>,
+    /// Whether the stored `action` items are in the index.
+    marks_read: Arc<std::sync::atomic::AtomicBool>,
 }
 
 struct Index {
@@ -654,7 +673,17 @@ impl NeedsYou {
             })),
             locks: SessionLocks::new(),
             persist: Arc::new(tokio::sync::Mutex::new(())),
+            marks_read: Arc::default(),
         }
+    }
+
+    pub(crate) fn are_marks_read(&self) -> bool {
+        self.marks_read.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(crate) fn marks_are_read(&self) {
+        self.marks_read
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Count on past `persisted`, the high-water mark a previous run kept:
@@ -720,6 +749,11 @@ impl NeedsYou {
         self.index().trees.get(id).cloned()
     }
 
+    /// Whether it is known below which conversation item `id` stands.
+    pub(crate) fn is_placed(&self, id: &str) -> bool {
+        self.known_tree(id).is_some()
+    }
+
     fn remember_tree(&self, id: &str, tree: &Tree) {
         if tree.known {
             self.index().trees.insert(id.to_owned(), tree.clone());
@@ -734,13 +768,19 @@ impl NeedsYou {
         self.index().revision
     }
 
-    /// Whether something waits for the person in the tree of `root`.
+    /// Whether something waits for the person's tap in the tree of `root`. What they have
+    /// to do elsewhere takes none.
     pub(crate) fn waits(&self, root: &str) -> bool {
         let index = self.index();
         index
             .items
             .values()
-            .any(|item| item.root_session_id == root)
+            .any(|item| item.root_session_id == root && item.kind != ItemKind::Action)
+    }
+
+    /// One change of item `id` at a time.
+    pub(crate) async fn guard(&self, id: &str) -> crate::locks::LockGuard {
+        self.locks.guard(id).await
     }
 
     pub(crate) fn get(&self, id: &str) -> Option<Item> {
@@ -941,6 +981,40 @@ pub(crate) async fn place(deps: &Deps, draft: Draft) -> Item {
     finish(draft, &tree)
 }
 
+/// Show what the agent of `session_id` says only the person can do; `None` takes it away.
+/// The caller holds the item's guard ([`NeedsYou::guard`]).
+pub(crate) async fn set_person(
+    deps: &Deps,
+    session_id: &str,
+    mark: Option<&crate::functions::waiting::Mark>,
+) {
+    let id = person_item_id(session_id);
+    let item = match mark {
+        Some(mark) => {
+            let draft = Draft {
+                id: id.clone(),
+                kind: ItemKind::Action,
+                session_id: session_id.to_owned(),
+                reference: ItemRef {
+                    entry_ids: mark.entries.clone(),
+                    ..ItemRef::default()
+                },
+                since_ms: mark.since_ms,
+                harness_hint: None,
+                session_title: None,
+                summary: mark.what.clone(),
+                risk: Risk::Normal,
+                subagent: None,
+                quick: None,
+            };
+            Some(place(deps, draft).await)
+        }
+        None => None,
+    };
+    let events = deps.needs_you.apply(&id, item);
+    announce(deps, events).await;
+}
+
 /// The root of an ask's session tree, for its ask events: `None` when the
 /// tree does not resolve (never a guess). Shares the card's item tree; the
 /// note that follows every ask write keeps or drops it with the item.
@@ -958,7 +1032,8 @@ async fn announce(deps: &Deps, events: Vec<NeedsYouEvent>) {
     let mut looked = std::collections::BTreeSet::new();
     for event in &events {
         // Before anybody can answer it, and once for the whole conversation.
-        if event.op == NeedsYouOp::Set && looked.insert(&event.root_session_id) {
+        let takes_a_tap = !event.item_id.starts_with(PERSON_PREFIX);
+        if event.op == NeedsYouOp::Set && takes_a_tap && looked.insert(&event.root_session_id) {
             crate::side_chat::voice::give_back(deps, &event.root_session_id).await;
         }
         deps.events.emit_needs_you(event).await;
