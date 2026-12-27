@@ -818,14 +818,11 @@ impl Turn {
                         || engine_url.is_some() && self.iii_on_path(agent_path.as_deref(), cwd));
                 let note_in_system = self.row.note_in_system;
                 let iii_note = self.row.context_owed && iii_ok;
-                // An adopted session never got the note: its first prompt from here carries it.
+                // An adopted session never got the note: its first prompt from
+                // here carries it. Nor did one whose first message never went out.
                 let note_owed = iii_ok
                     && !note_in_system
-                    && if new {
-                        self.row.context_owed
-                    } else {
-                        self.row.adopted
-                    };
+                    && (self.row.context_owed || !new && self.row.adopted);
                 let host = self.manager.host().clone();
                 let (session_id, harness) = (&self.req.session_id, self.entry.harness_id());
                 let batch = self.timings().stream_batch;
@@ -1922,20 +1919,17 @@ impl Turn {
         if let Some(event) = pending {
             return self.stopped_before_prompt(slot, event).await;
         }
-        let mut nothing_owed = false;
+        let nothing = matches!(handoff, Some(Handoff::Nothing));
         let (earlier, failed): (Option<Rendered>, Option<String>) = match handoff {
             Some(Handoff::Context(r)) => (Some(r), None),
-            Some(Handoff::Nothing) => {
-                nothing_owed = true;
-                (None, None)
-            }
+            Some(Handoff::Nothing) | None => (None, None),
             Some(Handoff::Failed(error)) => (None, Some(error)),
-            None => (None, None),
         };
         self.write_no_resume(earlier.is_some()).await;
         self.write_fallback().await;
         self.write_options_notice().await;
-        let sent_context = earlier.is_some();
+        // Paid once the agent has read the message, also when there was nothing.
+        let sent_context = earlier.is_some() || nothing;
         if let Some(error) = failed {
             tracing::warn!(session_id = %self.req.session_id, turn_id = %self.req.turn_id, %error, "could not render the earlier messages; they stay owed");
             let message = format!(
@@ -1967,33 +1961,26 @@ impl Turn {
             Ok(prompt) => prompt,
             Err(event) => return self.stopped_before_prompt(slot, event).await,
         };
-        // Last, right before the prompt: all of the above takes a while, and
-        // the chat's mode can have changed in it.
-        let asks_nobody = slot.as_ref().is_some_and(|live| !live.asks_from_start);
-        let too_late = async { asks_nobody && self.asks_from_start().await };
-        let too_late = tokio::select! {
+        // All of the above takes a while, and the chat's mode can have changed
+        // in it. Nothing waits between this and the prompt.
+        let checked = tokio::select! {
             biased;
             Some(event) = next_stop(events) => Err(event),
-            late = too_late => Ok(late),
+            little = self.asks_too_little() => Ok(little),
         };
-        match too_late {
+        match checked {
             Ok(false) => {}
             Ok(true) => {
-                self.stop_live(slot).await;
                 let next = match Habits::asks_by(&self.entry) {
                     Some(AsksBy::Nothing) => "It runs only in chats on Full.",
                     _ => "Send it again.",
                 };
                 return Err(Failure::Other(format!(
-                    "{} didn't get the message: this chat's permission mode changed to one that asks, or couldn't be read. {next}",
+                    "{} didn't get the message: this chat's permission mode changed to one that asks more, or couldn't be read. {next}",
                     self.entry.name
                 )));
             }
             Err(event) => return self.stopped_before_prompt(slot, event).await,
-        }
-        if nothing_owed {
-            self.row.context_paid();
-            self.save().await;
         }
         prompt.extend(said_block(self.req.said.as_deref()));
         let live = slot.as_mut().expect("the turn's process is up");
@@ -2713,6 +2700,20 @@ impl Turn {
         let data = json!({"reason": "permission_declined", "message": message, "tone": "warn"});
         let writes = self.mapper.notice(&format!("declined_{n}"), data);
         self.writer.apply(writes).await;
+    }
+
+    /// True when the chat asks more by now than the mode the agent has, or than
+    /// what it started with. The next turn puts that right.
+    async fn asks_too_little(&self) -> bool {
+        if !self.row.asks_from_start && self.asks_from_start().await {
+            return true;
+        }
+        let Some(rule) = &self.mode_rule else {
+            return false;
+        };
+        let now = self.manager.deciding_mode(&self.req.session_id).await;
+        let setting = self.manager.auto_allow();
+        rule.tightened(options::setting_mode(now, setting, self.row.mode_by_chat))
     }
 
     /// Whether the agent's process is to start with what makes it ask.

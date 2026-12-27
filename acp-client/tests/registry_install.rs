@@ -1329,8 +1329,24 @@ async fn an_agent_of_iii_s_own_that_cannot_ask_runs_only_on_full() {
     for frame in opened {
         assert_eq!(frame["params"]["_meta"], json!({"iii": {"mode": "full"}}));
     }
-    on("manual");
+    // Put on Manual after the turn began, and before the message is out.
+    let read = std::sync::atomic::AtomicBool::new(false);
+    desk.host.answer_with("approval::get-settings", move |_| {
+        let mode = match read.swap(true, Ordering::SeqCst) {
+            false => "full",
+            true => "manual",
+        };
+        Ok(json!({"settings": {"mode": mode}, "source": "stored"}))
+    });
     turn(&desk, "t4").await;
-    assert_eq!(completed("t4")["status"], "failed");
+    let end = completed("t4");
+    assert_eq!(end["status"], "failed", "{end}");
+    let why = end["reason"].to_string();
+    assert!(
+        why.contains("didn't get the message") && why.contains("runs only in chats on Full"),
+        "{end}"
+    );
+    turn(&desk, "t5").await;
+    assert_eq!(completed("t5")["status"], "failed");
     assert_eq!(desk.agent.cwds().len(), probed + 1);
 }
