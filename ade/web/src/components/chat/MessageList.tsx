@@ -163,6 +163,8 @@ interface MessageListProps {
  the `EmptyState` on an empty transcript (landing demo); `null` asks for
  nothing there (a side chat, whose fork strip says what it is). */
   header?: ReactNode
+  /** What the chat does now, as its last lines (`ThreadNow`). They scroll with it. */
+  now?: ReactNode
   onResolveApproval?: (
     sessionId: string,
     functionCallId: string,
@@ -555,6 +557,7 @@ export function MessageList({
   turnKey,
   density = 'route',
   header,
+  now,
   onResolveApproval,
   onAlwaysAllow,
   onResolveFilesystemAccess,
@@ -1950,6 +1953,7 @@ export function MessageList({
               </div>
             </div>
           ) : null}
+          {now}
         </div>
       </section>
       {opening ? (

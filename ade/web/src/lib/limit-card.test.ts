@@ -7,6 +7,7 @@ import {
   lastTurnFailure,
   limitCardModel,
   limitDismissed,
+  limitStands,
   resetLimitDismissalsForTests,
 } from './limit-card'
 
@@ -113,6 +114,39 @@ describe('limitCardModel', () => {
     })
   })
 
+  it('asks the harness record, where there is one, whether the limit is back', () => {
+    const at = (
+      failedUntil: number,
+      record: { trying: boolean; resetsAtMs: number | null } | null,
+    ) =>
+      limitCardModel({
+        ...base,
+        record,
+        failure: failure({
+          usageLimit: {
+            window: 'week',
+            resetsAtMs: failedUntil,
+            account: 'personal',
+          },
+        }),
+      })
+    const stands = { trying: false, resetsAtMs: NOW + HOUR }
+    expect(at(NOW + HOUR, stands)).toMatchObject({ kind: 'failed', told: true })
+    expect(at(NOW + HOUR, { ...stands, resetsAtMs: NOW })).toBeNull()
+    // The answer starts: no card for the moment before the chat says so.
+    expect(at(NOW + HOUR, { ...stands, trying: true })).toBeNull()
+    // The failure named a time that was wrong, and the limit still holds: the
+    // other accounts are needed most then.
+    expect(at(NOW, { ...stands, resetsAtMs: null })).toMatchObject({
+      told: true,
+      reset: false,
+    })
+    expect(at(NOW, null)).toMatchObject({ told: false, reset: true })
+    // A full reading of an idle chat is no failure the chat tells of.
+    const reading = limitCardModel({ ...base, resolved: 'personal' })
+    expect(reading).toMatchObject({ kind: 'reading', told: false })
+  })
+
   it('shows when idle on an account at 100 %, and not below it', () => {
     expect(limitCardModel({ ...base, resolved: 'personal' })).toMatchObject({
       kind: 'reading',
@@ -194,5 +228,25 @@ describe('dismissal', () => {
     const next = at(99.8)
     expect(next).not.toBeNull()
     expect(next && limitDismissed('s1', next.key)).toBe(false)
+  })
+})
+
+describe('limitStands', () => {
+  it('asks for the person only where the chat stands at a limit that holds', () => {
+    const now = 1_000
+    const record = (patch: Partial<Parameters<typeof limitStands>[0]>) =>
+      limitStands(
+        { trying: false, state: 'off', resetsAtMs: null, ...patch },
+        now,
+      )
+    expect(limitStands(null, now)).toBe('holds')
+    expect(record({})).toBe('holds')
+    expect(record({ resetsAtMs: now + 1 })).toBe('holds')
+    expect(record({ resetsAtMs: now })).toBe('back')
+    expect(record({ state: 'gave_up', resetsAtMs: null })).toBe('holds')
+    expect(record({ state: 'late', resetsAtMs: now - 1 })).toBe('back')
+    // It carries on by itself: that counts, not the time.
+    expect(record({ state: 'waiting', resetsAtMs: now - 1 })).toBe('waits')
+    expect(record({ state: 'waiting', trying: true })).toBe('past')
   })
 })
