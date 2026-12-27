@@ -1,11 +1,23 @@
 import type { FunctionCallMessage, Host } from '@iii-dev/console-ui'
+import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createHeldSpawnRenderer } from '.'
 
+// The console supplies these through its import map; the package throws when
+// it is loaded directly.
+vi.mock('@iii-dev/console-ui', () => {
+  const Plain = ({ children }: { children?: ReactNode }) => <span>{children}</span>
+  return { Badge: Plain, Button: Plain, Checkbox: Plain, Input: Plain }
+})
+
 const { tryRender } = createHeldSpawnRenderer({} as Host)
-const spawn = (fields: object) =>
-  tryRender({ functionId: 'harness::spawn', functionCallId: 'c1', input: {}, ...fields } as FunctionCallMessage)
+
+function spawn(fields: Partial<FunctionCallMessage>) {
+  const message = { id: 'm1', role: 'function-call' as const, functionId: 'harness::spawn', input: {}, createdAt: 0 }
+  // The call's id is the console's own field, beside the published ones.
+  return tryRender(Object.assign(message, { functionCallId: 'c1' }, fields))
+}
 
 describe('createHeldSpawnRenderer', () => {
   // Prevents: an empty box in the place of a sub-agent that is being started.

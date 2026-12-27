@@ -399,6 +399,24 @@ async fn a_no_holds_for_all_that_waited_when_the_harness_dies_after_it() {
     assert_eq!(told(&fake, MAIN, "Work with the sub-agents you have"), 2);
 }
 
+// Prevents: a tree that waits behind the card of a call that ended another
+// way (denied in approval-gate, say).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_card_whose_call_ended_holds_up_nobody() {
+    let (fake, mut top) = chat(1).await;
+    start(&fake, &mut top, "fc_1", task()).await.unwrap();
+    for id in ["fc_2", "fc_3"] {
+        assert!(start(&fake, &mut top, id, task()).await.is_none());
+    }
+    let first = open(&fake).await.remove(0);
+    top.calls.get_mut("fc_2").unwrap().state = CallState::Done;
+    fake.put_turn(&top).await;
+    heal(&fake.deps, std::slice::from_ref(&top)).await;
+    let next = next_card(&fake, &first).await;
+    assert!(next.question_id.contains("fc_3"));
+    assert_eq!(open(&fake).await.len(), 1);
+}
+
 // Prevents: a task given as a message of its own kind, which starts a chat as
 // any other, that nobody counts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -927,19 +927,17 @@ async fn in_good_hands(
     let Some(asking) = asking else {
         return Ok(false);
     };
-    let card = crate::ask_store::find(deps, &asking.session_id, &asking.question_id()).await?;
-    // One being answered is delivered by the ask store, again if need be.
-    let decides =
-        card.is_some_and(|c| c.is_open() || c.state == crate::ask_store::AskState::Answering);
-    if !decides && asking.key() != own {
+    if asking.key() != own {
         let (session, turn) = (&asking.session_id, &asking.turn_id);
         if !crate::deferred::waits(deps, session, turn, &asking.call_id).await? {
-            // Nobody is there to ask for it: the next one is asked about.
+            // It ended, with its card open or not: the next one is asked about.
             leave(deps, session, turn, [&*asking.call_id]).await;
         }
         return Ok(true);
     }
-    Ok(decides)
+    let card = crate::ask_store::find(deps, &asking.session_id, &asking.question_id()).await?;
+    // One being answered is delivered by the ask store, again if need be.
+    Ok(card.is_some_and(|c| c.is_open() || c.state == crate::ask_store::AskState::Answering))
 }
 
 #[cfg(test)]

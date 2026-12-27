@@ -384,7 +384,12 @@ pub async fn resolve(
                     let stored =
                         crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await;
                     if let Err(error) = stored {
-                        day_count::forget(deps, &record, call_id).await;
+                        // One that waited in the count before has its hold
+                        // stored: what it got there, the person's yes too,
+                        // stays, and the sweep runs it again.
+                        if !day_count::holds(&held_by) {
+                            Box::pin(day_count::forget(deps, &record, call_id)).await;
+                        }
                         return Err(error);
                     }
                 }
@@ -393,7 +398,7 @@ pub async fn resolve(
                         Box::pin(day_count::start(deps, &record, call_id, &arguments, goes)).await
                     }
                     Ok(Admitted::Held(held)) => {
-                        day_count::ask(deps, held).await;
+                        Box::pin(day_count::ask(deps, held)).await;
                         return Ok(FunctionResolveResponse {
                             resolved: true,
                             turn_resumed: false,

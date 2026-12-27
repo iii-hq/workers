@@ -2265,6 +2265,43 @@ async fn a_released_spawn_whose_hold_is_not_stored_asks_nobody() {
     assert_eq!(call["held_by"], crate::hooks::APPROVAL_GATE_ID);
 }
 
+fn stores_that_it_runs((_, data): &(String, Value)) -> bool {
+    data["scope"] == "harness_turn" && data["value"]["calls"]["call_hold"]["state"] == "dispatched"
+}
+
+// Prevents: a yes on the count's card taken back, and the call asked about or
+// refused with others, because one write failed after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_the_count_let_go_keeps_its_place_when_a_write_fails() {
+    for (holder, kept) in [
+        ("harness::spawn::day-count", true),
+        (crate::hooks::APPROVAL_GATE_ID, false),
+    ] {
+        let mut held = held_call();
+        held["function_id"] = json!(crate::functions::SPAWN_ID);
+        held["held_by"] = json!(holder);
+        held["held_arguments"] = json!({"task": "fix the test"});
+        let (result, calls, _) = run_on_faulty_engine(
+            json!({"call_hold": held}),
+            json!([]),
+            None,
+            gate_lets_it_through(),
+            |function, data| stores_that_it_runs(&(function.into(), data.clone())),
+            |deps| async move {
+                crate::deferred::resolve(&deps, resolve_request("call_hold", "execute")).await
+            },
+        )
+        .await;
+        assert!(result.is_err(), "{result:?}");
+        assert!(!calls.iter().any(|(f, _)| f == "session::create"));
+        let failed = calls.iter().rposition(stores_that_it_runs).unwrap();
+        let left = calls[failed..]
+            .iter()
+            .any(|(_, data)| data["scope"] == day_count::SCOPE);
+        assert_eq!(!left, kept, "{holder}: {calls:?}");
+    }
+}
+
 /// A spawn approved for another namespace is refused: the generic release
 /// path would dispatch it to that namespace's harness, which seeds a child
 /// with none of this turn's guards.
