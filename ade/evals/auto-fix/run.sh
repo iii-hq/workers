@@ -16,6 +16,8 @@ set -euo pipefail
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 iii="${III_BIN:-$(command -v iii || true)}"
 [[ -x "$iii" ]] || { echo 'Set III_BIN to an iii CLI' >&2; exit 1; }
+# It is started from another folder.
+iii="$(cd -- "$(dirname -- "$iii")" && pwd)/$(basename -- "$iii")"
 [[ -n "${ANTHROPIC_API_KEY:-}" ]] || { echo 'ANTHROPIC_API_KEY is not set' >&2; exit 1; }
 model="${AUTO_FIX_MODEL:-anthropic::claude-haiku-5-5}"
 api="${AUTO_FIX_API_URL:-https://api.anthropic.com/v1/messages}"
