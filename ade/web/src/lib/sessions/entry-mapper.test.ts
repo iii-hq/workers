@@ -1681,6 +1681,27 @@ describe('entrySegments', () => {
     })
   })
 
+  // Prevents: a way that is still there, and no line that leads to it.
+  it('maps a went_back entry to the line that leads to what was left', () => {
+    const line = (data: object) =>
+      entrySegments({
+        entry_id: 'e_back_1',
+        custom: { custom_type: 'went_back', data },
+      })[0]
+    expect(
+      line({ leaf: 'e_9', messages: 4, brought_back: false, timestamp: 7 }),
+    ).toMatchObject({
+      kind: 'went-back',
+      content: 'You went back here',
+      wentBack: { messages: 4, broughtBack: false, leadsBack: true },
+      createdAt: 7,
+    })
+    // A fork has the line and not what was left.
+    expect(line({ leaf: null, messages: 4 })).toMatchObject({
+      wentBack: { leadsBack: false },
+    })
+  })
+
   it('maps a harness_switch entry to a divider naming both harnesses, live or read back', () => {
     const [divider] = entrySegments({
       entry_id: 'e_sw_1',

@@ -45,6 +45,8 @@ export interface HarnessCapabilities {
   compact: boolean
   /** Stopping a running turn. */
   stop: boolean
+  /** A chat can go back to before one of its messages (`harness::go-back`). */
+  go_back: boolean
   /** A chat can leave this harness (`harness::switch`). */
   switch_from: boolean
   /** A chat can enter this harness. */
@@ -90,6 +92,8 @@ export const ALL_HARNESS_CAPABILITIES: HarnessCapabilities = {
   attachments: true,
   compact: true,
   stop: true,
+  // A harness that knows it says so.
+  go_back: false,
   // A worker that omits them cannot switch.
   switch_from: false,
   switch_to: false,
@@ -144,6 +148,7 @@ function capabilitiesOf(value: unknown): HarnessCapabilities {
     profiles: row.profiles === true,
     attachments: row.attachments === true,
     compact: row.compact === true,
+    go_back: row.go_back === true,
     stop: row.stop === true,
     switch_from: row.switch_from === true,
     switch_to: row.switch_to === true,

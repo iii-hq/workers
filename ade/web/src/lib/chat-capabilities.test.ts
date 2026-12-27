@@ -30,6 +30,7 @@ const INTERNAL = [
   'session::patch-meta',
   'harness::side-chat::open',
   'harness::stop_and_hold',
+  'harness::go-back',
 ]
 function engineList(payload: { include_internal?: boolean } = {}) {
   const ids = payload.include_internal
@@ -53,6 +54,7 @@ describe('chat capabilities (spec §0.2)', () => {
     expect(caps).toEqual({
       loaded: true,
       patchMeta: true,
+      goBack: true,
       folders: true,
       projects: true,
       setDescription: true,

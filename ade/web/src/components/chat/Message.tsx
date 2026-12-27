@@ -72,6 +72,7 @@ import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
+import { EditFromHere, WentBackLine } from './go-back'
 import { MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
@@ -303,6 +304,8 @@ function MessageBody({
           from={message.harnessSwitch.from}
           to={message.harnessSwitch.to}
         />
+      ) : message.kind === 'went-back' && message.wentBack ? (
+        <WentBackLine id={message.id} {...message.wentBack} />
       ) : message.kind === 'compaction' ? (
         <CompactionMarker message={message} />
       ) : message.kind === 'observer-fired' ? (
@@ -730,6 +733,7 @@ function UserMessage({
               />
               <TooltipContent side="top">Copy message</TooltipContent>
             </Tooltip>
+            <EditFromHere message={message} />
           </div>
         </div>
       ) : null}

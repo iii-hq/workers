@@ -291,6 +291,14 @@ export type HarnessSwitchResult =
   | { status: 'switched'; from: string; to: string }
   | { status: 'refused'; code: string | null; message: string }
 
+/** Where a chat goes back to: before one of the person's messages, or to what a
+ * line in the chat left. */
+export type GoBackPlace = { beforeEntryId: string } | { markerId: string }
+
+export type GoBackResult =
+  | { status: 'went' }
+  | { status: 'refused'; message: string }
+
 /**
  * Preview of a message parked in the harness's server-side queue while a step
  * streams. `id` is the deterministic transcript entry id the drain will
@@ -593,4 +601,14 @@ export interface ChatBackend {
     sessionId: string,
     harness: string,
   ): Promise<HarnessSwitchResult>
+  /**
+   * `harness::go-back` between turns: the chat goes on from `place`, and what it
+   * leaves stays (`useChatCapabilities().goBack`). The same `key` goes back once.
+   * A refusal carries the harness's sentence.
+   */
+  goBack?(
+    sessionId: string,
+    place: GoBackPlace,
+    key: string,
+  ): Promise<GoBackResult>
 }

@@ -79,6 +79,8 @@ import type {
   ChatStreamOptions,
   CompactResult,
   ContextUsageReport,
+  GoBackPlace,
+  GoBackResult,
   HarnessSwitchResult,
   QueuedMessagePreview,
   StreamEvent,
@@ -1294,6 +1296,34 @@ async function realSwitchHarness(
   }
 }
 
+async function realGoBack(
+  sessionId: string,
+  place: GoBackPlace,
+  key: string,
+): Promise<GoBackResult> {
+  try {
+    const client = await getIiiClient()
+    await client.call(
+      'harness::go-back',
+      {
+        session_id: sessionId,
+        ...('markerId' in place
+          ? { marker_id: place.markerId }
+          : { before_entry_id: place.beforeEntryId }),
+        idempotency_key: key,
+      },
+      // As for the switch: the agent gets 15 s to let go of its session.
+      { timeoutMs: 60_000 },
+    )
+    return { status: 'went' }
+  } catch (err) {
+    return {
+      status: 'refused',
+      message: parseProjectError(err)?.message ?? errText(err),
+    }
+  }
+}
+
 /**
  * `/compact` typed in the chat: sent through `harness::send` like any message,
  * which runs it as a server-side compaction instead of a turn. It resolves once
@@ -1353,5 +1383,6 @@ export const realBackend: ChatBackend = {
   compactSession: realCompactSession,
   sendCompactCommand: realSendCompactCommand,
   switchHarness: realSwitchHarness,
+  goBack: realGoBack,
   previewModelSwitch: realPreviewModelSwitch,
 }

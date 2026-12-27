@@ -9,4 +9,9 @@ import type { ChatBackend } from './types'
  */
 export const getDefaultBackend = (): ChatBackend => realBackend
 
-export type { ChatBackend, ChatStreamOptions, StreamEvent } from './types'
+export type {
+  ChatBackend,
+  ChatStreamOptions,
+  GoBackPlace,
+  StreamEvent,
+} from './types'

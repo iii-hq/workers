@@ -61,6 +61,8 @@ export interface ChatCapabilities {
   sideChats: boolean
   /** `harness::stop_and_hold`: Stop leaves the queue where it is, paused. */
   stopAndHold: boolean
+  /** `harness::go-back`: a chat goes on from before one of its messages. */
+  goBack: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
   harnessRetry: boolean
   /** `tmux::accounts::list`: a tmux worker with Claude Code accounts. */
@@ -123,6 +125,7 @@ export const CAPABILITY_FUNCTIONS = {
   chatSettings: 'harness::chat-settings::get',
   sideChats: 'harness::side-chat::open',
   stopAndHold: 'harness::stop_and_hold',
+  goBack: 'harness::go-back',
   harnessRetry: 'harness::retry',
   tmuxAccounts: 'tmux::accounts::list',
   tmuxCredential: 'tmux::accounts::credential',

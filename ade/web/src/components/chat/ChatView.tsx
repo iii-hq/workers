@@ -341,6 +341,7 @@ import {
   type AwaitingQuestion,
   useAwaitingQuestions,
 } from './use-awaiting-questions'
+import { GoBackContext, useGoBack } from './go-back'
 import { useHarnessSwitch } from './use-harness-switch'
 import { useHeldQueue } from './use-held-queue'
 import { useModelSwitch } from './use-model-switch'
@@ -2119,6 +2120,13 @@ export function ChatView({
       )
     },
   })
+  const noticeGoBack = useCallback(
+    (text: string) => {
+      onAppendMessage(conversation.id, makeSystemNotice(text, 'warn'))
+      announcer.announceAssertive(text)
+    },
+    [conversation.id, onAppendMessage, announcer.announceAssertive],
+  )
   const harnessSwitch = useHarnessSwitch({
     backend,
     sessionId: conversation.id,
@@ -2128,6 +2136,24 @@ export function ChatView({
       onAppendMessage(conversation.id, makeSystemNotice(text, 'warn'))
       announcer.announceAssertive(text)
     },
+  })
+  const goBack = useGoBack({
+    backend,
+    sessionId: conversation.id,
+    able:
+      chatCaps.goBack &&
+      harness.capabilities.go_back &&
+      !side &&
+      !readOnly &&
+      !conversation.parentId &&
+      !conversation.draft,
+    working: conversation.status === 'working',
+    messages: conversation.messages,
+    onEdit: (payload) => {
+      putBack(conversation.id, [{ id: 'edit-from-here', ...payload }])
+      refillComposers(conversation.id)
+    },
+    onNotice: noticeGoBack,
   })
   // Synchronous send guard covers the check, confirmation and compaction.
   // `submit` re-checks an imported session itself, so the ref keeps the execution blocks
@@ -5368,6 +5394,7 @@ export function ChatView({
                   <LockedAccountContext.Provider value={lockedAccount}>
                     <ReplyHarnessContext.Provider value={replyHarness}>
                       <BackgroundStoreContext.Provider value={backgroundStore}>
+                       <GoBackContext.Provider value={goBack.value}>
                         <MessageList
                           messages={shownMessages}
                           header={
@@ -5438,6 +5465,7 @@ export function ChatView({
                             asideEnabled ? showObservers : undefined
                           }
                         />
+                       </GoBackContext.Provider>
                       </BackgroundStoreContext.Provider>
                     </ReplyHarnessContext.Provider>
                   </LockedAccountContext.Provider>
@@ -5449,6 +5477,7 @@ export function ChatView({
         <LiveRegion announcement={announcer.announcement} />
         {modelSwitch.dialog}
         {harnessSwitch.dialog}
+        {goBack.dialog}
         {readOnly ? (
           <footer className={footerPad}>
             <div className="mx-auto max-w-190">

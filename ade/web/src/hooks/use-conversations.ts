@@ -114,6 +114,7 @@ import {
   prependTranscript,
   timeThought,
   transcriptToMessages,
+  WENT_BACK_CUSTOM_TYPE,
 } from '@/lib/sessions/entry-mapper'
 import {
   subscribeSessionDirectory,
@@ -2264,6 +2265,17 @@ export function mergeHydratedConversation(
   upserts: HydrationUpsert[],
   page: HydrationPage = { hasMore: false },
 ): Conversation {
+  if (conversation.wayChanged) {
+    const { wayChanged: _, history: __, ...rest } = conversation
+    // Only what this window says itself stays, such as a notice.
+    const messages = rest.messages.filter((m) => !m.id.startsWith('e_'))
+    return mergeHydratedConversation(
+      { ...rest, messages },
+      items,
+      upserts,
+      page,
+    )
+  }
   const working = conversation.status === 'working'
   const started =
     conversation.started === true || items.length > 0 || upserts.length > 0
@@ -3469,6 +3481,26 @@ export function useConversations(
         const handlers = {
           onMessageAdded: (event: MessageAddedEvent) => {
             if (!stillWatched()) return
+            if (event.custom?.custom_type === WENT_BACK_CUSTOM_TYPE) {
+              // Another way than the one held here, in whichever window it was
+              // asked for. A read already on its way may still answer the old one.
+              cancelHydrationRunsForSessions(
+                [sessionId],
+                hydrationRunsRef.current,
+                hydrationBuffersRef.current,
+              )
+              const timer = hydrationRetryTimersRef.current.get(sessionId)
+              if (timer) clearTimeout(timer)
+              hydrationRetryTimersRef.current.delete(sessionId)
+              patchConversation(sessionId, (conversation) => ({
+                ...conversation,
+                hydrated: false,
+                wayChanged: true,
+              }))
+              hydrationEpochRef.current += 1
+              setHydrationEpoch(hydrationEpochRef.current)
+              return
+            }
             if (event.parent_id) parents.set(event.entry_id, event.parent_id)
             const item = {
               entry_id: event.entry_id,

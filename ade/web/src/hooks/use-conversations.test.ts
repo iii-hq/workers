@@ -1601,6 +1601,51 @@ describe('rehydrateTranscript', () => {
   })
 })
 
+// Prevents: messages of the way the chat left standing among those of the new one.
+describe('a chat that went back', () => {
+  it('is replaced by the next read, but for what this window said itself', () => {
+    const row = (id: string, content: string): Conversation['messages'][0] => ({
+      id,
+      role: 'user',
+      content,
+      createdAt: 1,
+    })
+    const read = mergeHydratedConversation(
+      conversation({
+        hydrated: false,
+        wayChanged: true,
+        messages: [
+          row('e_1', 'one'),
+          row('e_2', 'two'),
+          { ...row('note', 'Your edit was not sent.') },
+        ],
+      }),
+      [
+        {
+          entry_id: 'e_1',
+          message: {
+            role: 'user',
+            content: [{ type: 'text', text: 'one' }],
+            timestamp: 1,
+          },
+        },
+        {
+          entry_id: 'e_back',
+          custom: {
+            custom_type: 'went_back',
+            data: { leaf: 'e_2', messages: 1 },
+          },
+        },
+      ],
+      [],
+      { hasMore: false, oldestEntryId: 'e_1' },
+    )
+    expect(read.messages.map((m) => m.id)).toEqual(['e_1', 'e_back', 'note'])
+    expect(read.wayChanged).toBeUndefined()
+    expect(read.hydrated).toBe(true)
+  })
+})
+
 describe('completeFailedHydration', () => {
   it('reaches a terminal state without replacing live or optimistic messages', () => {
     const messages: Conversation['messages'] = [

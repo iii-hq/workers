@@ -196,12 +196,27 @@
   }
 }
 
+/* "Edit from here", beside the copy. */
+.chat-user-edit {
+  right: 48px;
+}
+
 /* A finger has no hover to reveal it, so on a phone or tablet the copy
    would sit on every sent bubble for good. It stays off there; a long
-   press still selects the text. */
+   press still selects the text. Only the last message keeps the way to edit
+   it, under the bubble and large enough for a finger. */
 @media not ((hover: hover) and (pointer: fine)) {
-  .chat-user-copy {
+  .chat-user-copy:not(.chat-user-edit[data-last]) {
     display: none;
+  }
+
+  .chat-user-edit[data-last] {
+    position: static;
+    width: 44px;
+    height: 44px;
+    margin: 0 0 0 auto;
+    background: none;
+    box-shadow: none;
   }
 }
 

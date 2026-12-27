@@ -137,6 +137,8 @@ export const REACTION_CUSTOM_TYPE = 'reaction'
 export const MODEL_NOTICE_CUSTOM_TYPE = 'model_notice'
 /** Written by `harness::switch` (`{ from, to }`, harness ids). */
 const HARNESS_SWITCH_CUSTOM_TYPE = 'harness_switch'
+/** Written by `session::go-back` where a chat left a way it had taken. */
+export const WENT_BACK_CUSTOM_TYPE = 'went_back'
 /** Harness bookkeeping records: never part of the chat. */
 const HIDDEN_CUSTOM_TYPES = new Set(['message_order', 'runtime_context'])
 
@@ -177,6 +179,8 @@ function customSegments(
       return [compactionMarker(entryId, data, timestamp)]
     case HARNESS_SWITCH_CUSTOM_TYPE:
       return harnessSwitchDivider(entryId, data, timestamp)
+    case WENT_BACK_CUSTOM_TYPE:
+      return [wentBackLine(entryId, data, timestamp)]
     case COMMAND_CUSTOM_TYPE:
       return commandRow(entryId, data, timestamp)
     // Harness failure/notice records: without these the turn can end in an
@@ -881,6 +885,36 @@ function harnessSwitchDivider(
       createdAt: timestamp,
     },
   ]
+}
+
+/** The line where a chat went back. */
+function wentBackLine(
+  entryId: string,
+  data: unknown,
+  timestamp: number,
+): Message {
+  const d = (data ?? {}) as {
+    leaf?: unknown
+    messages?: unknown
+    brought_back?: unknown
+    timestamp?: unknown
+  }
+  const broughtBack = d.brought_back === true
+  return {
+    id: entryId,
+    role: 'system',
+    kind: 'went-back',
+    tone: 'info',
+    content: broughtBack
+      ? 'You brought this part back here'
+      : 'You went back here',
+    wentBack: {
+      messages: typeof d.messages === 'number' ? d.messages : 0,
+      broughtBack,
+      leadsBack: typeof d.leaf === 'string',
+    },
+    createdAt: typeof d.timestamp === 'number' ? d.timestamp : timestamp,
+  }
 }
 
 /**
