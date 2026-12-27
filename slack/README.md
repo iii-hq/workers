@@ -356,7 +356,17 @@ An observer that also names a configured workspace is accepted. One that is
 older than the running worker, or that returns after its own worker was away, is
 kept even when none of its workspaces is configured. For both, as for a workspace
 you take out of the configuration later, `slack::config-status` names the missing
-workspace in `search_problems` until it is configured, and the log says it once.
+workspace in `on_message_problems` until it is configured, and the log says it once.
+
+### A conversation that cannot be read
+
+When Slack refuses to let the worker read a channel or thread that a filter
+names (`channel_not_found`, `not_in_channel`, `missing_scope`, …),
+`on_message_problems` in `slack::config-status` names the conversation, Slack's
+error and what to do, and the log says it once. The worker keeps trying, less
+and less often, so after you fixed it the entry goes away with the next read, at
+most 15 minutes later. It also goes away when nobody observes the conversation
+any more. A rate limit, or Slack being down, passes by itself and is not listed.
 
 ### Messages for you
 
@@ -385,7 +395,7 @@ still one event with one `event_id`, and each observer gets it once.
 **It needs a `user_token` with the scope `search:read`.** Without one the worker
 cannot know who you are, and Slack's search takes no bot token: an observer of
 `input.for_me` then hears nothing. `slack::config-status` says so in
-`search_problems`, and so does the log.
+`on_message_problems`, and so does the log.
 
 ### Let a chat follow a channel, a thread or a person
 
@@ -517,7 +527,7 @@ person without a channel):
   reads the thread, for an app under the lower limit too: you take part when you
   wrote the first message or an answer. It sees the first 1000 messages (15 under
   the lower limit) and the up to five people Slack names as having answered. An
-  answer it cannot place that way is not told, and `search_problems` says so when
+  answer it cannot place that way is not told, and `on_message_problems` says so when
   Slack does not let the thread be read.
 
 ## Observers

@@ -160,6 +160,24 @@ impl Try {
         deps
     }
 
+    /// Stops the worker. The engine takes a moment to give its name free.
+    async fn stop(&self, deps: &Deps) {
+        deps.iii.shutdown_async().await;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let list = self
+                .engine
+                .call(&self.chat, "engine::workers::list", json!({}));
+            let list = list.await.expect("the engine answers");
+            let workers = list["workers"].as_array().expect("a list of workers");
+            if workers.iter().all(|worker| worker["name"] != "slack") {
+                return;
+            }
+            assert!(Instant::now() < deadline, "still there: {list}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     async fn observe(&self, deps: &Deps) -> ObserverHandle {
         let observer = self.chat.observe(
             Source::function("slack::message::on-event")
@@ -334,7 +352,7 @@ async fn a_chat_hears_once_of_what_others_write_also_across_a_gap_and_a_restart(
     assert_eq!(t.heard().len(), 2);
 
     // The worker restarts, and somebody writes while it is away.
-    deps.iii.shutdown_async().await;
+    t.stop(&deps).await;
     t.write(6, "U5");
     let deps = t.worker().await;
     engine::until("the observer is back", || has_observer(&deps)).await;
@@ -363,6 +381,14 @@ async fn a_running_watch_is_read_by_whom_the_last_call_says_or_goes_on_as_it_was
     t.write(1, "U1");
     t.pass(&deps, 10).await;
     assert!(t.heard().is_empty(), "the bot was removed");
+    let status = t.call("slack::message::watch-status", json!({})).await;
+    let status = status.unwrap();
+    assert_eq!(status["health"]["last_error"], "not_in_channel", "{status}");
+    let problems = deps.messages.problems();
+    assert!(
+        problems.is_empty(),
+        "said there, and nobody observes slack::on-message: {problems:?}"
+    );
 
     let mut elsewhere = channel();
     elsewhere["workspace"] = json!("nope");
@@ -423,7 +449,7 @@ async fn an_ended_watch_names_what_it_never_told_and_starts_again_until_the_chan
     assert_eq!(writers(&status), ["U1"]);
 
     // Also by a worker that has restarted since.
-    deps.iii.shutdown_async().await;
+    t.stop(&deps).await;
     let deps = t.worker().await;
     let observer = t.observe(&deps).await;
     let again = t.call("slack::message::watch", channel()).await.unwrap();

@@ -379,8 +379,8 @@ async fn without_a_user_token_a_person_is_told_why_nothing_comes() {
     assert!(step_for(&deps, for_me(), Instant::now()).await.is_empty());
     assert!(slack.requests().is_empty(), "nothing is read instead");
     let status = slack::functions::admin::config_status(&deps).await.unwrap();
-    assert_eq!(status.search_problems.len(), 1);
-    let problem = &status.search_problems[0];
+    assert_eq!(status.on_message_problems.len(), 1);
+    let problem = &status.on_message_problems[0];
     assert!(
         problem.contains("user_token is not configured"),
         "{problem}"
@@ -462,4 +462,177 @@ async fn a_token_that_waits_for_the_secrets_worker_is_waited_for() {
 
     let deps = standin::deps(cfg, answer(Err(SecretError::Forbidden)));
     assert_eq!(step_for(&deps, wanted, now).await.len(), 1);
+}
+
+fn no(code: &str) -> Response {
+    Response::json(json!({ "ok": false, "error": code }))
+}
+
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(line)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_channel_that_cannot_be_read_is_a_problem_until_a_read_works() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .finish();
+    // For every thread: tracing leaves out for good what a test without a
+    // subscriber logs first. The others' lines come too, so this channel is
+    // named nowhere else.
+    tracing::subscriber::set_global_default(subscriber).unwrap();
+    tracing::callsite::rebuild_interest_cache();
+    let answer = Arc::new(Mutex::new("channel_not_found"));
+    let (slack, _) = slack({
+        let answer = answer.clone();
+        move |_| match *answer.lock().unwrap() {
+            "" => page(vec![]),
+            code => no(code),
+        }
+    })
+    .await;
+    let deps = standin::deps(cfg(&slack), Arc::default());
+    let wanted = reading(&["CLOG"]);
+    let now = Instant::now();
+    let at = |seconds: u64| step_for(&deps, wanted.clone(), now + Duration::from_secs(seconds));
+
+    at(0).await;
+    let status = slack::functions::admin::config_status(&deps).await.unwrap();
+    let problems = status.on_message_problems;
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    for part in [
+        "\"CLOG\"",
+        "workspace default",
+        "channel_not_found",
+        "input.channel",
+        "invite the bot",
+    ] {
+        assert!(problems[0].contains(part), "{part}: {problems:?}");
+    }
+    at(5).await;
+    assert_eq!(reads(&slack).len(), 1, "not its turn yet");
+    assert_eq!(deps.messages.problems(), problems);
+    at(15).await;
+    // Slack being down in between says nothing new about the channel.
+    *answer.lock().unwrap() = "internal_error";
+    at(45).await;
+    assert_eq!(reads(&slack).len(), 3);
+    assert_eq!(deps.messages.problems(), problems);
+    let logged = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let mut lines: Vec<_> = logged.lines().collect();
+    lines.retain(|line| line.contains("CLOG") && line.contains("channel_not_found"));
+    assert_eq!(lines.len(), 1, "refused twice, said once: {logged}");
+
+    *answer.lock().unwrap() = "";
+    at(105).await;
+    assert_eq!(reads(&slack).len(), 4);
+    assert!(deps.messages.problems().is_empty(), "it is read now");
+}
+
+#[tokio::test]
+async fn a_problem_goes_with_the_last_who_asks_and_what_passes_by_itself_is_none() {
+    let (slack, _) = slack(|request| {
+        no(match request.form()["channel"].as_str() {
+            Some("C1") => "not_in_channel",
+            Some("C2") => "internal_error",
+            _ => "ratelimited",
+        })
+    })
+    .await;
+    let deps = standin::deps(cfg(&slack), Arc::default());
+    for channel in ["C2", "C3"] {
+        step_for(&deps, reading(&[channel]), Instant::now()).await;
+        assert!(deps.messages.problems().is_empty(), "{channel}");
+    }
+    assert_eq!(reads(&slack).len(), 1, "C2 has just used the turn");
+    let later = Instant::now() + Duration::from_secs(5);
+    step_for(&deps, reading(&["C3"]), later).await;
+    assert!(deps.messages.problems().is_empty(), "a limit");
+    let later = later + Duration::from_secs(120);
+    step_for(&deps, reading(&["C1"]), later).await;
+    assert_eq!(deps.messages.problems().len(), 1);
+    step_for(&deps, BTreeMap::new(), later).await;
+    assert!(deps.messages.problems().is_empty(), "nobody asks any more");
+}
+
+#[tokio::test]
+async fn a_thread_that_is_not_there_is_named() {
+    let (slack, _) = slack(|_| no("thread_not_found")).await;
+    let deps = standin::deps(cfg(&slack), Arc::default());
+    let place = Place::Thread {
+        workspace: "default".into(),
+        channel: "C1".into(),
+        thread_ts: "10.1".into(),
+        bot_only: false,
+    };
+    let wanted = BTreeMap::from([(place, Look::from(&slack_now()))]);
+    step_for(&deps, wanted, Instant::now()).await;
+    let problems = deps.messages.problems();
+    let named = "Thread \"10.1\" of conversation \"C1\"";
+    assert!(problems[0].contains(named), "{problems:?}");
+    assert!(problems[0].contains("input.thread_ts"), "{problems:?}");
+}
+
+#[tokio::test]
+async fn the_bot_is_asked_again_after_neither_token_could_read_a_channel() {
+    let invited = Arc::new(Mutex::new(false));
+    let (slack, _) = slack({
+        let invited = invited.clone();
+        move |request| match request.header("authorization") {
+            Some("Bearer xoxp-person") => no("channel_not_found"),
+            _ if *invited.lock().unwrap() => page(vec![]),
+            _ => no("missing_scope"),
+        }
+    })
+    .await;
+    let deps = standin::deps(with_person(&slack), Arc::default());
+    let wanted = reading(&["C1"]);
+    let now = Instant::now();
+    let at = |seconds: u64| step_for(&deps, wanted.clone(), now + Duration::from_secs(seconds));
+    at(0).await;
+    assert!(deps.messages.problems().is_empty(), "the person is next");
+    at(3).await;
+    let problems = deps.messages.problems();
+    let both = "missing_scope for the bot, channel_not_found for the user token";
+    assert!(problems[0].contains(both), "{problems:?}");
+    assert!(problems[0].contains("channels:history"), "{problems:?}");
+    *invited.lock().unwrap() = true;
+    at(18).await;
+    assert!(deps.messages.problems().is_empty(), "the bot reads it");
+}
+
+#[tokio::test]
+async fn threads_that_cannot_be_read_stay_a_problem_while_the_channel_can() {
+    let mut parent = said(-60, "U1");
+    parent["latest_reply"] = json!(ts(30));
+    let (slack, _) = slack(move |request| match request.path.as_str() {
+        "/api/conversations.replies" => no("missing_scope"),
+        _ => page(vec![parent.clone()]),
+    })
+    .await;
+    let deps = standin::deps(cfg(&slack), Arc::default());
+    let wanted = reading(&["C1"]);
+    let now = Instant::now();
+    let mut seen = Vec::new();
+    for seconds in [0, 1, 16] {
+        step_for(&deps, wanted.clone(), now + Duration::from_secs(seconds)).await;
+        seen.push(deps.messages.problems());
+    }
+    assert!(seen[0].is_empty(), "{seen:?}");
+    assert!(
+        seen[1][0].contains("The threads of conversation"),
+        "{seen:?}"
+    );
+    assert_eq!(seen[2], seen[1], "the channel was read again in between");
 }

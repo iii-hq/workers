@@ -117,11 +117,12 @@ pub struct ConfigStatus {
     /// resolve (names the field and the secret, never a value).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secret_errors: Vec<String>,
-    /// Why an observer of `slack::on-message` hears nothing of what it asks
-    /// for: messages for the person (`input.for_me`), what one person writes,
-    /// or a workspace that is not configured.
+    /// Why observers of `slack::on-message` hear nothing, or not all, of what
+    /// they ask for: a conversation or thread that cannot be read, a workspace
+    /// that is not configured, or a search that fails for messages for the
+    /// person (`input.for_me`) or for what one person writes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub search_problems: Vec<String>,
+    pub on_message_problems: Vec<String>,
 }
 
 /// One workspace in [`ConfigStatus`].
@@ -269,7 +270,7 @@ pub async fn config_status(deps: &Deps) -> Result<ConfigStatus, Error> {
         bridge_disabled_reason: cfg.bridge_blocked().map(str::to_string),
         error,
         secret_errors,
-        search_problems: deps.messages.problems(),
+        on_message_problems: deps.messages.problems(),
     })
 }
 

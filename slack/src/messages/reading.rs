@@ -113,6 +113,14 @@ struct Round {
     asked: bool,
 }
 
+/// Slack's no to reading a conversation, by the token that got it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    pub method: &'static str,
+    pub bot: Option<String>,
+    pub person: Option<String>,
+}
+
 /// How the reading of one place stands.
 #[derive(Debug)]
 pub struct Reading {
@@ -123,6 +131,10 @@ pub struct Reading {
     /// machine without a network, says nothing about the conversation.
     pub refusals: u32,
     pub last_error: Option<String>,
+    /// Kept until a read works, also while Slack is down in between.
+    pub refused: Option<Refused>,
+    /// Why the bot could not read it, while the person is asked.
+    bot_refused: Option<String>,
     /// Whether anything was read yet.
     pub looked: bool,
     /// The thread is deleted.
@@ -175,6 +187,8 @@ impl Reading {
             failures: 0,
             refusals: 0,
             last_error: None,
+            refused: None,
+            bot_refused: None,
             looked: false,
             gone: false,
             use_user_token: false,
@@ -331,6 +345,37 @@ impl Reading {
         self.last_error = Some(why.to_string());
     }
 
+    /// The bot may not read it, so the person is asked next.
+    pub fn ask_the_person(&mut self, why: &Refusal) {
+        self.use_user_token = true;
+        self.bot_refused = Some(why.to_string());
+    }
+
+    /// Slack said no to `method`, and nobody else is left to ask.
+    pub fn refuse(&mut self, method: &'static str, code: &str, has_bot: bool) {
+        let as_person = self.use_user_token || !has_bot;
+        let code = Some(code.to_string());
+        let (bot, person) = match as_person {
+            true => (self.bot_refused.take(), code),
+            false => (code, None),
+        };
+        self.refused = Some(Refused {
+            method,
+            bot,
+            person,
+        });
+        // By the next time somebody may have invited the bot.
+        self.use_user_token = false;
+    }
+
+    /// `job` worked. What another method was refused stays, unless there is
+    /// nothing left to ask it for.
+    fn worked(&mut self, job: &Job) {
+        let nothing_owed = *job == Job::Newest && self.look.owed.is_empty();
+        self.refused
+            .take_if(|refused| refused.method == job.method() || nothing_owed);
+    }
+
     /// What is new in Slack's answer. `me` is the person behind the user token.
     pub fn take(
         &mut self,
@@ -431,6 +476,7 @@ impl Reading {
             }
         };
         self.end_round();
+        self.worked(job);
         for news in &mut news {
             news.theirs = for_me;
         }
