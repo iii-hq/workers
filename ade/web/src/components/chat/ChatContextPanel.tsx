@@ -1318,7 +1318,7 @@ export function ChatContextPanel({
               description={
                 folder?.picker
                   ? 'Once chosen, the chat keeps it.'
-                  : 'A folder is chosen before the first message.'
+                  : 'This chat works without one.'
               }
             />
             {folder?.picker ? (

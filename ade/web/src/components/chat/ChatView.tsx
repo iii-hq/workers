@@ -168,6 +168,8 @@ import {
 } from '@/lib/limit-card'
 import {
   type FolderProblem,
+  isSettled,
+  latestWritten,
   loadLostFolder,
   saveLostFolder,
 } from '@/lib/lost-folder'
@@ -1068,14 +1070,20 @@ export function ChatView({
   )
   const folderProblemRef = useRef(folderProblem)
   folderProblemRef.current = folderProblem
+  // Known only with the messages: until then nothing is said, nor forgotten.
+  const messagesKnown = conversation.hydrated !== false
   const folderError =
-    folderProblem && folderProblem.dir === conversationWorkingDir
+    folderProblem &&
+    folderProblem.dir === conversationWorkingDir &&
+    !(folderProblem.moved && !messagesKnown) &&
+    !isSettled(folderProblem, conversation.messages)
       ? folderProblem.message
       : null
   useEffect(() => {
+    if (!messagesKnown) return
     const lost = folderError !== null && folderProblem?.moved
     saveLostFolder(conversation.id, lost ? folderProblem : null)
-  }, [conversation.id, folderProblem, folderError])
+  }, [conversation.id, folderProblem, folderError, messagesKnown])
   const harnessBlocked = conversationsCtx
     ? isChatBlockedByHarness(conversationsCtx.harnessStatus)
     : false
@@ -2448,12 +2456,18 @@ export function ChatView({
           }
           const next = result.path
           if (result.status === 'unavailable') {
-            setFolderProblem({
+            const problem = {
               dir,
               message: result.missing
                 ? 'This folder is gone. Choose another one.'
                 : "This folder can't be reached.",
-            })
+            }
+            // A check that fails for a moment doesn't answer for the person.
+            setFolderProblem((current) =>
+              current?.moved && current.dir === dir && !result.missing
+                ? current
+                : problem,
+            )
             return next
           }
           if (result.status === 'recovered') {
@@ -2465,6 +2479,7 @@ export function ChatView({
                   ? `${basename(dir)} is gone. Choose a folder.`
                   : `${basename(dir)} is gone. The chat works here now.`,
               moved: true,
+              seen: [latestWritten(messagesRef.current) ?? ''],
             })
           } else
             setFolderProblem((current) => (current?.moved ? current : null))
@@ -2862,8 +2877,8 @@ export function ChatView({
       }
 
       let workingDirForSend = conversation.workingDir
+      const saidBefore = folderProblemRef.current
       if (workingDirEnabled && workingDirForSend) {
-        const saidBefore = folderProblemRef.current
         const reconciled = await reconcileWorkingDir(workingDirForSend)
         if (reconciled === undefined) {
           // A sub-agent's folder is gone: nothing is sent, the text goes
@@ -2879,11 +2894,6 @@ export function ChatView({
           return
         }
         workingDirForSend = reconciled
-        // Said before this message, so it was seen. A folder found gone only
-        // now says so until the next one.
-        setFolderProblem((current) =>
-          current?.moved && current === saidBefore ? null : current,
-        )
       }
 
       // `harness::send` carries `idempotency_key: messageId`, so the harness
@@ -2910,6 +2920,12 @@ export function ChatView({
         createdAt: Date.now(),
         ...(isCompact ? { command: true } : {}),
       }
+      // Found gone only now: this message doesn't go on there knowingly.
+      setFolderProblem((current) =>
+        current?.moved && current !== saidBefore
+          ? { ...current, seen: [...(current.seen ?? []), userMsg.id] }
+          : current,
+      )
 
       // Mid-stream sends are queued by the harness (MOT-3837): the message
       // waits above the composer instead of rendering mid-transcript, and pops
@@ -4695,6 +4711,7 @@ export function ChatView({
     (conversation.started === true || conversation.messages.length > 0) &&
     !conversation.parentId &&
     !sessionHydrating &&
+    !checkingImportedTurn &&
     !folderRow &&
     !readOnly
   const folderChoice: ChatFolderChoice | undefined = workingDirEnabled

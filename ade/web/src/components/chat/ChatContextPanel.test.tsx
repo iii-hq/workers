@@ -1166,7 +1166,7 @@ describe('the folder in the Project section', () => {
 
   it('says so where none can be chosen', async () => {
     const view = await render(chat('main'), { folder: choice() })
-    expect(view.textContent).toContain('chosen before the first message')
+    expect(view.textContent).toContain('This chat works without one.')
     expect(byText('Choose a folder')).toBeUndefined()
   })
 

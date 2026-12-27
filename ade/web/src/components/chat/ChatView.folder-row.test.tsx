@@ -10,6 +10,7 @@ import {
   setSectionHidden,
   toggleGroup,
 } from '@/lib/context-groups'
+import { loadLostFolder, saveLostFolder } from '@/lib/lost-folder'
 import type { WorkingDirActivation } from '@/lib/working-dir'
 import type { Conversation, Message } from '@/types/chat'
 import type { PageCommand, PageCommandsApi } from '@/types/injectable-ui'
@@ -343,6 +344,62 @@ describe('the folder row', () => {
     await settle()
     expect(picked.at(-1)).toBe('/work/other')
     expect(row()).toBeNull()
+  })
+
+  it('asks again when the message that went on was refused', async () => {
+    mocks.activate = async (dir) =>
+      dir === '/work/repo'
+        ? { status: 'recovered', path: '/work/main' }
+        : { status: 'valid', path: dir }
+    await open(oldChat, {
+      // biome-ignore lint/correctness/useYield: refused before anything arrives
+      stream: async function* () {
+        throw new Error('no room')
+      },
+      hasMessage: async () => false,
+    })
+    expect(row()?.textContent).toContain('repo is gone.')
+    await send('Go on')
+    expect(editor()?.textContent).toContain('Go on')
+    expect(row()?.textContent).toContain('repo is gone.')
+  })
+
+  // Prevents: a row that is back weeks later, although the chat went on there.
+  it('asks no more once the chat went on, from another device too', async () => {
+    saveLostFolder('s-1', {
+      dir: '/work/main',
+      message: 'repo is gone. The chat works here now.',
+      moved: true,
+      seen: ['e1'],
+    })
+    const chat = { ...oldChat, workingDir: '/work/main' }
+    await open(chat)
+    expect(row()?.textContent).toContain('repo is gone.')
+    await act(async () =>
+      patch((c) => ({
+        ...c,
+        messages: [
+          ...c.messages,
+          { id: 'e2', role: 'user', content: 'Go on', createdAt: 2 },
+        ],
+      })),
+    )
+    expect(row()).toBeNull()
+    expect(loadLostFolder('s-1')).toBeNull()
+  })
+
+  it('a check that fails for a moment answers for nobody', async () => {
+    const lost = {
+      dir: '/work/main',
+      message: 'repo is gone. The chat works here now.',
+      moved: true,
+      seen: ['e1'],
+    }
+    saveLostFolder('s-1', lost)
+    mocks.activate = async (dir) => ({ status: 'unavailable', path: dir })
+    await open({ ...oldChat, workingDir: '/work/main' })
+    expect(row()?.textContent).toContain('repo is gone.')
+    expect(loadLostFolder('s-1')).toEqual(lost)
   })
 
   it('without any folder it asks until one is picked', async () => {

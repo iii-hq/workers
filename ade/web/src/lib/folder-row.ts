@@ -4,7 +4,7 @@ import type { Conversation } from '@/types/chat'
  * The row above the composer: the chat's folder and its branch. It is there
  * while they are being chosen, so for a new chat, and goes with the first
  * message: from then on the chat has the folder it has, and the Context pane
- * says which. Nothing else offers the choice.
+ * says which. Only a chat started without one can still get one, there.
  */
 export function shouldShowFolderRow(input: {
   chat: Pick<
