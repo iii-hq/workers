@@ -1,4 +1,5 @@
 import type { Conversation } from '../types/chat'
+import type { PanelOpenRequest } from '../types/injectable-ui'
 
 type Metadata = Conversation['sessionMetadata']
 
@@ -40,4 +41,34 @@ export function startedByLine(metadata: Metadata): string | undefined {
   if (kind === 'session') return 'Started by another chat'
   const by = text(worker)
   return by && `Started by ${by}${named ? `: ${named}` : ''}`
+}
+
+/** `startedByLine` in a word or two: "From Morning check", "From a schedule". */
+export function startedByLabel(metadata: Metadata): string | undefined {
+  const raw = metadata?.started_by
+  if (!startedByLine(metadata)) return undefined
+  const { kind, worker, name } = raw as Record<string, unknown>
+  if (kind === 'session') return 'From another chat'
+  const known = kind === 'schedule' || kind === 'workflow'
+  return `From ${text(name) ?? (known ? `a ${kind}` : text(worker))}`
+}
+
+/**
+ * What opens the schedule that started a chat, on the schedules page: its own
+ * row when the record has an id, else the saved schedules. Goes by `kind`, not
+ * by worker. Undefined for a chat no schedule started; whether the page is
+ * there (`useExtPages`) is the caller's to ask.
+ */
+export function schedulePanelRequest(
+  metadata: Metadata,
+): PanelOpenRequest | undefined {
+  const raw = metadata?.started_by
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const { kind, id } = raw as Record<string, unknown>
+  if (kind !== 'schedule') return undefined
+  const saved = text(id)
+  return {
+    pageId: 'cron',
+    context: { action: 'saved', ...(saved ? { id: saved } : {}) },
+  }
 }
