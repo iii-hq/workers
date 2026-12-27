@@ -131,6 +131,8 @@ pub fn choose(
     failed: &Failed,
 ) -> Choice {
     if status.backend_state != "Running" {
+        // Nobody sees the exit nodes meanwhile: how long they have been online starts over.
+        online_since.clear();
         return Choice {
             node: current.unwrap_or(&route.exit_nodes[0]).to_string(),
             up: false,
@@ -166,10 +168,14 @@ pub fn choose(
         }
     }
     let hold = Duration::from_secs(route.switch_back_minutes * 60);
+    // Under any of its names: a route may list one exit node twice.
+    let same = |a: &str, b: &str| {
+        a == b || matches!((find(a), find(b)), (Some(a), Some(b)) if std::ptr::eq(a, b))
+    };
     let dead = |name: &str| {
         failed
-            .get(name)
-            .is_some_and(|at| now.duration_since(*at) < hold)
+            .iter()
+            .any(|(other, at)| now.duration_since(*at) < hold && same(other, name))
     };
     let usable =
         |name: &String| find(name).is_some_and(|p| p.online && p.exit_option) && !dead(name);
@@ -423,6 +429,36 @@ mod tests {
     }
 
     #[test]
+    fn a_time_without_status_starts_the_hold_again() {
+        let r = route(&["home", "hub"], OnDown::FailOver);
+        let mut since = OnlineSince::new();
+        let t0 = Instant::now();
+        let on_hub = status(&[("home", true, false), ("hub", true, true)]);
+        let mut pass = |status: &Status, at: u64| {
+            let now = t0 + Duration::from_secs(at * 60);
+            choose(
+                &r,
+                status,
+                Some("hub"),
+                &mut since,
+                now,
+                None,
+                &Failed::new(),
+            )
+            .node
+        };
+        assert_eq!(pass(&on_hub, 0), "hub");
+        // The daemon does not answer for a while; home may have been away.
+        let silent = Status {
+            backend_state: String::new(),
+            ..on_hub.clone()
+        };
+        pass(&silent, 5);
+        assert_eq!(pass(&on_hub, 11), "hub", "not on what was seen before");
+        assert_eq!(pass(&on_hub, 21), "home");
+    }
+
+    #[test]
     fn with_every_node_down_fail_over_holds_its_node() {
         let r = route(&["home", "hub"], OnDown::FailOver);
         let mut since = OnlineSince::new();
@@ -453,6 +489,11 @@ mod tests {
         let later = t0 + Duration::from_secs(10 * 60 + 1);
         let choice = choose(&r, &both, Some("hub"), &mut since, later, None, &failed);
         assert_eq!(choice.node, "home", "back once the hold has passed");
+
+        // Its other name is the same exit node.
+        let twice = route(&["home", "home.example.ts.net", "hub"], OnDown::FailOver);
+        let choice = choose(&twice, &both, Some("home"), &mut since, t0, None, &failed);
+        assert_eq!(choice.node, "hub");
 
         let closed = route(&["home"], OnDown::FailClosed);
         let choice = choose(&closed, &both, Some("home"), &mut since, t0, None, &failed);

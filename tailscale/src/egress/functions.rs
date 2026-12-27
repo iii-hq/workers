@@ -201,12 +201,9 @@ pub async fn use_exit_node(egress: &Egress, input: UseInput) -> Result<RouteStat
     if !(1..=10_080).contains(&hold) {
         return Err("invalid_request: hold_minutes is 1 to 10080".to_string());
     }
-    let choice = input.exit_node.map(|node| {
-        (
-            node,
-            std::time::Instant::now() + std::time::Duration::from_secs(hold * 60),
-        )
-    });
+    let choice = input
+        .exit_node
+        .map(|node| (node, std::time::Duration::from_secs(hold * 60)));
     egress.set_by_hand(&input.route, choice).await?;
     egress.tick().await;
     status(egress, RouteInput { route: input.route })
@@ -273,7 +270,7 @@ pub async fn verify(egress: &Egress, input: RouteInput) -> Result<VerifyOutput, 
     if settings.egress.check_url.is_empty() {
         return Ok(fail("egress.check_url is empty".into()));
     }
-    let Some((gate, epoch)) = egress.open_gate(&input.route, &route) else {
+    let Some(admission) = egress.admission(&input.route, &route) else {
         return Ok(fail("the route changed as it was read; ask again".into()));
     };
     let client = egress.client_for(route.socks5_port)?;
@@ -301,16 +298,6 @@ pub async fn verify(egress: &Egress, input: RouteInput) -> Result<VerifyOutput, 
     } else {
         Expected::List(route.expect_addresses.clone())
     };
-    // The page may have been fetched through one exit node and the endpoints read of another.
-    let unchanged = egress
-        .open_gate(&input.route, &route)
-        .is_some_and(|(now, closes)| Arc::ptr_eq(&now, &gate) && closes == epoch)
-        && egress
-            .state(&input.route)
-            .is_some_and(|now| now.up && now.exit_node == state.exit_node);
-    if !unchanged {
-        return Ok(fail("the route changed during the check; ask again".into()));
-    }
     let verdict = exit_address::judge(seen, &expected, &state.exit_node.name);
     // An exit node that shares this machine's public address passes every check above while
     // proving nothing: the same page fetched without the route, over the same IP family, says so.
@@ -319,6 +306,15 @@ pub async fn verify(egress: &Egress, input: RouteInput) -> Result<VerifyOutput, 
         Ok(address) => (Some(address), None),
         Err(note) => (None, Some(note)),
     };
+    // Last, after all that takes a while: the page may have been fetched through one exit node
+    // and the endpoints read of another, or the route be down by now.
+    let unchanged = admission.holds()
+        && egress
+            .state(&input.route)
+            .is_some_and(|now| now.up && now.exit_node == state.exit_node);
+    if !unchanged {
+        return Ok(fail("the route changed during the check; ask again".into()));
+    }
     let same = direct_address == Some(seen);
     // Without that page, an endpoint the tailnet shows may be one this machine shares; an address
     // in the route's list was named as the exit node's.
