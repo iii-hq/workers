@@ -50,10 +50,6 @@ stack; traces need the engine's OpenTelemetry export.
   continue there: `ade::working-directory::propose` (never just to inspect
   a file).
 - You need to know what the operator currently sees: `ade::workspace::list`.
-- The user asks for another look of the console ("make it look like a forest",
-  "switch to Ocean"): `ade::themes::set`.
-- The user asks for other chat rows ("show the pull request at the top of each
-  chat"): `ade::chat-rows::arrange`.
 
 ## Chat-owned Context tracking
 
