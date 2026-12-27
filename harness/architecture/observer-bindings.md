@@ -304,18 +304,24 @@ child's turn ends for good. The event only points at the ending
 report gate rebuilds the report from the child's turn record and applies the
 rules below, so a forged call cannot change what the parent reads. The report
 carries the child's final reply, or `[notification] child ended: …` for a
-failed or `max_turns` end. After the claim it ends with what is still pending:
+failed, `max_turns` or stopped end. After the claim it ends with what is still pending:
 the parent's other unfired reports (a failures-only one named as coming
 through the parent's own observer), and, with none of them left,
 any once observer of its own (timers included) that is still active. An observer added later (at spawn, at boot or after an
 engine restart) catches up from the child's record, and a store error during
-delivery is retried the same way after 1, 2 and 4 s. A cancelled
-child or a stopped parent retires it silently. If a store error blocks that
+delivery is retried the same way after 1, 2 and 4 s. A stopped
+parent retires it silently, and so does a cancelled child, unless a
+`harness::stop` stopped that child alone: then the parent is told who did and
+what the child had written. A stop from above deletes the reports of the whole
+tree before it signals any turn, so a report that is still there, after a restart
+too, is of a child stopped alone; if that delete failed, the stop noted on the
+parent tells. A deletion is told apart by its tombstone. A stop by the parent's
+own agent is not told to it. If a store error blocks that
 retirement, the report stays active, and its 6 h deadline notice reaches a parent
 that is not stopped. `report: "failures"` (the parent
 observed for itself in the same turn; a timer, a cron tick, a workflow run's end
 and a shell job's end do not count) does not park the parent and
-speaks only on `failed` or `max_turns`. A parking report's 6 h deadline has its
+speaks only on `failed`, `max_turns` or a stop. A parking report's 6 h deadline has its
 own expiry notice; a failures-only one expires silently. It is listed and disposable like any observer, and agents cannot observe its
 source.
 

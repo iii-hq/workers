@@ -2647,8 +2647,9 @@ refuses to start where a link has moved it since). The answer is
 notifies the parent like an iii child's: `[notification] child <name> finished:
 …`, then the last reply the child's agent wrote, quoted between
 `<sub_agent_reply>` lines and framed as the sub-agent's own output, not the
-person's words, or `child ended: … status=failed error=…`; a cancelled child
-is silent. That reply enters the parent's context as the child's output, a
+person's words, or `child ended: … status=failed error=…`; a child
+that was stopped alone says who stopped it (`child ended: … status=cancelled`),
+and any other cancelled child is silent. That reply enters the parent's context as the child's output, a
 prompt-injection channel like any function's result: whatever the child read
 (a file, a web page) can speak through it, and the parent weighs it as data.
 A failure the harness holds for the person's retry (the worker never handed
@@ -3110,9 +3111,18 @@ one notifies the parent with an `observer removed` notice (`wake removed` in
 transcripts from before the rename); agents cannot observe it. The
 notification message's origin is
 `{ notification: true, binding, child_report? }`, where `child_report` is
-`{ child_session_id, name, status: "done" | "failed", duration_ms, error?,
-reply_first_line?, stop_reason? }` read from the child's final record (`failed`
-also for a turn that ran out of steps, with `stop_reason: "max_turns"`).
+`{ child_session_id, name, status: "done" | "failed" | "stopped", duration_ms,
+error?, reply_first_line?, stop_reason? }` read from the child's final record
+(`failed` also for a turn that ran out of steps, with `stop_reason:
+"max_turns"`).
+
+A child that a person or another chat stops alone reports too, once:
+`[notification] child ended: … status=cancelled. <name> was stopped by the person
+and did not finish its task.`, with what it had written so far and the word not
+to start the task again unasked. Its parent then goes on. Silent stay a child
+stopped with its parent, one the parent's own agent stopped, a deleted one (the
+deletion tells the parent itself) and one that ended as cancelled with no
+`harness::stop`.
 
 The harness also observes, for its own plumbing: `engine::on-workers-changed`,
 `engine::on-functions-changed`, `directory::skills::on-change`, `cron::on-tick`

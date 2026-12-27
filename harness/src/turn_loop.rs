@@ -2337,7 +2337,8 @@ async fn finish_step(
 
     // Cancellation during generation finalises the partial as cancelled.
     if cancel_requested(record.abort, durable_abort, outcome.message.stop_reason) {
-        record.abort = true;
+        // Not for a stream that ended `Aborted` by itself: nobody stopped it.
+        record.abort |= durable_abort;
         return Box::pin(finalize_cancelled(deps, &session, &mut record, "cancelled")).await;
     }
     // A provider that will not take the native JSON schema (Anthropic refuses
@@ -4965,6 +4966,8 @@ pub(crate) async fn finalize_cancelled(
     // after the stop IS that next send, and gets the turn.
     let stopped_at = deps.cancels.stopped_at(&record.turn_id);
     record.stopped_at = record.stopped_at.max(stopped_at);
+    // From here `abort` says that somebody stopped it: its parent is told.
+    record.abort |= deps.cancels.is_fired(&record.turn_id);
     if record.stopped_by.is_none() {
         // The stop signals the turn before it can write its record.
         record.stopped_by = deps.cancels.stopped_by(&record.turn_id);
@@ -5199,6 +5202,10 @@ pub(crate) async fn end_stopped_exchange(
             let spent = record.written_at.filter(|_| record.compaction_stopped);
             let since = spent.unwrap_or(record.created_at);
             let session_id = &record.session_id;
+            record.abort = deps
+                .cancels
+                .stopped_since(session_id, Some(since))
+                .is_some();
             record.stopped_by = deps.cancels.stopper_since(session_id, Some(since));
         }
         record.status = TurnStatus::Cancelled;

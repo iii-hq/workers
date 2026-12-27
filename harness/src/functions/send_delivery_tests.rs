@@ -3786,6 +3786,188 @@ mod child_reports {
         assert_closed_cancelled(&stack, "p").await;
     }
 
+    const REPORT: &str = "cr_t_call-1";
+
+    /// Parent `p` parked on its running child `c`, which wrote something.
+    async fn parked_on_a_running_child(stack: &Stack, mode: Mode) {
+        park(stack, "p").await;
+        let of_p = ("p".to_string(), vec!["c".to_string()]);
+        stack.data.lock().unwrap().children.extend([of_p]);
+        stack.reset("c", TurnStatus::Running).await;
+        let mut c = stored(stack, "c").await;
+        c.display_parent_session_id = Some("p".into());
+        put(stack, &c).await;
+        let said = json!({ "entry_id": "e_said", "message": {
+            "role": "assistant", "content": [{ "type": "text", "text": "Half of it." }],
+            "stop_reason": "aborted", "model": "m", "provider": "x",
+            "timestamp": AgentMessage::now_ms(),
+        }});
+        let of_c = ("c".to_string(), vec![said]);
+        stack.data.lock().unwrap().messages.extend([of_c]);
+        observe_report(stack, REPORT, "p", "c", mode).await;
+    }
+
+    async fn stop(stack: &Stack, session: &str) {
+        let req = crate::functions::stop::StopRequest {
+            session_id: session.into(),
+            ..Default::default()
+        };
+        let stopped = crate::functions::stop::handle(&stack.deps, req);
+        Box::pin(stopped).await.unwrap();
+    }
+
+    /// [`stop`], asked for by the agent of `chat`.
+    async fn stop_as(stack: &Stack, session: &str, chat: &str) {
+        let req = crate::functions::stop::StopRequest {
+            session_id: session.into(),
+            ..Default::default()
+        };
+        let ctx = super::sender::call_of(chat, super::sender::OWN);
+        let stopped = crate::functions::stop::handle_call(&stack.deps, req);
+        iii_sdk::scope(ctx, Box::pin(stopped)).await.unwrap();
+    }
+
+    /// The step that finds `session` stopped ends its turn; its parent's
+    /// report hears of it.
+    async fn end_stopped(stack: &Stack, session: &str) {
+        let mut record = stored(stack, session).await;
+        let client = stack.deps.session().await;
+        let ended =
+            crate::turn_loop::finalize_cancelled(&stack.deps, &client, &mut record, "cancelled");
+        Box::pin(ended).await.unwrap();
+        observe_end(stack, &stored(stack, session).await).await;
+    }
+
+    // Prevents: a parent that waits for ever, or ends as cancelled, because
+    // the person stopped the child it waits for.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_child_stopped_alone_is_told_to_its_parent_once() {
+        let stack = Stack::new().await;
+        parked_on_a_running_child(&stack, Mode::All).await;
+        stop(&stack, "c").await;
+        stop(&stack, "c").await;
+        end_stopped(&stack, "c").await;
+        stop(&stack, "c").await;
+        observe_end(&stack, &stored(&stack, "c").await).await;
+        let fired = fires(&stack, "p");
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        let text = &fired[0].1;
+        assert!(
+            text.starts_with(
+                "[notification] child ended: session c (turn t-c) status=cancelled. Reader was \
+                 stopped by the person and did not finish its task. What it had written so \
+                 far:\nHalf of it.\nIt was stopped on purpose"
+            ),
+            "{text}"
+        );
+        // It goes on, in a turn of its own.
+        let parent = stored(&stack, "p").await;
+        assert_eq!(parent.status, TurnStatus::Running);
+        assert_ne!(parent.turn_id, "t-p");
+        let data = stack.data.lock().unwrap();
+        let entry = data.messages["p"]
+            .iter()
+            .find(|e| e["entry_id"] == fired[0].0.as_str());
+        assert_eq!(
+            entry.unwrap()["origin"]["child_report"]["status"],
+            "stopped"
+        );
+    }
+
+    // Prevents: the report lost with the process that took the stop.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_is_told_after_a_restart_too() {
+        let mut stack = super::sender::stack().await;
+        parked_on_a_running_child(&stack, Mode::All).await;
+        stop_as(&stack, "c", "other").await;
+        stack.deps.cancels = Default::default();
+        end_stopped(&stack, "c").await;
+        let fired = fires(&stack, "p");
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        let by = "Reader was stopped by another chat (session other)";
+        assert!(fired[0].1.contains(by), "{}", fired[0].1);
+    }
+
+    // Prevents: a stop of the parent that starts its next turn: also when the
+    // report could not be dropped before the child was stopped.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_child_stopped_with_its_parent_is_silent() {
+        for undropped in [false, true] {
+            let stack = Stack::new().await;
+            parked_on_a_running_child(&stack, Mode::All).await;
+            stack.data.lock().unwrap().fail_binding_cas = usize::from(undropped);
+            stop(&stack, "p").await;
+            let left = stored_binding(&stack, REPORT).await.is_some();
+            assert_eq!(left, undropped);
+            end_stopped(&stack, "c").await;
+            assert!(fires(&stack, "p").is_empty(), "undropped: {undropped}");
+            assert!(stored_binding(&stack, REPORT).await.is_none());
+            assert_closed_cancelled(&stack, "p").await;
+        }
+    }
+
+    // Prevents: a deletion, which tells the parent itself, told as a stop.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_deleted_child_is_not_told_as_a_stopped_one() {
+        let stack = Stack::new().await;
+        parked_on_a_running_child(&stack, Mode::All).await;
+        let guard = crate::functions::delete_session_tree::GUARDS;
+        let tombstone = ((guard.to_string(), "c".to_string()), json!("delete_c"));
+        stack.data.lock().unwrap().state.extend([tombstone]);
+        stack.deps.liveness.invalidate();
+        stop(&stack, "c").await;
+        end_stopped(&stack, "c").await;
+        assert!(fires(&stack, "p").is_empty());
+        assert!(stored_binding(&stack, REPORT).await.is_none());
+    }
+
+    // Prevents: a parent's agent told of the stop it asked for.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_child_its_own_parent_stopped_is_silent() {
+        let stack = super::sender::stack().await;
+        parked_on_a_running_child(&stack, Mode::All).await;
+        stop_as(&stack, "c", "p").await;
+        end_stopped(&stack, "c").await;
+        assert!(fires(&stack, "p").is_empty());
+        assert!(stored_binding(&stack, REPORT).await.is_none());
+    }
+
+    // Prevents: a parent waiting on its own observer for what a stopped child
+    // will never write.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failures_only_report_tells_of_a_stop() {
+        let stack = Stack::new().await;
+        parked_on_a_running_child(&stack, Mode::Failures).await;
+        observe_own_session(&stack, "w_own", "p").await;
+        stop(&stack, "c").await;
+        end_stopped(&stack, "c").await;
+        let fired = fires(&stack, "p");
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        assert!(fired[0].1.contains("read that destination now"));
+    }
+
+    // Prevents: a stopped child that itself only waited for a sub-agent, and
+    // so had no turn to stop, ending without a word.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_child_stopped_while_it_waits_for_its_own_is_told() {
+        let stack = Stack::new().await;
+        parked_on_a_running_child(&stack, Mode::All).await;
+        let of_c = ("c".to_string(), vec!["g".to_string()]);
+        stack.data.lock().unwrap().children.extend([of_c]);
+        let mut c = stored(&stack, "c").await;
+        c.status = TurnStatus::Completed;
+        c.created_at = AgentMessage::now_ms() - 1;
+        put(&stack, &c).await;
+        stack.reset("g", TurnStatus::Running).await;
+        observe_report(&stack, "cr_c_call-1", "c", "g", Mode::All).await;
+        stop(&stack, "c").await;
+        assert_closed_cancelled(&stack, "c").await;
+        observe_end(&stack, &stored(&stack, "c").await).await;
+        let fired = fires(&stack, "p");
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        assert!(fired[0].1.contains("stopped by the person"));
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_cancelled_child_whose_parent_cannot_be_read_leaves_the_report_to_expire() {
         let stack = Stack::new().await;

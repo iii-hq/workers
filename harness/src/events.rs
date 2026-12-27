@@ -355,8 +355,8 @@ impl TurnEvents {
             ON_TURN_STARTED_FN,
             "A harness turn began executing (first loop step). For UIs and infrastructure only: \
              agents cannot observe it. A sub-agent's end reaches its spawning session \
-             as a `[notification] child …` notification, except a cancelled child, and a \
-             successful one when the spawn result says only failures report.",
+             as a `[notification] child …` notification, except a child cancelled with it or \
+             deleted, and a successful one when the spawn result says only failures report.",
             schema_value::<TurnStartedEvent>(),
         );
         register_event(
@@ -364,8 +364,8 @@ impl TurnEvents {
             ON_TURN_COMPLETED_FN,
             "A harness turn reached a terminal status (completed/cancelled/failed). For UIs and \
              infrastructure only: agents cannot observe it. A sub-agent's end reaches its spawning \
-             session as a `[notification] child …` notification, except a cancelled child, and \
-             a successful one when the spawn result says only failures report.",
+             session as a `[notification] child …` notification, except a child cancelled with \
+             it or deleted, and a successful one when the spawn result says only failures report.",
             schema_value::<TurnCompletedEvent>(),
         );
         for id in [ON_ASK_FN, ON_ASK_SETTLED_FN] {
