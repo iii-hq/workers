@@ -54,6 +54,7 @@ use crate::profiles::{DEFAULT_ID, Profiles};
 
 mod browsers;
 mod own_browsers;
+mod own_downloads;
 mod own_files;
 mod profiles;
 mod saved_tabs;
@@ -2899,6 +2900,11 @@ impl Sessions {
             .map(|ua| ua.replace("HeadlessChrome", "Chrome"))
             .unwrap_or_default();
         *shared.user_agent.lock().unwrap_or_else(|p| p.into_inner()) = user_agent;
+        if let Err(error) = self.watch_downloads(&shared).await {
+            tracing::error!(%error, "closing the browser that was just launched");
+            shared.close(CLOSE_GRACE).await;
+            return Err(error);
+        }
         if let Some(dir) = &live_extension {
             self.load_live_extension(&shared, dir).await;
         }
@@ -5917,30 +5923,17 @@ async fn spawn_event_pumps(
     // so every regular tab hears every regular tab's downloads: the begin
     // event's frame id keeps each tab to its own.
     if session.tab.downloads_dir.is_some() {
-        // Downloads of the worker's own files, by guid, until they are gone.
-        let refused_files = Arc::new(Mutex::new(std::collections::HashSet::<String>::new()));
         if let Ok(mut events) = page
             .event_listener::<cdp_browser::EventDownloadWillBegin>()
             .await
         {
             let s = session.clone();
             let sx = sessions.clone();
-            let refused_files = refused_files.clone();
             tasks.push(tokio::spawn(async move {
                 while let Some(event) = events.next().await {
-                    // Whichever window it is of: one that a page opened has no
-                    // tab, and every tab beside it hears of its downloads.
+                    // One of the worker's own files is no download of the tab,
+                    // and `own_downloads.rs` lets none stay.
                     if sx.refuse_own_file_in(&s.tab, &event.url).is_err() {
-                        refused_files
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .insert(event.guid.clone());
-                        let _ = s
-                            .page
-                            .execute(cdp_browser::CancelDownloadParams::new(event.guid.clone()))
-                            .await;
-                        // A small one was there before it could be cancelled.
-                        s.tab.remove_download_file(&event.guid);
                         continue;
                     }
                     if main_frame.as_ref().is_some_and(|id| *id != event.frame_id) {
@@ -5987,15 +5980,6 @@ async fn spawn_event_pumps(
                         cdp_browser::DownloadProgressState::Completed => "completed",
                         cdp_browser::DownloadProgressState::Canceled => "canceled",
                     };
-                    let refused = state != "in_progress"
-                        && refused_files
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .remove(&event.guid);
-                    if refused {
-                        s.tab.remove_download_file(&event.guid);
-                        continue;
-                    }
                     // Progress events carry no frame; a guid this tab never
                     // recorded belongs to another tab (or was refused).
                     let recorded = s.tab.download_progress(

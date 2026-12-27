@@ -1,7 +1,7 @@
 //! No tab opens the worker's own folder (`data_dir`). An address is looked at
 //! when a caller names it, and Chromium asks again before it reads any file, so
 //! that also a link, a folder's listing, a script or a frame leads nowhere. What
-//! turns into a download is not kept either (`spawn_event_pumps`). Nor is a
+//! turns into a download is not kept either (`own_downloads.rs`). Nor is a
 //! browser beside the tabs started on it (the scraping functions' `extra_flags`).
 
 use std::path::{Path, PathBuf};
