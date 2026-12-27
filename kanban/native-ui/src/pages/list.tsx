@@ -212,9 +212,10 @@ export function ListView() {
     const base = rowBase()
     const rows = listed()
     const at = rows.find((t) => t.id === focus())
-    const ctx = { ...rowContext(chosen()), selected: at?.key ?? null, picking: picking() }
+    const titled = !isWide() && look().by === 'needs'
+    const ctx = { ...rowContext(chosen()), selected: at?.key ?? null, picking: picking(), titled }
     const items: TicketRow[] = []
-    if (!isWide() && look().by === 'needs')
+    if (titled)
       for (const s of sectionsOf(rows, scene())) {
         items.push(sectionRow(s.id, s.title, String(s.rows.length), s.waits))
         for (const t of s.rows) items.push(rowOf(t, ctx, base))

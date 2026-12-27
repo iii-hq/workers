@@ -248,12 +248,14 @@ export function nowParts(rows: readonly Summary[], show: string, scene: Scene, h
     .map((c): Part => {
       const stage = scene.stages.get(c.id) ?? 'doing'
       const own = stage === 'doing' && hue !== 'none'
+      // The backlog is behind what is to do next.
+      const behind = stage === 'todo' && scene.columns.some((x, i) => i > scene.columns.indexOf(c) && scene.stages.get(x.id) === 'todo')
       return {
         id: inColumn(c.id),
         label: c.label,
         value: counts.get(c.id) ?? 0,
         hue: own ? hue : 'none',
-        tone: own ? 'default' : STAGE_TONE[stage],
+        tone: own ? 'default' : behind ? 'dim' : STAGE_TONE[stage],
       }
     })
   const waits: Part = { id: 'waits', label: 'Waits for you', value: waiting, hue: 'amber', tone: 'attention' }

@@ -33,6 +33,11 @@ export function QuestionCard(props: { question: Question; desk: Desk }) {
   const going = () => sending().get(ask().id)
   const single = () => ask().items.length === 1 && !ask().items[0].multi
   const answered = () => ask().items.filter((_, i) => isAnswered(props.desk.picksOf(ask())[i])).length
+  /** The questions answered in the person's own words; one without options has no other way. */
+  const [written, setWritten] = createSignal<readonly number[]>([])
+  const writing = (i: number) =>
+    !ask().items[i].options.length || written().includes(i) || !!props.desk.picksOf(ask())[i]?.other
+  const write = (i: number) => setWritten([...written(), i])
 
   return (
     <Show
@@ -61,6 +66,8 @@ export function QuestionCard(props: { question: Question; desk: Desk }) {
               why={i() === ask().items.length - 1 ? ask().why : ''}
               index={i()}
               single={single()}
+              writing={writing(i())}
+              onWrite={() => write(i())}
               question={props.question}
               desk={props.desk}
             />
@@ -90,6 +97,9 @@ export function QuestionCard(props: { question: Question; desk: Desk }) {
                   : 'Send the answer'}
             </Button>
           </Show>
+          <Show when={single() && ask().items[0].free && !writing(0)}>
+            <OwnWords index={0} onPress={() => write(0)} />
+          </Show>
           <Button
             testTag="let-decide"
             small
@@ -105,11 +115,19 @@ export function QuestionCard(props: { question: Question; desk: Desk }) {
   )
 }
 
+const OwnWords = (props: { index: number; onPress: () => void }) => (
+  <Button testTag={`own-${props.index}`} small kind="ghost" icon="pencil" onPress={props.onPress}>
+    In your own words
+  </Button>
+)
+
 function Asked(props: {
   item: AskItem
   why: string
   index: number
   single: boolean
+  writing: boolean
+  onWrite: () => void
   question: Question
   desk: Desk
 }) {
@@ -117,7 +135,6 @@ function Asked(props: {
   const pick = () => props.desk.picksOf(ask())[props.index] ?? EMPTY_PICK
   const going = () => sending().get(ask().id)
   const words = () => lead(props.item.question)
-  const [writing, setWriting] = createSignal(!props.item.options.length || !!pick().other)
 
   const choose = (option: AskOption) => {
     if (going()) return
@@ -164,13 +181,13 @@ function Asked(props: {
       </Column>
       <Show when={props.item.free}>
         <Show
-          when={writing()}
+          when={props.writing}
           fallback={
-            <Row>
-              <Button testTag={`own-${props.index}`} small kind="ghost" icon="pencil" onPress={() => setWriting(true)}>
-                In your own words
-              </Button>
-            </Row>
+            <Show when={!props.single}>
+              <Row>
+                <OwnWords index={props.index} onPress={props.onWrite} />
+              </Row>
+            </Show>
           }
         >
           <Row gap={8}>

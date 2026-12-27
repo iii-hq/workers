@@ -101,6 +101,8 @@ export interface RowContext {
   selected: string | null
   chosen: ReadonlySet<string>
   picking?: boolean
+  /** The rows stand under their columns' titles: they don't say the column again. */
+  titled?: boolean
 }
 
 const BLANK: Omit<TicketRow, 'key'> = {
@@ -188,7 +190,7 @@ export function ticketRow(t: Summary, ctx: RowContext): TicketRow {
     waits,
     under: waits
       ? question
-      : [column, who || 'nobody yet', ctx.oneProject ? '' : (project?.name ?? '')].filter(Boolean).join(', '),
+      : [ctx.titled ? '' : column, who || 'Nobody yet', ctx.oneProject ? '' : (project?.name ?? '')].filter(Boolean).join(', '),
     at: ask?.asked_at || (Number.isNaN(at) ? null : at),
     hasAt: !!ask,
     priority: rank < 0 ? '' : `${priorityLabel(t.priority)} priority`,
@@ -268,6 +270,7 @@ export function createRowCache(): ((t: Summary, ctx: RowContext, base: object) =
       ctx.selected === ticket.key,
       ctx.chosen.has(ticket.id),
       ctx.picking === true,
+      ctx.titled === true,
       (ask && ctx.sending.get(ask.id)) ?? '',
     ].join('|')
     const hit = cache.get(ticket.id)

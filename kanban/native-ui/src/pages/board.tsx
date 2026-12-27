@@ -28,7 +28,7 @@ import {
 } from '@iii-dev/native-ui'
 import { answerCard, newTicket, openTicket, ticketMenu } from '../actions'
 import type { Column as BoardColumn } from '../api'
-import { allRows, dropIndex, type Lane, partial } from '../board'
+import { allRows, dropIndex, partial } from '../board'
 import { FOR_YOU, lane, setLane, toggleFold, unfolded } from '../choices'
 import { forYou, passing, rowBase, rowContext, scene } from '../derived'
 import { createFeeder } from '../feed'
@@ -70,7 +70,15 @@ export function Board() {
     const tabs = [...all.filter((c) => !asides().has(c.id)), ...all.filter((c) => asides().has(c.id))]
     return forYou().length ? [{ id: FOR_YOU, label: 'For you' }, ...tabs] : tabs
   }, undefined, { equals: sameColumns })
-  const aside = createMemo(() => scene().columns.filter((c) => asides().has(c.id)), undefined, { equals: sameColumns })
+  // An empty one is no news; one brought back stays in the strip to be put aside again.
+  const aside = createMemo(
+    () =>
+      scene().columns.filter(
+        (c) => asides().has(c.id) && (unfolded().includes(c.id) || !!passing().get(c.id)?.length || partialLane(c.id)),
+      ),
+    undefined,
+    { equals: sameColumns },
+  )
 
   return (
     <Column weight={1}>
@@ -105,7 +113,7 @@ export function Board() {
 /** The columns that stand aside: how many each has; a touch brings it back between the others. */
 function Aside(props: { columns: readonly BoardColumn[] }) {
   return (
-    <Column gap={8} width={64} padding={[10, 0, 0, 10]}>
+    <Column gap={8} width={78} padding={[10, 0, 0, 10]}>
       <For each={props.columns}>
         {(c) => {
           const out = () => unfolded().includes(c.id)
@@ -121,7 +129,7 @@ function Aside(props: { columns: readonly BoardColumn[] }) {
               <Text role="strong" align="center">
                 {shownOf(c.id)}
               </Text>
-              <Text role="micro" tone="muted" align="center" maxLines={2}>
+              <Text role="small" tone="muted" align="center" maxLines={2}>
                 {c.label}
               </Text>
             </Card>
@@ -133,6 +141,10 @@ function Aside(props: { columns: readonly BoardColumn[] }) {
 }
 
 const laneOf = (id: string) => lanes().find((l) => l.id === id)
+const partialLane = (id: string) => {
+  const l = laneOf(id)
+  return !!l && partial(l)
+}
 
 /** How many a column has: of those on screen, when a project or a filter narrows it. */
 function shownOf(id: string): string {
@@ -246,7 +258,7 @@ function Columns(props: { columns: readonly BoardColumn[] }) {
               ]}
               empty={<EmptyLane column={column} />}
               footer={
-                <Show when={!mine && !readingAll() && laneOf(column.id) && partial(laneOf(column.id) as Lane)}>
+                <Show when={!mine && !readingAll() && partialLane(column.id)}>
                   <Column gap={6} padding={12} align="center">
                     <Text role="small" tone="muted">
                       {`Showing ${laneOf(column.id)?.rows.length ?? 0} of ${laneOf(column.id)?.total ?? 0}`}

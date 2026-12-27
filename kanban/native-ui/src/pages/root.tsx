@@ -139,6 +139,7 @@ export function RootPage() {
         <Segmented
           testTag="views-wide"
           visible={isWide()}
+          width={150}
           options={VIEWS.map((v) => v.label)}
           selected={VIEWS.findIndex((v) => shows(v.id))}
           onSelect={(i: number) => VIEWS[i] && setView(VIEWS[i].id)}
@@ -197,13 +198,15 @@ export function RootPage() {
       ]}
       top={[
         <Show when={!isWide()}>
-          <Segmented
-            testTag="views"
-            padding={[8, EDGE, 4, EDGE]}
-            options={VIEWS.map((v) => v.label)}
-            selected={VIEWS.findIndex((v) => shows(v.id))}
-            onSelect={(i: number) => VIEWS[i] && setView(VIEWS[i].id)}
-          />
+          <Row padding={[8, EDGE, 4, EDGE]}>
+            <Segmented
+              testTag="views"
+              weight={1}
+              options={VIEWS.map((v) => v.label)}
+              selected={VIEWS.findIndex((v) => shows(v.id))}
+              onSelect={(i: number) => VIEWS[i] && setView(VIEWS[i].id)}
+            />
+          </Row>
         </Show>,
         <Show when={searching() && !isRoomy()}>
           <Search testTag="search" padding={[4, EDGE]} autofocus />

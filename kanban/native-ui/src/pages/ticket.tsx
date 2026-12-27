@@ -264,6 +264,7 @@ function Others(props: {
       subtitle={p.row.under}
       subtitleTone={p.row.nowTone}
       selected={p.row.selected}
+      padding={[4, 14]}
       onPress={open}
       leading={<Face row={p.row} size={22} />}
       trailing={<Ago at={p.row.at} />}
@@ -271,14 +272,15 @@ function Others(props: {
   )
   return (
     <Column width={LEFT} testTag="others">
-      <Segmented
-        testTag="queue"
-        compact
-        padding={[10, 12]}
-        options={[`For you ${forYou().length}`, `Open ${openRows().length}`]}
-        selected={props.queue === 'waits' ? 0 : 1}
-        onSelect={(i: number) => props.onQueue(i === 0 ? 'waits' : 'open')}
-      />
+      <Row padding={[10, 12]}>
+        <Segmented
+          testTag="queue"
+          weight={1}
+          options={[`For you ${forYou().length}`, `Open ${openRows().length}`]}
+          selected={props.queue === 'waits' ? 0 : 1}
+          onSelect={(i: number) => props.onQueue(i === 0 ? 'waits' : 'open')}
+        />
+      </Row>
       <List
         testTag="others-list"
         weight={1}
@@ -487,7 +489,7 @@ function Head(props: { desk: Desk; ticket: Ticket; aside: boolean }) {
           </Row>
         )}
       </Show>
-      <Text testTag="title" role="title" onPress={() => void d().edit('title')}>
+      <Text testTag="title" role="title" size={isWide() ? 28 : 24} onPress={() => void d().edit('title')}>
         {t().title || t().key}
       </Text>
       {/* On a phone what it asks is seen before anything else. */}

@@ -38,6 +38,7 @@ export const Swatch = (props: {
     items={props.block}
     label={props.label}
     visible={props.visible}
+    alignSelf="center"
   />
 )
 
