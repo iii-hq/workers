@@ -479,6 +479,15 @@ pub struct Capabilities {
     pub limits: bool,
 }
 
+/// One pick from a model's `option_descriptors`: the option's id, and the id
+/// of the choice or the switch's state.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ModelOptionPick {
+    pub id: String,
+    /// Text or a boolean.
+    pub value: Value,
+}
+
 /// One Chat turn, as the harness hands it over.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct TurnRequest {
