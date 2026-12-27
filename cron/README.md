@@ -402,10 +402,11 @@ starts with `/`, which is a command and sent as it is. The answer is read in the
 chat (`session::messages-tail`), of any harness. Never quiet are a run that fails,
 is blocked or interrupted, or waits for a person, and one during which a
 sub-agent of the chat worked: what that one found may come only after the answer.
-Every harness keeps its sub-agents as chats below the agent's, and cron looks
-whether one of them works or has changed since the run began. It doesn't know of
-a command or a workflow that Claude Code leaves running in the background: what
-comes of it later is in the chat, and not in this run. What an agent says only
+Cron looks whether a chat below the agent's works or has changed since the run
+began. It doesn't know of work that has no such chat: a command or a workflow that
+Claude Code leaves running in the background, or the sub-agents of an agent that
+only shows them as a function call. What comes of it later is in the chat, and not
+in this run. What an agent says only
 beside a call, on its way, is no answer.
 
 A run whose time is up while its chat waits for a permission or an answer is
