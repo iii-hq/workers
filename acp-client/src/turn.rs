@@ -1803,9 +1803,16 @@ impl Turn {
             prompt.insert(0, json!({"type": "text", "text": note}));
             live.note_owed = false;
         }
-        let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
-        self.said_before_prompt = self.mapper.said();
         let rpc = live.process.rpc.clone();
+        // Kiro's own call to compact, sent and awaited in the prompt's place.
+        let compact = Habits::of(&self.entry).compact_call(&live.values.caps, &prompt);
+        let compact = compact.filter(|_| rpc.wire() != Wire::V2);
+        let compactions = self.mapper.compactions_told();
+        let mut params = json!({"sessionId": live.acp_session_id});
+        if compact.is_none() {
+            params["prompt"] = json!(prompt);
+        }
+        self.said_before_prompt = self.mapper.said();
         // On v2 the answer only says the message was taken in: an idle state
         // ends the turn, and each answer is read at its fence, in order with
         // the states around it.
@@ -1814,7 +1821,7 @@ impl Turn {
         let mut prompts: Vec<Prompted> = Vec::new();
         let mut answer: Pin<Box<dyn Future<Output = Result<Value, RpcError>> + Send + '_>> =
             match v2 {
-                false => Box::pin(rpc.request("session/prompt", params)),
+                false => Box::pin(rpc.request(compact.unwrap_or("session/prompt"), params)),
                 true => {
                     let (id, answer) = rpc.send_fenced("session/prompt", params);
                     let answer = Box::pin(answer);
@@ -2146,6 +2153,12 @@ impl Turn {
                 self.stop_live(slot).await;
             }
             return Ok(StopReason::Aborted);
+        }
+        if compact.is_some() {
+            let end = habits::compacted(answer);
+            let writes = self.mapper.compacted(compactions, end);
+            self.write(writes).await;
+            return Ok(StopReason::End);
         }
         let answer = answer.map_err(|error| {
             let sentence = Habits::of(&self.entry).missing_model(&error);

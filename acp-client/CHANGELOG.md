@@ -56,6 +56,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   the conversation, and the conversation shows a card with its reply, as for
   Codex, OpenCode and Antigravity. Text that names no sub-agent the worker
   knows stays in the conversation.
+- **`/compact` compacts a Kiro session.** On its version 3 engine the message
+  runs Kiro's own call, and a line in the chat says it was done or why it
+  failed. `/compact` with more text goes to Kiro as a message, as before.
 - **Each model says which options it has.** A row of
   `acp-<agent>::harness::models` has `option_descriptors`: the effort with
   every level the agent lists, `max` included, the agent's other options, and

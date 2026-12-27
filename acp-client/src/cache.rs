@@ -11,6 +11,8 @@ use crate::options::{AgentOption, Choice, Kind, OptionValue};
 use crate::permission::single_line;
 
 pub const SCOPE: &str = "acp_client_agent";
+/// Kiro's own method that compacts a session.
+pub(crate) const KIRO_COMPACT: &str = "_kiro/session/compact";
 
 const MAX_SIGN_IN_LINE_CHARS: usize = 300;
 const MAX_SIGN_IN_DESCRIPTION_CHARS: usize = 200;
@@ -52,6 +54,10 @@ pub struct AgentCaps {
     /// before this reads false.
     #[serde(default)]
     pub delete: bool,
+    /// The agent lists `_kiro/session/compact` among its own methods; a
+    /// cache stored before this reads false.
+    #[serde(default)]
+    pub kiro_compact: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -387,6 +393,8 @@ impl AgentCache {
         let agent = field(result, "agentCapabilities", "agent_capabilities").unwrap_or(&none);
         let session = field(agent, "sessionCapabilities", "session_capabilities").unwrap_or(&none);
         let prompt = field(agent, "promptCapabilities", "prompt_capabilities").unwrap_or(&none);
+        let methods = agent.pointer("/_meta/kiro/extensionMethods");
+        let methods = methods.and_then(Value::as_array);
         self.caps = AgentCaps {
             load_session: field(agent, "loadSession", "load_session") == Some(&Value::Bool(true)),
             resume: advertised(session.get("resume")),
@@ -403,6 +411,7 @@ impl AgentCache {
             ),
             prompt_image: prompt.get("image") == Some(&Value::Bool(true)),
             delete: advertised(session.get("delete").filter(|v| !v.is_null())),
+            kiro_compact: methods.is_some_and(|all| all.iter().any(|m| m == KIRO_COMPACT)),
             // `advertised` counts `null` as present, so it is dropped first.
             auth_status: advertised(
                 agent
@@ -435,6 +444,7 @@ impl AgentCache {
             system_prompt: marked("/session/systemPrompt"),
             logout: false,
             delete: marked("/session/delete"),
+            kiro_compact: false,
         };
     }
 
@@ -894,6 +904,7 @@ mod tests {
                 system_prompt: false,
                 logout: false,
                 delete: false,
+                kiro_compact: false,
             }
         );
         assert_eq!(
@@ -934,6 +945,7 @@ mod tests {
                 system_prompt: false,
                 logout: false,
                 delete: true,
+                kiro_compact: false,
             }
         );
 
@@ -957,6 +969,17 @@ mod tests {
         assert!(!delete(json!({"delete": null})));
         assert!(!delete(json!({"delete": false})));
         assert!(!delete(json!({})));
+
+        let compact = |methods: Value| {
+            let mut cache = AgentCache::new("fp");
+            let meta = json!({"kiro": {"extensionMethods": methods}});
+            cache.absorb_initialize(&json!({"agentCapabilities": {"_meta": meta}}));
+            cache.caps.kiro_compact
+        };
+        assert!(compact(json!(["_kiro/knowledge", "_kiro/session/compact"])));
+        for other in [json!(["_kiro/knowledge"]), json!([]), json!(null)] {
+            assert!(!compact(other));
+        }
     }
 
     #[test]
@@ -994,6 +1017,7 @@ mod tests {
                 system_prompt: false,
                 logout: false,
                 delete: true,
+                kiro_compact: false,
             }
         );
         assert_eq!(cache.auth_methods[0]["methodId"], "chat-gpt");
