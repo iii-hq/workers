@@ -71,7 +71,7 @@ export const projectName = (): string => {
   const { projects: ids } = filters()
   if (!ids.length) return 'All projects'
   if (ids.length > 1) return `${ids.length} projects`
-  if (gone()) return 'A project that is gone'
+  if (gone()) return 'Project gone'
   return ids[0] ? names.project(ids[0]) : 'No project'
 }
 

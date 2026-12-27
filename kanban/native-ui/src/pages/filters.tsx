@@ -25,6 +25,7 @@ import {
   Text,
   TextField,
 } from '@iii-dev/native-ui'
+import { personOf } from '../derived'
 import {
   activeCount,
   allLabels,
@@ -37,7 +38,6 @@ import {
   UPDATED_WINDOWS,
 } from '../filters'
 import { priorityLabel, projectHue } from '../format'
-import { faceHue } from '../look'
 import {
   agents,
   boardRows,
@@ -46,7 +46,6 @@ import {
   loadError,
   matchContext,
   meta,
-  nameOf,
   needWhole,
   online,
   projects,
@@ -104,8 +103,8 @@ export function FiltersPage() {
       { value: '', label: 'Nobody yet' },
       ...[...ids].map((id) => ({
         value: id,
-        label: nameOf(id),
-        hue: faceHue(nameOf(id), agents().find((a) => a.id === id)?.color),
+        label: personOf(id).name,
+        hue: personOf(id).hue,
       })),
     ])
   })

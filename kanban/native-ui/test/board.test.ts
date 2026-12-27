@@ -271,7 +271,7 @@ describe('the board', () => {
 
   it('a project that was deleted says so, and a touch shows the others', async () => {
     const { host } = await start({ fake: sample(), storage: { filters: { projects: ['deleted'] } } })
-    expect(host.prop('project', 'text')).toBe('A project that is gone')
+    expect(host.prop('project', 'text')).toBe('Project gone')
     expect(host.find('project-gone').props).toMatchObject({ title: 'This project is gone' })
     await host.press('all-projects')
     await host.settle()

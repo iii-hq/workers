@@ -5,6 +5,17 @@ import { callsOf, countOf, FakeKanban, fromMenu, keysOf, onTop, type Started, sa
 const openFilters = (started: Pick<Started, 'host' | 'answers'>) => fromMenu(started, 'Filters')
 
 describe('filters', () => {
+  it('the person is neutral among the agents, as everywhere else', async () => {
+    const fake = sample()
+    fake.add({ title: 'Mine', status: 'todo', assignee: 'user' })
+    const started = await start({ fake })
+    await openFilters(started)
+    const hue = (text: RegExp) =>
+      started.host.findAll({ type: 'Chip' }).find((c) => text.test(String(c.props?.text)))?.props?.hue ?? 'none'
+    expect(hue(/^You \d/)).toBe('none')
+    expect(hue(/^Backend Engineer \d/)).not.toBe('none')
+  })
+
   it('opening them reads the whole board, and the chips count what each option keeps', async () => {
     const fake = sample()
     for (let i = 0; i < 60; i++) fake.add({ title: `Done ${i}`, status: 'done', assignee: 'tech-lead' })

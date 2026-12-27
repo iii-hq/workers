@@ -4,7 +4,7 @@
  * since when, and what a row looks up.
  */
 
-import { createMemo, createRoot } from '@iii-dev/native-ui'
+import { createMemo, createRoot, type Hue } from '@iii-dev/native-ui'
 import type { Summary } from './api'
 import { allRows, subtaskStats } from './board'
 import { opened } from './choices'
@@ -155,7 +155,8 @@ export const names: Names = {
   release: (id) => releases().find((r) => r.id === id)?.name ?? 'a release that is gone',
 }
 
-export const personOf = (id: string) => {
+export const personOf = (id: string): { name: string; hue: Hue } => {
+  if (id === 'user') return { name: 'You', hue: 'none' }
   const agent = agents().find((a) => a.id === id)
   return { name: agent?.name ?? id, hue: faceHue(agent?.name ?? id, agent?.color) }
 }
