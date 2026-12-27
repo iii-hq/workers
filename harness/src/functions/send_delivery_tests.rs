@@ -3968,6 +3968,133 @@ mod child_reports {
         assert!(fired[0].1.contains("stopped by the person"));
     }
 
+    const HOUR_MS: i64 = 3_600_000;
+
+    /// [`parked_on_a_running_child`], added seven hours ago: its deadline passed.
+    async fn overdue(stack: &Stack) -> crate::bindings::Binding {
+        parked_on_a_running_child(stack, Mode::All).await;
+        let report = stored_binding(stack, REPORT).await.unwrap();
+        let mut old = report.clone();
+        old.created_at -= 7 * HOUR_MS;
+        old.lifecycle.expires_at = Some(old.created_at + crate::child_report::EXPIRY_MS);
+        let store = stack.deps.bindings().await;
+        assert!(store.replace_if_unchanged(&report, &old).await.unwrap());
+        old
+    }
+
+    fn expiry_notice(stack: &Stack) -> Option<String> {
+        let data = stack.data.lock().unwrap();
+        let entries = data.messages.get("p")?;
+        let notice = entries
+            .iter()
+            .find(|e| e["entry_id"] == format!("e_expire_{REPORT}"))?;
+        Some(text_of(notice))
+    }
+
+    // Prevents: a parent woken at six hours for a child that still works, and
+    // the result of seven hours of work never reaching it. The pass here is
+    // the one at boot: nothing observes the report yet.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_child_that_works_for_seven_hours_is_told_when_it_ends() {
+        let stack = Stack::new().await;
+        overdue(&stack).await;
+        crate::bindings::expiry::sweep(&stack.deps).await;
+        let moved = stored_binding(&stack, REPORT).await.expect("it waits on");
+        let left = moved.lifecycle.expires_at.unwrap() - AgentMessage::now_ms();
+        assert!((5 * HOUR_MS..=6 * HOUR_MS).contains(&left), "{left}");
+        assert!(stack.deps.expiry_timers.is_armed(REPORT));
+        assert_eq!(expiry_notice(&stack), None);
+        assert!(fires(&stack, "p").is_empty());
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+        while !stack.deps.observer_handles.contains(REPORT) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "nothing observes it"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        let c = store_end(&stack, "p", "c", "completed", "42").await;
+        observe_end(&stack, &c).await;
+        let fired = fires(&stack, "p");
+        assert_eq!(fired.len(), 1, "{fired:?}");
+        assert!(fired[0].1.contains("reply:\n42"), "{}", fired[0].1);
+        assert_eq!(expiry_notice(&stack), None);
+    }
+
+    // Prevents: a result that came while the harness was down, or just after
+    // the deadline, answered with "no report arrived".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_ending_past_the_deadline_is_still_told() {
+        for by_the_pass in [true, false] {
+            let stack = Stack::new().await;
+            overdue(&stack).await;
+            let c = store_end(&stack, "p", "c", "completed", "42").await;
+            if by_the_pass {
+                crate::bindings::expiry::sweep(&stack.deps).await;
+            } else {
+                observe_end(&stack, &c).await;
+            }
+            let fired = fires_after_retry(&stack, "p", 1).await;
+            assert_eq!(fired.len(), 1, "by the pass: {by_the_pass}, {fired:?}");
+            assert_eq!(expiry_notice(&stack), None);
+        }
+    }
+
+    // Prevents: a parent held for good by a child nobody has a record of.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_child_that_is_gone_at_the_deadline_expires_its_report() {
+        let stack = Stack::new().await;
+        overdue(&stack).await;
+        crate::state::delete_turn(&stack.deps.iii, "c", 1000)
+            .await
+            .unwrap();
+        crate::bindings::expiry::sweep(&stack.deps).await;
+        let notice = expiry_notice(&stack).expect("the parent is told");
+        assert!(notice.contains("no report arrived in 6 h from child Reader"));
+        assert!(stored_binding(&stack, REPORT).await.is_none());
+        crate::bindings::expiry::sweep(&stack.deps).await;
+        assert!(fires(&stack, "p").is_empty());
+    }
+
+    // Prevents: a report that waits on for a child whose chat is deleted, for a
+    // stopped parent, or for an ending that was told or is long past; and one
+    // that expires while its child waits for a sub-agent of its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_deadline_moves_on_only_while_an_ending_can_come() {
+        use crate::child_report::{EXPIRY_MS, next_deadline};
+        let stack = Stack::new().await;
+        let report = overdue(&stack).await;
+        let now = AgentMessage::now_ms();
+        let next = |b| {
+            let deps = stack.deps.clone();
+            async move { next_deadline(&deps, &b, now).await.unwrap() }
+        };
+        assert_eq!(next(report.clone()).await, Some(now + EXPIRY_MS));
+        let mut told = report.clone();
+        told.fires = 1;
+        assert_eq!(next(told).await, None);
+        stack.data.lock().unwrap().gone = true;
+        assert_eq!(next(report.clone()).await, None);
+        stack.data.lock().unwrap().gone = false;
+
+        let mut c = store_end(&stack, "p", "c", "completed", "wiring").await;
+        assert_eq!(next(report.clone()).await, Some(c.updated_at + EXPIRY_MS));
+        observe_report(&stack, "cr_c_call-1", "c", "g", Mode::All).await;
+        assert_eq!(next(report.clone()).await, Some(now + EXPIRY_MS));
+        let store = stack.deps.bindings().await;
+        store.delete("cr_c_call-1").await.unwrap();
+        c.updated_at = now - EXPIRY_MS;
+        put(&stack, &c).await;
+        assert_eq!(next(report.clone()).await, None);
+
+        stack.reset("c", TurnStatus::Running).await;
+        let mut p = stored(&stack, "p").await;
+        p.abort = true;
+        put(&stack, &p).await;
+        assert_eq!(next(report).await, None);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_cancelled_child_whose_parent_cannot_be_read_leaves_the_report_to_expire() {
         let stack = Stack::new().await;

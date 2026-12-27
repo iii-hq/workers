@@ -30,6 +30,11 @@
   unasked. Then the parent goes on; before, it ended as cancelled without a
   word. The notification's `child_report.status` is `stopped`. A child stopped
   with its parent or by it, and a deleted one, stay silent.
+- **The report of a sub-agent that takes longer than six hours still comes.**
+  When a report's deadline passes, it moves on while the child works, without
+  waking the parent, also when it passed while the harness was down. An ending
+  that was missed is delivered then. The parent gets `no report arrived in 6 h`
+  only when the child is gone or cannot be read.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that

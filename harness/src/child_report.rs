@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 pub const SOURCE_ID: &str = "harness::child-report";
+/// How long a report waits before [`next_deadline`] looks at the child.
 pub const EXPIRY_MS: i64 = 6 * 60 * 60 * 1000;
 const MODE_KEY: &str = "report";
 /// A child's error is a single header field, so it stays short.
@@ -150,6 +151,24 @@ impl ChildTurn {
                 r.status.is_terminal() && !crate::functions::ext_turn::holds_queue(r)
             }
         }
+    }
+
+    /// Whether an ending is still to come: the turn runs, promises another, or
+    /// is parked on an observer. A turn that nobody runs any more does not stay
+    /// so: the orphan redrive takes up an iii one, and the liveness check ends
+    /// a foreign one whose worker is gone.
+    async fn works(&self, deps: &Deps) -> Result<bool, HarnessError> {
+        let r = match self {
+            ChildTurn::Iii(r) => r,
+            ChildTurn::Foreign(r) => return Ok(r.status == TurnStatus::Running),
+        };
+        if !self.ended_for_good() {
+            return Ok(true);
+        }
+        let owned = deps.bindings().await.list_for_owner(&r.session_id).await?;
+        Ok(owned
+            .iter()
+            .any(|w| crate::bindings::parks_turn(w, r.created_at, &r.fired_observers)))
     }
 
     fn report_parent(&self) -> Option<&str> {
@@ -811,7 +830,7 @@ pub(crate) async fn gate(deps: &Deps, b: &Binding, event: Value) -> Result<Value
     let mut found = reports_for(deps, owner, child, end.ended_at).await;
     for delay in RETRY_DELAYS_S {
         let Err(error) = &found else { break };
-        // A transient store error must not strand the parent until the 6 h deadline.
+        // A transient store error must not strand the parent until the deadline.
         tracing::warn!(owner, child, %error, "child report lookup failed; retrying");
         tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
         found = reports_for(deps, owner, child, end.ended_at).await;
@@ -917,6 +936,41 @@ async fn stopped_alone(deps: &Deps, child: &ChildTurn, owner: &str) -> Result<bo
     })
 }
 
+/// The next deadline of report `b`, whose deadline passed: six hours from `now`
+/// while the child works, and six hours after its end while that was not told.
+/// `None` when the report expires: the child is gone or never took the task up,
+/// or the parent is stopped. An error when the child cannot be read.
+pub(crate) async fn next_deadline(
+    deps: &Deps,
+    b: &Binding,
+    now: i64,
+) -> Result<Option<i64>, HarnessError> {
+    let Some(child) = child_of(b).filter(|_| mode(b).is_some() && b.fires == 0) else {
+        return Ok(None);
+    };
+    let owner = &b.owner.session_id;
+    if crate::bindings::expiry::stopped_turn(deps, owner)
+        .await
+        .is_some()
+    {
+        return Ok(None);
+    }
+    let Some(turn) = read_child(deps, child, None).await? else {
+        return Ok(None);
+    };
+    if !deps.session().await.exists(child).await? {
+        return Ok(None);
+    }
+    if turn.works(deps).await? {
+        return Ok(Some(now + EXPIRY_MS));
+    }
+    let ended_at = turn.ended_at().filter(|_| turn.ended_for_good());
+    Ok(ended_at
+        .filter(|at| *at >= b.created_at)
+        .map(|at| at + EXPIRY_MS)
+        .filter(|at| *at > now))
+}
+
 /// Deliver an ending an observer missed: the child ended for good after the report was
 /// added. Run once the report's observer is active, and as the retry of a store error,
 /// so a failed read is a `store` stop, not `None`.
@@ -962,7 +1016,7 @@ pub(crate) async fn catch_up(deps: &Deps, binding_id: &str) -> Option<DeliverRes
 
 /// [`catch_up`] as a named `Send` future: spawned from the gate it calls, the
 /// compiler cannot prove an inferred one `Send` through that cycle.
-fn catch_up_detached(
+pub(crate) fn catch_up_detached(
     deps: Deps,
     binding_id: String,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
@@ -1489,7 +1543,7 @@ async fn observe(deps: &Deps, b: Binding) -> Result<Binding, HarnessError> {
     let Some(handle) = crate::bindings::observe_binding(deps, &b) else {
         return Ok(b);
     };
-    // Refused (the engine's per-connection observer cap): the 6 h deadline tells the parent.
+    // Refused (the engine's per-connection observer cap): the deadline tells the parent.
     let watched = handle.clone();
     tokio::spawn(async move {
         if watched.ready().await.is_err() && watched.state() == iii_sdk::ObserverState::Error {

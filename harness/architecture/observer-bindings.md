@@ -317,12 +317,18 @@ tree before it signals any turn, so a report that is still there, after a restar
 too, is of a child stopped alone; if that delete failed, the stop noted on the
 parent tells. A deletion is told apart by its tombstone. A stop by the parent's
 own agent is not told to it. If a store error blocks that
-retirement, the report stays active, and its 6 h deadline notice reaches a parent
-that is not stopped. `report: "failures"` (the parent
+retirement, the report stays active, and its deadline
+delivers it, or tells a parent that is not stopped. `report: "failures"` (the parent
 observed for itself in the same turn; a timer, a cron tick, a workflow run's end
 and a shell job's end do not count) does not park the parent and
-speaks only on `failed`, `max_turns` or a stop. A parking report's 6 h deadline has its
-own expiry notice; a failures-only one expires silently. It is listed and disposable like any observer, and agents cannot observe its
+speaks only on `failed`, `max_turns` or a stop. When a report's 6 h deadline passes, by its
+timer or found by a binding pass, `expiry::move_deadline` reads the child: while
+its turn runs, promises another or is parked, the deadline moves on by 6 h; an
+ending that is not told yet is delivered, until 6 h after it. What keeps a stale
+record from holding the parent is what repairs that record: the orphan redrive
+for an iii turn, the liveness check for a foreign one. A child that is gone, or
+still unreadable after the retries, expires the report: a parking one with its own
+expiry notice, a failures-only one silently. It is listed and disposable like any observer, and agents cannot observe its
 source.
 
 ## Restarts, the binding pass, and stored records

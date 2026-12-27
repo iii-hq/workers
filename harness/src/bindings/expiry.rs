@@ -23,6 +23,9 @@
 //! store cancels the timer whenever it deletes the record: a fire that
 //! retires the binding, an unregister, a session teardown.
 //!
+//! The deadline of a child report moves on instead while the child still works
+//! ([`move_deadline`]): its result can take longer, and its parent waits for it.
+//!
 //! Retirement DELETES the record before it notifies. The delete is the
 //! atomic claim against a concurrent real fire: `claim_fire`'s
 //! compare-and-set resolves to `Gone` once the record is missing, so one hand
@@ -36,6 +39,7 @@ use serde_json::{Value, json};
 
 use super::{Binding, BindingStore};
 use crate::deps::Deps;
+use crate::error::HarnessError;
 use crate::subscriptions::fired;
 use crate::timer::OneShots;
 use crate::types::message::AgentMessage;
@@ -119,7 +123,7 @@ where
         return false;
     };
     if timers.is_armed(&binding.id) {
-        // Deadlines never move once registered; the pending timer stands.
+        // The pending timer stands: it follows the record if the deadline moved.
         return true;
     }
     timers.arm(binding.id.clone(), due, on_due(binding.id.clone(), due));
@@ -165,6 +169,21 @@ async fn retire_due_attempt(deps: &Deps, binding_id: &str, due: i64, attempt: u3
             }
             return false;
         }
+        match move_deadline(deps, &binding, now).await {
+            Ok(Some(moved)) => {
+                schedule_deadline(deps, &moved);
+                super::gc::resume_report(deps, moved);
+                return false;
+            }
+            Ok(None) => {}
+            Err(error) if attempt < RETRY_ATTEMPTS => {
+                retry_later(deps, binding_id, due, attempt, &error.to_string());
+                return false;
+            }
+            Err(error) => {
+                tracing::warn!(binding = %binding_id, %error, "nobody can say what became of the child; its report expires");
+            }
+        }
         if retire_spent(deps, &store, &binding).await {
             return true;
         }
@@ -174,6 +193,28 @@ async fn retire_due_attempt(deps: &Deps, binding_id: &str, due: i64, attempt: u3
         "expired binding kept moving under retirement; the next binding pass retries"
     );
     false
+}
+
+/// Move the passed deadline of child report `binding` on, while its child's end
+/// can still come ([`crate::child_report::next_deadline`]): the record as it is
+/// then. `None` when it expires, and for any other binding.
+pub(crate) async fn move_deadline(
+    deps: &Deps,
+    binding: &Binding,
+    now: i64,
+) -> Result<Option<Binding>, HarnessError> {
+    let Some(at) = crate::child_report::next_deadline(deps, binding, now).await? else {
+        return Ok(None);
+    };
+    let mut moved = binding.clone();
+    moved.lifecycle.expires_at = Some(at);
+    let store = deps.bindings().await;
+    if store.replace_if_unchanged(binding, &moved).await? {
+        return Ok(Some(moved));
+    }
+    // Another pass moved it, or a fire took it.
+    let current = store.get(&binding.id).await?;
+    Ok(current.filter(|current| !current.is_exhausted(now)))
 }
 
 /// A spent record whose delivery still runs in this process: that delivery
@@ -191,7 +232,7 @@ fn retry_later(deps: &Deps, binding_id: &str, due: i64, attempt: u32, error: &st
             binding = %binding_id,
             error,
             backoff_ms = RETRY_BASE_MS << attempt,
-            "binding store unreadable at its deadline; retrying"
+            "state unreadable at a binding's deadline; retrying"
         );
     } else {
         tracing::warn!(

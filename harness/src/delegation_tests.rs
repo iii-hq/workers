@@ -840,6 +840,24 @@ async fn a_child_not_stopped_alone_is_silent() {
     assert_eq!(told_of_the_cancel(&stack_3, &child).await, None);
 }
 
+// Prevents: the result of a sub-agent in another harness lost because it took
+// more than six hours.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_report_waits_on_while_the_child_works() {
+    use crate::child_report::{EXPIRY_MS, next_deadline};
+    let stack = stack().await;
+    let child = started(spawn(&stack, task(json!({}))).await);
+    let report = binding(&stack).await;
+    let now = report.lifecycle.expires_at.unwrap();
+    let next = next_deadline(&stack.deps, &report, now).await.unwrap();
+    assert_eq!(next, Some(now + EXPIRY_MS));
+    end(&stack, &child, ReportStatus::Completed, None).await;
+    let ended_at = stack.record(&child.session_id).await.ended_at.unwrap();
+    let long_after = ended_at + EXPIRY_MS;
+    let next = next_deadline(&stack.deps, &report, long_after).await;
+    assert_eq!(next.unwrap(), None);
+}
+
 /// The parent's next turn spawns into `s-new` again, the session's
 /// metadata naming `parent_id` as its parent.
 async fn respawn(stack: &Stack, parent_id: &str) -> Result<ChildIds, ResultData> {

@@ -376,8 +376,8 @@ turn (a timer, a cron tick, a workflow run's end or a shell job's end does not c
 `[notification] child ended: …`. A child that a person or another chat stopped says so
 the same way (`status=cancelled`), with what it had written so far: do not start its task again unless you are
 asked to. One stopped with you, by you or deleted sends no report. Each report ends with
-the other children still running and, once none is, any observer of yours still active. A report that would
-bring the final reply notifies you with an expiry notice if nothing came within 6 h. When the result must land in shared state,
+the other children still running and, once none is, any observer of yours still active. A child may take
+longer than 6 h: its report still comes when it ends. You get an expiry notice only if the child is gone by then. When the result must land in shared state,
 name a state key in its brief, have it write its result there, and observe that
 key with a deadline before you `harness::spawn` it, so a fast child cannot
 finish unobserved:

@@ -3102,8 +3102,9 @@ as `took_wakes`, which still reads.
 A spawn from a turn also gives the parent a harness-owned once observer that notifies it (none when the parent already holds 64 bindings; the spawn result then says no report will come). So does a direct `harness::spawn` that names `parent_session_id`, for that session, which takes no turn and grants no policy: the report always brings the final reply, and the response's `report` is `all`, `capacity`, or `off` (no parent, an iii session that never ran a turn or whose last turn
 was stopped, or a task merged into a running turn that reports to another
 parent or cannot be read). Source
-`harness::child-report`, args `{ session_id, name, report }`, 6 h deadline,
-backed by an engine observer on the private event `harness::child-report`. The
+`harness::child-report`, args `{ session_id, name, report }`, a deadline of 6 h
+that moves on while the child still works, backed by an engine observer on the
+private event `harness::child-report`. The
 child's end delivers its final reply through it. `harness::observers::list`
 shows it, and so does `harness::status { verbose }` `observers` (and its deprecated mirror
 `armed_wakes`) when it parks the turn (`report: "all"`); disposing a parking
@@ -3123,6 +3124,11 @@ to start the task again unasked. Its parent then goes on. Silent stay a child
 stopped with its parent, one the parent's own agent stopped, a deleted one (the
 deletion tells the parent itself) and one that ended as cancelled with no
 `harness::stop`.
+
+When a report's deadline passes, the harness looks at the child. While it runs,
+or waits for an observer of its own, the deadline moves on by 6 h and the parent
+is not told; an ending that was missed is delivered. Only when the child is gone
+or cannot be read does the report expire, with `no report arrived in 6 h`.
 
 The harness also observes, for its own plumbing: `engine::on-workers-changed`,
 `engine::on-functions-changed`, `directory::skills::on-change`, `cron::on-tick`
