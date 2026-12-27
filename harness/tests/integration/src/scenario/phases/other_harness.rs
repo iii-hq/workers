@@ -4,6 +4,7 @@ use serde_json::{Map, Value, json};
 
 use crate::client::DEFAULT_CALL_TIMEOUT_MS;
 use crate::deadline::Deadline;
+use crate::discovery;
 use crate::fixtures::OtherHarnessStep;
 use crate::runtime::{RunError, RunErrorKind, RunPhase};
 use crate::services::RunServices;
@@ -12,6 +13,7 @@ use crate::stand_in_harness::StandInHarness;
 use super::super::runner::ScenarioRunner;
 use super::super::state::ActiveTurn;
 
+const LIST_FN: &str = "cron::schedules::list";
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 impl ScenarioRunner<'_> {
@@ -25,6 +27,11 @@ impl ScenarioRunner<'_> {
     ) -> Result<(Value, Vec<String>), RunError> {
         let deadline = active.deadline;
         let mut control = Map::new();
+        schedules_can_be_saved(services, deadline)
+            .await
+            .map_err(|error| {
+                RunError::runner(RunPhase::Intervene, "wait for cron to find State", error)
+            })?;
         for step in steps {
             let answer = take_step(services, step, deadline).await.map_err(|error| {
                 RunError::with_source(
@@ -107,6 +114,18 @@ fn stand_in(services: &RunServices, id: &str) -> anyhow::Result<StandInHarness> 
         .into_iter()
         .find(|stand_in| stand_in.id() == id)
         .ok_or_else(|| anyhow::anyhow!("no stand-in harness {id}"))
+}
+
+/// Cron starts beside the state worker and refuses to save a schedule until it
+/// has found it.
+async fn schedules_can_be_saved(services: &RunServices, deadline: Deadline) -> anyhow::Result<()> {
+    discovery::wait_for_functions(services.client(), &[LIST_FN], deadline).await?;
+    deadline
+        .poll_until("cron's saved schedules", POLL_INTERVAL, || async {
+            let listed = call(services, LIST_FN, json!({}), deadline).await?;
+            Ok((listed["store"] == "ready").then_some(()))
+        })
+        .await
 }
 
 /// The schedule's latest run, once it is over.
