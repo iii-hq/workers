@@ -415,6 +415,22 @@ async fn main() -> Result<()> {
     );
 
     iii.register_function(
+        "shell::stop-job",
+        RegisterFunction::new_async(|req: functions::types::KillRequest| {
+            telemetry::record_call("shell::stop-job", async move {
+                functions::kill::handle_person(req)
+                    .await
+                    .map_err(Error::from)
+            })
+        })
+        .description(
+            "Internal: a person's Stop on a background job, by job_id. As shell::kill, and the \
+             job's record and shell::on-job-finished then say stopped_by: person.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+
+    iii.register_function(
         "shell::list-session-jobs",
         RegisterFunction::new_async(|req: functions::types::ListSessionJobsRequest| {
             telemetry::record_call("shell::list-session-jobs", async move {

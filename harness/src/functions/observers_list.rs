@@ -257,21 +257,30 @@ async fn remove(
         )));
     }
     let was_active_observer = crate::bindings::expiry::is_unfired_observer(&binding);
+    // Read before anything is removed: when that fails, the observer is still there for
+    // another try.
+    let parked = match quietly && super::waiting::running(deps, session_id).await?.is_none() {
+        true => {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            Some(crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?)
+        }
+        false => None,
+    };
     if binding.observer_id.is_some() {
         crate::bindings::dispose_observer(deps, &binding.id).await;
     }
     store.delete(&binding.id).await?;
-    // A turn that runs is told either way: it may be about to end on this observer.
-    let quietly = quietly
-        && super::waiting::running_since(deps, session_id)
-            .await
-            .is_none();
+    // A turn that runs is told either way: it may be about to end on this observer. One
+    // can have begun since.
+    let began = || super::waiting::running(deps, session_id);
+    let parked = match parked {
+        Some(last) if !matches!(began().await, Ok(Some(_))) => Some(last),
+        _ => None,
+    };
     // Removing an active observer from outside the owner's own turn strands
     // the parked owner silently — tell it, same as an expiry would.
-    if quietly {
+    if let Some(last) = parked {
         record_disposed(deps, &binding).await;
-        let timeout = deps.cfg().await.session_timeout_ms;
-        let last = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
         if let Some(turn) = last {
             crate::turn_loop::finish_stopped_exchange(deps, session_id, &turn.turn_id).await;
         }

@@ -3060,21 +3060,22 @@ session_id?, server_id?, can_stop, ask_first?, stop_error? }`. `state` is `waiti
 after it; `waiting` at the top says whether there is one), `running` (nobody waits for
 it, such as a dev server), `needs_you`, or `stuck` (a minute past its deadline and still
 there). `unknown` names what could not be read, so that a client never takes a failed
-read for "nothing": `subagents`, `commands`, `observers`, or `servers` when the commands
-are there but not which of them are servers.
+read for "nothing": `subagents`, `commands`, `observers`, or `servers`: which commands are
+servers, and the servers whose command has ended.
 
 The commands come from the workers that run them: `shell::list-session-jobs` for iii's
 own agent (`running`, or `waiting` once an observer is on the job's end, which it then
 stands for) and `<harness>::background::list` for another harness's (`waiting`, because
 its agent goes on when one ends; a monitor is `running`). One that listens on a port in
 `shell::servers::list` is a `server`, with that list's id as `server_id`: `running`,
-unless an observer is on its job's end.
+unless an observer is on its job's end. A server of the chat whose command has ended
+(started with `&`, say) is listed by itself (`server:<id>`).
 `title` is the agent's words for the command or the program's name, never the command
 line, which can hold a password. `harness::on-waiting-changed { session_id }` rings
 when the list may have changed; one that comes while you read means read again. For the
 commands the harness observes `shell::on-job-finished` and each harness's
 `background::on-changed`, once a list has named one of theirs, and
-`shell::servers::on-changed` while one could still become a server
+`shell::servers::on-changed` while a client shows a list that changes with the servers
 (`harness::waiting::on-work-changed`). Without a shell worker that can name a chat's
 commands, `commands` is in `unknown`. `harness::waiting::stop { session_id, id }`
 (internal) ends one item that says `can_stop`, and answers `{ stopped }`. One with

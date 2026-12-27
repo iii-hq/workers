@@ -7,7 +7,9 @@
 - **The harness can ask which commands of a chat still run.**
   `shell::list-session-jobs {session_ids}`, internal like
   `shell::kill-session-jobs`, names the running background jobs of these chats:
-  program and start, never the command line.
+  program and start, never the command line. `shell::stop-job {job_id}`, internal
+  too, is a person's Stop on one of them: `shell::kill`, and the job says
+  `stopped_by: "person"`.
 - **Running servers, by chat.** `shell::servers::list` says which programs
   listen on a port, on which address, in which folder and from which chat they
   were started, also when the command that started them has ended;

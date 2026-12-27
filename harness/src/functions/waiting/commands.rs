@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::heard::{background_changes, listen, may_become_a_server};
+use super::heard::{background_changes, hear_servers, listen};
 use super::{End, Entry, Kind, Part, State, observer_entry_id, tells};
 use crate::bindings::Binding;
 use crate::clients::engine::resolve_namespace;
@@ -53,11 +53,18 @@ struct Background {
     groups: Vec<String>,
 }
 
+impl Background {
+    fn is_live(&self) -> bool {
+        matches!(&*self.state, "running" | "stopping")
+    }
+}
+
 /// A row of `shell::servers::list`.
 #[derive(Debug, Deserialize)]
 struct Server {
     id: String,
-    name: String,
+    #[serde(default)]
+    name: Option<String>,
     #[serde(default)]
     job_id: Option<String>,
     #[serde(default)]
@@ -65,6 +72,11 @@ struct Server {
     can_stop: bool,
     #[serde(default)]
     ask_first: bool,
+    /// The chat it was started from.
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    started_at_ms: Option<i64>,
 }
 
 /// What the other workers run for a chat.
@@ -74,6 +86,10 @@ pub(super) struct Running {
     jobs: Vec<(Option<String>, Job)>,
     background: Vec<(String, Background)>,
     servers: Vec<Server>,
+    /// Whether the servers were read, so that a command can be told from one.
+    told_apart: bool,
+    /// The sub-agents that nothing else names any more.
+    ended: Vec<String>,
     /// What could not be read. What is there is true all the same.
     pub unread: Vec<(Part, HarnessError)>,
 }
@@ -82,11 +98,20 @@ impl Running {
     /// `ended`: sub-agents that nothing else names any more. What they left running
     /// goes on in this chat's name.
     pub async fn read(deps: &Deps, session_id: &str, ended: Vec<&str>) -> Self {
-        let sessions: Vec<&str> = std::iter::once(session_id).chain(ended).collect();
+        let sessions: Vec<&str> = std::iter::once(session_id)
+            .chain(ended.iter().copied())
+            .collect();
         let reading = deps.ears.reading(session_id);
-        let (shells, background) =
-            tokio::join!(shell_jobs(deps, &sessions), background_of(deps, session_id));
-        let mut running = Self::default();
+        let (shells, background, servers) = tokio::join!(
+            shell_jobs(deps, &sessions),
+            background_of(deps, session_id),
+            servers(deps)
+        );
+        let mut running = Self {
+            told_apart: servers.is_ok(),
+            ended: ended.into_iter().map(str::to_string).collect(),
+            ..Self::default()
+        };
         for (namespace, jobs) in shells {
             let jobs = running.keep(Part::Commands, jobs);
             let jobs = jobs.into_iter().map(|job| (namespace.clone(), job));
@@ -95,13 +120,10 @@ impl Running {
         running.background = running.keep(Part::Commands, background);
         let ids = running.jobs.iter().map(|(_, job)| job.job_id.clone());
         reading.found(ids.collect(), !running.background.is_empty());
-        // Reading the ports takes a look at the whole machine: only to tell a server
-        // from a command that ends.
-        if !(running.jobs.is_empty() && running.background.is_empty()) {
-            let servers = servers(deps).await;
-            running.servers = running.keep(Part::Servers, servers);
-        }
-        may_become_a_server(deps, session_id, running.may_have_a_server_later());
+        running.servers = running.keep(Part::Servers, servers);
+        let servers_change =
+            running.may_have_a_server_later() || running.outlived(session_id).next().is_some();
+        hear_servers(deps, session_id, servers_change);
         running
     }
 
@@ -115,17 +137,35 @@ impl Running {
         observers: &mut Vec<Entry>,
     ) -> Vec<Entry> {
         let awaited = awaited_jobs(session_id, bindings);
+        let outlived = self.outlived(session_id).map(|s| outlived(session_id, s));
+        let outlived: Vec<Entry> = outlived.collect();
         let mut entries = jobs(session_id, self.jobs, &self.servers, &awaited, observers);
         // A command nobody can tell from a server is not said to be waited for.
-        let told_apart = !self.unread.iter().any(|(part, _)| *part == Part::Servers);
-        let commands = background(self.background, &self.servers, told_apart, children);
+        let commands = background(self.background, &self.servers, self.told_apart, children);
         entries.extend(commands);
+        entries.extend(outlived);
         entries
+    }
+
+    /// The chat's servers whose command has ended, or was no job: started with `&`, say.
+    fn outlived(&self, session_id: &str) -> impl Iterator<Item = &Server> {
+        let is_command = |server: &Server| {
+            let own = self.jobs.iter().filter(|(shell, _)| shell.is_none());
+            let mut jobs = own.map(|(_, job)| Some(&job.job_id));
+            let live = self.background.iter().filter(|(_, item)| item.is_live());
+            let mut groups = live.flat_map(|(_, item)| &item.groups);
+            (server.job_id.is_some() && jobs.any(|id| id == server.job_id.as_ref()))
+                || (server.group.is_some() && groups.any(|g| Some(g) == server.group.as_ref()))
+        };
+        self.servers.iter().filter(move |server| {
+            let from = server.session_id.as_deref();
+            from.is_some_and(|from| from == session_id || self.ended.iter().any(|id| id == from))
+                && !is_command(server)
+        })
     }
 
     /// Whether a command runs that is no server, and the shell can tell when it is one.
     fn may_have_a_server_later(&self) -> bool {
-        let told_apart = !self.unread.iter().any(|(part, _)| *part == Part::Servers);
         let is_job = |job: &Job| {
             let mut servers = self.servers.iter();
             servers.any(|server| server.job_id.as_ref() == Some(&job.job_id))
@@ -138,7 +178,7 @@ impl Running {
         // Another shell's servers are not read.
         let mut own = self.jobs.iter().filter(|(shell, _)| shell.is_none());
         let mut background = self.background.iter().filter(|(_, item)| runs(item));
-        told_apart
+        self.told_apart
             && (own.any(|(_, job)| !is_job(job)) || background.any(|(_, i)| !is_background(i)))
     }
 
@@ -237,7 +277,7 @@ fn jobs(
     session_id: &str,
     jobs: Vec<(Option<String>, Job)>,
     servers: &[Server],
-    awaited: &BTreeMap<String, String>,
+    awaited: &BTreeMap<(Option<String>, String), String>,
     observers: &mut Vec<Entry>,
 ) -> Vec<Entry> {
     let mut entry = |(namespace, job): (Option<String>, Job)| {
@@ -249,7 +289,8 @@ fn jobs(
             Some(namespace) => format!("command:{namespace}/{}", job.job_id),
             None => format!("command:{}", job.job_id),
         };
-        let observer = awaited.get(&job.job_id).and_then(|id| {
+        let observer = awaited.get(&(namespace.clone(), job.job_id.clone()));
+        let observer = observer.and_then(|id| {
             let at = observers.iter().position(|observer| observer.id == *id)?;
             Some(observers.remove(at))
         });
@@ -272,7 +313,7 @@ fn jobs(
             until_ms: observer.as_ref().and_then(|o| o.until_ms),
             title: observer
                 .and_then(|o| o.title)
-                .or_else(|| server.map(|server| server.name.clone()))
+                .or_else(|| server.and_then(|server| server.name.clone()))
                 .or(program),
             since_ms: Some(job.started_at_ms),
             session_id: Some(job.session_id).filter(|owner| owner != session_id),
@@ -282,6 +323,27 @@ fn jobs(
         }
     };
     jobs.into_iter().map(&mut entry).collect()
+}
+
+/// A server that runs on without a command that is listed: nobody waits for it.
+fn outlived(session_id: &str, server: &Server) -> Entry {
+    let end = server.can_stop.then(|| End::Server(server.id.clone()));
+    Entry {
+        title: server.name.clone(),
+        since_ms: server.started_at_ms,
+        session_id: server
+            .session_id
+            .clone()
+            .filter(|owner| owner != session_id),
+        server_id: Some(server.id.clone()),
+        ask_first: server.ask_first,
+        ..Entry::new(
+            format!("server:{}", server.id),
+            Kind::Server,
+            State::Running,
+            end,
+        )
+    }
 }
 
 /// Another harness wakes its agent when a command ends, so that is waited for; a
@@ -297,7 +359,7 @@ fn background(
         let child = item.subagent_session_id.as_ref();
         let listed =
             child.is_some_and(|id| children.iter().any(|c| c.session_id.as_ref() == Some(id)));
-        matches!(&*item.state, "running" | "stopping") && !listed
+        item.is_live() && !listed
     };
     let entry = |(harness, item): (String, Background)| {
         let is_its = |server: &&Server| {
@@ -322,7 +384,7 @@ fn background(
             title: item
                 .description
                 .filter(|words| !words.trim().is_empty())
-                .or_else(|| server.map(|server| server.name.clone())),
+                .or_else(|| server.and_then(|server| server.name.clone())),
             since_ms: Some(item.started_at_ms),
             until_ms: item.deadline_ms,
             stop_error: item.stop_error,
@@ -363,15 +425,21 @@ fn rows<T: DeserializeOwned>(mut answer: Value, key: &str) -> Result<Vec<T>, Har
         .map_err(|error| HarnessError::Dependency(format!("malformed {key}: {error}")))
 }
 
-/// The jobs whose end the agent observes, each with its observer's entry.
-fn awaited_jobs(session_id: &str, bindings: &[Binding]) -> BTreeMap<String, String> {
+/// The jobs whose end the agent observes, each with its observer's entry. A job is named
+/// by its shell's namespace too, `None` for the harness's own.
+fn awaited_jobs(
+    session_id: &str,
+    bindings: &[Binding],
+) -> BTreeMap<(Option<String>, String), String> {
+    let own = resolve_namespace(SESSION_JOBS, None);
     let job = |b: &Binding| {
         let source = b
             .source
             .as_ref()
             .filter(|s| s.function_id == JOB_FINISHED)?;
         let job_id = source.args.as_ref()?["job_id"].as_str()?;
-        Some((job_id.to_string(), observer_entry_id(b)))
+        let namespace = source.namespace.clone().filter(|shell| *shell != own);
+        Some(((namespace, job_id.to_string()), observer_entry_id(b)))
     };
     let telling = bindings.iter().filter(|b| tells(b, session_id));
     telling.filter_map(job).collect()
@@ -503,6 +571,79 @@ mod tests {
         assert_eq!(titles, [Some("Run the tests"), Some("vite"), None, None]);
         assert_eq!(entries[1].server_id.as_deref(), Some("42-1:5173"));
         assert!(!serde_json::to_string(&entries).unwrap().contains("s3cret"));
+    }
+
+    // Prevents: a job said to be waited for, by the words of an observer that is on another
+    // shell's job of the same id.
+    #[test]
+    fn an_observer_is_on_the_job_of_its_shell() {
+        let on_other = observer("o", |b| {
+            b["source"] = json!({ "function_id": JOB_FINISHED, "namespace": "other",
+                "args": { "job_id": "tests" } });
+        });
+        let job = |namespace: Option<&str>| {
+            let job = json!({ "job_id": "tests", "session_id": "s", "program": "npm",
+                "started_at_ms": NOW });
+            let job = serde_json::from_value(job).unwrap();
+            (namespace.map(str::to_string), job)
+        };
+        let running = Running {
+            jobs: vec![job(None), job(Some("other"))],
+            ..Default::default()
+        };
+        let mut observers = observers("s", std::slice::from_ref(&on_other), NOW);
+
+        let entries = running.entries("s", &[on_other], &[], &mut observers);
+
+        assert_eq!(
+            states(&entries),
+            [
+                ("command:tests", State::Running),
+                ("command:other/tests", State::Waiting)
+            ]
+        );
+        assert!(observers.is_empty());
+    }
+
+    // Prevents: a server that runs on with nothing in the chat that shows or stops it, and
+    // one of another chat, or one that is listed as its command, in the list.
+    #[test]
+    fn a_server_that_outlives_its_command_is_listed_by_itself() {
+        let item = |id: &str, state: &str, group: &str| {
+            let item = json!({ "id": id, "kind": "shell", "state": state, "started_at_ms": NOW,
+                "groups": [group] });
+            let item = serde_json::from_value(item).unwrap();
+            ("claude-code".to_string(), item)
+        };
+        let of = |chat: &str, group: &str| {
+            let id = format!("{group}:3000");
+            server(json!({ "id": id, "session_id": chat, "group": group }))
+        };
+        let running = Running {
+            background: vec![item("b1", "exited", "7-1"), item("b2", "running", "8-1")],
+            servers: vec![
+                of("s", "7-1"),
+                of("s", "8-1"),
+                of("elsewhere", "9-1"),
+                of("ended", "10-1"),
+            ],
+            told_apart: true,
+            ended: vec!["ended".into()],
+            ..Default::default()
+        };
+
+        let entries = running.entries("s", &[], &[], &mut Vec::new());
+
+        assert_eq!(
+            states(&entries),
+            [
+                ("command:b2", State::Running),
+                ("server:7-1:3000", State::Running),
+                ("server:10-1:3000", State::Running)
+            ]
+        );
+        assert_eq!(entries[1].end, Some(End::Server("7-1:3000".into())));
+        assert_eq!(entries[2].session_id.as_deref(), Some("ended"));
     }
 
     // Prevents: a dev server that keeps the chat "waiting" for good where the ports of the

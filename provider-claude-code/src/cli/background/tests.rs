@@ -646,6 +646,35 @@ async fn until(mut f: impl FnMut() -> bool) -> bool {
     false
 }
 
+// Prevents: a dev server said to be waited for for good, because the command started it in
+// a process group of its own after the first look.
+#[test]
+fn a_process_group_found_later_joins_the_first() {
+    let mut item = Item::new("b1", Kind::Shell, 1, "toolu_1", "s1", "s1");
+    item.output = Some("/nowhere/b1.output".into());
+    let found = |group: &str| Done {
+        id: "b1".into(),
+        read: false,
+        offset: 0,
+        found: None,
+        chunk: None,
+        writer: None,
+        groups: Some(vec![group.into()]),
+    };
+    let start = now_ms();
+    item.apply(found("1-1"), start, 0);
+    let asked = |item: &Item, after: u64| {
+        let job = item.job(start + after, &[], "/w", None);
+        job.is_some_and(|job| job.unnamed.is_some())
+    };
+    assert!(!asked(&item, WRITER_CHECK_EVERY_MS), "not all the time");
+    assert!(asked(&item, MORE_GROUPS_EVERY_MS));
+
+    item.apply(found("2-1"), start + MORE_GROUPS_EVERY_MS, 0);
+
+    assert_eq!(item.json()["groups"], json!(["1-1", "2-1"]));
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn stop_ends_a_real_shell_and_says_who_stopped_it() {
