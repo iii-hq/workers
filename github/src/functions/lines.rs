@@ -64,10 +64,11 @@ pub struct LineComment {
     pub side: Option<Side>,
     /// First line, for a comment on several.
     pub start_line: Option<u64>,
-    /// In place of the four above: the line as it was read, with the commit it
-    /// was read at. When that is no longer the newest one, the review fails
-    /// with `head_moved`, and with `base_moved` when its `version` is of
-    /// another branch than the one it goes into now.
+    /// In place of the four above: the line as `github::items::files` or
+    /// `github::items::read` gave it, with its `head_sha` and `version`. The
+    /// review fails with `version_needed` without a `version`, with
+    /// `head_moved` when there is a newer commit, and with `base_moved` when
+    /// the pull request goes into another branch by now.
     pub on: Option<On>,
     /// Comment body (markdown).
     pub body: String,
@@ -126,6 +127,12 @@ impl LineComment {
             return Err(refused(why));
         }
         let ((line, side), first) = on.lines()?;
+        if on.version.is_none() {
+            return Err(failure(
+                "version_needed",
+                "`on` has no `version`, so nothing says which diff its line is of. Send `on` as `github::items::files` gave it, with its `head_sha` and `version`. Nothing was sent.",
+            ));
+        }
         let mut sent = json!({ "path": on.path, "line": line, "side": side, "body": self.body });
         if let Some((line, side)) = first {
             sent["start_line"] = json!(line);
@@ -150,12 +157,10 @@ pub(crate) fn read_at(comments: &[LineComment]) -> Result<Vec<String>, Error> {
 }
 
 /// Whether one of `comments` is on a line of another diff: of the pull request
-/// while it went into another branch than `base`. One without a `version` does
-/// not say it.
+/// while it went into another branch than `base`.
 pub(crate) fn is_of_another(comments: &[LineComment], base: &str) -> bool {
-    let of = comments.iter().filter_map(|c| c.on.as_ref());
-    of.filter_map(|on| on.version.as_deref())
-        .any(|version| version != base)
+    let mut of = comments.iter().filter_map(|c| c.on.as_ref());
+    of.any(|on| on.version.as_deref() != Some(base))
 }
 
 #[cfg(test)]
@@ -169,7 +174,8 @@ mod tests {
     }
 
     fn on(lines: Value) -> Value {
-        let mut on = json!({ "path": "b.ts", "old_path": "a.ts", "head_sha": "9f2c1ab" });
+        let mut on = json!({ "path": "b.ts", "old_path": "a.ts", "head_sha": "9f2c1ab",
+            "version": "main" });
         on.as_object_mut()
             .unwrap()
             .extend(lines.as_object().unwrap().clone());
@@ -208,7 +214,7 @@ mod tests {
             ),
             // The first is the last.
             (
-                json!({ "new_line": 9, "start_new_line": 9, "version": "main" }),
+                json!({ "new_line": 9, "start_new_line": 9 }),
                 json!({ "line": 9, "side": "RIGHT" }),
             ),
         ] {
@@ -238,5 +244,20 @@ mod tests {
             assert_eq!(code, "invalid_comment");
             assert!(message.contains(says), "{message}");
         }
+    }
+
+    #[test]
+    fn a_line_says_which_diff_it_is_of() {
+        let mut comment = on(json!({ "new_line": 9 }));
+        let taken: LineComment = serde_json::from_value(comment.clone()).unwrap();
+        assert!(!is_of_another(std::slice::from_ref(&taken), "main"));
+        assert!(is_of_another(&[taken], "release"));
+        comment["on"].as_object_mut().unwrap().remove("version");
+        let Err(Error::Remote { code, message, .. }) = one(comment) else {
+            panic!("a line of no diff was taken");
+        };
+        assert_eq!(code, "version_needed");
+        assert!(message.contains("`github::items::files`"), "{message}");
+        assert!(message.ends_with("Nothing was sent."), "{message}");
     }
 }

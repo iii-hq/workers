@@ -179,6 +179,9 @@ async fn a_comment_goes_to_the_line_that_was_read_or_nowhere() {
                 _ => value.clone(),
             };
         }
+        if let Some(field) = case["without"].as_str() {
+            assert!(on.as_object_mut().unwrap().remove(field).is_some());
+        }
         let review = json!({ "repo": "acme/shop", "number": 482, "event": "comment",
             "comments": [{ "on": on, "body": "Why this line?" }] });
         let sent = review_of(&day, review).await;

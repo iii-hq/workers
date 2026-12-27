@@ -639,7 +639,7 @@
     ]
   },
   "lines": {
-    "says": "A comment on a line. `patch` is the diff of the file. A page sends `on` as it read it, with the `path`, the `head_sha` and the `version` of what `files` answered. `older` is an earlier commit of the pull request, `another` the version it had before it went into another branch. Without `fails` the comment is there afterwards, on that line. With it nothing is sent: `head_moved`, `base_moved`, or true for a code of the worker's own.",
+    "says": "A comment on a line. `patch` is the diff of the file. A page sends `on` as it read it, with the `path`, the `head_sha` and the `version` of what `files` answered. `older` is an earlier commit of the pull request, `another` the version it had before it went into another branch. `without` names a field that is not sent: that case is for a service whose `files` answers a `version`. Without `fails` the comment is there afterwards, on that line. With it nothing is sent: `head_moved`, `base_moved`, or true for a code of the worker's own.",
     "patch": "@@ -1,2 +1,3 @@\n import { ask } from './http'\n+import { waits } from './backoff'\n import { save } from './stock'\n@@ -38,8 +39,11 @@ sync(items)\n   const asked = items.map((i) => i.sku)\n-  for (let n = 0; n < 3; n++) {\n+  const pauses = waits(5)\n+  for (let n = 0; ; n++) {\n     const res = await ask(API, asked)\n     if (res.ok) return save(res.stock)\n-    await sleep(200)\n+    if (n === pauses.length) break\n+    tell({ next: n + 2, of: 5 })\n+    await sleep(pauses[n])\n   }\n-  throw new Error('sent no reply')\n+  throw new NoReply(API, 5)\n }",
     "cases": [
       { "name": "an added line", "on": { "new_line": 2 } },
@@ -653,7 +653,8 @@
         "name": "it goes into another branch since",
         "on": { "new_line": 2, "version": "another" },
         "fails": "base_moved"
-      }
+      },
+      { "name": "nothing says which diff it is of", "on": { "new_line": 2 }, "without": "version", "fails": true }
     ]
   }
 }

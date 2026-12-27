@@ -909,22 +909,23 @@ branch has a newer commit, a merge, an approval and a request for changes are
 refused with `head_moved` and nothing is sent; an approval is tied to that
 commit on GitHub too. A review that only comments goes to the commit it names.
 A comment on a line can have `on` in place of `path` and `line`: the line as
-`github::items::files` or `github::items::read` gave it, with the commit it was
-read at. Then every review is refused with `head_moved` once there is a newer
-one. Its `version` goes back too: when the pull request goes into another
-branch by then, the review is refused with `base_moved`, since an old line is
-another one there. Both take the whole id of a commit, 40 or 64 hexadecimal
-characters: anything else is refused with `invalid_commit`. `github::pr::merge`
-takes `base` as well, the branch that was read. GitHub has nothing that ties a
-merge to it, so the worker looks right before, and refuses with `base_moved`
-when the pull request goes into another one by then; what changes in the moment
-between the look and the merge still goes in. While GitHub is still working out
-whether a pull request can go in, the worker looks again after two seconds and
-then refuses with `merge_unknown`: ask again later. On a branch with a merge queue
-gh turns auto-merge on by itself while required checks are missing. A merge
-that waits for its checks (`auto`) holds only for the moment it is asked: what
-people with write access push later goes in too, once it passes. GitHub itself
-turns it off when somebody without write access pushes.
+`github::items::files` or `github::items::read` gave it, with its `head_sha`
+and `version`. Then every review is refused with `head_moved` once there is a
+newer commit, and with `base_moved` when the pull request goes into another
+branch by then, since an old line is another one there. An `on` without its
+`version` is refused with `version_needed`. Both take the whole id of a commit,
+40 or 64 hexadecimal characters: anything else is refused with
+`invalid_commit`. `github::pr::merge` takes `base` as well, the branch that was
+read. GitHub has nothing that ties a merge to it, so the worker looks right
+before, and refuses with `base_moved` when the pull request goes into another
+one by then; what changes in the moment between the look and the merge still
+goes in. While GitHub is still working out whether a pull request can go in,
+the worker looks again after two seconds and then refuses with `merge_unknown`:
+ask again later. On a branch with a merge queue gh turns auto-merge on by
+itself while required checks are missing. A merge that waits for its checks
+(`auto`) holds only for the moment it is asked: what people with write access
+push later goes in too, once it passes. GitHub itself turns it off when
+somebody without write access pushes.
 
 gh ends well, with a warning, when there was nothing to do: a pull request
 that somebody merged first, an issue that was closed already, one that waits
