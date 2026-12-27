@@ -162,11 +162,10 @@ function Every() {
         <Tiles
           testTag="pulse"
           weight={1}
-          ids={['you', 'work', ...first(), ...(more() > 0 ? ['more'] : []), 'news', 'week']}
+          ids={['you', ...first(), ...(more() > 0 ? ['more'] : []), 'work', 'news', 'week']}
           layouts={layouts(first(), more() > 0 ? ['more'] : [], quiet())}
         >
           <ForYou />
-          <WorkingNow project />
           <For each={ids()} fallback={<FirstProject />}>
             {(id) => (
               <Later>
@@ -181,6 +180,17 @@ function Every() {
                 Choose one at the top of the page
               </Text>
             </Card>
+          </Show>
+          <Show
+            when={isWide()}
+            fallback={
+              // Under the projects there: with them, it doesn't come first to be pushed down.
+              <Later>
+                <WorkingNow project />
+              </Later>
+            }
+          >
+            <WorkingNow project />
           </Show>
           <Later>
             <JustNow />

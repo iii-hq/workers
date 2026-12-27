@@ -68,6 +68,7 @@ import {
 } from '../look'
 import { milestoneMenu, onlyMilestone } from '../milestones'
 import type { Milestone } from '../overview'
+import { Loading } from '../pieces'
 import { hueOfProject } from '../progress'
 import { projectRow, when } from '../pulse'
 import { createRowCache, milestoneRow, sectionRow, type TicketRow } from '../rows'
@@ -334,7 +335,7 @@ export function ListView() {
     })
 
   const empty = (
-    <Show when={complete() && !readingAll()} fallback={<Spinner testTag="list-loading" padding={32} />}>
+    <Show when={complete() && !readingAll()} fallback={<Loading tag="list-loading" />}>
       <Blank
         tag="list-empty"
         icon={show() === 'waits' ? 'hand' : 'circle-check'}

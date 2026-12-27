@@ -35,8 +35,8 @@ describe('pulse of every project', () => {
     const { host } = await open()
     expect(host.prop('views-wide', 'options')).toEqual(['Pulse', 'Timeline', 'Board', 'List'])
     expect(host.prop('pulse', 'ids')).toEqual([
-      ...['you', 'work', 'webhooks', 'billing', 'mobile', 'search', 'docs'],
-      ...['news', 'week'],
+      ...['you', 'webhooks', 'billing', 'mobile', 'search', 'docs'],
+      ...['work', 'news', 'week'],
     ])
     expect(host.prop('you-count', 'text')).toBe('4')
     expect(host.find('ring-webhooks').props).toMatchObject({

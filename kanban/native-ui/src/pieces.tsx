@@ -537,4 +537,8 @@ export function Landing(props: {
   )
 }
 
-export const Loading = () => <Spinner testTag="pulse-loading" padding={32} />
+export const Loading = (props: { tag?: string }) => (
+  <Row justify="center" padding={32}>
+    <Spinner testTag={props.tag ?? 'pulse-loading'} />
+  </Row>
+)

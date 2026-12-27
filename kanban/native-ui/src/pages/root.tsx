@@ -21,7 +21,6 @@ import {
   Page,
   Row,
   Show,
-  Spinner,
   StatusPanel,
   Text,
   TextField,
@@ -46,7 +45,7 @@ import { mark, projectHue } from '../format'
 import { header, VIEWS_ROOM } from '../header'
 import { grouping, groupings } from '../lanes'
 import { milestoneWords, otherWords, whoWords } from '../look'
-import { Square } from '../pieces'
+import { Loading, Square } from '../pieces'
 import { failed, followPulse, readPulse, turnDay, watching } from '../pulse'
 import { keyNumber } from '../rules'
 import {
@@ -377,7 +376,7 @@ function Tickets() {
       when={meta()}
       fallback={
         <Show when={!loadError()}>
-          <Spinner testTag="board-loading" padding={32} />
+          <Loading tag="board-loading" />
         </Show>
       }
     >
