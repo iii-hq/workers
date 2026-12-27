@@ -227,11 +227,21 @@ async fn the_chosen_model_is_written_out() {
         (json!("claude::default"), Some("claude::claude-haiku-5-5")),
         // Named with its provider, it is asked even when the lists lack it.
         (json!("local::tiny"), Some("local::tiny")),
+        (json!(" gpt-6-luna "), Some("codex::codex/gpt-6-luna")),
+        (json!("  "), None),
         (json!("none"), None),
     ] {
         let config = WritingConfig::from_json(&json!({ "model": saved })).unwrap();
         let named = named_models(&Fake::new([]), &config).await;
         assert_eq!(named.chosen.as_deref(), chosen, "{saved}");
         assert!(named.automatic.is_some(), "{saved}");
+    }
+    // Without the router's lists only a name with its provider can be told.
+    let mut router = Fake::new([]);
+    router.down = vec![PROVIDERS_ID, MODELS_ID];
+    for (saved, chosen) in [("gpt-6-luna", None), ("local::tiny", Some("local::tiny"))] {
+        let config = WritingConfig::from_json(&json!({ "model": saved })).unwrap();
+        let named = named_models(&router, &config).await;
+        assert_eq!(named.chosen.as_deref(), chosen, "{saved}");
     }
 }

@@ -103,8 +103,9 @@ pub struct Named {
     /// The one asked first while none is chosen. `None` when no provider can
     /// write, or when the router doesn't answer.
     pub automatic: Option<String>,
-    /// The one chosen for all texts, written out. `None` when none is, or when
-    /// the router has nothing by a name without its provider.
+    /// The one chosen for all texts, written out. `None` when none is, or when a
+    /// name without its provider can't be told now: no provider that can write
+    /// has it, or the router doesn't answer.
     pub chosen: Option<String>,
 }
 
@@ -117,7 +118,15 @@ pub async fn named_models(router: &impl Router, config: &WritingConfig) -> Named
     };
     Named {
         automatic: first(None, &config.fallback_models),
-        chosen: first(config.model.as_deref(), &[]),
+        // As `WritingConfig::rules` reads it before a text is written.
+        chosen: first(
+            config
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty()),
+            &[],
+        ),
     }
 }
 

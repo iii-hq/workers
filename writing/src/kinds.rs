@@ -216,8 +216,8 @@ pub struct KindsResponse {
     /// `null` when no provider can write, or when the router doesn't answer.
     pub automatic_model: Option<String>,
     /// The model the person chose for all texts, as `provider::model`, also when
-    /// they saved a shorter name. `null` when none is chosen, or when the router
-    /// has no model by that name.
+    /// they saved a shorter name: then the first provider that has it and can
+    /// write now. `null` when none is chosen, or when that can't be told now.
     pub chosen_model: Option<String>,
 }
 
