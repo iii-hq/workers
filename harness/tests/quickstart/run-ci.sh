@@ -457,8 +457,11 @@ check_provider_key() {
     -H @- "$url" 2>>"$log_dir/provider-key-preflight.log") || status=000
   case "$status" in
     2??) ok "$provider accepted $secret (HTTP $status)" ;;
-    401 | 403)
+    401)
       die "$provider refused the CI's $secret (HTTP $status): replace the repository secret"
+      ;;
+    403)
+      die "$provider does not let the CI's $secret read its models (HTTP $status): check the key's permissions, or replace the repository secret"
       ;;
     *) log "Warning: $provider answered HTTP $status to $secret; the steps below will tell" ;;
   esac

@@ -75,7 +75,7 @@ engine, CLI calls, other workers, and Playwright do not inherit them. They are
 never written to the compose file or artifacts. Before installing anything,
 the validator asks each provider's models endpoint once whether it accepts its
 key (the headers reach `curl` on stdin, never as an argument): a refusal (HTTP
-401 or 403) stops the run and names the repository secret to replace, while an
+401 or 403) stops the run and names the repository secret to check, while an
 outage or a timeout only warns. `router::provider` only says a key is present,
 and `provider-anthropic` answers a refused key with an empty catalog, so
 without this check a revoked key looked like a missing model three minutes
