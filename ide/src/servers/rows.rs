@@ -577,11 +577,15 @@ fn widest(addresses: &[&str]) -> String {
         .unwrap_or_default()
 }
 
+/// How much of a program's name Linux keeps.
+const KERNEL_NAME_BYTES: usize = 15;
+
 /// What a person calls the program: the script behind an interpreter, else the
 /// program. An argument can be a password, so nothing else of the command line
 /// is taken: the script only when it is the first argument and a file, and the
 /// program from the name the system has for it. A program can write its own
-/// title there, with arguments in it, so that ends where one could begin.
+/// title there, with arguments in it, so that ends where one could begin. Linux
+/// cuts that name, and the path the program was started with has the rest.
 fn name(proc: &ProcInfo, machine: &dyn Machine) -> String {
     let names: Vec<&str> = proc.names().collect();
     let interpreter = names.iter().take(2).find(|name| is_interpreter(name));
@@ -592,7 +596,12 @@ fn name(proc: &ProcInfo, machine: &dyn Machine) -> String {
     {
         return shortened(file);
     }
-    let program = interpreter.copied().unwrap_or(&proc.name);
+    let whole = names.get(1).filter(|file| {
+        proc.name.len() == KERNEL_NAME_BYTES
+            && file.starts_with(&proc.name)
+            && !proc.argv0().contains(char::is_whitespace)
+    });
+    let program = interpreter.or(whole).copied().unwrap_or(&proc.name);
     let end = [" -", "(", ":", "="]
         .iter()
         .filter_map(|mark| program.find(mark))
