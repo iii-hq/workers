@@ -295,6 +295,23 @@ export function linesOf(spans, zone, limit = 12) {
 }
 
 /**
+ * Whose words are written where capsules of one line overlap (parts.words): `at` is each span's line (linesOf), `words`
+ * where its words would stand, `[from, to]` in dp, null for one with none. The first by `from` has them, and one that
+ * would come nearer than 6 dp to words that are there hasn't.
+ */
+export function writtenOf(spans, at, words) {
+  const from = (i) => (isNumber(spans[i].from) ? spans[i].from : Number.NEGATIVE_INFINITY)
+  const written = words.map(() => false)
+  const near = (a, b) => a[0] < b[1] + 6 && b[0] < a[1] + 6
+  const order = words
+    .map((_, i) => i)
+    .filter((i) => words[i] && at[i] !== null)
+    .sort((a, b) => (from(a) === from(b) ? a - b : from(a) - from(b)))
+  for (const i of order) written[i] = !order.some((j) => written[j] && at[j] === at[i] && near(words[i], words[j]))
+  return written
+}
+
+/**
  * How tall a lane is with `lines` lines, in the `wide`, the `narrow` (its words over it not counted) or the `dense`
  * form: `h` a capsule's height, `step` from one line to the next, `one` a lane with one line, `height`, and `middles`,
  * where the middle of each line is. `words`: the height of the track's words, `small`: the line height of that role.

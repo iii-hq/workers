@@ -37,6 +37,7 @@ const vectors: {
   middles: Named<{ size: number; h: number; text: number; detail: boolean }>
   roads: Named<{ w: number; from?: number; now: number; place: PlacedRoad }>
   lanes: Named<{ zone: string; spans: SpanIn[]; lines: number; at: (number | null)[] }>
+  written: Named<{ at: (number | null)[]; words: ([number, number] | null)[]; written: boolean[] }>
   tall: Named<{ lines: number; place: PlacedLane }>
   spans: Named<{ w: number; place: PlacedSpan | null }>
   tiles: Named<{ width: number; gap?: number; place: { layout: number | null; height: number; tiles: PlacedTile[] } }>
@@ -168,6 +169,26 @@ describe('a Road', () => {
 })
 
 describe('the lines of a lane', () => {
+  it('has no words over one another on a line, and the first has its own', () => {
+    for (const { name, at, words, written } of vectors.written) {
+      const [there, lost] = [true, false].map((is) => words.flatMap((w, i) => (w && written[i] === is ? [i] : [])))
+      const near = (i: number, j: number) => {
+        const [a, b] = [words[i] ?? [0, 0], words[j] ?? [0, 0]]
+        return at[i] === at[j] && a[0] < b[1] + 6 && b[0] < a[1] + 6
+      }
+      for (const i of there) for (const j of there) if (i !== j) expect(near(i, j), `${name}: ${i}, ${j}`).toBe(false)
+      for (const i of lost)
+        expect(
+          there.some((j) => near(i, j)),
+          `${name}: ${i} lost its words to one`,
+        ).toBe(true)
+      expect(words.flatMap((w, i) => (!w && written[i] ? [i] : []))).toEqual([])
+    }
+    const [pile] = vectors.written
+    expect(pile.at.slice(10)).toEqual([10, 11, 11, 11])
+    expect(pile.written.slice(10)).toEqual([true, true, false, false])
+  })
+
   it('have no two spans over one another, but those that ask for their line', () => {
     for (const { name, spans, lines, at } of vectors.lanes) {
       expect(lines, name).toBeLessThanOrEqual(LIMITS.maxTimelineLines)

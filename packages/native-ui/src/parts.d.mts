@@ -124,6 +124,11 @@ export declare function linesOf(
   zone?: string | null,
   limit?: number,
 ): { lines: number; at: (number | null)[] }
+export declare function writtenOf(
+  spans: readonly SpanIn[],
+  at: readonly (number | null)[],
+  words: readonly (readonly [from: number, to: number] | null)[],
+): boolean[]
 export interface PlacedLane {
   h: number
   step: number

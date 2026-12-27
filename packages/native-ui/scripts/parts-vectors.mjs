@@ -236,6 +236,59 @@ const LANES = [
   ],
 ]
 
+/** `line`: all on one, so that only their words are in question. */
+const on = (line, id, from, to) => span(id, day(12, from), day(12, to), { line })
+const WRITTEN = [
+  [
+    'fourteen at once: of those on the last line the first has words',
+    Array.from({ length: 14 }, (_, i) => span(`s${i}`, day(12, 1 + i), day(12, 16 + i))),
+    Array.from({ length: 14 }, (_, i) => [12 + i * 13, 54 + i * 13]),
+  ],
+  [
+    'one that lost its words is in nobody’s way',
+    [on(0, 'a', 1, 12), on(0, 'b', 4, 15), on(0, 'c', 8, 20)],
+    [
+      [12, 60],
+      [50, 98],
+      [90, 130],
+    ],
+  ],
+  [
+    'by the day they begin, not by their place in the array, and that of equals',
+    [on(0, 'late', 9, 20), on(0, 'first', 2, 12), on(1, 'one', 2, 12), on(1, 'other', 2, 15)],
+    [
+      [100, 150],
+      [60, 104],
+      [12, 60],
+      [12, 72],
+    ],
+  ],
+  [
+    '6 dp apart they are both read, under it they aren’t',
+    [on(0, 'a', 1, 5), on(0, 'b', 4, 9), on(1, 'c', 1, 5), on(1, 'd', 4, 9)],
+    [
+      [12, 60],
+      [66, 99],
+      [12, 60],
+      [65.5, 99],
+    ],
+  ],
+  [
+    'words put after the line of now count where they are',
+    [on(0, 'a', 1, 20), on(0, 'b', 3, 9)],
+    [
+      [180, 240],
+      [40, 88],
+    ],
+  ],
+  [
+    'an open one with no start is before all, and one with no words is in nobody’s way',
+    [on(0, 'a', 1, 20), { id: 'o', open: true, line: 0 }, on(1, 'b', 1, 9), on(1, 'c', 2, 9)],
+    [[12, 60], [50, 120], null, [20, 70]],
+  ],
+  ['a span that is skipped', [span('no', day(12, 9), day(12, 2)), on(0, 'a', 1, 9)], [null, [12, 60]]],
+]
+
 const TALL = [
   ['one line, wide', 1, 'wide', {}],
   ['two words tall, wide', 1, 'wide', { words: 36 }],
@@ -531,6 +584,10 @@ export function partsVectors({ tidy, said, unique }) {
       return { name, w, zone, ...days, place: { ...numbers(road), dash: dash && tidy(dash) } }
     }),
     lanes: unique(LANES).map(([name, zone, spans]) => ({ name, zone, spans, ...parts.linesOf(spans, zone) })),
+    written: unique(WRITTEN).map(([name, spans, words]) => {
+      const { at } = parts.linesOf(spans, UTC)
+      return { name, spans, at, words, written: parts.writtenOf(spans, at, words) }
+    }),
     tall: unique(TALL).map(([name, lines, form, given]) => {
       const lane = parts.laneOf(lines, form, given)
       return { name, lines, form, ...given, place: { ...numbers(lane), middles: tidy(lane.middles) } }

@@ -114,6 +114,10 @@
  *     plain with no due day, or null.
  *   lanes: [{name, zone, spans, lines, at}], parts.lines: how many lines,
  *     and which is each span's, null for one that is skipped.
+ *   written: [{name, spans, at, words, written}], parts.words: at, each
+ *     span's line; words, where its label and detail would stand by
+ *     themselves, [from, to], null for none; written, whether it has them,
+ *     beside the others of its line.
  *   tall: [{name, lines, form, words?, small?, given?, place: {h, step, one,
  *     height, middles}}], parts.lines: form wide, narrow (the words over the
  *     lane not counted) or dense; words, how tall the track's own are;
