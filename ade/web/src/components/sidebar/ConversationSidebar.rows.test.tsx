@@ -251,7 +251,7 @@ describe('the chat list’s row forms', () => {
     })
   })
 
-  it('has one line per chat when compact, the status still in words', () => {
+  it('has one line per chat when compact', () => {
     render({ grouping: 'recent', rows: 'compact' })
     expect(variant('Webhooks')).toBe('folder')
     expect(host.querySelector('[data-row-variant="card"]')).toBeNull()
@@ -334,7 +334,7 @@ describe('the chat list’s row forms', () => {
     )
   })
 
-  it('names the harness of one that has no project, else has one line', () => {
+  it('names the harness of one that has no project, else its model', () => {
     const unsent = chat('new', { draft: true, draftText: 'Fix the build' })
     const draft = () =>
       host.querySelector<HTMLElement>('[data-unsent-chat="new"]')
@@ -343,11 +343,12 @@ describe('the chat list’s row forms', () => {
     expect(draft()?.textContent).toBe('iiiFix the build')
     expect(draft()?.querySelector('[data-logo]')).not.toBeNull()
     expect(draft()?.getAttribute('aria-description')).toBe('Not sent · iii')
-    render({ grouping: 'recent' }, { conversations: [unsent] })
-    expect(draft()?.textContent).toBe('Fix the build')
-    expect(draft()?.getAttribute('data-row-variant')).toBe('folder')
+    const alone = { ...unsent, model: 'anthropic::claude-opus-5-6' }
+    render({ grouping: 'recent' }, { conversations: [alone] })
+    expect(draft()?.textContent).toMatch(/opus.*Fix the build$/i)
+    expect(draft()?.getAttribute('data-row-variant')).toBe('card')
     expect(draft()?.style.getPropertyValue('--sidebar-card-height')).toBe(
-      '2.25rem',
+      '3.75rem',
     )
   })
 
