@@ -104,6 +104,11 @@ pub struct StatusReport {
     /// window, reset and account) are verbose only.
     #[serde(default)]
     pub failure: Option<TurnFailure>,
+    /// The failed turn hit its provider's usage limit, and the session carries
+    /// on by itself: until when it waits. The turn is then not the run's
+    /// outcome; without this field it is. Lean and verbose.
+    #[serde(default)]
+    pub waiting_for_limit: Option<crate::limit_wait::WaitingForLimit>,
     /// The last generate step's context accounting (budget, categories,
     /// provider-exact usage once it lands) — what a UI meter should show
     /// instead of re-estimating the transcript. Verbose only; absent before
@@ -216,6 +221,7 @@ impl Serialize for StatusReport {
             });
             serialize_optional(&mut report, "failure", &lean)?;
         }
+        serialize_optional(&mut report, "waiting_for_limit", &self.waiting_for_limit)?;
 
         report.end()
     }
@@ -402,6 +408,8 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         result_error: claude_code_text(&record, record.result_error.as_deref()),
         stop_reason: claude_code_text(&record, record.stop_reason.as_deref()),
         failure: record.failure.clone(),
+        waiting_for_limit: crate::limit_wait::waiting(deps, &record.session_id, &record.turn_id)
+            .await?,
         observing,
         expects_wake: observing,
         open_asks: crate::ask_store::open_count(deps, &record.session_id).await?,

@@ -1,8 +1,8 @@
 //! `harness::chat-settings::get|set|on-changed` (chat-projects §1.2.5): the
 //! Chat settings devices show, kept in the harness's configuration entries:
 //! `descriptions` and `autocompact` in its own (`configuration::get|set {id:
-//! "harness"}`), `default_model` and `claude_code` in its chat entry (`{id:
-//! "harness-chat"}`, [`crate::config::ChatEntry`]), where a harness older
+//! "harness"}`), `default_model`, `claude_code` and `limits` in its chat entry
+//! (`{id: "harness-chat"}`, [`crate::config::ChatEntry`]), where a harness older
 //! than 1.15 never reads them. `set` reads the stored entries, merges the
 //! patch and writes what changed on the server, so a device never sends the
 //! whole harness configuration. The configuration change then reaches every
@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::config::{
-    AutocompactConfig, ClaudeCodeConfig, DefaultModel, DescriptionsConfig, WorkerConfig,
+    AutocompactConfig, ChatEntry, ClaudeCodeConfig, DefaultModel, DescriptionsConfig, LimitsConfig,
+    WorkerConfig,
 };
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -22,23 +23,25 @@ use crate::error::HarnessError;
 pub const GET_ID: &str = "harness::chat-settings::get";
 pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descriptions: { agent_writes }, \
      autocompact: { mode: \"off\" | \"tokens\", tokens?, instructions? }, default_model: { model: \
-     \"<provider>::<id>\", thinking_level } | null, titles: \"harness\", claude_code: { skip_permissions } \
-     }. `default_model` is the model new conversations start with on this engine (the harness does not \
-     apply it to sends); the key is always there, null when unset. `titles` is always \"harness\": the \
+     \"<provider>::<id>\", thinking_level } | null, titles: \"harness\", claude_code: { skip_permissions }, \
+     limits: { carry_on } }. `default_model` is the model new conversations start with on this engine \
+     (the harness does not apply it to sends); the key is always there, null when unset. `titles` is always \"harness\": the \
      harness names a new conversation after its first turn (`title_by: \"harness\"`) unless the person \
      or the agent named it, and may replace a client's provisional title (`title_by: \"client\"`). \
      `claude_code.skip_permissions` (false by default) runs the claude-code harness's Claude Code with \
      --dangerously-skip-permissions in every project that inherits it (a project's skip_permissions \
-     { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it.";
+     { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it. \
+     `limits.carry_on` (false by default) makes a conversation that hit its provider's usage limit \
+     carry on by itself when the limit is back; `limits` is always there on a harness that has it.";
 pub const SET_ID: &str = "harness::chat-settings::set";
 pub const SET_DESC: &str = "Internal control-plane: change the Chat settings with a patch, { patch: { descriptions: \
      { agent_writes }, autocompact: { mode, tokens, instructions }, default_model: { model, thinking_level } \
-     | null, claude_code: { skip_permissions: true | false | null } } }, merged into the harness \
-     configuration on the server (an autocompact field set to null is removed; default_model is replaced \
-     whole, null clears it; skip_permissions null resets it to false). Refused with `bad_setting` (an \
-     unknown mode, `tokens` mode without tokens, a default_model whose model is not \"<provider>::<id>\" \
+     | null, claude_code: { skip_permissions: true | false | null }, limits: { carry_on: true | false \
+     | null } } }, merged into the harness configuration on the server (an autocompact field set to null is \
+     removed; default_model is replaced whole, null clears it; skip_permissions and carry_on set to null \
+     are false again). Refused with `bad_setting` (an unknown mode, `tokens` mode without tokens, a default_model whose model is not \"<provider>::<id>\" \
      of up to 200 characters or whose thinking_level is empty or over 32 characters, or a claude_code \
-     that is not an object, holds another key or a skip_permissions that is not a boolean; \
+     or limits that is not an object, holds another key or a value that is not a boolean; \
      `details.field` names it), `bad_tokens` (outside 20,000-2,000,000) or `bad_instructions` (over 1,000 \
      characters). Answers { settings }.";
 pub const ON_CHANGED_FN: &str = "harness::chat-settings::on-changed";
@@ -68,6 +71,11 @@ pub struct ChatSettings {
     /// (D8), which reads here as the default.
     #[serde(default)]
     pub claude_code: ClaudeCodeConfig,
+    /// What a conversation does at its provider's usage limit: `carry_on`,
+    /// false by default. Always in the answer: clients hide its control on a
+    /// harness whose answer has no `limits`, which reads here as the default.
+    #[serde(default)]
+    pub limits: LimitsConfig,
 }
 
 /// [`ChatSettings::titles`].
@@ -96,6 +104,7 @@ impl ChatSettings {
             default_model: cfg.default_model.clone(),
             titles: Titles::Harness,
             claude_code: cfg.claude_code.clone(),
+            limits: cfg.limits.clone(),
         }
     }
 
@@ -174,12 +183,12 @@ pub async fn get(
 pub struct StoredSettings {
     /// The harness entry: `descriptions`, `autocompact`.
     pub harness: Value,
-    /// The chat entry: `default_model`, `claude_code`.
+    /// The chat entry: `default_model`, `claude_code`, `limits`.
     pub chat: Value,
 }
 
-/// A `bad_setting` refusal of the `claude_code` setting at `field`.
-fn bad_claude_code(field: &str, message: &str, value: &Value) -> HarnessError {
+/// A `bad_setting` refusal of the setting at `field`.
+fn bad_setting(field: &str, message: &str, value: &Value) -> HarnessError {
     HarnessError::rejected(
         "bad_setting",
         message,
@@ -194,7 +203,7 @@ fn bad_claude_code(field: &str, message: &str, value: &Value) -> HarnessError {
 /// harness stored there stays.
 fn merge_claude_code(chat: &mut Map<String, Value>, value: &Value) -> Result<(), HarnessError> {
     let changes = value.as_object().ok_or_else(|| {
-        bad_claude_code(
+        bad_setting(
             "claude_code",
             "The Claude Code settings are an object, { skip_permissions }.",
             value,
@@ -214,14 +223,14 @@ fn merge_claude_code(chat: &mut Map<String, Value>, value: &Value) -> Result<(),
                 claude_code.remove(field);
             }
             ("skip_permissions", _) => {
-                return Err(bad_claude_code(
+                return Err(bad_setting(
                     "claude_code.skip_permissions",
                     "Skip permission prompts is true or false.",
                     value,
                 ));
             }
             (other, _) => {
-                return Err(bad_claude_code(
+                return Err(bad_setting(
                     &format!("claude_code.{other}"),
                     &format!("Unknown Claude Code setting `{other}`."),
                     value,
@@ -233,6 +242,51 @@ fn merge_claude_code(chat: &mut Map<String, Value>, value: &Value) -> Result<(),
         chat.remove("claude_code");
     } else {
         chat.insert("claude_code".into(), Value::Object(claude_code));
+    }
+    Ok(())
+}
+
+/// Merge a `limits` patch into the chat entry, as [`merge_claude_code`] does
+/// its own: `carry_on` takes a boolean, `null` resets it to off, and off is
+/// left out of the entry.
+fn merge_limits(chat: &mut Map<String, Value>, value: &Value) -> Result<(), HarnessError> {
+    let changes = value.as_object().ok_or_else(|| {
+        bad_setting(
+            "limits",
+            "The usage limit settings are an object, { carry_on }.",
+            value,
+        )
+    })?;
+    let stored = chat.get("limits").and_then(Value::as_object);
+    let mut limits = stored.cloned().unwrap_or_default();
+    for (field, value) in changes {
+        match (field.as_str(), value) {
+            ("carry_on", Value::Bool(true)) => {
+                limits.insert(field.clone(), Value::Bool(true));
+            }
+            ("carry_on", Value::Bool(false) | Value::Null) => {
+                limits.remove(field);
+            }
+            ("carry_on", _) => {
+                return Err(bad_setting(
+                    "limits.carry_on",
+                    "Carry on after a usage limit is true or false.",
+                    value,
+                ));
+            }
+            (other, _) => {
+                return Err(bad_setting(
+                    &format!("limits.{other}"),
+                    &format!("Unknown usage limit setting `{other}`."),
+                    value,
+                ));
+            }
+        }
+    }
+    if limits.is_empty() {
+        chat.remove("limits");
+    } else {
+        chat.insert("limits".into(), Value::Object(limits));
     }
     Ok(())
 }
@@ -328,10 +382,11 @@ pub fn merge_patch(stored: &StoredSettings, patch: &Value) -> Result<StoredSetti
                 chat.insert("default_model".into(), stored);
             }
             "claude_code" => merge_claude_code(&mut chat, value)?,
+            "limits" => merge_limits(&mut chat, value)?,
             other => {
                 return Err(HarnessError::InvalidRequest(format!(
                     "unknown chat setting `{other}`; this harness has: descriptions, autocompact, \
-                     default_model, claude_code"
+                     default_model, claude_code, limits"
                 )));
             }
         }
@@ -384,7 +439,12 @@ pub async fn set(
         Some(Value::Null) | None => None,
         Some(value) => Some(validate_default_model(value)?),
     };
-    let claude_code = crate::config::ChatEntry::from_stored(&merged.chat).claude_code;
+    let ChatEntry {
+        claude_code,
+        limits,
+        ..
+    } = ChatEntry::from_stored(&merged.chat);
+    let carried_on = ChatEntry::from_stored(&stored.chat).limits.carry_on;
     if merged.harness != stored.harness {
         crate::configuration::write_stored(&deps.iii, merged.harness)
             .await
@@ -395,6 +455,9 @@ pub async fn set(
             .await
             .map_err(HarnessError::Dependency)?;
     }
+    if limits.carry_on != carried_on {
+        crate::limit_wait::setting_changed(deps, limits.carry_on).await;
+    }
     Ok(ChatSettingsSetResponse {
         settings: ChatSettings {
             descriptions: DescriptionsSettings {
@@ -404,6 +467,7 @@ pub async fn set(
             default_model,
             titles: Titles::Harness,
             claude_code,
+            limits,
         },
     })
 }
@@ -411,7 +475,6 @@ pub async fn set(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::ChatEntry;
 
     /// The harness entry after `patch`, nothing stored in the chat entry.
     fn merge_harness(stored: &Value, patch: &Value) -> Result<Value, HarnessError> {
@@ -452,7 +515,8 @@ mod tests {
             serde_json::to_value(settings).unwrap(),
             json!({ "descriptions": { "agent_writes": true }, "autocompact": { "mode": "off" },
                     "default_model": null, "titles": "harness",
-                    "claude_code": { "skip_permissions": false } })
+                    "claude_code": { "skip_permissions": false },
+                    "limits": { "carry_on": false } })
         );
         let stored: WorkerConfig = serde_json::from_value(json!({})).unwrap();
         assert!(stored.descriptions.agent_writes);
@@ -969,6 +1033,34 @@ mod tests {
             "default_model": null, "titles": "harness" }))
         .unwrap();
         assert!(!old.claude_code.skip_permissions);
+    }
+
+    /// The switch is stored in the chat entry while on, announced, and off
+    /// (by `false` or `null`) leaves the entry as it was before.
+    #[test]
+    fn carry_on_after_a_usage_limit_round_trip() {
+        let stored = json!({ "default_model": haiku_low() });
+        let on = merge_chat(&stored, &json!({ "limits": { "carry_on": true } })).unwrap();
+        assert_eq!(
+            on,
+            json!({ "default_model": haiku_low(), "limits": { "carry_on": true } })
+        );
+        let event = ChatSettings::changed(&with_chat(&stored), &with_chat(&on)).unwrap();
+        assert_eq!(event["settings"]["limits"], json!({ "carry_on": true }));
+        for off in [json!(false), Value::Null] {
+            let merged = merge_chat(&on, &json!({ "limits": { "carry_on": off } })).unwrap();
+            assert_eq!(merged, stored, "{off}: the default is left out");
+        }
+        for (patch, field) in [
+            (json!({ "limits": { "carry_on": 1 } }), "limits.carry_on"),
+            (json!({ "limits": { "wait": true } }), "limits.wait"),
+            (json!({ "limits": true }), "limits"),
+            (json!({ "limits": null }), "limits"),
+        ] {
+            let error = merge_chat(&Value::Null, &patch).unwrap_err();
+            assert_eq!(error.rejected_code().as_deref(), Some("bad_setting"));
+            assert_eq!(refused_field(&error).as_deref(), Some(field), "{patch}");
+        }
     }
 
     #[test]

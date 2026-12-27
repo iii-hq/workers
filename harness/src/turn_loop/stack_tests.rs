@@ -2257,6 +2257,71 @@ async fn a_terminal_completion_marks_its_exchange_finished() {
     assert_eq!(turn["exchange_finished"], true, "{turn}");
 }
 
+/// Every way a turn of iii's loop ends reaches the chat's wait for its usage
+/// limit: at the limit it starts one, and any other end looks for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_end_of_a_turn_reaches_the_wait_for_a_usage_limit() {
+    let (_, calls, _) =
+        run_on_fake_engine(json!({}), json!([]), None, json!({}), |deps| async move {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            let session = deps.session().await;
+            let running = crate::state::get_turn_unhydrated(&deps.iii, "s", timeout)
+                .await
+                .unwrap()
+                .unwrap();
+            let limit = FailureInfo {
+                code: crate::accounts::USAGE_LIMIT_CODE,
+                ..INTERNAL_FAILURE
+            };
+            let mut record = running.clone();
+            Box::pin(finalize_failed(
+                &deps,
+                &session,
+                &mut record,
+                "limit",
+                limit,
+            ))
+            .await
+            .unwrap();
+            // The turn a queued message was to get could not be started.
+            record.continues = true;
+            Box::pin(settle_unreseeded(&deps, &mut record, timeout))
+                .await
+                .unwrap();
+            let mut record = running.clone();
+            Box::pin(finalize_completed(&deps, &session, &mut record, None))
+                .await
+                .unwrap();
+            let mut record = running;
+            Box::pin(finalize_cancelled(
+                &deps,
+                &session,
+                &mut record,
+                "cancelled",
+            ))
+            .await
+            .unwrap();
+        })
+        .await;
+    let of_wait = |function: &str| -> Vec<Value> {
+        let own = |(f, data): &&(String, Value)| {
+            f == function && data["scope"] == crate::limit_wait::SCOPE
+        };
+        let found = calls.iter().filter(own);
+        found.map(|(_, data)| data["value"].clone()).collect()
+    };
+    assert_eq!(of_wait("harness::state::get").len(), 4);
+    // The fake store keeps nothing, so each of the two failures writes anew.
+    let written = of_wait("harness::state::compare-and-set");
+    assert_eq!(written.len(), 2, "{written:?}");
+    for wait in written {
+        assert_eq!(
+            (&wait["turn_id"], &wait["state"]),
+            (&json!("t1"), &json!("off"))
+        );
+    }
+}
+
 /// A sub-agent's end for good emits the report event stamped for its parent: the
 /// deliver hop admits only a call made for the report's owner.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -630,6 +630,27 @@ pub(crate) fn on_foreign_completed(deps: &Deps, record: &ExtTurnRecord, terminal
     tokio::spawn(emit(deps.clone(), event).with_context(Context::current()));
 }
 
+/// The end the parent of `child` was not told while the child waited for its
+/// usage limit ([`gate`]), now that it no longer does. Nothing for a chat no
+/// agent started, or one whose last turn runs.
+pub(crate) fn tell_held_end(deps: &Deps, child: &str) {
+    let (deps, child) = (deps.clone(), child.to_string());
+    tokio::spawn(async move {
+        let last = read_child(&deps, &child, None).await;
+        match last {
+            Ok(Some(record)) if record.ended_for_good() => {
+                if let Some(event) = record.event() {
+                    emit(deps, event).await;
+                }
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(child, %error, "could not tell a child's parent that it no longer waits for its usage limit");
+            }
+        }
+    });
+}
+
 /// The report event, stamped for the parent: the deliver hop admits a call made for its owner.
 async fn emit(deps: Deps, event: ChildEnded) {
     if !deps.iii.is_observed(SOURCE_ID) {
@@ -712,6 +733,9 @@ pub(crate) async fn gate(deps: &Deps, b: &Binding, event: Value) -> Result<Value
         && record.report_parent() == Some(owner);
     if !final_end {
         return Err(stop("not the child's final ending"));
+    }
+    if crate::limit_wait::holds_report(deps, child).await {
+        return Err(stop("the child waits for its usage limit"));
     }
     // A child parked on an observer of its own has not ended for good. Only
     // iii's loop parks a turn on an observer.

@@ -106,6 +106,17 @@
           "descriptions": {
             "$ref": "#/definitions/DescriptionsSettings"
           },
+          "limits": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/LimitsConfig"
+              }
+            ],
+            "default": {
+              "carry_on": false
+            },
+            "description": "What a conversation does at its provider's usage limit: `carry_on`, false by default. Always in the answer: clients hide its control on a harness whose answer has no `limits`, which reads here as the default."
+          },
           "titles": {
             "allOf": [
               {
@@ -165,6 +176,17 @@
         "required": [
           "agent_writes"
         ],
+        "type": "object"
+      },
+      "LimitsConfig": {
+        "description": "[`ChatEntry::limits`]: what a conversation does at its provider's usage limit. Read leniently, as [`ClaudeCodeConfig`] is.",
+        "properties": {
+          "carry_on": {
+            "default": false,
+            "description": "A conversation whose answer hit the limit waits and carries on by itself when the limit is back. Off by default.",
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "Titles": {

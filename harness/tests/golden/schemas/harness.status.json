@@ -1362,6 +1362,18 @@
               "integer",
               "null"
             ]
+          },
+          "waiting_for_limit": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/WaitingForLimit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The failed turn hit its provider's usage limit, and the session carries on by itself: until when it waits. The turn is then not the run's outcome; without this field it is. Lean and verbose."
           }
         },
         "required": [
@@ -1685,6 +1697,25 @@
           "user"
         ],
         "type": "string"
+      },
+      "WaitingForLimit": {
+        "description": "What `harness::status` says of a chat that carries on by itself.",
+        "properties": {
+          "provider_named": {
+            "description": "The provider named that time. False: the chat tries again after 2, 5 and 15 minutes.",
+            "type": "boolean"
+          },
+          "until_ms": {
+            "description": "When it starts next (epoch ms). A try the limit refuses moves it; in the past, something else holds the chat.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "provider_named",
+          "until_ms"
+        ],
+        "type": "object"
       }
     },
     "title": "Nullable_StatusReport"

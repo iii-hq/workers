@@ -798,13 +798,35 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     }
 
     // Claude Code accounts in the Chat (chat-projects phase 4, D142, D133):
-    // control-plane like the rest (D37). Agents are denied `harness::retry`.
+    // control-plane like the rest (D37). Agents are denied `harness::retry`,
+    // and `harness::limits::*`, what a chat does at its usage limit.
     register_internal(
         iii,
         deps,
         crate::accounts::RETRY_ID,
         crate::accounts::RETRY_DESC,
         |d, r| async move { crate::accounts::retry(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::limit_wait::LIST_ID,
+        crate::limit_wait::LIST_DESC,
+        |d, r| async move { crate::limit_wait::list(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::limit_wait::CARRY_ON_ID,
+        crate::limit_wait::CARRY_ON_DESC,
+        |d, r| async move { crate::limit_wait::carry_on(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::limit_wait::DONT_WAIT_ID,
+        crate::limit_wait::DONT_WAIT_DESC,
+        |d, r| async move { crate::limit_wait::dont_wait(&d, r).await },
     );
     register_internal(
         iii,
@@ -1084,6 +1106,10 @@ mod tests {
             "harness::retry",
             "harness::resume",
             "harness::resume::get",
+            "harness::limits::list",
+            "harness::limits::carry-on",
+            "harness::limits::dont-wait",
+            "harness::limits::on-changed",
             "harness::metrics::account-split",
             "harness::metrics::usage",
             "harness::harnesses::list",

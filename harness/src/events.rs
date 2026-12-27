@@ -449,6 +449,12 @@ impl TurnEvents {
         );
         register_event(
             iii,
+            crate::limit_wait::ON_CHANGED_FN,
+            crate::limit_wait::ON_CHANGED_DESC,
+            schema_value::<crate::limit_wait::LimitsChangedEvent>(),
+        );
+        register_event(
+            iii,
             crate::functions::harnesses::ON_MODELS_CHANGED_FN,
             crate::functions::harnesses::ON_MODELS_CHANGED_DESC,
             schema_value::<crate::functions::harnesses::ModelsChangedEvent>(),
@@ -462,7 +468,7 @@ impl TurnEvents {
         tracing::info!(
             "registered harness::on-ready / on-turn-started / on-turn-completed / \
              on-ask / on-ask-settled / on-ask-relay / on-needs-you / on-message-queued / on-message-returned / on-observers-changed / on-session-tree-deletion / on-compaction / \
-             projects::on-changed / chat-settings::on-changed / harnesses::on-models-changed / harnesses::on-changed"
+             projects::on-changed / chat-settings::on-changed / limits::on-changed / harnesses::on-models-changed / harnesses::on-changed"
         );
 
         Self {

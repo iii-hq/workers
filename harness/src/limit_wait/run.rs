@@ -1,0 +1,299 @@
+//! The loop that carries waiting chats on.
+//!
+//! It sleeps until the first of them is due, or, with none waiting, until a
+//! record changes. The clock on the wall counts: it looks at it at least once
+//! a minute, so a computer that slept, or whose clock was set, is noticed.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Map, Value};
+use tokio::sync::Notify;
+use tokio::time::Instant;
+
+use super::decide::{self, LOOK_AGAIN_MS};
+use super::{AskedBy, Trier, Wait, WaitState, account, control, store, turns};
+use crate::accounts::{RetryRequest, retry_locked};
+use crate::child_report::ChildTurn;
+use crate::deps::Deps;
+use crate::error::HarnessError;
+use crate::types::message::AgentMessage;
+use crate::types::turn::TurnStatus;
+
+/// Between two chats the same limit held, so they do not all start at once.
+#[cfg(not(test))]
+const SPACING: Duration = Duration::from_secs(3);
+#[cfg(test)]
+const SPACING: Duration = Duration::from_millis(100);
+const LOOK_AGAIN: Duration = Duration::from_millis(LOOK_AGAIN_MS as u64);
+
+/// Without these no turn of iii's own loop gets as far as the provider. After
+/// a restart of everything they can come up later than the harness.
+const TURN_NEEDS: [&str; 2] = ["router::chat", "context::assemble"];
+
+/// What came of looking at a chat that was due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    /// It carries on.
+    Started,
+    /// It does not wait any more, or not for now: its record says so.
+    Settled,
+    /// Something holds it that passes: look again in a minute.
+    Later,
+}
+
+/// For the life of the worker, from when the harness is ready.
+pub async fn run(deps: Arc<Deps>) {
+    let mut later = HashMap::new();
+    loop {
+        let next = pass(&deps, &mut later).await;
+        sleep_until(&deps.limit_waits.changed, next, AgentMessage::now_ms).await;
+    }
+}
+
+/// Wait until `next` on the clock `now`, or until a record changes. Without a
+/// `next`, only for a change.
+async fn sleep_until(changed: &Notify, next: Option<i64>, now: impl Fn() -> i64) {
+    let Some(next) = next else {
+        changed.notified().await;
+        return;
+    };
+    loop {
+        let left = next.saturating_sub(now()).min(LOOK_AGAIN_MS);
+        if left <= 0 {
+            return;
+        }
+        let slice = Duration::from_millis(left as u64);
+        if tokio::time::timeout(slice, changed.notified())
+            .await
+            .is_ok()
+        {
+            return;
+        }
+    }
+}
+
+/// Look at every chat that is due, the one that has waited longest first, and
+/// answer when the next one is. `later` holds back, by session id, those that
+/// could not start.
+async fn pass(deps: &Deps, later: &mut HashMap<String, Instant>) -> Option<i64> {
+    let now = AgentMessage::now_ms();
+    let waits = match store::all(deps).await {
+        Ok(waits) => waits,
+        Err(error) => {
+            tracing::warn!(%error, "could not read the chats that wait for a usage limit");
+            return Some(now + LOOK_AGAIN_MS);
+        }
+    };
+    later.retain(|_, until| *until > Instant::now());
+    let mut next: Option<i64> = None;
+    let mut started: Option<Instant> = None;
+    for wait in &waits {
+        let Some(mut at) = decide::look_at(wait, now) else {
+            continue;
+        };
+        let session_id = &wait.shown.session_id;
+        if let Some(until) = later.get(session_id) {
+            let left = until.saturating_duration_since(Instant::now());
+            at = at.max(now + left.as_millis() as i64);
+        }
+        if at <= now {
+            if let Some(started) = started {
+                tokio::time::sleep_until(started + SPACING).await;
+            }
+            match look(deps, session_id).await {
+                Look::Started => started = Some(Instant::now()),
+                Look::Settled => {}
+                Look::Later => {
+                    later.insert(session_id.clone(), Instant::now() + LOOK_AGAIN);
+                    at = AgentMessage::now_ms() + LOOK_AGAIN_MS;
+                }
+            }
+        }
+        if at > now {
+            next = Some(next.map_or(at, |next| next.min(at)));
+        }
+    }
+    next
+}
+
+async fn look(deps: &Deps, session_id: &str) -> Look {
+    match try_look(deps, session_id).await {
+        Ok(look) => look,
+        Err(error) => {
+            tracing::warn!(session_id, %error, "could not carry a chat on after its usage limit; looking again in a minute");
+            Look::Later
+        }
+    }
+}
+
+/// Start the chat, or find out why not. Everything is read again under the
+/// chat's lock, which every turn of it starts and ends under.
+async fn try_look(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
+    // Asking the harnesses what they are can take seconds: not under the lock,
+    // which a Stop waits for. What is wrong shows when the turn starts.
+    let _ = crate::functions::harnesses::resolve_route(deps, None, Some(session_id)).await;
+    // Held by a step that runs, maybe for long: the other chats don't wait for it.
+    let Some(_guard) = deps.locks.try_guard(session_id) else {
+        return Ok(Look::Later);
+    };
+    let now = AgentMessage::now_ms();
+    let Some(wait) = store::get(deps, session_id).await? else {
+        return Ok(Look::Settled);
+    };
+    if !decide::is_due(&wait, now) {
+        return Ok(Look::Settled);
+    }
+    let Some(metadata) = deps.session().await.metadata_of(session_id).await? else {
+        return drop_wait(deps, session_id).await;
+    };
+    if crate::functions::send::is_read_only(&metadata) {
+        let dropped = drop_wait(deps, session_id).await?;
+        crate::child_report::tell_held_end(deps, session_id);
+        return Ok(dropped);
+    }
+    let Some(last) = crate::child_report::read_child(deps, session_id, None).await? else {
+        return drop_wait(deps, session_id).await;
+    };
+    let (turn_id, status, runs) = match &last {
+        ChildTurn::Iii(turn) => {
+            let goes_on = turn.continues || turn.owes_completion;
+            let runs = !turn.status.is_terminal() || goes_on;
+            (turn.turn_id.as_str(), turn.status, runs)
+        }
+        ChildTurn::Foreign(turn) => {
+            let runs = turn.status == TurnStatus::Running;
+            (turn.turn_id.as_str(), turn.status, runs)
+        }
+    };
+    if runs {
+        // Its end says what becomes of the wait.
+        return Ok(Look::Later);
+    }
+    if turn_id != wait.shown.turn_id {
+        // The harness went down between that turn's end and noting it.
+        turns::missed_end(deps, &last).await;
+        // Nor could the conversation that started it as a sub-agent be told.
+        crate::child_report::tell_held_end(deps, session_id);
+        return Ok(Look::Later);
+    }
+    if status != TurnStatus::Failed {
+        return drop_wait(deps, session_id).await;
+    }
+    if let Some(state) = ends_as(deps, &wait, &last, now).await? {
+        return leave(deps, session_id, state).await;
+    }
+    if let ChildTurn::Iii(_) = &last {
+        for needed in TURN_NEEDS {
+            if deps.function_known_absent(needed).await {
+                return Ok(Look::Later);
+            }
+        }
+    }
+    if waits_on_person(deps, session_id).await? || archived(deps, session_id, metadata).await? {
+        return Ok(Look::Later);
+    }
+    start(deps, session_id).await
+}
+
+/// Why a chat that is due must not start by itself any more, if so. An error
+/// when that can't be told now.
+async fn ends_as(
+    deps: &Deps,
+    wait: &Wait,
+    last: &ChildTurn,
+    now: i64,
+) -> Result<Option<WaitState>, HarnessError> {
+    if decide::is_late(wait, now) {
+        return Ok(Some(WaitState::Late));
+    }
+    // The setting may have been switched in the configuration itself.
+    let setting_off = wait.shown.by == AskedBy::Setting && !deps.cfg().await.limits.carry_on;
+    if setting_off {
+        return Ok(Some(WaitState::Off));
+    }
+    let next = account::next_account(deps, last).await?;
+    if next.is_none() && wait.picked.is_some() {
+        // The worker that holds the accounts is not back yet, most likely.
+        let gone = "the account of the conversation is not there";
+        return Err(HarnessError::Dependency(gone.into()));
+    }
+    // The person picked another account meanwhile, for the chat, its project or
+    // everything. That limit is not its, and nothing starts by itself on what
+    // they only just chose.
+    Ok((next != wait.picked).then_some(WaitState::Off))
+}
+
+/// A question or a permission is open in the chat, or a call held for approval.
+async fn waits_on_person(deps: &Deps, session_id: &str) -> Result<bool, HarnessError> {
+    let of_chat = crate::needs_you::ListRequest {
+        root_session_id: None,
+        session_id: Some(session_id.to_string()),
+    };
+    Ok(!deps.needs_you.list(&of_chat).items.is_empty()
+        || crate::ask_store::open_count(deps, session_id).await? > 0)
+}
+
+/// Archived, itself or with a conversation above it, as session-manager counts it.
+async fn archived(
+    deps: &Deps,
+    session_id: &str,
+    mut metadata: Map<String, Value>,
+) -> Result<bool, HarnessError> {
+    let session = deps.session().await;
+    let mut seen = HashSet::from([session_id.to_string()]);
+    loop {
+        if metadata.get("archived_at").is_some_and(Value::is_number) {
+            return Ok(true);
+        }
+        let above = ["parent_session_id", crate::side_chat::SIDE_CHAT_OF]
+            .iter()
+            .find_map(|key| metadata.get(*key).and_then(Value::as_str))
+            .map(str::to_string);
+        let Some(above) = above.filter(|id| seen.insert(id.clone())) else {
+            return Ok(false);
+        };
+        let Some(next) = session.metadata_of(&above).await? else {
+            return Ok(false);
+        };
+        metadata = next;
+    }
+}
+
+/// Run the failed answer again, as `harness::retry` does. Seeding the turn
+/// replaces the failed one, so a harness that goes down here starts it once.
+async fn start(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
+    let request = RetryRequest {
+        session_id: session_id.to_string(),
+        report_to_parent: None,
+    };
+    let Err(error) = Box::pin(retry_locked(deps, &request, Trier::Harness)).await else {
+        tracing::info!(session_id, "a chat carries on after its usage limit");
+        return Ok(Look::Started);
+    };
+    match error.rejected_code().as_deref() {
+        // Someone's press came first.
+        Some("limit_changed") => Ok(Look::Settled),
+        Some("unsupported_by_harness") => leave(deps, session_id, WaitState::Off).await,
+        Some("nothing_to_retry") => drop_wait(deps, session_id).await,
+        _ => Err(error),
+    }
+}
+
+async fn leave(deps: &Deps, session_id: &str, state: WaitState) -> Result<Look, HarnessError> {
+    control::leave(deps, session_id, state, |wait| {
+        wait.shown.state == WaitState::Waiting
+    })
+    .await?;
+    Ok(Look::Settled)
+}
+
+async fn drop_wait(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
+    store::update(deps, session_id, |_| Ok(None)).await?;
+    Ok(Look::Settled)
+}
+
+#[cfg(test)]
+#[path = "run_tests.rs"]
+mod tests;

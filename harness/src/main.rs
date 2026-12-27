@@ -205,6 +205,8 @@ async fn main() -> Result<()> {
     // Claim the private state namespace before its first read (recover), so
     // that read never misses the not-yet-registered `harness::state::*`.
     harness::state::claim_private_namespace_at_boot(&iii, cfg.session_timeout_ms).await;
+    // Before the recovery below ends or starts a turn of theirs.
+    harness::limit_wait::recover(&deps).await;
     harness::functions::delete_session_tree::recover(&deps)
         .await
         .context("recovering durable session deletions")?;
@@ -270,6 +272,9 @@ async fn main() -> Result<()> {
     // or observes its stop instead of wedging the session. One pass after
     // boot, then one per engine worker change plus known-due follow-ups.
     tokio::spawn(harness::inflight::run(deps.clone()));
+    // Chats that wait for their usage limit carry on when it is back, those
+    // whose time came while the harness was down now.
+    tokio::spawn(harness::limit_wait::run(deps.clone()));
     // Compose observers whose operation finished inside their activation window.
     harness::bindings::compose::observe_terminal_operations(&deps);
     // The engine's worker connect/disconnect/announce events: kick the
