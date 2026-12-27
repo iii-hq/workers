@@ -126,6 +126,8 @@ describe('WorkerConfigurationPanel', () => {
     expect(harness.save.mock.calls[0]?.[0]).toEqual({
       id: 'judge-typesafe',
       value: { model: 'jev-2' },
+      // What Save read, so that the engine can tell whether it changed.
+      expected: { model: 'jev-latest' },
     })
     expect(onSaved).toHaveBeenCalledWith({ model: 'jev-2' })
   })

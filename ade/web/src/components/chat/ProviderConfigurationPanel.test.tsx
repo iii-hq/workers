@@ -659,7 +659,8 @@ describe('ProviderConfigurationPanel lifecycle with real QueryClient hooks', () 
         'openai-codex': { api_url: 'https://mine.example', max_tokens: 9 },
       },
     })
-    expect(view.textContent).not.toContain('Saving')
+    // The bar fades out with its last text; a save that hangs keeps it.
+    await vi.waitFor(() => expect(view.textContent).not.toContain('Saving'))
   })
 
   it('writes nothing until one of two values is chosen', async () => {
