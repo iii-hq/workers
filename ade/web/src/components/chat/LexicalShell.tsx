@@ -267,8 +267,13 @@ function ComposerEnterPlugin({
         }
         // On an iPhone or iPad, Return goes on to Lexical, which leaves it to
         // the browser: cancelled, it would neither accept the keyboard's
-        // correction nor start the new line with a capital.
-        if (shortcutPlatform() === 'mac' && isSoftwareKeyboardEnter(event))
+        // correction nor start the new line with a capital. With its Shift on,
+        // Lexical would break the line inside the paragraph on an iPad.
+        if (
+          shortcutPlatform() === 'mac' &&
+          !event.shiftKey &&
+          isSoftwareKeyboardEnter(event)
+        )
           return false
         // A list item or prose: the paragraph command. ListPlugin starts the
         // next item or leaves the list; prose gets a paragraph of its own

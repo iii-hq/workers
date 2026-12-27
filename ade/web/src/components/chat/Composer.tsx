@@ -1426,7 +1426,11 @@ export function Composer({
               variants={actionPressVariants}
               transition={actionPressSpring}
               onClick={handleSubmit}
-              disabled={submitDisabled}
+              // While the chat loads a tap is held like an Enter: a phone's
+              // Return is a new line, so the button is its only way to send.
+              disabled={
+                submitDisabled && !(holdSubmit && browseId === null && hasText)
+              }
               aria-label={isStreaming ? 'queue message' : 'send message'}
               className={cn(
                 actionButtonClass,

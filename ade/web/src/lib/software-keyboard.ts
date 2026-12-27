@@ -4,19 +4,13 @@ import { TOUCH_FIRST_QUERY } from '@/hooks/use-media-query'
  *  or a browser's own bars. */
 const KEYBOARD_MIN_HEIGHT = 150
 
-type VirtualKeyboardNavigator = Navigator & {
-  /** Chromium's VirtualKeyboard API; its height stays 0 outside overlay mode. */
-  readonly virtualKeyboard?: { readonly boundingRect: { height: number } }
-}
-
 /**
  * An on-screen keyboard covers part of the page right now. iOS shrinks only
  * the visual viewport for it; Android, with `interactive-widget=resizes-content`
- * (index.html), shrinks both, so nothing shows here.
+ * (index.html), shrinks both, so nothing shows here. Neither does an iPad's
+ * small floating keyboard, which covers no edge of the page.
  */
 function isSoftwareKeyboardOpen(): boolean {
-  const { virtualKeyboard } = navigator as VirtualKeyboardNavigator
-  if (virtualKeyboard && virtualKeyboard.boundingRect.height > 0) return true
   const viewport = window.visualViewport
   if (!viewport) return false
   // Times the scale: a pinch-zoom shrinks the visual viewport as well.
@@ -30,8 +24,8 @@ function isSoftwareKeyboardOpen(): boolean {
 }
 
 /**
- * True for an Enter from an on-screen keyboard. It has no Shift+Enter to break
- * a line with, so its Return key has to. ⌘ or Ctrl only comes from real keys.
+ * True for an Enter from an on-screen keyboard. Its Shift is for capitals, so
+ * its Return has to break the line. ⌘ or Ctrl only comes from real keys.
  *
  * No physical key means an empty `code`, which is how Android is told apart.
  * Dictation and macro tools on a computer send an empty `code` too, and that

@@ -308,7 +308,7 @@ describe('composer keyboard submission', () => {
   )
 })
 
-// An on-screen keyboard has no Shift+Enter, so its Return is the new line
+// An on-screen keyboard's Shift is for capitals, so its Return is the new line
 // under every send key; only the button sends.
 describe('an on-screen keyboard', () => {
   /** Touch is the main pointer, as on a phone or tablet. */

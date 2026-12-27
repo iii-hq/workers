@@ -533,7 +533,7 @@ export function ConsoleSettingsTab({
               sendKey === 'enter'
                 ? 'Enter sends; Shift + Enter adds a new line.'
                 : `${sendKeyOptions.find((option) => option.value === sendKey)?.label} sends; Enter adds a new line.`
-            }${touchFirst ? ' On the on-screen keyboard, Return always adds a new line.' : ''}`}
+            }${touchFirst ? ' On the on-screen keyboard, Return adds a new line.' : ''}`}
             control={
               <Select
                 value={sendKey}
