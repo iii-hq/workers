@@ -43,6 +43,7 @@ import {
   TableRow,
   TableViewport,
 } from '@/components/ui/Table'
+import { chatFromLink } from '@/lib/chat-link'
 import {
   type FileMentionRef,
   parseFileMentionInner,
@@ -401,6 +402,17 @@ function LinkTarget({
       <StorageLinkButton link={storage} look="link" className={className}>
         {children}
       </StorageLinkButton>
+    )
+  }
+  const chat = href ? chatFromLink(href) : null
+  if (chat) {
+    return (
+      <WorkerMentionPill
+        name="session"
+        id={chat.sessionId}
+        entryId={chat.entryId}
+        openOnClick
+      />
     )
   }
   const ref = href ? parseMarkdownFileLink(href) : null

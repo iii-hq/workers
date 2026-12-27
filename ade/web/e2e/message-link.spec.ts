@@ -118,6 +118,54 @@ test('a copied link opens the chat at its message', async ({
   await expect(chat.getByText("That message isn't in this chat")).toBeVisible()
 })
 
+test('an address in a message is the chat, one click away', async ({
+  page,
+  stack,
+}, testInfo) => {
+  await stack.invoke('session::ensure', {
+    session_id: CHAT,
+    title: 'Lighthouse notes',
+  })
+  const { entry_ids: entries } = (await stack.invoke('session::append-many', {
+    session_id: CHAT,
+    messages: Array.from({ length: LENGTH }, (_, at) => ({
+      role: 'user',
+      content: [{ type: 'text', text: said(at) }],
+      timestamp: 1_760_000_000_000 + at * 60_000,
+    })),
+  })) as { entry_ids: string[] }
+  const address = new URL(`/#/chat/${CHAT}`, stack.consoleUrl).href
+  await stack.invoke('session::append-many', {
+    session_id: stack.ready.session.id,
+    messages: [
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text: `The notes are in ${address} and the storm is at ${address}?message=${entries[OLD]} there.`,
+          },
+        ],
+        timestamp: 1_760_000_000_000,
+      },
+    ],
+  })
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await openSession(page, stack)
+  const chips = page.locator('[data-worker-mention="session"]')
+  await expect(chips).toHaveText([
+    'Lighthouse notes',
+    'Lighthouse notesmessage',
+  ])
+  await page.screenshot({ path: testInfo.outputPath('chips.png') })
+  await chips.nth(1).click()
+  await expect(
+    page
+      .locator(`[data-chat-session-id="${CHAT}"]`)
+      .getByText(said(OLD), { exact: true }),
+  ).toBeInViewport()
+})
+
 test('and on a phone', async ({ browser, stack }, testInfo) => {
   await stack.invoke('session::ensure', { session_id: CHAT, title: 'Notes' })
   const { entry_ids: entries } = (await stack.invoke('session::append-many', {

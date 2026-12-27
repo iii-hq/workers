@@ -13,6 +13,7 @@ import {
   replaceHash,
 } from '@/hooks/use-hash-route'
 import { chatWindowSession } from '@/lib/chat-window-identity'
+import { openMentionSession } from '@/lib/mentions/open-session'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { requestChatMessageFocus } from '@/lib/trace-links'
 
@@ -23,6 +24,29 @@ export const LinkedChatContext = createContext<string | null>(null)
 export function chatLink(sessionId: string, entryId?: string): string {
   const { origin, pathname } = window.location
   return `${origin}${pathname}${hashForChatWindow(sessionId, entryId)}`
+}
+
+/** What a link of this console names; `null` for any other address. */
+export function chatFromLink(
+  href: string,
+): { sessionId: string; entryId?: string } | null {
+  if (typeof window === 'undefined') return null
+  const { origin, pathname } = window.location
+  const hash = href.slice(href.indexOf('#'))
+  if (!href.startsWith(`${origin}${pathname}#`)) return null
+  const sessionId = chatWindowFromHash(hash)
+  if (!sessionId) return null
+  return { sessionId, entryId: chatMessageFromHash(hash) ?? undefined }
+}
+
+/** Opens a chat at a message, here or, from another chat's own window, there. */
+export function openChatAtMessage(sessionId: string, entryId: string): void {
+  if (chatWindowSession() !== null) {
+    window.location.hash = hashForChatWindow(sessionId, entryId)
+    return
+  }
+  if (openMentionSession(sessionId))
+    requestChatMessageFocus({ sessionId, entryId })
 }
 
 /** Builds the link to a message; `null` while it isn't in the transcript yet. */
