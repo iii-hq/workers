@@ -292,6 +292,7 @@ nothing in them is about one service or one language.
 | `ids` | Builds the id from the rest |
 | `places` | Asks for `place` and another one, and sees which host was asked |
 | `rows` | Brings `thing` about at the stand-in and looks at its row |
+| `lines` | Reads the files, sends a comment with `on`, and looks where it is |
 | `failures` | Reads a list, brings `given` about, and asks again |
 | `observers` | Asks its own filter whether an observer with `args` hears of `event` |
 

@@ -12,6 +12,8 @@ use tokio::sync::mpsc::unbounded_channel;
 
 use super::can_tests::{day, item, opened};
 use super::change::{changes, wrote};
+use super::changes::ChangesRequest;
+use super::choices::{ChoicesRequest, choices};
 use super::format::{Kind, id_of};
 use super::list::LIST_ID;
 use super::looks::Looks;
@@ -22,6 +24,8 @@ use super::read_tests::PULL;
 use super::sources::sources;
 use super::tests::{TWO_MINUTES, later, listed, reset};
 use super::vectors::{address, broken, cases, holds, schema, tells_right_from_wrong, vectors};
+use super::whole_file::{WholeFileRequest, whole_file};
+use crate::functions::writes;
 use crate::reads::demo::{Day, asked};
 use crate::reads::gh::{args, coded};
 
@@ -112,6 +116,105 @@ async fn an_item_holds_whatever_its_state() {
     holds("read", &value(opened(&day, PULL).await));
 }
 
+const HEAD: &str = "9f2c1ab000000000000000000000000000000000";
+/// The commit before it, still in the pull request.
+const BEFORE: &str = "a7733e1000000000000000000000000000000000";
+
+/// What #482 changes, one file of it, and names to choose from.
+#[tokio::test]
+async fn the_files_and_the_names_hold() {
+    const PATH: &str = "inventory/src/sync.ts";
+    let day = day(|state| {
+        state["code"]["shop"] = json!({ PATH: "new\n" });
+        let file = json!({ "filename": "f", "status": "added", "additions": 1, "deletions": 0, "patch": "+1" });
+        state["diffs"][HEAD] = json!({ "message": "All of it", "files": [file] });
+    })
+    .await;
+    let files = async |more: Value| {
+        let mut ask = json!({ "id": PULL });
+        ask.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let got = super::changes::changes(&day.cfg, &asked(ask)).await;
+        value(got.unwrap())
+    };
+    tells_right_from_wrong("files", &files(json!({ "patches": true })).await);
+    for more in [
+        json!({}),
+        json!({ "path": PATH }),
+        json!({ "commit": HEAD }),
+    ] {
+        holds("files", &files(more).await);
+    }
+    let ask = asked(json!({ "id": PULL, "path": PATH, "head_sha": HEAD }));
+    let file = whole_file(&day.cfg, &ask).await.unwrap();
+    tells_right_from_wrong("file", &value(file));
+    let names = async |field: &str| {
+        let ask = json!({ "kind": "pull_request", "field": field, "id": PULL });
+        value(choices(&day.cfg, &asked(ask)).await.unwrap())
+    };
+    tells_right_from_wrong("choices", &names("assignee").await);
+    for field in ["reviewer", "label", "milestone"] {
+        holds("choices", &names(field).await);
+    }
+}
+
+#[tokio::test]
+async fn a_comment_goes_to_the_line_that_was_read_or_nowhere() {
+    for case in cases("lines") {
+        let day = Day::new().await;
+        let read = super::changes::changes(&day.cfg, &asked(json!({ "id": PULL }))).await;
+        let read = value(read.unwrap());
+        let mut on = json!({ "path": "inventory/src/backoff.ts",
+            "head_sha": read["head_sha"], "version": read["version"] });
+        for (field, value) in case["on"].as_object().unwrap() {
+            on[field] = match value.as_str() {
+                Some("older") => json!(BEFORE),
+                Some("another") => json!("release"),
+                _ => value.clone(),
+            };
+        }
+        let review = json!({ "repo": "acme/shop", "number": 482, "event": "comment",
+            "comments": [{ "on": on, "body": "Why this line?" }] });
+        let sent = review_of(&day, review).await;
+        let sends = day.state()["calls"].to_string().matches("/reviews").count();
+        let fails = &case["fails"];
+        if fails.is_null() {
+            assert_eq!((sent, sends), (Ok(()), 1), "{case}");
+            crate::reads::forget();
+            let got = value(opened(&day, PULL).await);
+            let mut talk = got["talk"].as_array().unwrap().iter();
+            let there = talk.find(|t| t["body"]["value"] == "Why this line?");
+            let there = &there.unwrap()["on"];
+            for field in ["path", "head_sha", "version"] {
+                assert_eq!(there[field], on[field], "{case}: {there}");
+            }
+            // GitHub names a line that did not change by its new number.
+            let line = if on["new_line"].is_null() {
+                "old_line"
+            } else {
+                "new_line"
+            };
+            assert_eq!(there[line], on[line], "{case}: {there}");
+            continue;
+        }
+        assert_eq!(sends, 0, "{case}");
+        let code = sent.expect_err("it went through");
+        if let Some(wants) = fails.as_str() {
+            assert_eq!(code, wants, "{case}");
+        }
+    }
+}
+
+/// The code it fails with.
+async fn review_of(day: &Day, review: Value) -> Result<(), String> {
+    match writes::review(&day.cfg, &asked(review)).await {
+        Ok(_) => Ok(()),
+        Err(Error::Remote { code, .. }) => Err(code),
+        Err(other) => panic!("{other}"),
+    }
+}
+
 #[test]
 fn an_id_is_the_address_in_lower_case() {
     let vectors = vectors();
@@ -141,9 +244,24 @@ fn a_question_has_the_fields_of_the_format() {
     let own = value(&own.request_schema);
     let list = &shared["list_request"]["properties"];
     assert_eq!(names(&own["properties"]), names(list));
-    let read = value(schemars::schema_for!(ReadRequest));
-    let own_read = names(&read["properties"]);
-    assert_eq!(own_read, names(&shared["read_request"]["properties"]));
+    for (own, name) in [
+        (value(schemars::schema_for!(ReadRequest)), "read_request"),
+        (
+            value(schemars::schema_for!(ChangesRequest)),
+            "files_request",
+        ),
+        (
+            value(schemars::schema_for!(WholeFileRequest)),
+            "file_request",
+        ),
+        (
+            value(schemars::schema_for!(ChoicesRequest)),
+            "choices_request",
+        ),
+    ] {
+        let wants = names(&shared[name]["properties"]);
+        assert_eq!(names(&own["properties"]), wants, "{name}");
+    }
     let filters = &own["definitions"]["Filters"]["properties"];
     assert_eq!(names(filters), names(&list["filters"]["properties"]));
     let args = value(schemars::schema_for!(OnChangeArgs));

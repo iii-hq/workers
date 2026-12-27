@@ -15,7 +15,8 @@
       "rule": "choice",
       "says": "A choice brings its own `input`, or the action has a first of `needs` for its `id`."
     },
-    { "rule": "fixed", "says": "What is in `input` is not asked for again in `needs`." }
+    { "rule": "fixed", "says": "What is in `input` is not asked for again in `needs`." },
+    { "rule": "patch", "says": "A file has its patch or says why there is none, never both." }
   ],
   "wrong": [
     { "name": "null for what is missing", "in": "list", "at": "/items/0/stack", "put": null, "breaks": "schema" },
@@ -192,7 +193,43 @@
         }
       ],
       "breaks": "asks"
-    }
+    },
+    {
+      "name": "a patch, and that there is none",
+      "in": "files",
+      "at": "/files/0",
+      "put": {
+        "path": "a.ts",
+        "status": "modified",
+        "additions": 1,
+        "deletions": 0,
+        "patch": "@@ -1 +1,2 @@\n a\n+b",
+        "no_patch": "too_big"
+      },
+      "breaks": "patch"
+    },
+    {
+      "name": "a file by git's letter",
+      "in": "files",
+      "at": "/files/0",
+      "put": { "path": "a.ts", "status": "M" },
+      "breaks": "schema"
+    },
+    {
+      "name": "nothing says whether there are threads",
+      "in": "files",
+      "at": "/threads",
+      "take": true,
+      "breaks": "schema"
+    },
+    {
+      "name": "a name to choose that nobody can read",
+      "in": "choices",
+      "at": "/choices/0",
+      "put": { "id": "ana" },
+      "breaks": "schema"
+    },
+    { "name": "a picture as a kind of its own", "in": "file", "at": "/kind", "put": "image", "breaks": "schema" }
   ],
   "right": [
     { "name": "a list that nobody counted", "in": "list", "at": "/total", "take": true },
@@ -355,7 +392,26 @@
           }
         }
       ]
-    }
+    },
+    {
+      "name": "a file whose lines nobody counted",
+      "in": "files",
+      "at": "/files/0",
+      "put": { "path": "logo.png", "status": "modified", "no_patch": "none" }
+    },
+    {
+      "name": "a diff that nobody counted, by a number for its version",
+      "in": "files",
+      "at": "/version",
+      "put": "482:17"
+    },
+    {
+      "name": "somebody with another id than name",
+      "in": "choices",
+      "at": "/choices/0",
+      "put": { "id": "5b10a2844c20165700ede21g", "name": "Ana Reis" }
+    },
+    { "name": "there is none on that side", "in": "file", "at": "/kind", "put": "missing" }
   ],
   "ids": [
     {
@@ -563,6 +619,23 @@
         "event": { "items": [], "places": [] },
         "args": { "places": [{ "host": "github.com", "scope": "acme/shop" }] },
         "hears": true
+      }
+    ]
+  },
+  "lines": {
+    "says": "A comment on a line. A page sends `on` as it read it, with the `path`, the `head_sha` and the `version` of what `files` answered. `older` is an earlier commit of the pull request, `another` the version it had before it went into another branch. Without `fails` the comment is there afterwards, on that line. With it nothing is sent: `head_moved`, `base_moved`, or true for a code of the worker's own.",
+    "cases": [
+      { "name": "an added line", "on": { "new_line": 3 } },
+      { "name": "a removed line", "on": { "old_line": 1 } },
+      { "name": "a line that did not change has both numbers", "on": { "old_line": 1, "new_line": 2 } },
+      { "name": "several lines", "on": { "start_new_line": 2, "new_line": 3 } },
+      { "name": "no line", "on": {}, "fails": true },
+      { "name": "lines that are gone from the diff", "on": { "new_line": 3, "outdated": true }, "fails": true },
+      { "name": "somebody pushed since", "on": { "new_line": 3, "head_sha": "older" }, "fails": "head_moved" },
+      {
+        "name": "it goes into another branch since",
+        "on": { "new_line": 3, "version": "another" },
+        "fails": "base_moved"
       }
     ]
   }

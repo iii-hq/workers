@@ -235,6 +235,11 @@ pub(super) fn broken(name: &str, answer: &Value) -> Wrong {
     if answer["item"].is_object() {
         row(&answer["item"], &mut wrong);
     }
+    for file in answer["files"].as_array().into_iter().flatten() {
+        if file["patch"].is_string() && file["no_patch"].is_string() {
+            wrong.push(("patch", file["path"].to_string()));
+        }
+    }
     actions(answer, &mut wrong);
     times(answer, &mut wrong);
     wrong
