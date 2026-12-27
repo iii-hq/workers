@@ -275,11 +275,16 @@ impl Manager {
         };
         if from != nothing_kept {
             self.write_options(key, &req.session_id, |record| {
+                // What was picked in the copy since the check above stays.
+                let picked = std::mem::take(record);
                 *record = ChatRecord {
-                    session_id: record.session_id.clone(),
-                    rev: record.rev,
+                    session_id: picked.session_id,
+                    rev: picked.rev,
                     ..from
                 };
+                record.values.extend(picked.values);
+                record.picks.extend(picked.picks);
+                record.waiting.extend(picked.waiting);
             })
             .await?;
         }

@@ -161,6 +161,104 @@ async fn a_chat_continued_from_elsewhere_has_side_chats_before_its_first_turn() 
     );
 }
 
+// Prevents: a side chat on the agent's default model after a message that
+// named none (the CLI, the mobile app).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_runs_on_the_chats_model_when_its_last_message_named_none() {
+    let fake = Fake::with_codex(TurnStatus::Completed).await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        let key = (crate::functions::ext_turn::SCOPE.into(), MAIN.into());
+        let last = data.state.get_mut(&key).unwrap().as_object_mut().unwrap();
+        for named in ["model", "provider", "thinking_level"] {
+            last.remove(named).unwrap();
+        }
+        let metadata = &mut data.sessions.get_mut(MAIN).unwrap()["metadata"];
+        metadata["model"] = json!("openai::gpt-5.5");
+        metadata["thinking_level"] = json!("low");
+    }
+    let sid = fake.try_open().await.unwrap().session_id;
+    let lock = load_lock(&fake.deps, &sid).await.unwrap().unwrap();
+    assert_eq!(
+        (lock.model.as_str(), lock.provider.as_deref()),
+        ("gpt-5.5", Some("openai"))
+    );
+    assert_eq!(json!(lock.thinking_level), json!("low"));
+
+    // The effort of another model, picked since and not sent yet, stays out.
+    let fake = Fake::with_codex(TurnStatus::Completed).await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        let key = (crate::functions::ext_turn::SCOPE.into(), MAIN.into());
+        let last = data.state.get_mut(&key).unwrap().as_object_mut().unwrap();
+        last.remove("thinking_level").unwrap();
+        let metadata = &mut data.sessions.get_mut(MAIN).unwrap()["metadata"];
+        metadata["model"] = json!("openai::gpt-5.4");
+        metadata["thinking_level"] = json!("xhigh");
+    }
+    let sid = fake.try_open().await.unwrap().session_id;
+    let lock = load_lock(&fake.deps, &sid).await.unwrap().unwrap();
+    assert_eq!(
+        (lock.model.as_str(), lock.thinking_level),
+        ("gpt-5.5", None)
+    );
+}
+
+// Prevents: a message sent into the copy before it is ready running without
+// what its conversation runs on, or bringing back a copy that could not be made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_into_a_new_side_chat_waits_and_runs_as_its_conversation_does() {
+    for ready in [true, false] {
+        let fake = Fake::with_codex(TurnStatus::Completed).await;
+        if !ready {
+            fake.data.lock().unwrap().codex_fork = json!({ "status": "unknown" });
+        }
+        let held = fake.deps.locks.guard("s_fork1").await;
+        let opening = fake.try_open();
+        let sending = fake.send("s_fork1", json!({ "message": "Why?" }));
+        tokio::pin!(opening, sending);
+        // The side chat is there and not ready; then the message comes.
+        let soon = std::time::Duration::from_millis(300);
+        while fake.calls_to("session::fork").is_empty() {
+            let early = tokio::time::timeout(soon, &mut opening).await;
+            assert!(early.is_err(), "it was made ready beside a send");
+        }
+        let early = tokio::time::timeout(soon, &mut opening).await;
+        assert!(early.is_err(), "it was made ready beside a send");
+        let early = tokio::time::timeout(soon, &mut sending).await;
+        assert!(early.is_err(), "it did not wait");
+        drop(held);
+        let (opened, sent) = tokio::join!(opening, sending);
+        let turns = fake.calls_to("acp-codex::harness::turn");
+        if ready {
+            assert_eq!(opened.unwrap().session_id, "s_fork1");
+            sent.unwrap();
+            assert_eq!(
+                [&turns[0]["model"], &turns[0]["thinking_level"]],
+                ["gpt-5.5", "high"]
+            );
+            assert_eq!(fake.session("s_fork1")["title"], "Why?");
+        } else {
+            opened.unwrap_err();
+            assert_eq!(code(&sent.unwrap_err()).as_deref(), Some("not_found"));
+            assert!(turns.is_empty() && fake.calls_to("session::ensure").is_empty());
+        }
+    }
+}
+
+// Prevents: a summary that had to wait in the queue listed as any other reply.
+#[test]
+fn a_queued_summary_stays_one() {
+    let opts = crate::functions::ext_turn::TurnOpts {
+        summary: true,
+        ..Default::default()
+    };
+    let stored = serde_json::to_value(&opts).unwrap();
+    assert_eq!(stored, json!({ "summary": true }));
+    let read: crate::functions::ext_turn::TurnOpts = serde_json::from_value(stored).unwrap();
+    assert!(read.summary);
+}
+
 // Prevents: a dead side chat left open where the harness can't run a copy,
 // or one that runs without the options picked in its conversation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -221,6 +319,8 @@ async fn a_summary_another_harness_wrote_joins_the_summaries() {
     assert_eq!(code(&items).as_deref(), Some("unsupported_by_harness"));
 
     let asked = summarize(&fake.deps, ask(false)).await.unwrap();
+    let told = fake.calls_to("acp-codex::harness::turn");
+    assert!(told[0].get("summary").is_none(), "{told:?}");
     let busy = summarize(&fake.deps, ask(false)).await.unwrap_err();
     assert_eq!(code(&busy).as_deref(), Some("side_chat_busy"));
     assert_eq!(fake.session(&sid)["title"], TITLE, "it names nothing");
