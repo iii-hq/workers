@@ -5,8 +5,6 @@
  * console too.
  */
 
-import { withoutSecrets } from './without-secrets.mjs'
-
 const record = (value) =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value : undefined
 
@@ -66,25 +64,4 @@ export function namedFiles(paths) {
   const [file] = named
   const text = file.split(/[\\/]/).filter(Boolean).at(-1) ?? file
   return { thing: text, link: { text, to: { file } } }
-}
-
-/** `TypeError: x`, `json.decoder.JSONDecodeError: x`, `Error [CODE]: x` */
-const NAMES_THE_ERROR = /^[\w.]*(?:Error|Exception|Interrupt)\b/
-
-/** Why a command or a script that ended did not succeed; undefined when it did. */
-export function commandFailure(output) {
-  const { exit_code: exit, timed_out: timedOut, stderr, stdout } = record(output) ?? {}
-  if (timedOut === true) return 'timed out'
-  // Null is one a signal ended; a code runner writes that as -1.
-  if (exit === null || exit === -1) return 'killed'
-  if (typeof exit !== 'number' || exit === 0) return undefined
-  const linesOf = (stream) =>
-    (typeof stream === 'string' ? stream.split('\n') : []).map((line) => line.trim()).filter(Boolean)
-  // What it printed is no reason as long as it named one.
-  const complaint = linesOf(stderr)
-  const lines = complaint.length > 0 ? complaint : linesOf(stdout)
-  // Past a traceback's header or the place in the file, if a line says more. Of
-  // several errors the last one ended it: the ones before were caught or logged.
-  const said = lines.findLast((line) => NAMES_THE_ERROR.test(line)) ?? lines[0]
-  return said ? `exit ${exit} · ${withoutSecrets(said)}` : `exit ${exit}`
 }
