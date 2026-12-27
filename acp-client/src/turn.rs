@@ -35,6 +35,7 @@ use crate::runtime::{
     Conversation, LastMessage, Live, Phase, RunTimings, Saves, SessionRow, TurnEvent, TurnRequest,
     clear_turn, lock, save_row, stop_idle,
 };
+use crate::spend::{self, Spend, Usage};
 use crate::subagents::Subagents;
 use crate::transcript::{
     End, Mapper, StopReason, Write, early_stop_notice, stop_reason, stopped_notice,
@@ -235,6 +236,11 @@ struct Turn {
     /// The failure the turn's report carries, when its words alone don't
     /// say it may be tried again.
     failure: Option<crate::report::Failure>,
+    /// What the agent used since the last turn's report; between turns the
+    /// process keeps it ([`Live`]).
+    spend: Spend,
+    /// The agent's answer to the prompt, which may hold the prompt's total.
+    answered: Option<Value>,
 }
 
 /// The two wordings of the "new agent session" notice.
@@ -296,6 +302,8 @@ pub(crate) async fn run(
         placed: Default::default(),
         fallback_notice: None,
         failure: None,
+        spend: Spend::default(),
+        answered: None,
         manager,
         entry,
         req,
@@ -333,6 +341,9 @@ pub(crate) async fn run(
     // abort this one.
     turn.manager.settle_task(&report, turn.mapper.reply()).await;
     // Back before the report goes out, so the next turn finds it.
+    if let Some(held) = live.as_mut() {
+        held.spend = std::mem::take(&mut turn.spend);
+    }
     if live.is_some() {
         between::park(&turn.manager, &conv, &mut live, &mut turn.mapper).await;
         // Checked after the process is back: `stop_agent` runs once the
@@ -409,6 +420,7 @@ impl Turn {
         let live = match slot {
             Some(kept) => {
                 self.sign_ins = kept.sign_ins;
+                self.spend = std::mem::take(&mut kept.spend);
                 kept
             }
             None => match self.start(&cwd, events).await? {
@@ -812,6 +824,7 @@ impl Turn {
                     subagents,
                     between,
                     named: Named::default(),
+                    spend: Spend::default(),
                 }))
             }
             Err(_) if process.rpc.is_closed() => Err(self.exited(process).await),
@@ -938,7 +951,10 @@ impl Turn {
                 );
                 None
             }
-            Some(id) => self.reopen(process, inbound, &mut values, id, cwd).await?,
+            Some(id) => {
+                self.spend = Spend::resumed(self.row.cost_total);
+                self.reopen(process, inbound, &mut values, id, cwd).await?
+            }
         };
         let mut note_in_system = false;
         let (id, new) = match reopened {
@@ -979,6 +995,8 @@ impl Turn {
             })
             .await;
         if new.is_some() {
+            self.spend = Spend::new_session();
+            self.row.cost_total = None;
             self.row.acp_session_id = Some(id.clone());
             self.row.fingerprint = fingerprint;
             self.row.cwd = cwd.to_string();
@@ -1089,7 +1107,7 @@ impl Turn {
             tokio::select! {
                 Some(message) = inbound.recv(), if !fenced => match message {
                     Inbound::Fence(_) => fenced = true,
-                    message => if let Some(n) = replayed(&process.rpc, values, id, message) {
+                    message => if let Some(n) = replayed(&process.rpc, values, &mut self.spend, id, message) {
                         self.write_replayed(&n).await;
                     },
                 },
@@ -1102,13 +1120,16 @@ impl Turn {
                 match message {
                     Inbound::Fence(_) => break,
                     message => {
-                        if let Some(n) = replayed(&process.rpc, values, id, message) {
+                        if let Some(n) =
+                            replayed(&process.rpc, values, &mut self.spend, id, message)
+                        {
                             self.write_replayed(&n).await;
                         }
                     }
                 }
             }
         }
+        self.spend.reopened();
         Ok(answer.map_err(|_| too_late(method, limit))??)
     }
 
@@ -1420,12 +1441,12 @@ impl Turn {
     /// what the turn sets next. Only what is queued now: a busy child must
     /// not hold off the turn. An option change that is the effect of the
     /// turn's `own` doing updates the session's list, never the chat's record.
-    async fn read_queued(&self, live: &mut Live, own: bool) {
+    async fn read_queued(&mut self, live: &mut Live, own: bool) {
         self.read_until(live, own, None).await;
     }
 
     /// `read_queued`, no further than the answer with this `fence`.
-    async fn read_until(&self, live: &mut Live, own: bool, fence: Option<u64>) {
+    async fn read_until(&mut self, live: &mut Live, own: bool, fence: Option<u64>) {
         for _ in 0..live.inbound.len() {
             let Ok(message) = live.inbound.try_recv() else {
                 break;
@@ -1433,7 +1454,10 @@ impl Turn {
             if matches!(message, Inbound::Fence(id) if Some(id) == fence) {
                 break;
             }
+            // Read as between turns, but the turn holds the count already.
+            std::mem::swap(&mut self.spend, &mut live.spend);
             between::handle(&self.manager, &self.entry.key, live, message, !own).await;
+            std::mem::swap(&mut self.spend, &mut live.spend);
         }
     }
 
@@ -1572,6 +1596,7 @@ impl Turn {
         let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
         self.said_before_prompt = self.mapper.said();
         self.sent = true;
+        self.spend.prompted();
         let rpc = live.process.rpc.clone();
         // On v2 the answer only says the message was taken in: an idle state
         // ends the turn, and each answer is read at its fence, in order with
@@ -1883,6 +1908,7 @@ impl Turn {
             }
             self.save().await;
         }
+        self.answered = answer.as_ref().ok().cloned();
         if kill_at.is_some() {
             return Ok(StopReason::Aborted);
         }
@@ -2008,6 +2034,11 @@ impl Turn {
             | Inbound::State { .. }
             | Inbound::ReplayComplete { .. } => return None,
         };
+        // Of the process's own session or a sub-agent's: this turn's either way.
+        if update["sessionUpdate"] == spend::CALL {
+            self.spend.call(&update);
+            return None;
+        }
         live.named.note(session.as_deref(), &update);
         let turn = Some(self.req.turn_id.as_str());
         if session.as_deref() != Some(live.acp_session_id.as_str()) {
@@ -2033,6 +2064,7 @@ impl Turn {
         match update.get("sessionUpdate").and_then(Value::as_str) {
             Some("usage_update") => {
                 live.values.absorb_update(&update);
+                self.spend.session_cost(&update);
                 self.usage(&update);
             }
             Some("config_option_update" | "current_mode_update" | "available_commands_update") => {
@@ -2497,6 +2529,26 @@ impl Turn {
             }) => (End::Error(message), Failed, Some(reason), Some(kind)),
         };
         let writes = self.mapper.finish(end);
+        let model = Some(self.writer.model()).filter(|m| !m.is_empty());
+        let model = model.map(str::to_string);
+        let usage = match (self.sent, status) {
+            // The harness counts nothing for a turn its agent never got: what
+            // was used before it is the next turn's.
+            (false, Failed) => None,
+            // Stopped before its prompt went out, it cost nothing.
+            (false, _) => Some(Usage {
+                model,
+                cost_usd: Some(0.0),
+                ..Usage::default()
+            }),
+            _ => {
+                let used = self.spend.take(self.answered.as_ref(), model);
+                self.row.cost_total = self.spend.total().or(self.row.cost_total);
+                used
+            }
+        };
+        self.writer
+            .closing_with(usage.as_ref().and_then(Usage::counters));
         self.writer.apply(writes).await;
         // Set only when the agent ended its prompt with no stop sent to it,
         // and never with `empty`: an early stop is not `StopReason::End`.
@@ -2534,6 +2586,7 @@ impl Turn {
         .failing(failure)
         .undelivered(status == Failed && !self.sent)
         .ran_on(self.ran_on())
+        .used(usage)
     }
 
     /// The pictures parked this turn that no write holds go, in the
@@ -2629,6 +2682,7 @@ fn is_echo(message: &Inbound, session: &str) -> bool {
 fn replayed(
     rpc: &RpcClient,
     values: &mut AgentCache,
+    spend: &mut Spend,
     session: &str,
     message: Inbound,
 ) -> Option<Value> {
@@ -2642,8 +2696,12 @@ fn replayed(
             let update = &params["update"];
             let kind = update.get("sessionUpdate").and_then(Value::as_str);
             match kind {
-                Some("config_option_update" | "current_mode_update" | "usage_update") => {
+                Some("config_option_update" | "current_mode_update") => {
                     values.absorb_update(update);
+                }
+                Some("usage_update") => {
+                    values.absorb_update(update);
+                    spend.reopening(update);
                 }
                 // v2 puts the resume answer's list here; a v1 load may replay an old one.
                 Some("available_commands_update") if rpc.wire() == Wire::V2 => {

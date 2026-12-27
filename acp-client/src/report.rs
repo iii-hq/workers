@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::host::Host;
+use crate::spend::Usage;
 
 pub const REPORT_FN: &str = "harness::turn::report";
 pub const REPORT_TIMEOUT_MS: u64 = 10_000;
@@ -79,6 +80,9 @@ pub struct Report {
     /// built-in one (D479). The harness records it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<RanOn>,
+    /// For `completed`: what the turn used, as far as the agent says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
 }
 
 /// The account a turn runs on instead of the one it was given.
@@ -120,6 +124,7 @@ impl Report {
             failure: None,
             undelivered: false,
             account: None,
+            usage: None,
         }
     }
 
@@ -143,6 +148,7 @@ impl Report {
             failure: None,
             undelivered: false,
             account: None,
+            usage: None,
         }
     }
 
@@ -161,6 +167,11 @@ impl Report {
     /// The report with the account the turn runs on, when not its own.
     pub fn ran_on(self, account: Option<RanOn>) -> Report {
         Report { account, ..self }
+    }
+
+    /// The report with what the turn used.
+    pub fn used(self, usage: Option<Usage>) -> Report {
+        Report { usage, ..self }
     }
 }
 

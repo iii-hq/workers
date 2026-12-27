@@ -7,6 +7,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **A turn says what it used.** Its completed report and its last message carry the
+  tokens and the cost the agent says: the tokens of each model call (`token_usage`,
+  which a version 1 agent is now told it may send), or the total Codex, Claude Code
+  and Gemini give at the end of a prompt, and what the session's cost grew by. A
+  harness of this release counts them in `harness::metrics::usage`.
 - **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
   harness says a conversation asks the person first (`limited`), the built-in
   `codex` runs in `workspace-write` or `read-only`, where a command has no network;

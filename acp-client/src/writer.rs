@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use crate::host::Host;
+use crate::spend::Usage;
 use crate::transcript::{StopReason, Write};
 
 pub const STREAM_BATCH: Duration = Duration::from_millis(100);
@@ -35,6 +36,8 @@ pub struct TranscriptWriter {
     pending_result: Option<(String, Vec<Value>)>,
     last_stream: Option<Instant>,
     muted: bool,
+    /// What the turn used, for its last message.
+    usage: Option<Usage>,
 }
 
 impl TranscriptWriter {
@@ -56,11 +59,22 @@ impl TranscriptWriter {
             pending_result: None,
             last_stream: None,
             muted: false,
+            usage: None,
         }
     }
 
     pub fn set_model(&mut self, model: &str) {
         self.model = model.to_string();
+    }
+
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    /// The message closed from here on, the turn's last one, says what the
+    /// turn used.
+    pub fn closing_with(&mut self, usage: Option<Usage>) {
+        self.usage = usage;
     }
 
     pub async fn apply(&mut self, writes: Vec<Write>) {
@@ -194,11 +208,14 @@ impl TranscriptWriter {
                 entry_id,
                 content,
                 stop_reason,
-            } => (
-                UPDATE,
-                entry_id,
-                json!({"content": content, "stop_reason": stop_reason, "timestamp": now_ms()}),
-            ),
+            } => {
+                let mut update =
+                    json!({"content": content, "stop_reason": stop_reason, "timestamp": now_ms()});
+                if let Some(usage) = &self.usage {
+                    update["usage"] = json!(usage);
+                }
+                (UPDATE, entry_id, update)
+            }
             Write::AppendResult {
                 entry_id,
                 call_id,

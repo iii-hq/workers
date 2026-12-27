@@ -588,7 +588,8 @@ async fn a_v2_turn_streams_and_ends_on_idle_not_on_the_prompt_answer() {
     assert_eq!(
         completed,
         json!({"session_id": "s1", "turn_id": "t1", "kind": "completed", "status": "completed",
-               "context": {"used": 1200, "size": 200000}})
+               "context": {"used": 1200, "size": 200000},
+               "usage": {"model": "fake-smart"}})
     );
     assert_eq!(logged(&s, "initialize"), [v2()]);
     assert_eq!(
@@ -618,7 +619,7 @@ async fn a_v2_turn_streams_and_ends_on_idle_not_on_the_prompt_answer() {
 }
 
 #[tokio::test]
-async fn a_turn_with_codexs_own_frames_and_idle_completes_and_keeps_its_usage_out() {
+async fn a_turn_with_codexs_own_frames_and_idle_completes_and_reports_its_usage() {
     let user = json!({"sessionUpdate": "user_message_chunk", "messageId": "client-user-1",
         "content": {"type": "text", "text": "hi"}});
     let cursor = json!({"sessionUpdate": "cursor_update", "cursorId": "cursor-1",
@@ -640,8 +641,11 @@ async fn a_turn_with_codexs_own_frames_and_idle_completes_and_keeps_its_usage_ou
     assert_eq!(ids(&s), ["e_t1_1_assistant"]);
     let reply = &entry(&s, "e_t1_1_assistant").unwrap()["message"];
     assert_eq!(reply["content"], json!([{"type": "text", "text": "Hello"}]));
+    let usage = &completed["usage"];
+    assert_eq!((&usage["input"], &usage["output"]), (&json!(6), &json!(4)));
+    assert_eq!(usage.get("cost_usd"), None, "codex-acp says no cost");
     let written = format!("{completed} {:?}", s.host.transcript("s1"));
-    for key in ["usage", "quota", "Tokens", "token_count"] {
+    for key in ["quota", "Tokens", "token_count"] {
         assert!(!written.contains(key), "{key}: {written}");
     }
 }

@@ -33,6 +33,7 @@ use crate::permission::{ASK_WITHDRAW_FN, AnswerRequest, AnswerResponse};
 use crate::process::{self, AgentProcess};
 use crate::report::{self, ErrorKind, REPORT_BACKOFF, Report, TurnOutcome};
 use crate::rpc::Inbound;
+use crate::spend::Spend;
 use crate::subagents::Subagents;
 use crate::task::Task;
 use crate::transcript::{StopReason, Write};
@@ -108,6 +109,10 @@ pub struct SessionRow {
     /// For a retry of the last turn. Absent in a row from before retries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_message: Option<LastMessage>,
+    /// The agent session's cost when the last turn ended, in US dollars, for
+    /// an agent that says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_total: Option<f64>,
 }
 
 /// The last message a turn started with.
@@ -136,6 +141,7 @@ impl SessionRow {
             note_in_system: false,
             home: None,
             last_message: None,
+            cost_total: None,
             ..self
         }
     }
@@ -498,6 +504,8 @@ pub(crate) struct Live {
     /// What its running tool calls named, which a permission request may
     /// leave out.
     pub(crate) named: Named,
+    /// What the agent used between turns, for the next turn's report.
+    pub(crate) spend: Spend,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
