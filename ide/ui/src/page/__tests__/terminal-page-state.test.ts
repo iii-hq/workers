@@ -200,6 +200,26 @@ describe('which window shows the terminals of a chat', () => {
     expect(page.result.place).toBe('waiting')
   })
 
+  it('offers to move a terminal as soon as the other window can hand it over', async () => {
+    const at = worker()
+    const held: string[] = []
+    // The shared layout brings the page into both windows at once: here it looks
+    // before the first window has the key to its shell.
+    await firstShows(at)
+    const page = await open(at, { held })
+    expect(page.result).toMatchObject({ place: 'waiting', movable: false })
+    held.push('s')
+    browser.set('iii::shell-ui::terminal-leases::chat::chat-a', '[]')
+    tellWindows()
+    await settle()
+    expect(page.result).toMatchObject({ place: 'waiting', movable: true })
+    // Its key is renewed all the time; nothing is left to find out.
+    const looks = at.call.mock.calls.length
+    tellWindows()
+    await settle()
+    expect(at.call.mock.calls.length).toBe(looks)
+  })
+
   it('says that the worker is silent, and takes nothing as long as it is', async () => {
     const at = worker()
     await firstShows(at)
