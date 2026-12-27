@@ -84,6 +84,9 @@ pub struct Worker {
     /// Held while an answer keeps what lets later messages through, or the
     /// person turns it on or off: the later of the two stands.
     pub(crate) grants: tokio::sync::Mutex<()>,
+    /// What `claude --version` last said, where the binary's name doesn't
+    /// (`needs.rs`).
+    pub(crate) version_said: Mutex<Option<String>>,
     /// The last self-check of Claude Code: (its resolved binary, what is missing).
     check: Mutex<Option<(String, Option<String>)>>,
     checking: AtomicBool,
@@ -197,6 +200,9 @@ impl Worker {
             s.deleted_children = saved.deleted_children;
             s.left = saved.left;
             s.delegated = saved.delegated;
+            s.limited = saved.limited;
+            s.instructions = saved.instructions;
+            s.said = saved.said;
             s.steers = saved
                 .steers
                 .into_iter()
@@ -410,6 +416,9 @@ impl Worker {
                 deleted_children: s.deleted_children.clone(),
                 left: s.left.clone(),
                 delegated: s.delegated,
+                limited: s.limited,
+                instructions: s.instructions.clone(),
+                said: s.said.clone(),
                 steers: s.steers.clone(),
                 background: s.background.stored(),
                 in_use: s.in_use.clone(),
@@ -482,6 +491,8 @@ impl Worker {
                 // A message sent while a turn runs is typed into Claude Code
                 // at once (`claude-code::harness::steer`, `steer.rs`).
                 steer: true,
+                // Its prompt hook gives it to Claude Code beside the message.
+                said: self.hooks_on.load(Ordering::SeqCst),
                 // The background shells and monitors, from the transcript
                 // and the task files (`claude-code::background::*`, H26).
                 background: true,
@@ -494,6 +505,10 @@ impl Worker {
                 // An iii side chat of the conversation may do what it may:
                 // `claude-code::permissions::check` (`check.rs`, H38).
                 side_chats: true,
+                // Given in its system prompt, after the iii note.
+                instructions: !crate::cli::turns::has_prompt_file(&self.config.claude_args),
+                // Its gate asks `harness::limits::check` (`limited.rs`).
+                limits: self.hooks_on.load(Ordering::SeqCst),
             },
         };
         serde_json::to_value(description).unwrap_or_default()
@@ -689,6 +704,7 @@ impl Worker {
             save_pending: AtomicBool::new(false),
             saving: Mutex::new(()),
             grants: Default::default(),
+            version_said: Mutex::new(None),
             check: Mutex::new(None),
             checking: AtomicBool::new(false),
             bg_base: now_ms(),
@@ -1841,6 +1857,7 @@ mod tests {
                 mode_reset: false,
                 waits_ms: None,
                 own_settings: true,
+                limited: false,
             });
         });
         w.save_state();
