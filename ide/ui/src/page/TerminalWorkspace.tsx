@@ -7,6 +7,7 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
   IconButton,
+  type PageCommandsApi,
   Toolbar,
   Tooltip,
   TooltipContent,
@@ -30,6 +31,7 @@ import {
 } from 'react'
 import type { ChatRef } from './chat-terminals'
 import { TerminalPane } from './TerminalPane'
+import { useTerminalCommands } from './terminal-commands'
 import {
   clampSplitRatio,
   countTerminalPanes,
@@ -82,6 +84,10 @@ export interface TerminalWorkspaceProps {
   chatRef?: ChatRef
   /** Rows the panel adds to the end of the terminal menu (position, hide). */
   menuItems?: ReactNode
+  /** The page's commands: the keys for new, split, close and switching. */
+  commands?: PageCommandsApi
+  /** Something else shares the page: the keys count only from a terminal. */
+  keysFromTerminalOnly?: boolean
 }
 
 export interface TerminalWorkspaceHandle {
@@ -496,6 +502,8 @@ export const TerminalWorkspace = forwardRef<
     connectionCoordinators,
     chatRef,
     menuItems,
+    commands,
+    keysFromTerminalOnly = false,
   },
   ref,
 ) {
@@ -725,6 +733,53 @@ export const TerminalWorkspace = forwardRef<
     })
   }
 
+  const focusSoon = () => {
+    window.requestAnimationFrame(() => {
+      const paneId = focusedPaneIdRef.current
+      if (paneId) sessionsRef.current.get(paneId)?.focus()
+    })
+  }
+  const workspaceRef = useRef<HTMLDivElement>(null)
+  useTerminalCommands(
+    commands,
+    {
+      create: () => {
+        if (totalPaneCount < MAX_TERMINAL_SESSIONS) createTab()
+      },
+      split: (direction) => {
+        if (
+          !selectedTab ||
+          !state.focusedPaneId ||
+          totalPaneCount >= MAX_TERMINAL_SESSIONS ||
+          countTerminalPanes(selectedTab.layout) >= MAX_TERMINAL_PANES_PER_TAB
+        )
+          return
+        dispatch({
+          type: 'pane-split',
+          paneId: state.focusedPaneId,
+          newPaneId: createId('pane'),
+          splitId: createId('split'),
+          direction,
+        })
+      },
+      close: () => {
+        if (!selectedTab || !state.focusedPaneId) return
+        const closing =
+          countTerminalPanes(selectedTab.layout) === 1
+            ? closeTab(selectedTab.id)
+            : closePane(state.focusedPaneId)
+        void closing.then(focusSoon)
+      },
+      step: (delta) => {
+        const at = state.tabs.findIndex((tab) => tab.id === state.activeTabId)
+        const next = state.tabs[(at + delta + state.tabs.length) % state.tabs.length]
+        if (next) selectTab(next)
+      },
+    },
+    workspaceRef,
+    keysFromTerminalOnly,
+  )
+
   const beginRename = (tabId: string, title: string) => {
     setEditingTabId(tabId)
     setEditingTitle(title)
@@ -742,7 +797,7 @@ export const TerminalWorkspace = forwardRef<
   }
 
   return (
-    <div className="shui-terminal-workspace">
+    <div ref={workspaceRef} className="shui-terminal-workspace">
       {dialog}
       <Toolbar
         className="shui-terminal-tabs"

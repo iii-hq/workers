@@ -4,6 +4,7 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  type PageCommandsApi,
 } from '@iii-dev/console-ui'
 import { ChevronDown, ChevronRight, PanelBottom, PanelRight, SquareTerminal } from '@iii-workers/icons'
 import { type Dispatch, memo } from 'react'
@@ -44,6 +45,7 @@ interface TerminalPanelProps extends TerminalPanelSharedProps {
   storageKey: string
   connectionCoordinators: Map<string, TerminalConnectionCoordinator>
   chatRef: ChatRef
+  commands?: PageCommandsApi
 }
 
 /** The panel's rows at the end of the terminal menu: where it docks, and hiding it. */
@@ -95,6 +97,8 @@ function TerminalPanelView(props: TerminalPanelProps) {
         storageKey={props.storageKey}
         connectionCoordinators={props.connectionCoordinators}
         chatRef={props.chatRef}
+        commands={props.commands}
+        keysFromTerminalOnly
       />
     </DockPanel>
   )

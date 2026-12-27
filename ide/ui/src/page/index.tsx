@@ -2941,6 +2941,7 @@ export function ShellExplorerPage({
                 storageKey={terminalStorageKey}
                 connectionCoordinators={terminalConnectionCoordinators}
                 chatRef={conversationIdRef}
+                commands={commands}
                 dock={terminalDock}
                 size={terminalBottomSize}
                 onDockChange={changeTerminalDock}
@@ -3126,6 +3127,7 @@ export function ShellExplorerPage({
                 storageKey={terminalStorageKey}
                 connectionCoordinators={terminalConnectionCoordinators}
                 chatRef={conversationIdRef}
+                commands={commands}
                 dock={terminalDock}
                 size={terminalDock === 'bottom' ? terminalBottomSize : terminalRightSize}
                 onDockChange={changeTerminalDock}

@@ -193,6 +193,7 @@ function Terminals({
         storageKey={keys.leases}
         connectionCoordinators={coordinators}
         chatRef={chatRef}
+        commands={commands}
       />
     </div>
   )

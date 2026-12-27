@@ -20,6 +20,9 @@
 
 ### Added
 
+- **A button for a page in every chat's header.** A worker page that belongs to a chat can ask for
+  one with `chatButton` in `host.pages.register`: it opens the page beside the chat, closes it
+  again, and its shortcut works anywhere in the chat. The IDE worker's terminal is the first.
 - **Panels belong to their chat.** A browser or IDE panel opened from a chat is that chat's: switch
   chats and it leaves with it, switch back and the same panel is there, at its width. The browser
   page still lists every open browser tab. Two chats side by side each have their own. "Show in

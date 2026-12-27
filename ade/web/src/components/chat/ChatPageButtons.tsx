@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { IconButton } from '@/components/ui/IconButton'
 import { formatBinding, shortcutPlatform } from '@/lib/keybindings/bindings'
+import { resolveBindings } from '@/lib/keybindings/registry'
 import { usePaneActions } from '@/lib/pane-actions'
 import { requestPanelOpen } from '@/lib/panel-context'
 import { useExtPages } from '@/lib/ui-slots'
@@ -52,7 +53,7 @@ function shortcutText(shortcut: PageShortcut | undefined): string | null {
   const platform = shortcutPlatform()
   const binding =
     typeof shortcut === 'object'
-      ? shortcut[platform === 'mac' ? 'mac' : 'other'][0]
+      ? resolveBindings(shortcut, platform)[0]
       : shortcut
   return binding
     ? formatBinding(binding, platform).join(platform === 'mac' ? '' : '+')

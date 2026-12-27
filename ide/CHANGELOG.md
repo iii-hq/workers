@@ -4,6 +4,13 @@
 
 ### Added
 
+- **A terminal button on every chat.** It opens the chat's terminals beside it, without the rest of
+  the IDE, in the chat's folder; ⌘J (Ctrl+` too) does the same from anywhere in the chat. Closing
+  it leaves the programs running, and it comes back with its splits and its output. A chat without
+  a folder asks for one first.
+- **Keys for the terminals,** here and in the IDE's dock while a terminal has the keyboard: split
+  with ⌘D and ⇧⌘D (Alt+Shift+= and Alt+Shift+- off a Mac), a new one with Ctrl+Shift+`, close with
+  Ctrl+Shift+W (Alt+Shift+X), and Ctrl+Alt+] and [ to switch.
 - **Terminals belong to their chat.** A terminal remembers the chat it was
   opened from: the one the harness made the call for, else `conversation_id` on
   `shell::pty::open` (a page's own chat, `$III_SESSION_ID` in an agent's
