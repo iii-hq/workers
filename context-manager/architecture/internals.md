@@ -311,9 +311,11 @@ result, not the floor.
 [core/selection.rs](../src/core/selection.rs) decides the head/tail boundary;
 it is pure and the most invariant-sensitive code in the worker.
 
-- **Turns** partition the history: a turn starts at each `user` message and
-  runs to the next one. Messages before the first user message belong to no
-  turn and are always head material.
+- **Turns** partition the history: a turn starts at a `user` message and runs
+  to the next turn. `user` messages in a row that an assistant message follows
+  are one turn: the caller tells the model things beside a question, in the
+  user role. Unanswered ones stay turns of their own. Messages before the first
+  user message belong to no turn and are always head material.
 - **`select(messages, budget, tail_turns, estimator)`** keeps up to the last
   `tail_turns` whole turns that fit `budget`, newest-first; when a whole turn
   won't fit, it falls back to a **safe partial cut** inside that turn via

@@ -4,9 +4,8 @@
 
 ### Fixed
 
-- **A question is kept together with what the model is told beside it.** A notice of the harness or
-  of a hook stands right after the question, in the user role, and counted as an exchange of its
-  own. A compaction then kept the notice and summarised the question, or cut a long run right
+- **Once answered, a question and the notices right after it are one exchange.** A notice of the
+  harness or of a hook stands in the user role, and counted as an exchange of its own. A compaction then kept the notice and summarised the question, or cut a long run right
   after its first message and freed almost nothing.
 
 ## 1.4.0

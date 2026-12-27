@@ -595,7 +595,12 @@ async fn summarise(
     let candidate =
         crate::window::build(&req.session_id, &entries, anchor.window_start, None, None).candidate;
     let settled = settled_prefix(&candidate, live_turn);
-    if settled == 0 || (req.force && last_exchange_start(&candidate[..settled]).is_none()) {
+    // context-manager can't see that a reply to these is under way, and would
+    // take the last notice for the last question: they stay out of its hands.
+    let live = live_question(&candidate, settled);
+    let settled = live.unwrap_or(settled);
+    let one_exchange = || live.is_none() && last_exchange_start(&candidate[..settled]).is_none();
+    if settled == 0 || (req.force && one_exchange()) {
         return Summarised::Empty;
     }
     let messages = candidate[..settled]
@@ -614,9 +619,10 @@ async fn summarise(
             lease_key: req.session_id.clone(),
             provider_options: req.provider_options.clone(),
             // Forced: no verbatim budget and one turn, so context-manager
-            // keeps the last exchange whole and summarises the rest.
+            // keeps the last exchange whole and summarises the rest. With the
+            // live question held back, that is the last one.
             preserve_recent_tokens: req.force.then_some(0),
-            tail_turns: req.force.then_some(1),
+            tail_turns: req.force.then_some(u32::from(live.is_none())),
         })
         .await;
     match response {
@@ -972,19 +978,38 @@ pub fn command_data(
     data
 }
 
+/// A user message that isn't there to carry a function's result.
+fn is_question(message: &AgentMessage) -> bool {
+    matches!(message, AgentMessage::User(user) if !user
+        .content
+        .iter()
+        .any(|block| matches!(block, ContentBlock::FunctionResult { .. })))
+}
+
+/// Where the question opens that the live reply at `settled` answers, when
+/// notices for the model stand beside it. A question alone needs no care.
+fn live_question(candidate: &[(String, AgentMessage)], settled: usize) -> Option<usize> {
+    if !matches!(
+        candidate.get(settled),
+        Some((_, AgentMessage::Assistant(_)))
+    ) {
+        return None;
+    }
+    let beside = candidate[..settled]
+        .iter()
+        .rev()
+        .take_while(|(_, message)| is_question(message))
+        .count();
+    (beside > 1).then(|| settled - beside)
+}
+
 /// Where the last exchange of `settled` opens, as context-manager cuts a
 /// forced tail (one turn, no token budget): the last user message above
 /// index 0 that carries no function results. Several in a row that were answered
 /// together are one (a notice beside a question belongs to it). `None`: one
 /// exchange or none, so even a forced compaction has nothing to summarise.
 fn last_exchange_start(settled: &[(String, AgentMessage)]) -> Option<usize> {
-    let is_question = |index: usize| match &settled[index].1 {
-        AgentMessage::User(user) => !user
-            .content
-            .iter()
-            .any(|block| matches!(block, ContentBlock::FunctionResult { .. })),
-        _ => false,
-    };
+    let is_question = |index: usize| is_question(&settled[index].1);
     let joins = |index: usize| {
         is_question(index - 1)
             && (index + 1..settled.len())
@@ -1321,6 +1346,33 @@ mod tests {
         ]);
         // c3 still waits for its result: the cut must stay before its reply.
         assert_eq!(settled_prefix(&w, Some("t_live")), 3);
+    }
+
+    #[test]
+    fn the_live_question_keeps_its_notices() {
+        let live = |rows: Vec<(&str, AgentMessage)>| {
+            let w = window(rows);
+            live_question(&w, settled_prefix(&w, Some("t_live")))
+        };
+        let user = |text: &str| AgentMessage::user_text(text);
+        let pending = || ("e_t_live_0_assistant", calls(&["c1"]));
+        let asked = vec![
+            ("u1", user("first")),
+            ("a1", reply("one")),
+            ("u2", user("second")),
+            ("n1", user("a note for the model")),
+            ("n2", user("another")),
+            pending(),
+        ];
+        assert_eq!(live(asked.clone()), Some(2));
+        assert_eq!(live(asked[..5].to_vec()), None, "nobody answers yet");
+        let alone = vec![
+            ("u1", user("first")),
+            ("a1", reply("one")),
+            ("u2", user("second")),
+            pending(),
+        ];
+        assert_eq!(live(alone), None);
     }
 
     #[test]

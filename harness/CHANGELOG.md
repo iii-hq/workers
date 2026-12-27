@@ -89,7 +89,8 @@
 ### Fixed
 
 - **`/compact` in a chat with one question leaves it alone**, also when a notice for the model
-  stands beside the question. It summarised the question and kept the notice.
+  stands beside the question. It summarised the question and kept the notice. Beside a running
+  turn, the question it works on stays word for word too.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one
