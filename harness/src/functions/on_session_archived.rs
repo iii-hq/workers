@@ -30,7 +30,8 @@ pub async fn handle_delivered(
     if let Some(event) = delivered_event(delivered)
         && event.metadata.as_ref().is_some_and(is_archived)
     {
-        close_later(deps, &event.session_id, Closing::Archived);
+        let heard_at = crate::types::message::AgentMessage::now_ms();
+        close_later(deps, &event.session_id, Closing::Archived { heard_at });
     }
     Ok(SessionArchivedAck { ok: true })
 }

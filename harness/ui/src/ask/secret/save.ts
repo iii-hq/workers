@@ -72,7 +72,7 @@ export async function saveForOnce(
       return {
         kind: 'saved',
         note: card.triedBefore
-          ? 'Your earlier try had arrived, and that one counts.'
+          ? 'A value had already arrived, from an earlier try or another window. That one counts, not this one.'
           : `Already answered. ${NOT_SAVED}`,
       }
     case 'expired':

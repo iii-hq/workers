@@ -970,6 +970,40 @@ describe('saving for one use', () => {
   })
 })
 
+it('stays "not answered in time" when the save arrives after that', async () => {
+  const at = world()
+  const card = await open(at)
+  await card.type(MARKER)
+  let arrive = () => {}
+  at.on['secrets::once::set'] = (_, next) => new Promise((done) => (arrive = () => done(next())))
+  at.on['harness::ask::list'] = () => new Promise(() => {})
+  at.on['harness::ask::answer'] = () => {
+    throw new WireError('REFUSED')
+  }
+  await card.submit()
+  await wait(10 * 60_000)
+  expect(card.text()).toBe('npm token · not answered in time')
+  await act(async () => arrive())
+  await wait(0)
+  expect(card.text()).toBe('npm token · not answered in time')
+  expect(at.sent('harness::ask::answer')).toHaveLength(1)
+})
+
+it('does not claim an earlier try when another window may have saved', async () => {
+  const at = world()
+  const card = await open(at)
+  await card.type(MARKER)
+  at.on['secrets::once::set'] = () => {
+    throw new WireError('TIMEOUT')
+  }
+  await card.press('Save')
+  expect(card.text()).toContain('It did not arrive. Try again.')
+  delete at.on['secrets::once::set']
+  at.once.set(SECRET.request_id, {})
+  await card.press('Save')
+  expect(card.text()).toContain('from an earlier try or another window. That one counts, not this one.')
+})
+
 describe('two windows', () => {
   it('one answer counts, and the other window says that its text was not saved', async () => {
     const at = world()
