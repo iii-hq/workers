@@ -227,6 +227,48 @@ async fn a_watch_that_started_again_says_its_next_end_to_the_same_observer() {
     }
 }
 
+/// The id of the last event of `w1` in `d`, once it has ended.
+fn end_id(d: &mut Data, because: StoppedBecause) -> String {
+    let before: Vec<String> = d.event_history.keys().cloned().collect();
+    ends::end(d, "w1", because, &NotificationPolicy::actionable());
+    let mut new = d.event_history.keys().filter(|id| !before.contains(id));
+    let id = new.next().expect("an event of its own").clone();
+    assert!(new.next().is_none());
+    id
+}
+
+#[tokio::test]
+async fn the_same_end_has_one_id_whenever_it_is_processed_and_the_next_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _) = watched(dir.path()).await;
+    let mut before: Vec<String> = Vec::new();
+    for because in [
+        StoppedBecause::Expired,
+        StoppedBecause::Unreadable,
+        StoppedBecause::NoProgress,
+    ] {
+        let mut d = s.store().unwrap().read().unwrap();
+        // It stopped before this was stored, and did it again later.
+        let mut again: Data = serde_json::from_value(serde_json::to_value(&d).unwrap()).unwrap();
+        let first = end_id(&mut d, because);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert_eq!(end_id(&mut again, because), first);
+        // It has ended: there is no second last event.
+        let events = d.event_history.len();
+        ends::end(&mut d, "w1", because, &Default::default());
+        assert_eq!(d.event_history.len(), events);
+        // Started again it ends the same way at once, with nothing else changed.
+        let w = d.watches["w1"].clone();
+        let spec = w.spec.clone();
+        again::start_again(&mut d, w, &spec);
+        let second = end_id(&mut d, because);
+        assert!(!before.contains(&first) && !before.contains(&second));
+        assert_ne!(first, second);
+        before.extend([first, second]);
+    }
+    s.iii.shutdown_async().await;
+}
+
 #[tokio::test]
 async fn a_digest_keeps_the_rest_when_the_watch_goes_on() {
     let dir = tempfile::tempdir().unwrap();
