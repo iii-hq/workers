@@ -8,6 +8,7 @@
 //! - [`chat`]: which team is open, and the task that keeps it connected.
 //! - [`view`], [`functions`], [`events`]: what the pages, the app and agents
 //!   see, call and observe.
+//! - [`ui`]: the page in the ADE.
 
 pub mod chat;
 pub mod config;
@@ -18,6 +19,7 @@ pub mod functions;
 pub mod link;
 pub mod session;
 pub mod store;
+pub mod ui;
 pub mod vault;
 pub mod view;
 
@@ -29,6 +31,7 @@ pub const WORKER_NAME: &str = "chat-client";
 pub fn start(chat: &Arc<chat::Chat>) {
     events::register(&chat.iii);
     functions::register(chat);
+    ui::register(&chat.iii);
 }
 
 /// Milliseconds since 1970.

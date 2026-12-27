@@ -1047,6 +1047,7 @@ dependencies = [
  "iii-chat-protocol",
  "iii-chat-server",
  "iii-config-client",
+ "iii-console-ui",
  "iii-function-titles",
  "iii-helpers",
  "iii-sdk",
@@ -1105,6 +1106,18 @@ dependencies = [
 
 [[package]]
 name = "iii-config-client"
+version = "0.1.0"
+dependencies = [
+ "iii-sdk",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "iii-console-ui"
 version = "0.1.0"
 dependencies = [
  "iii-sdk",

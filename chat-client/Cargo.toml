@@ -22,6 +22,8 @@ iii-sdk = "=0.27.0"
 iii-helpers = "=0.27.0"
 iii-chat-protocol = { path = "../crates/chat-protocol" }
 iii-config-client = { path = "../crates/config-client" }
+# The page: its content function and one ade::ui::asset observer per file.
+iii-console-ui = { path = "../crates/console-ui" }
 iii-worker-paths = { path = "../crates/worker-paths" }
 rusqlite = { version = "0.42", features = ["bundled", "fallible_uint"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time"] }
