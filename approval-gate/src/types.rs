@@ -183,16 +183,9 @@ pub struct PendingApprovalRecord {
     /// Where a call to `function_id` without `namespace` runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub implicit_namespace: Option<String>,
-    /// Redacted — safe to forward to notification channels (`needs_human`
-    /// is the agent's own text: the harness masks secrets of a known shape in
-    /// it, the gate redacts nothing).
+    /// Redacted — safe to forward to notification channels.
     #[serde(default)]
     pub arguments_excerpt: Value,
-    /// Why the agent asked for a person to allow this one call, in its own
-    /// words: one line, clipped, empty when it gave none. Absent when it did
-    /// not ask.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub needs_human: Option<String>,
     /// ms epoch
     pub pending_at: i64,
 
@@ -300,10 +293,6 @@ pub struct HookCall {
     pub implicit_namespace: Option<String>,
     #[serde(default)]
     pub arguments: Value,
-    /// The agent asks for a person to allow this one call, and why. Absent
-    /// when it does not, and from an older harness.
-    #[serde(default)]
-    pub needs_human: Option<String>,
 }
 
 /// `result.details.error` on a dispatch failure. New harness versions fill
@@ -691,7 +680,6 @@ mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments_excerpt: json!({ "cmd": "ls" }),
-            needs_human: None,
             pending_at: 100,
             session_title: None,
             session_description: None,
@@ -731,7 +719,6 @@ mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments_excerpt: json!({ "path": "/a/b/x" }),
-            needs_human: None,
             pending_at: 100,
             session_title: None,
             session_description: None,
