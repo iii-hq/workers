@@ -961,7 +961,6 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
         compact: false,
         steer: false,
         effort: false,
-        permissions: false,
         delegation: false,
         side_chats: false,
     };

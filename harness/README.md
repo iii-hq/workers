@@ -2668,33 +2668,36 @@ pre-call hook the harness starts one only when the gate's hold released it.
 Without approval-gate, delegation follows the engine's trust like every
 other agent call: the spawn starts with no approval. Either way, every other
 guard here stands, and the child's permission questions come to the person
-as Chat cards. The task is typed into the agent's terminal as a message: it
-cannot start with a character the terminal reads as a command (`!`, Claude
-Code's shell mode, which runs with no permission question; `/`, `&`, `#`),
-nor hold a control character, which the terminal reads as a key.
+as Chat cards. The task reaches the agent as a message: it cannot start with
+a character an agent there may read as a command (`!`, Claude Code's shell
+mode, which runs with no permission question; `/`, which an ACP agent gets no
+other way than a message; `&`, `#`), nor hold a control character, which a
+terminal reads as a key.
 
-Only a harness that declares both `permissions` (its agent's permission
-questions come to the person as Chat cards) and `delegation` (its worker runs
-a sub-agent's turns with no more permission than the person's own
-conversations: provider-claude-code drops bypass, starts it on its own
-settings and refuses a sub-agent turn on a chat the person started) runs a
-sub-agent: the child's agent works with that harness's own permissions, so
+Only a harness that declares `delegation` runs a sub-agent: its worker runs a
+sub-agent's turns with no more permission than the person's own
+conversations, and the child's permission questions come to the person as Chat
+cards. provider-claude-code drops bypass, starts it on its own settings and
+refuses a sub-agent turn on a chat the person started; acp-client declares it
+for Codex, whose sub-agent starts read-only and asks before it leaves its
+sandbox. The child's agent works with that harness's own permissions, so
 the person must keep deciding what it may do. `delegation` is the worker's
-own opt-in, so an older worker (provider-claude-code 0.7.0 declares
-`permissions` but does not know `parent_session_id`) is never handed one,
-whichever of the two is deployed first. The agent never answers those cards
+own opt-in, so an older worker (provider-claude-code 0.7.0 does not know
+`parent_session_id`) is never handed one, whichever of the two is deployed
+first. `permissions` is not asked for: it promises the functions of the rules
+screen. The agent never answers those cards
 (`harness::ask::answer` stays forbidden), never sends into the child's
 session (`agent_send_unsupported` stands), and never calls the child's turn
 controls. Its one follow-up is a spawn naming the child's `session_id` again,
 which runs a new turn there (queued behind a running one, never steered)
 only when the child is its own: the session's `parent_session_id` names the
 caller and the child has been a sub-agent since its first turn. Its folder
-stays the one it started in. A spawn of this kind is refused,
+stays the one it started in, not the caller's. A spawn of this kind is refused,
 `harness/rejected`, before anything is written, with a `code`:
 
 - `unsupported_by_harness` `{ harness, what: "delegation" }`: the harness
-  does not declare both `delegation` and `permissions` (an ACP agent, an
-  older worker); `what: "thinking_level"`: it has no effort control.
+  does not declare `delegation` (most ACP agents, one not checked yet, an
+  older worker); the message names the ready ones that do; `what: "thinking_level"`: it has no effort control.
 - `delegation_needs_approval` `{ harness }`: approval-gate runs on this
   engine and did not hold it for the person (a gate older than this harness,
   or a hook binding that does not cover the call).
