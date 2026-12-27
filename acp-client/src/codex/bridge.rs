@@ -22,7 +22,7 @@ use super::models::{self, Model};
 use super::modes::Modes;
 use super::peer::{Event, Peer, PeerError};
 use super::picks::Picks;
-use super::server::{self, OLDEST, OpenError};
+use super::server::{self, OpenError};
 use crate::rpc::{Inbound, MAX_FRAME_BYTES, RpcClient};
 
 /// Codex starts a thread's tools with it, and a turn may wait for a slot.
@@ -280,13 +280,13 @@ impl Bridge {
     }
 
     async fn initialize(&mut self) -> Result<Value, Refusal> {
-        let server = server::open(&self.peer).await.map_err(|error| match error {
-            OpenError::TooOld(version) => refusal(
-                NO_VERSION,
-                format!("Codex {version} is too old for its app server here: it takes {OLDEST} or newer."),
-            ),
-            OpenError::Peer(error) => error.into(),
-        })?;
+        let server = server::open(&self.peer)
+            .await
+            .map_err(|error| match error {
+                OpenError::Peer(error) => error.into(),
+                // The adapter runs the turn then.
+                unfit => refusal(NO_VERSION, unfit.to_string()),
+            })?;
         let version = server.version.map(|version| version.to_string());
         Ok(json!({
             "protocolVersion": 2,
@@ -1342,6 +1342,13 @@ mod tests {
         let why = refused.unwrap_err().to_string();
         assert!(why.contains("0.100.0") && why.contains("0.156.0"), "{why}");
         // So the turn goes through the adapter instead.
+        assert!(lab.rpc.refused_v2());
+
+        let mut lab = Lab::new();
+        let hello = wire::initialize_params(Wire::V2);
+        let nameless = [("initialize", json!({}))];
+        let (refused, _) = lab.ask("initialize", hello, &nameless).await;
+        assert!(refused.unwrap_err().to_string().contains("userAgent"));
         assert!(lab.rpc.refused_v2());
     }
 
