@@ -80,9 +80,14 @@ const NOBODY_WAITED: &str = "Claude Code no longer waited for this answer, so it
 
 /// [`NOBODY_WAITED`]; with what the person answered a question, to send as a
 /// message. Not for a permission: "Allow once" says nothing without its call.
+/// Nor with Claude Code's sign-in words in it, for which a notice says nothing
+/// else (`notice_about`).
 fn nobody_waited(question: &str, answer: Option<&str>) -> String {
     match answer.map(str::trim).filter(|text| !text.is_empty()) {
-        Some(text) if question.starts_with("cc_q_") => {
+        Some(text)
+            if question.starts_with("cc_q_")
+                && !crate::cli::accounts::says_claude_codes_sign_in(text) =>
+        {
             format!("{NOBODY_WAITED} You can also send your answer as a message:\n{text}")
         }
         _ => NOBODY_WAITED.to_string(),
@@ -2269,6 +2274,8 @@ mod tests {
         assert!(said[0].ends_with("as a message:\nColor: Blue"), "{said:?}");
         w.on_answer(answer("cc_p_gone", false)).await;
         assert_eq!(tests_support::notices(&w)[1..], [NOBODY_WAITED]);
+        let sign_in = nobody_waited("cc_q_gone", Some("Next: Please run /login"));
+        assert_eq!(sign_in, NOBODY_WAITED);
         assert_eq!(w.with("c1", |s| s.early_answers.len()), Some(0));
         for told in [answer("cc_q_gone", true), answer("cc_trust_x", false)] {
             assert_eq!(w.on_answer(told).await["delivered"], false);
