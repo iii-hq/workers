@@ -33,8 +33,8 @@ pub struct Builtin {
     pub account_family: Option<&'static str>,
     /// Set for the agent whatever else is on, as its registry entry says.
     pub env: &'static [(&'static str, &'static str)],
-    /// Other programs have the command's name too: the row shows only once
-    /// the program answered as an ACP agent.
+    /// Other programs have the command's name too (`fx` is also a JSON
+    /// viewer): the row shows only once the program answered as an ACP agent.
     pub shared_name: bool,
 }
 
@@ -202,7 +202,7 @@ pub fn command_line(entry: &AgentEntry) -> String {
 }
 
 /// The agent CLIs the worker knows, in the README's order: three verified
-/// live, the others from the ACP registry.
+/// live, the others from the ACP registry, and fx from its own site.
 pub const BUILTINS: &[Builtin] = &[
     row("antigravity", "Antigravity", "agy", &["acp"]),
     row("omp", "omp", "omp", &["acp"]),
@@ -240,6 +240,7 @@ pub const BUILTINS: &[Builtin] = &[
         "droid",
         &["exec", "--output-format", "acp-daemon"],
     ),
+    shared("fx", "fx", "fx", &["acp"]),
     row("gemini", "Gemini CLI", "gemini", &["--acp"]),
     row("glm-acp", "GLM ACP Agent", "glm-acp-agent", &[]),
     row("goose", "goose", "goose", &["acp"]),
@@ -715,7 +716,7 @@ mod tests {
 
     #[test]
     fn the_table_is_the_designs() {
-        assert_eq!(BUILTINS.len(), 33);
+        assert_eq!(BUILTINS.len(), 34);
         let spot = [
             ("antigravity", "Antigravity", "agy", &["acp"][..]),
             ("codex", "Codex", "codex-acp", &[][..]),
@@ -754,10 +755,10 @@ mod tests {
                 }
             );
         }
-        // A name a person may have another program under.
+        // Names a person may have another program under.
         let shared = BUILTINS.iter().filter(|r| r.shared_name);
         let shared: Vec<_> = shared.map(|r| r.key).collect();
-        assert_eq!(shared, ["muse"]);
+        assert_eq!(shared, ["fx", "muse"]);
         // Only Codex's accounts are held by a worker (harness-hub W8).
         let on_accounts: Vec<_> = BUILTINS
             .iter()
@@ -808,7 +809,7 @@ mod tests {
         assert!(CODEX_III_CLI_ENV[0].1.contains(r#""III_URL":"{III_URL}""#));
         assert_eq!(with_env[0].key, "codex");
         assert_eq!(BUILTINS[0].key, "antigravity");
-        assert_eq!(BUILTINS[32].key, "vibe");
+        assert_eq!(BUILTINS[33].key, "vibe");
         // Claude Code is the `claude-code` Chat harness of provider-claude-code, not a built-in.
         assert!(BUILTINS.iter().all(|r| r.key != "claude"));
     }
@@ -843,6 +844,8 @@ mod tests {
                 }
                 let source = if ["antigravity", "omp", "opencode"].contains(&r.key) {
                     "Verified live"
+                } else if r.key == "fx" {
+                    "[fx.sh](https://fx.sh)"
                 } else {
                     "ACP registry"
                 };

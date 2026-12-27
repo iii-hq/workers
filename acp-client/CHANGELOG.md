@@ -74,6 +74,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   hands on `model_options` or `reasoning_effort`. At `persistent` Codex goes on
   by itself for hours and may sleep up to 12 of them without a word, so a turn
   there is not stopped for its silence before that.
+- **fx is found when it is installed,** as `fx acp`. Its chats show its models,
+  and the service they come from as an option of its own.
 - **Muse Code is found when it is installed.** The worker starts it as
   `muse acp`, with `MUSE_EXPERIMENTAL_ACP=on`, as the ACP registry says.
   Other programs are called `muse` too, so it shows only once the program has

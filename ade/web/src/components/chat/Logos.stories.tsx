@@ -65,6 +65,7 @@ export const HARNESSES: readonly HarnessEntry[] = [
   harness('acp-dimcode', 'DimCode'),
   harness('acp-dirac', 'Dirac'),
   harness('acp-droid', 'Factory Droid'),
+  harness('acp-fx', 'fx'),
   harness('acp-gemini', 'Gemini CLI'),
   harness('acp-glm-acp', 'GLM ACP Agent'),
   harness('acp-goose', 'goose'),
