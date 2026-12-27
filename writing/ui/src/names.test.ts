@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { Kind, Live } from './live'
-import { allKinds, automaticLabel, orderLabel } from './names'
+import { allKinds, automaticLabel, kindLabel, kindNote, orderLabel } from './names'
 
 const models = [{ id: 'openai::gpt-6-luna', label: 'GPT-6 Luna' }]
 const live = (change: Partial<Live>): Live => ({
@@ -40,4 +40,17 @@ it('lists titles first, and kinds that only have settings as stopped', () => {
     ['commit', true],
     ['email', false],
   ])
+})
+
+// Prevents: two rows for titles that nobody can tell apart.
+it('says what each kind is for', () => {
+  const kind = (id: string, label: string): Kind => ({ id, label, worker: 'ide', running: true, defaults: null })
+  const kinds = [kind('title', 'Title'), kind('chat', 'Chat title'), kind('commit', 'Commit message')]
+  expect(kinds.map((one) => [kindLabel(one), kindNote(one)])).toEqual([
+    ['All titles', 'Chat titles follow these settings too, where theirs are empty.'],
+    ['Chat titles', 'What your chats are called.'],
+    ['Commit message', 'Used by the ide worker.'],
+  ])
+  const stopped = { ...kinds[2], running: false }
+  expect(kindNote(stopped)).toBe('Its worker is stopped. Your settings are kept.')
 })

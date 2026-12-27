@@ -1,14 +1,9 @@
 import { Input, SettingsField, SettingsList } from '@iii-dev/console-ui'
 import { type Draft, Fold, ModelFields, TextField } from './fields'
 import type { Kind } from './live'
+import { kindLabel, kindNote } from './names'
 import { CHAT, isChanged, kindPath, kindText, putInstructions, sameAs, TITLE, textWhenEmpty } from './rules'
 import { errorAt, type Path, putNumber, textAt } from './value'
-
-function noteOf(kind: Kind) {
-  if (kind.running) return `Comes from ${kind.worker}`
-  const why = kind.refused ? `Its worker describes it wrongly: ${kind.refused}.` : 'Its worker is stopped.'
-  return `${why} Your settings are kept.`
-}
 
 /** One kind of text, in general (`base` is empty) or in one project. */
 export function KindCard({ kind, base, linked, ...draft }: Draft & { kind: Kind; base: Path; linked?: string }) {
@@ -18,8 +13,8 @@ export function KindCard({ kind, base, linked, ...draft }: Draft & { kind: Kind;
   const old = kind.id === TITLE && base.length === 0 ? 'title_instructions' : undefined
   return (
     <Fold
-      title={kind.label}
-      note={noteOf(kind)}
+      title={kindLabel(kind)}
+      note={kindNote(kind)}
       changed={isChanged(value, base, kind.id)}
       wrong={errorAt(draft.errors, path) !== undefined}
       link={old ? { field: old, asked: linked === old } : undefined}

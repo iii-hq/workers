@@ -179,7 +179,7 @@ it('names the automatic model and goes back to it without a trace', async () => 
 it('opens a kind with what its worker brings, and clears both title instructions at once', async () => {
   const { page, click, type, saved } = await show({ title_instructions: 'In English' })
   expect(page.textContent).not.toContain('Your instructions')
-  await click('Title')
+  await click('All titles')
   const field = 'kinds.title.instructions'
   expect(page.querySelector<HTMLTextAreaElement>(`[id="${field}"]`)?.value).toBe('In English')
   await type(field, '')
@@ -251,7 +251,7 @@ it('changes the order, and goes back to the standard one', async () => {
 
 it('opens the field a link asks for', async () => {
   const { page } = await show({}, ANSWERS, { focusField: ['title_instructions'] })
-  expect(document.activeElement?.textContent).toContain('Title')
+  expect(document.activeElement?.textContent).toContain('All titles')
   expect(page.querySelector('[id="kinds.title.instructions"]')).not.toBeNull()
 })
 

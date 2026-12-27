@@ -23,6 +23,21 @@ export function orderLabel(entry: string, models: readonly ModelOption[]): strin
   return `${models.find((option) => option.id === entry)?.label ?? model}, from ${provider}`
 }
 
+/** Both kinds of title are this worker's own, so the page says what sets them apart. */
+const TITLES: Record<string, { label: string; note: string }> = {
+  [TITLE]: { label: 'All titles', note: 'Chat titles follow these settings too, where theirs are empty.' },
+  [CHAT]: { label: 'Chat titles', note: 'What your chats are called.' },
+}
+
+export const kindLabel = (kind: Kind) => TITLES[kind.id]?.label ?? kind.label
+
+/** What a kind's texts are for, or why there are none now. */
+export function kindNote(kind: Kind): string {
+  if (kind.running) return TITLES[kind.id]?.note ?? `Used by the ${kind.worker} worker.`
+  const why = kind.refused ? `Its worker describes it wrongly: ${kind.refused}.` : 'Its worker is stopped.'
+  return `${why} Your settings are kept.`
+}
+
 const FIRST = [TITLE, CHAT]
 
 /** The worker's list and every kind that only has settings, the built-in ones first. */
