@@ -406,6 +406,12 @@
       "at": "/body",
       "put": { "markup": "adf", "value": "{\"type\":\"doc\",\"version\":1,\"content\":[]}" }
     },
+    {
+      "name": "a text in a markup that no page knows, which it shows as plain text",
+      "in": "read",
+      "at": "/body",
+      "put": { "markup": "wiki", "value": "h2. The stock check" }
+    },
     { "name": "no text at all", "in": "read", "at": "/body", "put": { "markup": "markdown", "value": "" } },
     {
       "name": "a tie that says less",

@@ -111,7 +111,8 @@ Request: `{ id, account?, before?, fresh? }`
 Answer: `{ item, body, talk, earlier?, checks?, approvals?, reviewers?, ties?, can, unread, more?, milestone?, problems, read_at, late?, refresh_after_ms }`
 
 - `body` is `{ markup, value, base_url?, uploads_url?, cut? }`. Say what markup it
-  is and convert nothing. `cut` is true when this is only the start of a very long
+  is and convert nothing: `markdown` (GitHub, GitLab), or `adf` (Jira, the
+  document as JSON text). A page shows any other as plain text. `cut` is true when this is only the start of a very long
   text. `uploads_url` is what a link that begins with `/uploads/` is put behind.
 - An entry of the `kind` `commit` has the whole id in `sha`.
 - `talk` is the conversation, the oldest first and the newest page of it.

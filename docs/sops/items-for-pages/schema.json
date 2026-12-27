@@ -193,7 +193,11 @@
       "type": "object",
       "required": ["markup", "value"],
       "properties": {
-        "markup": { "$ref": "#/definitions/text" },
+        "markup": {
+          "description": "`markdown` (GitHub, GitLab) or `adf` (Jira, the document as JSON text). A page shows any other as plain text.",
+          "type": "string",
+          "minLength": 1
+        },
         "value": { "type": "string" },
         "base_url": { "$ref": "#/definitions/text" },
         "uploads_url": { "$ref": "#/definitions/text" },
