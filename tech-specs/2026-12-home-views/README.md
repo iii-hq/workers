@@ -169,10 +169,10 @@ by hand (H13 is for those).
   anything is written. A stored board that can't be read all the same (not one of a newer worker: that is left alone) is
   copied to the key `unreadable` of `home_board`, logged, and made again: by a worker that has it in memory, of that;
   else each view as the newest record that changed it left it, and one no record has as the broken board has it. Its
-  `rev` is above any seen, in memory, in the broken board and in the records, so that devices ask for it. Not the newest
-  record with a whole board, as a record has only the views it changed. A record that no board named is left out: the
-  names of the changes tell, or the board's `rev` when only that can be read. With neither, a change that was refused
-  last may come back.
+  `rev` is above any seen, in memory, in the broken board and in the records, and not under the time in milliseconds, as
+  a board made again leaves no record: so devices ask for it. Not the newest record with a whole board, as a record has
+  only the views it changed. A record that no board named is left out: the names of the changes tell, or the board's
+  `rev` when only that can be read. With neither, a change that was refused last may come back.
 - **H18 Undo.** Without an id: the last change of whoever asks (H32) that is not an undo, not undone, and not the
   worker's own housekeeping (an import, a temporary view whose time came). An undo is a change like any other, so
   undoing it does the change again. A second undo of the same change answers the first. A temporary view comes back with

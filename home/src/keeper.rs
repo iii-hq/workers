@@ -241,11 +241,12 @@ impl Stored {
             view.map(|view| (*view).clone())
         });
         // Devices have the revision there was, and ask for the board at one
-        // they did not hear of.
+        // they did not hear of. Making it again leaves no record, but revisions
+        // begin at the time and go up by one, so the time is above that too.
         let rev = rev
             .unwrap_or_default()
-            .max(last.map_or(0, |last| last.changed.rev));
-        let rev = if rev == 0 { now_ms() } else { rev };
+            .max(last.map_or(0, |last| last.changed.rev))
+            .max(now_ms());
         let next = last.map_or(0, |last| last.n.saturating_add(1));
         Self {
             board: Board {
@@ -631,9 +632,11 @@ impl Keeper {
     ) -> Result<(Value, Stored), Unavailable> {
         let seen = Stored::of_changes(broken, self.records.changes().await?);
         let stored = match ours {
-            // Another worker may have written since: devices have its revision.
+            // Another worker may have written since: devices have its revision,
+            // and its records are there.
             Some(mut ours) => {
                 ours.board.rev = seen.board.rev.max(ours.board.rev.saturating_add(1));
+                ours.next = ours.next.max(seen.next);
                 ours
             }
             None => seen,
