@@ -21,6 +21,8 @@ export interface TerminalView {
   setFontSize(size: number): void
 }
 
+const TEXT_FIELD = 'input, textarea, [contenteditable="true"]'
+
 /** How long loading a terminal may take before its opening is forgotten. */
 const OPENING_MS = 10_000
 let openedAt = Number.NEGATIVE_INFINITY
@@ -44,7 +46,13 @@ export function mayTakeFocus(container: Element, asked: Element | null = null): 
   const focused = document.activeElement
   if (focused && focused !== document.body && focused.contains(container)) return true
   if (Date.now() - openedAt > OPENING_MS) return false
-  return !focused || focused === asked || !focused.matches('input, textarea, [contenteditable="true"]')
+  return !focused || focused === asked || !focused.matches(TEXT_FIELD)
+}
+
+/** Whether somebody is writing in a field outside `page`, such as the message box. */
+export function writingOutside(page: Element | null): boolean {
+  const focused = document.activeElement
+  return !!focused && focused.matches(TEXT_FIELD) && page?.contains(focused) !== true
 }
 
 type SharedTerminalComponent = ComponentType<SharedTerminalProps>

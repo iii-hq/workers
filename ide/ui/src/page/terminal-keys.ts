@@ -29,7 +29,7 @@ const KEY_CODES: Record<string, string> = {
  * to ask.
  */
 export function isTerminalPageKey(
-  event: Pick<KeyboardEvent, 'code' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>,
+  event: Pick<KeyboardEvent, 'key' | 'code' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>,
   mac = /mac|iphone|ipad/i.test(navigator.platform),
 ): boolean {
   return TERMINAL_PAGE_SHORTCUTS.flatMap((shortcut) =>
@@ -39,7 +39,9 @@ export function isTerminalPageKey(
     const key = names.pop() ?? ''
     const has = (name: string) => names.includes(name)
     return (
-      event.code === (KEY_CODES[key] ?? `Key${key}`) &&
+      // A letter by what it types, so that another layout keeps its own; by its
+      // place where it types none (⌥ on a Mac, a Cyrillic layout).
+      (/^[a-z]$/i.test(event.key) ? event.key.toUpperCase() === key : event.code === (KEY_CODES[key] ?? `Key${key}`)) &&
       event.metaKey === (has('Mod') && mac) &&
       event.ctrlKey === (has('Ctrl') || (has('Mod') && !mac)) &&
       event.altKey === has('Alt') &&

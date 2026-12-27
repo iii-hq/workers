@@ -76,6 +76,7 @@ describe('the terminal keys', () => {
     const press = (code: string, held = '', mac = false) =>
       isTerminalPageKey(
         {
+          key: code.replace('Key', '').toLowerCase(),
           code,
           metaKey: held.includes('meta'),
           ctrlKey: held.includes('ctrl'),
@@ -90,6 +91,10 @@ describe('the terminal keys', () => {
     expect(press('BracketLeft', 'ctrl alt')).toBe(true)
     expect(press('KeyD', 'meta', true)).toBe(true)
     expect(press('KeyJ', 'meta', true)).toBe(true)
+    // Dvorak types a Q where X is.
+    const held = { metaKey: false, ctrlKey: false, altKey: true, shiftKey: true }
+    expect(isTerminalPageKey({ key: 'Q', code: 'KeyX', ...held }, false)).toBe(false)
+    expect(isTerminalPageKey({ key: 'X', code: 'KeyB', ...held }, false)).toBe(true)
     for (const [code, held] of [
       ['KeyD', 'ctrl'],
       ['KeyC', 'ctrl'],

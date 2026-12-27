@@ -14,10 +14,11 @@ import { TERMINAL_KEYS } from './terminal-keys'
 import {
   loadTerminalLayout,
   reduceTerminalWorkspace,
+  savedTerminalFolder,
   saveTerminalLayout,
   terminalPageKeys,
 } from './terminal-layout'
-import { loadRecoverableTerminalLeases } from './terminal-leases'
+import { loadRecoverableTerminalLeases, removeRecoverableTerminalLease } from './terminal-leases'
 import type { TerminalOutputRouter } from './terminal-output-router'
 import { useTerminalFolder, useTerminalPlace } from './terminal-page-state'
 import type { TerminalConnectionCoordinator } from './terminal-session-state'
@@ -47,14 +48,19 @@ export function TerminalPage(props: TerminalPageProps) {
 
 function ChatTerminalPage(props: TerminalPageProps & { owner: string }) {
   const { host, router, conversationId, workingDir, panelContext, owner } = props
-  const [picked, setPicked] = useState<string | null>(null)
+  const keys = terminalPageKeys(owner)
+  // One picked earlier, for a chat that could not take it over.
+  const [picked, setPicked] = useState(() => savedTerminalFolder(terminalStore(), keys.layout))
   const folder = workingDir ?? picked
   const { path, error, retry } = useTerminalFolder(host, folder)
-  const { place, showHere } = useTerminalPlace({
+  const { place, movable, showHere } = useTerminalPlace({
     host,
     router,
     chat: conversationId ?? null,
-    opened: panelContext !== undefined,
+    // On a page every chat shares the last event may be another chat's. An older
+    // console doesn't say whose it is.
+    opened: panelContext !== undefined && (panelContext.conversationId ?? conversationId) === conversationId,
+    held: () => new Set(savedLeases(keys.leases).map((lease) => lease.sessionId)),
   })
   // A folder that is gone takes no terminal with it: those that run are shown.
   const root = path ?? (error === null ? null : folder)
@@ -68,7 +74,16 @@ function ChatTerminalPage(props: TerminalPageProps & { owner: string }) {
         onClose={props.onRequestClose}
       />
       {place === 'elsewhere' || place === 'none' ? (
-        <Waiting place={place} owner={owner} onShowHere={showHere} />
+        <Waiting
+          place={place}
+          movable={movable}
+          onShowHere={() => {
+            // Terminals that can't be moved stay where they are; what is left of
+            // them in this browser would only come up as a dead pane.
+            if (place === 'elsewhere' && !movable) forgetTerminals(keys)
+            showHere()
+          }}
+        />
       ) : place === 'asking' ? null : folder === null ? (
         <div className="shui-terminal-notice">
           <p>This chat has no folder yet. The terminal opens in the one you pick.</p>
@@ -90,7 +105,11 @@ function ChatTerminalPage(props: TerminalPageProps & { owner: string }) {
         <>
           {error !== null ? (
             <div className="shui-terminal-folder-gone" role="alert">
-              <span>New terminals can't open in this folder: {error}</span>
+              <span>
+                {path === null
+                  ? `New terminals can't open in this folder: ${error}`
+                  : `${folder} can't be opened, so new terminals start in ${path}: ${error}`}
+              </span>
               <Button size="sm" variant="secondary" onClick={retry}>
                 Try again
               </Button>
@@ -106,30 +125,39 @@ function ChatTerminalPage(props: TerminalPageProps & { owner: string }) {
 /** This window did not open the terminal, and would take it from another one. */
 function Waiting({
   place,
-  owner,
+  movable,
   onShowHere,
 }: {
   place: 'elsewhere' | 'none'
-  owner: string
+  movable: boolean
   onShowHere: () => void
 }) {
-  // This browser holds the terminals' keys only if one of its windows has them:
-  // those on another device can't be taken over from here.
-  const canMove = loadRecoverableTerminalLeases(terminalStore(), terminalPageKeys(owner).leases).length > 0
   return (
     <div className="shui-terminal-notice">
       <p>
-        {place === 'none'
-          ? 'No terminal is running in this chat.'
-          : canMove
-            ? "This chat's terminal is open in another window."
-            : "This chat's terminal is open on another device."}
+        {place === 'none' ? 'No terminal is running in this chat.' : "This chat's terminal is open somewhere else."}
       </p>
-      <Button variant="secondary" onClick={onShowHere}>
-        {place === 'elsewhere' && canMove ? 'Show it here' : 'New terminal'}
+      <Button variant="secondary" onClick={onShowHere} data-autofocus="">
+        {movable ? 'Show it here' : 'New terminal'}
       </Button>
     </div>
   )
+}
+
+function savedLeases(storageKey: string) {
+  return loadRecoverableTerminalLeases(terminalStore(), storageKey)
+}
+
+function forgetTerminals(keys: ReturnType<typeof terminalPageKeys>): void {
+  const store = terminalStore()
+  try {
+    for (const { paneId, reconnectToken } of savedLeases(keys.leases)) {
+      removeRecoverableTerminalLease(store, keys.leases, paneId, reconnectToken)
+    }
+    store?.removeItem(keys.layout)
+  } catch {
+    // They stay, and their panes say that they are open elsewhere.
+  }
 }
 
 function terminalStore(): Storage | null {

@@ -44,8 +44,10 @@ vi.mock('@/components/chat/ChatPanel', async () => {
 vi.mock('@/components/chat/decision/DecisionSideChat', () => ({}))
 vi.mock('@/components/PaletteHost', () => ({}))
 vi.mock('@/components/workspace/WorkspaceHeader', () => ({}))
+// As the real strip does, a tab carries its page's id.
 vi.mock('@/components/workspace/PaneTabStrip', () => ({
-  PaneTabStrip: () => null,
+  PaneTabStrip: ({ tabs }: { tabs: readonly { id: string }[] }) =>
+    tabs.map(({ id }) => <div key={id} role="tab" data-pane-tab-id={id} />),
 }))
 vi.mock('@/components/workspace/pane-controls', () => ({
   PanelDragHandle: () => null,
@@ -76,7 +78,7 @@ function Panes() {
       onMobilePanelIndexChange={setIndex}
       onPaneInteraction={vi.fn()}
       onRequestClosePanes={(_tab, _ids, close) => close()}
-      onRequestClosePaneTab={vi.fn()}
+      onRequestClosePaneTab={(_tab, _id, close) => close()}
     />
   )
 }
@@ -198,4 +200,25 @@ it("a chat's button opens its page beside it, closes it, and gives the keyboard 
   )
   expect(panels()).toEqual({})
   off()
+})
+
+it('a page closed from inside its pane tab gives the keyboard back to the chat', async () => {
+  await render(false)
+  await run(() => workspace.activateTab('home'))
+  await run(() =>
+    commandsRef.current?.openScreen('ext:browser', { forChat: 'a' }),
+  )
+  await run(() => commandsRef.current?.openScreen('ext:ide', { forChat: 'a' }))
+  expect(document.querySelectorAll('[role="tab"]')).toHaveLength(2)
+  const shown = document
+    .querySelector('[data-workspace-panel="1"]')
+    ?.querySelector('[data-pane-tab-shown]')
+  const inside = shown?.appendChild(document.createElement('button'))
+  inside?.focus()
+  expect(document.activeElement).toBe(inside)
+  await run(() => chatPane.actions?.togglePage('ext:ide'))
+  expect(workspace.activeTab.screens).toEqual(['chat', 'ext:browser'])
+  expect(document.activeElement).toBe(
+    document.querySelector('[data-workspace-panel="0"]'),
+  )
 })

@@ -64,7 +64,7 @@ import {
   createTerminalConnectionCoordinator,
   type TerminalConnectionCoordinator,
 } from './terminal-session-state'
-import { terminalOpenedByHand } from './terminal-view'
+import { terminalOpenedByHand, writingOutside } from './terminal-view'
 
 export interface TerminalWorkspaceProps {
   state: TerminalWorkspaceState
@@ -718,6 +718,7 @@ export const TerminalWorkspace = forwardRef<
 
   // Mounting a terminal used to focus it. Panes now stay mounted while the
   // panel is hidden, so showing it hands the keyboard to the focused pane.
+  const workspaceRef = useRef<HTMLDivElement>(null)
   const shownBefore = useRef(false)
   useEffect(() => {
     if (hidden) return
@@ -728,6 +729,8 @@ export const TerminalWorkspace = forwardRef<
       return
     }
     const frame = window.requestAnimationFrame(() => {
+      // Another window may have brought it to the front: the layout is shared.
+      if (writingOutside(workspaceRef.current?.closest('[data-iii-ui]') ?? null)) return
       const paneId = focusedPaneIdRef.current
       if (paneId) sessionsRef.current.get(paneId)?.focus()
     })
@@ -761,7 +764,6 @@ export const TerminalWorkspace = forwardRef<
       if (paneId) sessionsRef.current.get(paneId)?.focus()
     })
   }
-  const workspaceRef = useRef<HTMLDivElement>(null)
   useTerminalCommands(
     commands,
     {

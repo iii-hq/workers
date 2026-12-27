@@ -1,7 +1,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { useCallback, useEffect, useState } from 'react'
-import { listTerminals, terminalsOfChat, terminalUi } from './chat-terminals'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { canComeBack, listTerminals, type TerminalSummary, terminalsOfChat, terminalUi } from './chat-terminals'
 import { workspaceValidate } from './coder'
 import type { TerminalOutputRouter } from './terminal-output-router'
 import { terminalOpenedByHand } from './terminal-view'
@@ -10,21 +10,73 @@ import { terminalOpenedByHand } from './terminal-view'
  * Whether this window shows the chat's terminals.
  *
  * - `here`: it does.
- * - `elsewhere`: another window or device has them on screen.
+ * - `elsewhere`: they are on screen somewhere else. `movable` when this browser
+ *   holds the key to them, so that they can be shown here instead.
  * - `none`: nothing runs in this chat, and nobody in this window asked for it.
  * - `asking`: the worker has not answered yet.
  */
-export type TerminalPlace = 'here' | 'elsewhere' | 'none' | 'asking'
+export interface TerminalPlace {
+  place: 'here' | 'elsewhere' | 'none' | 'asking'
+  movable: boolean
+}
 
-const windowKey = (chat: string) => `iii::shell-ui::terminal-window::${chat}`
+const HERE: TerminalPlace = { place: 'here', movable: false }
+const NONE: TerminalPlace = { place: 'none', movable: false }
+const LOOK_AGAIN_MS = 5_000
 
-/** This window's own storage: it outlives a reload, and no other window has it. */
-function windowStorage(): Storage | null {
+/** What the chat's terminals (`running`) mean for a window that did not open
+    them; `held` are the sessions this browser kept a lease for. */
+export function terminalPlaceOf(running: readonly TerminalSummary[], held: ReadonlySet<string>): TerminalPlace {
+  const shown = running.filter((terminal) => !canComeBack(terminal))
+  if (shown.some(({ session_id }) => held.has(session_id))) return { place: 'elsewhere', movable: true }
+  if (shown.length < running.length) return HERE
+  return shown.length > 0 ? { place: 'elsewhere', movable: false } : NONE
+}
+
+/* Which window shows a chat's terminals is written down for the whole browser,
+   and a window knows itself over a reload by an id of its own. So a window that
+   gave them up asks after a reload like any other. (A duplicated browser tab
+   starts with a copy of the id, and counts as the same window.) */
+const WINDOW_ID = 'iii::shell-ui::window-id'
+const showsKey = (chat: string) => `iii::shell-ui::terminal-window::${chat}`
+let unsavedWindowId: string | null = null
+
+function windowId(): string {
   try {
-    return window.sessionStorage
+    const known = window.sessionStorage.getItem(WINDOW_ID)
+    if (known) return known
+    const id = crypto.randomUUID()
+    window.sessionStorage.setItem(WINDOW_ID, id)
+    return id
   } catch {
-    return null
+    unsavedWindowId ??= crypto.randomUUID()
+    return unsavedWindowId
   }
+}
+
+function shownByThisWindow(chat: string): boolean {
+  try {
+    return window.localStorage.getItem(showsKey(chat)) === windowId()
+  } catch {
+    return false
+  }
+}
+
+function noteShown(chat: string): () => void {
+  try {
+    window.localStorage.setItem(showsKey(chat), windowId())
+  } catch {
+    // Full or blocked: after a reload this window asks like any other.
+  }
+  return () => {
+    if (shownByThisWindow(chat)) window.localStorage.removeItem(showsKey(chat))
+  }
+}
+
+/** Somebody is in this window and has just pressed something: the page is on
+    screen because they chose it (a menu, the palette), not by the shared layout. */
+function justChosenHere(): boolean {
+  return document.hasFocus() && navigator.userActivation?.isActive === true
 }
 
 /**
@@ -39,51 +91,73 @@ export function useTerminalPlace(options: {
   router: TerminalOutputRouter
   chat: string | null
   opened: boolean
-}): { place: TerminalPlace; showHere: () => void } {
+  /** Sessions this browser holds a lease for. */
+  held: () => ReadonlySet<string>
+}): TerminalPlace & { showHere: () => void } {
   const { host, router, chat, opened } = options
-  const [place, setPlace] = useState<TerminalPlace>(() =>
-    chat === null || opened || windowStorage()?.getItem(windowKey(chat)) ? 'here' : 'asking',
+  const [chosen] = useState(justChosenHere)
+  const [state, setState] = useState<TerminalPlace>(() =>
+    chat === null || opened || shownByThisWindow(chat) ? HERE : { place: 'asking', movable: false },
   )
-  const showHere = useCallback(() => {
-    terminalOpenedByHand()
-    setPlace('here')
-  }, [])
+  const { place } = state
+  const heldRef = useRef(options.held)
+  heldRef.current = options.held
+  const look = useCallback(async () => {
+    const running = terminalsOfChat(await listTerminals(host), chat ?? '', terminalUi(router.outputFunctionId))
+    return terminalPlaceOf(running, heldRef.current())
+  }, [chat, host, router])
+
   useEffect(() => {
-    if (opened) setPlace('here')
+    if (opened) setState(HERE)
   }, [opened])
 
   useEffect(() => {
-    if (chat === null || place !== 'here') return
-    const store = windowStorage()
-    try {
-      store?.setItem(windowKey(chat), '1')
-    } catch {
-      // Full or blocked: after a reload this window asks like any other.
-    }
-    // Not on a reload, which runs no cleanup: exactly the case it is kept for.
-    return () => store?.removeItem(windowKey(chat))
+    // Not undone by a reload, which runs no cleanup: what it is kept for.
+    if (chat !== null && place === 'here') return noteShown(chat)
   }, [chat, place])
 
   useEffect(() => {
-    if (chat === null || place !== 'asking') return
+    if (place === 'here') return
     let cancelled = false
-    listTerminals(host).then(
-      (sessions) => {
-        if (cancelled) return
-        const running = terminalsOfChat(sessions, chat, terminalUi(router.outputFunctionId))
-        if (running.length === 0) setPlace('none')
-        else setPlace(running.some(({ status }) => status === 'attached') ? 'elsewhere' : 'here')
-      },
-      () => {
-        if (!cancelled) setPlace('none')
-      },
-    )
+    const settle = (next: TerminalPlace) => {
+      if (cancelled) return
+      setState((last) => (last.place === next.place && last.movable === next.movable ? last : next))
+    }
+    if (place === 'asking') {
+      look().then(
+        (found) => settle(found.place === 'none' && chosen ? HERE : found),
+        () => settle(NONE),
+      )
+      return () => {
+        cancelled = true
+      }
+    }
+    // The other window's shell may only be starting. What is on no screen now is
+    // not taken unasked: a window that reloads lets go of it for a moment.
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return
+      look().then(
+        (found) => settle(found.place === 'here' ? { place: 'elsewhere', movable: true } : found),
+        () => undefined,
+      )
+    }, LOOK_AGAIN_MS)
     return () => {
       cancelled = true
+      window.clearInterval(timer)
     }
-  }, [chat, host, place, router])
+  }, [chosen, look, place])
 
-  return { place, showHere }
+  const showHere = useCallback(() => {
+    const move = () => {
+      terminalOpenedByHand()
+      setState(HERE)
+    }
+    if (place !== 'none') return move()
+    // Somebody else may have opened one since: ask before taking that.
+    look().then((found) => (found.place === 'elsewhere' ? setState(found) : move()), move)
+  }, [look, place])
+
+  return { ...state, showHere }
 }
 
 /**

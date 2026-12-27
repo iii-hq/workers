@@ -1683,7 +1683,10 @@ export function WorkspacePanes({
   const closePaneTabOf = (paneId: string, paneTabId: string) => {
     // The keyboard was in the tab that goes: back to the chat it belongs to.
     const inTab = containerRef.current
-      ?.querySelector(`[data-pane-tab-id="${CSS.escape(paneTabId)}"]`)
+      // The page, not its tab in the strip, which carries the same id.
+      ?.querySelector(
+        `[data-pane-tab-id="${CSS.escape(paneTabId)}"]:not([role="tab"])`,
+      )
       ?.contains(document.activeElement)
     const chatColumn = inTab ? chatColumnOf(activeTab, paneId) : -1
     workspace.closePaneTab(activeTab.id, paneId, paneTabId)

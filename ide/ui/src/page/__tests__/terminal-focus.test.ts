@@ -69,4 +69,15 @@ describe('a terminal that comes on screen', () => {
     page(body)
     expect(mayTakeFocus(terminal)).toBe(false)
   })
+
+  it('that another window brought to the front leaves the message box alone', async () => {
+    const { writingOutside } = await import('../terminal-view')
+    const box = element({ field: true })
+    page(box)
+    expect(writingOutside(element())).toBe(true)
+    // The editor of the same page, or the tab somebody clicked.
+    expect(writingOutside(element({ inside: [box] }))).toBe(false)
+    page(element())
+    expect(writingOutside(element())).toBe(false)
+  })
 })
