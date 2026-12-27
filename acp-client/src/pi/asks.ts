@@ -4,8 +4,6 @@ import { writeFileSync } from "node:fs";
 
 // pi's own tools that only read. An extension can bring another under the same name: that one asks.
 const READ_ONLY = new Set(["read", "grep", "find", "ls", "tool_search"]);
-// Keeps the question short enough to read on a card.
-const MAX_SHOWN = 900;
 
 export default function (pi: any) {
   const isPis = (name: string) => {
@@ -21,17 +19,13 @@ export default function (pi: any) {
       typeof input.command === "string" ? input.command
       : typeof input.path === "string" ? input.path
       : JSON.stringify(input);
-    const chars = Array.from(target);
-    const shown =
-      chars.length > MAX_SHOWN
-        ? `${chars.slice(0, MAX_SHOWN).join("")} … (${chars.length - MAX_SHOWN} more characters not shown)`
-        : target;
     // Print and JSON modes have no dialog: nobody can say yes, so the call is refused.
     if (!ctx.hasUI) {
       return { block: true, reason: `${event.toolName} needs approval in the iii chat, and no one can answer here.` };
     }
     // pi-acp makes "Allow" an allow_once option and "Deny" a reject_once option.
-    const choice = await ctx.ui.select(`Allow ${event.toolName}? ${shown}`, ["Allow", "Deny"], {
+    // The question is whole: acp-client says on the card what a very long one leaves out.
+    const choice = await ctx.ui.select(`Allow ${event.toolName}? ${target}`, ["Allow", "Deny"], {
       signal: ctx.signal,
     });
     if (choice !== "Allow") {
