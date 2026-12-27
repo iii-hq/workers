@@ -2301,7 +2301,8 @@ impl Turn {
                 match method == elicitation::METHOD {
                     true => self.question(&live.process.rpc, id, params).await,
                     false => {
-                        live.asked.complete(&mut params, &live.cwd);
+                        let home = live.home();
+                        live.asked.complete(&mut params, &home);
                         if live.once_only {
                             opencode::offer_once(&mut params);
                         }
