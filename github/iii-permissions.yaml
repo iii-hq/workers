@@ -53,8 +53,8 @@ rules:
   - github::search::prs
   - github::search::code
   # The reads behind the native UI (src/reads). Its writes (issue::reopen,
-  # pr::dismiss-review, pr::disable-auto-merge, pr::revert, pr::viewed) keep
-  # needs_approval.
+  # pr::ready, pr::dismiss-review, pr::disable-auto-merge, pr::revert,
+  # pr::viewed) keep needs_approval.
   - github::pending
   - github::item
   - github::repo::recent

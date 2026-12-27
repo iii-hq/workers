@@ -2,7 +2,7 @@
 
 [package]
 name = "github"
-version = "0.6.7"
+version = "0.6.9"
 edition = "2024"
 publish = false
 
@@ -44,6 +44,8 @@ base64 = "0.22"
 # Pictures and videos of a pull request, for github::pr::artifact-media: gh
 # follows redirects by itself, and every one has to be checked here.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# Those pictures made smaller (src/reads/small.rs).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 rand = "0.8"
 rusqlite = { version = "0.42", features = ["bundled"] }
 thiserror = "2"
