@@ -539,7 +539,7 @@ async fn a_secret_that_shows_is_masked_in_all_that_leaves() {
         digest,
         source.outline().unwrap(),
         source.added(&start).unwrap().unwrap(),
-        source.note(&start).unwrap().unwrap().0,
+        source.note(&start).unwrap().0,
         json!(source.search("password bearer API_KEY")).to_string(),
     ];
     for id in ["#1", "#2", "#3"] {

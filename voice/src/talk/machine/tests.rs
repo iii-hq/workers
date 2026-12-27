@@ -596,6 +596,19 @@ fn stop_talking_is_silence_at_once_and_the_next_answer_is_heard() {
     assert_eq!(talk.machine.give(loud(100)).len(), 100 * 32);
 }
 
+// Prevents: a talk that ends because of one text longer than theirs may be.
+#[test]
+fn a_text_longer_than_they_take_is_cut_between_words() {
+    let mut talk = Talk::new();
+    let (_, effects) = talk.now(|m| m.news(&"palavra ".repeat(3_000)));
+    let told = told(&effects);
+    let text = told[0].2;
+    assert!(text.chars().count() <= MOST_TOLD, "{}", text.len());
+    assert!(text.ends_with("palavra …"), "{text}");
+    let (_, effects) = talk.now(|m| m.news("Pronto."));
+    assert_eq!(self::told(&effects)[0].2, "Pronto.");
+}
+
 #[test]
 fn a_link_nobody_uses_closes_and_one_that_works_does_not() {
     let mut talk = Talk::new();

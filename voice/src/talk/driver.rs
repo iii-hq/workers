@@ -31,6 +31,7 @@ use crate::call::machine::Message;
 use crate::functions::{AppState, schema_of};
 use crate::line::Line;
 use crate::problem::{Problem, Service};
+use crate::router::code_in;
 use crate::session::now_ms;
 
 /// The observers of a talk call it. Only their activations count.
@@ -1073,7 +1074,11 @@ fn link_end(end: Result<Value, String>, service: Service) -> LinkEnd {
     let told = match end {
         Ok(told) => told,
         Err(error) => {
+            // Its code alone: the words may repeat what was said.
+            let code = code_in(&error).unwrap_or("none");
+            tracing::warn!(code, "the link of a talk ended with an error");
             let why = match trouble::why(&error) {
+                _ if code == "provider/invalid_input" => Why::Broke,
                 Why::Offline | Why::Failed => Why::Lost,
                 why => why,
             };
