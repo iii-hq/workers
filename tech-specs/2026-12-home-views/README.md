@@ -430,7 +430,9 @@ is asked nothing while the chat runs.
   fail and the way out: `who`, `sign_in` or `install`. A model that has left the list is one (`model_gone`), chosen or
   not. Nothing else is ever chosen by itself.
 - **H43 The app sends what it is handed.** `send` is all that a `harness::send` takes besides the message, its key and
-  `options.metadata`, whole with every message; the app's own policy isn't sent. `metadata.home` marks the conversation.
+  `options.metadata`, whole with every message; the app's own policy isn't sent. `metadata.home` marks the conversation,
+  and `title_manual` keeps its title: it is "Home" in Chats whoever runs it, where the harness, Codex or Claude Code
+  would name it by the task. The person can rename it there.
   Its policy has the Chat's `rev` in it, so a message or a call that began before the person changed a line doesn't bring
   the old one back (Part 9, H49).
 - **H44 A new conversation is only a new id**, `home-<uuid>`. Nothing is made until its first message and nothing is

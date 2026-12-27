@@ -1152,8 +1152,9 @@ fn send(choice: &Choice, who: &Who) -> Send {
     options.insert("functions".into(), functions);
     let mut metadata = json!({
         "home": { "v": 1 },
-        // The harness names the chat after its first answer.
-        "title_by": "client",
+        // It is "Home" whoever runs it: neither the harness nor an agent (Codex by
+        // the first message, Claude Code by the task) gives it another name.
+        "title_manual": true,
         "surface": "home",
     });
     if let (Some(provider), Some(model)) = (&who.provider, &who.model) {

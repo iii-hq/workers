@@ -296,7 +296,7 @@ async fn what_the_app_sends_is_whole() {
                     "provider": "anthropic", "model": "claude-opus-5-6",
                     "options": { "thinking_level": "high",
                         "provider_options": { "anthropic": { "reasoning_effort": "high" } } } } },
-                "title_by": "client", "surface": "home",
+                "title_manual": true, "surface": "home",
                 "model": "anthropic::claude-opus-5-6", "thinking_level": "high" })
     );
     let options = &send["options"];
@@ -315,6 +315,11 @@ async fn what_the_app_sends_is_whole() {
     let claude = chats.set(run_by("claude-code")).await.unwrap();
     let send = json!(claude.send);
     assert_eq!(send["model"], Value::Null);
+    assert_eq!(
+        send["session"],
+        json!({ "title": "Home", "kind": "user",
+            "metadata": { "home": { "v": 1 }, "title_manual": true, "surface": "home" } })
+    );
     let told = send["options"]["system_prompt"].as_str().unwrap();
     assert!(told.contains("iii call home::look"), "{told}");
     assert!(told.contains(&claude.session_id), "{told}");
