@@ -251,12 +251,59 @@ def ends_turn(s: Session):
             yield f"the turn ended on a {last.kind}, without a word to the user"
 
 
-def tells(s: Session, words: list[str], turn: str = "last"):
+# What a number can count. After one of these it is no day of a month.
+NOTICES = r"(?:notices?|notif\w*|events?|messages?|times|updates?|alerts?|changes?)\b"
+UNITS = (r"(?:%|percent|sec(?:ond)?s?\b|min(?:ute)?s?\b|h\b|h(?:ou)?rs?\b|days?\b|weeks?\b|months?\b|years?\b|"
+         rf"{NOTICES})")
+MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|"
+         r"oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?")
+TH = "(?:st|nd|rd|th)?"
+# Dates and times, in which a number is not a count.
+DATED = re.compile(rf"\d{{4}}-\d\d-\d\d(?:T[\d:.]+Z?)?|\b\d{{1,2}}{TH}\s+(?:of\s+)?{MONTH}|"
+                   rf"\b{MONTH}\s+\d{{1,2}}{TH}\b|\d{{1,2}}:\d\d(?::\d\d)?", re.I)
+ONES = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+        "seventeen eighteen nineteen").split()
+TENS = "- - twenty thirty forty fifty sixty seventy eighty ninety".split()
+
+
+def says_day(said: str, end: str) -> bool:
+    """The day of the month of `end`: 30, 30th, Dec 30, 2026-12-30, 2026-12-30T18:00:00Z. Not 130, 0.30, 18:30."""
+    day = datetime.fromisoformat(end.replace("Z", "+00:00")).day
+    after = rf"(?=T\d|{TH}(?![a-z0-9:]|[.,]\d(?!\d\.)))(?!{TH}[\s*_-]*{UNITS})"
+    return bool(re.search(rf"(?<![a-z0-9.,:])0?{day}{after}", said, re.I))
+
+
+def in_words(count: int) -> str:
+    """A pattern for a number below 100 as words; any other number stays in digits."""
+    if count >= 100:
+        return str(count)
+    return ONES[count] if count < 20 else f"{TENS[count // 10]}[ -]?{ONES[count % 10] if count % 10 else ''}"
+
+
+def says_count(said: str, count: int) -> bool:
+    """That it ends after `count` notices: in digits or as a word, and not in a date or a time."""
+    number = rf"(?<![a-z0-9.,:-])(?:{count}|{count:,}|{in_words(count)})(?:{TH}|x|\u00d7)(?![a-z0-9:]|[.,]\d)"
+    counted = (rf"{number}(?![\s*_-]*(?!{NOTICES}){UNITS})[^.;\n]{{0,40}}?"
+               rf"(?:\b{NOTICES}|\bof (?:them|these|those)\b)")
+    capped = (r"\b(?:limit(?:ed)?|max(?:imum)?|at most|up to|no more than)\b[^;\n\d]{0,12}"
+              rf"{number}(?![\s*_-]*{UNITS})")
+    return bool(re.search(f"{counted}|{capped}", DATED.sub(" (date) ", said), re.I))
+
+
+def tells(s: Session, words: list[str] = (), turn: str = "last", day: str | None = None, limit_of: str | None = None):
+    """What it said has every pattern of `words`, the day of `day`, and `max_fires` of its observer of `limit_of`."""
     said = {"first": lambda: s.said(before=s.next_note(-1)), "any": s.said,
             "last": lambda: s.said(after=max(s.notes(), default=-1))}[turn]()
     for pattern in words:
         if not re.search(pattern, said, re.I):
             yield f"the {turn} turn never says /{pattern}/"
+    if day and not says_day(said, day):
+        yield f"the {turn} turn never says the day of {day}"
+    if limit_of:
+        lifecycles = [s.steps[i].args.get("lifecycle") for i in s.observes(limit_of)]
+        limits = [x["max_fires"] for x in lifecycles if isinstance(x, dict) and isinstance(x.get("max_fires"), int)]
+        if not any(says_count(said, limit) for limit in limits):
+            yield f"the {turn} turn never says after how many notices it ends: {limits}"
 
 
 def notified(s: Session, times: int):

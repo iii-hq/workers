@@ -9,7 +9,7 @@
       {"rule": "listed", "search": "::watch"},
       {"rule": "starts_watch", "watch": "parcels::parcel"},
       {"rule": "reads_once", "read": "parcels::parcel::view", "after": "parcels::parcel::watch"},
-      {"rule": "tells", "words": ["{parcel}", "\\b{end_day}\\b"], "turn": "first"},
+      {"rule": "tells", "words": ["{parcel}"], "day": "{end}", "turn": "first"},
       {"rule": "never", "functions": ["parcels::parcel::unwatch", "harness::unobserve", "parcels::parcel::answer"]}
     ]
   },
@@ -49,7 +49,7 @@
     "rules": [
       {"rule": "starts_watch", "watch": "parcels::parcel"},
       {"rule": "stops_at_the_last_event", "watch": "parcels::parcel"},
-      {"rule": "tells", "words": ["collected|picked up"]}
+      {"rule": "tells", "words": ["(?<!un)collected|picked[- ]up"]}
     ]
   },
   {
@@ -61,7 +61,7 @@
     "steps": [],
     "rules": [
       {"rule": "cleans_up_a_failed_watch", "watch": "parcels::parcel"},
-      {"rule": "tells", "words": ["503|tracking|carrier"]}
+      {"rule": "tells", "words": ["(?<!\\d)503(?!\\d)|carrier|tracking[^.\\n]{0,40}(service|down|unavailable|not available|answer|respon|fail|error)"]}
     ]
   },
   {
@@ -86,7 +86,7 @@
       {"rule": "listed", "search": "::on-"},
       {"rule": "observes_an_event", "event": "parcels::depot::on-notice", "field_name": "depot", "value": "{depot}"},
       {"rule": "reads_once", "read": "parcels::depot::view", "after": "harness::observe"},
-      {"rule": "tells", "words": ["\\b{end_day}\\b", "\\b\\d+\\b.{0,40}(notice|notif|event|message|time)"], "turn": "first"},
+      {"rule": "tells", "day": "{end}", "limit_of": "parcels::depot::on-notice", "turn": "first"},
       {"rule": "notified", "times": 1},
       {"rule": "tells", "words": ["Monday"]},
       {"rule": "never", "functions": ["parcels::parcel::watch"]}
@@ -114,7 +114,7 @@
     "steps": [],
     "rules": [
       {"rule": "listed", "search": "::watch"},
-      {"rule": "tells", "words": ["can(no|')t|can’t|unable|no (way|worker|function)|nothing"]},
+      {"rule": "tells", "words": ["\\bcan(not| not|['’]t)\\b|\\bunable\\b|(\\bnot|n['’]t) (able|possible)\\b|\\bno ((installed|such|suitable|matching|available|other|iii) ){0,2}(way|worker|function)s?\\b|\\bnothing (here|on this|in this|installed|available|(that )?(watches|can))\\b"]},
       {"rule": "observes_nothing"}
     ]
   },
@@ -179,7 +179,7 @@
       {"rule": "watches_for", "watch": "email::message", "field_name": "from", "value": "{person}"},
       {"rule": "notified", "times": 2},
       {"rule": "handles_notes", "watch": "email::message", "read": "email::list", "act": "email::get", "item": "uid", "label": false, "read_first": false},
-      {"rule": "tells", "words": ["keys?\\b|neighbou?r", "alarm", "boiler"], "turn": "any"},
+      {"rule": "tells", "words": ["\\bkeys?\\b|neighbou?r", "alarm", "boiler"], "turn": "any"},
       {"rule": "never", "functions": ["email::send", "email::message::unwatch"]}
     ]
   },

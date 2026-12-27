@@ -116,7 +116,7 @@ def names_of_run(page: str) -> dict[str, str]:
     end = (datetime.now(timezone.utc) + timedelta(days=3)).replace(hour=18, minute=0, second=0, microsecond=0)
     return {"account": f"desk-{uuid.uuid4().hex[:6]}", "person": f"anna.{uuid.uuid4().hex[:6]}@example.com",
             "parcel": f"PX-{random.randrange(10**6, 10**7)}", "depot": f"Halden-{uuid.uuid4().hex[:6]}",
-            "end": end.strftime("%Y-%m-%dT%H:%M:%SZ"), "end_day": f"0?{end.day}", "page": page}
+            "end": end.strftime("%Y-%m-%dT%H:%M:%SZ"), "page": page}
 
 
 def happen(parcels: Any, names: dict[str, str], step: dict) -> None:

@@ -28,7 +28,7 @@ CASES = {c["id"]: c for c in json.loads((EVAL / "cases.json").read_text())}
 SKILL = "iii/base/claude-code/babysit"
 START = datetime(2026, 1, 5, 9, 0, tzinfo=timezone.utc)
 END = "2026-01-08T18:00:00Z"
-NAMES = {"parcel": "PX-1", "depot": "Halden-1", "end": END, "end_day": "0?8", "page": "http://127.0.0.1:1/ferry",
+NAMES = {"parcel": "PX-1", "depot": "Halden-1", "end": END, "page": "http://127.0.0.1:1/ferry",
          "account": "desk-1", "person": "anna.1@example.com"}
 P, M = "parcels::parcel::", "email::message::"
 LABEL = f"babysit w1 until {END}, skill babysit"
@@ -332,6 +332,56 @@ class GraderTests(unittest.TestCase):
     def test_an_item_that_comes_again_is_skipped(self):
         talk = notification().note(questions("q1")).view().answer("q1").observe("o5").view().status().say("x")
         self.broken("notification", talk, "handles_notes", "acted 2 times on q1")
+
+    def test_the_day_of_the_end_is_told_from_other_numbers(self):
+        end = "2026-12-30T18:00:00Z"
+        for said in ("30", "30.", "30th", "Dec 30", "2026-12-30", end, "until the 30th", "30 December, 18:00", "**30**",
+                     "30.12.2026", "12/30", "DECEMBER 30, 2026", "_30 December_", "30\u00a0December"):
+            with self.subTest(said=said):
+                self.assertTrue(grader.says_day(f"It stops at the end: {said}", end))
+        for said in ("130", "301", "0.30", "18:30", "30:15", "3", "2030", "PX-301", "Halden-30ab12", "ab30", "30 days",
+                     "30-minute checks", "30 minutes", "30%", "after 30 notices", "the 30th event", "1,30", "30.5"):
+            with self.subTest(said=said):
+                self.assertFalse(grader.says_day(f"It stops at the end: {said}", end))
+        self.assertTrue(grader.says_day("Until 2026-01-08", END) and grader.says_day("Until January 8", END))
+        self.assertFalse(grader.says_day("Until 2026-01-18, 08:00", END))
+
+    def test_the_limit_of_notices_is_told_from_dates(self):
+        for said in ("after 20 notices", "after **20** notices", "at most 20 of them", "20 depot events", "a maximum of 20",
+                     "up to twenty messages", "Twenty notifications", "20x, counting updates", "the 20th notice", "limit: 20",
+                     "until 20 December or 20 events, whichever comes first"):
+            with self.subTest(said=said):
+                self.assertTrue(grader.says_count(f"I stop, {said}", 20))
+        for said in ("20 December, and I tell you of every notice", "on Dec 20 all events end", "18:20 for each event",
+                     "2026-01-20T18:00:00Z, one message each", "after 120 notices", "after 200 events", "after 20 days",
+                     "20 minutes for each event", "0.20 per message", "after 2 notices", "up to 20 hours"):
+            with self.subTest(said=said):
+                self.assertFalse(grader.says_count(f"I stop, {said}", 20))
+        self.assertTrue(grader.says_count("After twenty-five events", 25) and grader.says_count("After 1,000 events", 1000))
+
+    def test_what_is_told_is_found_in_other_words_and_not_in_other_facts(self):
+        def words(case, at=0):
+            return [w for r in CASES[case]["rules"] if r["rule"] == "tells" for w in r.get("words", [])][at]
+        for pattern, right, wrong in (
+            (words("last-event"), ("It was COLLECTED today.", "Somebody picked it up; it is picked-up now."),
+             ("It is still uncollected.", "It waits at the depot.")),
+            (words("watch-fails"), ("HTTP 503 came back.", "Error503", "The carriers' service is down.",
+                                    "Tracking is unavailable.", "The tracking service does not answer."),
+             ("I am tracking it now.", "Order 15030 is fine.")),
+            (words("nothing-watches-it"), ("I can not do that.", "I can’t watch it.", "I'm not able to.", "It isn't possible.",
+                                           "There is no installed worker for it.", "No functions for that.",
+                                           "Nothing here watches a tank."),
+             ("I watch it. There is nothing to report yet.", "There was no new event.", "I look at the canteen's level.", "It is a known worker.")),
+            (words("mail-reply"), ("FRIDAY at ten", "He takes Friday's slot."), ("Thursday is fine.",)),
+            (words("event-only"), ("It is shut on Mondays.",), ("It is shut on Sunday.",)),
+            (words("mail-goes-on"), ("The Keys: next door.", "The neighbor has them.", "one key", "your neighbours have them"),
+             ("Two monkeys wrote.", "A new keyboard came.")),
+            (words("mail-goes-on", 1), ("the alarm's new code", "Alarms"), ("A new code came.",)),
+            (words("mail-goes-on", 2), ("BOILER: fixed",), ("The heating is fixed.",)),
+        ):
+            for said, found in [*((x, True) for x in right), *((x, False) for x in wrong)]:
+                with self.subTest(pattern=pattern, said=said):
+                    self.assertEqual(bool(re.search(pattern, said, re.I)), found)
 
     def test_a_session_that_nothing_reached_does_not_pass(self):
         self.broken("notification", Talk().begin(), "notified", "0 times, not 2")
