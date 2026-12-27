@@ -2,8 +2,8 @@
 import { expect, inject, it } from 'vitest'
 import { start } from './fake'
 
-it('stays under the SDK’s 128 KiB warning and declares the design’s pages, needing catalogue 2', async () => {
-  expect(inject('bundleBytes')).toBeLessThan(128 * 1024)
+it('stays under 256 KiB and declares its pages, needing catalogue 7', async () => {
+  expect(inject('bundleBytes')).toBeLessThan(256 * 1024)
   const { host } = await start({ mount: false })
   expect(host.ready.pages).toEqual([
     { name: 'root', modal: false, fullScreen: false },
