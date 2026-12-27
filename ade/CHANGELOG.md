@@ -20,6 +20,11 @@
 
 ### Added
 
+- **Skills and MCP servers, on or off.** Settings › Chat has "Skills and servers": one row per
+  name with its description, where it comes from and a switch, "On in every project", and a search
+  over both. Two skills under one name share a row that names both places. A switched name that is
+  no longer installed stays listed until its switch is removed. The row is absent on a harness that
+  doesn't know the switches. Only iii's own agent goes by them so far, and the page says so.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

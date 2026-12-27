@@ -1,0 +1,232 @@
+// @vitest-environment jsdom
+
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { seedChatProjectsForTests } from '@/hooks/use-chat-projects'
+import {
+  resetChatSettingsForTests,
+  seedChatSettingsForTests,
+} from '@/hooks/use-chat-settings'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+// What each function answers; one without an answer fails, so the seeded
+// stores stand.
+const engine = vi.hoisted(() => ({
+  calls: [] as [string, unknown][],
+  answers: {} as Record<string, (payload: unknown) => unknown>,
+}))
+vi.mock('@/lib/iii-client', () => ({
+  getIiiClient: async () => ({
+    browserId: 'tab',
+    call: async (fn: string, payload?: unknown) => {
+      engine.calls.push([fn, payload])
+      const answer = engine.answers[fn]
+      if (!answer) throw new Error('no engine in tests')
+      return answer(payload)
+    },
+    on: () => () => {},
+    observe: () => () => {},
+  }),
+}))
+
+import { ToolSwitchesRow } from './ToolSwitchesRow'
+
+const SKILLS = [
+  {
+    id: 'iii/base/review',
+    name: 'review',
+    title: 'Review a change',
+    description: 'Reads the diff.',
+    modified_at: '',
+    disable_model_invocation: false,
+    source: { kind: 'kit', kit: 'iii/base' },
+  },
+  {
+    id: 'release',
+    name: 'release',
+    title: 'release',
+    description: 'Cuts a release.',
+    modified_at: '',
+    disable_model_invocation: false,
+    source: { kind: 'global' },
+  },
+]
+const SERVERS = [
+  { name: 'linear', target: 'https://mcp.linear.app/mcp', state: 'ready' },
+]
+
+const SET = 'harness::chat-settings::set'
+const settings = (tools?: object) => ({
+  descriptions: { agent_writes: true },
+  ...(tools ? { tools } : {}),
+})
+
+let root: Root | null = null
+let host: HTMLElement | null = null
+
+async function flush() {
+  await act(async () => {
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+  })
+}
+
+async function render() {
+  host = document.body.appendChild(document.createElement('div'))
+  root = createRoot(host)
+  act(() =>
+    root?.render(
+      <TooltipProvider delay={0}>
+        <ul>
+          <ToolSwitchesRow />
+        </ul>
+      </TooltipProvider>,
+    ),
+  )
+  await flush()
+}
+
+const row = () => document.querySelector<HTMLElement>('[data-tool-switches]')
+const dialog = () =>
+  document.querySelector<HTMLElement>('[data-tool-switches-dialog]')
+const item = (key: string) =>
+  document.querySelector<HTMLElement>(`[data-tool-row="${key}"]`)
+const toggle = (key: string) =>
+  item(key)?.querySelector<HTMLElement>('[role="switch"]')
+const list = (kind: string) =>
+  document.querySelector<HTMLElement>(`[data-tool-list="${kind}"]`)
+const sets = () =>
+  engine.calls.filter(([fn]) => fn === SET).map(([, payload]) => payload)
+
+async function open() {
+  await render()
+  act(() => row()?.querySelector('button')?.click())
+  await flush()
+}
+
+beforeEach(() => {
+  engine.calls.length = 0
+  engine.answers = {
+    'directory::skills::list': () => ({ skills: SKILLS }),
+    'mcp-client::servers::list': () => ({ servers: SERVERS }),
+  }
+  setChatCapabilitiesForTests({ projects: true, chatSettings: true })
+  seedChatProjectsForTests([], 1, ['skills', 'servers'])
+  seedChatSettingsForTests(settings())
+})
+
+afterEach(() => {
+  act(() => root?.unmount())
+  host?.remove()
+  root = null
+  vi.useRealTimers()
+  setChatCapabilitiesForTests(null)
+  seedChatProjectsForTests(null)
+  resetChatSettingsForTests()
+})
+
+describe('Settings › Chat › Skills and servers', () => {
+  it('is absent on a harness that cannot switch them', async () => {
+    seedChatProjectsForTests([])
+    await render()
+    expect(row()).toBeNull()
+  })
+
+  it('counts what is off, and lists each name with its switch', async () => {
+    seedChatSettingsForTests(settings({ skills: { Review: false } }))
+    await open()
+    expect(row()?.textContent).toContain('Off: 1 skill.')
+    expect(dialog()?.textContent).toContain(
+      "Only iii's own agent goes by this so far.",
+    )
+    expect(item('skills:review')?.textContent).toContain(
+      'From the kit iii/base',
+    )
+    expect(toggle('skills:review')?.getAttribute('aria-checked')).toBe('false')
+    expect(toggle('skills:review')?.getAttribute('aria-label')).toBe(
+      'review: on in every project',
+    )
+    expect(toggle('skills:release')?.getAttribute('aria-checked')).toBe('true')
+    expect(item('servers:linear')?.textContent).toContain(
+      'https://mcp.linear.app/mcp',
+    )
+  })
+
+  it('sends only the name that changes, and null to switch it on', async () => {
+    engine.answers[SET] = (payload) => {
+      const { patch } = payload as { patch: { tools: { servers: object } } }
+      const off = Object.values(patch.tools.servers)[0] === false
+      return {
+        settings: settings(off ? { servers: { linear: false } } : undefined),
+      }
+    }
+    await open()
+    act(() => toggle('servers:linear')?.click())
+    await flush()
+    expect(toggle('servers:linear')?.getAttribute('aria-checked')).toBe('false')
+    act(() => toggle('servers:linear')?.click())
+    await flush()
+    expect(toggle('servers:linear')?.getAttribute('aria-checked')).toBe('true')
+    expect(sets()).toEqual([
+      { patch: { tools: { servers: { linear: false } } } },
+      { patch: { tools: { servers: { linear: null } } } },
+    ])
+  })
+
+  it('goes back and says why when a change is refused', async () => {
+    engine.answers[SET] = () => {
+      throw new Error('the disk is full')
+    }
+    await open()
+    act(() => toggle('skills:release')?.click())
+    await flush()
+    expect(toggle('skills:release')?.getAttribute('aria-checked')).toBe('true')
+    expect(
+      item('skills:release')?.querySelector('[role="alert"]')?.textContent,
+    ).toBe('Not saved: the disk is full')
+  })
+
+  it('keeps a name that is gone until its switch is taken away', async () => {
+    seedChatSettingsForTests(settings({ skills: { old: false } }))
+    engine.answers[SET] = () => ({ settings: settings() })
+    await open()
+    expect(item('skills:old')?.textContent).toContain('Not installed')
+    act(() => item('skills:old')?.querySelector('button')?.click())
+    await flush()
+    expect(sets()).toEqual([{ patch: { tools: { skills: { old: null } } } }])
+    expect(item('skills:old')).toBeNull()
+  })
+
+  it('says that a worker is missing, and reads again when asked', async () => {
+    engine.answers['mcp-client::servers::list'] = () => {
+      throw { code: 'function_not_found', message: 'not found' }
+    }
+    await open()
+    expect(list('servers')?.textContent).toContain(
+      "The mcp-client worker isn't running",
+    )
+    expect(toggle('skills:release')).not.toBeNull()
+    engine.answers['mcp-client::servers::list'] = () => ({ servers: SERVERS })
+    act(() => list('servers')?.querySelector('button')?.click())
+    await flush()
+    expect(toggle('servers:linear')).not.toBeNull()
+  })
+
+  it('says that a list is slow, and that one is empty', async () => {
+    vi.useFakeTimers()
+    seedChatSettingsForTests(settings({ skills: { old: false } }))
+    engine.answers['directory::skills::list'] = () => new Promise(() => {})
+    engine.answers['mcp-client::servers::list'] = () => ({ servers: [] })
+    await open()
+    expect(list('skills')?.textContent).toContain('Reading the skills…')
+    // Unread is not the same as gone.
+    expect(item('skills:old')?.textContent).not.toContain('Not installed')
+    expect(list('servers')?.textContent).toContain('No MCP servers yet.')
+    act(() => vi.advanceTimersByTime(3_000))
+    expect(list('skills')?.textContent).toContain('Still reading the skills.')
+  })
+})

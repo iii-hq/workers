@@ -5,7 +5,8 @@
  * Phase 1 reads `descriptions.agent_writes` (Session descriptions); phase 3
  * the global `autocompact` (Settings › Chat › Auto-compact, §3.3.1);
  * claude-code-skip-permissions §1 `claude_code.skip_permissions` (Settings ›
- * Chat › Skip permission prompts).
+ * Chat › Skip permission prompts); `tools`, the skills and MCP servers that
+ * are off in every project (Settings › Chat › Skills and servers).
  */
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import {
@@ -26,6 +27,11 @@ import {
   parseClaudeCodeSettings,
   skipPermissionsPatch,
 } from '@/lib/skip-permissions'
+import {
+  parseToolSwitches,
+  type ToolSwitches,
+  type ToolsPatch,
+} from '@/lib/tool-switches'
 
 interface State {
   settings: ChatSettings | null
@@ -134,6 +140,10 @@ async function setSkipPermissions(on: boolean): Promise<void> {
   }
 }
 
+async function setTools(patch: ToolsPatch): Promise<void> {
+  set(await setChatSettings({ tools: patch }))
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
   return () => {
@@ -178,6 +188,10 @@ export interface ChatSettingsApi {
    * that key restored (the latest change only).
    */
   setSkipPermissions: (on: boolean) => Promise<void>
+  /** What is off in every project whose own switches don't say otherwise. */
+  tools: ToolSwitches
+  /** Switch the names in `patch`; the shown value changes once it is saved. */
+  setTools: (patch: ToolsPatch) => Promise<void>
 }
 
 export function useChatSettings(enabled = true): ChatSettingsApi {
@@ -223,6 +237,8 @@ export function useChatSettings(enabled = true): ChatSettingsApi {
       },
       claudeCode: parseClaudeCodeSettings(current.settings),
       setSkipPermissions,
+      tools: parseToolSwitches(current.settings?.tools),
+      setTools,
     }),
     [available, current],
   )

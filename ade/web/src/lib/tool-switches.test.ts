@@ -1,0 +1,178 @@
+import { describe, expect, it } from 'vitest'
+import type { SkillEntry } from '@/lib/backend/directory-prompts'
+import {
+  filterToolRows,
+  parseToolSwitches,
+  placesLine,
+  skillName,
+  switchOf,
+  toolRows,
+  toolsRowText,
+} from './tool-switches'
+
+const NONE = parseToolSwitches(null)
+
+function skill(id: string, extra: Partial<SkillEntry> = {}): SkillEntry {
+  return {
+    id,
+    title: '',
+    description: '',
+    modified_at: '',
+    disable_model_invocation: false,
+    ...extra,
+  }
+}
+
+describe('parseToolSwitches', () => {
+  it('reads both kinds, a value it cannot tell as off', () => {
+    expect(
+      parseToolSwitches({
+        skills: { review: false, release: true, odd: 'yes' },
+        servers: null,
+      }),
+    ).toEqual({
+      skills: { review: false, release: true, odd: false },
+      servers: {},
+    })
+    expect(NONE).toEqual({ skills: {}, servers: {} })
+  })
+
+  it('finds a switch whatever its capitals', () => {
+    const switches = parseToolSwitches({ servers: { Linear: false } })
+    expect(switchOf(switches, 'servers', ' linear')).toBe(false)
+    expect(switchOf(switches, 'skills', 'linear')).toBeUndefined()
+  })
+})
+
+describe('skillName', () => {
+  it("is the directory's, else the id's last part, as the harness reads it", () => {
+    expect(skillName({ id: 'iii/base/review', name: 'code-review' })).toBe(
+      'code-review',
+    )
+    expect(skillName({ id: 'iii/base/review' })).toBe('review')
+    expect(skillName({ id: 'sandbox/index' })).toBe('sandbox')
+  })
+})
+
+describe('toolRows', () => {
+  it('makes one row of two skills under one name, and names both places', () => {
+    const rows = toolRows(
+      'skills',
+      [
+        skill('iii/base/review', {
+          name: 'review',
+          title: 'Review a change',
+          description: 'Reads the diff.',
+          source: { kind: 'kit', kit: 'iii/base' },
+        }),
+        skill('review', { name: 'Review', source: { kind: 'global' } }),
+      ],
+      NONE,
+    )
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({
+      name: 'review',
+      title: 'Review a change',
+      description: 'Reads the diff.',
+      installed: true,
+    })
+    expect(placesLine(rows[0])).toBe(
+      'From the kit iii/base and your home folder',
+    )
+  })
+
+  it('tells two copies in one place apart by their ids', () => {
+    const source = { kind: 'global' } as const
+    const [row] = toolRows(
+      'skills',
+      [skill('a/review', { source }), skill('b/review', { source })],
+      NONE,
+    )
+    expect(placesLine(row)).toBe(
+      'From your home folder (a/review) and your home folder (b/review)',
+    )
+  })
+
+  it("puts the person's own before the kits' and the workers'", () => {
+    const rows = toolRows(
+      'skills',
+      [
+        skill('a', { source: { kind: 'worker', worker: 'sandbox' } }),
+        skill('b', { source: { kind: 'kit', kit: 'iii/base' } }),
+        skill('c', { source: { kind: 'global' } }),
+      ],
+      NONE,
+    )
+    expect(rows.map((row) => row.name)).toEqual(['c', 'b', 'a'])
+  })
+
+  it('says when agents are never told of a skill', () => {
+    const [row] = toolRows(
+      'skills',
+      [skill('release', { disable_model_invocation: true })],
+      NONE,
+    )
+    expect(row.note).toBe('Agents are never told of it. You can still pick it.')
+  })
+
+  it('keeps a switched name that is gone, and guesses nothing unread', () => {
+    const switched = parseToolSwitches({ skills: { Old: false, a: false } })
+    const read = toolRows('skills', [skill('a')], switched)
+    expect(read.map((row) => [row.name, row.installed])).toEqual([
+      ['Old', false],
+      ['a', true],
+    ])
+    const unread = toolRows('skills', null, switched)
+    expect(unread.map((row) => row.installed)).toEqual([null, null])
+  })
+
+  it('shows a server with its address, and one turned off for all of iii', () => {
+    const [row] = toolRows(
+      'servers',
+      [
+        {
+          name: 'linear',
+          title: 'Linear',
+          target: 'https://mcp.linear.app/mcp',
+          disabled: true,
+        },
+      ],
+      NONE,
+    )
+    expect(placesLine(row)).toBe('https://mcp.linear.app/mcp')
+    expect(row.note).toContain('Turned off on the MCP client page')
+  })
+
+  it('is searched by name, words and place', () => {
+    const rows = toolRows(
+      'skills',
+      [
+        skill('review', {
+          description: 'Reads the diff.',
+          source: { kind: 'kit', kit: 'iii/base' },
+        }),
+        skill('release'),
+      ],
+      NONE,
+    )
+    const names = (query: string) =>
+      filterToolRows(rows, query).map((row) => row.name)
+    expect(names('')).toHaveLength(2)
+    expect(names('DIFF base')).toEqual(['review'])
+    expect(names('rele')).toEqual(['release'])
+  })
+})
+
+describe('toolsRowText', () => {
+  it('counts what is off', () => {
+    expect(toolsRowText(NONE)).toBe('Nothing is off in every project.')
+    expect(
+      toolsRowText(
+        parseToolSwitches({
+          skills: { a: false, b: false },
+          servers: { linear: false },
+        }),
+      ),
+    ).toBe('Off: 2 skills and 1 MCP server.')
+  })
+})
