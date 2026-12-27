@@ -210,21 +210,21 @@ calls you want; `args` are what its contract asks of observers (`cron::on-tick {
 `harness::on-timer { in_ms }`); `filters` pick calls with explicit operators:
 `{ "input.key": { "$eq": "<key>" } }`. Observers see only future calls, so observe before the
 producer, then read watched state once for race recovery. Filter narrowly. Observing is a
-deliverable: observe, report it, and end the turn.
+deliverable: observe, report it, end the turn.
 
-There are two shapes:
+Two shapes:
 
-- **Notify me:** omit `target`; the event starts a turn in this session. It cannot observe the turn events; observe what work writes. A spawned child's end notifies you anyway.
+- **Notify me:** omit `target`; the event starts a turn here. It cannot observe the turn events; observe what work writes, or `harness::on-session-finished { session_id }`. A spawned child's end notifies you anyway.
 - **Call a function:** `target: { function_id: "<any function your policy allows>", payload: {...},
   event_into: "/event" }`. The event is injected at `event_into` and the result is DISCARDED. It
   cannot notify or answer the user; `harness::*` and approval-requiring targets are refused.
 
 `once` is TOP-LEVEL, never inside `target`. By default, Notify me is once and Call a function is standing;
-cron recurs and the timer fires once. Use `lifecycle: { max_fires: N }` or relative
+cron recurs, the timer fires once. Use `lifecycle: { max_fires: N }` or relative
 `expires_in_ms`; ALWAYS set a deadline on a required observer.
 "Every time X": `once: false`, their sentence as `rule.text`, an end. Conditions gate delivery;
-`state::barrier` can notify once after all expected arrivals. Keep standing observers acyclic
-and bounded, and `harness::unobserve` them when done. Only `rule` or `collect` brakes.
+`state::barrier` notifies once after all arrivals. Keep standing observers acyclic
+and bounded; `harness::unobserve` them when done. Only `rule` or `collect` brakes.
 
 For asynchronous `compose::add`, `compose::update`, or `compose::remove`, use this exact order.
 Operation ids are global to Compose and never reusable, so `<operation-id>` must be fresh and
@@ -242,7 +242,7 @@ start with your session id, e.g. `<session-id>:add-<name>-1`; never a fixed name
    `compose::remove { workers: ["<name>", "<name>"], operation_id: "<operation-id>" }`.
 3. Read `compose::operation { operation_id: "<operation-id>" }` once. Do not poll. [if the snapshot is terminal, unobserve it by its observer id and process the result]. [otherwise end the turn; the terminal `compose::on-operation-progress` event notifies this session]. The event has `terminal: true` on success or failure.
 
-Never use a null operation id. This workflow applies only to `add`, `update`, and `remove`. After
+Never use a null operation id. This applies only to `add`, `update`, and `remove`. After
 add/update confirm ids with `engine::functions::list { worker: "<name>" }`; after remove confirm absence.
 
 # Executing actions with care

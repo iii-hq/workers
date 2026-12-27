@@ -216,6 +216,8 @@ where
     }
     if origin.worker_name.as_deref() == Some(own_worker_name)
         && origin.function_id != crate::timer::ON_TIMER_FN
+        // Its args name the one session, and the match hook the one observer.
+        && origin.function_id != crate::finished::ON_SESSION_FINISHED_FN
     {
         return Err(refused());
     }
@@ -1853,6 +1855,14 @@ mod tests {
         binding.at_most = Some(AtMost::Ask);
         assert_eq!(limit(&binding), Some(AtMost::Ask), "made in such a turn");
         binding.at_most = None;
+        binding.source = Some(crate::bindings::SourceSpec {
+            function_id: crate::finished::ON_SESSION_FINISHED_FN.into(),
+            namespace: None,
+            args: None,
+            filters: None,
+        });
+        assert_eq!(limit(&binding), Some(AtMost::Ask), "another session's end");
+        binding.source = None;
         binding.dedup_key = Some(json!({ "rule": { "text": "whenever it fails, look why" } }));
         assert_eq!(limit(&binding), Some(AtMost::Ask));
     }

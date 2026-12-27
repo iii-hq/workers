@@ -736,7 +736,7 @@ fn ready_payload() -> Value {
 /// The match hook of a function that sends one observer a call of its own:
 /// a call whose metadata names an observer (`for_observer`) goes to that
 /// observer alone, every other call to every observer.
-fn for_observer_or_every(obs: &Observer, call: &Call) -> bool {
+pub(crate) fn for_observer_or_every(obs: &Observer, call: &Call) -> bool {
     call.metadata
         .as_ref()
         .and_then(|metadata| metadata.get("for_observer"))
@@ -914,6 +914,7 @@ mod tests {
             ON_MESSAGE_RETURNED_FN,
             ON_OBSERVERS_CHANGED_FN,
             ON_COMPACTION_FN,
+            crate::finished::ON_SESSION_FINISHED_FN,
         ] {
             assert!(id.starts_with("harness::on-"), "{id}");
         }
