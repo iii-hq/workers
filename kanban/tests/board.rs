@@ -1069,6 +1069,15 @@ async fn the_board_file_round_trips_and_a_missing_file_is_an_empty_board() {
         std::fs::read_dir(file.parent().unwrap()).unwrap().count() == 1,
         "no temp file is left behind"
     );
+    // Nor by a write that fails: something is in the way of the name.
+    let taken = dir.path().join("taken/board.json");
+    std::fs::create_dir_all(taken.join("in the way")).unwrap();
+    let error = write_board(&taken, &board).await.unwrap_err();
+    assert!(error.contains("cannot write"), "{error}");
+    assert_eq!(
+        std::fs::read_dir(taken.parent().unwrap()).unwrap().count(),
+        1
+    );
 
     std::fs::write(&file, "{not json").unwrap();
     assert!(

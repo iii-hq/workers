@@ -540,27 +540,51 @@ async fn keep_old_version(file: &Path, stored: u32) -> Result<(), String> {
     }
     // Through a temp file, so a crash never leaves a truncated copy that the next write would trust.
     let temp = PathBuf::from(format!("{}.tmp", copy.display()));
-    let failed = |error: std::io::Error| {
-        format!(
-            "cannot keep a copy of {} as {}: {error}",
-            file.display(),
-            copy.display()
-        )
-    };
-    tokio::fs::copy(file, &temp).await.map_err(failed)?;
-    sync(&temp).await.map_err(failed)?;
-    tokio::fs::rename(&temp, &copy).await.map_err(failed)
+    let filled = async { tokio::fs::copy(file, &temp).await.map(drop) };
+    swap_in(&temp, &copy, filled)
+        .await
+        .map(drop)
+        .map_err(|error| {
+            format!(
+                "cannot keep a copy of {} as {}: {error}",
+                file.display(),
+                copy.display()
+            )
+        })
 }
 
-/// Have the disk hold a file before a rename puts it in the place of another:
-/// after a power cut the name is then of one of the two, whole.
-async fn sync(file: &Path) -> std::io::Result<()> {
-    tokio::fs::File::options()
-        .write(true)
-        .open(file)
-        .await?
-        .sync_all()
-        .await
+/// Give what `filled` writes in `temp` the name `file`: whole, or `file` stays as it was and `temp` is gone. The disk
+/// has the content before the name changes, and the change before this returns. Returns the file as it was left.
+async fn swap_in(
+    temp: &Path,
+    file: &Path,
+    filled: impl Future<Output = std::io::Result<()>>,
+) -> std::io::Result<Seen> {
+    let swapped = async {
+        filled.await?;
+        let content = tokio::fs::File::options().write(true).open(temp).await?;
+        content.sync_all().await?;
+        // Looked at before the rename, which keeps all of it: afterwards, the name could be another writer's file.
+        let seen = Seen::of(temp).await;
+        tokio::fs::rename(temp, file).await?;
+        Ok(seen)
+    }
+    .await;
+    match &swapped {
+        Ok(_) => sync_folder(file).await,
+        Err(_) => drop(tokio::fs::remove_file(temp).await),
+    }
+    swapped
+}
+
+/// Have the disk hold the names in a file's folder. Some systems can't (Windows, a few network disks), and there the
+/// system says when: the file is whole all the same.
+async fn sync_folder(file: &Path) {
+    let folder = file.parent().unwrap_or(file);
+    let synced = async { tokio::fs::File::open(folder).await?.sync_all().await };
+    if let Err(error) = synced.await {
+        tracing::debug!(folder = %folder.display(), %error, "the folder can't be put on the disk at once");
+    }
 }
 
 /// Write to a sibling temp file, then rename: a crash mid-write never leaves
@@ -583,15 +607,9 @@ async fn replace(file: &Path, content: &impl Serialize) -> Result<Seen, String> 
         std::process::id(),
         chrono::Utc::now().timestamp_millis()
     ));
-    let failed = |error: std::io::Error| format!("cannot write {}: {error}", temp.display());
-    tokio::fs::write(&temp, body).await.map_err(failed)?;
-    sync(&temp).await.map_err(failed)?;
-    // Looked at before the rename, which keeps all of it: afterwards, the name could be another writer's file.
-    let seen = Seen::of(&temp).await;
-    tokio::fs::rename(&temp, file)
+    swap_in(&temp, file, tokio::fs::write(&temp, body))
         .await
-        .map_err(|error| format!("cannot replace {}: {error}", file.display()))?;
-    Ok(seen)
+        .map_err(|error| format!("cannot write {}: {error}", file.display()))
 }
 
 /// The version of `plans.json`.
@@ -812,4 +830,32 @@ async fn write_plans(file: &Path, before: &KeptPlans, board: &Board) -> Result<K
         seen,
         content: Ok(content),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_write_that_fails_half_way_leaves_the_old_file_and_nothing_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (temp, file) = (
+            dir.path().join("board.json.tmp"),
+            dir.path().join("board.json"),
+        );
+        std::fs::write(&file, "old").unwrap();
+        let full_disk = async {
+            tokio::fs::write(&temp, "ne").await?;
+            Err(std::io::Error::other("no space left"))
+        };
+        assert!(swap_in(&temp, &file, full_disk).await.is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "old");
+        assert!(!temp.exists());
+
+        swap_in(&temp, &file, tokio::fs::write(&temp, "new"))
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+        assert!(!temp.exists());
+    }
 }
