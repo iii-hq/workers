@@ -35,7 +35,10 @@ iii call chat-client::message::search query=release
 ```
 
 An agent writes as you, and the message is marked as an agent's. Reading and
-sending wait for your approval: what an agent reads goes to its model.
+sending wait for your approval, unless its session may do everything: what an
+agent reads goes to its model. Your machines, your keys and your recovery code
+are refused to agents in any session. A program you let run commands on this
+machine, though, can do here what you can.
 
 ### Your other machines
 

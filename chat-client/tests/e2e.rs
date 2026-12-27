@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use iii_helpers::observability::OtelConfig;
+use iii_helpers::observability::run_with_baggage;
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{
@@ -427,6 +428,17 @@ async fn two_people_on_three_machines_talk_through_a_fourth() {
     })
     .await;
 
+    // An agent's turn writes as Ana, marked as an agent's; her keys and machines are not its to touch.
+    let turn = [("iii.session.id", "s_1")];
+    let sent = run_with_baggage(&turn, ana.say("#general", "Resumo do dia")).await;
+    assert_eq!(sent["agent"], true, "{sent:#}");
+    for own in ["recovery::renew", "recovery::pending", "machine::list"] {
+        let own = format!("chat-client::{own}");
+        let asked = run_with_baggage(&turn, ana.ask(&own, json!({}))).await;
+        let refused = asked.expect_err(&own).to_string();
+        assert!(refused.contains("Only the person can do this"), "{refused}");
+    }
+
     // Ana's second machine shows a code; the first shows the same and lets it in.
     desktop.join(&server, "ana").await;
     desktop.stage("new_machine").await;
@@ -522,7 +534,10 @@ async fn two_people_on_three_machines_talk_through_a_fourth() {
     until("Bia is out", async || bia.status().await["online"] == false).await;
     ana.say("#general", "Depois da saída").await;
     tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(bia.said("#general").await, ["Bom dia, time!"]);
+    assert_eq!(
+        bia.said("#general").await,
+        ["Bom dia, time!", "Resumo do dia"]
+    );
 }
 
 /// Without a computer of its own, the team's chat can be on the machine of one of them.

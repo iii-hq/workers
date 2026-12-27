@@ -1,8 +1,8 @@
 //! The functions of `chat-client`: what the pages, the app and agents call.
 //!
-//! Everything about keys and machines is a person's decision, so
-//! `iii-permissions.yaml` keeps agents out of it; reading and writing messages
-//! asks the person first.
+//! Everything about keys and machines is a person's decision, so an agent's call
+//! is refused here, whatever its session may do ([`persons_own`]); reading and
+//! writing messages asks the person first.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -47,6 +47,7 @@ fn add<I, O, Fut>(
     Fut: Future<Output = Res<O>> + Send + 'static,
 {
     let state = chat.clone();
+    let own = persons_own(id);
     let metadata = match title {
         Some(title) => json!({ "title": title }),
         None => json!({ "internal": true }),
@@ -54,8 +55,16 @@ fn add<I, O, Fut>(
     chat.iii.register_function(
         id,
         RegisterFunction::new_async(move |input: I| {
-            let answer = run(state.clone(), input);
-            async move { answer.await.map_err(coded) }
+            let (run, state) = (run.clone(), state.clone());
+            async move {
+                if own && by_agent() {
+                    return Err(coded(ChatError::new(
+                        "PERSON_ONLY",
+                        "Only the person can do this, on their own screen. Ask them to open Team chat.",
+                    )));
+                }
+                run(state, input).await.map_err(coded)
+            }
         })
         .description(description)
         .metadata(metadata)
@@ -429,6 +438,15 @@ struct Bytes {
 const BYTES: usize = 768 * 1024;
 
 /* ── what they do ─────────────────────────────────────────────────────── */
+
+/// Who may read this person's private messages, and which team this is: never an agent's to decide.
+fn persons_own(id: &str) -> bool {
+    let name = id.strip_prefix("chat-client::").unwrap_or(id);
+    ["setup::", "machine::", "recovery::", "team::"]
+        .iter()
+        .any(|group| name.starts_with(group))
+        || matches!(name, "person::verify" | "person::trust")
+}
 
 /// Whether an agent's turn made this call: the harness says so in the call's baggage.
 fn by_agent() -> bool {
@@ -1376,6 +1394,23 @@ mod tests {
         assert_eq!(slice(&data, 5, Some(3)).len(), 3);
         assert_eq!(slice(&data, 0, Some(usize::MAX)).len(), BYTES);
         assert!(slice(&data, BYTES + 11, Some(1)).is_empty());
+    }
+
+    #[test]
+    fn keys_and_machines_are_the_persons_own() {
+        for id in [
+            "setup::create",
+            "machine::approve",
+            "recovery::pending",
+            "recovery::renew",
+            "team::join",
+            "person::trust",
+        ] {
+            assert!(persons_own(&format!("chat-client::{id}")), "{id}");
+        }
+        for id in ["status", "person::list", "message::send", "thread::get"] {
+            assert!(!persons_own(&format!("chat-client::{id}")), "{id}");
+        }
     }
 
     #[test]
