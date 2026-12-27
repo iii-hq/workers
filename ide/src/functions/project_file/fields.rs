@@ -99,7 +99,15 @@ pub fn read(object: &Map<String, Value>, format: &Format) -> Fields {
             fields.ignored.push(IgnoredField { field, reason });
         }
     }
+    // Somebody meant these: before whatever else there is.
     fields
+        .ignored
+        .sort_by_key(|one| !is_ours(&one.field, format));
+    fields
+}
+
+pub fn is_ours(field: &str, format: &Format) -> bool {
+    ["name", "color", format.icon].contains(&field)
 }
 
 fn text(value: &Value) -> Result<&str, String> {
@@ -221,6 +229,11 @@ mod tests {
             "Acme ⚙\u{fe0f}",
             "👩🏽\u{200d}🚀 Space",
             "❤\u{fe0f}\u{200d}🔥",
+            "ℹ\u{fe0f} Help",
+            "🅿\u{fe0f}",
+            "1\u{fe0f}\u{20e3}",
+            "می\u{200c}خواهم",
+            "ශ\u{dca}\u{200d}ර\u{dd3}",
             &"ä".repeat(40),
         ] {
             assert_eq!(name(&json!(good)).as_deref(), Ok(good));
@@ -232,6 +245,10 @@ mod tests {
             "tab\there",
             "Acme\u{200b}",
             "Acme\u{fe0f}",
+            "1\u{fe0f}",
+            "Ac\u{200c}me",
+            "é\u{200d}é",
+            "می\u{200c}",
             "⚙\u{200d}",
             "⚙\u{200d}Acme",
             "⚙\u{fe0f}\u{fe0f}",

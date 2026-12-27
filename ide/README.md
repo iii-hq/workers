@@ -388,13 +388,15 @@ All three can be left out. Comments and a comma after the last entry are fine.
 
 - **It only suggests.** The console fills in the name and colour when a folder
   is added as a project, and whatever a person enters wins. A project that is
-  there already keeps both. The icon shows wherever nobody chose another one;
-  a changed one shows within ten minutes.
+  there already keeps both. The icon shows wherever nobody chose another one.
+  A changed one can take twenty minutes to show.
 - **It can't set anything else.** Accounts, permissions, environment values,
   keys, MCP servers and folders are a person's to set.
 - **What doesn't count is named.** One wrong or unknown field is left out and
   the others count. A file that is broken or larger than 64 KB counts for
   nothing. **Edit project** says which, with the line of a mistake.
+- **`version`, `scripts`, `skills` and `worktree`** may stand in it. Nothing
+  reads them, and they aren't named as mistakes.
 - **Several folders:** the first one with an `iii.project.json` gives name and
   colour. The icon is the first folder's that has any.
 - **`t3.json`:** where no folder has an `iii.project.json`, T3 Code's file is

@@ -223,6 +223,8 @@ export function ProjectDialog({
   const [ownName, setName] = useState<string | null>(null)
   const [ownColor, setColor] = useState<ProjectColor | null>(null)
   const [freeColor, setFreeColor] = useState<ProjectColor>('blue')
+  // Until then the folders are those of the project before.
+  const [isSeeded, setSeeded] = useState(false)
   // Only a harness that takes icons gets the row: another drops one silently.
   const iconKinds = useProjectIconKinds()
   const [icon, setIcon] = useState<ProjectIconWrite>()
@@ -237,7 +239,7 @@ export function ProjectDialog({
   const holderOf = (wanted: string) =>
     others.find((p) => p.name.toLowerCase() === wanted.toLowerCase())
   // A project that is there has both of its own, so this changes a new one only.
-  const file = useProjectFile(folders, open && caps.projectFiles)
+  const file = useProjectFile(folders, open && isSeeded && caps.projectFiles)
   // A second clone: its name would only be refused.
   const offered = file?.name && !holderOf(file.name) ? file.name : ''
   const name = ownName ?? offered
@@ -245,6 +247,7 @@ export function ProjectDialog({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: seeded once per open
   useEffect(() => {
+    setSeeded(open)
     if (!open) return
     setName(project?.name ?? null)
     setColor(project?.color ?? null)
@@ -267,10 +270,12 @@ export function ProjectDialog({
     setSaving(false)
   }, [open])
 
-  // "Name is required" was said before the repository's name came.
   useEffect(() => {
-    if (offered && ownName === null)
-      setErrors((current) => ({ ...current, name: undefined }))
+    if (!offered || ownName !== null) return
+    // "Name is required" was said before the repository's name came.
+    setErrors((current) => ({ ...current, name: undefined }))
+    // Whoever is about to type writes over it, not behind it.
+    if (document.activeElement === nameRef.current) nameRef.current?.select()
   }, [offered, ownName])
 
   // Opened on the auto-compact section: bring it into view.
@@ -423,6 +428,11 @@ export function ProjectDialog({
     } catch (err) {
       const shown = describeProjectError(err, { name, folders: added })
       setErrors({ [shown.field]: shown.message })
+      // Still only suggested: another folder can bring another one. A name that
+      // was refused stays in view.
+      if (ownName === null && shown.field !== 'name')
+        setName((now) => (now === name ? null : now))
+      if (ownColor === null) setColor((now) => (now === color ? null : now))
       if (shown.field === 'name') nameRef.current?.focus()
       if (shown.field === 'autocompact') autocompactFieldRef.current?.focus()
     } finally {
@@ -494,6 +504,9 @@ export function ProjectDialog({
                 spellCheck={false}
                 aria-invalid={errors.name ? true : undefined}
                 aria-describedby={errors.name ? `${ids}-name-error` : undefined}
+                onFocus={(e) => {
+                  if (offered && ownName === null) e.currentTarget.select()
+                }}
                 onChange={(e) => {
                   setName(e.currentTarget.value)
                   if (errors.name) setErrors((c) => ({ ...c, name: undefined }))

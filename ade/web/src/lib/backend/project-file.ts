@@ -20,6 +20,8 @@ export interface ProjectFile {
   color?: ProjectColor
   /** What stands in the file and doesn't count. */
   ignored: IgnoredField[]
+  /** How many more there are. */
+  moreIgnored: number
   /** Why nothing in the file counts. */
   error?: string
 }
@@ -42,10 +44,13 @@ export function parseProjectFile(raw: unknown): ProjectFile | null {
     ...(isProjectColor(record.color) ? { color: record.color } : {}),
     ...(error ? { error } : {}),
     ignored: ignored.flatMap((one) => {
-      const field = text(one?.field)
+      const { field } = one ?? {}
       const reason = text(one?.reason)
-      return field && reason ? [{ field, reason }] : []
+      return typeof field === 'string' && reason ? [{ field, reason }] : []
     }),
+    moreIgnored: Number.isInteger(record.more_ignored)
+      ? Math.max(0, record.more_ignored as number)
+      : 0,
   }
 }
 

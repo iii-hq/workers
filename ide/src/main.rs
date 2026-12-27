@@ -700,9 +700,9 @@ fn register_workspace(iii: &iii_sdk::IIIClient, state: &AppState) {
                 "Console-only: the name, colour and icon a repository suggests for its project, \
                  from the `iii.project.json` at the top of the first of its `folders` that has \
                  one, else from the first `t3.json`. Returns { path, name, color, icon, ignored, \
-                 error }: `ignored` names each field that doesn't count, with the reason, and \
+                 more_ignored, error }: `ignored` names each field that doesn't count, with the reason, and \
                  `error` says why nothing in the file does. All null and empty when there is no \
-                 file. An error when a folder didn't answer in time.",
+                 file. An error when no folder has one and one of them didn't answer in time.",
             )
             .metadata(serde_json::json!({ "internal": true })),
         );

@@ -19,6 +19,7 @@ describe("a repository's own file", () => {
       path,
       name: 'Acme',
       ignored: [],
+      moreIgnored: 0,
     })
     expect(engine.call.mock.calls).toEqual([
       ['shell::workspace::project-file', { folders }],
@@ -38,21 +39,30 @@ describe("a repository's own file", () => {
       name: 'ä'.repeat(40),
       color,
       ignored: [],
+      moreIgnored: 0,
     })
     // A colour a newer ide knows, a name no project can have.
     expect(
       parseProjectFile({ path, name: 'ä'.repeat(41), color: 'neon' }),
-    ).toEqual({ path, ignored: [] })
+    ).toEqual({ path, ignored: [], moreIgnored: 0 })
   })
 
   it('keeps what was left out, and why', () => {
-    const ignored = [{ field: 'env', reason: "a repository can't set this" }]
+    const reason = "a repository can't set this"
+    // Told apart from `name` by a blank, or by nothing at all.
+    const ignored = ['env', 'name ', ''].map((field) => ({ field, reason }))
     expect(
       parseProjectFile({
         path,
         error: 'line 3: expected a value',
         ignored: [...ignored, { field: 'x' }, null, 'text'],
+        more_ignored: 4,
       }),
-    ).toEqual({ path, error: 'line 3: expected a value', ignored })
+    ).toEqual({
+      path,
+      error: 'line 3: expected a value',
+      ignored,
+      moreIgnored: 4,
+    })
   })
 })

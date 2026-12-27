@@ -12,8 +12,10 @@ pub fn object(bytes: &[u8]) -> Result<Map<String, Value>, String> {
         Err(error) => {
             let said = error.to_string();
             let what = said.split(" at line ").next().unwrap_or_default();
-            // Empty text has its mistake in line 0.
-            Err(format!("line {}: {what}", error.line().max(1)))
+            // A mistake at a line's very end is told as the start of the next.
+            let is_before = error.column() == 0 && error.line() > 1;
+            let line = error.line() - usize::from(is_before);
+            Err(format!("line {}: {what}", line.max(1)))
         }
     }
 }
@@ -111,6 +113,9 @@ mod tests {
             ("{,}", "line 1: "),
             ("{\"a\": 1}\n{}", "line 2: "),
             ("{\n\"a\": \"b", "line 2: "),
+            // The quote that is missing, not where the next one comes.
+            ("{\n  \"a\": \"b,\n  \"c\": 1\n}", "line 2: "),
+            ("{\n  \"a\": tru\n}", "line 2: "),
             ("{ /* never closed }", "line 1: "),
             ("{\"a", "line 1: "),
             ("{\"a\\", "line 1: "),

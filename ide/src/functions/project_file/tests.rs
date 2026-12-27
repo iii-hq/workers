@@ -78,6 +78,7 @@ async fn a_file_gives_name_colour_and_icon() {
         color: Some("teal".into()),
         icon: Some("brand/mark.svg".into()),
         ignored: Vec::new(),
+        more_ignored: 0,
         error: None,
     };
     assert_eq!(answer, expected);
@@ -140,6 +141,16 @@ async fn one_wrong_field_leaves_the_others() {
     left_out.sort();
     assert_eq!(left_out, ["color", "icon", "permissions"]);
     assert_eq!(answer.error, None);
+}
+
+#[tokio::test]
+async fn the_known_fields_are_named_first_and_the_rest_counted() {
+    let others = (0..30).map(|index| format!(r#""a{index}": 1, "#));
+    let others: String = others.collect();
+    let says = format!(r#"{{{others}"name": 7, "icon": "none.svg"}}"#);
+    let answer = ask(&[&project(&[(OURS, says.as_str())])]).await;
+    assert_eq!(ignored(&answer)[..2], ["icon", "name"]);
+    assert_eq!((answer.ignored.len(), answer.more_ignored), (20, 12));
 }
 
 #[tokio::test]

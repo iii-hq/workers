@@ -4,7 +4,8 @@
 //!
 //! The repository can be a stranger's. So the file is read like any other of a
 //! folder nobody has looked at yet ([`super::project_folder`]), it only ever
-//! suggests, and whatever else stands in it is named and does nothing.
+//! suggests, and whatever else stands in it does nothing. What isn't known is
+//! named.
 
 mod fields;
 mod hidden;
@@ -29,6 +30,8 @@ const MAX_KILOBYTES: u64 = 64;
 const MAX_BYTES: u64 = MAX_KILOBYTES * 1024;
 /// Folders that are read at the same time, each on a thread of its own.
 const MAX_READS: usize = 8;
+/// A file can have thousands of fields nobody knows.
+const MAX_IGNORED: usize = 20;
 const NO_ICON: &str = "no picture inside the repository that can be an icon";
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -48,8 +51,10 @@ pub struct ProjectFileResponse {
     pub color: Option<String>,
     /// A picture's path in the file's folder.
     pub icon: Option<String>,
-    /// What stands in the file and doesn't count.
+    /// What stands in the file and doesn't count, the known fields first.
     pub ignored: Vec<IgnoredField>,
+    /// How many more there are.
+    pub more_ignored: usize,
     /// Why nothing in the file counts.
     pub error: Option<String>,
 }
@@ -184,14 +189,19 @@ fn find(folder: &str, cfg: &ShellConfig, deadline: Instant) -> Answer {
                 says.color = fields.color;
                 says.ignored = fields.ignored;
                 match fields.icon {
-                    Some(icon) if !is_icon(&project, &icon) => says.ignored.push(IgnoredField {
-                        field: format.icon.to_string(),
-                        // One reason for all, so nothing is said of a file
-                        // that is outside or denied.
-                        reason: NO_ICON.to_string(),
-                    }),
+                    Some(icon) if !is_icon(&project, &icon) => {
+                        let one = IgnoredField {
+                            field: format.icon.to_string(),
+                            // One reason for all, so nothing is said of a file
+                            // that is outside or denied.
+                            reason: NO_ICON.to_string(),
+                        };
+                        says.ignored.insert(0, one);
+                    }
                     icon => says.icon = icon,
                 }
+                says.more_ignored = says.ignored.len().saturating_sub(MAX_IGNORED);
+                says.ignored.truncate(MAX_IGNORED);
             }
             Err(error) => says.error = Some(error),
         }

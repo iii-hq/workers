@@ -186,6 +186,36 @@ describe("New project with a repository's own file", () => {
     expect(color()).toBe('Rose, selected')
   })
 
+  it('is written over by whoever types right away', async () => {
+    const give = late()
+    await render()
+    await act(async () => nameInput().focus())
+    await give()
+    const input = nameInput()
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 8])
+  })
+
+  it('goes with its folder, before the next answer is there', async () => {
+    await render({ initialFolders: ['/work/acme', '/work/api'] })
+    expect(nameInput().value).toBe('Acme Web')
+    late()
+    await click('Remove /work/acme')
+    expect(nameInput().value).toBe('')
+    expect(color()).toBe('Lavender, selected')
+  })
+
+  it('stays a suggestion when creating fails', async () => {
+    const save = vi.fn(async () => {
+      throw new Error('no')
+    })
+    await render({ save: save as never })
+    await click('Create project')
+    expect(save).toHaveBeenCalled()
+    expect(nameInput().value).toBe('Acme Web')
+    await click('Remove /work/acme')
+    expect(nameInput().value).toBe('')
+  })
+
   it('leaves out a name another project has', async () => {
     await render({ projects: [{ ...billing, name: 'ACME WEB' }] })
     expect(nameInput().value).toBe('')
@@ -245,12 +275,12 @@ describe("Edit project with a repository's own file", () => {
     const ignored = fields.map((field) => ({ field, reason }))
     answer = async () => ({ ...said, ignored: ignored.slice(0, 1) })
     await render(edit)
-    expect(note()).toBe(`Left out of iii.project.json: env (${reason})`)
+    expect(note()).toBe(`Left out of iii.project.json: "env" (${reason})`)
     close()
-    answer = async () => ({ ...said, ignored })
+    answer = async () => ({ ...said, ignored, more_ignored: 5 })
     await render(edit)
     expect(note()).toBe(
-      `Left out of iii.project.json: env (${reason}), keys (${reason}), folders (${reason}), 2 more`,
+      `Left out of iii.project.json: "env" (${reason}), "keys" (${reason}), "folders" (${reason}), 7 more`,
     )
   })
 

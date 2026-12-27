@@ -22,14 +22,20 @@ export function ProjectFileNote({ file }: { file: ProjectFile }) {
   )
 }
 
-function noteOf({ path, error, ignored }: ProjectFile): string | null {
+function noteOf({
+  path,
+  error,
+  ignored,
+  moreIgnored,
+}: ProjectFile): string | null {
   const name = path.split(/[/\\]/).at(-1)
   if (error) return `Nothing in ${name} counts: ${error}`
   if (ignored.length === 0) return null
   const named = ignored
     .slice(0, NAMED)
-    .map(({ field, reason }) => `${field} (${reason})`)
-  const more = ignored.length - named.length
+    // In quotes: a name can be empty, or differ by a blank.
+    .map(({ field, reason }) => `"${field}" (${reason})`)
+  const more = ignored.length + moreIgnored - named.length
   if (more > 0) named.push(`${more} more`)
   return `Left out of ${name}: ${named.join(', ')}`
 }
