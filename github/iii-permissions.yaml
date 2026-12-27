@@ -17,8 +17,10 @@
 # not call. All five are private, so no agent can call them.
 #
 # NOTE: the policy the checked-in harness actually loads is the repo-root
-# iii-permissions.yaml. A read that is only here is still asked about there. This
-# per-worker copy documents the worker's intended posture for other deployments.
+# iii-permissions.yaml. It has no rule for those five events either, so a chat
+# can observe them there. A read that is only here is still asked about there.
+# This per-worker copy documents the worker's intended posture for other
+# deployments.
 version: 1
 
 rules:

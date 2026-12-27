@@ -13,13 +13,23 @@ pub const CONFLICTING: &str = "pull_request:conflicting";
 pub const NEEDS_REBASE: &str = "pull_request:needs_rebase";
 pub const ALL_PASSED: &str = "ci:all_passed";
 
-/// The commit each was last told of.
+/// The commit each was last told of, and how often this watch had such news.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Standing {
     conflicting: Option<String>,
     needs_rebase: Option<String>,
     all_passed: Option<String>,
+    times: u64,
+}
+
+impl Standing {
+    /// What tells news from the same news before it: a conflict that comes back
+    /// can find the pull request exactly as it was. Stored with the watch, so
+    /// the same change has the same one whenever it is processed.
+    pub(super) fn source(&self) -> String {
+        format!("standing:{}", self.times)
+    }
 }
 
 pub fn is_standing(kind: &str) -> bool {
@@ -54,6 +64,9 @@ pub(crate) fn news(w: &mut Watch, all_read: bool) -> Vec<PrEvent> {
         Checks::Passed => told(&mut w.standing.all_passed, ALL_PASSED),
         Checks::Failed => w.standing.all_passed = None,
         Checks::Open => {}
+    }
+    if !kinds.is_empty() {
+        w.standing.times += 1;
     }
     kinds
         .into_iter()
@@ -123,8 +136,8 @@ fn checks(snapshot: &Snapshot) -> Checks {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::webhooks::normalize::snapshot;
-    use crate::webhooks::types::CiEntity;
+    use crate::webhooks::normalize::{persist_standing, snapshot};
+    use crate::webhooks::types::{CiEntity, Data};
     use serde_json::{Value, json};
 
     fn watch() -> Watch {
@@ -160,6 +173,48 @@ mod tests {
         assert_eq!(read(&mut w, "b", json!(false), "dirty"), [CONFLICTING]);
         assert_eq!(read(&mut w, "b", json!(true), "clean"), NONE);
         assert_eq!(read(&mut w, "b", json!(false), "dirty"), [CONFLICTING]);
+    }
+
+    /// Brings one look into the stored watch: the ids of the events it made.
+    fn stored(d: &mut Data, mergeable: bool, state: &str) -> Vec<String> {
+        let before: Vec<String> = d.event_history.keys().cloned().collect();
+        let w = d.watches.get_mut("w").unwrap();
+        let pr = json!({ "head": { "sha": "a" }, "state": "open", "merged": false,
+            "mergeable": mergeable, "mergeable_state": state, "updated_at": "2026-01-01T00:00:00Z" });
+        w.snapshot = snapshot(&pr, &w.snapshot).unwrap();
+        let news = news(w, true);
+        persist_standing(d, news, &Default::default());
+        let ids = d.event_history.keys().cloned();
+        ids.filter(|id| !before.contains(id)).collect()
+    }
+
+    #[test]
+    fn the_same_conflict_has_one_id_whenever_it_is_processed_and_the_next_another() {
+        let mut d = Data::default();
+        d.watches.insert("w".into(), watch());
+        assert_eq!(stored(&mut d, true, "clean"), NONE);
+        let restarted = |d: &Data| -> Data {
+            serde_json::from_value(serde_json::to_value(d).unwrap()).unwrap()
+        };
+        // It stopped before the first was stored, and did it again later.
+        let mut again = restarted(&d);
+        let first = stored(&mut d, false, "dirty");
+        assert_eq!(first.len(), 1);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert_eq!(stored(&mut again, false, "dirty"), first);
+        // It stopped after: nothing new.
+        let mut d = restarted(&d);
+        assert_eq!(stored(&mut d, false, "dirty"), NONE);
+        // It comes back at once, with nothing else changed.
+        assert_eq!(stored(&mut d, true, "clean"), NONE);
+        let second = stored(&mut d, false, "dirty");
+        assert_eq!(second.len(), 1);
+        assert_ne!(second, first);
+        // A needed rebase goes the same way.
+        let mut again = restarted(&d);
+        let rebase = stored(&mut d, true, "behind");
+        assert_eq!(rebase.len(), 1);
+        assert_eq!(stored(&mut again, true, "behind"), rebase);
     }
 
     #[test]

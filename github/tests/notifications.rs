@@ -575,6 +575,35 @@ fn actionable_policy_validates_windows_and_rejects_runtime_fields() {
 }
 
 #[test]
+fn all_passed_with_a_profile_that_never_tells_it_is_refused_and_says_what_to_set() {
+    let parsed = |policy| serde_json::from_value::<NotificationPolicy>(policy).unwrap();
+    for policy in [
+        json!({"notify_all_passed": true}),
+        json!({"profile": "all", "notify_all_passed": true}),
+        json!({"profile": "review_assistant", "notify_all_passed": true}),
+    ] {
+        let refused = parsed(policy.clone()).validate().unwrap_err().to_string();
+        assert!(refused.contains("profile: agent_actionable"), "{refused}");
+        // The same words for a configuration.
+        let config = json!({"webhooks": {"notifications": policy}});
+        let error = github::config::Config::from_json(&config).unwrap_err();
+        assert_eq!(error.to_string(), refused);
+    }
+    let asked = json!({"profile": "agent_actionable", "notify_all_passed": true});
+    assert!(parsed(asked).validate().is_ok());
+    // The other profiles tell what a bot edits anyway: nothing to refuse.
+    let mut edit = comment("some[bot]", "issue_comment:edited", "done", "7");
+    for profile in ["all", "review_assistant"] {
+        let policy = parsed(json!({"profile": profile, "notify_bot_edits": true}));
+        assert!(policy.validate().is_ok());
+        let mut data = Data::default();
+        edit.event_id = profile.into();
+        route(&mut data, &edit, &subscriber(), &policy, 0);
+        assert_eq!(data.jobs.len(), 1, "{profile}");
+    }
+}
+
+#[test]
 fn a_run_that_waits_for_approval_says_so_and_its_jobs_replace_it() {
     let (sub, p) = (subscriber(), actionable());
     let mut data = Data::default();
