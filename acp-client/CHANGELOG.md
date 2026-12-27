@@ -119,10 +119,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **iii can have agents of its own whose maker has a library instead of a
   program.** The library comes from npm once the person said yes to its page,
   like any agent from npm, and is no part of iii. A program that comes with
-  the worker loads it. The page says which Node it needs before the yes.
-  There is no such agent yet. The adapter for the first one, Cursor's
-  `@cursor/sdk`, is in `cursor/`: it runs only in chats on Full, and nobody
-  can sign in to it yet.
+  the worker loads it. With no Node or an older one than it needs, the page
+  says so and nothing is downloaded. There is no such agent yet. The adapter
+  for the first one, Cursor's `@cursor/sdk`, is in `cursor/`: it runs only
+  in chats on Full, and nobody can sign in to it yet.
 - **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
   harness says a conversation asks the person first (`limited`), the built-in
   `codex` runs in `workspace-write` or `read-only`, where a command has no network;
