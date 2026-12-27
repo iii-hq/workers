@@ -18,6 +18,8 @@ mod linux;
 mod localhost;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod output;
 mod parse;
 
 pub use groups::{group_key, group_members, leads_terminal, process_group, session};

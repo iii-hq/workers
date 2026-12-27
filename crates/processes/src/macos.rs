@@ -2,9 +2,10 @@
 //! user's processes.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
+use super::output::stdout_of;
 use super::{SocketListener, parse_lsof};
 
 const LSOF_TIMEOUT: Duration = Duration::from_secs(5);
@@ -12,30 +13,7 @@ const LSOF_TIMEOUT: Duration = Duration::from_secs(5);
 /// `lsof <args>`'s stdout. lsof exits 1 when nothing matched; its stdout is
 /// still authoritative.
 fn lsof(args: &[&str]) -> Result<String, String> {
-    let mut child = Command::new("lsof")
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| format!("cannot run lsof: {error}"))?;
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() > LSOF_TIMEOUT => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("lsof timed out".to_string());
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(error) => return Err(format!("lsof failed: {error}")),
-        }
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|error| format!("lsof failed: {error}"))?;
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    stdout_of(Command::new("lsof").args(args), LSOF_TIMEOUT)
 }
 
 pub fn listeners() -> Result<Vec<SocketListener>, String> {
