@@ -222,8 +222,12 @@ ADE_WEB_PREFIXES = (
     "crates/mention-contract/fixtures/",
     "judge/assets/marks/",
 )
-# The agents that need a logo (logo-conformance.test.tsx).
-ADE_WEB_PATHS = {"acp-client/src/builtin.rs"}
+ADE_WEB_PATHS = {
+    # The agents that need a logo (logo-conformance.test.tsx).
+    "acp-client/src/builtin.rs",
+    # The pieces of a running reply that both sides are tested with (streamed.test.ts).
+    "session-manager/tests/golden/streamed-replies.json",
+}
 
 # Docs-only files inside a crate dir. Everything else — including Cargo.toml
 # and Cargo.lock, which change what dependents build against — counts as a

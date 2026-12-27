@@ -11,7 +11,7 @@
 //! brief: its reader wants to see why.
 
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::types::AgentMessage;
@@ -27,7 +27,7 @@ const ITEMS: usize = 20;
 const MAX_DEPTH: usize = 8;
 
 /// A result with its long parts cut. Never a result that was this small.
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ResultBrief {
     /// JSON bytes of the whole `content` and `details`.
     pub bytes: usize,

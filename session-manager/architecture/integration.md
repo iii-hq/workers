@@ -334,7 +334,9 @@ scroll, `messages-tail { limit: 25, before_entry_id: oldest_entry_id }` while
 group's first..last entry ids and replace the placeholders in place (same
 entry ids, same call ids); for a call a renderer must draw even while
 collapsed, `messages-range { entry_ids }`. Live `session::on-message-added`
-events keep appending at the tail.
+events keep appending at the tail. A reader that asks with
+`brief_results` takes the same functions' live results from
+`session::on-result-brief` (README § Long results in brief).
 
 ### Branching
 
@@ -558,7 +560,9 @@ sequenceDiagram
 ```
 
 The consumer renders the growing assistant message from
-`session::on-message-updated` snapshots (highest revision wins) and drives
+`session::on-message-updated` snapshots (highest revision wins), or from the
+new text alone (`session::on-message-streamed`, README § A reply while it
+streams), and drives
 its spinner purely from `session::on-status-changed`.
 
 ### Surviving redelivery (durable writers)

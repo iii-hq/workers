@@ -180,6 +180,12 @@ async fn fresh_marker(world: &mut SessionWorld, alias: String) {
         .insert(alias, uuid::Uuid::new_v4().simple().to_string());
 }
 
+#[given(regex = r#"^a text of (\d+) characters as "([^"]+)"$"#)]
+async fn long_text(world: &mut SessionWorld, length: usize, alias: String) {
+    let text = "word ".repeat(length.div_ceil(5));
+    world.aliases.insert(alias, text[..length].to_string());
+}
+
 #[given(regex = r"^the clock is at (\d+)$")]
 async fn clock_is_at(world: &mut SessionWorld, ms: i64) {
     world.clock.set(ms);

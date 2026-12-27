@@ -1,0 +1,349 @@
+[
+  {
+    "name": "new text goes on where the old one ends",
+    "writes": [
+      [
+        {
+          "type": "text",
+          "text": "The "
+        }
+      ],
+      [
+        {
+          "type": "text",
+          "text": "The tests "
+        }
+      ],
+      [
+        {
+          "type": "text",
+          "text": "The tests pass"
+        }
+      ]
+    ],
+    "pieces": [
+      {
+        "revision": 1,
+        "blocks": 1,
+        "changes": [
+          {
+            "index": 0,
+            "block": {
+              "type": "text",
+              "text": "The "
+            }
+          }
+        ]
+      },
+      {
+        "revision": 2,
+        "after": 1,
+        "blocks": 1,
+        "changes": [
+          {
+            "index": 0,
+            "at": 4,
+            "append": "tests "
+          }
+        ]
+      },
+      {
+        "revision": 3,
+        "after": 2,
+        "blocks": 1,
+        "changes": [
+          {
+            "index": 0,
+            "at": 10,
+            "append": "pass"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "places count in UTF-16 units, emoji included",
+    "writes": [
+      [
+        {
+          "type": "text",
+          "text": "Grüße 👋"
+        }
+      ],
+      [
+        {
+          "type": "text",
+          "text": "Grüße 👋🏽"
+        }
+      ],
+      [
+        {
+          "type": "text",
+          "text": "Grüße 👋🏽 an"
+        }
+      ]
+    ],
+    "pieces": [
+      {
+        "revision": 1,
+        "blocks": 1,
+        "changes": [
+          {
+            "index": 0,
+            "block": {
+              "type": "text",
+              "text": "Grüße 👋"
+            }
+          }
+        ]
+      },
+      {
+        "revision": 2,
+        "after": 1,
+        "blocks": 1,
+        "changes": [
+          {
+            "index": 0,
+            "at": 8,
+            "append": "🏽"
+          }
+        ]
+      },
+      {
+        "revision": 3,
+        "after": 2,
+        "blocks": 1,
+        "changes": [
+          {
+            "index": 0,
+            "at": 10,
+            "append": " an"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "new and changed blocks come whole",
+    "writes": [
+      [],
+      [
+        {
+          "type": "thinking",
+          "text": "Let me"
+        }
+      ],
+      [
+        {
+          "type": "thinking",
+          "text": "Let me see",
+          "signature": "sig"
+        },
+        {
+          "type": "text",
+          "text": "Yes"
+        }
+      ],
+      [
+        {
+          "type": "thinking",
+          "text": "Let me see",
+          "signature": "sig"
+        },
+        {
+          "type": "text",
+          "text": "Yes"
+        },
+        {
+          "type": "function_call",
+          "id": "c",
+          "function_id": "f::g",
+          "arguments": {}
+        }
+      ],
+      [
+        {
+          "type": "thinking",
+          "text": "Let me see",
+          "signature": "sig"
+        },
+        {
+          "type": "text",
+          "text": "Yes"
+        },
+        {
+          "type": "function_call",
+          "id": "c",
+          "function_id": "f::g",
+          "arguments": {
+            "a": 1
+          }
+        }
+      ]
+    ],
+    "pieces": [
+      {
+        "revision": 1,
+        "blocks": 0,
+        "changes": []
+      },
+      {
+        "revision": 2,
+        "after": 1,
+        "blocks": 1,
+        "changes": [
+          {
+            "index": 0,
+            "block": {
+              "type": "thinking",
+              "text": "Let me"
+            }
+          }
+        ]
+      },
+      {
+        "revision": 3,
+        "after": 2,
+        "blocks": 2,
+        "changes": [
+          {
+            "index": 0,
+            "block": {
+              "type": "thinking",
+              "text": "Let me see",
+              "signature": "sig"
+            }
+          },
+          {
+            "index": 1,
+            "block": {
+              "type": "text",
+              "text": "Yes"
+            }
+          }
+        ]
+      },
+      {
+        "revision": 4,
+        "after": 3,
+        "blocks": 3,
+        "changes": [
+          {
+            "index": 2,
+            "block": {
+              "type": "function_call",
+              "id": "c",
+              "function_id": "f::g",
+              "arguments": {}
+            }
+          }
+        ]
+      },
+      {
+        "revision": 5,
+        "after": 4,
+        "blocks": 3,
+        "changes": [
+          {
+            "index": 2,
+            "block": {
+              "type": "function_call",
+              "id": "c",
+              "function_id": "f::g",
+              "arguments": {
+                "a": 1
+              }
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "a reply that starts over has fewer blocks",
+    "writes": [
+      [
+        {
+          "type": "text",
+          "text": "One"
+        },
+        {
+          "type": "text",
+          "text": "Two"
+        }
+      ],
+      [
+        {
+          "type": "text",
+          "text": "Once"
+        }
+      ],
+      [
+        {
+          "type": "text",
+          "text": "Once"
+        }
+      ],
+      [
+        {
+          "type": "text",
+          "text": "Once more"
+        }
+      ]
+    ],
+    "pieces": [
+      {
+        "revision": 1,
+        "blocks": 2,
+        "changes": [
+          {
+            "index": 0,
+            "block": {
+              "type": "text",
+              "text": "One"
+            }
+          },
+          {
+            "index": 1,
+            "block": {
+              "type": "text",
+              "text": "Two"
+            }
+          }
+        ]
+      },
+      {
+        "revision": 2,
+        "after": 1,
+        "blocks": 1,
+        "changes": [
+          {
+            "index": 0,
+            "block": {
+              "type": "text",
+              "text": "Once"
+            }
+          }
+        ]
+      },
+      {
+        "revision": 3,
+        "after": 2,
+        "blocks": 1,
+        "changes": []
+      },
+      {
+        "revision": 4,
+        "after": 3,
+        "blocks": 1,
+        "changes": [
+          {
+            "index": 0,
+            "at": 4,
+            "append": " more"
+          }
+        ]
+      }
+    ]
+  }
+]
