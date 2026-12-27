@@ -235,6 +235,45 @@ fn an_answer_that_broke_off_says_so_without_the_error() {
     assert!(t.contains(said) && !t.contains("529"), "{t}");
 }
 
+// Prevents: a sign-in error or a crash of one agent read by the next as its words.
+#[test]
+fn what_an_acp_agent_failed_on_is_no_part_of_its_answer() {
+    let failed = |id: &str, turn: &str, said: &[&str]| {
+        let blocks: Vec<Value> = said
+            .iter()
+            .map(|text| json!({"type": "text", "text": text}))
+            .collect();
+        let mut answer = assistant(id, "acp-codex", json!(blocks));
+        let Some(AgentMessage::Assistant(message)) = &mut answer.message else {
+            panic!("an answer");
+        };
+        message.stop_reason = StopReason::Error;
+        answer.origin = Some(json!({"turn_id": turn}));
+        answer
+    };
+    let mut refusal = custom(
+        "e6",
+        "notice",
+        json!({"reason": "refusal", "message": "Refused."}),
+    );
+    refusal.origin = Some(json!({"turn_id": "t3"}));
+    let entries = [
+        person("e1", "go"),
+        failed("e2", "t1", &["Codex isn't signed in."]),
+        failed("e3", "t2", &["The first ha", "codex exited (code 1)."]),
+        failed("e5", "t3", &["I can't help with that."]),
+        refusal,
+        person("e7", "next"),
+    ];
+    let t = text(&entries, "e7", &HashMap::new());
+    assert!(!t.contains("signed in") && !t.contains("exited"), "{t}");
+    assert!(!t.contains("e2"), "an answer that only failed: {t}");
+    let half = "[assistant acp-codex] e3 (cut off before it was complete)\nThe first ha";
+    assert!(t.contains(half), "{t}");
+    let whole = "[assistant acp-codex] e5\nI can't help with that.";
+    assert!(t.contains(whole), "{t}");
+}
+
 #[test]
 fn an_answer_at_its_length_limit_says_so_and_a_refusal_is_whole() {
     let ended = |stop_reason| {

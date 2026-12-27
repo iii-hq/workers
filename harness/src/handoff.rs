@@ -1,7 +1,7 @@
 //! The earlier part of a session's transcript rendered as plain text, for
 //! the next agent session to read as data (`harness::handoff::render`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::content::ContentBlock;
 use crate::types::event::StopReason;
-use crate::types::message::{AgentMessage, FunctionResultMessage};
+use crate::types::message::{AgentMessage, AssistantMessage, FunctionResultMessage};
 
 pub const RENDER_ID: &str = "harness::handoff::render";
 pub const HANDOFF_PREFIX: &str = "harness::handoff::";
@@ -25,7 +25,7 @@ pub const SWITCH_ENTRY: &str = "harness_switch";
 /// The custom kinds the renderer keeps; every other custom entry is dropped.
 /// `error` too, iii's record of why an answer failed (a usage limit, a sign-in, a
 /// provider that was away): it is the person's to know, and says nothing about the
-/// agent that reads this. An ACP agent's own error is text of its answer, and stays.
+/// agent that reads this. An ACP agent has its error in its answer: [`failure_of`].
 pub const KEPT_CUSTOM_TYPES: [&str; 2] = ["notice", SWITCH_ENTRY];
 
 /// Behind the header of an answer that is only half there.
@@ -211,6 +211,23 @@ pub fn render_entries(
     Some(Handoff { text, omitted })
 }
 
+/// The turn an agent worker's own write belongs to.
+fn turn_of(entry: &LoadedEntry) -> Option<&str> {
+    entry.origin.as_ref()?["turn_id"].as_str()
+}
+
+/// Where an ACP agent's answer says why it failed: `acp-client` adds that as
+/// the last text of an answer it closes with `error` (`Mapper::finish` and
+/// `close_reply` there). It closes a refusal so too, which has no such text but
+/// a notice with the reason `refusal`.
+fn failure_of(assistant: &AssistantMessage) -> Option<usize> {
+    if assistant.stop_reason != StopReason::Error || !assistant.provider.starts_with("acp-") {
+        return None;
+    }
+    let is_text = |block: &ContentBlock| matches!(block, ContentBlock::Text { .. });
+    assistant.content.iter().rposition(is_text)
+}
+
 fn items(
     entries: &[LoadedEntry],
     before_entry_id: &str,
@@ -226,6 +243,14 @@ fn items(
             }
             _ => None,
         })
+        .collect();
+    let refused: HashSet<&str> = entries
+        .iter()
+        .filter(|entry| {
+            let notice = entry.custom.as_ref();
+            notice.is_some_and(|custom| custom.data["reason"] == "refusal")
+        })
+        .filter_map(turn_of)
         .collect();
     let mut items = Vec::new();
     for entry in entries
@@ -261,14 +286,22 @@ fn items(
             }
             (Some(AgentMessage::Assistant(assistant)), _) if !assistant.streaming => {
                 let provider = &assistant.provider;
-                let body = ContentBlock::join_text(&assistant.content);
+                let is_refusal = turn_of(entry).is_some_and(|turn| refused.contains(turn));
+                let failure = failure_of(assistant).filter(|_| !is_refusal);
+                let body = match failure {
+                    Some(at) => ContentBlock::join_text(
+                        &[&assistant.content[..at], &assistant.content[at + 1..]].concat(),
+                    ),
+                    None => ContentBlock::join_text(&assistant.content),
+                };
                 if !body.trim().is_empty() {
                     let body = cut(&body, limits.text);
                     // Without why: that is the person's to know. A refusal ends on
                     // `Error` too, and is whole: it has no message.
+                    let broke_off = failure.is_some() || assistant.error_message.is_some();
                     let cut_off = match assistant.stop_reason {
                         StopReason::Length => CUT_OFF,
-                        StopReason::Error if assistant.error_message.is_some() => CUT_OFF,
+                        StopReason::Error if broke_off => CUT_OFF,
                         _ => "",
                     };
                     push(

@@ -2755,8 +2755,8 @@ These internal functions serve the owning worker:
   answers, notices (not acp-client's `no_resume` and `context_deferred`) and
   harness switches; it drops thinking, images, progress and the `error`
   entries, iii's record of why an answer failed. An answer that ended before
-  it was complete says so behind its id. What an ACP agent wrote into its
-  answer about its own failure stays there. Long items keep their head and
+  it was complete says so behind its id. Why an ACP agent failed, the last
+  text of its answer, is dropped as well. Long items keep their head and
   tail; the items up to the person's first
   message and the newest that fit `handoff_budget_bytes` (`harness-chat`)
   are kept. It fails only when the transcript cannot be read.

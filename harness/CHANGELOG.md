@@ -96,10 +96,10 @@
 
 ### Changed
 
-- **iii's record of a failed answer stays out of the next request.** An answer cut off halfway is
+- **Why an answer failed stays out of the next request.** An answer cut off halfway is
   resumed without the provider's error in the message, and the text a new agent gets of an earlier
-  conversation (`harness::handoff::render`) leaves out the `error` entries and says which answers are
-  only half there. The person sees the errors as before.
+  conversation (`harness::handoff::render`) leaves out the `error` entries and what an ACP agent says
+  it failed on, and marks the answers that are only half there. The person sees the errors as before.
 - Observer terminology: "wake" / "arm" is now observe / observer / observing / notify in every
   model-facing text, notice, error and doc. `harness::status` answers `observing` (was
   `expects_wake`) and, verbose, `observers` (was `armed_wakes`); both old keys still go out with
