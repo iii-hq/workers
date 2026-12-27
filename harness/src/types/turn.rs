@@ -60,14 +60,68 @@ pub enum ExposeMode {
 
 /// The fail-closed dispatch policy (harness.md § Functions). Absent on the
 /// send => every call denied (a plain chat loop).
+///
+/// A call is judged in this order: `deny` refuses it, `ask_each` asks for it,
+/// `allow` runs it, `ask` asks for it, and a function no list reaches is
+/// refused.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FunctionPolicy {
     #[serde(default)]
     pub allow: Vec<String>,
     #[serde(default)]
     pub deny: Vec<String>,
+    /// Functions that run only after the person says yes on a card. The card
+    /// may offer to always allow that function in the conversation. A policy
+    /// that has this list, even an empty one, stays with the conversation: a
+    /// later send without it does not replace it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Vec<String>>,
+    /// Functions reached by `allow` or `ask` that ask at every call, with no
+    /// way to always allow them. It grants nothing by itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ask_each: Vec<String>,
+    /// Which edition of the policy this is, for a sender that changes it while
+    /// messages sent under an earlier one are still on their way: over a
+    /// conversation's that asks and has a number, one with a lower number, or
+    /// with none, changes nothing. It is a small counter of whoever owns the
+    /// policy, from 1 on, and never a clock: any other sender's would be behind
+    /// it for good.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u64>,
+    /// Whoever sends this knows that the conversation's harness may not hold it
+    /// to a policy that asks, and has the message go there all the same.
+    /// Without it, a harness that does not declare `limits` gets no message
+    /// under such a policy (`limits_not_held`). To say only where the person
+    /// was told so. iii holds every policy, whatever this says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unheld: bool,
     #[serde(default)]
     pub expose: ExposeMode,
+}
+
+impl FunctionPolicy {
+    /// Whether some call waits for the person under this policy: it is then
+    /// the conversation's own ([`TurnOptions::keep_asking_as`]).
+    pub fn asks(&self) -> bool {
+        self.ask.is_some() || !self.ask_each.is_empty()
+    }
+
+    /// Whether a message that brings this takes `kept`, the conversation's,
+    /// away from it.
+    pub fn replaces(&self, kept: &Self) -> bool {
+        // `None` is below every number.
+        !kept.asks() || self.asks() && self.rev >= kept.rev
+    }
+
+    /// The globs that wait for a yes.
+    pub fn asked(&self) -> &[String] {
+        self.ask.as_deref().unwrap_or_default()
+    }
+
+    /// Every glob a call may match, whether it runs or asks.
+    pub fn reach(&self) -> Vec<String> {
+        [self.allow.as_slice(), self.asked()].concat()
+    }
 }
 
 /// What holds a session to its folder: the folder, and what it could call.
@@ -333,6 +387,18 @@ impl TurnOptions {
     pub fn stay_held_as(&mut self, prior: &TurnOptions) {
         if let Some(hold) = prior.hold() {
             self.stay_held_by(&hold);
+        }
+    }
+
+    /// A policy that asks ([`FunctionPolicy::asks`]) stays with its
+    /// conversation: a client sends `functions: { allow: ["*"] }` with every
+    /// message, which would otherwise undo it. Only another that asks
+    /// replaces it, and not an older one ([`FunctionPolicy::replaces`]).
+    pub fn keep_asking_as(&mut self, prior: Option<&FunctionPolicy>) {
+        if let Some(prior) = prior.filter(|prior| prior.asks())
+            && !(self.functions.as_ref()).is_some_and(|sent| sent.replaces(prior))
+        {
+            self.functions = Some(prior.clone());
         }
     }
 
@@ -1404,6 +1470,7 @@ pub(crate) mod tests {
                 allow: vec!["state::get".into()],
                 deny: vec!["shell::*".into()],
                 expose: ExposeMode::AgentCall,
+                ..Default::default()
             }),
         });
         let back: TurnRecord = serde_json::from_value(serde_json::to_value(&r).unwrap()).unwrap();
