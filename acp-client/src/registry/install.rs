@@ -16,6 +16,7 @@ use tokio::time::timeout;
 
 use super::bring::{Arrived, Unfinished, bring};
 use super::page::{Page, Program};
+pub use super::record::Yes;
 use super::record::{Version, Versions, folder_of, key};
 use super::seal::{Look, Seal};
 use super::shelf::ShowRequest;
@@ -144,6 +145,9 @@ pub struct InstalledVersion {
     /// Who signed it, on a Mac.
     pub signed: Option<String>,
     pub installed_at_ms: i64,
+    /// Who said yes to its page, and to its use in chats.
+    pub agreed: Option<Yes>,
+    pub taken: Option<Yes>,
 }
 
 impl InstalledVersion {
@@ -155,6 +159,8 @@ impl InstalledVersion {
             address: version.program.address.clone(),
             signed: version.signed.clone(),
             installed_at_ms: version.installed_at_ms,
+            agreed: version.agreed.clone(),
+            taken: version.taken.clone(),
         }
     }
 }
@@ -262,6 +268,7 @@ impl Manager {
         req: InstallRequest,
     ) -> Result<Progress, String> {
         persons(&req.session_id)?;
+        let yes = Yes::now();
         let page = self.registry_show(ShowRequest { id: req.id }).await?;
         if let Some(refusal) = &page.refusal {
             return Err(refusal.clone());
@@ -297,7 +304,7 @@ impl Manager {
         tokio::spawn(tell_steps(self.host().clone(), run.progress.subscribe()));
         let (manager, started) = (self.clone(), run.now());
         tokio::spawn(async move {
-            let ended = manager.install(&run, &page, program).await;
+            let ended = manager.install(&run, &page, program, yes).await;
             if let Err(why) = &ended {
                 tracing::warn!(agent = %page.id, %why, "an agent was not installed");
             }
@@ -364,6 +371,7 @@ impl Manager {
         run: &Run,
         page: &Page,
         program: Program,
+        yes: Yes,
     ) -> Result<(), String> {
         let place = &self.options.registry;
         let fetch = place.fetch.as_ref().ok_or("There is no way to it.")?;
@@ -416,6 +424,8 @@ impl Manager {
             seal: put.map_err(|e| e.to_string())??,
             signed,
             installed_at_ms: now_ms(),
+            agreed: Some(yes),
+            taken: None,
         };
         self.goes_on(run)?;
         run.unless_stopped(self.starts(&page.id, &version)).await?;
@@ -532,10 +542,11 @@ impl Manager {
         persons(&req.session_id)?;
         let meant =
             |v: &Option<Version>| v.as_ref().is_some_and(|v| v.fingerprint == req.fingerprint);
+        let yes = Yes::now();
         let damaged = self.damaged_now(&req.id).await;
         self.change_installed(&req.id, |versions| {
             if meant(&versions.new) {
-                versions.take_over(damaged?.as_deref());
+                versions.take_over(damaged?.as_deref(), yes);
                 return Ok(());
             }
             // Said twice.

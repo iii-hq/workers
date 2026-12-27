@@ -18,7 +18,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   Mac only after a second yes when nobody signed it, and chats can use it
   once the person has seen it. No update comes by itself. Before each start
   its files are compared with what was installed.
-  Each step of an install is told through `acp-client::registry::on-changed`.
+  Each step of an install is told through `acp-client::registry::on-changed`,
+  and each version keeps from which connection the yes to it came.
 - **Agents of the registry that come from npm can be installed too.** The
   page is made of npm's own list of all packages and their checksums, and
   that list is what gets installed, but for optional packages for other

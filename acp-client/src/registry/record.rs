@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use iii_sdk::protocol::Caller;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::check;
@@ -16,6 +18,7 @@ use super::seal::Seal;
 use crate::checked::Installed;
 use crate::config::AgentEntry;
 use crate::host::{Host, private_get, private_restore, private_set};
+use crate::writer::now_ms;
 
 pub(crate) const SCOPE: &str = "acp_client_installed";
 /// One value for all: an install, a step back and a removal are one write each.
@@ -49,6 +52,42 @@ pub(super) struct Version {
     /// Who signed it, on a Mac.
     pub(super) signed: Option<String>,
     pub(super) installed_at_ms: i64,
+    /// The yes to its page, which `fingerprint` names. None in an older record.
+    #[serde(default)]
+    pub(super) agreed: Option<Yes>,
+    /// The yes to its use in chats.
+    #[serde(default)]
+    pub(super) taken: Option<Yes>,
+}
+
+/// Who said yes and when, as iii tells it of the call. A record, and no proof
+/// that it was a person.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Yes {
+    pub at_ms: i64,
+    /// The name of the worker or program whose connection the call came over,
+    /// and that connection's id: iii's own words.
+    pub worker: Option<String>,
+    pub connection: Option<String>,
+    /// The function the call was made from, as the caller says.
+    pub function: Option<String>,
+}
+
+impl Yes {
+    /// Of the call that is being answered: only in its handler's own future.
+    pub(super) fn now() -> Yes {
+        Yes::by(iii_sdk::current_invocation().and_then(|call| call.caller))
+    }
+
+    fn by(caller: Option<Caller>) -> Yes {
+        let caller = caller.unwrap_or_default();
+        Yes {
+            at_ms: now_ms(),
+            worker: caller.worker_name,
+            connection: caller.worker_id,
+            function: caller.function_id,
+        }
+    }
 }
 
 impl Versions {
@@ -59,10 +98,11 @@ impl Versions {
     /// The person saw the new one: it takes over. `damaged` is the folder of
     /// the one that starts, when it isn't what was installed any more: nothing
     /// to go back to.
-    pub(super) fn take_over(&mut self, damaged: Option<&str>) {
-        let Some(new) = self.new.take() else {
+    pub(super) fn take_over(&mut self, damaged: Option<&str>, yes: Yes) {
+        let Some(mut new) = self.new.take() else {
             return;
         };
+        new.taken = Some(yes);
         let old = self.now.replace(new);
         if old
             .as_ref()
@@ -280,6 +320,21 @@ pub(super) fn free_folder(agents: &Path, id: &str, version: &str) -> PathBuf {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_yes_says_who_iii_heard_it_from() {
+        let yes = Yes::by(Some(Caller {
+            worker_id: Some("c-1".into()),
+            worker_name: Some("ade".into()),
+            function_id: Some("ade::click".into()),
+            ..Caller::default()
+        }));
+        assert_eq!(yes.worker.as_deref(), Some("ade"));
+        assert_eq!(yes.connection.as_deref(), Some("c-1"));
+        assert_eq!(yes.function.as_deref(), Some("ade::click"));
+        assert!(yes.at_ms > 0);
+        assert_eq!(Yes::by(None).worker, None);
+    }
 
     #[test]
     fn a_folder_that_leads_out_is_no_folder_of_an_agent() {

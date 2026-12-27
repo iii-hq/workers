@@ -15,8 +15,10 @@ use acp_client::cache::ProbeStatus;
 use acp_client::config::{Origin, RawConfig};
 use acp_client::manager::{Manager, ManagerOptions};
 use acp_client::registry::fetch::{Fetch, Seen};
-use acp_client::registry::install::{Progress, Step};
+use acp_client::registry::install::{Progress, Step, Yes};
 use acp_client::registry::shelf::{Place, ShowRequest, Signer};
+use iii_sdk::protocol::Caller;
+use iii_sdk::{InvocationCtx, scope};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use support::fake_agent::Scripted;
@@ -690,6 +692,41 @@ async fn a_message_to_a_changed_agent_is_seen_in_the_settings_too() {
     see(&worker).await;
     eventually("it is ready again", ready).await;
     assert!(!changed().await);
+}
+
+/// Who said yes, and to what: as iii tells it, of both calls.
+#[tokio::test]
+async fn a_version_keeps_who_said_yes_to_it() {
+    let desk = Desk::new();
+    let worker = desk.worker().await;
+    let by = |name: &str, id: &str| InvocationCtx {
+        function_id: "acp-client::registry::install".into(),
+        invocation_id: "i-1".into(),
+        caller: Some(Caller {
+            worker_id: Some(id.into()),
+            worker_name: Some(name.into()),
+            ..Caller::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    };
+    scope(by("ade", "c-1"), install(&worker)).await;
+    at(&worker, Step::Done).await;
+    scope(by("script", "c-2"), see(&worker)).await;
+    // The record, not what this worker still knows.
+    let worker = desk.restart(worker).await;
+    let agents = worker.registry_installed().await.unwrap().agents;
+    let now = agents[0].now.as_ref().unwrap();
+    let said = |yes: &Option<Yes>| {
+        let yes = yes.clone().unwrap();
+        assert!(yes.at_ms > 0);
+        (yes.worker.unwrap(), yes.connection.unwrap())
+    };
+    assert_eq!(said(&now.agreed), ("ade".into(), "c-1".into()));
+    assert_eq!(said(&now.taken), ("script".into(), "c-2".into()));
 }
 
 /// So that nobody has to ask again and again.
