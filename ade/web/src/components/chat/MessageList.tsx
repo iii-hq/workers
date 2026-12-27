@@ -864,6 +864,23 @@ export function MessageList({
         pinned: pinnedRowIndexes,
       }),
   })
+  const correctedRef = useRef(false)
+  /** The list has just been put in its place with the drawn rows as they are
+   *  now. Without this, one that changed right before would be reported after
+   *  it, and corrected for a second time. */
+  const takeHeights = useCallback(() => {
+    correctedRef.current = true
+    for (const node of virtualizer.elementsCache.values()) {
+      // None in a pane that isn't shown: what is known of the row stays.
+      const { height } = node.getBoundingClientRect()
+      if (!node.isConnected || height === 0) continue
+      virtualizer.resizeItem(
+        virtualizer.indexFromElement(node),
+        rowSlot(node, height),
+      )
+    }
+    correctedRef.current = false
+  }, [virtualizer])
   // Keep what a paused reader sees still when a row above them changes height.
   // While following, the tail loop owns the offset. Live rects, because
   // `item.start` is stale until the next render while each correction in this
@@ -876,6 +893,7 @@ export function MessageList({
     instance,
   ) => {
     if (tailStateRef.current !== 'paused') return false
+    if (correctedRef.current) return false
     const rect = instance.elementsCache.get(item.key)?.getBoundingClientRect()
     const top = instance.scrollElement?.getBoundingClientRect().top
     if (!rect || top === undefined) return false
@@ -1380,9 +1398,12 @@ export function MessageList({
           container.scrollHeight,
         ),
       )
+      // Also a row that changed with the page: the first reply hands its
+      // agent's name to an older one.
+      takeHeights()
     }
     recordScrollMetrics(container)
-  }, [rawMessages, recordScrollMetrics, writeScrollTop])
+  }, [rawMessages, recordScrollMetrics, takeHeights, writeScrollTop])
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return
     const container = containerRef.current
