@@ -27,6 +27,7 @@ const options = () =>
     onResize: vi.fn(),
     onScroll: vi.fn(),
     isPageShortcut: vi.fn(() => false),
+    onSelectionChange: vi.fn(),
     canOpenLink: vi.fn(() => false),
     openLink: vi.fn(),
   }) satisfies XtermFallbackOptions

@@ -65,6 +65,7 @@ function ghosttyBackend(surface: GhosttyTerminalSurface): TerminalBackend {
     reset: () => surface.resetAndWrite(''),
     scrollToBottom: () => surface.scrollToBottom(),
     isAtBottom: () => surface.isAtBottom(),
+    getSelection: () => surface.getSelection(),
     dispose: () => surface.dispose(),
   }
 }
@@ -84,6 +85,8 @@ export interface SharedTerminalHandle {
   scrollToBottom(): void
   /** Whether the viewport sits at the newest output (true before a backend). */
   isAtBottom(): boolean
+  /** The text the user has marked, as plain text; '' without a mark. */
+  getSelection(): string
   /** Ends the terminal for good; unmounting does the same. */
   dispose(): void
   /**
@@ -97,6 +100,9 @@ export interface SharedTerminalHandle {
    * unsubscribe function.
    */
   onScroll(listener: () => void): () => void
+  /** The mark has changed or is gone: read it with `getSelection()`. Returns
+      the unsubscribe function. */
+  onSelectionChange(listener: () => void): () => void
 }
 
 interface SharedTerminalProps {
@@ -160,6 +166,7 @@ export function SharedTerminal({
   const disposedRef = useRef(false)
   const listenersRef = useRef(new Set<(data: Uint8Array) => void>())
   const scrollListenersRef = useRef(new Set<() => void>())
+  const selectionListenersRef = useRef(new Set<() => void>())
   // What was asked for before a backend was there.
   const pendingRef = useRef({
     output: [] as string[],
@@ -221,6 +228,9 @@ export function SharedTerminal({
       isAtBottom() {
         return backendRef.current?.isAtBottom() ?? true
       },
+      getSelection() {
+        return backendRef.current?.getSelection() ?? ''
+      },
       dispose() {
         disposedRef.current = true
         pendingRef.current.output = []
@@ -234,6 +244,10 @@ export function SharedTerminal({
       onScroll(listener) {
         scrollListenersRef.current.add(listener)
         return () => scrollListenersRef.current.delete(listener)
+      },
+      onSelectionChange(listener) {
+        selectionListenersRef.current.add(listener)
+        return () => selectionListenersRef.current.delete(listener)
       },
     }),
     [],
@@ -257,6 +271,10 @@ export function SharedTerminal({
     const fireScroll = () => {
       if (ended) return
       for (const listener of scrollListenersRef.current) listener()
+    }
+    const fireSelection = () => {
+      if (ended) return
+      for (const listener of selectionListenersRef.current) listener()
     }
 
     const teardown = () => {
@@ -335,7 +353,7 @@ export function SharedTerminal({
         if (!ended) latestRef.current.onResize?.(cols, rows)
       },
       onScroll: fireScroll,
-      onSelectionChange: () => {},
+      onSelectionChange: fireSelection,
       beforeKey: (event) => !isPageShortcut(event),
       // The surface calls `onLinkActivate` only when a click or tap ends on the
       // link it began on; hovering and output never do. Both are checked, so
@@ -378,6 +396,7 @@ export function SharedTerminal({
                 if (!ended) latestRef.current.onResize?.(cols, rows)
               },
               onScroll: fireScroll,
+              onSelectionChange: fireSelection,
               canOpenLink: (text) => openableLink(text) !== null,
               openLink,
             })
