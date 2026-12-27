@@ -28,11 +28,11 @@ vi.mock('@iii-dev/console-ui/format', () => ({
 }))
 vi.mock('../TextDialog', () => ({ TextDialog: () => null }))
 vi.mock('../git-log', () => ({
-  gitDescribeChanges: async () => 'DIFF',
   gitRecentSubjects: async () => ['feat: x'],
   gitHeadMessage: async () => null,
   gitRecentMessages: async () => [],
 }))
+vi.mock('../written-texts', () => ({ describeChanges: async () => 'DIFF' }))
 vi.mock('../writing-scope', () => ({ writingScope: async () => ['repo:ada/app'] }))
 vi.stubGlobal('navigator', { platform: 'MacIntel' })
 

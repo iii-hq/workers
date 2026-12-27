@@ -1,5 +1,5 @@
 //! The commit message as a draft of the shared `writing` worker, whose one
-//! small model writes in the person's style.
+//! small model writes in the person's style, and the call to it.
 //!
 //! The `ide` brings the kind of text, `writing` the model and the style. It
 //! may be missing: then the caller asks a model itself (`scm.rs`).
@@ -33,24 +33,47 @@ pub fn metadata() -> Value {
     })
 }
 
+pub(super) struct Draft {
+    pub text: String,
+    pub model: String,
+}
+
+pub(super) enum Failed {
+    /// No `writing` worker runs.
+    NoWriter,
+    With(Error),
+}
+
+/// Asks `writing` for a draft.
+pub(super) async fn draft(router: &dyn Router, payload: Value) -> Result<Draft, Failed> {
+    match router.draft(payload).await {
+        Ok(answer) => Ok(Draft {
+            text: answer["text"].as_str().unwrap_or_default().to_string(),
+            model: answer["model"].as_str().unwrap_or_default().to_string(),
+        }),
+        Err(Error::Remote { code, .. }) if code == "function_not_found" => Err(Failed::NoWriter),
+        Err(error) => Err(Failed::With(explain(&error))),
+    }
+}
+
 /// `None` when no `writing` worker runs.
 pub async fn write(
     cfg: &CommitMessagesConfig,
     router: &dyn Router,
     req: &CommitMessageRequest,
 ) -> Result<Option<CommitMessageResponse>, Error> {
-    let answer = match router.draft(payload(cfg, req)).await {
-        Ok(answer) => answer,
-        Err(Error::Remote { code, .. }) if code == "function_not_found" => return Ok(None),
-        Err(error) => return Err(explain(&error)),
+    let written = match draft(router, payload(cfg, req)).await {
+        Ok(written) => written,
+        Err(Failed::NoWriter) => return Ok(None),
+        Err(Failed::With(error)) => return Err(error),
     };
-    let message = clean_message(answer["text"].as_str().unwrap_or_default());
+    let message = clean_message(&written.text);
     if message.is_empty() {
         return Err(no_text());
     }
     Ok(Some(CommitMessageResponse {
         message,
-        model: answer["model"].as_str().unwrap_or_default().to_string(),
+        model: written.model,
     }))
 }
 
@@ -83,8 +106,8 @@ fn explain(error: &Error) -> Error {
             "writing/no_model" => {
                 return fail(
                     CODE_NO_MODEL,
-                    "nothing can write a commit message right now: sign in to a provider, set \
-                     commit_messages.model in the IDE settings, or try again later",
+                    "nothing can write this right now: sign in to a provider, set a model for the \
+                     writing worker, or try again later",
                 );
             }
             "writing/bad_answer" => return no_text(),
@@ -95,14 +118,14 @@ fn explain(error: &Error) -> Error {
     };
     fail(
         CODE_ROUTER_FAILED,
-        format!("the writing worker couldn't write the message ({why}); try again"),
+        format!("the writing worker couldn't write the text ({why}); try again"),
     )
 }
 
-fn no_text() -> Error {
+pub(super) fn no_text() -> Error {
     fail(
         CODE_EMPTY_MESSAGE,
-        "the model gave no usable commit message; try again, or write it yourself",
+        "the model gave no usable text; try again, or write it yourself",
     )
 }
 

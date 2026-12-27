@@ -21,6 +21,12 @@
   file, and a copy that was touched while the validator had it carries no
   notice. A file over `max_read_bytes` is not checked, and on Windows no
   file is.
+- **Generate names branches and stashes.** Where you stash changes, rename a
+  branch or start one from your changes, a commit or a stash, Generate writes
+  the text from them, with Shorter, Try again and Undo. The kinds `branch`, `stash` and
+  `pull-request` are new in the `writing` worker's settings, brought by
+  `shell::scm::branch-name`, `shell::scm::stash-message` and
+  `shell::scm::pull-request-text`. They need that worker.
 - **No polling in the IDE page.** Two new observable functions replace
   every timer and focus re-read: `shell::on-git-changed` (observe with args
   `{ path }`; one call per ~200 ms batch naming what moved in the
@@ -198,7 +204,8 @@
   Undo steps back through the versions to what you had typed.
   `shell::scm::commit-message` takes `previous` and `change` for this.
   The settings `writing` has for the checkout's chat project or for its
-  repository count: the page names both, in the new field `scope`.
+  repository count: the page names both, in the new field `scope`. Of a
+  protected file, such as `.env`, the model gets the name and not the content.
 - **A `C211` from `coder::*` names where the protected paths are listed.**
   The text a missing path and a protected path share now ends with
   "Protected-path globs are in coder::info non_accessible_globs; if this path

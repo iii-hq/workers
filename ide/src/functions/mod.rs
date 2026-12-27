@@ -5,6 +5,7 @@ pub mod kill;
 pub mod list;
 pub mod scm;
 pub mod status;
+pub mod texts;
 pub mod types;
 pub mod workspace;
 

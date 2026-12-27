@@ -209,6 +209,7 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 | `shell::fs::read` | Stream a file's bytes out through an SDK channel. For an inline read on the web surface, use the `harness::fs::read_inline` wrapper instead. |
 | `shell::scm::commit-message-config` | *(console only)* The live `commit_messages` settings: `{}` → `{ model: string \| null, thinking, instructions }`. See [Commit messages](#commit-messages-shellscm). |
 | `shell::scm::commit-message` | *(console only)* Write a git commit message for a diff, through `writing::draft` unless a model is set: `{ changes, recent_subjects?, scope?, fallback_model?, previous?, change? }` → `{ message, model }`. See [Commit messages](#commit-messages-shellscm). |
+| `shell::scm::branch-name`, `shell::scm::stash-message`, `shell::scm::pull-request-text` | *(console only)* Write that text through `writing::draft`: `{ text, scope?, previous?, change? }` → `{ text, model }`. See [Other texts](#other-texts). |
 
 Every `shell::fs::*` call accepts the same optional `target` as `exec`, so host and sandbox share one wire shape.
 
@@ -372,12 +373,38 @@ draft** swaps it with what you had typed before.
 - **A long diff**: 60000 characters are read. `writing` keeps the start and the
   end; the other ways keep the start and mark the cut with `[diff truncated]`.
 
+### Other texts
+
+**Generate** also writes, with the same Shorter, Try again and Undo, where there is
+something to write from:
+
+- a stash's message, from the changes set aside;
+- the name of a new branch, from the uncommitted changes it takes along, the
+  commit it starts at or the stash it unpacks;
+- a new name for a branch, from the subjects of its own commits.
+
+Only `writing` writes these. Of a protected file (`code.non_accessible_globs`)
+the page sends the name and never the content, for a commit message too.
+
+| Function | Kind | What `text` holds | What comes back |
+|---|---|---|---|
+| `shell::scm::branch-name` | `branch` | What the branch is for, and recent branch names | A name git takes, at most 64 characters. It may be in use already |
+| `shell::scm::stash-message` | `stash` | The changes set aside | One line |
+| `shell::scm::pull-request-text` | `pull-request` | The commits, the repository's template and the diff | The title alone in the first line, a blank line, the description in Markdown |
+
+All three take `{ "text": string, "scope"?: string[], "previous"?: string, "change"?: "shorter" \| "again" }`
+and answer `{ "text": string, "model": string }`. They are console-only too. No
+page of this worker calls the last one: it brings the kind for whoever writes
+a pull request.
+
 Errors carry `{ code, message }`:
 
 | Code | Meaning |
 |---|---|
 | `NO_MODEL` | Nothing can write now: `writing` found no model that answers, or it doesn't run and no model was set or passed. |
 | `EMPTY_CHANGES` | `changes` is empty or whitespace. |
+| `EMPTY_TEXT` | `text` is empty or whitespace. |
+| `NO_WRITER` | No `writing` worker runs, and only it writes this kind. |
 | `ROUTER_FAILED` | The call failed. For `router::complete` (provider not configured, `llm-router` not installed, timeout, or a turn that ended in an error) the message names the router's reason; for `writing` only a code, never your text. |
 | `EMPTY_MESSAGE` | The model answered with no usable text. |
 

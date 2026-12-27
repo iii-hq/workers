@@ -19,6 +19,7 @@ import {
 import { type Beside, besideOf, Flyout, useHoverIntent } from './flyout'
 import type { WorktreeOps } from './use-worktree-ops'
 import { BranchNameForm } from './WorktreeForms'
+import type { Write } from './written-texts'
 import type { Worktree } from './worktrees'
 
 type NameForm = 'new-branch' | 'new-worktree' | 'rename'
@@ -34,6 +35,8 @@ export interface BranchPageProps {
   /** A form is open: hovering another branch must not take it away. */
   onSettle?: (settled: boolean) => void
   busy: boolean
+  /** Writes a new name for the branch when the person asks for one. */
+  writeName?: Write
   onBack: () => void
   /** Opens the page of the remote branch this one tracks in this one's
       place: in place of the list, or beside it with no room beside this. */
@@ -52,6 +55,7 @@ export function BranchPage({
   flyout = false,
   onSettle,
   busy,
+  writeName,
   onBack,
   onTracked,
   onClose,
@@ -197,6 +201,7 @@ export function BranchPage({
               label={`New name for ${name}`}
               placeholder="New name (Enter to rename)"
               busy={busy}
+              write={writeName}
               onSubmit={(to) => ops.renameBranch(name, to, () => onBack())}
               onCancel={() => setForm(null)}
             />

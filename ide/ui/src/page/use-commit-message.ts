@@ -10,7 +10,8 @@ import type { Host } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { GitComparisonEntry } from './git'
-import { gitDescribeChanges, gitRecentSubjects } from './git-log'
+import { gitRecentSubjects } from './git-log'
+import { describeChanges } from './written-texts'
 import { writingScope } from './writing-scope'
 
 export interface CommitMessageConfig {
@@ -72,7 +73,7 @@ export function useCommitMessage(host: Host, root: string | null, conversationId
       setState({ phase: 'writing', files: entries.length })
       try {
         const [changes, subjects, scope] = await Promise.all([
-          gitDescribeChanges(host, root, entries),
+          describeChanges(host, root, entries),
           gitRecentSubjects(host, root),
           writingScope(host, root),
         ])

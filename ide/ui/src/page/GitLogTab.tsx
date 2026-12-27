@@ -62,6 +62,7 @@ import {
 import { useCommitDetails, useGitLog, useWorkingDiff } from './use-git-log'
 import { useWorktreeEpoch, type WorktreeOps } from './use-worktree-ops'
 import { BranchNameForm, type MergeDraft, MergeForm, NewWorktreeForm } from './WorktreeForms'
+import { writeBranchForItsCommits } from './written-texts'
 import { type PushTarget, pushTarget, type Worktree, worktreeAt } from './worktrees'
 
 interface Layout {
@@ -997,6 +998,11 @@ export function GitLogTab({
                   : 'New name (Enter to rename)'
               }
               busy={ops.busy}
+              write={
+                naming.kind === 'rename'
+                  ? (revision) => writeBranchForItsCommits(host, root, naming.from, target, revision)
+                  : undefined
+              }
               onSubmit={(value) => {
                 const done = (branch: string) => {
                   setNaming(null)

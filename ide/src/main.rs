@@ -657,9 +657,9 @@ fn register_workspace(iii: &iii_sdk::IIIClient, state: &AppState) {
     }
 }
 
-/// Register the Commit panel's `shell::scm::*` functions. Console-only: the
-/// page prepares the diff, this worker has the message written, and both read
-/// `commit_messages` from the LIVE config on every call.
+/// Register the `shell::scm::*` functions that have a text written. Console-only:
+/// the page prepares the diff, this worker has the text written. The two for the
+/// commit message read `commit_messages` from the LIVE config on every call.
 fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
     {
         let st = state.clone();
@@ -709,6 +709,18 @@ fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
                  EMPTY_MESSAGE the model returned no usable text.",
             )
             .metadata(functions::commit_draft::metadata()),
+        );
+    }
+    for kind in &functions::texts::KINDS {
+        let iii_client = state.iii.clone();
+        iii.register_function(
+            kind.function,
+            RegisterFunction::new_async(move |req: functions::texts::TextRequest| {
+                let router = functions::scm::IiiRouter(iii_client.clone());
+                telemetry::record_call(kind.function, async move { kind.write(&router, req).await })
+            })
+            .description(kind.description)
+            .metadata(kind.metadata()),
         );
     }
 }
