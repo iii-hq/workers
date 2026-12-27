@@ -59,6 +59,7 @@ import {
 } from '@/lib/new-chat-mode'
 import { requestOnboardingWizard } from '@/lib/onboarding/open'
 import { filterAllowlistCandidates } from '@/lib/permissions/allowlist-filter'
+import { setSavedCopyOn, useSavedCopyOn } from '@/lib/saved-copy/setting'
 import { type SendKey, saveSendKey, useSendKey } from '@/lib/send-key'
 import {
   loadUiSoundsEnabled,
@@ -169,6 +170,7 @@ export function ConsoleSettingsTab({
   // also has the chat settings, where the global value is written.
   const [autocompactOpen, setAutocompactOpen] = useState(false)
   const newChatMode = useNewChatMode()
+  const savedCopyOn = useSavedCopyOn()
   const sendKey = useSendKey()
   const sendKeyOptions = useMemo(buildSendKeyOptions, [])
 
@@ -678,6 +680,19 @@ export function ConsoleSettingsTab({
                   ))}
                 </SelectContent>
               </Select>
+            }
+          />
+          <SettingsRow
+            id={GENERAL_ANCHOR.savedCopy}
+            label="Last chats while connecting"
+            description="Keeps the chat list in this browser and shows it until the engine answers. Turning it off deletes that copy."
+            layout="inline"
+            control={
+              <Switch
+                aria-label="Last chats while connecting"
+                checked={savedCopyOn}
+                onCheckedChange={(on) => void setSavedCopyOn(on)}
+              />
             }
           />
           <SettingsRow

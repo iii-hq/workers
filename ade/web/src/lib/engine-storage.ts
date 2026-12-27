@@ -34,6 +34,7 @@ export const SHARED_STORAGE_KEYS: ReadonlySet<string> = new Set([
   'iii-ui-sounds-enabled',
   'iii-completion-bell-enabled',
   'iii-new-chat-mode',
+  'iii-saved-copy',
   'iii-email-prompt',
   'iii-telemetry-post-setup',
   'iii-ade:stale-chunk-reload-at',

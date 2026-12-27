@@ -30,6 +30,7 @@ export const GENERAL_ANCHOR = {
   workspace: 'settings-general-workspace',
   newChat: 'settings-general-new-chat',
   tabLimit: 'settings-general-tab-limit',
+  savedCopy: 'settings-general-saved-copy',
   providers: 'settings-general-providers',
   setup: 'settings-general-setup',
   modelProviders: 'settings-general-model-providers',
@@ -283,6 +284,15 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
     description: 'What the New chat button opens.',
     keywords: ['new chat', 'dialog', 'blank', 'welcome', 'compose'],
     anchor: A.newChat,
+  },
+  {
+    key: 'saved-copy',
+    label: 'Last chats while connecting',
+    trail: ['Workspace'],
+    description:
+      'Keeps the chat list in this browser and shows it until the engine answers.',
+    keywords: ['saved', 'copy', 'cache', 'offline', 'browser', 'privacy'],
+    anchor: A.savedCopy,
   },
   {
     key: 'tab-limit',

@@ -84,6 +84,7 @@ import {
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
 import { getMentionViewState } from '@/lib/mentions/views'
+import { forgetSavedChats } from '@/lib/saved-copy/current'
 import { newSessionId } from '@/lib/session-id'
 import {
   deleteAttachment,
@@ -1276,7 +1277,7 @@ export function completePreSendMetaUpdate(
   }
 }
 
-function conversationFromMeta(
+export function conversationFromMeta(
   meta: SessionMeta,
   started = meta.message_count > 0,
   migrationPending = false,
@@ -3324,6 +3325,7 @@ export function useConversations(
         onDeleted: (event) => {
           // A deleted chat never comes back as the draft it started as.
           retireChatDraftSeed(event.session_id)
+          forgetSavedChats([event.session_id])
           forgetArchiveSession(archiveRef.current, event.session_id)
           setArchiveVersion(archiveRef.current.version)
           deletesRef.current.count += 1
@@ -4199,6 +4201,7 @@ export function useConversations(
       // Never infer descendants from the bounded sidebar directory. Only the
       // completed backend snapshot authorizes this operation's local cleanup.
       setConversations((list) => list.filter((c) => !deletedIds.has(c.id)))
+      if (serverEnabled) forgetSavedChats([...deletedIds])
       for (const deletedId of deletedIds) {
         markConversationMissing(deletedId)
         invalidateSessionMetaLookup(deletedId)

@@ -71,6 +71,7 @@ import {
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
+import { shortAge } from '@/lib/short-age'
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
@@ -134,6 +135,11 @@ interface ConversationSidebarProps {
   onEditProject?: (projectId: string) => void
   /** Chats whose last turn finished while the reader was elsewhere. */
   finishedUnseen?: ReadonlySet<string>
+  /**
+   * The rows are the last visit's, saved at this time: they can be opened, and
+   * nothing here changes them until the engine has answered.
+   */
+  savedAt?: number
 }
 
 const TREE_COLLAPSED_KEY = 'iii-chat-tree-collapsed'
@@ -256,6 +262,12 @@ function loadListView(): ConversationListView {
   }
 }
 
+/** Short, for a narrow list; the whole sentence is on hover. */
+function savedWords(at: number): string {
+  const age = shortAge(at)
+  return age === 'now' ? 'saved' : `saved ${age}`
+}
+
 export function ConversationSidebar({
   conversations,
   activeId,
@@ -277,7 +289,9 @@ export function ConversationSidebar({
   onNewProject,
   onEditProject,
   finishedUnseen,
+  savedAt,
 }: ConversationSidebarProps) {
+  const saved = savedAt !== undefined
   /* Per-node tree collapse state, persisted so a folded sub-agent subtree
  stays folded across reloads. Default expanded. */
   const [collapsedNodes, setCollapsedNodes] = useState<Set<string>>(() =>
@@ -921,13 +935,16 @@ export function ConversationSidebar({
         conversations={conversations}
         finishedUnseen={finishedUnseen?.has(c.id) ?? false}
         pinned={pinned.has(c.id)}
-        onTogglePin={group.archived ? undefined : () => togglePin(c.id)}
+        onTogglePin={
+          group.archived || saved ? undefined : () => togglePin(c.id)
+        }
+        saved={saved}
         archived={depth === 0 && archivedChats.has(c.id)}
         // Under No project, a chat with a folder says which: nothing else
         // in the list shows it.
         folder={noProjectRowFolder(group, row, defaultFolder) ?? undefined}
         onToggleArchive={
-          depth === 0
+          depth === 0 && !saved
             ? () => {
                 // An archived chat leaves Pinned too: it is out of the way.
                 if (!archivedChats.has(c.id) && pinned.has(c.id))
@@ -938,6 +955,7 @@ export function ConversationSidebar({
         }
         reorder={
           depth === 0 &&
+          !saved &&
           !group.archived &&
           group.roots.length > 1 &&
           (group.key === PINNED_GROUP_KEY || isProjectGroupKey(group.key))
@@ -975,7 +993,7 @@ export function ConversationSidebar({
     item: Extract<(typeof items)[number], { kind: 'header' }>,
   ) => {
     const { group } = item
-    const archivable = isProjectGroupKey(group.key)
+    const archivable = isProjectGroupKey(group.key) && !saved
     const reorder =
       archivable && !group.archived && projectOrder.length > 1
         ? reorderFor(
@@ -1009,9 +1027,9 @@ export function ConversationSidebar({
         chatProject={group.chatProject}
         archived={group.archived}
         reorder={reorder}
-        onCreateIn={group.archived ? undefined : onCreateInProject}
+        onCreateIn={group.archived || saved ? undefined : onCreateInProject}
         menu={
-          group.chatProject ? (
+          group.chatProject && !saved ? (
             <ProjectMenu
               project={group.chatProject}
               // As the list counts a project: its conversations, not the
@@ -1040,7 +1058,11 @@ export function ConversationSidebar({
           ) : undefined
         }
         onCreate={
-          item.project && group.title && onCreateInProject && !group.archived
+          item.project &&
+          group.title &&
+          onCreateInProject &&
+          !group.archived &&
+          !saved
             ? () => onCreateInProject(group.title as string)
             : undefined
         }
@@ -1199,10 +1221,25 @@ export function ConversationSidebar({
       </nav>
 
       <div className="flex items-center justify-between gap-2 px-2 pt-3 pb-1 pl-4.5">
-        <h2 className="min-w-0 truncate font-inter text-base font-medium text-muted-foreground sm:text-sm">
+        <h2 className="shrink-0 font-inter text-base font-medium text-muted-foreground sm:text-sm">
           Chats
         </h2>
-        <div className="flex items-center gap-0.5">
+        {/* In the heading's row, so no row moves when it goes. Always there, or
+ a screen reader doesn't hear it. */}
+        <span
+          role="status"
+          title={
+            saved
+              ? 'The list from your last visit, until the engine answers'
+              : undefined
+          }
+          className="mr-auto min-w-0 truncate text-xs text-muted-foreground"
+        >
+          {saved ? savedWords(savedAt) : null}
+        </span>
+        {/* While it's a copy the view can't be changed: what is chosen may not
+ be known yet, and a change would be saved over it. */}
+        <div className="flex items-center gap-0.5" inert={saved || undefined}>
           {onImport ? (
             <IconButton
               label="Import chats"
@@ -1242,14 +1279,16 @@ export function ConversationSidebar({
                 {/* Every chat is hidden by the kind filter, not missing:
  say so, and put the way back one click away. */}
                 No chats match these filters.
-                <Button
-                  variant="quiet"
-                  size="sm"
-                  className="-ml-2.5"
-                  onClick={() => changeView(viewDefaults)}
-                >
-                  Clear filters
-                </Button>
+                {saved ? null : (
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    className="-ml-2.5"
+                    onClick={() => changeView(viewDefaults)}
+                  >
+                    Clear filters
+                  </Button>
+                )}
               </>
             )}
           </div>

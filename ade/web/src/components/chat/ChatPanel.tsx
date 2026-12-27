@@ -152,6 +152,7 @@ export function ChatPanel({
     connectionState,
     conversationsLoading,
     conversationsError,
+    savedChatList: savedList,
     conversationLoadErrors,
     retryConversations,
     missingConversationIds,
@@ -638,6 +639,18 @@ export function ChatPanel({
     conversations,
     observerWaiting,
   )
+  // Under the last visit's rows: what was started since, less what is gone.
+  const sidebarConversations = useMemo(() => {
+    if (!savedList) return listedConversations
+    const since = listedConversations.filter((each) => !each.draft)
+    const known = new Set(since.map((each) => each.id))
+    return [
+      ...since,
+      ...savedList.conversations.filter(
+        ({ id }) => !known.has(id) && !missingConversationIds.has(id),
+      ),
+    ]
+  }, [savedList, listedConversations, missingConversationIds])
   // A reply that landed while the reader was elsewhere stays marked until
   // they open the chat (the list's green check).
   const onScreen = useMemo(
@@ -691,7 +704,9 @@ export function ChatPanel({
         onOpenFull={(draft) => handleNewChat(draft, { send: false })}
       />
       <ConversationLoadNotice
-        loading={conversationsLoading && connectionState === 'connected'}
+        loading={
+          conversationsLoading && connectionState === 'connected' && !savedList
+        }
         error={
           conversationsError ||
           (displayedId ? conversationLoadErrors?.[displayedId] : null)
@@ -746,7 +761,8 @@ export function ChatPanel({
             }
           >
             <ConversationSidebar
-              conversations={listedConversations}
+              conversations={sidebarConversations}
+              savedAt={savedList?.savedAt}
               finishedUnseen={finishedUnseen}
               activeId={displayedId ?? null}
               narrow={narrow}
@@ -807,9 +823,12 @@ export function ChatPanel({
         ) : !narrow || pinned ? (
           <section className="flex-1 flex flex-col min-w-0 min-h-0">
             <PageHeader title="Chat" onClose={onRequestClose} />
-            {pinned &&
-            connectionState === 'connected' &&
-            !(conversationId && missingConversationIds.has(conversationId)) ? (
+            {(savedList && conversationsLoading && displayedId) ||
+            (pinned &&
+              connectionState === 'connected' &&
+              !(
+                conversationId && missingConversationIds.has(conversationId)
+              )) ? (
               <div
                 aria-live="polite"
                 className="min-h-0 flex-1 overflow-hidden"

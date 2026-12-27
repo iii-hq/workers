@@ -1,0 +1,193 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Conversation } from '@/types/chat'
+import { metaFromSavedRow, savedListRows } from './list'
+import { memoryIndexedDb } from './memory-idb'
+import { forgetSavedCopy, openSavedCopy, SAVED_COPY_LIMITS } from './store'
+
+const NOW = 1_800_000_000_000
+const row = (session_id: string) => ({ session_id })
+const ids = (saved: { value: { session_id: string }[] } | null) =>
+  saved?.value.map((each) => each.session_id)
+
+beforeEach(() => {
+  vi.spyOn(Date, 'now').mockReturnValue(NOW)
+})
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe('the saved copy', () => {
+  it('gives back what was saved, and when', async () => {
+    const { factory } = memoryIndexedDb()
+    const copy = openSavedCopy('garden', factory)
+    await copy.writeList([row('a'), row('b')], NOW - 5)
+
+    const next = openSavedCopy('garden', factory)
+    expect(await next.readList()).toEqual({
+      value: [row('a'), row('b')],
+      savedAt: NOW - 5,
+    })
+  })
+
+  it('shows nothing of another engine, and drops it at the first write', async () => {
+    const memory = memoryIndexedDb()
+    const old = openSavedCopy('garden', memory.factory)
+    await old.writeList([row('a')], NOW)
+
+    const other = openSavedCopy('kitchen', memory.factory)
+    expect(await other.readList()).toBeNull()
+
+    await other.writeList([row('z')], NOW)
+    expect(JSON.stringify(memory.dump())).not.toContain('"a"')
+    expect(await openSavedCopy('garden', memory.factory).readList()).toBeNull()
+  })
+
+  it('takes a deleted chat out at once, and no other tab writes it back', async () => {
+    const { factory } = memoryIndexedDb()
+    const here = openSavedCopy('garden', factory)
+    const otherTab = openSavedCopy('garden', factory)
+    await here.writeList([row('a'), row('b')], NOW - 9)
+
+    await here.deleteChats(['a'], NOW - 5)
+    expect(ids(await otherTab.readList())).toEqual(['b'])
+
+    await otherTab.writeList([row('a'), row('b')], NOW)
+    expect(ids(await here.readList())).toEqual(['b'])
+  })
+
+  it('keeps the newer of two copies', async () => {
+    const { factory } = memoryIndexedDb()
+    const copy = openSavedCopy('garden', factory)
+    await copy.writeList([row('new')], NOW)
+    await copy.writeList([row('old')], NOW - 1)
+    expect(ids(await copy.readList())).toEqual(['new'])
+  })
+
+  it('starts over when the clock was wrong', async () => {
+    const { factory } = memoryIndexedDb()
+    const copy = openSavedCopy('garden', factory)
+    const ahead = NOW + SAVED_COPY_LIMITS.ageMs / 2
+    vi.mocked(Date.now).mockReturnValue(ahead)
+    await copy.writeList([row('from a month ahead')], ahead)
+    expect(ids(await copy.readList())).toEqual(['from a month ahead'])
+
+    vi.mocked(Date.now).mockReturnValue(NOW)
+    expect(await copy.readList()).toBeNull()
+    await copy.writeList([row('now')], NOW)
+    expect(ids(await copy.readList())).toEqual(['now'])
+  })
+
+  it('keeps no list that is too long, nor the one from before', async () => {
+    const { factory } = memoryIndexedDb()
+    const copy = openSavedCopy('garden', factory)
+    await copy.writeList([row('a')], NOW - 1)
+    await copy.writeList([row('x'.repeat(SAVED_COPY_LIMITS.length))], NOW)
+    expect(await copy.readList()).toBeNull()
+  })
+
+  it('remembers the chats that were deleted last, up to the limit', async () => {
+    const memory = memoryIndexedDb()
+    const copy = openSavedCopy('garden', memory.factory)
+    await copy.writeList([row('a')], NOW - 1)
+    const many = SAVED_COPY_LIMITS.deleted + 1
+    for (let n = 0; n < many; n += 1)
+      await copy.deleteChats([`d${n}`], NOW - many + n)
+    await copy.writeList([row('d0'), row('d1'), row('b')], NOW)
+    expect(ids(await copy.readList())).toEqual(['d0', 'b'])
+    expect(Object.keys(memory.dump().index ?? {})).toHaveLength(many)
+  })
+
+  it('shows nothing that is older than the limit', async () => {
+    const { factory } = memoryIndexedDb()
+    const copy = openSavedCopy('garden', factory)
+    await copy.writeList([row('a')], NOW)
+    vi.mocked(Date.now).mockReturnValue(NOW + SAVED_COPY_LIMITS.ageMs + 1)
+    expect(await copy.readList()).toBeNull()
+  })
+
+  it('leaves nothing when it is forgotten', async () => {
+    const memory = memoryIndexedDb()
+    await openSavedCopy('garden', memory.factory).writeList([row('a')], NOW)
+    await forgetSavedCopy(memory.factory)
+    expect(memory.dump()).toEqual({})
+  })
+
+  it('is just not there where the browser stores nothing', async () => {
+    const refuses = {
+      open: () => {
+        throw new Error('SecurityError')
+      },
+    } as unknown as IDBFactory
+    for (const factory of [undefined, refuses]) {
+      const copy = openSavedCopy('garden', factory)
+      await copy.writeList([row('a')], NOW)
+      await copy.deleteChats(['a'], NOW)
+      expect(await copy.readList()).toBeNull()
+    }
+    await forgetSavedCopy(undefined)
+  })
+
+  it('keeps what it had when the disk is full', async () => {
+    const memory = memoryIndexedDb()
+    const copy = openSavedCopy('garden', memory.factory)
+    await copy.writeList([row('a')], NOW - 1)
+    memory.fill()
+    await copy.writeList([row('b')], NOW)
+    expect(ids(await copy.readList())).toEqual(['a'])
+  })
+})
+
+describe('the saved list', () => {
+  const chat = {
+    id: 'a',
+    title: 'Water the beans',
+    description: 'What the chat is about',
+    status: 'working',
+    statusReason: 'running',
+    kind: 'user',
+    harness: 'iii',
+    projectId: 'garden',
+    workingDir: '/work/garden',
+    sessionMetadata: {
+      parent_session_id: 'p',
+      title_manual: true,
+      system_prompt: 'PRIVATE prompt',
+      anything_new: 'PRIVATE value',
+    },
+    draftText: 'PRIVATE draft',
+    messages: [{ id: 'm', role: 'user', content: 'PRIVATE message' }],
+    createdAt: 1,
+    updatedAt: 2,
+  } as unknown as Conversation
+
+  it('saves the fields a row is placed by, and nothing private', () => {
+    const [saved] = savedListRows([chat])
+    expect(saved).toEqual({
+      session_id: 'a',
+      title: 'Water the beans',
+      kind: 'user',
+      harness: 'iii',
+      created_at: 1,
+      updated_at: 2,
+      metadata: {
+        fs_scope: { root: '/work/garden' },
+        parent_session_id: 'p',
+        project_id: 'garden',
+        title_manual: true,
+      },
+    })
+    expect(JSON.stringify(saved)).not.toContain('PRIVATE')
+  })
+
+  it('leaves out the new chat that nobody has sent', () => {
+    expect(savedListRows([{ ...chat, draft: true }])).toEqual([])
+  })
+
+  it('never says that a chat is working', () => {
+    const [saved] = savedListRows([chat])
+    if (!saved) throw new Error('no row')
+    const back = metaFromSavedRow(saved)
+    expect(back.status).toBe('idle')
+    expect(back.status_reason).toBeUndefined()
+  })
+})

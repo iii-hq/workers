@@ -120,6 +120,8 @@ interface ConversationRowProps {
    * project): in a card while the title is hovered.
    */
   folder?: string
+  /** From the last visit: it can be opened, and nothing else. */
+  saved?: boolean
 }
 
 /**
@@ -172,6 +174,7 @@ export function ConversationRow({
   archived = false,
   onToggleArchive,
   folder,
+  saved = false,
 }: ConversationRowProps) {
   // "Conversation details" opens a centred dialog (the row is too narrow to
   // edit a whole title in place); the dialog hands focus back to the row.
@@ -238,6 +241,7 @@ export function ConversationRow({
       onDragEnd={reorder?.onDragEnd}
       onClick={() => !renaming && onSelect()}
       onDoubleClick={(e) => {
+        if (saved) return
         if (!(e.target as HTMLElement).closest('button')) setRenaming(true)
       }}
       onKeyDown={(e) => {
@@ -260,7 +264,7 @@ export function ConversationRow({
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault()
           onSelect()
-        } else if (e.key === 'F2') {
+        } else if (e.key === 'F2' && !saved) {
           e.preventDefault()
           setRenaming(true)
         }
@@ -354,87 +358,89 @@ export function ConversationRow({
             onDoubleClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => e.stopPropagation()}
           >
-            <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    /* The menu trigger is the one action that survives on
+            {saved ? null : (
+              <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      /* The menu trigger is the one action that survives on
                      touch, so it carries the 48px coarse-pointer target. */
-                    <DropdownMenuTrigger
-                      render={<TreeItemAction touch />}
-                      aria-label={`more actions for ${conversation.title}`}
-                    >
-                      <Ellipsis aria-hidden />
-                    </DropdownMenuTrigger>
-                  }
-                />
-                <TooltipContent side="bottom" sideOffset={8}>
-                  More
-                </TooltipContent>
-              </Tooltip>
-              <ChatMenuContent
-                align="end"
-                sideOffset={6}
-                data-row-menu=""
-                className="min-w-44"
-              >
-                <ChatMenuItem onClick={() => setRenaming(true)}>
-                  <Pencil aria-hidden />
-                  Conversation details
-                </ChatMenuItem>
-                {projects && onMoveToProject && depth === 0 ? (
-                  <DropdownMenuSub>
-                    <ChatMenuSubTrigger>
-                      <FolderInput aria-hidden />
-                      Move to project
-                    </ChatMenuSubTrigger>
-                    <ChatMenuSubContent data-row-menu="" className="min-w-48">
-                      <DropdownMenuRadioGroup
-                        value={currentProject}
-                        onValueChange={(value) => {
-                          if (typeof value !== 'string') return
-                          if (value !== currentProject) {
-                            void Promise.resolve(onMoveToProject(value)).catch(
-                              () => undefined,
-                            )
-                          }
-                        }}
+                      <DropdownMenuTrigger
+                        render={<TreeItemAction touch />}
+                        aria-label={`more actions for ${conversation.title}`}
                       >
-                        {projects.map((project) => (
-                          <ChatMenuRadioItem
-                            key={project.id}
-                            value={project.id}
-                          >
-                            <ProjectDot color={project.color} />
-                            <span className="truncate">{project.name}</span>
-                          </ChatMenuRadioItem>
-                        ))}
-                        <ChatMenuRadioItem value={NO_PROJECT}>
-                          No project
-                        </ChatMenuRadioItem>
-                      </DropdownMenuRadioGroup>
-                    </ChatMenuSubContent>
-                  </DropdownMenuSub>
-                ) : null}
-                <ChatMenuItem
-                  disabled={!onTogglePin}
-                  onClick={() => onTogglePin?.()}
+                        <Ellipsis aria-hidden />
+                      </DropdownMenuTrigger>
+                    }
+                  />
+                  <TooltipContent side="bottom" sideOffset={8}>
+                    More
+                  </TooltipContent>
+                </Tooltip>
+                <ChatMenuContent
+                  align="end"
+                  sideOffset={6}
+                  data-row-menu=""
+                  className="min-w-44"
                 >
-                  <PinIcon aria-hidden />
-                  {pinned ? 'Unpin' : 'Pin'}
-                </ChatMenuItem>
-                <ArrangeMenuItems
-                  move={reorder}
-                  archived={archived}
-                  onToggleArchive={onToggleArchive}
-                />
-                <DropdownMenuSeparator className="my-1.5" />
-                <ChatMenuItem variant="destructive" onClick={onRemove}>
-                  <Trash2 aria-hidden />
-                  Delete
-                </ChatMenuItem>
-              </ChatMenuContent>
-            </DropdownMenu>
+                  <ChatMenuItem onClick={() => setRenaming(true)}>
+                    <Pencil aria-hidden />
+                    Conversation details
+                  </ChatMenuItem>
+                  {projects && onMoveToProject && depth === 0 ? (
+                    <DropdownMenuSub>
+                      <ChatMenuSubTrigger>
+                        <FolderInput aria-hidden />
+                        Move to project
+                      </ChatMenuSubTrigger>
+                      <ChatMenuSubContent data-row-menu="" className="min-w-48">
+                        <DropdownMenuRadioGroup
+                          value={currentProject}
+                          onValueChange={(value) => {
+                            if (typeof value !== 'string') return
+                            if (value !== currentProject) {
+                              void Promise.resolve(
+                                onMoveToProject(value),
+                              ).catch(() => undefined)
+                            }
+                          }}
+                        >
+                          {projects.map((project) => (
+                            <ChatMenuRadioItem
+                              key={project.id}
+                              value={project.id}
+                            >
+                              <ProjectDot color={project.color} />
+                              <span className="truncate">{project.name}</span>
+                            </ChatMenuRadioItem>
+                          ))}
+                          <ChatMenuRadioItem value={NO_PROJECT}>
+                            No project
+                          </ChatMenuRadioItem>
+                        </DropdownMenuRadioGroup>
+                      </ChatMenuSubContent>
+                    </DropdownMenuSub>
+                  ) : null}
+                  <ChatMenuItem
+                    disabled={!onTogglePin}
+                    onClick={() => onTogglePin?.()}
+                  >
+                    <PinIcon aria-hidden />
+                    {pinned ? 'Unpin' : 'Pin'}
+                  </ChatMenuItem>
+                  <ArrangeMenuItems
+                    move={reorder}
+                    archived={archived}
+                    onToggleArchive={onToggleArchive}
+                  />
+                  <DropdownMenuSeparator className="my-1.5" />
+                  <ChatMenuItem variant="destructive" onClick={onRemove}>
+                    <Trash2 aria-hidden />
+                    Delete
+                  </ChatMenuItem>
+                </ChatMenuContent>
+              </DropdownMenu>
+            )}
           </span>
         </span>
       </span>

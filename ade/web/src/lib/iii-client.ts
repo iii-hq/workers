@@ -32,6 +32,7 @@ import { cloudConsoleBase } from '@/lib/cloud'
 import {
   activeSavedEngine,
   engineSocketUrl,
+  engineWsOverride,
   redactEngineUrl,
   type SavedEngine,
 } from '@/lib/engines'
@@ -527,13 +528,6 @@ export function wrapSdk(
  *      to the engine.
  * Outside a browser (tests), default to `ws://127.0.0.1:49134`.
  */
-function engineWsOverride(): string | undefined {
-  const override = import.meta.env?.VITE_ENGINE_WS_URL as string | undefined
-  return typeof override === 'string' && override.length > 0
-    ? override
-    : undefined
-}
-
 function resolveWsUrl(): string {
   const override = engineWsOverride()
   if (override) return override

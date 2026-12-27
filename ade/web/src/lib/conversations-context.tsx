@@ -30,6 +30,10 @@ import {
 } from '@/hooks/use-harness-status'
 import { isMemoryAvailable, useMemoryStatus } from '@/hooks/use-memory-status'
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
+import {
+  type SavedChatList,
+  useSavedChatList,
+} from '@/hooks/use-saved-chat-list'
 import { useScreenWakeLock } from '@/hooks/use-screen-wake-lock'
 import {
   isSessionManagerAvailable,
@@ -136,6 +140,8 @@ interface ConversationsContextValue extends ConversationsApi {
   kanbanAvailable: boolean
   /** Open a chat pinned to this session without replacing the current chat. */
   openConversationInPanel: (sessionId: string) => void
+  /** The last visit's list, until the engine has answered: to look at only. */
+  savedChatList?: SavedChatList | null
 }
 
 const ConversationsContext = createContext<ConversationsContextValue | null>(
@@ -227,6 +233,13 @@ export function ConversationsProvider({
     backend.id === 'real' && sessionManagerAvailable,
     preferredModel,
   )
+  const savedChatList = useSavedChatList({
+    enabled: backend.id === 'real' && sessionManagerAvailable,
+    connectionState: api.connectionState,
+    loading: api.conversationsLoading,
+    failed: Boolean(api.conversationsError),
+    conversations: api.conversations,
+  })
 
   // Hoisted above workspace routes: switching panels must not release a
   // running chat/subagent, but stale offline statuses must not hold a lock.
@@ -435,6 +448,7 @@ export function ConversationsProvider({
 
   const value: ConversationsContextValue = {
     ...api,
+    savedChatList,
     backend,
     openConversation,
     modelOptions,
