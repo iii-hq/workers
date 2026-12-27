@@ -1085,7 +1085,7 @@ pub(crate) fn invocation_error_result(code: Option<String>, message: String) -> 
 /// the model can pair every requested id with an outcome. Each entry is
 /// judged in the namespace it names.
 fn post_filter_info(value: &mut Value, policy: &CompiledPolicy) {
-    let keep = |item: &Value, id: &str| policy.allows_in(row_namespace(item), id);
+    let keep = |item: &Value, id: &str| policy.offers_in(row_namespace(item), id);
     if let Some(items) = value.get_mut("functions").and_then(Value::as_array_mut) {
         for item in items.iter_mut() {
             let id = item
@@ -1274,7 +1274,7 @@ pub fn closest_permitted(
         .iter()
         .filter(|f| f.namespace == namespace)
         .map(|f| f.function_id.as_str())
-        .filter(|id| policy.allows_in(namespace, id))
+        .filter(|id| policy.offers_in(namespace, id))
         .map(|id| {
             let distance = edit_distance(function_id, id).min(edit_distance(&unwired, id));
             (distance, id)
@@ -1293,7 +1293,7 @@ pub fn permitted_namespaces(
     let namespaces: BTreeSet<&str> = snapshot
         .functions
         .iter()
-        .filter(|f| f.function_id == function_id && policy.allows_in(&f.namespace, function_id))
+        .filter(|f| f.function_id == function_id && policy.offers_in(&f.namespace, function_id))
         .map(|f| f.namespace.as_str())
         .collect();
     namespaces.into_iter().map(str::to_string).collect()
@@ -1509,7 +1509,7 @@ fn post_filter_discovery(value: &mut Value, policy: &CompiledPolicy) {
                 .or_else(|| f.get("id"))
                 .or_else(|| f.get("name"))
                 .and_then(Value::as_str)
-                .is_some_and(|id| policy.allows_in(row_namespace(f), id))
+                .is_some_and(|id| policy.offers_in(row_namespace(f), id))
         });
         for item in arr.iter_mut() {
             let id = item
@@ -1595,6 +1595,7 @@ mod tests {
             allow: allow.iter().map(|s| s.to_string()).collect(),
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         }))
     }
 
@@ -3285,6 +3286,7 @@ mod tests {
                     allow: vec!["*".into()],
                     deny: vec!["harness::*".into()],
                     expose,
+                    ..Default::default()
                 }),
                 Some(FunctionPolicy::default()),
             ] {

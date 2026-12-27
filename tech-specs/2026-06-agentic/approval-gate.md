@@ -332,7 +332,8 @@ undone, such as a payment or a message sent as someone.
   that can call `state::set`, agents with `state::*` included, so a receipt there could be forged.
   A gate that stops loses its receipts, which refuses the calls in flight, never lets one through.
 - **Not issued** for a `deny`, a floor refusal, a grant (`approved_always`), mode `full`, an
-  `allow` rule or a policy `allow`. "Approve always" from a prompt releases the held call through
+  `allow` rule, a policy `allow` or a call left to the session's own limits
+  (`approval::let-through`). "Approve always" from a prompt releases the held call through
   `approval::resolve`, so that one call gets a receipt; later calls the grant lets through get
   none.
 - **Withdrawn** when the harness call ends, whether it worked or not (a guard dropped after the
@@ -394,7 +395,7 @@ The engine stamps every call with the name of the connection that made it
 one through `mcp-server` as `mcp-server`, an observer's delivery as `iii-engine`, `iii call` as
 `iii-cli:call` (`<hostname>:<pid>` when the CLI's telemetry is off), and a page the console hosts as
 `browser:` and eight hex characters that change with every connection. `approval::resolve`,
-`approval::approve-always`, `approval::set-mode`, `approval::add-always-allow`,
+`approval::approve-always`, `approval::let-through`, `approval::set-mode`, `approval::add-always-allow`,
 `approval::remove-always-allow` and `approval::clear-settings` accept only a caller the
 configuration's `deciders` names, and refuse anyone else with `approval/not_a_decider` before they
 change anything; so does `approval::get-pending` with `full_arguments: true`. The default is `["*"]`,

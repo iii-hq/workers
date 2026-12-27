@@ -117,7 +117,8 @@ implementation):
 8. no rule matched: ask the configured **`policy`** function —
    `allow` → allow · `deny` → deny · `needs_approval` → **hold**; a
    reply without a valid `decision` → **hold**; a failed or timed-out call →
-   **deny** (`gate_unavailable`). With no `policy` configured → **hold**.
+   **deny** (`gate_unavailable`). With no `policy` configured → **hold**,
+   or allow where the person left the asking to the session's own limits (below)
 
 Step 8 restores the spec's policy step
 ([§ Yaml policy dependency](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/approval-gate.md#yaml-policy-dependency)).
@@ -257,6 +258,22 @@ call was held, so a console cannot tell an `always_ask` hold from any other.
 To make a function ask every time again in a session that has a grant for
 it, clear the session's settings (`approval::clear-settings`).
 
+`approval::let-through { session_id, limits: true }` is how the person says
+once that a conversation's own limits (the harness's `functions.ask`, which
+say what runs by itself and what waits for a yes) do the asking in it: a
+client calls it for such a conversation, so that a deployment in the default
+mode does not ask first, on a card that can't keep the answer. It is no
+grant: it answers only the hold of step 8, of a call that `never`,
+`always_ask`, the mode and the `rules` all left undecided, with no `policy`
+configured and a `rules` list valid as a whole, and only while the harness
+says with the call that the session has limits (`limited: true` in the hook's
+input and in `approval::evaluate`): it judges the call by them right after the
+gate. In such a session the mode is what the limits stand in for, so `manual`
+asks about nothing they don't. `limits: false`, or clearing the session's
+settings, takes it back. A sub-agent's session is its own: the gate asks
+there as before. Only a caller `deciders` names may say it (see
+[Who decides](#who-decides)).
+
 | Mode | `never` | `always_ask` | `always_ask` + `approved_always` | `rules` `allow` | `approved_always` | `always_allow` | `rules` `deny` | otherwise (`policy`, else hold) |
 |---|---|---|---|---|---|---|---|---|
 | `manual` | deny | hold | allow¹ | allow | allow | dormant | deny | policy / hold |
@@ -348,8 +365,9 @@ The engine stamps every call with the name of the connection that made it
 | any other worker | the name it connects under |
 
 The functions that decide for a person (`approval::resolve`,
-`approval::approve-always`, `approval::set-mode`, `approval::add-always-allow`,
-`approval::remove-always-allow`, `approval::clear-settings`) accept only a
+`approval::approve-always`, `approval::let-through`, `approval::set-mode`,
+`approval::add-always-allow`, `approval::remove-always-allow`,
+`approval::clear-settings`) accept only a
 caller the configuration's `deciders` names, and answer anyone else
 `approval/not_a_decider` without changing anything. So does
 `approval::get-pending` with `full_arguments: true`.
@@ -386,7 +404,7 @@ arrives under the same name as a person at a terminal, and `deciders` cannot
 tell them apart. Neither the default nor `["iii-cli:call"]` keeps such an agent
 from deciding. Where one runs, name only connections it cannot use.
 
-`deciders` covers the six decision functions. It does not cover trust a worker
+`deciders` covers the seven decision functions. It does not cover trust a worker
 can change another way: `configuration::set` on this worker's entry (mode
 defaults, rules, `always_ask`, `deciders` itself) and `state::set` on the
 settings scope (mode, grants). Keep those away from workers you do not trust as
@@ -428,8 +446,8 @@ message sent as someone.
   gate withdraws the receipt when the harness call ends, worked or not, or
   when the gate stops waiting for it (the SDK's default 30 s), so the function
   must ask first thing in its own run. A `deny`, a floor refusal, a grant
-  (`approved_always`), mode `full`, an `allow` rule and a policy `allow` issue
-  none. "Approve always" releases the held call through `resolve`, so that
+  (`approved_always`), mode `full`, an `allow` rule, a policy `allow` and a call
+  left to the session's own limits (`approval::let-through`) issue none. "Approve always" releases the held call through `resolve`, so that
   call has one and the later calls the grant lets through do not.
 - **Whose allow counts.** Only that of a caller an entry of `deciders` other
   than `*` names (see [Who decides](#who-decides)). With the default `["*"]`

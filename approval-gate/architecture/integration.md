@@ -20,6 +20,7 @@ operational contract).
 | `approval::set-mode` | a caller `deciders` names (default every caller but `harness`, `mcp-server`, `iii-engine` and those named `rbac-proxy:…`) | `manual` / `auto` / `full`. |
 | `approval::add-always-allow` / `remove-always-allow` | a caller `deciders` names (default every caller but `harness`, `mcp-server`, `iii-engine` and those named `rbac-proxy:…`) | Curate the auto-mode trust list (idempotent add / no-op remove). `namespace?` is the namespace the entry covers (absent = the implicit namespace); add and remove match the exact `(namespace, function_id)` pair, so a remove without it leaves a namespaced entry in place. |
 | `approval::approve-always` | a caller `deciders` names (default every caller but `harness`, `mcp-server`, `iii-engine` and those named `rbac-proxy:…`) | Per-session grant honoured in **every** mode; call it right before `resolve { decision: "allow" }` for an "Approve always" button. Pass the pending record's `namespace`: the grant's `namespace` and `function_id` are compared exactly (a `*` in the id is a plain character, not a glob); one sent without `namespace` covers only the implicit namespace, not the namespace the prompt showed. |
+| `approval::let-through` | a caller `deciders` names (default every caller but `harness`, `mcp-server`, `iii-engine` and those named `rbac-proxy:…`) | Say that the session's own limits (the harness's `functions.ask`) do the asking in it: `{ session_id, limits }`. It answers only the hold of a call that `never`, `always_ask`, the mode, the `rules` and the `policy` left undecided, while the harness says that the session has limits. |
 | `approval::receipt::consume` | the released function's own worker (`harness` and `mcp-server` get `no_allow`) | `{ session_id, function_id, arguments, namespace? }` → `{ approved, decided_at?, decided_by?, refused? }` (`refused`: `no_allow` \| `used` \| `arguments_changed` \| `decider_not_named`): take, once, the receipt a person's `allow` through `approval::resolve` left for exactly these arguments. See [Approval receipts](#approval-receipts). |
 | `approval::get-settings` | console | Effective settings + `source: "stored" \| "defaults"`. Never writes. |
 | `approval::clear-settings` | a caller `deciders` names (default every caller but `harness`, `mcp-server`, `iii-engine` and those named `rbac-proxy:…`) | Drop the stored record; revert to deployment defaults. |
@@ -141,7 +142,8 @@ in `state`, where anything with `state::set` could forge one). The gate
 withdraws it when the harness's release call ends (or the gate stops waiting
 for it, the SDK's default 30 s), so the function must consume first thing in
 its own run. Each allow issues its own receipt. A `deny`, a grant (`approved_always`), mode
-`full`, an `allow` rule and a policy `allow` leave none: calls a grant lets
+`full`, an `allow` rule, a policy `allow` and a call left to the session's own
+limits (`approval::let-through`) leave none: calls a grant lets
 through are refused by such a function, and an "approve always" prompt still
 gives the call it releases a receipt, since it goes through `resolve`. A
 second consume, or one with any argument changed, answers `false`. Do not
