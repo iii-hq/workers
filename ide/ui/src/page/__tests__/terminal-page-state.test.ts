@@ -8,7 +8,7 @@ vi.mock('react', async (original) => ({
 }))
 vi.mock('@iii-dev/console-ui', () => ({ components: {} }))
 import type { TerminalOutputRouter } from '../terminal-output-router'
-import { useRunningFolder, useTerminalFolder, useTerminalPlace } from '../terminal-page-state'
+import { useTerminalFolder, useTerminalPlace } from '../terminal-page-state'
 
 const settle = () => vi.advanceTimersByTimeAsync(0)
 const router = { outputFunctionId: 'iii::shell-ui::pty-output::console-test' } as TerminalOutputRouter
@@ -20,6 +20,8 @@ const storage = (values: Map<string, string>) => ({
   setItem: (key: string, value: string) => void values.set(key, value),
   removeItem: (key: string) => void values.delete(key),
 })
+let used: Set<number>
+const visible = new Set<() => void>()
 const listeners = new Set<(event: StorageEvent) => void>()
 /** A browser tells its windows what another one has written. */
 function tellWindows() {
@@ -28,6 +30,7 @@ function tellWindows() {
 /** Whose window the next lines run in. */
 function inWindow(own: Map<string, string>, person: { here?: boolean; pressed?: boolean } = {}) {
   vi.stubGlobal('window', {
+    __iiiTerminalEvents: used,
     localStorage: storage(browser),
     sessionStorage: storage(own),
     setInterval: (run: () => void, ms: number) => setInterval(run, ms),
@@ -35,7 +38,12 @@ function inWindow(own: Map<string, string>, person: { here?: boolean; pressed?: 
     addEventListener: (_type: string, listener: (event: StorageEvent) => void) => listeners.add(listener),
     removeEventListener: (_type: string, listener: (event: StorageEvent) => void) => listeners.delete(listener),
   })
-  vi.stubGlobal('document', { hasFocus: () => person.here ?? false, visibilityState: 'visible' })
+  vi.stubGlobal('document', {
+    hasFocus: () => person.here ?? false,
+    visibilityState: 'visible',
+    addEventListener: (_type: string, listener: () => void) => visible.add(listener),
+    removeEventListener: (_type: string, listener: () => void) => visible.delete(listener),
+  })
   vi.stubGlobal('navigator', { userActivation: { isActive: person.pressed ?? false } })
 }
 let first: Map<string, string>
@@ -44,6 +52,8 @@ let pages: Array<{ unmount: () => void }>
 beforeEach(() => {
   vi.useFakeTimers()
   browser = new Map()
+  used = new Set()
+  startOver.mockClear()
   first = new Map()
   second = new Map()
   pages = []
@@ -52,14 +62,17 @@ beforeEach(() => {
 afterEach(() => {
   for (const page of pages) page.unmount()
   listeners.clear()
+  visible.clear()
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
-const terminal = (status: string, session_id = 's', conversation_id = 'chat-a') => ({
+/** A terminal on the screen of `tab`, or (without one) on none. */
+const terminal = (tab: string | null, session_id = 's', conversation_id = 'chat-a') => ({
   session_id,
   cwd: '/repo',
-  status,
+  status: tab === null ? 'detached' : 'attached',
+  output_function_id: tab === null ? null : `iii::shell-ui::pty-output::${tab}`,
   ui: 'shell',
   conversation_id,
   opened_at_ms: 1,
@@ -77,119 +90,173 @@ const worker = (running: object[] | Error = []) => {
 }
 
 let events = 0
-async function open({ host }: { host: Host }, options: { event?: number | null; held?: string[] } = {}) {
-  const { event = null, held = [] } = options
-  const page = mount(useTerminalPlace, { host, router, chat: 'chat-a', event, held: () => new Set(held) })
+const startOver = vi.fn()
+/** The page in one window (`tab`: where that window gets its output). */
+async function open(
+  { host }: { host: Host },
+  options: { tab?: string; event?: number | null; held?: string[] } = {},
+) {
+  const { tab = 'second', event = null, held = ['s'] } = options
+  const page = mount(useTerminalPlace, {
+    host,
+    router: { outputFunctionId: `iii::shell-ui::pty-output::${tab}` } as TerminalOutputRouter,
+    chat: 'chat-a',
+    event,
+    held: () => new Set(held),
+    startOver,
+  })
   pages.push(page)
-  await vi.advanceTimersByTimeAsync(0)
+  await settle()
+  return page
+}
+/** The first window has opened the chat's terminal with the button. */
+async function firstShows(at: ReturnType<typeof worker>) {
+  inWindow(first)
+  const page = await open(at, { tab: 'first', event: ++events })
+  at.state.running = [terminal('first')]
+  inWindow(second)
   return page
 }
 const pressed = { here: true, pressed: true }
 
 describe('which window shows the terminals of a chat', () => {
-  it('is the one that was told to open them, without asking', async () => {
-    const at = worker([terminal('attached')])
-    expect((await open(at, { event: ++events })).result.place).toBe('here')
-    expect(at.call).not.toHaveBeenCalled()
+  it('is the one that was told to open them, and no other that has the page', async () => {
+    const at = worker()
+    expect((await firstShows(at)).result.place).toBe('here')
+    expect((await open(at)).result).toMatchObject({ place: 'waiting', movable: true })
+    // Hidden until a moment ago, and opened again in the first window.
+    at.state.running = [terminal(null)]
+    expect((await open(at)).result).toMatchObject({ place: 'waiting', movable: true })
+    at.state.running = []
+    expect((await open(at)).result.place).toBe('none')
   })
 
-  it('is not one the shared layout only brought the page to', async () => {
-    const at = worker([terminal('attached')])
-    expect((await open(at, { held: ['s'] })).result).toMatchObject({ place: 'waiting', movable: true })
-    // On another device: this browser has no key to it.
-    expect((await open(at)).result).toMatchObject({ place: 'waiting', movable: false })
-    // Hidden until a moment ago, and opened again in the other window.
-    expect((await open(worker([terminal('detached')]), { held: ['s'] })).result).toMatchObject({
-      place: 'waiting',
-      movable: true,
-    })
-    expect((await open(worker())).result.place).toBe('none')
-  })
-
-  it('is the one somebody has just pressed something in, if it takes nothing off a screen', async () => {
+  it('is one somebody has just pressed something in, if it takes nothing off a screen', async () => {
     const places: string[] = []
     for (const running of [
       [],
-      [terminal('detached')],
-      [terminal('attached', 'dock'), terminal('detached')],
-      [terminal('attached')],
-      [terminal('detached', 's', 'chat-b')],
+      [terminal(null)],
+      [terminal('second', 'dock'), terminal(null)],
+      [terminal('first')],
+      [terminal(null, 's', 'chat-b')],
     ]) {
       browser.clear()
       inWindow(second, pressed)
-      places.push((await open(worker(running), { held: ['s'] })).result.place)
+      places.push((await open(worker(running))).result.place)
     }
     expect(places).toEqual(['here', 'here', 'here', 'waiting', 'here'])
     // Pressed a moment ago, but the person is in the other window by now.
     browser.clear()
     inWindow(second, { here: false, pressed: true })
-    expect((await open(worker([terminal('detached')]))).result.place).toBe('waiting')
+    expect((await open(worker([terminal(null)]))).result.place).toBe('waiting')
   })
 
-  it('looks again before it opens a terminal on request', async () => {
+  it('offers no terminal that has gone to another device or to the dock since', async () => {
+    // The lease is still in the storage; the button was pressed.
+    for (const tab of ['phone', 'second']) {
+      const page = await open(worker([terminal(tab)]), { event: ++events })
+      expect(page.result, tab).toMatchObject({ place: 'waiting', movable: false })
+    }
     const at = worker()
-    const page = await open(at, { held: ['s'] })
-    expect(page.result.place).toBe('none')
-    at.state.running = [terminal('attached')]
-    // "New terminal", pressed before the notice has caught up.
+    await firstShows(at)
+    at.state.running = [terminal('phone')]
+    expect((await open(at)).result.movable).toBe(false)
+  })
+
+  it('starts another one beside those, and forgets the old leases only then', async () => {
+    const at = worker([terminal('phone')])
+    const page = await open(at)
     page.result.showHere()
-    await vi.advanceTimersByTimeAsync(0)
-    expect(page.result).toMatchObject({ place: 'waiting', movable: true })
-    page.result.showHere()
+    expect(startOver).not.toHaveBeenCalled()
+    await settle()
+    expect(startOver).toHaveBeenCalledOnce()
     expect(page.result.place).toBe('here')
+  })
+
+  it('does not trust an old notice', async () => {
+    const at = worker([terminal('phone')])
+    const page = await open(at)
+    // Meanwhile the phone's has ended, and the first window has opened its own.
+    at.state.running = []
+    await firstShows(at)
+    page.result.showHere()
+    await settle()
+    expect(startOver).not.toHaveBeenCalled()
+    expect(page.result).toMatchObject({ place: 'waiting', movable: true })
   })
 
   it('keeps the notice true, and connects to nothing by itself', async () => {
     const at = worker()
-    const page = await open(at, { held: ['s'] })
-    for (const running of [[terminal('attached')], [terminal('detached')], []]) {
+    const page = await open(at)
+    for (const running of [[terminal('phone')], [terminal(null)], []]) {
       at.state.running = running
       await vi.advanceTimersByTimeAsync(5_000)
       expect(page.result.place).toBe(running.length > 0 ? 'waiting' : 'none')
     }
+    // At once when somebody comes back to the window.
+    at.state.running = [terminal('phone')]
+    for (const seen of [...visible]) seen()
+    await settle()
+    expect(page.result.place).toBe('waiting')
   })
 
   it('says that the worker is silent, and takes nothing as long as it is', async () => {
-    const at = worker(new Error('timeout'))
-    const page = await open(at, { held: ['s'] })
+    const at = worker()
+    await firstShows(at)
+    const running = at.state.running
+    at.state.running = new Error('timeout')
+    const page = await open(at)
     expect(page.result.place).toBe('silent')
     page.result.showHere()
-    await vi.advanceTimersByTimeAsync(0)
+    await settle()
     expect(page.result.place).toBe('silent')
-    at.state.running = [terminal('attached')]
+    at.state.running = running
     await vi.advanceTimersByTimeAsync(5_000)
     expect(page.result).toMatchObject({ place: 'waiting', movable: true })
   })
 
   it('stays with a window over a reload, until another one has taken it', async () => {
-    const at = worker([terminal('attached')])
+    const at = worker()
+    const showing = await firstShows(at)
     inWindow(first)
-    const showing = await open(at, { event: ++events })
-    // Reloaded: no cleanup ran.
-    expect((await open(at, { held: ['s'] })).result.place).toBe('here')
+    // Reloaded: no cleanup ran, and the output goes to a new address.
+    expect((await open(at, { tab: 'first-again' })).result.place).toBe('here')
+    at.state.running = [terminal('first-again')]
 
     inWindow(second)
-    const taking = await open(at, { held: ['s'] })
+    const taking = await open(at)
     taking.result.showHere()
+    await settle()
     expect(taking.result.place).toBe('here')
+    at.state.running = [terminal('second')]
 
     inWindow(first)
     tellWindows()
     // It lets go at once, and offers the way back.
     expect(showing.result).toMatchObject({ place: 'waiting', movable: true })
-    expect((await open(at, { held: ['s'] })).result.place).toBe('waiting')
+    expect((await open(at, { tab: 'first' })).result.place).toBe('waiting')
     showing.result.showHere()
+    await settle()
     expect(showing.result.place).toBe('here')
   })
 
   it('is not decided by an event that has opened the page before', async () => {
-    const at = worker([terminal('attached')])
+    const at = worker()
     const event = ++events
-    const page = await open(at, { event })
+    inWindow(first)
+    const page = await open(at, { tab: 'first', event })
     page.unmount()
-    // A page every chat shares gets its last event again.
-    expect((await open(at, { event, held: ['s'] })).result.place).toBe('waiting')
-    expect((await open(at, { event: ++events, held: ['s'] })).result.place).toBe('here')
+    at.state.running = [terminal(null)]
+    // A page every chat shares gets its last event again, and a worker update
+    // loads this code anew.
+    vi.resetModules()
+    const { useTerminalPlace: fresh } = await import('../terminal-page-state')
+    const props = { host: at.host, router, chat: 'chat-a', event, held: () => new Set<string>(), startOver }
+    const again = mount(fresh, props)
+    pages.push(again)
+    await settle()
+    expect(again.result.place).toBe('waiting')
+    expect((await open(at, { event: ++events })).result.place).toBe('here')
   })
 
   it('is forgotten when the page closes', async () => {
@@ -201,16 +268,22 @@ describe('which window shows the terminals of a chat', () => {
 })
 
 describe('a chat without a folder', () => {
-  it('has the one its terminals run in, and is asked only without any', async () => {
-    const folder = async (running: object[] | Error) => {
-      const page = mount(useRunningFolder, { host: worker(running).host, router, chat: 'chat-a', needed: true })
-      expect(page.result).toBeUndefined()
-      await vi.advanceTimersByTimeAsync(0)
-      return page.result
-    }
-    expect(await folder([terminal('attached')])).toBe('/repo')
-    expect(await folder([terminal('attached', 's', 'chat-b')])).toBeNull()
-    expect(await folder(new Error('timeout'))).toBeNull()
+  it('has the one its terminals run in, also when the worker answers late', async () => {
+    const at = worker(new Error('timeout'))
+    const page = await open(at)
+    expect(page.result).toMatchObject({ place: 'silent', folder: undefined })
+    at.state.running = [terminal('phone')]
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(page.result.folder).toBe('/repo')
+    // Another chat's say nothing about this one.
+    expect((await open(worker([terminal('phone', 's', 'chat-b')]))).result.folder).toBeNull()
+  })
+
+  it('has it after a reload too, which connects without a look', async () => {
+    const at = worker()
+    await firstShows(at)
+    inWindow(first)
+    expect((await open(at, { tab: 'first-again' })).result).toMatchObject({ place: 'here', folder: '/repo' })
   })
 })
 

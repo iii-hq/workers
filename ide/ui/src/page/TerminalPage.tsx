@@ -23,7 +23,7 @@ import {
   removeRecoverableTerminalLease,
 } from './terminal-leases'
 import type { TerminalOutputRouter } from './terminal-output-router'
-import { useRunningFolder, useTerminalFolder, useTerminalPlace } from './terminal-page-state'
+import { useTerminalFolder, useTerminalPlace } from './terminal-page-state'
 import type { TerminalConnectionCoordinator } from './terminal-session-state'
 import { mayTakeFocus, terminalOpenedByHand } from './terminal-view'
 import { useChatTerminals } from './use-chat-terminals'
@@ -55,11 +55,12 @@ function ChatTerminalPage(props: TerminalPageProps & { owner: string }) {
   const chat = conversationId ?? null
   const [picked, setPicked] = useState<string | null>(null)
   const chosen = workingDir ?? picked
-  // Terminals can run in a chat that has no folder: they come before the question.
-  const running = useRunningFolder({ host, router, chat, needed: chosen === null })
-  const folder = chosen ?? running ?? null
-  const { path, error, retry } = useTerminalFolder(host, folder)
-  const { place, movable, showHere } = useTerminalPlace({
+  const {
+    place,
+    movable,
+    showHere,
+    folder: running,
+  } = useTerminalPlace({
     host,
     router,
     chat,
@@ -67,7 +68,11 @@ function ChatTerminalPage(props: TerminalPageProps & { owner: string }) {
     // console doesn't say whose it is.
     event: panelContext && (panelContext.conversationId ?? chat) === chat ? panelContext.id : null,
     held: () => new Set(savedLeases(keys.leases).map((lease) => lease.sessionId)),
+    startOver: () => forgetTerminals(keys),
   })
+  // Terminals can run in a chat that has no folder: they come before the question.
+  const folder = chosen ?? running ?? null
+  const { path, error, retry } = useTerminalFolder(host, folder)
   // A folder that is gone takes no terminal with it: those that run are shown.
   const root = path ?? (error === null ? null : folder)
 
@@ -83,12 +88,7 @@ function ChatTerminalPage(props: TerminalPageProps & { owner: string }) {
         <Waiting
           place={place}
           movable={movable}
-          onShowHere={() => {
-            // Terminals that can't be moved stay where they are; what is left of
-            // them in this browser would only come up as a dead pane.
-            if (place === 'waiting' && !movable) forgetTerminals(keys)
-            showHere()
-          }}
+          onShowHere={showHere}
         />
       ) : place === 'asking' || (chosen === null && running === undefined) ? null : folder === null ? (
         <div className="shui-terminal-notice">
@@ -160,6 +160,8 @@ function savedLeases(storageKey: string) {
   return loadRecoverableTerminalLeases(terminalStore(), storageKey)
 }
 
+/** Terminals that can't be moved stay where they are. What is left of them in
+    this browser would only come up as a dead pane. */
 function forgetTerminals(keys: ReturnType<typeof terminalPageKeys>): void {
   const store = terminalStore()
   try {

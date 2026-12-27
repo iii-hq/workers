@@ -31,6 +31,8 @@ export interface TerminalSummary {
   opened_at_ms: number
   /** Its program has ended, whatever `status` says. Its last output is still there. */
   exited: boolean
+  /** The browser tab that has it on screen; absent while none has. */
+  output_function_id?: string | null
 }
 
 /** A terminal this page holds again, with what the next attach needs. */

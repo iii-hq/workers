@@ -26,26 +26,38 @@ const at = (place: TerminalPlace['place'], movable = false): TerminalPlace => ({
 const LOOK_AGAIN_MS = 5_000
 
 /**
- * What runs in a chat (`running`), for a window that does not show it. `held` are
- * the sessions this browser kept a lease for. `free`: taking them, or starting
- * the first, takes nothing off anybody's screen.
+ * What runs in a chat (`running`), for a window that does not show it.
+ *
+ * `free`: taking them, or starting the first, takes nothing off anybody's screen.
+ * Those on a screen can be moved only from the page of another window of this
+ * browser (`shownAt`, where that one gets its output): a lease in the storage
+ * (`held`) may be older than the last time somebody else showed the terminal.
  */
 export function terminalPlaceOf(
   running: readonly TerminalSummary[],
   held: ReadonlySet<string>,
+  shownAt: string | null,
 ): TerminalPlace & { free: boolean } {
   if (running.length === 0) return { ...at('none'), free: true }
   const shown = running.filter((terminal) => !canComeBack(terminal))
-  const shownByThisBrowser = shown.some(({ session_id }) => held.has(session_id))
-  const free = !shownByThisBrowser && shown.length < running.length
-  return { ...at('waiting', free || shownByThisBrowser), free }
+  const inOtherWindow = shown.some(
+    ({ session_id, output_function_id }) =>
+      shownAt !== null && output_function_id === shownAt && held.has(session_id),
+  )
+  const free = !inOtherWindow && shown.length < running.length
+  return { ...at('waiting', free || inOtherWindow), free }
 }
 
-/* Which window shows a chat's terminals is written down for the whole browser,
-   and a window knows itself over a reload by an id of its own. (A duplicated
-   browser tab starts with a copy of the id, and counts as the same window.) */
+/* Which window's page shows a chat's terminals is written down for the whole
+   browser, with where that window gets its output. A window knows itself over a
+   reload by an id of its own. (A duplicated browser tab starts with a copy of the
+   id, and counts as the same window.) */
+interface ShownNote {
+  window: string
+  output: string
+}
 const WINDOW_ID = 'iii::shell-ui::window-id'
-const showsKey = (chat: string) => `iii::shell-ui::terminal-window::${chat}`
+const noteKey = (chat: string) => `iii::shell-ui::terminal-window::${chat}`
 let unsavedWindowId: string | null = null
 
 function windowId(): string {
@@ -61,29 +73,44 @@ function windowId(): string {
   }
 }
 
-function shownByThisWindow(chat: string): boolean {
+function parseNote(raw: string | null): ShownNote | null {
   try {
-    return window.localStorage.getItem(showsKey(chat)) === windowId()
+    const note = JSON.parse(raw ?? 'null') as ShownNote | null
+    return typeof note?.window === 'string' && typeof note.output === 'string' ? note : null
   } catch {
-    return false
+    return null
   }
 }
 
-function noteShown(chat: string): () => void {
+function readNote(chat: string): ShownNote | null {
   try {
-    window.localStorage.setItem(showsKey(chat), windowId())
+    return parseNote(window.localStorage.getItem(noteKey(chat)))
+  } catch {
+    return null
+  }
+}
+
+function writeNote(chat: string, output: string): () => void {
+  try {
+    window.localStorage.setItem(noteKey(chat), JSON.stringify({ window: windowId(), output }))
   } catch {
     // Full or blocked: after a reload this window asks like any other.
   }
   return () => {
     // Not run by a reload: exactly what the note is kept for.
-    if (shownByThisWindow(chat)) window.localStorage.removeItem(showsKey(chat))
+    if (readNote(chat)?.window === windowId()) window.localStorage.removeItem(noteKey(chat))
   }
 }
 
 /** Events that have opened a page. A page every chat shares is given its last
-    one again whenever it comes on screen, and that opens nothing. */
-const usedEvents = new Set<number>()
+    one again whenever it comes on screen, and that opens nothing. Kept with the
+    console, which counts them, and not with this code, which a worker update
+    loads anew. */
+function usedEvents(): Set<number> {
+  const console = window as { __iiiTerminalEvents?: Set<number> }
+  console.__iiiTerminalEvents ??= new Set()
+  return console.__iiiTerminalEvents
+}
 
 /** Somebody is in this window and has just pressed something: the page is on
     screen because of that (its chat, a menu, the palette), and not because the
@@ -93,12 +120,23 @@ function justPressedHere(): boolean {
 }
 
 /**
+ * What a look at the running terminals is for.
+ *
+ * - `see`: nothing was asked of this window.
+ * - `open`: somebody pressed something that brought the page on screen, or asked
+ *   for a terminal where none ran: only what is free.
+ * - `take`: the page was opened for this chat, or "Show it here" pressed: also
+ *   from another window of this browser.
+ * - `another`: a new one beside those that can't be moved.
+ */
+type Wish = 'see' | 'open' | 'take' | 'another'
+
+/**
  * The panel layout is shared, so opening a chat's terminal in one window also
  * mounts the page in every other window with that chat. One that connected there
- * would take the terminal away, or start another shell. So a window connects by
- * itself only when it was told to (`event`), when it is back from a reload, or
- * when somebody has just pressed something in it and it takes nothing from
- * another screen. Otherwise it says what it knows and waits to be asked.
+ * would take the terminal away, or start another shell. So a window looks at what
+ * runs before it connects, and does it only when somebody in it has asked; on a
+ * reload it goes on with what it had. Otherwise it says what it knows, and waits.
  */
 export function useTerminalPlace(options: {
   host: Host
@@ -108,62 +146,90 @@ export function useTerminalPlace(options: {
   event: number | null
   /** Sessions this browser holds a lease for. */
   held: () => ReadonlySet<string>
-}): TerminalPlace & { showHere: () => void } {
+  /** Drop what this browser remembers of terminals it can't show any more. */
+  startOver: () => void
+}): TerminalPlace & {
+  showHere: () => void
+  /** Where the chat's terminals run: undefined until the worker has answered,
+      null for none. */
+  folder: string | null | undefined
+} {
   const { host, router, chat, event } = options
-  const pressedRef = useRef<boolean | null>(null)
-  pressedRef.current ??= justPressedHere()
+  const output = router.outputFunctionId
   const [state, setState] = useState<TerminalPlace>(() =>
-    chat === null || (event !== null && !usedEvents.has(event)) || shownByThisWindow(chat) ? at('here') : at('asking'),
+    at(chat === null || readNote(chat)?.window === windowId() ? 'here' : 'asking'),
   )
-  const { place } = state
-  const heldRef = useRef(options.held)
-  heldRef.current = options.held
+  const [folder, setFolder] = useState<string | null | undefined>(chat === null ? null : undefined)
+  const { place, movable } = state
+  const wishRef = useRef<Wish | null>(null)
+  wishRef.current ??= justPressedHere() ? 'open' : 'see'
+  const latest = useRef(options)
+  latest.current = options
+
   const look = useCallback(async () => {
-    const running = terminalsOfChat(await listTerminals(host), chat ?? '', terminalUi(router.outputFunctionId))
-    return terminalPlaceOf(running, heldRef.current())
-  }, [chat, host, router])
+    const running = terminalsOfChat(await listTerminals(host), chat ?? '', terminalUi(output))
+    // One that has ended keeps its folder too.
+    setFolder((last) => running[0]?.cwd ?? last ?? null)
+    return terminalPlaceOf(running, latest.current.held(), chat === null ? null : (readNote(chat)?.output ?? null))
+  }, [chat, host, output])
   const settle = useCallback(({ place, movable }: TerminalPlace) => {
     setState((last) => (last.place === place && last.movable === movable ? last : at(place, movable)))
   }, [])
 
   useEffect(() => {
-    if (event === null || usedEvents.has(event)) return
-    usedEvents.add(event)
-    settle(at('here'))
-  }, [event, settle])
+    if (event === null || usedEvents().has(event)) return
+    usedEvents().add(event)
+    wishRef.current = 'take'
+    setState((last) => (last.place === 'here' ? last : at('asking')))
+  }, [event])
 
   useEffect(() => {
     if (chat === null || place !== 'here') return
-    const forget = noteShown(chat)
+    const forget = writeNote(chat, output)
     // Another window has taken them: let go at once, and offer the way back.
     const onStorage = ({ key, newValue }: StorageEvent) => {
-      if (key === showsKey(chat) && newValue !== null && newValue !== windowId()) settle(at('waiting', true))
+      const note = key === noteKey(chat) ? parseNote(newValue) : null
+      if (note && note.window !== windowId()) settle(at('waiting', true))
     }
     window.addEventListener('storage', onStorage)
     return () => {
       window.removeEventListener('storage', onStorage)
       forget()
     }
-  }, [chat, place, settle])
+  }, [chat, output, place, settle])
+
+  // Back from a reload it connects without a look, but may still need the folder.
+  useEffect(() => {
+    if (place === 'here' && folder === undefined) look().catch(() => setFolder(null))
+  }, [folder, look, place])
 
   useEffect(() => {
-    if (place === 'here') return
+    if (place !== 'asking') return
     let cancelled = false
-    if (place === 'asking') {
-      look().then(
-        (found) => {
-          if (!cancelled) settle(found.free && pressedRef.current ? at('here') : found)
-        },
-        () => {
-          if (!cancelled) settle(at('silent'))
-        },
-      )
-      return () => {
-        cancelled = true
-      }
+    look().then(
+      (found) => {
+        if (cancelled) return
+        const wish = wishRef.current ?? 'see'
+        const another = wish === 'another' && found.place === 'waiting' && !found.movable
+        // Only now: what this browser remembers may have been another window's.
+        if (another) latest.current.startOver()
+        settle(another || (wish !== 'see' && found.free) || (wish === 'take' && found.movable) ? at('here') : found)
+      },
+      () => {
+        if (!cancelled) settle(at('silent'))
+      },
+    )
+    return () => {
+      cancelled = true
     }
-    // The other window's shell may only be starting, or have ended.
-    const timer = window.setInterval(() => {
+  }, [look, place, settle])
+
+  // The notice stays true: the other window's shell may only be starting, or have
+  // ended.
+  useEffect(() => {
+    if (place === 'here' || place === 'asking') return
+    let cancelled = false
+    const again = () => {
       if (document.visibilityState === 'hidden') return
       look().then(
         (found) => {
@@ -171,51 +237,23 @@ export function useTerminalPlace(options: {
         },
         () => undefined,
       )
-    }, LOOK_AGAIN_MS)
+    }
+    const timer = window.setInterval(again, LOOK_AGAIN_MS)
+    document.addEventListener('visibilitychange', again)
     return () => {
       cancelled = true
       window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', again)
     }
   }, [look, place, settle])
 
   const showHere = useCallback(() => {
-    pressedRef.current = true
+    wishRef.current = place !== 'waiting' ? 'open' : movable ? 'take' : 'another'
     terminalOpenedByHand()
-    // What it showed may be old: look first, unless they are known to be here.
-    settle(place === 'waiting' ? at('here') : at('asking'))
-  }, [place, settle])
+    settle(at('asking'))
+  }, [movable, place, settle])
 
-  return { ...state, showHere }
-}
-
-/**
- * Where a chat's terminals run, for a chat that has no folder of its own:
- * undefined until the worker has answered, null for none.
- */
-export function useRunningFolder(options: {
-  host: Host
-  router: TerminalOutputRouter
-  chat: string | null
-  needed: boolean
-}): string | null | undefined {
-  const { host, router, chat, needed } = options
-  const [folder, setFolder] = useState<string | null | undefined>(chat === null ? null : undefined)
-  useEffect(() => {
-    if (!needed || chat === null) return
-    let cancelled = false
-    listTerminals(host).then(
-      (sessions) => {
-        if (!cancelled) setFolder(terminalsOfChat(sessions, chat, terminalUi(router.outputFunctionId))[0]?.cwd ?? null)
-      },
-      () => {
-        if (!cancelled) setFolder(null)
-      },
-    )
-    return () => {
-      cancelled = true
-    }
-  }, [chat, host, needed, router])
-  return folder
+  return { ...state, showHere, folder }
 }
 
 /**
