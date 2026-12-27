@@ -404,6 +404,30 @@ it('goes out with the finished word when it was sent in the middle of it', async
   })
 })
 
+it('stores a file again that an undo brings back', async () => {
+  const file = new File(['abc'], 'shot.png', { type: 'image/png' })
+  const shot = { ...plan, id: 'shot', name: 'shot.png', type: 'image/png', file }
+  await render({
+    initialText: 'look',
+    initialAttachments: [{ ...shot, attachmentId: 'a_shot' }],
+  })
+  await act(async () => {
+    const { state, view } = editor()
+    state.doc.descendants((node, pos) => {
+      if (node.type.name === 'composer-attachment') {
+        view.dispatch(state.tr.delete(pos, pos + node.nodeSize))
+      }
+    })
+  })
+  expect(onAttachmentsChange).toHaveBeenLastCalledWith([], { reason: 'remove' })
+  await act(async () => void editor().commands.undo())
+  expect(chips()).toEqual(['shot'])
+  // Taking it out released its stored copy: the old id points at nothing.
+  expect(onAttachmentsChange).toHaveBeenLastCalledWith([shot], {
+    reason: 'attach',
+  })
+})
+
 it('keeps files in the order they were added, and a send for all', async () => {
   const done: Array<() => void> = []
   readFiles.mockImplementation(

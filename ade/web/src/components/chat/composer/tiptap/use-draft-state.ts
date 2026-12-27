@@ -10,6 +10,7 @@ import { uid } from '@/hooks/use-conversations'
 import {
   type DraftAttachmentChange,
   mergeSyncedAttachments,
+  restoredDraftAttachment,
 } from '@/lib/attachments/draft-attachments'
 import {
   attachmentsFromFiles,
@@ -216,7 +217,10 @@ export function useDraftState(
         return file ? [file] : []
       })
       if (back.length > 0) {
-        reportFiles([...kept, ...back], { reason: 'attach' })
+        // A queued message's files are not released: they keep their copies.
+        const files =
+          browsedRef.current === null ? back.map(restoredDraftAttachment) : back
+        reportFiles([...kept, ...files], { reason: 'attach' })
       }
     },
     [reportFiles],
