@@ -188,9 +188,6 @@ start an automation. To follow one pull request or issue until it is done, watch
 that one instead (`github::pr::watch`, `github::issue::watch`): only a watch
 tells failed checks and conflicts, and that it is over.
 
-1. Register the target with `registerFunction`, and observe the event (agents do
-   both with `harness::observe`):
-
 ```typescript
 iii.observe(
   { function_id: 'github::on-notification', filters: { 'input.reason': { $eq: 'mention' } } },
@@ -198,15 +195,7 @@ iii.observe(
 )
 ```
 
-2. Then read `github::pending` once, for what was there before.
-3. Read `notifications` in `github::info` a few seconds later. When it is
-   `refused`, tell the person what `problem` says, and don't try to work around
-   it.
-4. On an event, read the thing with `github::item`, and act only on what
-   somebody else did after your own last answer there: the event can be about
-   that answer. After a few rounds with another bot, stop and ask the person.
-5. Observe again at the end of each turn: what happened meanwhile was held and
-   comes then. It can include what you did yourself during the turn.
+Agents observe with `harness::observe`, again at the end of each turn.
 
 ## Actionable PR notifications (`agent_actionable`)
 
