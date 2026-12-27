@@ -58,6 +58,8 @@ interface ConversationGroupHeaderProps {
   shelf?: ConversationGroup['shelf']
   /** How many chats in it wait for the person. */
   asks?: number
+  /** The most urgent status inside, for one that is folded. */
+  status?: ReactNode
   /** Drag to rearrange the projects. */
   reorder?: ReorderHandlers
   /** A harness's section (Group by Harness): its whole catalogue row, so an
@@ -73,6 +75,7 @@ interface ConversationGroupHeaderProps {
  */
 export function ConversationGroupHeader({
   asks = 0,
+  status,
   label,
   title,
   count,
@@ -96,6 +99,7 @@ export function ConversationGroupHeader({
         reorder={reorder}
         archived={archived}
         project={chatProject}
+        status={status}
         count={count}
         collapsed={collapsed}
         onToggle={onToggle}
@@ -113,6 +117,7 @@ export function ConversationGroupHeader({
         menu={menu}
         label={label}
         title={title}
+        status={status}
         count={count}
         collapsed={collapsed}
         onToggle={onToggle}
@@ -143,12 +148,16 @@ export function ConversationGroupHeader({
             !collapsed && 'rotate-90',
           )}
         />
-        <span
-          aria-hidden
-          className="ml-auto pl-2 font-normal text-xs text-ink-ghost tabular-nums"
-        >
-          {count}
-        </span>
+        {status ? (
+          <HeadingStatus>{status}</HeadingStatus>
+        ) : (
+          <span
+            aria-hidden
+            className="ml-auto pl-2 font-normal text-xs text-ink-ghost tabular-nums"
+          >
+            {count}
+          </span>
+        )}
       </Pressable>
     )
   }
@@ -178,15 +187,28 @@ export function ConversationGroupHeader({
           {asks === 1 ? '1 waits for you' : `${asks} wait for you`}
         </span>
       ) : null}
-      <span
-        aria-hidden
-        className="ml-auto pl-2 font-normal text-xs text-ink-ghost tabular-nums"
-      >
-        {countText}
-      </span>
+      {status ? (
+        <HeadingStatus>{status}</HeadingStatus>
+      ) : (
+        <span
+          aria-hidden
+          className="ml-auto pl-2 font-normal text-xs text-ink-ghost tabular-nums"
+        >
+          {countText}
+        </span>
+      )}
     </Pressable>
   )
 }
+
+/** What a folded heading, or "N more", says of its chats, at its end: the name
+ *  gives way. */
+export const HeadingStatus = ({ children }: { children: ReactNode }) =>
+  children ? (
+    <span data-heading-status="" className="ml-auto shrink-0 pl-2 text-xs">
+      {children}
+    </span>
+  ) : null
 
 /**
  * A chat project's header (chat-projects §1.3.1): an 8px colour dot, the
@@ -197,6 +219,7 @@ export function ConversationGroupHeader({
  */
 function ChatProjectHeader({
   project,
+  status,
   count,
   collapsed,
   onToggle,
@@ -209,6 +232,7 @@ function ChatProjectHeader({
   reorder?: ReorderHandlers
   archived?: boolean
   project: ChatProject
+  status?: ReactNode
   count: number
   collapsed: boolean
   onToggle: () => void
@@ -272,6 +296,7 @@ function ChatProjectHeader({
                 !collapsed && 'rotate-90',
               )}
             />
+            <HeadingStatus>{status}</HeadingStatus>
           </Pressable>
         }
       />
@@ -340,6 +365,7 @@ function ChatProjectHeader({
 function ProjectHeader({
   label,
   title,
+  status,
   count,
   collapsed,
   onToggle,
@@ -382,6 +408,7 @@ function ProjectHeader({
         >
           {count}
         </span>
+        <HeadingStatus>{status}</HeadingStatus>
       </Pressable>
       {onCreate ? (
         <Tooltip disabled={narrow}>

@@ -11,7 +11,10 @@ export function groupStatus({
   roots,
   finishedUnseen,
   seenFailures,
+  iconOnly,
 }: {
+  /** For a heading whose name and buttons need the room. */
+  iconOnly?: boolean
   roots: readonly ConvNode[]
   finishedUnseen: ReadonlySet<string> | undefined
   seenFailures: ReadonlySet<string> | undefined
@@ -27,6 +30,7 @@ export function groupStatus({
       topStatus={topStatus}
       status={status}
       thread={thread}
+      iconOnly={iconOnly}
     />
   ) : null
 }

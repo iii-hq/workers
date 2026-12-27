@@ -93,7 +93,10 @@ import type { GroupActions } from '../chat/use-group-actions'
 import type { SnoozeActions } from '../chat/use-snooze-actions'
 import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
 import { ConversationFilterMenu } from './ConversationFilterMenu'
-import { ConversationGroupHeader } from './ConversationGroupHeader'
+import {
+  ConversationGroupHeader,
+  HeadingStatus,
+} from './ConversationGroupHeader'
 import {
   type ConversationBadges,
   type ConversationRowContext,
@@ -761,21 +764,22 @@ export function ConversationSidebar({
   /* The chats at work, off the list's own order until they are done. One that
      waits for an approval works too by its status, so not before that is read. */
   const workingOn = view.workingSection && knowsWhoWaits && needsKnown
+  const filedAway = useMemo(
+    () => isFiledAway(filed, projectsMode ? chatProjects : undefined),
+    [filed, projectsMode, chatProjects],
+  )
   const working = useWorkingChats(
     started,
     held,
     workingOn,
-    useMemo(() => {
-      const filedAway = isFiledAway(
-        filed,
-        projectsMode ? chatProjects : undefined,
-      )
-      return (node: ConvNode) =>
+    useCallback(
+      (node: ConvNode) =>
         pinned.has(node.conversation.id) ||
         node.conversation.chatGroup !== undefined ||
         asleep.has(node.conversation.id) ||
-        filedAway(node)
-    }, [filed, projectsMode, chatProjects, pinned, asleep]),
+        filedAway(node),
+      [pinned, asleep, filedAway],
+    ),
   )
   const waitsForApproval = useMemo(
     () => approvalHolds(canSnooze ? held : NO_CHATS),
@@ -834,7 +838,12 @@ export function ConversationSidebar({
     [...inArchive, ...belowArchived].map((c) => c.id),
   )
   const asksInArchive = started.filter((c) => {
-    if (!inEngineArchive.has(c.id) || holds.get(c.id) !== 'asks') return false
+    if (holds.get(c.id) !== 'asks') return false
+    // The engine's archive, and what this browser filed: a chat or its project.
+    const isThere =
+      inEngineArchive.has(c.id) ||
+      filedAway({ conversation: c, depth: 0, children: [] })
+    if (!isThere) return false
     // Counted with the chat it belongs to, if that is here.
     const above = c.parentId ?? sideChatOf(c)
     return !above || !byId.has(above)
@@ -936,6 +945,11 @@ export function ConversationSidebar({
                   ? group.roots.length
                   : countConversations(group.roots) + (group.inGroups ?? 0),
             hidden: folded ? 0 : capped.hidden,
+            // What "N more" stands for, and speaks for.
+            rest:
+              folded || capped.hidden === 0
+                ? []
+                : group.roots.filter((root) => !capped.shown.includes(root)),
             rows: folded
               ? // The open chat stays in sight, wherever the person put it.
                 group.chatGroup || group.shelf
@@ -1040,7 +1054,7 @@ export function ConversationSidebar({
         look: draftRowView(draft.conversation, rowContext),
         last: index === unsent.length - 1,
       })),
-      ...sections.flatMap(({ group, folded, count, rows, hidden }) => {
+      ...sections.flatMap(({ group, folded, count, rows, hidden, rest }) => {
         // A project folder heads its own chats; date buckets stay labels.
         const project =
           Boolean(group.chatProject) ||
@@ -1116,6 +1130,7 @@ export function ConversationSidebar({
                   group,
                   project,
                   hidden,
+                  rest,
                   expanded,
                 },
               ]
@@ -1451,6 +1466,10 @@ export function ConversationSidebar({
     .map(({ group }) => ({ id: group.key, title: group.label }))
   const projectKeys = projectOrder.map((entry) => entry.id)
 
+  /* What chats out of sight say: a folded section's, or those behind "N more". */
+  const statusOf = (roots: readonly ConvNode[], iconOnly = false) =>
+    groupStatus({ roots, finishedUnseen, seenFailures, iconOnly })
+
   const renderHeader = (
     item: Extract<(typeof items)[number], { kind: 'header' }>,
   ) => {
@@ -1475,15 +1494,7 @@ export function ConversationSidebar({
           }}
           narrow={narrow}
           touch={touch}
-          status={
-            folded
-              ? groupStatus({
-                  roots: group.roots,
-                  finishedUnseen,
-                  seenFailures,
-                })
-              : undefined
-          }
+          status={folded ? statusOf(group.roots, true) : undefined}
           pinned={lifted === true}
           folders={groupFolders(group)}
           reorder={
@@ -1543,6 +1554,17 @@ export function ConversationSidebar({
         archived={group.archived}
         shelf={group.shelf}
         asks={group.key === ARCHIVED_GROUP_KEY ? asksInArchive : 0}
+        // Archived itself counts who waits (`asks`), and what stands aside
+        // says no more than that somebody does.
+        status={
+          folded &&
+          !group.shelf &&
+          group.key !== ARCHIVED_GROUP_KEY &&
+          (!group.archived || someNeedPerson(group.roots, seenFailures))
+            ? // Beside a name and buttons there is room for the symbol.
+              statusOf(group.roots, item.project || harness !== undefined)
+            : undefined
+        }
         reorder={reorder}
         onCreateIn={group.archived ? undefined : onCreateInProject}
         menu={
@@ -1679,6 +1701,9 @@ export function ConversationSidebar({
           <span className={uiClasses.treeItemLabel}>
             {item.expanded ? 'Show less' : `${item.hidden} more`}
           </span>
+          <HeadingStatus>
+            {item.expanded ? null : statusOf(item.rest)}
+          </HeadingStatus>
         </Pressable>
       ) : item.kind === 'filed-here' ? (
         <FiledHereLine
