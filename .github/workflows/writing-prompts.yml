@@ -1,9 +1,10 @@
 name: Writing prompts
 run-name: Eval · writing_prompts · ${{ github.event_name }}
 
-# The titles and drafts of the writing worker, written by a real model: 21
-# fixed cases, three times each, with and without the editorial rules. The
-# result is in the run's summary. About 120 short calls to a small model.
+# The titles and drafts of the writing worker, and the harness's suggested next
+# prompt, written by a real model: 28 fixed cases, three times each, with and
+# without the editorial rules. The result is in the run's summary. About 170
+# short calls to a small model.
 
 on:
   schedule:

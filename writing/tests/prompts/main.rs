@@ -49,7 +49,7 @@ impl Router for Live {
                 }
                 Router::call(&self.iii, id, payload, timeout_ms).await
             }
-            FUNCTIONS_ID => Ok(json!({ "functions": [cases::commit_kind()] })),
+            FUNCTIONS_ID => Ok(json!({ "functions": cases::kinds() })),
             _ => Ok(json!({ "providers": [], "models": [] })),
         }
     }
