@@ -12,6 +12,9 @@
 //! sub-agent ([`hold_at_end`]). In a session another harness runs, that goes for all
 //! that waits ([`hold_all`]).
 //!
+//! Words said aloud that can be given back are, and never held: a "yes, go ahead" was
+//! about that moment, and must not go out with what the person writes later.
+//!
 //! Two things release them: [`resume`] (`harness::resume_queued`, a client's
 //! Resume button), and the person's next message, unless they went back in the chat
 //! since ([`leave_behind`]). An agent's message, a
@@ -36,6 +39,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::ext_turn;
 use crate::functions::send::{Opening, TurnLineage, seed_new};
+use crate::side_chat::voice;
 use crate::state::{QueuedMessage, list_all_queued, list_queued, swap_queued};
 use crate::types::message::AgentMessage;
 use crate::types::turn::{TurnRecord, TurnStatus};
@@ -216,6 +220,7 @@ pub async fn announce(deps: &Deps, rows: &[QueuedMessage]) {
     }
 }
 
+/// Answers those it held; words said aloud are given back instead.
 async fn hold(deps: &Deps, rows: Vec<QueuedMessage>) -> Result<Vec<QueuedMessage>, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let mut held = Vec::new();
@@ -224,6 +229,16 @@ async fn hold(deps: &Deps, rows: Vec<QueuedMessage>) -> Result<Vec<QueuedMessage
         if row.held {
             held.push(row);
             continue;
+        }
+        if voice::returnable(row.voice.as_ref()) {
+            match Box::pin(voice::give_back_one(deps, &row)).await {
+                Ok(true) => continue,
+                // Rather held than started by the end of the turn.
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(session_id = %row.session_id, %error, "could not give words back");
+                }
+            }
         }
         let next = QueuedMessage {
             hold_on_restart: true,
