@@ -48,12 +48,13 @@ export async function openTicket(key: string): Promise<void> {
 }
 
 /** Opens a ticket by its key, whether or not the board on screen holds it. */
-export const findTicket = (key: string): Promise<void> =>
+export const findTicket = (key: string, found: () => void): Promise<void> =>
   tell(async () => {
     if (!online()) return toast(OFFLINE, 'error')
-    const found = await kanban.lookup(key)
-    if (found) await openTicket(found)
-    else toast(`There is no ticket ${key}`)
+    const known = await kanban.lookup(key)
+    if (!known) return toast(`There is no ticket ${key}`)
+    found()
+    await openTicket(known)
   })
 
 export async function newTicket(status?: string | null): Promise<void> {

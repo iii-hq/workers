@@ -392,16 +392,25 @@ function Search(props: { testTag: string; width?: number; padding?: [number, num
         }, 300)
       }}
       onSubmit={() => {
+        clearTimeout(timer)
         timer = undefined
-        say(text())
         const number = text().trim().replace(/^#/, '')
         const named = boardRows().find(
           (t) => t.key.toLowerCase() === number.toLowerCase() || String(keyNumber(t.key)) === number,
         )
         const [, prefix = meta()?.prefix, n] = /^(?:([a-z][a-z0-9]*)-)?(\d+)$/i.exec(number) ?? []
-        if (named) void openTicket(named.key)
+        // It named a ticket: the board behind it isn't narrowed to that number.
+        const found = () => {
+          setText('')
+          say('')
+        }
+        if (named) {
+          found()
+          return void openTicket(named.key)
+        }
+        say(text())
         // The board on screen may hold only its first rows: the worker knows them all.
-        else if (prefix && n) void findTicket(`${prefix}-${n}`.toUpperCase())
+        if (prefix && n) void findTicket(`${prefix}-${n}`.toUpperCase(), found)
       }}
       placeholder="A word or a number"
       leadingIcon="search"

@@ -34,7 +34,7 @@ describe('the header', () => {
     await host.settle()
     // The projects with something open, the one on screen checked; an archived one isn't offered. The others aren't
     // `checked: false`: a phone writes that as "Off".
-    expect(host.menus.at(-1)?.actions).toEqual([
+    expect((host.menus.at(-1) as Record<string, unknown>).actions).toEqual([
       { label: 'All projects', icon: 'layers', checked: true },
       { label: 'Webhooks v2', icon: 'folder', hint: '1 open' },
       { label: 'Docs site', icon: 'folder', hint: '1 open' },
@@ -109,6 +109,12 @@ describe('the header', () => {
     await host.submit('search')
     await host.settle()
     expect(topCard(host)).toMatchObject({ name: 'ticket', params: { key: 'KAN-2' } })
+    // The number named a ticket: it doesn't narrow the board behind it.
+    await host.back()
+    await host.tick(500)
+    expect(host.prop('search', 'value')).toBe('')
+    expect(host.findAll('narrowed')).toHaveLength(0)
+    expect(keysOf(host, 'in_review')).toEqual(['KAN-4'])
   })
 
   it('Enter on a number asks the worker for a ticket the board doesn’t hold, and says when there is none', async () => {
@@ -131,6 +137,7 @@ describe('the header', () => {
       expect(topCard(host)).toMatchObject({ name: 'ticket', params: { key } })
       await host.back()
       await host.tick(500)
+      expect(host.findAll('narrowed')).toHaveLength(0)
     }
     await enter('#999')
     expect(host.toasts.at(-1)?.text).toBe('There is no ticket KAN-999')
