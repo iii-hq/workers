@@ -47,8 +47,9 @@ function problemsOfSay(say, params) {
         problems.push(
           sometimes ? `"${param.key}" is not always there: [ … ]` : `"${param.key}" is always there, not in [ … ]`,
         )
-      if ((part.on !== undefined) !== (param.kind === 'toggle'))
-        problems.push(`{${param.key}:with it|without it} is for a toggle`)
+      if (part.words !== undefined && !part.words.trim()) problems.push(`{${param.key}:|words} has no words`)
+      if (param.kind === 'toggle' ? !part.on?.trim() || !part.off.trim() : part.on !== undefined)
+        problems.push(`{${param.key}:with it|without it} is for a toggle, and a toggle has both`)
     }
   }
   for (const { key } of parts) {
@@ -57,6 +58,9 @@ function problemsOfSay(say, params) {
   if (!/^[A-Z].*[.]$/s.test(say)) problems.push('is no sentence')
   return problems
 }
+
+/** What a widget can't do without, by kind: its sentence asks for it. Any other setting is something by itself. */
+const NEEDED = { 'state/breakdown': ['scope', 'field'], 'state/live': ['scope'] }
 
 /** What the workers call the default of a list of theirs, which no declaration says. */
 const DEFAULTS = {
@@ -70,22 +74,59 @@ const DEFAULTS = {
   'system::interfaces': 'All interfaces',
 }
 
-/** The sentence with what the settings are by themselves: before the workers' lists came, and after. */
-function readings(say, params) {
+/**
+ * What a sentence says, each `{ how, parts }`: with what the settings are by themselves, before the workers' lists came
+ * and after, at each size; with each part that a setting brings; with another value of each; and with nothing chosen.
+ */
+function readings(say, params, sizes) {
   const lists = params.filter((param) => param.fn && DEFAULTS[param.fn] !== undefined)
   const options = Object.fromEntries(
     lists.map(({ key, fn, default: value }) => [key, [{ value, label: DEFAULTS[fn] }]]),
   )
-  // Also with every part that a setting brings.
-  const values = {}
-  for (const { when = {} } of params)
-    for (const [key, value] of Object.entries(when)) {
-      const { kind, default: set } = params.find((param) => param.key === key)
-      values[key] = kind === 'many' ? [...new Set([...set, value])] : value
-    }
-  return [
-    ...new Set([{}, { options }, { values }, { values, options }].map((given) => plain(readSay(say, params, given)))),
-  ]
+  const found = []
+  const add = (how, given) => {
+    const parts = readSay(say, params, given)
+    if (!found.some((one) => plain(one.parts) === plain(parts))) found.push({ how, parts })
+  }
+  for (const size of sizes) add('by itself', { size })
+  for (const size of sizes) add('with the lists', { size, options })
+  // What a part asks of the settings it hangs on.
+  const brought = ({ when = {} }) =>
+    Object.fromEntries(
+      Object.entries(when).map(([key, value]) => {
+        const { kind, default: set } = params.find((param) => param.key === key)
+        return [key, kind === 'many' ? [...new Set([...set, value])] : value]
+      }),
+    )
+  for (const param of params) add('with its part', { values: brought(param) })
+  for (const param of params) add('with the lists', { values: brought(param), options })
+  for (const param of params) {
+    const others = {
+      toggle: () => [!param.default],
+      number: () => [Number(param.default) + 1],
+      text: () => ['blue whale'],
+      from: () => ['acme-1'],
+      one: () => param.options.map((option) => option.value),
+      many: () => param.options.map((option) => [option.value]),
+    }[param.kind]()
+    for (const other of others) add('changed', { values: { ...brought(param), [param.key]: other }, options })
+  }
+  const nothing = params.map((param) => [param.key, { many: [], text: '', from: '' }[param.kind]])
+  const chosen = Object.assign({}, ...params.map(brought))
+  add('empty', { values: { ...Object.fromEntries(nothing.filter(([, value]) => value !== undefined)), ...chosen } })
+  return found
+}
+
+/** What is wrong with what a sentence says while nobody chose anything. */
+function problemsOfDefaults(kind, read) {
+  const early = read.filter(({ how }) => how === 'by itself' || how === 'with its part')
+  const asked = new Set(early.flatMap(({ parts }) => parts.filter((part) => part.unset).map((part) => part.key)))
+  const problems = [...asked]
+    .filter((key) => !NEEDED[kind]?.includes(key))
+    .map((key) => `asks for "${key}", which is something by itself: {${key}:|words}, or NEEDED here`)
+  for (const { how, parts } of read)
+    if (how === 'with the lists') problems.push(`says something else once the lists came, {key:|words}: ${plain(parts)}`)
+  return problems
 }
 
 /** What nobody would say. */
@@ -117,13 +158,18 @@ function problems(table, declared) {
       if (row.say) say('a sentence, and no settings')
       continue
     }
-    if (!row.say) {
+    // Its own wins, as in the worker.
+    const sentence = widget.say ?? row.say
+    if (!sentence) {
       say(`no sentence ("say") for ${widget.params.map((param) => param.key).join(', ')}`)
       continue
     }
-    const written = problemsOfSay(row.say, widget.params)
-    for (const problem of written.length ? written : readings(row.say, widget.params).flatMap(problemsOfReading))
-      say(problem)
+    const written = problemsOfSay(sentence, widget.params)
+    if (written.length === 0) {
+      const read = readings(sentence, widget.params, widget.sizes)
+      written.push(...problemsOfDefaults(kind, read), ...read.flatMap(({ parts }) => problemsOfReading(plain(parts))))
+    }
+    for (const problem of written) say(problem)
   }
   for (const kind of Object.keys(table.declared))
     if (!declared.has(kind)) found.push({ kind, problem: 'no worker declares it any more' })
@@ -154,9 +200,10 @@ const table = read(TABLE)
 const declared = declarations()
 if (declared.size === 0) throw new Error('no widget is declared: is this the right folder?')
 if (process.argv.includes('--read'))
-  for (const [kind, { params }] of declared) {
-    const say = table.declared[kind]?.say
-    if (say) console.log(`${kind}\n  ${readings(say, params).join('\n  ')}`)
+  for (const [kind, { params, sizes, say = table.declared[kind]?.say }] of declared) {
+    if (!say) continue
+    console.log(kind)
+    for (const { how, parts } of readings(say, params, sizes)) console.log(`  ${how}: ${plain(parts)}`)
   }
 const found = problems(table, declared)
 const warn = process.argv.includes('--warn')

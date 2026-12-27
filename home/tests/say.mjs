@@ -3,15 +3,18 @@
 
 const SLOT = /^\{([a-z][A-Za-z0-9_-]*)(?:(:)([^|]*)(\|.*)?)?\}$/s
 
-/** The pieces of a `say`: `{ text }`, `{ bracket }`, `{ odd }` for what is none of them, and the settings. */
+/**
+ * The pieces of a `say`: `{ text }`, `{ bracket }`, `{ odd }` for what is none of them, and the settings, with `on` and
+ * `off` for a toggle's two wordings, else `words` for what one is by itself.
+ */
 export function pieces(say) {
   return (say.match(/\{[^{}]*\}|[[\]]|[^{}[\]]+|./gs) ?? []).map((piece) => {
     if (piece === '[' || piece === ']') return { bracket: piece }
     const slot = piece.match(SLOT)
     if (!slot) return /[{}]/.test(piece) ? { odd: piece } : { text: piece }
     const [, key, colon, on = '', off] = slot
-    if (on || off !== undefined) return { key, on, off: (off ?? '').slice(1) }
-    return { key, inside: Boolean(colon) }
+    if (on) return { key, on, off: (off ?? '').slice(1) }
+    return { key, inside: Boolean(colon), ...(off && { words: off.slice(1) }) }
   })
 }
 
@@ -31,8 +34,14 @@ function isShown(param, params, values, size, seen = []) {
 const small = (label) => (/^.\p{Lu}/u.test(label) ? label : label.replace(/^./u, (letter) => letter.toLowerCase()))
 const joined = (words) => [words.slice(0, -1).join(', '), words.at(-1)].filter(Boolean).join(' and ')
 
-/** The words of a setting, and whether it is unset: nothing was chosen, and the words say what it takes. */
+const isEmpty = (value) => [value ?? ''].flat().every((one) => String(one).trim() === '')
+/** Whether a setting is as it comes. An empty value is that only where the default is empty too. */
+const isDefault = (value, set) =>
+  JSON.stringify(value) === JSON.stringify(set) || (isEmpty(value) && isEmpty(set))
+
+/** The words of a setting; `ours`: not what somebody chose; `unset`: nothing was chosen, and the words ask for it. */
 function wordsOf(param, piece, value, options) {
+  if (piece.words && param.kind !== 'toggle' && isDefault(value, param.default)) return { text: piece.words, ours: true }
   const label = small(param.label ?? param.key)
   const said = (one) => (piece.inside ? small(one) : one)
   const one = (value) => {
@@ -47,11 +56,9 @@ function wordsOf(param, piece, value, options) {
     case 'number':
       return { text: String(value) }
     default: {
-      const many = Array.isArray(value)
-      const chosen = (many ? value : [value]).map((value) => one(value).trim()).filter(Boolean)
-      if (chosen.length) return { text: joined(chosen) }
-      const article = many ? 'the' : /^[aeiou]/i.test(label) ? 'an' : 'a'
-      return { text: `${article} ${label} you choose`, unset: true }
+      const chosen = [value].flat().map((value) => one(value).trim())
+      if (chosen.some(Boolean)) return { text: joined(chosen.filter(Boolean)) }
+      return { text: `which ${label}`, ours: true, unset: true }
     }
   }
 }
@@ -81,15 +88,20 @@ export function read(say, params, { values = {}, options = {}, size } = {}) {
     } else parts.push(piece.text)
   }
   // Two texts side by side are one, and the quotes around a setting are for a person's words, not for ours.
-  return parts.reduce((parts, part) => {
-    const last = parts.at(-1)
+  const said = []
+  for (const part of parts) {
+    const last = said.at(-1)
     if (typeof part !== 'string') {
-      if (part.unset && typeof last === 'string') parts.splice(-1, 1, last.replace(/“$/u, ''))
-      return [...parts, part]
-    }
-    const text = last?.unset ? part.replace(/^”/u, '') : part
-    return typeof last === 'string' ? [...parts.slice(0, -1), last + text] : [...parts, text]
-  }, [])
+      if (part.ours && typeof last === 'string') said.push(said.pop().replace(/“$/u, ''))
+      said.push(part)
+    } else if (typeof last === 'string') said.push(said.pop() + part)
+    else said.push(last?.ours ? part.replace(/^”/u, '') : part)
+  }
+  // What asks is a question, and has one mark, at its end.
+  if (said.some((part) => part.unset) && typeof said.at(-1) === 'string') said.push(said.pop().replace(/\.$/, '?'))
+  return said
+    .filter((part) => part !== '')
+    .map((part) => (part.key ? { key: part.key, text: part.text, ...(part.unset && { unset: true }) } : part))
 }
 
 export const plain = (parts) => parts.map((part) => part.text ?? part).join('')

@@ -60,12 +60,13 @@ By     { kind: "person"|"agent"|"worker", device?: {id, name}, session_id?, harn
 names its index. A device sends `strict: false`: an op whose widget or view is gone is skipped and reported, unknown
 kinds and sizes are kept, and the rest is done.
 
-`change_id` (up to 64 characters) makes a call safe to send again: a repeat gets the first answer, for the 200 changes
-that are kept. The same id with other ops, or from another chat or device, is `HOME_BAD_OP`: the first answer would hide
-that nothing was done. The ops are compared as they were sent, before a name in them is looked up: the device a repeat
-names may have left. The worker makes an id when the call has none. **A device sends the `id` of every view and widget
-that it adds**: a call sent again after those 200 is then skipped as one whose ids are taken. What was removed since, or
-moved to another view, is not taken there any more, and is added again.
+`change_id` (a line of up to 64 characters that doesn't begin with `home:`: those are for events that are no change's,
+H16) makes a call safe to send again: a repeat gets the first answer, for the 200 changes that are kept. The same id
+with other ops, or from another chat or device, is `HOME_BAD_OP`: the first answer would hide that nothing was done. The
+ops are compared as they were sent, before a name in them is looked up: the device a repeat names may have left. The
+worker makes an id when the call has none. **A device sends the `id` of every view and widget that it adds**: a call
+sent again after those 200 is then skipped as one whose ids are taken. What was removed since, or moved to another view,
+is not taken there any more, and is added again.
 
 ### Ops
 
@@ -136,7 +137,8 @@ sorts by it; any other asks `home::get`. The answer of a change follows the same
   changes, each once the one before is out. An observer hears them so with `max_in_flight: 1`: the engine gives any other
   up to 64 at once. One whose record can't be read holds the ones after it for a minute, and is then left out: the gap
   makes devices ask. When it is the last, and when Home was made again (H39), the event is the board there is: every view
-  in `views`, no `ops`, `by.kind` `worker`.
+  in `views`, no `ops`, `by.kind` `worker`. The `change_id` of a Home made again is `home:` and the `rev`: no caller can
+  give a change that one, or a device would take the event for the answer to its own.
   `home::on-show` is of the moment: what the engine isn't there for is not told later.
 
 ## 4. Keeping it
@@ -170,9 +172,10 @@ by hand (H13 is for those).
   anything is written. A stored board that can't be read all the same (not one of a newer worker: that is left alone) is
   copied to the key `unreadable` of `home_board`, logged, and made again: by a worker that has it in memory, of that;
   else each view as the newest record that changed it left it, and one no record has as the broken board has it. Its
-  `rev` is one more than any seen, so that devices ask for it. Not the newest record with a whole board, as a record has
-  only the views it changed. A record that no board named is left out: the names of the changes tell, or the board's `rev`
-  when only that can be read. With neither, a change that was refused last may come back.
+  `rev` is above any seen, in memory, in the broken board and in the records, and not under the time in milliseconds, as
+  a board made again leaves no record: so devices ask for it. Not the newest record with a whole board, as a record has
+  only the views it changed. A record that no board named is left out: the names of the changes tell, or the board's
+  `rev` when only that can be read. With neither, a change that was refused last may come back.
 - **H18 Undo.** Without an id: the last change of whoever asks (H32) that is not an undo, not undone, and not the
   worker's own housekeeping (an import, a temporary view whose time came). An undo is a change like any other, so
   undoing it does the change again. A second undo of the same change answers the first. A temporary view comes back with
@@ -307,24 +310,31 @@ Each has `kind, worker, title, blurb, icon, sizes, size, asks, words, say?`:
 The declaration's own `asks` and `say` win; then the table's row; then a guess: the words of the blurb, and
 `Title: {key:}, label {key:}`, with the label where the value alone doesn't say what it is.
 
-- **H35 The sentence.** `{key}` is a setting's value; `{key:}` is the same in the middle of a sentence; `{key:with
-  it|without it}` words a toggle; `[ … {key} … ]` is a part that is there only while its settings are shown (`when`,
-  `sizes`). How it is read, by the three apps too (`home/tests/fixtures/say.json`, the reference is
-  `home/tests/say.mjs`):
+- **H35 The sentence.** `{key}` is a setting's value; `{key:}` is the same in the middle of a sentence; `{key:|words}`
+  is that with words for its default; `{key:with it|without it}` words a toggle; `[ … {key} … ]` is a part that is there
+  only while its settings are shown (`when`, `sizes`). How it is read, by the three apps too
+  (`home/tests/fixtures/say.json`, the reference is `home/tests/say.mjs`):
   - A value reads as the label of its option; several as "CPU, memory and disk"; a text, trimmed; a number, as it is.
   - With `{key:}` a label has its first letter small, unless the second is a capital too ("CPU"). So for `one`, `many`
     and the default of a `from`; any other value of a `from` is a name, and stays.
   - A value of a `from` whose options didn't come, or that isn't among them, is itself, and `any` is "any" with the
     setting's label: "any schedule".
-  - **Nothing chosen** (an empty text, an empty list, a `from` at `""` without such an option) reads "a field you
-    choose": "a" or "an" and the label, its first letter small; "the metrics you choose" for a list. Never the
-    placeholder, which may be an example and would read as what is chosen. The quotes “ ” around such a setting go: they
-    are for a person's words.
+  - **Words for the default**: `{queue:|the queue with the longest wait}` reads so while the setting has its default,
+    given or not; an empty value counts as the default where the default is empty, and then nothing is missing. Any
+    other value reads as in `{key:}`. The worker's own label for its default ("Where the wait is longest") is a line of
+    a list and comes late; these words are of the sentence, and are there at once.
+  - **Nothing chosen** (an empty text, an empty list, a `from` at `""`), with no words and no option for it, asks:
+    "which field", with the label, its first letter small. The last "." of the sentence is then a "?", one however many
+    ask. The general sentence has no "." and gets no mark. Never the placeholder, which may be an example and would read
+    as what is chosen.
+  - The quotes “ ” around a setting are for a person's words, or a name: they go with the words for the default, and
+    with "which …".
 - **H36 The table and the other workers.** `home/tests/declared.mjs` runs in CI over the build of every native app of
-  this repository. It finds a widget without a row, a sentence that doesn't name each setting once, and one that doesn't
-  read well with what the settings are by themselves, before the workers' lists come and after; `--read` prints them
-  all. In a pull request that changes `home` these fail. In any other they are warnings that say which row to add: a
-  widget without one works, with what its declaration says.
+  this repository. It finds a widget without a row, a sentence that doesn't name each setting once, one that says
+  something else once the workers' lists came, one that asks for a setting the widget does without (what it really needs
+  is in `NEEDED` there), and one that reads badly at a size, with a part, with another value or with nothing chosen;
+  `--read` prints every reading. In a pull request that changes `home` these fail. In any other they are warnings that
+  say which row to add: a widget without one works, with what its declaration says.
 - **H26** `limit` is 40 by default, 10 with a `search`, and `more` counts the rest. A widget of the app whose worker
   isn't on the engine is left out. A search drops words like "what" and "the" and reads the others without their
   endings, half typed too.

@@ -149,8 +149,9 @@ pub struct ApplyRequest {
     /// 1 to 200, done in order.
     #[schemars(with = "Vec<Op>")]
     ops: Vec<Value>,
-    /// Up to 64 characters of your own that name this change, and no other. The
-    /// same call sent again with the same one is done once and answered the same.
+    /// Up to 64 characters of your own that name this change, and no other; not
+    /// beginning with `home:`. The same call sent again with the same one is done
+    /// once and answered the same.
     change_id: Option<String>,
     /// What it is for, in a few words; devices show it: "A view for release 2.4".
     note: Option<String>,

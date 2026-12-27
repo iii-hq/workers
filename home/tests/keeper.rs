@@ -661,17 +661,18 @@ async fn a_board_that_cannot_be_read_is_made_again_of_its_changes_and_kept_aside
         assert_eq!(store.records()["home_board/unreadable"], raw, "{what}");
         // A device that has the board of before is behind this one, and hears
         // of it.
-        assert_eq!(worker.board().await.rev, before + 1, "{what}");
+        let again = worker.board().await.rev;
+        assert!(again > before, "{what}");
         worker.keeper.refresh().await.unwrap();
         let told = worker.wire.changes().pop().unwrap();
-        assert_eq!((told.rev, told.views.len()), (before + 1, 2), "{what}");
+        assert_eq!((told.rev, told.views.len()), (again, 2), "{what}");
         worker.apply(add("folders"), "d").await.unwrap();
         worker.undo(None).await.unwrap();
         assert_eq!(Worker::on(&store).shows().await, home, "{what}");
         // The changes are still there when the board could name them.
         let undone = worker.undo(Some("c")).await;
         match raw["changes"].is_array() {
-            true => assert_eq!(undone.unwrap().rev, before + 4, "{what}"),
+            true => assert_eq!(undone.unwrap().rev, again + 3, "{what}"),
             false => assert_eq!(code(undone), refusal::NOTHING_TO_UNDO, "{what}"),
         }
     }
@@ -721,6 +722,90 @@ async fn a_board_broken_under_a_worker_is_the_one_it_has_again() {
     assert_eq!(store.records()["home_board/unreadable"], json!({ "v": 1 }));
     worker.undo(Some("c")).await.unwrap();
     assert_eq!(raw["next"], 3);
+}
+
+/// Its new changes come after the other's in the records too.
+#[tokio::test]
+async fn what_follows_a_board_made_again_is_the_newest_there_is() {
+    let (store, one, _) = stored_home().await;
+    let behind = Worker::on(&store);
+    behind.board().await;
+    one.apply(add("folders"), "").await.unwrap();
+    one.apply(add("agents"), "").await.unwrap();
+    store.put("home_board/board", json!("Home"));
+    behind.keeper.refresh().await.unwrap();
+    let done = behind.apply(add("engine"), "").await.unwrap();
+    let there = behind.shows().await;
+    store.put("home_board/board", json!("Home"));
+    let after = Worker::on(&store);
+    assert_eq!(after.shows().await, there);
+    assert!(after.board().await.rev > done.rev);
+}
+
+/// Making a board again leaves no record, so its revision is of the time.
+#[tokio::test]
+async fn two_that_are_behind_do_not_make_two_boards_of_one_revision() {
+    let (store, one, _) = stored_home().await;
+    let two = Worker::on(&store);
+    two.board().await;
+    one.apply(add("folders"), "").await.unwrap();
+    let three = Worker::on(&store);
+    three.board().await;
+    one.apply(add("agents"), "").await.unwrap();
+    store.put("home_board/board", json!("Home"));
+    three.keeper.refresh().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    store.put("home_board/board", json!("Home"));
+    two.keeper.refresh().await.unwrap();
+    assert!(two.board().await.rev > three.board().await.rev);
+}
+
+#[tokio::test]
+async fn an_old_board_that_is_broken_does_not_bring_its_revision_back() {
+    let (store, worker, mut raw) = stored_home().await;
+    let before = worker.board().await.rev;
+    raw["board"]["rev"] = json!(7);
+    raw["board"]["views"] = json!(3);
+    store.put("home_board/board", raw);
+    for n in ["00/000", "01/001", "02/002"] {
+        store.put(&format!("home_changes_{n}"), json!(null));
+    }
+    worker.keeper.refresh().await.unwrap();
+    assert!(worker.board().await.rev > before);
+}
+
+/// Of two workers one wrote last, and the other finds the board broken.
+#[tokio::test]
+async fn a_worker_that_is_behind_makes_the_board_again_above_what_devices_have() {
+    let breaks: [(&str, Breaks); 2] = [
+        ("a view", |raw| raw["board"]["views"][0]["items"] = json!(3)),
+        ("all of it", |raw| *raw = json!("Home")),
+    ];
+    for (what, breaks) in breaks {
+        let (store, one, _) = stored_home().await;
+        let behind = Worker::on(&store);
+        behind.keeper.refresh().await.unwrap();
+        behind.wire.told();
+        one.apply(add("folders"), "").await.unwrap();
+        let last = one.apply(add("agents"), "").await.unwrap().rev;
+        let mut raw = store.records()["home_board/board"].clone();
+        breaks(&mut raw);
+        store.put("home_board/board", raw);
+
+        behind.keeper.refresh().await.unwrap();
+        let board = behind.board().await;
+        assert!(board.rev > last, "{what}");
+        let told = behind.wire.changes();
+        assert_eq!(told.len(), 1, "{what}");
+        assert_eq!(told[0].rev, board.rev, "{what}");
+        assert_eq!(told[0].views, board.views, "{what}");
+        // Its id is no change's, so no device takes it for one of its own.
+        let id = told[0].change_id.as_str();
+        let refused = behind.apply(add("engine"), id).await;
+        assert_eq!(code(refused), refusal::BAD_OP, "{what}: {id}");
+        behind.apply(add("engine"), "").await.unwrap();
+        assert_eq!(behind.wire.told(), [board.rev + 1], "{what}");
+    }
 }
 
 #[tokio::test]

@@ -1000,11 +1000,11 @@ async fn a_stored_board_that_cannot_be_read_is_made_again() {
 
     let mended = get(&iii).await;
     assert_eq!(mended.views, kept.views);
-    assert_eq!(mended.rev, kept.rev + 1);
+    assert!(mended.rev > kept.rev);
     let aside = call(&iii, "home::state::get", at("unreadable")).await;
     assert_eq!(aside.unwrap(), broken);
     let undone = call(&iii, "home::undo", json!({ "change_id": "a" })).await;
-    assert_eq!(undone.unwrap()["rev"], json!(kept.rev + 2));
+    assert_eq!(undone.unwrap()["rev"], json!(mended.rev + 1));
 }
 
 /// A State that stops at the write of the board, for `kill -9` to find the
