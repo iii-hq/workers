@@ -130,7 +130,8 @@ function Told(props: {
               <Text role="small" tone="muted">{`of ${m().counts.total}`}</Text>
             </Column>
           </Row>
-          <Column gap={8}>
+          {/* The ring of a ticket that waits goes 3 dp past its block: the cell would cut it. */}
+          <Column testTag="foot" gap={8} padding={[0, 0, 3, 0]}>
             <How health={{ ...words().health, text: shortly(words().health.text) }} />
             <Tickets milestone={m()} hue={props.hue} height={12} />
           </Column>

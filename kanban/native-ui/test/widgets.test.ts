@@ -312,6 +312,8 @@ describe('a milestone', () => {
     expect(root().title).toBe('Signed payloads')
     expect(text('done')).toBe('7')
     expect(words()).toContain('2 days late')
+    // Room for the ring of the one that waits, which the edge of the cell cut on a phone.
+    expect(host.find('foot').props?.padding).toEqual([0, 0, 3, 0])
     await host.resizeWidget(1, surface('M'))
     expect(root()).toMatchObject({
       subtitle: '7 of 12',
