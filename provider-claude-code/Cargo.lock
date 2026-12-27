@@ -1047,6 +1047,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-processes"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "schemars",
+ "serde",
+ "sysinfo",
+ "tracing",
+]
+
+[[package]]
 name = "iii-sdk"
 version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1519,6 +1530,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "iii-processes",
  "iii-sdk",
  "libc",
  "llm-router",

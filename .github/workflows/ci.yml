@@ -1206,6 +1206,12 @@ jobs:
       - name: Run tests
         run: cargo test --locked --all-features
 
+      # A worker reads the machine every few seconds. It fails when that costs
+      # more than its budget, in CPU time.
+      - name: Measure a reading of the machine (processes)
+        if: matrix.crate == 'processes'
+        run: cargo run --release --locked --example scan
+
   # ──────────────────────────────────────────────────────────────
   # Worker native UI: the @iii-dev/native-ui SDK (packages/native-ui) and
   # every worker's native app built with it (<worker>/native-ui). The rust

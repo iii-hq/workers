@@ -28,6 +28,10 @@ enum Command {
     Validate(SelectionArgs),
     /// Boot one stack and ADE for manual or Playwright stimulus.
     Playground(PlaygroundArgs),
+    /// Be the server that a command of INT-080 starts: listen on a free port, after two
+    /// seconds without one.
+    #[command(hide = true)]
+    Listen,
 }
 
 #[derive(Debug, Args)]
@@ -121,6 +125,7 @@ async fn dispatch(cli: Cli) -> i32 {
         Command::Run(args) => return run(args).await,
         Command::Validate(args) => validate(args),
         Command::Playground(args) => return playground(args).await,
+        Command::Listen => listen().map_err(anyhow::Error::from),
     };
     match result {
         Ok(message) => {
@@ -134,6 +139,14 @@ async fn dispatch(cli: Cli) -> i32 {
             3
         }
     }
+}
+
+/// Whoever started it ends it; the limit is for a run that was cut off.
+fn listen() -> std::io::Result<String> {
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let _listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    std::thread::sleep(std::time::Duration::from_secs(300));
+    Ok(String::new())
 }
 
 async fn run(args: RunArgs) -> i32 {

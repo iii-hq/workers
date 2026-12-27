@@ -1160,6 +1160,10 @@ async fn launch(
             account.as_ref(),
         )
         .await;
+    // The event names no parent: a foreign conversation is in nobody's turn.
+    deps.events
+        .emit_waiting_changed(record.parent_session_id.as_deref())
+        .await;
     deps.kicks.ext_turns.notify_one();
     if refused.is_some() {
         return Ok((turn_id, refused));
@@ -1753,6 +1757,9 @@ async fn settle(
             open_asks,
             None,
         )
+        .await;
+    deps.events
+        .emit_waiting_changed(done.parent_session_id.as_deref())
         .await;
     // A sub-agent's end for good notifies its parent (chat-harnesses H32); a
     // failure held for its retry notifies it when the retry ends.

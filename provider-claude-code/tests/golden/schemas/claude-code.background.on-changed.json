@@ -157,6 +157,16 @@
           "null"
         ]
       },
+      "groups": {
+        "description": "Names its process groups: a server of `shell::servers::list` with one of them as `group` belongs to this command. Absent until its processes were found, which does not raise `rev`.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
       "id": {
         "description": "Claude Code's task id.",
         "type": "string"
@@ -438,6 +448,16 @@
         "format": "int64",
         "type": [
           "integer",
+          "null"
+        ]
+      },
+      "groups": {
+        "description": "Names its process groups: a server of `shell::servers::list` with one of them as `group` belongs to this command. Absent until its processes were found, which does not raise `rev`.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
           "null"
         ]
       },

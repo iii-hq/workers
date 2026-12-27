@@ -71,6 +71,8 @@ pub struct ScenarioFixture {
     pub stand_in_functions: Vec<StandInFunction>,
     /// Calls the runner makes once the harness is ready, before the send.
     pub setup_calls: Vec<SetupCall>,
+    /// Run the real `ide` worker beside the stack.
+    pub shell: bool,
 }
 
 /// A function of a worker the stack does not run (the tmux worker's
@@ -123,6 +125,11 @@ pub const OBSERVE_ACTION: &str = "probe::observe";
 /// waits until that turn is terminal. A side chat is no child of the
 /// session, so the completion observers never see its turn.
 pub const SIDE_CHAT_ACTION: &str = "probe::side-chat";
+
+/// The probe action that starts commands in the run's session with the real shell and
+/// holds `harness::waiting::list`, its ring and its Stop to them. Needs
+/// [`ScenarioFixture::shell`].
+pub const WAITING_LIST_ACTION: &str = "probe::waiting-list";
 
 /// Race two identical human answers and require one winner and one refusal.
 pub const ANSWER_RACE_ACTION: &str = "probe::answer-race";
