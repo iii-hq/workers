@@ -172,7 +172,8 @@ function Terminals({
   owner,
   root,
   router,
-  visible,
+  // An older console doesn't say, and draws a page only while it is on screen.
+  visible = true,
   conversationId,
   onRequestClose,
   commands,
