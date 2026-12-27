@@ -151,6 +151,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   update a computer that has `omp` there gets the new harness, and omp is
   started once for its probe. See the README's omp section for sign-in,
   approvals and what its questions can show.
+- **Antigravity's used-up usage limit shows as one.** The turn fails with
+  "Antigravity's usage limit is reached." and the time it resets, when
+  Antigravity recorded that, and the harness gets both as `llm.usage_limit` with
+  `resets_at_ms`. For the time the worker reads Antigravity's own database of the
+  conversation, read-only; without it the sentence names no time.
 - **A name for a delegated task.** `acp-<agent>::task` takes `display`
   (`name`, `icon`, `color`), as `harness::spawn` does. Without a name, the
   child session is named by the start of its task; it had no title before.

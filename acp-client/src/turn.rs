@@ -459,6 +459,7 @@ impl Turn {
                 self.failure = Some(crate::report::Failure {
                     code: crate::account::UNAVAILABLE_CODE.to_string(),
                     retryable: true,
+                    details: None,
                 });
             }
             Failure::Other(unplaced.words)
@@ -1763,6 +1764,9 @@ impl Turn {
             let writes = self.mapper.notice("context", data);
             self.writer.apply(writes).await;
         }
+        let live = slot.as_ref().expect("the turn's process is up");
+        let session = live.acp_session_id.clone();
+        let watch = Habits::watch(&self.entry, &session).await;
         let images = slot
             .as_ref()
             .is_some_and(|live| live.values.caps.prompt_image);
@@ -2151,6 +2155,12 @@ impl Turn {
             sentence.map_or_else(|| error.into(), Failure::Other)
         })?;
         let acp = answer.get("stopReason").and_then(Value::as_str);
+        if let Some(watch) = &watch
+            && let Some((words, failure)) = watch.failure(acp).await
+        {
+            self.failure = Some(failure);
+            return Err(Failure::Other(words));
+        }
         self.early_stop = early_stop_notice(acp);
         Ok(stop_reason(acp))
     }

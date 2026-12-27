@@ -1,6 +1,7 @@
 pub mod account;
 pub mod agent_path;
 mod allow;
+mod antigravity;
 mod between;
 pub mod builtin;
 pub mod cache;
@@ -25,6 +26,7 @@ pub mod permission;
 pub mod preview;
 pub mod probe;
 pub mod process;
+mod quota;
 pub mod reconcile;
 pub mod report;
 pub mod rpc;

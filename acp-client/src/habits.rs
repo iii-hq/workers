@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::antigravity::Watch;
 use crate::cache::{AgentCache, OptionKind};
 use crate::config::AgentEntry;
 use crate::options::{AgentOption, ChatMode, Kind, OptionValue};
@@ -29,6 +30,9 @@ pub(crate) struct Habits {
     /// After a stop its next answer can belong to the message before, so the
     /// conversation goes on in a new process.
     pub(crate) ends_with_a_stop: bool,
+    /// It keeps the steps of a conversation in a database of its own, which
+    /// says more about a prompt's end than its answer does ([`Watch`]).
+    keeps_steps: bool,
     pub(crate) modes: Modes,
 }
 
@@ -75,6 +79,7 @@ const NONE: Habits = Habits {
     names_missing_model: false,
     drops_early_cancel: false,
     ends_with_a_stop: false,
+    keeps_steps: false,
     modes: CODEX,
 };
 
@@ -82,6 +87,7 @@ const NONE: Habits = Habits {
 const ANTIGRAVITY: Habits = Habits {
     writes: &[OptionKind::Model],
     ends_with_a_stop: true,
+    keeps_steps: true,
     ..NONE
 };
 
@@ -131,6 +137,15 @@ impl Habits {
 
     pub(crate) fn writes(&self, kind: OptionKind) -> bool {
         self.writes.contains(&kind)
+    }
+
+    /// A look at the prompt about to go to `session` of the agent `entry`
+    /// runs, for one that keeps its steps.
+    pub(crate) async fn watch(entry: &AgentEntry, session: &str) -> Option<Watch> {
+        match Habits::of(entry).keeps_steps {
+            true => Some(Watch::begin(entry, session).await),
+            false => None,
+        }
     }
 
     /// The agent's own sentence about a model it can't use.
