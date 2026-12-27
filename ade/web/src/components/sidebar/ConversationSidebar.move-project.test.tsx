@@ -37,7 +37,7 @@ const project = (id: string, name: string, folder: string): ChatProject => ({
 const projects = [
   project('acme', 'acme-web', '/home/u/work/acme'),
   project('mobile', 'Mobile', '/home/u/work/phone'),
-  project('cafe', 'Müller Café', '/home/u/work/coffee'),
+  project('cafe', 'Müller-Café', '/home/u/work/coffee'),
 ]
 const chats = [
   chat('a1', { projectId: 'acme', updatedAt: 9 }),
@@ -326,7 +326,7 @@ describe('a chat dragged to another project', () => {
     )
     await undo()
     expect(where('a1')).toBe('cafe')
-    expect(failure).toBe('“a1” stays as it is: it is in “Müller Café” by now.')
+    expect(failure).toBe('“a1” stays as it is: it is in “Müller-Café” by now.')
   })
 })
 
@@ -336,7 +336,7 @@ describe('"Move to project…" in a chat’s menu', () => {
     await ask('a1')
     expect(offered().map((text) => text.split(' ')[0])).toEqual([
       'Mobile',
-      'Müller Café',
+      'Müller-Café',
       'No',
     ])
     await choose('Mobile')
