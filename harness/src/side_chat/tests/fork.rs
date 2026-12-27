@@ -658,3 +658,29 @@ async fn a_reply_being_written_is_known_by_its_origin_too() {
     fake.fork(json!({ "session_id": MAIN })).await.unwrap();
     assert_eq!(fake.cut_at(), "e_a1");
 }
+
+// Prevents: a fork whose agent does without a question what its original has to ask the
+// person about, and one that reports to the original's parent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fork_asks_the_person_as_its_original_does() {
+    let fake = Fake::with_codex(TurnStatus::Completed).await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        for capability in ["limits", "instructions"] {
+            data.codex["capabilities"][capability] = json!(true);
+        }
+        let key = (crate::functions::ext_turn::SCOPE.into(), MAIN.into());
+        let last = data.state.get_mut(&key).unwrap();
+        last["limits"] = json!({ "ask": ["*"] });
+        last["instructions"] = json!("You run the person's Home.");
+        last["parent_session_id"] = json!("s_parent");
+    }
+    let forked = fake.fork(json!({ "session_id": MAIN })).await.unwrap();
+    // What another client sends takes nothing of it away.
+    let all = json!({ "message": "Go on", "options": { "functions": { "allow": ["*"] } } });
+    fake.send(&forked.session_id, all).await.unwrap();
+    let turn = fake.calls_to("acp-codex::harness::turn").pop().unwrap();
+    assert_eq!(turn["limited"], true, "{turn}");
+    assert_eq!(turn["instructions"], "You run the person's Home.");
+    assert!(turn.get("parent_session_id").is_none(), "{turn}");
+}
