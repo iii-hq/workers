@@ -51,8 +51,27 @@ pub struct Server {
 #[derive(Debug, Clone, PartialEq)]
 pub enum OpenError {
     TooOld(Version),
+    /// It answered without the version every Codex gives.
+    Nameless,
     Peer(PeerError),
 }
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooOld(version) => write!(
+                f,
+                "Codex {version} is too old for its app server here: it takes {OLDEST} or newer."
+            ),
+            Self::Nameless => f.write_str(
+                "The `codex` that was started doesn't say which version it is (none in the `userAgent` of its answer). Check that it is the Codex CLI, or install it again.",
+            ),
+            Self::Peer(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for OpenError {}
 
 /// Shakes hands. Codex takes no second `initialize` on a connection, so this
 /// is called once for each.
@@ -67,8 +86,9 @@ pub async fn open(peer: &Peer) -> Result<Server, OpenError> {
         .request("initialize", hello, HANDSHAKE_LIMIT)
         .await
         .map_err(OpenError::Peer)?;
+    let version = version_of(&server).ok_or(OpenError::Nameless)?;
     let server = Server {
-        version: version_of(&server),
+        version: Version::parse(version),
         home: server["codexHome"].as_str().map(PathBuf::from),
     };
     if let Some(version) = server.version.filter(|version| *version < OLDEST) {
@@ -79,10 +99,14 @@ pub async fn open(peer: &Peer) -> Result<Server, OpenError> {
 }
 
 /// `iii/0.179.0 (Linux; x86_64) …`: the client's name, then Codex's version.
-fn version_of(server: &Value) -> Option<Version> {
+/// In a build of one's own it can be any text, but it is there.
+fn version_of(server: &Value) -> Option<&str> {
     let agent = server["userAgent"].as_str()?;
     let (_, rest) = agent.split_once('/')?;
-    Version::parse(rest.split_whitespace().next()?)
+    // Right after the slash, so that a missing one isn't the next word.
+    rest.split(char::is_whitespace)
+        .next()
+        .filter(|version| !version.is_empty())
 }
 
 #[cfg(test)]
@@ -122,7 +146,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn one_that_is_too_old_is_refused_and_an_unknown_one_is_not() {
+    async fn one_that_is_too_old_is_refused_and_a_build_of_ones_own_is_not() {
         let agent = |version: &str| json!({"userAgent": format!("iii/{version} (Linux)")});
         let (old, _) = opened(agent("0.155.9")).await;
         assert_eq!(old, Err(OpenError::TooOld(Version(0, 155, 9))));
@@ -136,13 +160,22 @@ mod tests {
             let (server, _) = opened(agent(version)).await;
             assert_eq!(server.unwrap().version, known, "{version}");
         }
-        let (silent, _) = opened(json!({})).await;
-        assert_eq!(
-            silent.unwrap(),
-            Server {
-                version: None,
-                home: None
-            }
-        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_a_version_is_refused() {
+        for answer in [
+            json!({}),
+            Value::Null,
+            json!("codex"),
+            json!({"userAgent": null}),
+            json!({"userAgent": ""}),
+            json!({"userAgent": "something else"}),
+            json!({"userAgent": "iii/ (Linux)"}),
+        ] {
+            let (server, _) = opened(answer.clone()).await;
+            assert_eq!(server, Err(OpenError::Nameless), "{answer}");
+        }
+        assert!(OpenError::Nameless.to_string().contains("userAgent"));
     }
 }
