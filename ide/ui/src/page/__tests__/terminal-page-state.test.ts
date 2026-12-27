@@ -260,6 +260,31 @@ describe('which window shows the terminals of a chat', () => {
     expect(showing.result.place).toBe('here')
   })
 
+  it('is not one that comes back after somebody else has shown them', async () => {
+    const at = worker()
+    await firstShows(at)
+    // Its tab was closed: no cleanup ran, and nobody had them on screen. Then
+    // the phone did, and the tab is opened again.
+    at.state.running = [terminal('phone')]
+    inWindow(first)
+    const back = await open(at, { tab: 'first-again' })
+    expect(back.result).toMatchObject({ place: 'waiting', movable: false })
+    at.state.running = [terminal(null)]
+    expect((await open(at, { tab: 'first-again' })).result.place).toBe('here')
+  })
+
+  it('goes on after a reload once a silent worker answers', async () => {
+    const at = worker()
+    await firstShows(at)
+    at.state.running = new Error('timeout')
+    inWindow(first)
+    const back = await open(at, { tab: 'first-again' })
+    expect(back.result.place).toBe('silent')
+    at.state.running = [terminal('first')]
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(back.result.place).toBe('here')
+  })
+
   it('is not decided by an event that has opened the page before', async () => {
     const at = worker()
     const event = ++events
@@ -299,7 +324,7 @@ describe('a chat without a folder', () => {
     expect((await open(worker([terminal('phone', 's', 'chat-b')]))).result.folder).toBeNull()
   })
 
-  it('has it after a reload too, which connects without a look', async () => {
+  it('has it after a reload too', async () => {
     const at = worker()
     await firstShows(at)
     inWindow(first)

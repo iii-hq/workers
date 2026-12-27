@@ -127,8 +127,8 @@ function justPressedHere(): boolean {
  * - `see`: nothing was asked of this window.
  * - `open`: somebody pressed something that brought the page on screen, or asked
  *   for a terminal where none ran: only what is free.
- * - `take`: the page was opened for this chat, or "Show it here" pressed: also
- *   from another window of this browser.
+ * - `take`: the page was opened for this chat, "Show it here" pressed, or it had
+ *   them before a reload: also from another window of this browser.
  * - `another`: a new one beside those that can't be moved.
  */
 type Wish = 'see' | 'open' | 'take' | 'another'
@@ -137,8 +137,8 @@ type Wish = 'see' | 'open' | 'take' | 'another'
  * The panel layout is shared, so opening a chat's terminal in one window also
  * mounts the page in every other window with that chat. One that connected there
  * would take the terminal away, or start another shell. So a window looks at what
- * runs before it connects, and does it only when somebody in it has asked; on a
- * reload it goes on with what it had. Otherwise it says what it knows, and waits.
+ * runs before it connects, and does it only when somebody in it has asked, or
+ * when it had them before a reload. Otherwise it says what it knows, and waits.
  */
 export function useTerminalPlace(options: {
   host: Host
@@ -159,12 +159,17 @@ export function useTerminalPlace(options: {
   const { host, router, chat, event } = options
   const output = router.outputFunctionId
   const [state, setState] = useState<TerminalPlace>(() =>
-    at(chat === null || readNote(chat)?.window === windowId() ? 'here' : 'asking'),
+    at(chat === null ? 'here' : 'asking'),
   )
   const [folder, setFolder] = useState<string | null | undefined>(chat === null ? null : undefined)
   const { place, movable } = state
   const wishRef = useRef<Wish | null>(null)
-  wishRef.current ??= justPressedHere() ? 'open' : 'see'
+  // Back from a reload, or reopened: it goes on with what it had, unless somebody
+  // else shows that by now.
+  if (wishRef.current === null) {
+    const back = chat !== null && readNote(chat)?.window === windowId()
+    wishRef.current = back ? 'take' : justPressedHere() ? 'open' : 'see'
+  }
   const latest = useRef(options)
   latest.current = options
 
@@ -200,11 +205,6 @@ export function useTerminalPlace(options: {
     }
   }, [chat, output, place, settle])
 
-  // Back from a reload it connects without a look, but may still need the folder.
-  useEffect(() => {
-    if (place === 'here' && folder === undefined) look().catch(() => setFolder(null))
-  }, [folder, look, place])
-
   useEffect(() => {
     if (place !== 'asking') return
     let cancelled = false
@@ -235,7 +235,9 @@ export function useTerminalPlace(options: {
       if (document.visibilityState === 'hidden') return
       look().then(
         (found) => {
-          if (!cancelled) settle(found)
+          if (cancelled) return
+          // The worker answers again: what was asked of this window still holds.
+          settle(place === 'silent' && wishRef.current !== 'see' ? at('asking') : found)
         },
         () => undefined,
       )
