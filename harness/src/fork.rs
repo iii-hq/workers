@@ -23,7 +23,7 @@ use crate::ask_store::AskState;
 use crate::clients::session::{MetaPatch, SessionClient, SessionSummary};
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::functions::harnesses::{Route, resolve_route};
+use crate::functions::harnesses::{III, Route, resolve_route};
 use crate::functions::send::is_read_only;
 use crate::side_chat::{self, Base};
 use crate::titles;
@@ -182,9 +182,10 @@ pub async fn handle(deps: &Deps, req: ForkRequest) -> Result<ForkResponse, Harne
     let (base, end) = cut(deps, &session, from, wanted.as_deref()).await?;
     let provisional = named.is_none();
     let title = named.unwrap_or_else(|| title_of_copy(&original.title));
-    let (copy, _, _unready) =
-        side_chat::copy_session(deps, from, &end, &title, draft.as_deref()).await?;
     let base = base.as_ref();
+    let harness = base.map_or(III, Base::harness);
+    let (copy, _, _unready) =
+        side_chat::copy_session(deps, from, harness, &end, &title, draft.as_deref()).await?;
     let made = async {
         let meta = ready(deps, &session, &original, base, &copy, &end, provisional).await?;
         // A copy its key doesn't lead to would be made twice.

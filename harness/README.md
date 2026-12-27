@@ -2760,21 +2760,25 @@ no side chat marks, no budget and no name along: its title is the original's wit
 questions and approvals, "always" grants, observers and auto-fixed pull requests
 stay with the original. Where a question card waits, the copy ends before it.
 
-A message sent into the copy waits until it is ready (with a session-manager
-whose `session::fork` takes no `new_session_id`, not in the first moment after the
-copy shows up). A copy that could not be made ready, or whose `idempotency_key`
-could not be stored, is deleted. If that fails too, or the harness stops before
-the copy is ready, it takes no message, and its deletion is tried at the
-harness's next start, or when a person deletes it. The same `idempotency_key` for
-the same chat answers the copy made the first time.
+A message sent into the copy waits until it is ready. A copy that could not be
+made ready, or whose `idempotency_key` could not be stored, is deleted. If that
+fails too, or the harness stops before the copy is ready, it takes no message,
+and its deletion is tried at the harness's next start, or when a person deletes
+it or the chat it hangs on. A session-manager whose `session::fork` takes no
+`new_session_id` leaves a gap: until it has answered, nothing holds a message to
+the copy back, and a copy it makes after the harness stopped or gave up waiting
+stays.
+
+The same `idempotency_key` for the same chat answers the copy made the first
+time.
 
 Refusals: `nothing_to_fork` (no finished reply), `still_answering` (the reply
 belongs to the running turn), `question_waits` (a question before it does),
 `cannot_fork` (a read-only transcript, a side chat about one decision or one
 that consults a conversation in another harness, an entry
-that is no reply, or a `draft` for a session-manager whose `session::fork` takes
-none), `unsupported_by_harness`, `harness_unavailable`,
-`not_found`.
+that is no reply, a chat that moved to another harness in that moment, or a
+`draft` for a session-manager whose `session::fork` takes none),
+`unsupported_by_harness`, `harness_unavailable`, `not_found`.
 `session::fork` alone copies the messages and all metadata, a sub-agent's link to
 its parent among it.
 

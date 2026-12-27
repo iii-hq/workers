@@ -725,6 +725,14 @@ impl Base {
         }
     }
 
+    /// The harness that runs the conversation.
+    pub(crate) fn harness(&self) -> &str {
+        match self {
+            Self::Iii(_) => III,
+            Self::Foreign { target, .. } => &target.harness,
+        }
+    }
+
     /// The message another harness's running turn answers. Where a side chat
     /// starts then: what that turn wrote, and a message sent into it, come
     /// after it and aren't final.
@@ -828,15 +836,19 @@ impl Unready {
     }
 }
 
+/// Whether `session_id` is a copy that is being made ready now.
+pub(crate) fn is_unready(deps: &Deps, session_id: &str) -> bool {
+    deps.locks.is_held(&unready_key(session_id))
+}
+
 /// Wait while `session_id` is a copy that is being made ready: before that a
 /// send, or a copy of it, would find none of the original's settings. An error
 /// when nothing came of it.
 pub(crate) async fn until_ready(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
-    let key = unready_key(session_id);
-    if deps.locks.try_guard(&key).is_some() {
+    if !is_unready(deps, session_id) {
         return Ok(());
     }
-    drop(deps.locks.guard(&key).await);
+    drop(deps.locks.guard(&unready_key(session_id)).await);
     match deps.session().await.exists(session_id).await? {
         true => Ok(()),
         false => Err(not_found(&format!("session {session_id}"))),
@@ -846,12 +858,15 @@ pub(crate) async fn until_ready(deps: &Deps, session_id: &str) -> Result<(), Har
 /// `session::fork`: the new session's id, how many messages it got, and the
 /// hold on it, taken before it is announced. The caller ends with
 /// [`release`](delete_session_tree::release) or [`discard_untagged`]; without
-/// either the copy takes no message and goes at the next start. `draft` waits in its composer from
-/// the start: who opens the copy while it is being made ready finds it, and
+/// either the copy takes no message and goes at the next start.
+///
+/// `harness` is the one that is to make it ready. `draft` waits in its composer
+/// from the start: who opens the copy while it is being made ready finds it, and
 /// nothing written there is replaced.
 pub(crate) async fn copy_session(
     deps: &Deps,
     from: &str,
+    harness: &str,
     entry_id: &str,
     title: &str,
     draft: Option<&str>,
@@ -873,19 +888,26 @@ pub(crate) async fn copy_session(
             action: None,
             timeout_ms: Some(timeout),
         })
-        .await
-        .map_err(|error| match error {
-            iii_sdk::Error::Remote { code, .. } if code.contains("not_found") => {
-                not_found(&format!("entry {entry_id} of session {from}"))
-            }
-            error => HarnessError::Dependency(format!("session::fork: {error}")),
-        });
+        .await;
     let forked = match forked {
         Ok(forked) => forked,
         Err(error) => {
-            // One may still come, after the wait.
-            discard_untagged(deps, &deps.session().await, &id).await;
-            return Err(error);
+            let code = match &error {
+                iii_sdk::Error::Remote { code, .. } => code.as_str(),
+                _ => "",
+            };
+            // After any other error the copy may still come.
+            let noted = match code.starts_with("session/") {
+                true => delete_session_tree::release(deps, &id).await,
+                false => delete_session_tree::give_up(deps, &id).await,
+            };
+            if let Err(error) = noted {
+                tracing::warn!(session_id = id, %error, "could not note that no copy was made");
+            }
+            return Err(match code.contains("not_found") {
+                true => not_found(&format!("entry {entry_id} of session {from}")),
+                false => HarnessError::Dependency(format!("session::fork: {error}")),
+            });
         }
     };
     let made = forked["session_id"]
@@ -899,6 +921,15 @@ pub(crate) async fn copy_session(
             discard_untagged(deps, &deps.session().await, made).await;
             return Err(error);
         }
+    }
+    // Whoever makes the copy ready has to be who runs it.
+    if forked["meta"]["harness"].as_str().unwrap_or(III) != harness {
+        discard_untagged(deps, &deps.session().await, made).await;
+        return Err(HarnessError::rejected(
+            "cannot_fork",
+            "The chat moved to another agent in this moment. Try again.",
+            json!({ "session_id": from }),
+        ));
     }
     if draft.is_some_and(|draft| forked["meta"]["draft"] != draft) {
         // Written afterwards they could replace what somebody types there.
@@ -967,7 +998,7 @@ pub async fn open(
         },
     };
     let (side_chat_id, copied, _unready) =
-        copy_session(deps, parent_id, &entry_id, TITLE, None).await?;
+        copy_session(deps, parent_id, base.harness(), &entry_id, TITLE, None).await?;
     let tagged = async {
         let quote = req.quote;
         let (id, base) = (&side_chat_id, &base);

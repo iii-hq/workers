@@ -41,7 +41,7 @@ impl Fake {
         fake
     }
 
-    async fn try_open(&self) -> Result<SideChatOpenResponse, HarnessError> {
+    pub(super) async fn try_open(&self) -> Result<SideChatOpenResponse, HarnessError> {
         let request = json!({ "session_id": MAIN });
         open(&self.deps, serde_json::from_value(request).unwrap()).await
     }
