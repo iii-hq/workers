@@ -106,9 +106,6 @@ on navigation; re-snapshot before acting after any page change.
 - `browser::recording::start` / `browser::recording::stop` — capture a
   session's live viewport to a webm or mp4 file via ffmpeg; stop returns the
   path, duration, and frame count. Requires ffmpeg on PATH.
-- `browser::appearance` — show a tab's pages `light` or `dark` (through
-  `prefers-color-scheme`), or `system` for the browser's own. It is the tab's
-  until it's set again; a page with a switch of its own doesn't follow.
 - `browser::navigate` — go to a URL and wait for the load. Like a browser, a
   network failure or an empty HTTP error response leaves Chromium's error
   page in the tab: the call returns `ok: false` with `error` set instead of

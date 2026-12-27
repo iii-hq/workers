@@ -2584,6 +2584,15 @@ impl Sessions {
         // page was live, found no page of its own to sleep, and ended: the
         // tab then never slept again.
         tab.touch();
+        // Before anybody hears of this page: the tab still has the address and the
+        // title it slept with when the wake fails here.
+        let told = match crate::appearance::on_wake(&session).await {
+            Ok(told) => told,
+            Err(error) => {
+                session.shutdown().await;
+                return Err(error);
+            }
+        };
         let pumps =
             match spawn_event_pumps(self.clone(), session.clone(), origin_gate_enabled).await {
                 Ok(pumps) => pumps,
@@ -2602,8 +2611,7 @@ impl Sessions {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(tab.id.clone(), session.clone());
-        // Once the tab is live, so a change made while it woke is not lost.
-        crate::appearance::on_wake(&session).await;
+        crate::appearance::after_wake(&session, told).await;
         self.emit_updated(tab, true).await;
         Ok(session)
     }

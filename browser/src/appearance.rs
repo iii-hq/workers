@@ -93,13 +93,33 @@ async fn apply(session: &Session) -> Result<(), String> {
     emulate(session, session.tab.appearance()).await
 }
 
-/// A tab woke into a fresh page that has loaded nothing yet.
-pub async fn on_wake(session: &Session) {
-    if session.tab.appearance() == Appearance::System {
+/// Whether a fresh page has to be told. A tab kept from a Chromium keeps its
+/// choice on another engine, which can't follow it and names none.
+fn wants_telling(appearance: Appearance, engine: BrowserEngine) -> bool {
+    appearance != Appearance::System && supported(engine)
+}
+
+/// A tab wakes into a fresh page that has loaded nothing yet and that nobody has
+/// heard of: tell it, and answer what it was told. When it can't be told, the tab
+/// must not say it is light or dark, so the wake fails.
+pub async fn on_wake(session: &Session) -> Result<Appearance, String> {
+    let _emulation = session.emulation.lock().await;
+    let appearance = session.tab.appearance();
+    if wants_telling(appearance, session.engine()) {
+        emulate(session, appearance).await?;
+    }
+    Ok(appearance)
+}
+
+/// The tab is live now. A change made while it woke found no page to tell. If this
+/// page can't be told of it any more, the tab says again what the page shows.
+pub async fn after_wake(session: &Session, told: Appearance) {
+    if session.tab.appearance() == told || !supported(session.engine()) {
         return;
     }
     if let Err(error) = apply(session).await {
-        tracing::debug!(session_id = %session.id, %error, "appearance not applied to the woken tab");
+        tracing::warn!(session_id = %session.id, %error, "a change made while the tab woke is taken back");
+        session.tab.set_appearance(told);
     }
 }
 
@@ -124,7 +144,8 @@ pub async fn on_release(session: &Session) {
 impl Sessions {
     /// Set a tab's appearance. A sleeping tab stays asleep and has it once it
     /// wakes. The tab is changed before its page: a wake under way either
-    /// reads the new value or is already found live here.
+    /// reads the new value (`after_wake` at the latest) or is already found live
+    /// here.
     pub async fn set_appearance(
         self: &Arc<Self>,
         tab: &Tab,
@@ -181,6 +202,16 @@ mod tests {
             );
         }
         assert!(serde_json::from_value::<Appearance>("sepia".into()).is_err());
+    }
+
+    #[test]
+    fn a_woken_page_is_told_only_what_its_engine_can_follow() {
+        for engine in [BrowserEngine::Lightpanda, BrowserEngine::Obscura] {
+            assert!(!wants_telling(Appearance::Dark, engine));
+        }
+        assert!(wants_telling(Appearance::Dark, BrowserEngine::Chromium));
+        assert!(wants_telling(Appearance::Light, BrowserEngine::Chromium));
+        assert!(!wants_telling(Appearance::System, BrowserEngine::Chromium));
     }
 
     #[test]
