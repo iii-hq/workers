@@ -184,6 +184,73 @@ async fn a_resume_tries_at_once_and_a_refused_one_waits_on() {
     assert_eq!(started_with(&stack)[3], BOTH[0]);
 }
 
+/// An agent that can start afresh, whose answer is about to meet the limit.
+async fn clearable() -> (Stack, String) {
+    let release = "agent::harness::release";
+    let stack = Stack::new()
+        .await
+        .with_registry(&["agent::harness::describe", TURN, release])
+        .await;
+    let can = json!({ "stop": true, "retry": true, "clear": true });
+    super::super::tests::describe(&stack, can);
+    set_carry_on(&stack.deps, true).await;
+    let turn = start(&stack, "hello").await;
+    (stack, turn)
+}
+
+async fn clears(stack: &Stack) -> crate::functions::send::SendResponse {
+    let req = json!({ "session_id": "s1", "message": "/clear", "idempotency_key": "clear" });
+    crate::functions::send::handle_call(&stack.deps, request(req))
+        .await
+        .unwrap()
+}
+
+// Prevents: another harness's queue going on in the old session after the limit, or its
+// `/clear` run before what waits ahead of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clear_waits_along_in_its_place() {
+    let (stack, turn) = clearable().await;
+    let released = || stack.calls("agent::harness::release").len();
+    says(&stack, "second").await;
+    assert_eq!(clears(&stack).await.queued, Some(true));
+    end(&stack, "s1", &turn, at_limit(AgentMessage::now_ms() + HOUR)).await;
+    says(&stack, "now").await;
+    let tried = stack.record("s1").await.turn_id;
+    let waiting = ["e_idem_second", "e_idem_clear"];
+    assert_eq!(rows(&stack).await, held(&waiting, HeldFor::Limit));
+
+    end(&stack, "s1", &tried, json!({})).await;
+    assert_eq!(
+        (started_with(&stack)[2].as_str(), released()),
+        (Some("e_idem_second"), 0)
+    );
+    let second = stack.record("s1").await.turn_id;
+    end(&stack, "s1", &second, json!({})).await;
+
+    assert_eq!((released(), rows(&stack).await), (1, Vec::new()));
+    assert_eq!(state(&stack).await, None);
+    assert_eq!(stack.calls(TURN).len(), 3);
+}
+
+// Prevents: another harness's fresh session that carries on with the answer from before
+// it, or offers to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clear_with_nothing_before_it_ends_the_wait() {
+    use crate::functions::resume::{WhyNot, get};
+    let (stack, turn) = clearable().await;
+    end(&stack, "s1", &turn, at_limit(AgentMessage::now_ms() + HOUR)).await;
+    assert_eq!(state(&stack).await, Some(WaitState::Waiting));
+
+    assert_eq!(clears(&stack).await.cleared, Some(true));
+
+    assert_eq!(state(&stack).await, None);
+    pass(&stack.deps, &mut HashMap::new()).await;
+    assert_eq!(stack.calls(TURN).len(), 1);
+    let asked = serde_json::from_value(json!({ "session_id": "s1" })).unwrap();
+    let seen = get(&stack.deps, asked).await.unwrap();
+    assert_eq!((seen.how, seen.why_not), (None, Some(WhyNot::Nothing)));
+}
+
 // Prevents: "Don't wait" that sends the whole queue off, or leaves it held for
 // a limit nobody waits for any more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

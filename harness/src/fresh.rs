@@ -112,7 +112,12 @@ pub(crate) async fn begin(
     let path = session.messages_without_images(session_id).await?;
     let drawn = path.iter().any(|entry| entry.entry_id == line_id);
     let silent = |entry: &LoadedEntry| entry.message.is_none();
-    if drawn || since_line(&path).iter().all(silent) {
+    if since_line(&path).iter().all(silent) {
+        // A wait is from before the line then: a crash can have come between the two.
+        crate::limit_wait::forget(deps, session_id).await;
+        return Ok(false);
+    }
+    if drawn {
         return Ok(false);
     }
     if crate::ask_store::open_count(deps, session_id).await? > 0 {

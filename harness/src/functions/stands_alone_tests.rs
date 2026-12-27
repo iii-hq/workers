@@ -141,6 +141,55 @@ async fn behind_what_waits_for_a_limit_it_waits_along() {
     assert!(queue(&stack).await.is_empty());
 }
 
+async fn stands_at_a_limit(stack: &Stack) -> bool {
+    let asked = serde_json::from_value(json!({ "session_id": "s" })).unwrap();
+    let list = crate::limit_wait::list(&stack.deps, asked).await.unwrap();
+    !list.waits.is_empty()
+}
+
+// Prevents: a `/clear` queued for after an answer clearing the chat because that answer
+// met a usage limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_first_it_waits_for_the_answer_that_met_a_limit() {
+    let stack = waiting(&[("/clear", "clear"), ("after", "b")]).await;
+
+    meets_its_limit(&stack).await;
+
+    assert_eq!(queue(&stack).await, ["[clear]", "[b]"]);
+    write(&stack, "Try again", "now").await;
+    end_turn(&stack.deps, "s").await;
+    let said = transcript(&stack);
+    assert_eq!(said[said.len() - 2..], ["clear", "b"]);
+    assert!(queue(&stack).await.is_empty());
+}
+
+// Prevents: a fresh chat that stands at the limit of the answer above its line, so that it
+// starts by itself later, or holds what agents and observers send.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_one_leaves_no_limit_behind() {
+    // Without the setting nothing waits, and the queue goes on after the failure.
+    let stack = waiting(&[("/clear", "clear")]).await;
+    end_turn_as(&stack.deps, "s", true).await;
+    assert_eq!(transcript(&stack).last().unwrap(), "clear");
+    assert!(!stands_at_a_limit(&stack).await);
+
+    // With it, but the person said not to wait.
+    let stack = waiting(&[]).await;
+    meets_its_limit(&stack).await;
+    let session_id = "s".to_string();
+    crate::limit_wait::dont_wait(
+        &stack.deps,
+        crate::limit_wait::DontWaitRequest { session_id },
+    )
+    .await
+    .unwrap();
+    write(&stack, "Try again", "now").await;
+    assert_eq!(write(&stack, "/clear", "clear").await.queued, Some(true));
+    end_turn_as(&stack.deps, "s", true).await;
+    assert_eq!(transcript(&stack).last().unwrap(), "clear");
+    assert!(!stands_at_a_limit(&stack).await);
+}
+
 // Prevents: a chat that carries on with an answer from before the fresh session, or
 // offers to, once the limit is back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

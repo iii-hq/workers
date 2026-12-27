@@ -165,7 +165,7 @@ pub(crate) fn refuse_task(session_id: &str) -> HarnessError {
         format!(
             "The sub-agent in session {session_id} waits for its provider's usage limit and carries \
              on by itself. Its end notifies you: spawn into it again after that. A message sent \
-             with harness::send waits there and is read then."
+             with harness::send waits there too."
         ),
         json!({ "session_id": session_id }),
     )

@@ -2142,12 +2142,13 @@ The queue waits along. While the chat waits, its queued messages keep their
 place, held for the `limit`, and none starts into it; nor does what no person
 sends then (an observer, another agent, a page), which joins them. A message
 the person writes is tried at once, ahead of the queue. An answer that gets
-through lets the queue go on. A `/clear` behind messages that wait for the limit
-waits along too; with none before it, it starts the fresh session at once and the
-wait is over. When the wait ends without one (`dont-wait`,
-`harness::stop`, the setting, `gave_up`, `late`, another account), the messages
-stay held as after a Stop, until `harness::resume_queued` or the person's next
-message. A restart holds the messages of a client that shows held ones the same
+through lets the queue go on. A `/clear` that is in the queue by then waits along
+in its place, also when it is the first, and so does one that comes behind
+messages that wait. One that comes while nothing waits there starts the fresh
+session at once, and the wait is over. When the wait ends without an answer
+(`dont-wait`, `harness::stop`, the setting, `gave_up`, `late`, another account),
+the messages stay held as after a Stop, until `harness::resume_queued` or the
+person's next message. A restart holds the messages of a client that shows held ones the same
 way: the chat still carries on by itself, and they wait for the person. A chat
 that does not wait goes on with its queue as after any failed turn.
 

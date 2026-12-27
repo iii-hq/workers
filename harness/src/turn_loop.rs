@@ -3905,8 +3905,16 @@ async fn settle_unreseeded(
     // Written before the completion: the orphan redrive reseeds a stored
     // `continues`, which must not happen after a terminal completion.
     crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
-    // The turn that never came may be noted as a try of the limit.
-    if failed {
+    // The turn that never came may be noted as a try of the limit. Not when a fresh session
+    // came instead: that ended the wait, and its chat stands at no limit.
+    let before_line = failed
+        && crate::fresh::is_before_line(deps, &record.session_id, record.created_at)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(session_id = %record.session_id, %error, "could not read whether a fresh session followed the failed turn");
+                false
+            });
+    if failed && !before_line {
         Box::pin(crate::limit_wait::turn_ended(deps, record)).await;
     }
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
