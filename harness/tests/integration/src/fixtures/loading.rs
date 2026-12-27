@@ -125,9 +125,11 @@ pub const OBSERVE_ACTION: &str = "probe::observe";
 pub const SIDE_CHAT_ACTION: &str = "probe::side-chat";
 
 /// The probe action that forks the run's session at its last reply and then,
-/// for each text in the payload's `added`, writes it into the fork as a
-/// message and merges the fork back (`harness::merge-fork`), with one more
-/// merge at the end. Its output is what each merge answered, in order: the
+/// for each list of texts in the payload's `added`, writes them into the fork
+/// as messages and merges the fork back (`harness::merge-fork`), with one more
+/// merge after the last. Then it takes the fork back by one message
+/// (`session::set-active-leaf`), writes the payload's `instead` there and
+/// merges again. Its output is what each merge answered, in order: the
 /// answer, or `{ "refused": <reason> }`.
 pub const MERGE_FORK_ACTION: &str = "probe::merge-fork";
 
