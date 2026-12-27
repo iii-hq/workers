@@ -235,6 +235,13 @@
     position: absolute;
     right: 4px;
     opacity: 0;
+    /* A tap on what stands there is for the heading. */
+    pointer-events: none;
+  }
+
+  /* Where it stands under the pointer: a menu it opened stays put as it goes. */
+  .conversation-project-header [data-project-new]:has(~ [data-project-menu]) {
+    right: 34px;
   }
 
   .conversation-project-header:is(
@@ -251,6 +258,7 @@
       position: relative;
       right: 0;
       opacity: 1;
+      pointer-events: auto;
     }
 
     [data-heading-end] {

@@ -1497,7 +1497,7 @@ export function ConversationSidebar({
           }}
           narrow={narrow}
           touch={touch}
-          status={folded ? statusOf(group.roots, true) : undefined}
+          status={(iconOnly) => statusOf(group.roots, iconOnly)}
           pinned={lifted === true}
           folders={groupFolders(group)}
           reorder={

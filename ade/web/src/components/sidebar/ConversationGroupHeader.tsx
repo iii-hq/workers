@@ -121,6 +121,7 @@ export function ConversationGroupHeader({
         label={label}
         title={title}
         status={status}
+        statusInWords={status ? statusOf?.(false) : null}
         count={count}
         collapsed={collapsed}
         onToggle={onToggle}
@@ -377,6 +378,7 @@ function ProjectHeader({
   label,
   title,
   status,
+  statusInWords,
   count,
   collapsed,
   onToggle,
@@ -387,6 +389,7 @@ function ProjectHeader({
   archived,
 }: Omit<ConversationGroupHeaderProps, 'project' | 'status'> & {
   status?: ReactNode
+  statusInWords?: ReactNode
 }) {
   return (
     <div
@@ -398,31 +401,39 @@ function ProjectHeader({
       )}
     >
       {reorder ? <span aria-hidden className="reorder-grip" /> : null}
-      <Pressable
-        aria-expanded={!collapsed}
-        title={title}
-        onClick={onToggle}
-        className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-sm border-0 bg-transparent pl-2.5 text-left font-inter"
-      >
-        <span data-project-icon="" className="inline-flex">
-          <FolderGlyph />
-        </span>
-        <span
-          className={cn(
-            'min-w-0 truncate font-medium text-ink',
-            narrow ? 'text-base' : 'text-sm',
-          )}
-        >
-          {label}
-        </span>
-        <span
-          aria-hidden
-          className="shrink-0 text-xs text-ink-faint tabular-nums"
-        >
-          {count}
-        </span>
-        <HeadingStatus>{status}</HeadingStatus>
-      </Pressable>
+      <FolderHoverCard
+        name={label}
+        folders={title ? [title] : []}
+        count={count}
+        status={statusInWords}
+        disabled={narrow}
+        trigger={
+          <Pressable
+            aria-expanded={!collapsed}
+            onClick={onToggle}
+            className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-sm border-0 bg-transparent pl-2.5 text-left font-inter"
+          >
+            <span data-project-icon="" className="inline-flex">
+              <FolderGlyph />
+            </span>
+            <span
+              className={cn(
+                'min-w-0 truncate font-medium text-ink',
+                narrow ? 'text-base' : 'text-sm',
+              )}
+            >
+              {label}
+            </span>
+            <span
+              aria-hidden
+              className="shrink-0 text-xs text-ink-faint tabular-nums"
+            >
+              {count}
+            </span>
+            <HeadingStatus>{status}</HeadingStatus>
+          </Pressable>
+        }
+      />
       {onCreate ? (
         <Tooltip disabled={narrow}>
           <TooltipTrigger

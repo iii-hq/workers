@@ -108,16 +108,36 @@ describe('a folded heading', () => {
     expect(day?.querySelector('.sr-only')).toBeNull()
   })
 
-  it('says the word in the project’s card', async () => {
+  it.each([
+    ['a project', {}, 'chat-project:acme', '[data-chat-project] button'],
+    [
+      'a folder',
+      { projectId: undefined, workingDir: '/work/shop' },
+      'project:/work/shop',
+      '.conversation-project-header button',
+    ],
+    [
+      'a group',
+      { chatGroup: { id: 'g', name: 'Trip', position: 1, revision: 1 } },
+      'chat-group:g',
+      '[data-chat-group-header] button',
+    ],
+  ])('says the word in the card of %s', async (_, extra, key, heading) => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-    fold('chat-project:acme')
+    fold(key)
+    localStorage.setItem('iii-chat-grouping-chosen', '1')
+    localStorage.setItem(
+      'iii-chat-list-view',
+      JSON.stringify({ kinds: ['user'], grouping: 'project' }),
+    )
     const box = document.createElement('div')
     document.body.append(box)
     const root = createRoot(box)
-    act(() => root.render(list([chat('a', { needsYou: 'approval' })])))
-    const heading = box.querySelector<HTMLElement>('[data-chat-project] button')
+    const waits = chat('a', { needsYou: 'approval', ...extra })
+    const props = key.startsWith('project:') ? { chatProjects: undefined } : {}
+    act(() => root.render(list([waits], props)))
     await act(async () => {
-      heading?.focus()
+      box.querySelector<HTMLElement>(heading)?.focus()
       await new Promise((resolve) => setTimeout(resolve, 50))
     })
     const status = document.querySelector('[data-folder-card-status]')
