@@ -919,9 +919,11 @@ pub async fn send(
         keep_now(deps, record, &mut opts).await?;
         limits_begin = !had && record.limits.is_some();
     }
+    // A summary is the reply of a turn of its own, which knows that it is one.
+    let may_steer = was_running && !limits_begin && !opts.summary;
     let steered = match last
         .as_ref()
-        .filter(|r| was_running && !limits_begin && behind.as_ref() == Some(&r.turn_id))
+        .filter(|r| may_steer && behind.as_ref() == Some(&r.turn_id))
     {
         Some(record) => {
             let entry_id = keyed_entry

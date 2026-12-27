@@ -35,6 +35,7 @@ impl Fake {
             "acp-codex::harness::describe",
             "acp-codex::harness::fork",
             "acp-codex::harness::turn",
+            "acp-codex::harness::steer",
         ];
         let ids = Some(ids.map(String::from).into());
         crate::discovery::apply_with_internal(&fake.deps.functions, vec![], ids).await;
@@ -289,6 +290,28 @@ fn a_queued_summary_stays_one() {
     assert_eq!(stored, json!({ "summary": true }));
     let read: crate::functions::ext_turn::TurnOpts = serde_json::from_value(stored).unwrap();
     assert!(read.summary);
+}
+
+// Prevents: a summary asked for in the moment another message starts a turn, taken
+// into that turn: its reply is then no summary.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_summary_is_never_taken_into_a_running_turn() {
+    let steer = "acp-codex::harness::steer";
+    let fake = Fake::with_codex(TurnStatus::Completed).await;
+    fake.data.lock().unwrap().codex["capabilities"]["steer"] = json!(true);
+    let sid = fake.try_open().await.unwrap().session_id;
+    let send = |message: &str| fake.send(&sid, json!({ "message": message }));
+    send("And then?").await.unwrap();
+    assert_eq!(send("In one line.").await.unwrap().merged, Some(true));
+    assert_eq!(fake.calls_to(steer).len(), 1);
+
+    let metadata = json!({ SUMMARY_TURN_KEY: true });
+    let summary = json!({ "message": "Sum up.", "options": { "metadata": metadata } });
+    let asked = fake.send(&sid, summary).await.unwrap();
+    assert_eq!((asked.queued, asked.merged), (Some(true), None));
+    assert_eq!(fake.calls_to(steer).len(), 1);
+    let waits = crate::state::list_queued(&fake.deps.iii, &sid, 1_000).await;
+    assert!(waits.unwrap()[0].turn_opts.as_ref().unwrap().summary);
 }
 
 // Prevents: a dead side chat left open where the harness can't run a copy,
