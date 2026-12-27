@@ -1420,6 +1420,10 @@ async fn start_with_delivery_lock(
                     .and_then(|options| options.budget_ledger.as_ref())
                     .map(|ledger| ledger.id.as_str()),
                 voice: voice.as_ref(),
+                spoken: req
+                    .options
+                    .as_ref()
+                    .is_some_and(|options| options.voice.is_some()),
             },
         )
         .await,
@@ -1539,6 +1543,7 @@ pub async fn inject(
             inherits_prompt: true,
             budget_ledger: None,
             voice: None,
+            spoken: false,
             hold_on_restart: false,
         },
     )
@@ -2199,12 +2204,14 @@ pub(crate) struct Delivery<'a> {
     pub budget_ledger: Option<&'a str>,
     /// The person said it aloud, in a side chat.
     pub voice: Option<&'a crate::side_chat::voice::SpokenMessage>,
+    /// The person said it aloud, wherever: `voice` can be `None` all the same.
+    pub spoken: bool,
 }
 
 impl Delivery<'_> {
     /// The person's own words, typed: what was held goes on with them.
     fn releases_held(&self) -> Option<i64> {
-        self.written_at.filter(|_| self.voice.is_none())
+        self.written_at.filter(|_| !self.spoken)
     }
 
     /// The held messages that go on with it.
@@ -2348,9 +2355,11 @@ fn append_and_seed<'a>(
 ) -> BoxFuture<'a, Result<(StartOutcome, String), HarnessError>> {
     Box::pin(async move {
         // These checks read the turn under the lock its seed or merge takes, so
-        // the message never lands on a turn they did not see.
+        // the message never lands on a turn they did not see. What was held promises
+        // that turn on the record, which only the lock's holder writes.
         let names_a_folder = options.keeps_to_folder() || options.filesystem_root().is_some();
-        if d.skills_explicit || d.budget_ledger.is_some() || names_a_folder {
+        let checks = d.skills_explicit || d.budget_ledger.is_some() || names_a_folder;
+        if checks || held_first.is_some() {
             return with_delivery_guard(
                 &deps.locks,
                 session_id,
@@ -2394,9 +2403,6 @@ fn append_and_seed<'a>(
         }
         let topology = deps.topology.lock().await;
         super::delete_session_tree::ensure_live(deps, session_id).await?;
-        if let Some(at) = held_first {
-            crate::held_queue::deliver_first(deps, session_id, at).await?;
-        }
         let appended = deps
             .session()
             .await

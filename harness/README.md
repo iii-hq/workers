@@ -463,13 +463,17 @@ instead of writing them to the transcript, also when the turn had already ended;
 are held when they arrive (for ten minutes). A message that had already reached
 the harness needs no naming when it was sent to a running turn: a Stop from
 another tab or device holds it too. It answers `{ stopping, held }`; `held` is
-false when the queue could not be held, and what waited then stands in the
-transcript without an answer. A plain `harness::stop` holds those messages too, in
-the whole tree it stops, unless the turn only compacts at its end; it cannot name
-what is on its way, and does not say whether the queue is held. In a chat [another
-harness runs](#harnesses) every stop holds all that waits, with or without the
-option. Send the option only from a client that shows held messages and can release
-them; without it a message goes on after a restart by itself, as before.
+false when not all of the queue could be held. What was held still waits then,
+and the rest may stand in the transcript without an answer, so read both. When the
+call fails the turn goes on, and what it had held by then stays held until
+`harness::resume_queued` or the person's next message.
+A plain `harness::stop` holds those messages too, in the whole tree it stops,
+unless the turn only compacts at its end; it cannot name what is on its way, and
+does not say whether the queue is held. In a chat [another harness
+runs](#harnesses) every stop holds all that waits, with or without the option,
+except what that harness's own worker queued. Send the option only from a client
+that shows held messages and can release them; without it a message goes on
+after a restart by itself, as before.
 
 `options.voice: { heard?, returnable? }` says that the message was said aloud
 and that its reply will be read aloud (the voice worker's calls send it). In a
@@ -2707,7 +2711,8 @@ when the session's next turn ends. Every stop of such a turn holds what waits th
 also `harness::stop` and a parent's, and whether or not the sender set
 `hold_on_restart`: a stop that starts the next message has not stopped the agent. So
 does an agent that somebody stops in its own terminal, when its worker reports
-`stopped_by: "person"`; with `switch`, `agent` or nothing the queue goes on. Words
+`stopped_by: "person"`; with `switch`, `agent` or nothing the queue goes on.
+What the harness's own worker queued always goes on, work its agent already runs. Words
 said aloud (`options.voice.returnable`) are given back instead, as when something waits
 for a tap: a "yes" from before the stop must not go out with what is typed later. The
 person's next typed message (with an `idempotency_key`) takes it along, and so does
