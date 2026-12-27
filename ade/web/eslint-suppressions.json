@@ -23,11 +23,6 @@
       "count": 28
     }
   },
-  "src/components/ShortcutsDialog.tsx": {
-    "shadcn/no-restyle": {
-      "count": 32
-    }
-  },
   "src/components/chat/AgentPicker.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 1

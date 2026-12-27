@@ -36,10 +36,6 @@ const GROUPS: ReadonlyArray<{ group: string; detail: string }> = [
   { group: 'Search', detail: 'While the ⌘K palette is open' },
 ]
 
-/** A key cap: a flat hairline box, no shadow, so it reads as a label. */
-const KEYCAP =
-  'h-6 min-w-6 rounded-md border border-border bg-muted px-1.5 font-inter text-meta font-medium text-foreground shadow-none'
-
 export function orderedShortcutGroups(
   platform: Platform,
 ): Array<{ group: string; detail: string; entries: KeybindingDefinition[] }> {
@@ -76,8 +72,11 @@ export function ShortcutsDialog({ open, onOpenChange }: ShortcutsDialogProps) {
   const own = bindingsFor('app.shortcuts', platform)[0]
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[min(46rem,calc(100dvh-2rem))] flex-col gap-0 p-0 [--dialog-max-width:46rem]">
-        <DialogHeader className="flex-row items-start gap-3 border-b border-border px-5 py-4 pr-14">
+      <DialogContent
+        variant="sections"
+        className="max-h-[min(46rem,calc(100dvh-2rem))] [--dialog-max-width:46rem]"
+      >
+        <DialogHeader section>
           <span
             aria-hidden
             className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground"
@@ -96,7 +95,7 @@ export function ShortcutsDialog({ open, onOpenChange }: ShortcutsDialogProps) {
                     binding={own}
                     platform={platform}
                     className="align-text-bottom"
-                    capClassName={KEYCAP}
+                    framed
                   />{' '}
                   anywhere to open this list.
                 </>
@@ -156,7 +155,7 @@ export function ShortcutsDialog({ open, onOpenChange }: ShortcutsDialogProps) {
                                 binding={binding}
                                 platform={platform}
                                 digitRange={entry.digitIndex}
-                                capClassName={KEYCAP}
+                                framed
                               />
                             </Fragment>
                           ),
@@ -170,7 +169,7 @@ export function ShortcutsDialog({ open, onOpenChange }: ShortcutsDialogProps) {
           </div>
         </div>
 
-        <DialogFooter className="mx-0 mb-0 items-center justify-between gap-3 border-border px-5 py-3">
+        <DialogFooter section>
           <p className="text-xs text-muted-foreground">
             Rows in the ⌘K palette show their keys too.
           </p>
