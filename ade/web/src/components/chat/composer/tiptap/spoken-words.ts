@@ -73,6 +73,18 @@ export const spokenIn = (
   { start, oldEnd }: Change,
 ): Spoken[] => spoken.filter((word) => word.start < oldEnd && word.end > start)
 
+/** A word whose first or last letter was taken away, once the text has it as it
+ *  was written again. */
+function whole(word: Spoken, text: string): Spoken {
+  const { start, end, written } = word
+  if (end - start >= written.length) return word
+  for (let from = end - written.length; from <= start; from += 1) {
+    if (from >= 0 && text.startsWith(written, from))
+      return { ...word, start: from, end: from + written.length }
+  }
+  return word
+}
+
 /** `spoken` after a change that made the draft `text`. `moved`: words that the
  *  same edit took out or wrote anew, and that are looked for in what it put in. */
 export function followSpoken(
@@ -90,6 +102,7 @@ export function followSpoken(
       end: word.end > oldEnd ? word.end + shift : Math.min(word.end, start),
     }))
     .filter((word) => word.end > word.start)
+    .map((word) => whole(word, text))
   if (moved.length === 0) return kept
   const left = [...moved]
   const found = wordsIn(text, { start, end: newEnd }).flatMap((word) => {

@@ -74,6 +74,8 @@ interface PhraseState extends Kept {
   trail: Trail
   /** The choices the draft was opened with. */
   opened: Pick<Kept, 'off' | 'picked'>
+  /** What a message that waited went with, until the phrases are known. */
+  sentWith: readonly string[] | null
   index: PhraseIndex | null
   lit: LitPhrase[]
   decorations: DecorationSet
@@ -384,10 +386,11 @@ export function rememberDraft(
   if (chat === undefined || !known || isBlank(known.text)) return
   const { text, foreign, spoken, off, picked } = known
   const key = keyOf(chat, text)
-  const byLetter = <T extends TextRange>(ranges: readonly T[]) =>
-    lettersIn(text).map((at) =>
-      ranges.find(({ start, end }) => start <= at && at < end),
-    )
+  const byLetter = <T extends TextRange>(ranges: readonly T[]) => {
+    const at = new Array<T | undefined>(text.length)
+    for (const range of ranges) at.fill(range, range.start, range.end)
+    return lettersIn(text).map((n) => at[n])
+  }
   remembered.delete(key)
   remembered.set(key, {
     foreign: byLetter(foreign),
@@ -433,10 +436,19 @@ export function recallDraft(chat: string | undefined, view: EditorView): void {
 /** The draft just opened is a message of the person's that waits, and went
  *  with `skills`. All of its words are theirs, and the choice they made holds. */
 export function openAsOwn(view: EditorView, skills: readonly string[]): void {
-  const picked = new Set(skills)
-  let kept: Kept = { ...NOTHING, picked }
+  const kept = { ...NOTHING, picked: new Set(skills) }
+  tell(view, kept, kept, skills)
+  if (skillPhrases().index) chooseAsSent(view, skills)
+}
+
+/** The choice that went with `skills`, once the phrases are known. */
+function chooseAsSent(view: EditorView, skills: readonly string[]): void {
+  const known = Key.getState(view.state)
+  if (!known) return
+  const { foreign, picked, off: before } = known
+  let kept: Kept = { foreign, spoken: known.spoken, picked, off: before }
   const going = () => litPhrases(view.state).flatMap((phrase) => phrase.going)
-  tell(view, kept)
+  tell(view, kept, kept, null)
   const found = new Set(going())
   if (skills.some((id) => !found.has(id))) {
     // It was dictated: "baby sit" had taken a skill along.
@@ -445,22 +457,25 @@ export function openAsOwn(view: EditorView, skills: readonly string[]): void {
     kept = { ...kept, spoken: dictate([], text, all, heardAs(text)) }
     tell(view, kept)
   }
-  const off = new Set(going().filter((id) => !picked.has(id)))
+  const off = new Set(going().filter((id) => !skills.includes(id)))
   if (off.size > 0) tell(view, { ...kept, off })
 }
 
 interface Told {
   kept: Kept | null
   opened: PhraseState['opened'] | null
+  sentWith?: PhraseState['sentWith']
 }
 
-/** `opened`: the choices the draft counts as opened with from now on. */
+/** `opened`: the choices the draft counts as opened with from now on.
+ *  `sentWith`: absent, it stays. */
 function tell(
   view: EditorView,
   kept: Kept | null,
   opened: Told['opened'] = kept,
+  sentWith?: Told['sentWith'],
 ): void {
-  const told: Told = { kept, opened }
+  const told: Told = { kept, opened, sentWith }
   view.dispatch(view.state.tr.setMeta(Key, told).setMeta('addToHistory', false))
 }
 
@@ -624,6 +639,7 @@ export const ComposerSkillPhrases = Extension.create({
               // Nobody saw how it was written.
               foreign: text ? [{ start: 0, end: text.length }] : [],
               opened: NOTHING,
+              sentWith: null,
               text,
               depth: 0,
               trail: [],
@@ -650,6 +666,8 @@ export const ComposerSkillPhrases = Extension.create({
             return lightUp(doc, lines, {
               ...(told?.kept ?? kept),
               opened: told?.opened ?? old.opened,
+              sentWith:
+                told?.sentWith === undefined ? old.sentWith : told.sentWith,
               text,
               depth,
               trail,
@@ -668,7 +686,12 @@ export const ComposerSkillPhrases = Extension.create({
         },
         view: (view) => {
           void refreshSkillPhrases()
-          return { destroy: onSkillPhrases(() => tell(view, null)) }
+          const arrived = () => {
+            const sentWith = Key.getState(view.state)?.sentWith
+            if (sentWith && skillPhrases().index) chooseAsSent(view, sentWith)
+            else tell(view, null)
+          }
+          return { destroy: onSkillPhrases(arrived) }
         },
       }),
     ]

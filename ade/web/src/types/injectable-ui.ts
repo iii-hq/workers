@@ -881,7 +881,7 @@ export interface ComposerPlace {
    * stand in a box on screen; release them when done. `heard` is what the
    * recogniser wrote. Give it with all dictated text, also where no clean-up
    * changed it: without it the words count as somebody else's, and light up no
-   * phrase of a skill.
+   * phrase of a skill. Nor do words that come while the chat is off screen.
    */
   insert(
     text: string,
