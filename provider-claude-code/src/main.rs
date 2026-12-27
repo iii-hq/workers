@@ -50,6 +50,10 @@ enum Command {
         /// never waits for a worker that restarts.
         #[arg(long)]
         gate: bool,
+        /// The gate of a conversation with limits: with no worker to ask, a
+        /// shell command asks.
+        #[arg(long)]
+        limited: bool,
     },
 }
 
@@ -138,12 +142,17 @@ fn agent_engine_url(url: &str) -> Option<String> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
-    if let Some(Command::Hook { socket, gate }) = &cli.command {
+    if let Some(Command::Hook {
+        socket,
+        gate,
+        limited,
+    }) = &cli.command
+    {
         // Nothing on stderr either: Claude Code shows a hook's stderr to the person.
         #[cfg(unix)]
-        cli::hooks::run_hook_command(socket, *gate).await;
+        cli::hooks::run_hook_command(socket, *gate, *limited).await;
         #[cfg(not(unix))]
-        let _ = (socket, gate);
+        let _ = (socket, gate, limited);
         return Ok(());
     }
 
