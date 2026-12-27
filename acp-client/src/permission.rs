@@ -32,6 +32,9 @@ pub struct Card {
     /// The request's options that refuse (`reject_once`, `reject_always`),
     /// also those the card has no room for.
     pub refusals: Vec<String>,
+    /// The label that is the harness's own "always" (`limits.rs`), and what
+    /// the harness keeps when the person picks it.
+    here: Option<(String, Value)>,
 }
 
 impl Card {
@@ -39,6 +42,34 @@ impl Card {
     pub fn is_no(&self, outcome: &Value) -> bool {
         let chosen = outcome["outcome"]["optionId"].as_str();
         chosen.is_none_or(|id| self.refusals.iter().any(|no| no == id))
+    }
+
+    /// Adds the harness's own "always" after the agent's "once", which
+    /// `once` names and is all the agent hears of it.
+    pub(crate) fn offer_here(
+        &mut self,
+        label: &str,
+        plain: Option<&str>,
+        once: String,
+        keep: Value,
+    ) {
+        let options = self.request["questions"][0]["options"].as_array_mut();
+        let Some(options) = options.filter(|options| options.len() < MAX_OPTIONS) else {
+            return;
+        };
+        let mut option = json!({"label": label});
+        if let Some(plain) = plain {
+            option["description"] = json!(single_line(plain, MAX_DESCRIPTION_CHARS));
+        }
+        options.insert(1, option);
+        self.labels.insert(1, (label.to_string(), once));
+        self.here = Some((label.to_string(), keep));
+    }
+
+    /// What the harness keeps, when `answer` picks its own "always".
+    pub(crate) fn keeps(&self, answer: &AnswerRequest) -> Option<&Value> {
+        let (label, keep) = self.here.as_ref()?;
+        (choice(answer) == Some(label)).then_some(keep)
     }
 }
 
@@ -136,8 +167,11 @@ pub fn card(params: &Value, name: &str) -> Option<Card> {
             None => json!({"label": label}),
         })
         .collect();
+    // The agent knows only its options: a text typed beside them would reject.
     let mut request = json!({
-        "questions": [{"header": "Permission", "question": question, "options": options}],
+        "questions": [{
+            "header": "Permission", "question": question, "options": options, "free_text": false,
+        }],
         "about": {"class": "security"},
     });
     let why = params[wire::V2_DESCRIPTION]
@@ -150,6 +184,7 @@ pub fn card(params: &Value, name: &str) -> Option<Card> {
         request,
         labels,
         refusals,
+        here: None,
     })
 }
 
@@ -191,17 +226,18 @@ pub fn cancelled() -> Value {
     json!({"outcome": {"outcome": "cancelled"}})
 }
 
+/// The label the person chose, unless they dismissed the card.
+fn choice(answer: &AnswerRequest) -> Option<&String> {
+    let first = answer.answers.first().filter(|_| !answer.dismissed)?;
+    let choices = first.choices.as_ref().and_then(|c| c.first());
+    first.choice.as_ref().or(choices)
+}
+
 /// The option whose label the person chose; anything else rejects, and
 /// never allows on the person's behalf.
 pub fn outcome_for(card: &Card, reject: Option<&str>, answer: &AnswerRequest) -> Value {
-    let first = answer.answers.first();
-    let choice = first.and_then(|a| {
-        let choices = a.choices.as_ref().and_then(|c| c.first());
-        a.choice.as_ref().or(choices)
-    });
-    let chosen = choice
-        .filter(|_| !answer.dismissed)
-        .and_then(|choice| card.labels.iter().find(|(label, _)| label == choice));
+    let chosen =
+        choice(answer).and_then(|choice| card.labels.iter().find(|(label, _)| label == choice));
     match (chosen, reject) {
         (Some((_, id)), _) => selected(id),
         (None, Some(reject)) => selected(reject),
@@ -313,7 +349,7 @@ mod tests {
             card.request,
             json!({
                 "questions": [{"header": "Permission", "question": "Run ls",
-                               "options": [{"label": "Allow"}, {"label": "Reject"}]}],
+                               "options": [{"label": "Allow"}, {"label": "Reject"}], "free_text": false}],
                 "about": {"class": "security"},
             })
         );
@@ -345,7 +381,7 @@ mod tests {
             card.request,
             json!({
                 "questions": [{"header": "Permission", "question": "Run command? ls -la",
-                               "options": [{"label": "Allow"}, {"label": "Reject"}]}],
+                               "options": [{"label": "Allow"}, {"label": "Reject"}], "free_text": false}],
                 "about": {"class": "security", "why": "It lists the files."},
             })
         );
