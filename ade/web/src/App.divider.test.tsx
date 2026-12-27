@@ -44,11 +44,11 @@ let unregister: () => void
 const draws = vi.fn()
 const resizeColumns = vi.fn()
 
-const show = (sizes: number[]) => {
+const show = (sizes: number[], paneIds = ['left', 'right']) => {
   const activeTab = {
     id: 'tab',
-    paneIds: ['left', 'right'],
-    screens: ['ext:one', 'ext:one'],
+    paneIds,
+    screens: paneIds.map(() => 'ext:one'),
     sizes,
   }
   return act(() =>
@@ -72,8 +72,8 @@ const show = (sizes: number[]) => {
     ),
   )
 }
-const widths = () =>
-  ['left', 'right'].map((id) =>
+const widths = (paneIds = ['left', 'right']) =>
+  paneIds.map((id) =>
     Math.round(
       Number(
         container
@@ -138,6 +138,14 @@ it('keeps the widths of a drag when something else draws the panes meanwhile', a
   expect(widths()).toEqual([400, 600])
   await act(() => divider().onCommit())
   expect(widths()).toEqual([400, 600])
+})
+
+it('goes back to the stored widths when a column is opened during a drag', async () => {
+  await act(() => divider().onResize(-0.2))
+  expect(widths()).toEqual([300, 700])
+  const panes = ['left', 'right', 'new']
+  await show([0.5, 0.25, 0.25], panes)
+  expect(widths(panes)).toEqual([500, 250, 250])
 })
 
 it('saves nothing for a drag that ends where it began', async () => {

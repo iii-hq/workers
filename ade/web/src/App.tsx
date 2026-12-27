@@ -1100,6 +1100,12 @@ export function WorkspacePanes({
   }
 
   const storedSizes = tabSizes(activeTab)
+  // An agent opened or closed a column during a drag. Widths the drag had set
+  // are not React's, so a pane whose stored width stayed the same keeps them.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only when the columns change, never over a running drag.
+  useLayoutEffect(() => {
+    setPaneWidths(tabPaneIds(activeTab), storedSizes)
+  }, [sizesKey])
   if (
     dragSizes !== null &&
     commitPendingRef.current &&
