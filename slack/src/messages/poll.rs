@@ -129,6 +129,37 @@ fn not_configured(deps: &Deps, cfg: &WorkerConfig) -> Vec<String> {
         .collect()
 }
 
+/// Observers that hear nothing by themselves: nothing is read for a filter that
+/// names nothing, and Slack's events do not come. In words for a person.
+fn unheard(observers: &[(String, Value)], cfg: &WorkerConfig) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for (id, filters) in observers {
+        let (mut workspaces, unknown) = workspaces(filters, cfg);
+        if workspaces.is_empty() {
+            workspaces.push(cfg.default_ws().name.to_string());
+        }
+        let named = named_places(filters, cfg);
+        for name in workspaces.iter().filter(|name| !unknown.contains(name)) {
+            let Ok(ws) = cfg.workspace(Some(name)) else {
+                continue;
+            };
+            let has_events = ws.is_default && cfg.bridge_enabled();
+            if has_events || named.iter().any(|place| place.workspace() == name) {
+                continue;
+            }
+            let bridge = if ws.is_default {
+                ", or turn on the bridge for Slack's events"
+            } else {
+                ". Slack's events come for the default workspace only"
+            };
+            found.insert(format!(
+                "Observer {id} of slack::on-message hears nothing of its own from workspace {name}: its filter names nothing to read there. Name input.channel, input.user or input.for_me with $eq or $in{bridge}."
+            ));
+        }
+    }
+    found
+}
+
 /// The places of a filter that may be read.
 fn places(filters: &Value, cfg: &WorkerConfig) -> Vec<Place> {
     let mut places = named_places(filters, cfg);
@@ -208,6 +239,11 @@ pub async fn step_for(
     let cfg = deps.cfg().await;
     let mut problems = not_configured(deps, &cfg);
     problems.extend(searches_not_allowed(deps, &cfg));
+    let observers = deps.iii.observers(ON_MESSAGE_FN).into_iter();
+    let filters: Vec<_> = observers
+        .map(|observer| (observer.id().to_string(), observer.filters().clone()))
+        .collect();
+    problems.extend(unheard(&filters, &cfg));
     wanted.retain(|place, _| {
         let missing = no_user_token(place, &cfg);
         let readable = missing.is_none();
@@ -642,6 +678,49 @@ mod tests {
         cfg.observe_as_person = false;
         cfg.bot_token = String::new();
         assert_eq!(places(&there, &cfg), as_person);
+    }
+
+    #[test]
+    fn an_observer_that_can_hear_nothing_is_a_problem_with_what_to_do() {
+        let of = |filters: Value, cfg: &WorkerConfig| -> Vec<String> {
+            let all = unheard(&[("sub_1".into(), filters)], cfg);
+            all.into_iter().collect()
+        };
+        let nothing = [
+            json!({}),
+            json!({ "$and": [{ "input.own": { "$eq": false } }] }),
+            json!({ "$and": [{ "input.channel": { "$ne": "C1" } }] }),
+            json!({ "$and": [{ "input.thread_ts": { "$eq": "10.1" } }] }),
+        ];
+        for filters in &nothing {
+            let said = of(filters.clone(), &cfg());
+            assert_eq!(said.len(), 1, "{filters}");
+            assert!(said[0].starts_with("Observer sub_1 "), "{said:?}");
+            assert!(said[0].contains("turn on the bridge"), "{said:?}");
+        }
+        for path in ["input.channel", "input.user"] {
+            let named = json!({ "$and": [{ path: { "$eq": "X1" } }] });
+            assert!(of(named, &cfg()).is_empty(), "{path}");
+        }
+        // Slack's events bring the default workspace, and no other.
+        let mut bridged = WorkerConfig {
+            signing_secret: Some("s".into()),
+            public_base_url: Some("https://engine.example".into()),
+            ..cfg()
+        };
+        let acme = crate::workspaces::WorkspaceConfig {
+            bot_token: Some("xoxb-2".into()),
+            ..Default::default()
+        };
+        bridged.workspaces.insert("acme".into(), acme);
+        assert!(of(nothing[1].clone(), &bridged).is_empty());
+        let both = json!({ "$and": [{ "input.workspace": { "$in": ["default", "acme"] } }] });
+        let said = of(both, &bridged);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("workspace acme"), "{said:?}");
+        // An unknown workspace has a problem of its own.
+        let nope = json!({ "$and": [{ "input.workspace": { "$eq": "nope" } }] });
+        assert!(of(nope, &bridged).is_empty());
     }
 
     #[test]
