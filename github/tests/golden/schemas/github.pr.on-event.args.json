@@ -107,7 +107,7 @@
           "minimum": 0.0
         },
         "notify_all_passed": {
-          "description": "agent_actionable: also say once per commit that every check has passed.",
+          "description": "agent_actionable: also say once per commit that every check has passed. Refused with another profile, which has no such event.",
           "default": false,
           "type": "boolean"
         },

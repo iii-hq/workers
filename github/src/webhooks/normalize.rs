@@ -359,15 +359,18 @@ pub fn persist_event_with_policy(
     }
     event.event_id
 }
-/// Stores what the pull request as a whole came to.
+/// Stores what the pull request as a whole came to: what `standing::news` just
+/// said of its watch.
 pub(crate) fn persist_standing(
     data: &mut Data,
     events: Vec<PrEvent>,
     policy: &super::notifications::NotificationPolicy,
 ) {
     for event in events {
-        // A conflict that comes back is another one, in the same state.
-        let source = format!("standing:{}", chrono::Utc::now().timestamp());
+        let Some(w) = data.watches.get(&event.watch_id) else {
+            continue;
+        };
+        let source = w.standing.source();
         persist_event_with_policy(data, event, &source, policy);
     }
 }
