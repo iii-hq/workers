@@ -115,8 +115,9 @@ const STREAMING_TITLE = 'Terminal'
 /** A system shell that is handed one script: `/bin/zsh -lc `. */
 const SHELL_RUN = /^(?:(?:\/usr(?:\/local)?|\/opt\/homebrew)?\/bin\/)?(?:ba|z)?sh -l?c +/
 
-/** One shell word: quoted parts and plain characters, with nothing between. */
-const SHELL_WORD = /^(?:'[^']*'|"(?:[^"\\$`]|\\[\s\S])*"|\\[^\n]|[A-Za-z0-9_@%+=:,./-])+$/
+/** One shell word: quoted parts and plain characters, with nothing between, and
+    after it only what the shell takes for the end of a word. */
+const SHELL_WORD = /^((?:'[^']*'|"(?:[^"\\$`]|\\[\s\S])*"|\\[^\n]|[A-Za-z0-9_@%+=:,./-])+)[ \t\n]*$/
 const WORD_PART = /'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|\\([\s\S])/g
 
 /**
@@ -126,8 +127,8 @@ const WORD_PART = /'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|\\([\s\S])/g
  */
 function withoutShell(command: string): string {
   const shell = SHELL_RUN.exec(command)
-  const word = shell ? command.slice(shell[0].length).trimEnd() : ''
-  if (!SHELL_WORD.test(word)) return command
+  const word = shell && SHELL_WORD.exec(command.slice(shell[0].length))?.[1]
+  if (!word) return command
   const script = word.replace(
     WORD_PART,
     (_, single?: string, double?: string, escaped?: string) =>

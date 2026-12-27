@@ -70,6 +70,8 @@ describe('parse', () => {
     ["/usr/bin/bash -c 'cat a\nrg b'", 'cat a\nrg b'],
     ["/opt/homebrew/bin/bash -lc 'a; b'", 'a; b'],
     ['/bin/bash -lc ls', 'ls'],
+    ["/bin/bash -lc 'ls' \t\n", 'ls'],
+    ['/bin/bash -lc ls\\ ', 'ls '],
     [`/bin/zsh -lc "echo 'one' && echo \\"\\$HOME\\""`, `echo 'one' && echo "$HOME"`],
     [`/bin/zsh -lc 'echo it'"'"'s; ls'`, "echo it's; ls"],
     ["/bin/zsh -lc 'echo it'\\''s; ls'", "echo it's; ls"],
@@ -85,6 +87,8 @@ describe('parse', () => {
     "/bin/zsh -lc 'a' && b",
     "/bin/zsh -lc 'a' > out.txt",
     "/bin/zsh -lc \n'a'",
+    // Not a space to the shell: it belongs to the name.
+    "/bin/bash -c 'cat report'\u00a0",
     // The outer shell fills this in first.
     '/bin/bash -c "echo $HOME"',
     '/bin/bash -c $SCRIPT',
