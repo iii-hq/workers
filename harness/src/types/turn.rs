@@ -700,6 +700,10 @@ pub struct TurnRecord {
     /// threshold its snapshot marks. Absent before the first step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autocompact: Option<crate::autocompact::TurnAutocompact>,
+    /// The skills and MCP servers switched off for this turn, worked out at
+    /// its first step; the turn before's until then. Absent: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools_off: Option<Box<crate::tool_switches::ToolsOff>>,
     /// The compaction the end of this turn runs (D158), while it runs: the
     /// record stays `running`, so sends queue, and a side chat reads its
     /// reply as final.
@@ -994,6 +998,7 @@ pub(crate) mod tests {
             failure: None,
             account: None,
             autocompact: None,
+            tools_off: None,
             compacting: None,
             compaction_stopped: false,
             stopped_at: None,

@@ -3,11 +3,12 @@
 //! hooks run only after they pass.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde_json::{Value, json};
 
+use crate::tool_switches::SwitchedOff;
 use crate::types::content::ContentBlock;
 use crate::types::message::AssistantMessage;
 use crate::types::model::AgentFunction;
@@ -178,6 +179,8 @@ pub struct CompiledPolicy {
     allow_ns: Vec<Option<String>>,
     deny_ns: Vec<Option<String>>,
     allow_empty: bool,
+    /// What a person switched off for the turn.
+    switched_off: Option<Arc<SwitchedOff>>,
 }
 
 impl CompiledPolicy {
@@ -190,6 +193,7 @@ impl CompiledPolicy {
                     allow_ns,
                     deny_ns,
                     allow_empty: p.allow.is_empty(),
+                    switched_off: None,
                 },
                 _ => CompiledPolicy::deny_all(),
             },
@@ -204,7 +208,26 @@ impl CompiledPolicy {
             allow_ns: Vec::new(),
             deny_ns: Vec::new(),
             allow_empty: true,
+            switched_off: None,
         }
+    }
+
+    /// This policy, which also refuses the functions of the MCP servers that
+    /// are off.
+    pub(crate) fn with_switched_off(self, off: SwitchedOff) -> Self {
+        Self {
+            switched_off: Some(Arc::new(off)),
+            ..self
+        }
+    }
+
+    pub(crate) fn switched_off(&self) -> Option<&SwitchedOff> {
+        self.switched_off.as_deref()
+    }
+
+    /// Why `function_id` is refused, when its MCP server is off.
+    pub(crate) fn server_refusal(&self, function_id: &str) -> Option<String> {
+        self.switched_off()?.server_refusal(function_id)
     }
 
     /// Intersect allow globs with exact function ids, keeping namespace
@@ -251,10 +274,11 @@ impl CompiledPolicy {
     }
 
     /// Whether a deny glob names `function_id` in `namespace`, under any of
-    /// its alias spellings too.
+    /// its alias spellings too, or its MCP server is off.
     fn denied_in(&self, namespace: &str, function_id: &str) -> bool {
         // Only deny crosses over: an allow on `sandbox::*` grants no adapter id.
         hit(&self.deny, &self.deny_ns, namespace, function_id)
+            || self.server_refusal(function_id).is_some()
             || sandbox_op_aliases(function_id)
                 .into_iter()
                 .chain(old_mesh_spellings(namespace, function_id))

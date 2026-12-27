@@ -644,6 +644,10 @@ async fn call_target(
     if let Err(e) = call_allowed(binding, target) {
         return (payload, Err(e));
     }
+    let session_id = &binding.owner.session_id;
+    if let Some(e) = crate::tool_switches::unattended_refusal(deps, session_id, target).await {
+        return (payload, Err(format!("`{target}` was not run: {e}")));
+    }
     let cfg = deps.cfg().await;
     let turn =
         match crate::state::get_turn(&deps.iii, &binding.owner.session_id, cfg.session_timeout_ms)

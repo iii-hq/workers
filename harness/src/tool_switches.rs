@@ -1,0 +1,566 @@
+//! Skills and MCP servers switched off, for a project or in general.
+//!
+//! The switches are kept by name, `{skills: {<name>: true | false}, servers:
+//! {<name>: true | false}}`, on a project's record (`tools`) and in the Chat
+//! settings (`tools`), and only where they differ: the project's word counts
+//! first, then the general one, else a name is on. [`resolve`] works out at
+//! the start of a turn what is off for it, from its root conversation's
+//! project; [`policy`] is the turn's dispatch policy with that in it, which
+//! every list, search, load and call of the turn goes through.
+//!
+//! Off is no lock on a skill's file: an agent that may read files can still
+//! read it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::clients::session::LoadedEntry;
+use crate::deps::Deps;
+use crate::error::HarnessError;
+use crate::functions::{chat_settings, projects};
+use crate::policy::CompiledPolicy;
+use crate::projects::Project;
+use crate::skills::{SKILLS_GET_ID, SkillsSnapshot};
+use crate::skip_permissions::{conversation_project, link_up, project_id_of};
+use crate::types::content::ContentBlock;
+use crate::types::message::AgentMessage;
+use crate::types::turn::{FunctionPolicy, TurnRecord};
+use crate::window::Window;
+
+/// The key on a project's record and in the Chat settings.
+pub const FIELD: &str = "tools";
+
+/// What can be switched, as `harness::projects::list` tells clients.
+pub const KINDS: [&str; 2] = ["skills", "servers"];
+
+/// The switches of one level. Names count without regard to case.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ToolSwitches {
+    /// Skills, by the name agents call them (`name` in
+    /// `directory::skills::list`): `true` is on, `false` is off.
+    #[serde(default)]
+    pub skills: BTreeMap<String, bool>,
+    /// MCP servers, by their name in mcp-client (`mcp::<name>::*`).
+    #[serde(default)]
+    pub servers: BTreeMap<String, bool>,
+}
+
+impl ToolSwitches {
+    /// The stored switches. A value that is not `true` or `false` (written by
+    /// hand, or by a later harness) counts as off.
+    pub fn read(stored: &Value) -> Self {
+        let kind = |kind: &str| {
+            let names = stored.get(kind).and_then(Value::as_object);
+            names
+                .into_iter()
+                .flatten()
+                .map(|(name, on)| (name.clone(), on == &Value::Bool(true)))
+                .collect()
+        };
+        Self {
+            skills: kind("skills"),
+            servers: kind("servers"),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.skills.is_empty() && self.servers.is_empty()
+    }
+}
+
+/// A change of the switches: only the names it changes, `null` takes one away.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolsPatch {
+    #[serde(default)]
+    pub skills: BTreeMap<String, Option<bool>>,
+    #[serde(default)]
+    pub servers: BTreeMap<String, Option<bool>>,
+}
+
+impl ToolsPatch {
+    /// The patch in `value`, or `bad_setting` with `field: "tools"`.
+    pub fn parse(value: &Value) -> Result<Self, HarnessError> {
+        serde_json::from_value::<Self>(value.clone())
+            .ok()
+            .filter(|patch| {
+                let mut names = patch.skills.keys().chain(patch.servers.keys());
+                names.all(|name| !name.trim().is_empty())
+            })
+            .ok_or_else(|| {
+                HarnessError::rejected(
+                    "bad_setting",
+                    "Switches are { skills: { \"<name>\": true | false | null }, servers: { \
+                     \"<name>\": true | false | null } }; null takes a name away.",
+                    json!({ "field": FIELD, "tools": value }),
+                )
+            })
+    }
+
+    /// The patch for the general switches, where on is what a name without a
+    /// switch is.
+    pub fn general(mut self) -> Self {
+        for on in self.skills.values_mut().chain(self.servers.values_mut()) {
+            *on = on.filter(|on| !on);
+        }
+        self
+    }
+
+    /// `stored` with this patch in it, `null` when no switch is left. What
+    /// this harness does not know stays.
+    pub fn merge_into(&self, stored: &Value) -> Value {
+        let mut tools = stored.as_object().cloned().unwrap_or_default();
+        for (kind, changes) in [("skills", &self.skills), ("servers", &self.servers)] {
+            let mut names = match tools.remove(kind) {
+                Some(Value::Object(names)) => names,
+                _ => Map::new(),
+            };
+            for (name, on) in changes {
+                names.retain(|kept, _| key(kept) != key(name));
+                if let Some(on) = on {
+                    names.insert(name.trim().to_string(), json!(on));
+                }
+            }
+            if !names.is_empty() {
+                tools.insert(kind.into(), Value::Object(names));
+            }
+        }
+        if tools.is_empty() {
+            return Value::Null;
+        }
+        Value::Object(tools)
+    }
+}
+
+/// What two spellings of one name have in common.
+fn key(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+/// Which level switched a name off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SwitchedOffBy {
+    /// The conversation's project.
+    Project,
+    /// The general switch, in the Chat settings.
+    Global,
+}
+
+/// One skill or server that is off, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OffName {
+    /// The name as it was switched.
+    pub name: String,
+    pub by: SwitchedOffBy,
+}
+
+impl OffName {
+    /// Where it is off, for a sentence.
+    fn level(&self) -> &'static str {
+        match self.by {
+            SwitchedOffBy::Project => "for this project",
+            SwitchedOffBy::Global => "in the settings",
+        }
+    }
+}
+
+/// What is off for a turn.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ToolsOff {
+    #[serde(default)]
+    pub skills: Vec<OffName>,
+    #[serde(default)]
+    pub servers: Vec<OffName>,
+}
+
+impl ToolsOff {
+    pub fn is_empty(&self) -> bool {
+        self.skills.is_empty() && self.servers.is_empty()
+    }
+
+    /// The order: the project's switch, the general one, else on.
+    fn of(project: Option<&ToolSwitches>, general: &ToolSwitches) -> Self {
+        let off = |general: &BTreeMap<String, bool>, project: Option<&BTreeMap<String, bool>>| {
+            let general = general.iter().map(|row| (row, SwitchedOffBy::Global));
+            let project = project.into_iter().flatten();
+            let project = project.map(|row| (row, SwitchedOffBy::Project));
+            let mut names = BTreeMap::new();
+            for ((name, on), by) in general.chain(project) {
+                let name = name.clone();
+                names.insert(key(&name), (*on, OffName { name, by }));
+            }
+            let off = names.into_values().filter(|(on, _)| !on);
+            off.map(|(_, name)| name).collect()
+        };
+        Self {
+            skills: off(&general.skills, project.map(|p| &p.skills)),
+            servers: off(&general.servers, project.map(|p| &p.servers)),
+        }
+    }
+
+    /// This and what `before` has off.
+    fn with(mut self, before: Self) -> Self {
+        for (off, before) in [
+            (&mut self.skills, before.skills),
+            (&mut self.servers, before.servers),
+        ] {
+            for name in before {
+                if find(off, &name.name).is_none() {
+                    off.push(name);
+                }
+            }
+        }
+        self
+    }
+
+    /// `tools_off` of a turn another harness runs: the names alone.
+    pub fn names(&self) -> Value {
+        let names = |off: &[OffName]| off.iter().map(|off| off.name.clone()).collect::<Vec<_>>();
+        json!({ "skills": names(&self.skills), "servers": names(&self.servers) })
+    }
+}
+
+fn find<'a>(off: &'a [OffName], name: &str) -> Option<&'a OffName> {
+    let wanted = key(name);
+    off.iter().find(|off| key(&off.name) == wanted)
+}
+
+/// Why an agent's call is refused: only a person changes the switches.
+pub(crate) fn agent_refusal(function_id: &str, arguments: &Value) -> Option<&'static str> {
+    let fields = match function_id {
+        projects::CREATE_ID | projects::UPDATE_ID => arguments,
+        chat_settings::SET_ID => arguments.get("patch")?,
+        _ => return None,
+    };
+    let switches = fields.get(FIELD).is_some_and(|tools| !tools.is_null());
+    switches.then_some("Only a person switches skills and servers. Tell them which one and why.")
+}
+
+// ── what is off for a conversation ──
+
+async fn levels(deps: &Deps) -> (ToolSwitches, Result<Vec<Project>, HarnessError>) {
+    let cfg = deps.cfg().await;
+    let projects = deps.projects.list(&cfg.projects_file_path).await;
+    (
+        cfg.tools.clone(),
+        projects.map(|document| document.projects),
+    )
+}
+
+fn off_in(id: Option<&str>, projects: &[Project], general: &ToolSwitches) -> ToolsOff {
+    let project = projects.iter().find(|project| Some(&*project.id) == id);
+    ToolsOff::of(
+        project.map(|p| ToolSwitches::read(&p.tools)).as_ref(),
+        general,
+    )
+}
+
+/// What is off for a turn of `session_id` that is starting: its root
+/// conversation's project decides, then the general switches. When that
+/// project cannot be told, what was off `before` stays off (a first turn
+/// takes its parent's), beside what is off in general, and the turn runs.
+pub async fn resolve(
+    deps: &Deps,
+    session_id: &str,
+    parent: Option<&str>,
+    before: Option<&ToolsOff>,
+) -> ToolsOff {
+    let (general, projects) = levels(deps).await;
+    let told = async {
+        let projects = projects.map_err(|error| error.to_string())?;
+        // No project has a switch: whose conversation it is changes nothing.
+        let id = if projects.iter().all(|project| project.tools.is_null()) {
+            None
+        } else {
+            conversation_project(&deps.session().await, session_id, parent).await?
+        };
+        Ok::<_, String>(off_in(id.as_deref(), &projects, &general))
+    };
+    match told.await {
+        Ok(off) => off,
+        Err(error) => {
+            tracing::warn!(session_id, %error, "tools: the conversation's project could not be told; what was off stays off");
+            let before = match before.filter(|before| !before.is_empty()) {
+                Some(before) => before.clone(),
+                None => last_off(deps, parent.unwrap_or(session_id)).await,
+            };
+            ToolsOff::of(None, &general).with(before)
+        }
+    }
+}
+
+/// What was off for the last turn of `session_id`.
+async fn last_off(deps: &Deps, session_id: &str) -> ToolsOff {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await;
+    let off = turn.ok().flatten().and_then(|turn| turn.tools_off);
+    off.map(|off| *off).unwrap_or_default()
+}
+
+/// [`resolve`] for a conversation before its first turn, whose session may
+/// not be stored yet: from the `metadata` it has or gets, else from its
+/// folder `root`, as the send that starts it will stamp it.
+pub async fn resolve_new(
+    deps: &Deps,
+    metadata: Option<&Map<String, Value>>,
+    root: Option<&str>,
+) -> ToolsOff {
+    if let Some(up) = metadata.and_then(link_up) {
+        return resolve(deps, &up, None, None).await;
+    }
+    let (general, projects) = levels(deps).await;
+    let projects = projects.unwrap_or_default();
+    let stamped = projects::stamp_decision(metadata, root, &projects);
+    let id = stamped
+        .map(|project| project.id.as_str())
+        .or_else(|| metadata.and_then(project_id_of));
+    off_in(id, &projects, &general)
+}
+
+/// What the turn of `record`, which is at its first step, has off.
+pub async fn for_turn(deps: &Deps, record: &TurnRecord) -> Option<Box<ToolsOff>> {
+    let parent = record.parent.as_ref().map(|link| link.session_id.as_str());
+    let before = record.tools_off.as_deref();
+    let off = resolve(deps, &record.session_id, parent, before).await;
+    (!off.is_empty()).then(|| Box::new(off))
+}
+
+// ── the turn's policy ──
+
+/// The dispatch policy of `record`'s turn, with what is off for it.
+pub async fn policy(deps: &Deps, record: &TurnRecord) -> CompiledPolicy {
+    let functions = record.options.functions.as_ref();
+    policy_with(deps, functions, record.tools_off.as_deref()).await
+}
+
+/// `functions` as a dispatch policy, with `off` in it.
+pub async fn policy_with(
+    deps: &Deps,
+    functions: Option<&FunctionPolicy>,
+    off: Option<&ToolsOff>,
+) -> CompiledPolicy {
+    let policy = CompiledPolicy::from(functions);
+    match off.filter(|off| !off.is_empty()) {
+        None => policy,
+        Some(off) => policy.with_switched_off(SwitchedOff {
+            off: off.clone(),
+            catalog: deps.skills().await,
+        }),
+    }
+}
+
+/// Why `function_id`, called for `session_id` outside a turn (an observer's
+/// target or condition), is refused: its MCP server is off.
+pub async fn unattended_refusal(
+    deps: &Deps,
+    session_id: &str,
+    function_id: &str,
+) -> Option<String> {
+    server_of(function_id)?;
+    let off = resolve(deps, session_id, None, None).await;
+    server_refusal(&off, function_id)
+}
+
+/// The MCP server `function_id` belongs to.
+fn server_of(function_id: &str) -> Option<&str> {
+    function_id.strip_prefix("mcp::")?.split("::").next()
+}
+
+fn server_refusal(off: &ToolsOff, function_id: &str) -> Option<String> {
+    let server = find(&off.servers, server_of(function_id)?)?;
+    Some(format!(
+        "the MCP server `{}` is switched off {}. Only the person can switch it on",
+        server.name,
+        server.level()
+    ))
+}
+
+/// What is off, as [`CompiledPolicy`] carries it, with the skill catalog
+/// that says which name an id has.
+pub struct SwitchedOff {
+    off: ToolsOff,
+    catalog: Arc<SkillsSnapshot>,
+}
+
+impl SwitchedOff {
+    /// Why `function_id` is refused, when its MCP server is off.
+    pub fn server_refusal(&self, function_id: &str) -> Option<String> {
+        server_refusal(&self.off, function_id)
+    }
+
+    /// The skill with this id, when it is off.
+    fn skill(&self, id: &str) -> Option<&OffName> {
+        find(&self.off.skills, self.catalog.name_of(id))
+    }
+
+    pub fn skill_is_off(&self, id: &str) -> bool {
+        self.skill(id).is_some()
+    }
+
+    /// Why the skill with this id is not given, when it is off.
+    pub fn skill_refusal(&self, id: &str) -> Option<String> {
+        let skill = self.skill(id)?;
+        Some(format!(
+            "The skill `{id}` is switched off {}. Go on without it, or say so if the task needs \
+             it. Only the person can switch it on.",
+            skill.level()
+        ))
+    }
+
+    /// Take what is off out of a directory function's `answer`. The refusal
+    /// when the answer itself is a skill that is off: the directory also
+    /// finds one by another spelling of its id, so its answer decides.
+    pub fn strip(&self, function_id: &str, answer: &mut Value) -> Option<String> {
+        match function_id {
+            SKILLS_GET_ID => return self.skill_refusal(answer.get("id")?.as_str()?),
+            "directory::skills::list" => self.strip_rows(answer),
+            "directory::skills::index" => self.strip_index(answer),
+            "directory::search_functions" => {
+                self.strip_rows(answer);
+                self.strip_workers(answer);
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn strip_rows(&self, answer: &mut Value) {
+        let Some(rows) = answer.get_mut("skills").and_then(Value::as_array_mut) else {
+            return;
+        };
+        rows.retain(|row| {
+            let text = |key: &str| row.get(key).and_then(Value::as_str);
+            let name = text("name").or_else(|| text("id").map(|id| self.catalog.name_of(id)));
+            name.is_none_or(|name| find(&self.off.skills, name).is_none())
+        });
+    }
+
+    fn strip_workers(&self, answer: &mut Value) {
+        let Some(workers) = answer.get_mut("workers").and_then(Value::as_array_mut) else {
+            return;
+        };
+        workers.retain_mut(|worker| {
+            let Some(rows) = worker.get_mut("functions").and_then(Value::as_array_mut) else {
+                return true;
+            };
+            rows.retain(|row| {
+                let id = row.get("function_id").and_then(Value::as_str);
+                id.is_none_or(|id| self.server_refusal(id).is_none())
+            });
+            !rows.is_empty()
+        });
+    }
+
+    /// The index is one text with a block per worker, each naming the id that
+    /// loads its skill.
+    fn strip_index(&self, answer: &mut Value) {
+        let Some(body) = answer.get("body").and_then(Value::as_str) else {
+            return;
+        };
+        let mut blocks = body.split("\n## ");
+        let mut kept = blocks.next().unwrap_or_default().to_string();
+        let (mut before, mut left) = (0, 0);
+        for block in blocks {
+            before += 1;
+            let id = block.split_once("{ \"id\": \"");
+            let id = id.and_then(|(_, rest)| Some(rest.split_once('"')?.0));
+            if id.is_none_or(|id| !self.skill_is_off(id)) {
+                left += 1;
+                kept.push_str("\n## ");
+                kept.push_str(block);
+            }
+        }
+        if left == before {
+            return;
+        }
+        answer["body"] = json!(kept.replacen(
+            &format!("\n{before} worker(s)."),
+            &format!("\n{left} worker(s)."),
+            1
+        ));
+        answer["workers_count"] = json!(left);
+    }
+}
+
+// ── a skill that was loaded before it was switched off ──
+
+pub(crate) const SKILLS_OFF_NOTICE_KIND: &str = "skills-switched-off";
+
+/// What a turn's first step tells the agent about skills this conversation
+/// has loaded: which are off now, or that none is any more. Their text stays
+/// in the conversation, so the list without them is not enough. Told once
+/// while it stays true and in the window.
+pub(crate) fn loaded_skills_notice(
+    policy: &CompiledPolicy,
+    system_prompt: Option<&str>,
+    entries: &[LoadedEntry],
+    window: &Window,
+) -> Option<String> {
+    let told = crate::window::latest_notice_text(entries, window, SKILLS_OFF_NOTICE_KIND);
+    let off: BTreeSet<String> = policy
+        .switched_off()
+        .map(|switched| {
+            let loaded = loaded_ids(system_prompt, window);
+            let off = loaded.iter().filter_map(|id| switched.skill(id));
+            off.map(|off| format!("`{}` ({})", off.name, off.level()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let text = if off.is_empty() {
+        told?;
+        "None of the skills loaded in this conversation is switched off any more: you may follow \
+         them again."
+            .to_string()
+    } else {
+        format!(
+            "Of the skills loaded in this conversation, these are switched off now: {}. Do not \
+             follow them any more.",
+            off.into_iter().collect::<Vec<_>>().join(", ")
+        )
+    };
+    (told != Some(&*text)).then_some(text)
+}
+
+/// The skills whose text is in the conversation: loaded by the agent, sent
+/// along by the person, or preloaded by the profile. What came with the
+/// message being answered is left out: the person picked it by hand.
+fn loaded_ids(system_prompt: Option<&str>, window: &Window) -> BTreeSet<String> {
+    let answered = window
+        .candidate
+        .iter()
+        .rposition(|(_, message)| !matches!(message, AgentMessage::User(_)))
+        .map_or(0, |last| last + 1);
+    let mut ids = blocks_in(system_prompt.unwrap_or_default());
+    for (_, message) in &window.candidate[..answered] {
+        match message {
+            AgentMessage::User(user) => {
+                ids.extend(blocks_in(&ContentBlock::join_text(&user.content)));
+            }
+            AgentMessage::FunctionResult(result)
+                if result.function_id == SKILLS_GET_ID && !result.is_error =>
+            {
+                let id = result.details.get("id").and_then(Value::as_str);
+                ids.extend(id.map(str::to_string));
+            }
+            _ => {}
+        }
+    }
+    ids
+}
+
+/// The ids of the `<skill id="…">` blocks in `text`.
+fn blocks_in(text: &str) -> BTreeSet<String> {
+    text.split("<skill id=\"")
+        .skip(1)
+        .filter_map(|rest| Some(rest.split_once('"')?.0.to_string()))
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "tool_switches_tests.rs"]
+mod tests;

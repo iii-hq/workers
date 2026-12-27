@@ -4,6 +4,22 @@
 
 ### Added
 
+- **Skills and MCP servers on or off, per project or in general.** A project and
+  the Chat settings take `tools: { skills: { "<name>": true | false }, servers:
+  { "<name>": true | false } }`: the project's switch counts first, then the
+  general one, else a name is on. `harness::projects::update` and
+  `harness::chat-settings::set` change only the names they hold, and `null` takes
+  one away; only a person changes the switches, an agent's call with `tools` is
+  refused. iii's own agent, its sub-agents and side chats don't get a skill that
+  is off in their list, search or profile and can't load it, and every
+  `mcp::<server>::*` function of a server that is off is denied and not offered.
+  A switch counts from the next turn, which also tells the agent not to follow a
+  skill it had loaded. Other harnesses get `tools_off: { skills, servers }` with
+  each turn; no worker reads it yet. The verbose `harness::status` shows
+  `tools_off` with who switched each name. `harness::projects::list` answers
+  `tool_switches`: without it the harness is older and drops `tools`. Skill names
+  come from `directory::skills::list` (iii-directory's new `name`), else from the
+  id's last part.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that

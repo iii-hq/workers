@@ -103,6 +103,16 @@ pub async fn evaluate(deps: &Deps, binding: &Binding, event: Value) -> Result<Va
                 false,
             ));
         }
+        let session_id = &binding.owner.session_id;
+        let off =
+            crate::tool_switches::unattended_refusal(deps, session_id, &condition.function_id);
+        if let Some(e) = off.await {
+            return Err(Skip::new(
+                "condition-policy",
+                format!("`{}`: {e}", condition.function_id),
+                false,
+            ));
+        }
         let payload = json!({
             "event": event,
             "condition_config": condition.config.clone().unwrap_or(Value::Null),

@@ -22,6 +22,7 @@ use crate::functions::spawn::{SpawnRequest, SubagentDisplay};
 use crate::ids;
 use crate::policy;
 use crate::prompt;
+use crate::tool_switches;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::model::{Model, ThinkingLevel};
@@ -616,13 +617,26 @@ async fn seed_child(
         orchestrator,
     );
 
+    // What the child's root conversation has off, for what its prompt is made
+    // of; its first step works it out again.
+    let parent_id = parent
+        .map(|p| p.session_id.as_str())
+        .or(req.parent_session_id.as_deref());
+    let tools_off = match parent_id.or(req.session_id.as_deref()) {
+        Some(id) => {
+            let before = parent_record.and_then(|p| p.tools_off.as_deref());
+            Box::pin(tool_switches::resolve(deps, id, None, before)).await
+        }
+        None => Box::pin(tool_switches::resolve_new(deps, None, None)).await,
+    };
+
     // Resolve the agent profile (if any) before anything else fallible — an
     // unknown id must not leave a session behind. It clamps `functions` to the
     // profile's `functions_policy` AFTER the discovery grants were unioned in,
     // so those survive only where the profile allows them.
     let agent = match agent_id {
         Some(id) => Some(
-            crate::agents::resolve(deps, cfg, id, &mut functions)
+            crate::agents::resolve(deps, cfg, id, &mut functions, &tools_off)
                 .await
                 .map_err(|error| {
                     if inherited {
@@ -640,7 +654,8 @@ async fn seed_child(
         ),
         None => None,
     };
-    let preload_policy = crate::policy::CompiledPolicy::from(functions.as_ref());
+    let preload_policy =
+        tool_switches::policy_with(deps, functions.as_ref(), Some(&tools_off)).await;
     let display = normalize_display(merged_display(req.display.as_ref(), agent.as_ref()).as_ref())?;
 
     let agent_route = agent
@@ -1020,6 +1035,7 @@ async fn seed_child(
         child_skill_previous(reused, previous_child.as_ref()),
         requested_skills,
         agent.as_ref().is_none_or(|profile| profile.skills_index),
+        Some(&tools_off),
     )
     .await?;
 
@@ -1649,6 +1665,7 @@ mod tests {
             failure: None,
             account: None,
             autocompact: None,
+            tools_off: None,
             compacting: None,
             compaction_stopped: false,
             stopped_at: None,

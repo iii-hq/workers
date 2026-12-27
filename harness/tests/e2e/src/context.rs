@@ -477,6 +477,7 @@ mod tests {
             pending_function_calls: Some(Vec::new()),
             account: None,
             skip_permissions: None,
+            tools_off: None,
             children: Vec::new(),
             observing,
             open_asks: 0,

@@ -434,6 +434,9 @@ pub async fn invoke(
     {
         return call::invocation_error_result(Some("agent_send_unsupported".into()), refusal);
     }
+    if let Some(refusal) = crate::tool_switches::agent_refusal(function_id, arguments) {
+        return call::invocation_error_result(Some("person_only".into()), refusal.into());
+    }
     if function_id == OBSERVE_ID {
         return intercept_observe(deps, arguments, session_id, caller, policy).await;
     }

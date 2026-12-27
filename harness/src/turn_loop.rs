@@ -836,6 +836,12 @@ async fn generate_step(
         }
     }
 
+    // What a person switched off, worked out once per turn, so a switch
+    // counts from the next one.
+    if payload.step == 0 && record.turn_count == 0 {
+        record.tools_off = Box::pin(crate::tool_switches::for_turn(deps, &record)).await;
+    }
+
     // Autocompact (chat-projects phase 3), resolved once per turn next to
     // its account and kept on the record: the budget every assembly of the
     // turn sends and the threshold its snapshots mark. A record from before
@@ -915,7 +921,7 @@ async fn generate_step(
     }
 
     let functions = deps.functions().await;
-    let policy = CompiledPolicy::from(record.options.functions.as_ref());
+    let policy = crate::tool_switches::policy(deps, &record).await;
     sync_skills(deps, &session, &mut record, &policy, &functions.functions).await?;
 
     // Only Memory's pre_generate hook reads recall provenance: a step that does
@@ -1095,6 +1101,13 @@ async fn generate_step(
         crate::window::latest_notice_text(&entries, &window, PRELOADED_STALE_NOTICE_KIND)
             != Some(text.as_str())
     });
+    // A skill the conversation has loaded and that is switched off since.
+    let skills_off = (payload.step == 0)
+        .then(|| {
+            let prompt = record.options.system_prompt.as_deref();
+            crate::tool_switches::loaded_skills_notice(&policy, prompt, &entries, &window)
+        })
+        .flatten();
     // The read ledger (chat-ux W2.2): a turn's first step checks the files
     // the session read; a change found then, or before an edit, is told here.
     let file_changed = crate::file_ledger::step_notice(deps, &session, &record, payload.step).await;
@@ -1163,6 +1176,7 @@ async fn generate_step(
         (REGISTRY_CHANGED_NOTICE_KIND, registry_changed),
         (PRELOADED_STALE_NOTICE_KIND, preloaded_stale),
         (RUNTIME_CONTEXT_NOTICE_KIND, runtime_changed),
+        (crate::tool_switches::SKILLS_OFF_NOTICE_KIND, skills_off),
         (crate::file_ledger::FILE_CHANGED, file_changed.clone()),
         (PARALLEL_REQUEST_NOTICE_KIND, parallel_request),
         (
@@ -2543,7 +2557,7 @@ async fn finish_step(
 
     if !dispatch_calls.is_empty() {
         crate::session_status::write_phase(deps, &record, "running tools").await;
-        let policy = CompiledPolicy::from(record.options.functions.as_ref());
+        let policy = crate::tool_switches::policy(deps, &record).await;
         let engine = deps.engine().await;
         let session_grants =
             crate::filesystem_grants::roots(&deps.iii, &record.session_id, cfg.session_timeout_ms)
@@ -2667,6 +2681,7 @@ async fn finish_step(
                     call::closest_permitted(&namespace, &call.function_id, &policy, &functions);
                 let data = call::denied_result_with_hint(
                     &call.function_id,
+                    policy.server_refusal(&call.function_id).as_deref(),
                     record.options.keeps_to_folder(),
                     did_you_mean.as_deref(),
                     &call::permitted_namespaces(&call.function_id, &policy, &functions),
@@ -2945,6 +2960,7 @@ async fn finish_step(
                 let mut data = Box::pin(agent_extend_result(
                     deps,
                     &cfg,
+                    &policy,
                     &mut record.options,
                     call_args,
                 ))
@@ -3523,6 +3539,7 @@ async fn todo_result(
 async fn agent_extend_result(
     deps: &Deps,
     cfg: &crate::config::WorkerConfig,
+    policy: &CompiledPolicy,
     options: &mut crate::types::turn::TurnOptions,
     args: &Value,
 ) -> call::ResultData {
@@ -3532,12 +3549,11 @@ async fn agent_extend_result(
         Decision::Answer(response) => return result(&response),
         Decision::Resolve(profile) => profile,
     };
-    let policy = CompiledPolicy::from(options.functions.as_ref());
     match crate::agents::resolve_extension(
         deps,
         cfg,
         &profile,
-        &policy,
+        policy,
         options.preloaded_contracts.as_ref(),
         options.skill_context.is_some(),
     )
