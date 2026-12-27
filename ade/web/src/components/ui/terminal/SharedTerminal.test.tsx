@@ -269,17 +269,14 @@ describe('SharedTerminal', () => {
   })
 
   it('throws when the engine breaks later, so that the page can replay', async () => {
-    const uncaught = vi.fn()
-    act(() => root.unmount())
-    root = createRoot(container, { onUncaughtError: uncaught })
     const terminal = mount()
     await surfaces[0].ready()
     const trap = new WebAssembly.RuntimeError('unreachable')
     surfaces[0].write.mockImplementation(() => {
       throw trap
     })
-    act(() => terminal.write('x'))
-    expect(uncaught.mock.calls[0]?.[0]).toBe(trap)
+    // `act` throws what a root would report as uncaught.
+    expect(() => act(() => terminal.write('x'))).toThrow(trap)
   })
 
   it('does not take the focus back from where the user has put it', async () => {
@@ -319,17 +316,16 @@ describe('SharedTerminal', () => {
   })
 
   it('throws for the error boundary when xterm does not start either', async () => {
-    const uncaught = vi.fn()
-    act(() => root.unmount())
-    root = createRoot(container, { onUncaughtError: uncaught })
     mount()
     const error = new Error('no canvas')
     fallback.create.mockImplementation(() => {
       throw error
     })
-    await surfaces[0].fail(new Error('no WebAssembly'))
-    await settle()
-    expect(uncaught.mock.calls[0]?.[0]).toBe(error)
+    const failing = async () => {
+      await surfaces[0].fail(new Error('no WebAssembly'))
+      await settle()
+    }
+    await expect(failing()).rejects.toBe(error)
     expect(container.childElementCount).toBe(0)
   })
 

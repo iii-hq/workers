@@ -18,6 +18,7 @@ import {
   type GhosttyTerminalSurfaceOptions,
 } from "./surface";
 import type { GhosttyAssetLoader } from "./runtime";
+import { browserZoomFactor } from "../zoom";
 
 // The vendored engine itself, read from disk instead of through a host.
 const loadAsset: GhosttyAssetLoader = async (name) =>
@@ -327,6 +328,7 @@ describe("GhosttyTerminalSurface visibility", () => {
           onSelectionChange() {},
           beforeKey: () => false,
           onLinkActivate() {},
+          host: { windowZoomFactor: browserZoomFactor },
           ...options,
           get visible() {
             return options.visible ?? true;

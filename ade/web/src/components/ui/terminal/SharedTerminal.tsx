@@ -6,7 +6,10 @@ import {
   useRef,
   useState,
 } from 'react'
-import { bindingMatchesEvent, shortcutPlatform } from '@/lib/keybindings/bindings'
+import {
+  bindingMatchesEvent,
+  shortcutPlatform,
+} from '@/lib/keybindings/bindings'
 import { resolveBindings } from '@/lib/keybindings/registry'
 import { cn } from '@/lib/utils'
 import type { PageShortcut } from '@/types/injectable-ui'
@@ -15,6 +18,7 @@ import { isTerminalUrl } from './src/links'
 import type { GhosttyAssetLoader } from './src/runtime'
 import { GhosttyTerminalSurface } from './src/surface'
 import { readTerminalTheme } from './theme'
+import { browserZoomFactor } from './zoom'
 
 /* Vite only sees an asset when its path is written out in `new URL`. */
 const ENGINE_URLS: Record<Parameters<GhosttyAssetLoader>[0], URL> = {
@@ -347,6 +351,7 @@ export function SharedTerminal({
         family: getComputedStyle(mount).fontFamily,
         size: latestRef.current.fontSize,
       },
+      host: { windowZoomFactor: browserZoomFactor },
       onData: sendInput,
       onReply: sendText,
       onBinary: sendBinary,
