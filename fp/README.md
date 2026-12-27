@@ -184,8 +184,8 @@ fp::batch { calls: [
   (canvas tells an agent from a person by the mark of the call, and a step's carries none; `list`/`get`/`find`/`look`/`check`/
   `agents`, `board::read`, `rounds::list`/`get`, `notes::list` and `agreed::read` are allowed), every `home::*` but `get` and
   `look` (as with canvas), event hooks
-  (any id whose last segment starts `on-` or `on_`), `voice::choices::set`/`remove`/`check` and
-  `voice::voices::sample` (who hears the person, and what may spend from their account),
+  (any id whose last segment starts `on-` or `on_`), `voice::choices::set`/`remove`/`check`,
+  `voice::voices::sample` and `voice::talk::*` (who hears the person, and what may spend from their account),
   `voice::models::download`/`remove`, terminals and console UI
   plumbing, and every other call the root `iii-permissions.yaml` denies — because
   steps run with worker authority and must not ride past those denies. A test

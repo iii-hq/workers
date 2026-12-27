@@ -452,15 +452,16 @@ fn forbidden_unprefixed_step(
     // Choosing who hears the person writes Voice's settings and may send the
     // microphone to another server; a check that asks the service, a voice that
     // says its sentence and a talk in real time may be paid by the person. All of
-    // it is theirs to allow, one call at a time.
-    if matches!(
-        function_id,
-        "voice::choices::set"
-            | "voice::choices::remove"
-            | "voice::choices::check"
-            | "voice::voices::sample"
-            | "voice::talk::start"
-    ) {
+    // it is theirs to allow, one call at a time; nothing of a talk is an agent's.
+    if function_id.starts_with("voice::talk::")
+        || matches!(
+            function_id,
+            "voice::choices::set"
+                | "voice::choices::remove"
+                | "voice::choices::check"
+                | "voice::voices::sample"
+        )
+    {
         return Some(
             "who hears the person, and what may spend from their voice account, is not \
              supported in a pipe — steps run with worker authority, which would bypass the \
@@ -1808,6 +1809,9 @@ mod tests {
                 "home::import",
                 "home::here",
                 "home::state::compare-and-set",
+                "home::chat::get",
+                "home::chat::set",
+                "home::chat::talk",
             ] {
                 let id = format!("{prefix}{other}");
                 let reason = forbidden_step(&id, false).unwrap_or_else(|| panic!("{id}"));
@@ -1942,6 +1946,10 @@ mod tests {
             ("voice::choices::check", "hears the person"),
             ("voice::voices::sample", "hears the person"),
             ("voice::talk::start", "hears the person"),
+            ("voice::talk::options", "hears the person"),
+            ("voice::talk::push", "hears the person"),
+            ("harness::limits::always", "turn-control"),
+            ("approval::let-through", "approval functions"),
             ("voice::models::download", "a speech model"),
             ("voice::models::remove", "a speech model"),
         ] {

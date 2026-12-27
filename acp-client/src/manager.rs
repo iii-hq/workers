@@ -90,6 +90,9 @@ pub struct ManagerOptions {
     /// for the agent (`iii/acp/uploads`); `None` is the worker's user's.
     pub uploads_cache: Option<PathBuf>,
     pub sign_in: SignInTimings,
+    /// Where Codex keeps the person's own command rules (`rules.rs`). The
+    /// default names no folder, so a test never reads the person's.
+    pub codex: crate::rules::Folders,
     /// Run at the start of each detection, on its blocking thread, so a test
     /// can hold a detection the way a dead mount would.
     #[cfg(feature = "test-fixtures")]
@@ -702,6 +705,17 @@ impl Manager {
         let (entry, cache) = self.snapshot(key)?;
         let mut said = describe::describe(&entry, cache.as_ref());
         said["capabilities"]["instructions"] = json!(self.gets_note(&entry));
+        // A command of its that calls iii is asked about (`limits.rs`), unless
+        // a rule of the person's lets it past. Read in Codex's own folder: an
+        // added account has a link to it, and one with other rules, or a
+        // project's, is seen when a turn starts there.
+        if !crate::builtin::asks_in(self.options.builtins, &entry).is_empty() {
+            let why = self.options.codex.lifted(None, None);
+            said["capabilities"]["limits"] = json!(why.is_none());
+            if let Some(why) = why {
+                said["limits_detail"] = json!(why);
+            }
+        }
         Ok(said)
     }
 
