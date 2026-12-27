@@ -69,9 +69,11 @@ const OPEN_PAGES: usize = 20;
 /// How long a resumed worker gives a hook to come back for its card: the
 /// hook command tries again every second while the worker restarts.
 const HOOK_BACK_MS: u64 = if cfg!(test) { 100 } else { 5_000 };
-/// How long an answer waits for its hook: as long as a hook has to come back,
-/// and well inside the harness's 10 seconds for an answer.
+/// How long an answer waits for its hook: as long as a hook has to come back.
 const ANSWER_WAITS_MS: u64 = if cfg!(test) { 1_000 } else { HOOK_BACK_MS };
+/// When it has waited at the latest, from its arrival: the harness gives up on
+/// `<ns>::harness::answer` after 10 seconds, the start's pick-up included.
+const ANSWER_BY_MS: u64 = 8_000;
 /// The notice for an answer that found no hook: Claude Code went away, and
 /// its question with it, while the card was still open.
 const NOBODY_WAITED: &str = "Claude Code no longer waited for this answer, so it did not get it. If it still needs to know, it asks again; or send your answer as a message.";
@@ -283,7 +285,59 @@ impl Worker {
         Some(open)
     }
 
-    /// Registers `tx` for the answer to the card `question`, in place of an older waiter.
+    /// The answer to the card `question` that was here before its hook.
+    fn take_early(s: &mut Sess, question: &str) -> Option<CardAnswer> {
+        let at = (s.early_answers.iter()).position(|early| early.question == question)?;
+        let early = s.early_answers.remove(at);
+        let _ = early.taken.send(());
+        Some(early.answer)
+    }
+
+    /// Hands `answer` to the card's hook, or leaves it for the hook to find
+    /// until `until`. False when none came: the answer is gone then.
+    async fn settle_or_wait(
+        &self,
+        id: &str,
+        question: &str,
+        answer: CardAnswer,
+        until: u64,
+    ) -> bool {
+        let taken = self.with(id, |s| {
+            if let Some(at) = s.asks.iter().position(|(q, _)| q == question) {
+                let (_, mut pending) = s.asks.remove(at);
+                return Err(pending.tx.take().map(|tx| tx.send(Some(answer))).is_some());
+            }
+            if !is_hook_card(question) {
+                return Err(false);
+            }
+            let (taken, waits) = oneshot::channel();
+            s.early_answers.retain(|early| early.question != question);
+            s.early_answers.push(crate::cli::sess::EarlyAnswer {
+                question: question.to_string(),
+                answer,
+                taken,
+            });
+            Ok(waits)
+        });
+        match taken {
+            Some(Ok(mut waits)) => {
+                let left = std::time::Duration::from_millis(until.saturating_sub(now_ms()));
+                if let Ok(taken) = tokio::time::timeout(left, &mut waits).await {
+                    return taken.is_ok();
+                }
+                // Given up in one step with the look: a hook has it, or none gets it.
+                self.with(id, |s| {
+                    s.early_answers.retain(|early| early.question != question);
+                });
+                waits.try_recv().is_ok()
+            }
+            Some(Err(settled)) => settled,
+            None => false,
+        }
+    }
+
+    /// Registers `tx` for the answer to the card `question`, in place of an
+    /// older waiter. An answer that is here already goes there at once.
     fn await_card(
         &self,
         id: &str,
@@ -293,6 +347,10 @@ impl Worker {
     ) -> Option<()> {
         self.with(id, |s| {
             s.asks.retain(|(q, _)| q != question);
+            if let Some(answer) = Self::take_early(s, question) {
+                let _ = tx.send(Some(answer));
+                return;
+            }
             s.asks.push((
                 question.to_string(),
                 Pending {
@@ -459,6 +517,12 @@ impl Worker {
         abort: Abort,
         call: Option<Call<'_>>,
     ) -> Option<CardAnswer> {
+        // Answered before this hook came back: the harness has closed the
+        // card, and would open no other for it.
+        if let Some(answer) = self.with(id, |s| Self::take_early(s, question)).flatten() {
+            tracing::info!(%question, "the card was answered before its hook came back");
+            return Some(answer);
+        }
         let mut asking_turn: Option<String> = None;
         let mut late = false;
         let mut since = now_ms();
@@ -776,10 +840,17 @@ impl Worker {
         }
     }
 
-    /// `<ns>::harness::answer`. Just after a start the hook may be on its way
-    /// back for its card, so an answer without a waiter waits a moment. One no
-    /// hook comes for is not delivered, and the person is told.
+    /// [`Self::on_answer_since`], for an answer that arrives now.
+    #[cfg(test)]
     pub async fn on_answer(self: &Arc<Self>, payload: Value) -> Value {
+        self.on_answer_since(payload, now_ms()).await
+    }
+
+    /// `<ns>::harness::answer`, arrived at `since`. Just after a start the
+    /// hook may be on its way back for its card, so an answer without a waiter
+    /// waits a moment. One no hook comes for is not delivered, and the person
+    /// is told.
+    pub async fn on_answer_since(self: &Arc<Self>, payload: Value, since: u64) -> Value {
         let id = payload["session_id"]
             .as_str()
             .unwrap_or_default()
@@ -802,19 +873,14 @@ impl Worker {
         if question.starts_with(crate::cli::held::MSG_PREFIX) {
             return self.on_held_answer(&id, question, &payload, answer.by);
         }
-        let until = now_ms() + ANSWER_WAITS_MS;
-        while !self.settle(&id, question, Some(answer.clone())) {
-            if !is_hook_card(question) {
-                return json!({ "delivered": false });
-            }
-            if now_ms() >= until {
+        let until = (now_ms() + ANSWER_WAITS_MS).min(since + ANSWER_BY_MS);
+        let dismissed = answer.dismissed;
+        if !self.settle_or_wait(&id, question, answer, until).await {
+            if is_hook_card(question) && !dismissed {
                 tracing::info!(session = %id, %question, "an answer found no hook waiting for it");
-                if !answer.dismissed {
-                    self.notice(&id, NOBODY_WAITED).await;
-                }
-                return json!({ "delivered": false });
+                self.notice(&id, NOBODY_WAITED).await;
             }
-            sleep_ms(100).await;
+            return json!({ "delivered": false });
         }
         // Answered on the card itself (the web), with no turn running: Claude
         // Code goes on in a turn of its own.
@@ -2131,6 +2197,15 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let w = worker(root.path());
         let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        // As after a restart: no turn runs, and the harness, which took the
+        // answer first, lists the card no more and opens no other for it.
+        w.with("c1", |s| s.turn = None);
+        tests_support::reply(&w, "harness::ask::list", |_| json!({ "entries": [] }));
+        tests_support::reply(
+            &w,
+            "harness::ask::open",
+            |_| json!({ "__error": "ask.question_closed" }),
+        );
         let answer = {
             let w = w.clone();
             tokio::spawn(async move {
@@ -2153,6 +2228,8 @@ mod tests {
         );
         assert_eq!(answer.await.unwrap()["delivered"], true);
         assert!(tests_support::notices(&w).is_empty());
+        assert!(calls_to(&w, "harness::ask::open").is_empty());
+        assert_eq!(w.with("c1", |s| s.early_answers.len()), Some(0));
     }
 
     // Prevents: an answer lost without a word when Claude Code went away with
@@ -2165,6 +2242,7 @@ mod tests {
         let given = w.on_answer(answer("cc_q_gone", false)).await;
         assert_eq!(given["delivered"], false);
         assert_eq!(tests_support::notices(&w), [NOBODY_WAITED]);
+        assert_eq!(w.with("c1", |s| s.early_answers.len()), Some(0));
         for told in [answer("cc_q_gone", true), answer("cc_trust_x", false)] {
             assert_eq!(w.on_answer(told).await["delivered"], false);
         }
