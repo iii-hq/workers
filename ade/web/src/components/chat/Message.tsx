@@ -601,6 +601,8 @@ function useComposerHandoff(
       bubble.setAttribute('data-landing', '')
     })
     const done = () => {
+      // Torn down before its first frame, the bubble would stay without a fill.
+      bubble.removeAttribute('data-forming')
       bubble.removeAttribute('data-landing')
       bubble.style.removeProperty('--chat-handoff-x')
       bubble.style.removeProperty('--chat-handoff-y')
