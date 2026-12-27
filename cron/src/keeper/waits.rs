@@ -9,6 +9,8 @@
 //! claimed as any other, by the compare-and-set that ends the wait, so a
 //! restart in between finds the one or the other.
 
+use tokio::sync::oneshot;
+
 use super::*;
 use crate::log::Waiting;
 use crate::ready::{self, Answer, Wait};
@@ -233,19 +235,24 @@ impl Keeper {
             }
             looked = Utc::now();
             let (keeper, entry) = (self.clone(), entry.clone());
+            let (clock, done) = oneshot::channel();
             // On its own: a clock that starts over does not stop a claim, or
-            // the run after it.
-            let _ = tokio::spawn(async move { keeper.look(&entry, at_once).await }).await;
+            // the run after it. That one it does not wait for: fires may wait
+            // again meanwhile.
+            tokio::spawn(async move { keeper.look(&entry, at_once, clock).await });
+            let _ = done.await;
             at_once = false;
         }
     }
 
-    /// The schedules that have waited longer until the same time.
+    /// The schedules that have waited longer until the same time. When nobody
+    /// named one, each has a time of its own, and the limit may be the same.
     fn longer(&self, entry: &Entry, waiting: &Waiting) -> Vec<Arc<Entry>> {
         let mut entries = self.entries();
         entries.retain(|other| {
             other.log().waiting.as_ref().is_some_and(|others| {
-                others.until == waiting.until
+                let unnamed = !others.provider_named && !waiting.provider_named;
+                (unnamed || others.until == waiting.until)
                     && (others.since, &other.id) < (waiting.since, &entry.id)
             })
         });
@@ -258,8 +265,8 @@ impl Keeper {
     }
 
     /// Makes the run a schedule owes, if its model can work now. `at_once`: not
-    /// by its clock.
-    async fn look(self: &Arc<Self>, entry: &Arc<Entry>, at_once: bool) {
+    /// by its clock, which goes on once `clock` is dropped.
+    async fn look(self: &Arc<Self>, entry: &Arc<Entry>, at_once: bool, clock: oneshot::Sender<()>) {
         // Another one is about to, behind a run in progress perhaps.
         let Ok(looking) = entry.looking.try_lock() else {
             return;
@@ -299,7 +306,7 @@ impl Keeper {
         let give_up = Utc::now() + self.patience.grace;
         let claim = self.claim(entry, &Cause::Owed, give_up).await;
         // Fires may wait for the limit again while this one runs.
-        drop(looking);
+        drop((looking, clock));
         if let Claim::Taken(started) = claim {
             self.carry_out(entry, Cause::Owed, *started).await;
         }

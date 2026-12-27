@@ -419,11 +419,11 @@ agent was still working.
 
 A run that starts five minutes or more after its time (it makes up for a missed
 one, or waited behind another) says so at the end of its prompt: for when it was
-planned and what time it is, on the schedule's clock. One that waited for
-[its model](#a-model-at-its-usage-limit) does not. The agent of "remind me at
+planned and what time it is, on the schedule's clock. The agent of "remind me at
 16:00" then knows that 16:00 was two days ago. A prompt that starts with `/` is
 sent as it is: words after a command are part of it. How long a prompt then waits
-in the queue of a busy chat is not known when it is sent, and not said.
+in the queue of a busy chat is not known when it is sent, and not said. Neither is
+anything said by a run that waited for [its model](#a-model-at-its-usage-limit).
 
 ### A model at its usage limit
 
@@ -445,10 +445,11 @@ that run is an ordinary one: it hears nothing of the wait.
 
 **The limit is its own** when the chat it writes to stands at it (with
 `each_run: "new_chat"`, the chat of its last run or one in progress), unless the
-schedule names another model by now. A chat somebody chose that waits to carry on
-does that first, whatever model the schedule names. It is also its own when any
-chat of the same harness met it on the same provider and model, `target.agent.model`
-names both (`provider::model`), and the provider said until when. Does such a
+schedule names another model by now, or another harness for its new chats. A chat
+somebody chose that waits to carry on does that first, whatever model the schedule
+names. It is also its own when any chat of the same harness met it on the same
+provider and model, `target.agent.model` names both (`provider::model`), and the
+provider said until when. Does such a
 chat name an account, the run may go on another that has room, and it starts. So
 it does when nobody can say, with a harness that does not know
 `harness::usage-limits::list`, for instance. A schedule that calls a function has
@@ -456,7 +457,8 @@ no model and asks nobody.
 
 **When it goes on.** Ten seconds after `until`, so that the chats that wait for
 the same limit carry on first, and three seconds after each schedule that has
-waited longer. It asks again before it starts. Is the limit still used up, a new
+waited longer: until the same time or, when it has none from the provider, for any
+other without one. It asks again before it starts. Is the limit still used up, a new
 time from the provider counts; without one it looks after 2, 5, 15, 30 and then
 every 60 minutes, and starts an hour after the limit was last met, since only a
 try can tell then. While a schedule waits it looks once a minute, so it goes on

@@ -54,13 +54,8 @@ pub async fn now(bus: &dyn Bus, definition: &Definition, log: &Log) -> Answer {
     };
     let now = Utc::now().timestamp_millis();
     let chats = chats(definition, agent, log);
-    // What an answer that got through since says better.
-    let through = log
-        .latest
-        .as_ref()
-        .filter(|run| run.status == RunStatus::Ok);
-    let through = through.and_then(|run| run.started_at);
-    let wait = own(agent, &chats, records, now).or_else(|| others(agent, records, through, now));
+    let wait =
+        own(agent, &chats, records, now).or_else(|| others(agent, records, through(log), now));
     wait.map_or(Answer::Ready, Answer::Wait)
 }
 
@@ -72,6 +67,16 @@ fn chats(definition: &Definition, agent: &AgentWork, log: &Log) -> Vec<String> {
         return runs.filter_map(|run| run.session_id.clone()).collect();
     }
     chat_of(definition, None).into_iter().collect()
+}
+
+/// When the last run that got an answer started: it says better how the limit
+/// stands than what was met before it.
+fn through(log: &Log) -> Option<i64> {
+    let ended = log.latest.iter().chain(&log.runs);
+    ended
+        .filter(|run| run.status == RunStatus::Ok)
+        .filter_map(|run| run.started_at)
+        .max()
 }
 
 /// A model as it is named: `provider::model`, or its id alone.
@@ -136,9 +141,14 @@ fn own(agent: &AgentWork, chats: &[String], records: &[Value], now: i64) -> Opti
         if !chats.iter().any(|own| Some(own.as_str()) == chat) {
             return false;
         }
-        // A chat somebody moved to another harness runs on that one's model.
-        if carries_on_first(record) || !same_harness(agent, record) {
+        if carries_on_first(record) {
             return true;
+        }
+        // The harness of a chosen chat is its own: the schedule names none.
+        if agent.session_id.is_none() && !same_harness(agent, record) {
+            // The schedule's lasting chat was moved there, and runs on that
+            // one's model. A new chat starts in the harness the schedule names.
+            return agent.each_run != EachRun::NewChat;
         }
         // The schedule may have been given another model since.
         let models = wanted.zip(Model::of(record));
@@ -221,6 +231,7 @@ fn others(agent: &AgentWork, records: &[Value], through: Option<i64>, now: i64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::log::Run;
 
     const NOW: i64 = 1_000_000_000;
     const LATER: i64 = NOW + 3_600_000;
@@ -346,6 +357,41 @@ mod tests {
         }))];
         let agent = agent(json!({ "model": "acme::small" }));
         assert_eq!(own(&agent, &chats, &moved, NOW), at(LATER, true));
+    }
+
+    #[test]
+    fn another_harness_or_model_set_since_ends_the_wait() {
+        let chats = ["c".to_string()];
+        let met = [record(json!({
+            "session_id": "c", "harness": "claude-code", "model": "large", "resets_at_ms": LATER,
+        }))];
+        let says = |fields: Value| own(&agent(fields), &chats, &met, NOW).is_some();
+        for (harness, waits) in [("claude-code", true), ("codex", false)] {
+            let fields = json!({ "each_run": "new_chat", "harness": harness });
+            assert_eq!(says(fields), waits, "{harness}");
+        }
+        for (model, waits) in [("large", true), ("small", false)] {
+            let fields = json!({ "session_id": "c", "model": model });
+            assert_eq!(says(fields), waits, "{model}");
+        }
+    }
+
+    #[test]
+    fn a_failure_of_its_own_does_not_hide_the_answer_before_it() {
+        let run = |status: RunStatus, at: i64| {
+            let mut run = Run::new("r".to_string(), status, Some(at));
+            run.started_at = Some(at);
+            run
+        };
+        let failed = run(RunStatus::Failed, 9);
+        let runs = vec![failed.clone(), run(RunStatus::Ok, 7), run(RunStatus::Ok, 5)];
+        let log = Log {
+            latest: Some(failed),
+            runs,
+            ..Log::default()
+        };
+        assert_eq!(through(&log), Some(7));
+        assert_eq!(through(&Log::default()), None);
     }
 
     #[test]

@@ -469,6 +469,71 @@ async fn schedules_that_wait_for_the_same_limit_start_one_after_the_other() {
     }
 }
 
+/// Nobody names a time, so each tries at a time of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn schedules_that_wait_without_a_time_start_one_after_the_other_too() {
+    let met = json!({ "session_id": "c", "turn_id": "t-0", "state": "off", "since_ms": now_ms() });
+    let world = with_limits(json!([met]));
+    let keeper = start(&world).await;
+    let (_, expression) = seconds(1).await;
+    let mut made = Vec::new();
+    for prompt in ["One", "Two", "Three"] {
+        let wanted = Wanted {
+            target: starts(json!({ "session_id": "c", "prompt": prompt })),
+            ..waking(&expression)
+        };
+        made.push((create(&keeper, wanted).await, json!(prompt)));
+    }
+    for (id, _) in &made {
+        passed(&keeper, id, 1).await;
+        assert!(!waiting(&keeper, id).unwrap().provider_named);
+    }
+    lifted(&world);
+    until("all are sent", || sent(&world) == 3).await;
+    // All came at the same time: then it goes by their ids.
+    made.sort_by(|(one, _), (two, _)| one.cmp(two));
+    let sends = world.calls_of(SEND);
+    let went: Vec<&Value> = sends.iter().map(|it| &it.payload["message"]).collect();
+    let prompts: Vec<&Value> = made.iter().map(|(_, prompt)| prompt).collect();
+    assert_eq!(went, prompts);
+    let started = |(id, _): &(String, Value)| {
+        let log = log(&keeper, id);
+        log.active[0].started_at.unwrap()
+    };
+    let started: Vec<i64> = made.iter().map(started).collect();
+    let apart = started.windows(2).all(|two| two[1] - two[0] >= 250);
+    assert!(apart, "{started:?}");
+    keeper.shutdown();
+}
+
+/// While the run it owed is in progress, the next wait keeps up with the limit.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wait_behind_the_run_it_owed_hears_of_a_new_time() {
+    let (back, later) = (in_an_hour(), in_an_hour() + 60_000);
+    let world = with_limits(used_up(back));
+    ends(&world, "working");
+    let keeper = start(&world).await;
+    let (_, expression) = seconds(9).await;
+    let queued = Wanted {
+        overlap: Some(Overlap::Queue),
+        ..waking(&expression)
+    };
+    let id = create(&keeper, queued).await;
+    passed(&keeper, &id, 1).await;
+    lifted(&world);
+    until("the run it owes is sent", || sent(&world) == 1).await;
+    says(&world, used_up(back));
+    until("the next ones wait", || waiting(&keeper, &id).is_some()).await;
+    says(&world, used_up(later));
+    until("the new time is known", || {
+        waiting(&keeper, &id).unwrap().until == Some(later)
+    })
+    .await;
+    let log = log(&keeper, &id);
+    assert_eq!((log.active.len(), sent(&world)), (1, 1));
+    keeper.shutdown();
+}
+
 /// The harness carries the run on, and the fires meanwhile make one more.
 #[tokio::test(flavor = "multi_thread")]
 async fn fires_behind_a_run_at_its_limit_are_owed_one_run() {
@@ -520,7 +585,7 @@ async fn a_deleted_schedule_waits_for_nothing() {
     let (keeper, id, _) = one_that_waits(&world, Wanted::default()).await;
     let entry = keeper.entry(&id).unwrap();
     keeper.delete(&id).await.ok().unwrap();
-    assert!(lock(&entry.waits).is_none(), "its clock is gone");
+    assert!(lock(&entry.waits).task.is_none(), "its clock is gone");
     lifted(&world);
     a_while().await;
     assert_eq!(sent(&world), 0);
