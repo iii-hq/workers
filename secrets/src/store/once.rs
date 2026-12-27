@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 
-use super::Store;
+use super::{State, Store};
 use crate::api::{OnceSetRequest, OnceSetResponse, OnceStatusResponse};
 use crate::error::SecretsError;
 use crate::fsutil;
@@ -73,6 +73,14 @@ async fn keep_erasing(store: Arc<Store>, mut next: Option<Duration>) {
     }
 }
 
+impl State {
+    /// Whether a one-use value still waits, so that its key must not be
+    /// replaced. In a file that can't be read they are lost either way.
+    pub(super) fn once_waits(&self) -> bool {
+        OnceFile::read(&self.paths.once_path()).is_ok_and(|file| file.waits(now_ms()))
+    }
+}
+
 impl Store {
     /// Erase the one-use values whose time ran out while the worker was off,
     /// before this returns, and every other one when its time is up.
@@ -96,7 +104,6 @@ impl Store {
         // folder have failed, and then the value has to be erased in time too.
         self.once_changed.notify_one();
         written?;
-        state.pin_key()?;
         Ok(saved)
     }
 
@@ -401,10 +408,12 @@ mod tests {
     async fn a_value_is_erased_in_time_also_when_its_save_failed_at_the_end() {
         use std::os::unix::fs::PermissionsExt;
         let fx = fixture();
-        let store = Arc::new(open_store(&fx));
         // The key and the vault are there, and no value waits.
-        let id = save(&store, ID).await;
-        store.once_take(&id, Some("ide"), None).await.unwrap();
+        let before = open_store(&fx);
+        let id = save(&before, ID).await;
+        before.once_take(&id, Some("ide"), None).await.unwrap();
+        // A store of its own, whose timer nothing has woken yet.
+        let store = Arc::new(open_store(&fx));
         store.erase_on_time().await;
         let mode = |bits| {
             let bits = std::fs::Permissions::from_mode(bits);
@@ -446,11 +455,16 @@ mod tests {
         assert_eq!(error.code, codes::KEY_UNAVAILABLE);
         assert!(error.message.contains("is missing"), "{error}");
         assert!(files_under(&home).is_empty(), "no other key was made");
+        assert!(store.state.lock().await.once_waits());
 
         std::fs::write(&key_file, key).unwrap();
         let store = open_store(&fx);
         let taken = store.once_take(&id, Some("ide"), None).await.unwrap();
         assert_eq!(taken.value.expose(), MARKER);
+        // Read, so nothing needs that key any more: losing it locks nobody out.
+        std::fs::remove_file(&key_file).unwrap();
+        save(&open_store(&fx), next).await;
+        assert_eq!(files_under(&home).len(), 1);
     }
 
     #[test]

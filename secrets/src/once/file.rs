@@ -91,6 +91,17 @@ impl OnceFile {
     /// parsed is an error for every call and never replaced: nothing tells
     /// which of its values were handed out.
     pub(crate) fn load(path: &Path) -> Result<Self, SecretsError> {
+        let file = Self::read(path)?;
+        if let Err(error) = fsutil::tighten(path, fsutil::FILE_MODE)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %path.display(), error = %error, "could not narrow the permissions of the one-use values");
+        }
+        Ok(file)
+    }
+
+    /// [`OnceFile::load`] without touching the file.
+    pub(crate) fn read(path: &Path) -> Result<Self, SecretsError> {
         let raw = match std::fs::read(path) {
             Ok(raw) => raw,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -129,10 +140,14 @@ impl OnceFile {
                 path.display()
             )));
         }
-        if let Err(error) = fsutil::tighten(path, fsutil::FILE_MODE) {
-            tracing::warn!(path = %path.display(), error = %error, "could not narrow the permissions of the one-use values");
-        }
         Ok(file)
+    }
+
+    /// Whether a value still waits for its reader.
+    pub(crate) fn waits(&self, now: i64) -> bool {
+        self.requests
+            .values()
+            .any(|request| request.holds_values() && !request.is_over(now))
     }
 
     /// Whether every id is well formed and there once: one that stood there

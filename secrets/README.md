@@ -289,14 +289,14 @@ resolves that reference, and the value is gone:
 The values and their `for` are sealed in `<data_dir>/once.json` with the
 vault's master key, each bound to its id. They have no hint and no
 fingerprint, are in no list, call no `secrets::on-changed`, and are never sent
-to a [worker backend](#worker-backends). The first one pins the master key in
-the vault's header, as a first secret does. If the file as a whole can't be read,
-every call that needs it fails with `VAULT_ERROR` and the file is left as it is;
-move it aside to start with an empty one. If a single value is damaged, only
-reading that one fails (`DECRYPT_FAILED` or `VAULT_ERROR`): leave the file, the
-others still work. The vault is not affected. Pointing
-`data_dir` elsewhere leaves the values in the old folder, as it does the
-vault: they are erased when the worker uses that folder again.
+to a [worker backend](#worker-backends). While one waits to be read, a missing
+key file is reported and no other one is made. If the file as a whole can't be
+read, every call that needs it fails with `VAULT_ERROR` and the file is left as
+it is; move it aside to start with an empty one. If a single value is damaged,
+only reading that one fails (`DECRYPT_FAILED` or `VAULT_ERROR`): leave the file,
+the others still work. The vault is not affected. Pointing `data_dir` elsewhere
+leaves the values in the old folder, as it does the vault: they are erased when
+the worker uses that folder again.
 
 ## Who may change a secret
 

@@ -170,18 +170,20 @@ impl State {
     /// the key file, which only ever happens for a vault that has never
     /// sealed a value. The first key used is pinned in the header: at once
     /// for a vault that already holds values, with the first record for one
-    /// that does not (see [`State::commit`]) or the first one-use value
-    /// ([`State::pin_key`]), so a write that fails first pins nothing.
+    /// that does not (see [`State::commit`]), so a write that fails first
+    /// pins nothing. A one-use value pins nothing either: it is gone within a
+    /// day. While one waits, no other key file is made.
     fn key(&mut self, env: &EnvKey, create: bool) -> Result<&MasterKey, SecretsError> {
         if self.key.is_none() {
             let vault = self.vault()?.clone();
+            let sealed = !vault.secrets.is_empty() || self.once_waits();
             let file = self.paths.key_path(&vault.vault_id);
             let loaded = keys::load_master_key(KeyRequest {
                 env,
                 file: file.as_deref(),
                 key_check: vault.key_check.as_deref(),
                 create: create && vault.secrets.is_empty(),
-                sealed: !vault.secrets.is_empty(),
+                sealed,
                 project_dir: self.paths.project_dir.as_deref(),
                 tighten: true,
             })?;
@@ -206,21 +208,6 @@ impl State {
             self.key = Some(loaded.key);
         }
         Ok(self.key.as_ref().expect("key loaded above"))
-    }
-
-    /// Pin the key in use for a value sealed with it outside the vault, as
-    /// [`State::commit`] does with the first record.
-    fn pin_key(&mut self) -> Result<(), SecretsError> {
-        let Some(check) = self.key.as_ref().map(MasterKey::key_check) else {
-            return Ok(());
-        };
-        let vault = self.vault()?;
-        if vault.key_check.is_some() {
-            return Ok(());
-        }
-        let mut next = vault.clone();
-        next.key_check = Some(check);
-        self.commit(next)
     }
 
     fn commit(&mut self, mut next: Vault) -> Result<(), SecretsError> {
@@ -1338,6 +1325,7 @@ impl Store {
                 !vault.secrets.is_empty(),
             )
         };
+        let sealed = sealed || state.once_waits();
         let file = state.paths.key_path(&vault_id);
         let outcome = if state.key.is_some() {
             Ok(())
