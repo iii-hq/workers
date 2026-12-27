@@ -51,6 +51,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **A permission card says what the agent wants to do.** Some agents ask with
+  the bare name of a tool. OpenCode 1's card said "bash" and Kiro's "Write
+  File". The card now adds the command, the file or the address from the
+  agent's own tool call: "bash: npm test".
 - **Each model says which options it has.** A row of
   `acp-<agent>::harness::models` has `option_descriptors`: the effort with
   every level the agent lists, `max` included, the agent's other options, and

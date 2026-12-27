@@ -1128,6 +1128,23 @@ async fn the_agent_withdrawing_a_question_withdraws_its_card() {
     assert_eq!(s.completed("s1", "t1").await["status"], "cancelled");
 }
 
+/// OpenCode 1 asks with the tool's name alone; the command is in its call.
+#[tokio::test]
+async fn a_card_with_a_bare_title_says_which_command_it_is_about() {
+    let call = json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "bash",
+        "kind": "execute", "status": "pending", "rawInput": {"command": "npm test"}});
+    let mut permission = permission(allow_reject());
+    permission["toolCall"]["title"] = json!("bash");
+    let script = json!({"prompts": [{"updates": [call], "permission": permission}]});
+    let s = boot(script, json!({}), fast_run()).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    carded(&s).await;
+    let opened = calls_to(&s, OPEN);
+    let question = &opened[0]["request"]["questions"][0]["question"];
+    assert_eq!(question, "bash: npm test");
+}
+
 #[tokio::test]
 async fn a_permission_after_a_question_takes_the_next_id() {
     let script = json!({"prompts": [{
