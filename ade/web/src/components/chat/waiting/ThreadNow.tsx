@@ -3,11 +3,14 @@ import {
   createContext,
   type ReactNode,
   use,
+  useCallback,
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
   useState,
 } from 'react'
+import { Pressable } from '@/components/ui/Pressable'
 import { cn } from '@/lib/utils'
 
 // Taken over from T3 Code (apps/web/src/components/chat/ThreadNow.tsx, MIT,
@@ -32,6 +35,8 @@ export interface ThreadNowItem {
   readonly icon: ReactNode
   readonly title: ReactNode
   readonly description?: ReactNode
+  /** A running clock, before the actions. It goes before the words are cut. */
+  readonly clock?: ReactNode
   readonly actions?: ReactNode
   readonly details?: ReactNode
   /** The title is read in full: it wraps, and the actions go under it where
@@ -43,6 +48,26 @@ export interface ThreadNowItem {
   readonly problem?: string
 }
 
+/** Whoever pressed it with the keyboard goes on in the chat when it goes, not at
+ *  the top of the page. */
+function useLeavesFocusInChat() {
+  const ref = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => {
+    const button = ref.current
+    return () => {
+      if (!button || document.activeElement !== button) return
+      const chat = button.closest<HTMLElement>('[tabindex="-1"]')
+      // Not when the chat itself goes, or something else took the focus.
+      queueMicrotask(() => {
+        if (chat?.isConnected && document.activeElement === document.body) {
+          chat.focus({ preventScroll: true })
+        }
+      })
+    }
+  }, [])
+  return ref
+}
+
 /** A word that is a button. It keeps the text's size and gets a finger-sized
  *  area on touch. Off, it keeps the focus: a button that is pressed goes off
  *  under the finger, and the keyboard must not lose its place. */
@@ -52,10 +77,13 @@ export function InlineButton({
   disabled = false,
   onClick,
   ...props
-}: ComponentProps<'button'> & { tone?: 'default' | 'muted' }) {
+}: Omit<ComponentProps<typeof Pressable>, 'ref'> & {
+  tone?: 'default' | 'muted'
+}) {
+  const ref = useLeavesFocusInChat()
   return (
-    <button
-      type="button"
+    <Pressable
+      ref={ref}
       data-slot="inline-button"
       aria-disabled={disabled || undefined}
       onClick={disabled ? undefined : onClick}
@@ -83,26 +111,34 @@ function ThreadNowLine({
   const panelId = useId()
   const lineRef = useRef<HTMLDivElement>(null)
   const textRef = useRef<HTMLSpanElement>(null)
+  const measuredRef = useRef<string | null>(null)
   // Only layout knows whether the text fits. An action that would only repeat
   // the text shows when it does not.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: new words can overflow without a resize
-  useLayoutEffect(() => {
+  const measure = useCallback(() => {
     const words = textRef.current
     if (!words) return
-    const measure = () =>
-      lineRef.current?.toggleAttribute(
-        'data-text-cut-off',
-        words.scrollWidth > words.clientWidth,
-      )
+    lineRef.current?.toggleAttribute(
+      'data-text-cut-off',
+      words.scrollWidth > words.clientWidth,
+    )
+  }, [])
+  // New words can overflow without a resize. The same ones aren't measured
+  // again: a running answer draws this with every piece of its text.
+  useLayoutEffect(() => {
+    const words = textRef.current?.textContent ?? null
+    if (words === measuredRef.current) return
+    measuredRef.current = words
     measure()
-    if (typeof ResizeObserver === 'undefined') return
+  })
+  useEffect(() => {
+    if (!textRef.current || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(measure)
-    observer.observe(words)
+    observer.observe(textRef.current)
     return () => observer.disconnect()
-  }, [item])
+  }, [measure])
   return (
     <DisclosureContext value={{ open, setOpen, panelId }}>
-      <div data-thread-now="">
+      <div data-thread-now="" className="@container/now">
         <div
           ref={lineRef}
           className="group/now flex min-w-0 items-baseline gap-1.5 text-ink-faint text-sm"
@@ -136,6 +172,14 @@ function ThreadNowLine({
                 </>
               ) : null}
             </span>
+            {/* It gives way first: with too little room the clock wraps to a
+                second line, which is cut off. */}
+            {item.clock ? (
+              <span className="flex h-[1lh] min-w-0 shrink-[9999] flex-wrap overflow-hidden">
+                <span aria-hidden>{'\u200b'}</span>
+                <span className="shrink-0">{item.clock}</span>
+              </span>
+            ) : null}
             {item.actions ? (
               <span className="flex shrink-0 items-baseline gap-2.5">
                 {item.actions}

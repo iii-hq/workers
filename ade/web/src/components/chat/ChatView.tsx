@@ -341,8 +341,8 @@ import {
 } from './use-queued-edits'
 import { VoiceSetupMic } from './VoiceSetupMic'
 import { WelcomeHandoff } from './WelcomeHandoff'
-import { limitLine } from './waiting/limit-line'
-import { ThreadNow } from './waiting/ThreadNow'
+import { useWaiting } from './waiting/use-waiting'
+import { WaitingRow, waitingSummary } from './waiting/WaitingRow'
 
 /**
  * Order the header's injected chips deterministically. The registry appends
@@ -1145,6 +1145,28 @@ export function ChatView({
     // the harness answers for its own items and tags their notices with it.
     transcript: conversation.parentId !== undefined,
   })
+  // One row at the end of the chat for all it waits for, in every harness.
+  const showsWaiting = chatCaps.waiting && !conversation.draft
+  const waiting = useWaiting({
+    conversationId: conversation.id,
+    enabled: showsWaiting,
+    waitingList: backend.waitingList,
+    onWaitingChanged: backend.onWaitingChanged,
+    stopWaiting: backend.stopWaiting,
+  })
+  const approvalsHere = useMemo(
+    () =>
+      new Set(
+        conversation.messages.flatMap((message) =>
+          message.role === 'function-call' &&
+          message.pendingApproval &&
+          message.sessionId
+            ? [message.sessionId]
+            : [],
+        ),
+      ),
+    [conversation.messages],
+  )
   // Driver-owned session status from session-manager (status-changed events);
   // covers reloads and turns observed from another tab. Local isStreaming
   // covers the gap before the first status event lands.
@@ -5070,14 +5092,27 @@ export function ChatView({
                         <MessageList
                           messages={shownMessages}
                           now={
-                            limitWait ? (
-                              <ThreadNow
+                            showsWaiting || limitWait ? (
+                              <WaitingRow
                                 key={conversation.id}
-                                attention={null}
-                                lines={[limitLine(limitWait, readOnly)]}
+                                conversationId={conversation.id}
+                                waiting={waiting}
+                                limit={limitWait}
+                                running={streamingIndicator}
+                                readOnly={readOnly}
+                                onOpenSession={
+                                  conversationsCtx?.openConversationInPanel
+                                }
+                                approvalsHere={approvalsHere}
+                                background={backgroundStore}
                               />
                             ) : undefined
                           }
+                          nowSummary={waitingSummary(
+                            waiting,
+                            conversation.id,
+                            streamingIndicator,
+                          )}
                           header={
                             side && shownMessages.length === 0
                               ? side.empty
@@ -5166,6 +5201,7 @@ export function ChatView({
                   chips and monitor cards open. */}
               <ConversationBackground
                 store={backgroundStore}
+                tray={!showsWaiting}
                 onShowInTranscript={showBackgroundCall}
               />
               <p className="text-sm text-ink-faint">
@@ -5185,7 +5221,9 @@ export function ChatView({
             ) : null}
             <div className="mx-auto max-w-190">
               {modelSwitchPanel}
-              {conversationsCtx ? (
+              {/* While a turn runs its sub-agents stay one click away; after
+                  it they stand in the row at the end. */}
+              {conversationsCtx && (!showsWaiting || streamingIndicator) ? (
                 <ActiveSubagentChips
                   className="mb-1 px-1"
                   conversations={conversationsCtx.conversations}
@@ -5196,6 +5234,7 @@ export function ChatView({
               ) : null}
               <ConversationBackground
                 store={backgroundStore}
+                tray={!showsWaiting}
                 onShowInTranscript={showBackgroundCall}
               />
               <ChecklistStatus key={conversation.id} lists={checklists} />

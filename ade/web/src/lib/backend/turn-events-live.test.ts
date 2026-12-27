@@ -10,6 +10,7 @@ import {
   startObserversChangedSubscription,
   startQueuedEventsSubscription,
   startTurnEventsSubscription,
+  startWaitingChangedSubscription,
 } from './turn-events-live'
 
 function fakeClient() {
@@ -157,6 +158,27 @@ describe('startQueuedEventsSubscription', () => {
     stop()
     expect(offHandler).toHaveBeenCalledTimes(1)
     expect(disposeObserver).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('startWaitingChangedSubscription', () => {
+  it('observes harness::on-waiting-changed for its session alone', () => {
+    const { client, observers, fire } = fakeClient()
+    const onChanged = vi.fn()
+    startWaitingChangedSubscription(client, 'sess-1', onChanged)
+    expect(observers).toEqual([
+      {
+        source: {
+          function_id: 'harness::on-waiting-changed',
+          filters: sessionFilter('sess-1'),
+        },
+        target: 'iii::console::waiting_changed::console-test',
+      },
+    ])
+    fire('iii::console::waiting_changed', { session_id: 'sess-2' })
+    expect(onChanged).not.toHaveBeenCalled()
+    fire('iii::console::waiting_changed', { session_id: 'sess-1' })
+    expect(onChanged).toHaveBeenCalledOnce()
   })
 })
 

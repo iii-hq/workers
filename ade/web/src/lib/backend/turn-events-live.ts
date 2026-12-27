@@ -31,6 +31,8 @@ const ON_TURN_COMPLETED_FN = 'harness::on-turn-completed'
 const ON_TURN_STARTED_FN = 'harness::on-turn-started'
 const ON_MESSAGE_QUEUED_FN = 'harness::on-message-queued'
 const ON_OBSERVERS_CHANGED_FN = 'harness::on-observers-changed'
+const WAITING_CHANGED_HANDLER = 'iii::console::waiting_changed'
+const ON_WAITING_CHANGED_FN = 'harness::on-waiting-changed'
 const ON_ASK_FN = 'harness::on-ask'
 const ON_ASK_SETTLED_FN = 'harness::on-ask-settled'
 const ASK_SETTLE_FN = 'harness::ask::settle'
@@ -150,6 +152,25 @@ export function startObserversChangedSubscription(
     client,
     OBSERVERS_CHANGED_HANDLER,
     ON_OBSERVERS_CHANGED_FN,
+    sessionId,
+    onChanged,
+  )
+}
+
+/**
+ * Observe `harness::on-waiting-changed` for one session: what the chat waits
+ * for may have changed. A doorbell — consumers refetch
+ * `harness::waiting::list`. Returns a cleanup.
+ */
+export function startWaitingChangedSubscription(
+  client: ClientSubset,
+  sessionId: string,
+  onChanged: () => void,
+): () => void {
+  return bind<ObserversChangedEvent>(
+    client,
+    WAITING_CHANGED_HANDLER,
+    ON_WAITING_CHANGED_FN,
     sessionId,
     onChanged,
   )
