@@ -1128,23 +1128,6 @@ async fn handle(
 
     validate_lifecycle(req.lifecycle.as_ref())?;
     validate_event_action(req.action.as_deref())?;
-    // The archive would pause it ([`crate::bindings::archive`]): say so instead.
-    let archived = req.target.is_none()
-        && crate::bindings::archive::read_archived(deps, session_id)
-            .await
-            .map_err(|error| match error {
-                HarnessError::Dependency(why) => HarnessError::Dependency(format!(
-                    "{why}, so no observer was created: try again in a moment"
-                )),
-                error => error,
-            })?;
-    if archived {
-        return Err(HarnessError::InvalidRequest(
-            "this conversation is archived, so no observer can notify it: unarchive it first, or \
-             name a `target` function to call instead"
-                .into(),
-        ));
-    }
     let once = effective_once(&req);
     // Idempotency is based on the caller's RELATIVE request (timer `in_ms`,
     // lifecycle `expires_in_ms`). Resolving first would mint a different
@@ -1185,6 +1168,25 @@ async fn handle(
     // An unqualified source can resolve outside its implicit namespace
     // (`default`, Compose's): the policy must allow it where it is observed.
     authorize_source(policy, host.namespace.as_deref(), &req.function_id)?;
+
+    // The archive would pause it ([`crate::bindings::archive`]): say so instead,
+    // but only to a caller who may observe the function at all.
+    let archived = req.target.is_none()
+        && crate::bindings::archive::read_archived(deps, session_id)
+            .await
+            .map_err(|error| match error {
+                HarnessError::Dependency(why) => HarnessError::Dependency(format!(
+                    "{why}, so no observer was created: try again in a moment"
+                )),
+                error => error,
+            })?;
+    if archived {
+        return Err(HarnessError::InvalidRequest(
+            "this conversation is archived, so no observer can notify it: unarchive it first, or \
+             name a `target` function to call instead"
+                .into(),
+        ));
+    }
 
     let topology = deps.topology.lock().await;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
