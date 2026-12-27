@@ -657,7 +657,7 @@ pub enum SessionEntry {
         /// The device and app a person wrote it on, as their client said
         /// ([`crate::sender::SentFrom`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        from: Option<SentFrom>,
+        from: Option<Box<SentFrom>>,
         message: Box<AgentMessage>,
     },
     /// Bookkeeping *about* the conversation that is not a message at

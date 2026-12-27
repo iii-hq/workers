@@ -146,7 +146,7 @@ pub struct MessageAddedEvent {
     pub sender: Option<crate::sender::MessageSender>,
     /// The device and app a person wrote it on, as on `session::messages`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub from: Option<crate::sender::SentFrom>,
+    pub from: Option<Box<crate::sender::SentFrom>>,
     pub timestamp: i64,
 }
 

@@ -38,7 +38,7 @@ pub struct AppendRequest {
     pub sender: Option<MessageSender>,
     /// The device and app a person wrote `message` on, as their client said.
     /// Stored as given. A `custom` entry has none.
-    pub from: Option<SentFrom>,
+    pub from: Option<Box<SentFrom>>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]

@@ -8,7 +8,8 @@ mod support;
 use std::time::{Duration, Instant};
 
 use acp_client::history::{
-    FRAMING, History, Loaded, MAX_UPDATE_BYTES, Replay, SAID_ALOUD, batches, from_replay, strip_iii,
+    FRAMING, History, Loaded, MAX_UPDATE_BYTES, Replay, SAID_ALOUD, SENT_FROM, batches,
+    from_replay, strip_iii,
 };
 use acp_client::turn::{
     NOTE_HEAD, NOTE_TAIL, NOTE_TAIL_BEFORE_CONTEXT, iii_cli_note, iii_cli_note_before_context,

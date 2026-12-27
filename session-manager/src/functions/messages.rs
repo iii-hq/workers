@@ -106,7 +106,7 @@ pub struct MessageItem {
     /// said: `{ device?: { name?, form? }, system?, app? }`. A claim, never a
     /// proof, and somebody's own text.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub from: Option<crate::sender::SentFrom>,
+    pub from: Option<Box<crate::sender::SentFrom>>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]

@@ -442,6 +442,57 @@
         ],
         "type": "object"
       },
+      "SentFrom": {
+        "additionalProperties": true,
+        "description": "The device and app a person wrote a message on, as their client said. Kept as written; whoever shows it or tells a model of it bounds it.",
+        "properties": {
+          "app": {
+            "description": "The app it was written in: `iii in Chrome`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "device": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SentFromDevice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "system": {
+            "description": "Its operating system: `macOS`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "SentFromDevice": {
+        "additionalProperties": true,
+        "properties": {
+          "form": {
+            "description": "`computer`, `phone`, `tablet` or the client's own word.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "What the person calls it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "StopReason": {
         "description": "Why an assistant message stopped generating.",
         "enum": [
@@ -521,6 +572,17 @@
       },
       "entry_id": {
         "type": "string"
+      },
+      "from": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/SentFrom"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The device and app a person wrote it on, as on `session::messages`."
       },
       "message": {
         "anyOf": [
@@ -1023,6 +1085,57 @@
         ],
         "type": "object"
       },
+      "SentFrom": {
+        "additionalProperties": true,
+        "description": "The device and app a person wrote a message on, as their client said. Kept as written; whoever shows it or tells a model of it bounds it.",
+        "properties": {
+          "app": {
+            "description": "The app it was written in: `iii in Chrome`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "device": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SentFromDevice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "system": {
+            "description": "Its operating system: `macOS`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "SentFromDevice": {
+        "additionalProperties": true,
+        "properties": {
+          "form": {
+            "description": "`computer`, `phone`, `tablet` or the client's own word.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "What the person calls it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "StopReason": {
         "description": "Why an assistant message stopped generating.",
         "enum": [
@@ -1102,6 +1215,17 @@
       },
       "entry_id": {
         "type": "string"
+      },
+      "from": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/SentFrom"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The device and app a person wrote it on, as on `session::messages`."
       },
       "message": {
         "anyOf": [
