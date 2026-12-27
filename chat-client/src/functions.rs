@@ -448,11 +448,17 @@ fn persons_own(id: &str) -> bool {
         || matches!(name, "person::verify" | "person::trust")
 }
 
-/// Whether an agent's turn made this call: the harness says so in the call's baggage.
+/// Whether an agent's turn is behind this call: the harness says so in the call's baggage, which goes along through
+/// other workers, and in the metadata of the calls it makes itself.
 fn by_agent() -> bool {
-    iii_sdk::current_invocation()
-        .and_then(|call| call.baggage)
-        .is_some_and(|baggage| from_a_session(&baggage))
+    iii_sdk::current_invocation().is_some_and(|call| {
+        call.baggage.is_some_and(|baggage| from_a_session(&baggage))
+            || call.metadata.is_some_and(|m| from_the_harness(&m))
+    })
+}
+
+fn from_the_harness(metadata: &Value) -> bool {
+    !metadata["__harness_session"].is_null()
 }
 
 fn from_a_session(baggage: &str) -> bool {
@@ -1418,5 +1424,8 @@ mod tests {
         assert!(from_a_session("a=b, iii.session.id=s_1;x=y"));
         assert!(!from_a_session("iii.session.id="));
         assert!(!from_a_session("iii.message.id=m"));
+        assert!(from_the_harness(&json!({ "__harness_session": "s_1" })));
+        assert!(!from_the_harness(&json!({ "other": 1 })));
+        assert!(!from_the_harness(&json!("text")));
     }
 }
