@@ -131,9 +131,7 @@ async fn a_worker_is_asked_and_answers_as_the_shared_cases_say() {
         fixture.turn_ends("s").await;
         let request = &file["asked"][0]["request"];
         assert_eq!(&fixture.calls_of(GITHUB)[0], request, "{name}");
-        let metadata = fixture.metadata("s");
-        let linked = metadata.get(LINKED_ITEMS_KEY).and_then(Value::as_array);
-        let linked = linked.cloned().unwrap_or_default();
+        let linked: Vec<Value> = fixture.items().iter().map(|item| json!(item)).collect();
         let mut faults = Vec::new();
         taken(
             case.get("response").unwrap_or(&json!({ "items": [] })),
@@ -193,10 +191,13 @@ async fn the_pull_requests_of_the_branch_are_linked_to_the_chat() {
     assert_eq!(fixture.calls_of(GITHUB), [request]);
     let branch = |key: &str| (key.to_string(), LinkSource::Branch);
     assert_eq!(fixture.linked(), [branch("1"), branch("2")]);
-    let first = &fixture.metadata("s")[LINKED_ITEMS_KEY][0];
+    let first = &json!(fixture.items())[0];
     assert_eq!(first["title"], "Pull request 1");
     assert_eq!(first["checks"]["failed"], 1);
     assert_eq!(first["stack"]["size"], 2);
+    // How it stands is in the record alone.
+    let metadata = fixture.metadata("s").to_string();
+    assert!(!metadata.contains("Pull request 1"), "{metadata}");
     // Both writes are quiet, and the next turn's end has nothing to write and
     // asks nobody again so soon.
     let patches = fixture.patches.lock().unwrap().clone();
@@ -389,9 +390,10 @@ async fn the_branch_is_kept_until_git_says_another_or_none() {
     // The chat moved to another folder while git was asked.
     fixture.says(on("fix/sign"));
     fixture.says([(REMOTES, printed(""))]);
-    fixture.readers.lock().unwrap().meanwhile = Some(Box::new(|sessions: &mut Sessions| {
-        sessions.get_mut("s").unwrap()["metadata"]["fs_scope"]["root"] = json!("/work/sign");
-    }));
+    fixture.readers.lock().unwrap().meanwhile =
+        Some(Box::new(|sessions: &mut Sessions, _: &mut Sessions| {
+            sessions.get_mut("s").unwrap()["metadata"]["fs_scope"]["root"] = json!("/work/sign");
+        }));
     let written = |fixture: &Fixture| fixture.patches.lock().unwrap().len();
     let before = written(&fixture);
     renew(&fixture.deps, "s").await.unwrap();

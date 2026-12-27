@@ -2,6 +2,7 @@
 //! in-memory session store. No live engine.
 
 use super::*;
+use crate::linked_items::standing::{ON_CHANGED_ID, Row, SCOPE};
 use futures_util::{SinkExt, StreamExt};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -11,6 +12,7 @@ mod branching;
 mod creating;
 mod refreshing;
 mod seeing;
+mod standing;
 
 // ── addresses ──
 
@@ -246,8 +248,9 @@ fn linking_again_updates_what_was_read_and_keeps_the_rest() {
         name: None,
     });
     links.link(vec![again]).unwrap();
-    let [item] = links.items.as_slice() else {
-        panic!("one item: {:?}", links.items)
+    let whole = links.whole();
+    let [item] = whole.as_slice() else {
+        panic!("one item: {whole:?}")
     };
     assert_eq!(item.title.as_deref(), Some("Fix the till"));
     assert_eq!(item.stack, stack("shop-7", 2, Some(1)));
@@ -383,7 +386,7 @@ fn an_entry_this_version_cannot_read_is_not_shown_and_not_lost() {
 
 type Sessions = BTreeMap<String, Value>;
 type Store = Arc<Mutex<Sessions>>;
-type Meanwhile = Box<dyn FnOnce(&mut Sessions) + Send>;
+type Meanwhile = Box<dyn FnOnce(&mut Sessions, &mut Sessions) + Send>;
 
 /// What stands in for the workers that read items.
 #[derive(Default)]
@@ -392,7 +395,7 @@ struct Readers {
     replies: BTreeMap<String, Reply>,
     /// Each call's function and request, in order.
     calls: Vec<(String, Value)>,
-    /// Happens to the sessions while the next call is out.
+    /// Happens to the sessions and the records while the next call is out.
     meanwhile: Option<Meanwhile>,
     /// The turn on record of each session.
     turns: Sessions,
@@ -400,6 +403,11 @@ struct Readers {
     page: usize,
     /// The session worker is one without `session::patch-meta`.
     old_sessions: bool,
+    /// The scopes the harness claimed: the state worker serves one through
+    /// the harness's own accessors then, and through nothing else.
+    claimed: Vec<Value>,
+    /// The state worker stores nothing.
+    full: bool,
     /// How often a turn was read.
     turns_read: usize,
     /// What the approval gate was asked. Its answer is one of `replies`.
@@ -415,7 +423,14 @@ enum Reply {
 struct Fixture {
     deps: Deps,
     sessions: Store,
+    /// The harness's own record of each chat.
+    rows: Store,
+    /// Each write to the metadata.
     patches: Arc<Mutex<Vec<Value>>>,
+    /// Each write to a record.
+    recorded: Arc<Mutex<Vec<Value>>>,
+    /// What `harness::links::on-changed` said.
+    events: Arc<Mutex<Vec<Value>>>,
     readers: Arc<Mutex<Readers>>,
     server: tokio::task::JoinHandle<()>,
 }
@@ -430,6 +445,38 @@ impl Drop for Fixture {
 impl Fixture {
     fn metadata(&self, session: &str) -> Value {
         self.sessions.lock().unwrap()[session]["metadata"].clone()
+    }
+
+    fn row(&self, session: &str) -> Value {
+        let rows = self.rows.lock().unwrap();
+        rows.get(session).cloned().unwrap_or_default()
+    }
+
+    /// The links of a session, as they are stored.
+    fn links(&self, session: &str) -> Links {
+        let kept = Row::read(self.row(session)).standings();
+        Links::read(self.metadata(session).as_object().unwrap()).with_record(kept)
+    }
+
+    /// What `harness::links::on-changed` said until now.
+    async fn told(&self) -> Vec<Value> {
+        // Nobody answers an event: a call after it has one.
+        self.deps.session().await.exists("s").await.unwrap();
+        self.events.lock().unwrap().clone()
+    }
+
+    /// Give `session` these links: what names them, and how they stand.
+    fn give(&self, session: &str, items: &[LinkedItem]) {
+        let mut named = items.to_vec();
+        let mut row = json!({ "session_id": session, "items": {} });
+        for item in &mut named {
+            if item.is_read() {
+                row["items"][&item.id] = json!(item.take_standing(true, 1));
+            }
+        }
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.get_mut(session).unwrap()["metadata"][LINKED_ITEMS_KEY] = json!(named);
+        self.rows.lock().unwrap().insert(session.into(), row);
     }
 
     async fn link(&self, session: &str, urls: &[&str], source: LinkSource) -> LinkResponse {
@@ -466,27 +513,46 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
             })
             .collect(),
     ));
+    let rows = Store::default();
     let patches = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let events = Arc::new(Mutex::new(Vec::new()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
     let (shared, written) = (store.clone(), patches.clone());
+    let (own, stored, told) = (rows.clone(), recorded.clone(), events.clone());
     let readers = Arc::new(Mutex::new(Readers::default()));
     let asked = readers.clone();
     let server = tokio::spawn(async move {
         let (tcp, _) = listener.accept().await.unwrap();
         let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let hello = json!({ "type": "workerregistered", "worker_id": "w",
+            "features": ["observe.v2"] });
+        let hello = socket.send(Message::Text(hello.to_string().into())).await;
+        hello.unwrap();
         while let Some(Ok(frame)) = socket.next().await {
             let Ok(msg) = serde_json::from_str::<Value>(frame.to_text().unwrap_or("")) else {
                 continue;
             };
+            if msg["type"] == "registerfunction" && msg["id"] == ON_CHANGED_ID {
+                let observed = json!({ "type": "functionregistered", "id": ON_CHANGED_ID,
+                    "revision": 1, "observers": [{ "id": "o", "target": "test::console" }] });
+                let sent = socket.send(Message::Text(observed.to_string().into()));
+                sent.await.unwrap();
+            }
+            let data = &msg["data"];
+            if msg["type"] == "invokefunction" && msg["function_id"] == ON_CHANGED_ID {
+                told.lock().unwrap().push(data.clone());
+            }
             if msg["type"] != "invokefunction" || msg["invocation_id"].is_null() {
                 continue;
             }
-            let data = &msg["data"];
             let id = data["session_id"].as_str().unwrap_or_default();
             let mut failed = None;
             let result = {
                 let mut store = shared.lock().unwrap();
+                let mut rows = own.lock().unwrap();
+                let key = data["key"].as_str().unwrap_or_default();
                 match msg["function_id"].as_str().unwrap() {
                     "session::get" => store
                         .get(id)
@@ -529,6 +595,57 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
                         json!({ "meta": session })
                     }
                     "harness::link" => json!({ "seen": data }),
+                    "state::claim-namespace" => {
+                        let scopes = data["scopes"].as_array().unwrap();
+                        asked.lock().unwrap().claimed.clone_from(scopes);
+                        json!({ "claimed": true })
+                    }
+                    accessor
+                        if data["scope"] == SCOPE
+                            && accessor.contains("state::")
+                            && accessor.starts_with("harness::")
+                                != asked.lock().unwrap().claimed.contains(&data["scope"]) =>
+                    {
+                        let own = accessor.starts_with("harness::");
+                        failed = Some(if own {
+                            "INVALID_SCOPE"
+                        } else {
+                            "RESERVED_SCOPE"
+                        });
+                        Value::Null
+                    }
+                    "state::set" if data["scope"] == SCOPE => {
+                        rows.insert(key.into(), data["value"].clone());
+                        json!({})
+                    }
+                    "state::get" if data["scope"] == SCOPE => {
+                        rows.get(key).cloned().unwrap_or_default()
+                    }
+                    "state::list" if data["scope"] == SCOPE => {
+                        json!(rows.values().collect::<Vec<_>>())
+                    }
+                    "harness::state::get" if data["scope"] == SCOPE => {
+                        rows.get(key).cloned().unwrap_or_default()
+                    }
+                    "harness::state::list" if data["scope"] == SCOPE => {
+                        json!(rows.values().collect::<Vec<_>>())
+                    }
+                    "harness::state::compare-and-set"
+                        if data["scope"] == SCOPE && asked.lock().unwrap().full =>
+                    {
+                        failed = Some("FLUSH_ERROR");
+                        Value::Null
+                    }
+                    "harness::state::compare-and-set" if data["scope"] == SCOPE => {
+                        assert_eq!(data.get("expected"), rows.get(key), "compared");
+                        stored.lock().unwrap().push(data.clone());
+                        if data["value"].is_null() {
+                            rows.remove(key);
+                        } else {
+                            rows.insert(key.into(), data["value"].clone());
+                        }
+                        json!({ "swapped": true })
+                    }
                     "state::get" if data["scope"] == crate::state::TURN_SCOPE => {
                         let mut readers = asked.lock().unwrap();
                         readers.turns_read += 1;
@@ -550,7 +667,7 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
                             readers.calls.push((reader.clone(), data.clone()));
                         }
                         if let Some(meanwhile) = readers.meanwhile.take() {
-                            meanwhile(&mut store);
+                            meanwhile(&mut store, &mut rows);
                         }
                         match readers.replies.get(&reader) {
                             Some(Reply::Answer(answer)) => answer.clone(),
@@ -591,10 +708,16 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
         crate::events::TurnEvents::register(&iii),
         crate::hooks::HookRegistry::register(&iii),
     );
+    while !iii.is_observed(ON_CHANGED_ID) {
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
     Fixture {
         deps,
         sessions: store,
+        rows,
         patches,
+        recorded,
+        events,
         readers,
         server,
     }

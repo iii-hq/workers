@@ -78,6 +78,10 @@ fn ask_relay_needs_you_and_accounts_event_schemas_match_goldens() {
             harness::accounts_facade::ON_CHANGED_ID,
             harness::surface::schema_value::<harness::accounts_facade::wire::ChangedEvent>(),
         ),
+        (
+            harness::linked_items::standing::ON_CHANGED_ID,
+            harness::surface::schema_value::<harness::linked_items::standing::LinksChangedEvent>(),
+        ),
     ] {
         let actual = serde_json::json!({
             "function_id": function_id,
@@ -113,6 +117,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::unlink",
             "harness::links",
             "harness::linked-chats",
+            "harness::links::standing",
             "harness::observe",
             "harness::unobserve",
             "harness::turn",

@@ -5,7 +5,8 @@
 //! by its key alone, which asks the reader once. The turn's last generation is
 //! held until then, so the turn's end asks a second time. A worker is asked about
 //! a chat once at a time, so with the second call the first answer is stored:
-//! `harness::links` has its title, state, checks and stack.
+//! `harness::links` has its title, state, checks and stack. The session's
+//! metadata only names the item, in every event of it.
 
 use serde_json::{Value, json};
 
@@ -13,6 +14,7 @@ use super::ScenarioDriver;
 use super::dsl::{
     ControlledFunction, Generation, Message, Model, Request, Response, Scenario, Send,
 };
+use crate::evidence_data::RunEvidence;
 use crate::fixtures::{GATE_ACTION, ScenarioFixture};
 
 const ID: &str = "INT-061";
@@ -102,10 +104,36 @@ pub(super) fn scenario() -> ScenarioFixture {
                 "the reader is asked for the item by what names it: {asked}"
             );
         }
+        metadata_only_names(run, &[&id])?;
         run.expect_assistant_texts([REPLY])?;
         run.expect_no_duplicate_messages()
     })
     .build()
+}
+
+/// Whether the session's metadata had these linked items, and never how one
+/// stands.
+pub(super) fn metadata_only_names(run: &RunEvidence, ids: &[&str]) -> anyhow::Result<()> {
+    let mut linked = Vec::new();
+    for event in &run.meta_updates {
+        let items = event["metadata"]["linked_items"].as_array();
+        for item in items.into_iter().flatten() {
+            for field in ["title", "state", "checks", "stack"] {
+                anyhow::ensure!(
+                    item.get(field).is_none(),
+                    "the metadata only names an item, and this has `{field}`: {item}"
+                );
+            }
+            linked.extend(item["id"].as_str());
+        }
+    }
+    for id in ids {
+        anyhow::ensure!(
+            linked.contains(id),
+            "the metadata has {id} among the linked items: {linked:?}"
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]
