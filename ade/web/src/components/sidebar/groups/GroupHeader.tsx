@@ -41,7 +41,7 @@ import { baseName } from '@/lib/conversation-groups'
 import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
 import { ArrangeMenuItems } from '../ArrangeMenu'
-import { dragProps } from '../ConversationGroupHeader'
+import { dragProps, HeadingStatus } from '../ConversationGroupHeader'
 import type { ReorderHandlers } from '../ConversationSidebar'
 import { SnoozeMenuEntry } from '../RowSnooze'
 import { GroupMark } from './GroupMark'
@@ -141,9 +141,12 @@ export function GroupHeader({
           {name}
         </span>
         {collapsed && status ? (
-          <span className="shrink-0 text-xs">{status}</span>
+          <HeadingStatus>{status}</HeadingStatus>
         ) : (
-          <span className="shrink-0 text-xs text-ink-faint tabular-nums">
+          <span
+            data-heading-end=""
+            className="shrink-0 text-xs text-ink-faint tabular-nums"
+          >
             {count}
           </span>
         )}

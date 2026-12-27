@@ -108,6 +108,25 @@ describe('a folded heading', () => {
     expect(day?.querySelector('.sr-only')).toBeNull()
   })
 
+  it('says the word in the project’s card', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    fold('chat-project:acme')
+    const box = document.createElement('div')
+    document.body.append(box)
+    const root = createRoot(box)
+    act(() => root.render(list([chat('a', { needsYou: 'approval' })])))
+    const heading = box.querySelector<HTMLElement>('[data-chat-project] button')
+    await act(async () => {
+      heading?.focus()
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    const status = document.querySelector('[data-folder-card-status]')
+    expect(status?.textContent).toBe('Approval')
+    expect(status?.querySelector('.sr-only')).toBeNull()
+    act(() => root.unmount())
+    box.remove()
+  })
+
   it('knows of a sub-agent that is not loaded', () => {
     fold('chat-project:acme')
     const [first, ...others] = three

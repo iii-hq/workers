@@ -59,9 +59,10 @@
 ### Added
 
 - **A folded project says when a chat inside needs you.** Its heading shows the most urgent status
-  of its chats with the symbol their rows use, and its word on hover: a question, an approval, a
-  limit, a failure, work. So do folded folders, days and harnesses, and "N more" for the chats it
-  hides. An archived project says it when a chat in it waits for you.
+  of its chats with the symbol their rows use, and its card on hover the word: a question, an
+  approval, a limit, a failure, work. So do folded folders, days and harnesses, and "N more" for the
+  chats it hides. An archived project says it when a chat in it waits for you. A heading's name has
+  the whole line now: its buttons take their room only under the pointer.
 - **Snooze a chat.** The clock on its row, its menu or the command palette puts it aside for an hour,
   until this evening, tomorrow, next week, a time of your own, or until you wake it. It stands under
   "Snoozed" at the end of the list, folded, the first to wake on top, and comes back to its place by

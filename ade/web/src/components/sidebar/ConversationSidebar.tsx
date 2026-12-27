@@ -1561,8 +1561,7 @@ export function ConversationSidebar({
           !group.shelf &&
           group.key !== ARCHIVED_GROUP_KEY &&
           (!group.archived || someNeedPerson(group.roots, seenFailures))
-            ? // Beside a name and buttons there is room for the symbol.
-              statusOf(group.roots, item.project || harness !== undefined)
+            ? (iconOnly) => statusOf(group.roots, iconOnly)
             : undefined
         }
         reorder={reorder}

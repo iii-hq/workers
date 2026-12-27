@@ -217,28 +217,47 @@
   }
 }
 
-/* The plus shows with the pointer on the project; touch keeps it visible. */
-@media (hover: hover) and (pointer: fine) {
-  .conversation-project-header [data-project-new] {
-    opacity: 0;
-  }
-
-  .conversation-project-header:hover [data-project-new],
-  .conversation-project-header:focus-within [data-project-new] {
-    opacity: 1;
-  }
+/* Under one another with the corners of the chats' rows. */
+.conversation-project-more [data-heading-end] {
+  padding-right: 4px;
 }
 
-/* A chat project's ⋯ shows with the pointer on it, like the plus; touch and
-   an open menu keep it visible. */
+/* A heading's plus and ⋯ keep no room while nobody points at it: the name has
+   the whole line, and what ends it (a status, a group's count) the corner. With
+   the pointer on it, or the keyboard on one of them, they take that corner, as
+   on a chat's row. They stay in Tab's way; touch shows both. */
 @media (hover: hover) and (pointer: fine) {
-  .conversation-project-header [data-project-menu]:not([data-menu-open]) {
+  .conversation-project-header [data-heading-end] {
+    padding-right: 6px;
+  }
+
+  .conversation-project-header :is([data-project-new], [data-project-menu]) {
+    position: absolute;
+    right: 4px;
     opacity: 0;
   }
 
-  .conversation-project-header:hover [data-project-menu],
-  .conversation-project-header:focus-within [data-project-menu] {
-    opacity: 1;
+  .conversation-project-header:is(
+    :hover,
+    :has(
+      :is([data-project-new], [data-project-menu]):is(
+          :focus-visible,
+          [data-menu-open],
+          [aria-expanded="true"]
+        )
+    )
+  ) {
+    :is([data-project-new], [data-project-menu]) {
+      position: relative;
+      right: 0;
+      opacity: 1;
+    }
+
+    [data-heading-end] {
+      position: absolute;
+      right: 0;
+      opacity: 0;
+    }
   }
 }
 
