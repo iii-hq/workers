@@ -278,7 +278,7 @@ const FarSmall = (props: {
       <Column weight={1} align="center" justify="spaceBetween">
         {props.ring(Math.min(108, props.h - 20))}
         <Text testTag="how" role="small" tone={props.health.tone} maxLines={1}>
-          {shortly(props.health.text)}
+          {shortly(props.health)}
         </Text>
       </Column>
     }
@@ -289,7 +289,7 @@ const FarSmall = (props: {
         <Text role="strong">{String(props.counts.done)}</Text>
         <Text role="small" tone="muted">{`of ${props.counts.total}`}</Text>
         <Text testTag="how" role="small" tone={props.health.tone} maxLines={2}>
-          {shortly(props.health.text)}
+          {shortly(props.health)}
         </Text>
       </Column>
     </Row>

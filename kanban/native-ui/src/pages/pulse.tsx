@@ -30,6 +30,7 @@ import { dateOf, WEEKDAYS, weekdayOf } from '../days'
 import { plural, sameIds, yields } from '../format'
 import type { Need, Overview, ProjectRow, Recent } from '../overview'
 import {
+  HEAD_BUTTON,
   How,
   hueIn,
   Loading,
@@ -54,7 +55,7 @@ import {
   projectHealth,
   weekWords,
 } from '../progress'
-import { asksFirst, older, overview, projectRow, subject, when } from '../pulse'
+import { asksFirst, failed, older, overview, projectRow, subject, when } from '../pulse'
 import { filters } from '../state'
 import { Ago, Blank, EDGE, First, isRoomy, isWide, Later, room } from '../ui'
 import { ProjectPulse } from './project'
@@ -62,7 +63,14 @@ import { ProjectPulse } from './project'
 /** What the view stands on: the answer, or why there is none. */
 export function WithOverview(props: { every: JSX.Element; one: JSX.Element }) {
   return (
-    <Choose fallback={<Loading />}>
+    <Choose
+      fallback={
+        // It said why there is nothing, over this.
+        <Show when={!failed()}>
+          <Loading />
+        </Show>
+      }
+    >
       <Match when={older()}>
         <Blank
           tag="older-worker"
@@ -327,16 +335,18 @@ export function WorkingNow(props: { project?: boolean }) {
   const [all, setAll] = createSignal(false)
   const count = () => o().working.length + o().left_out.working
   const shown = () => o().working.slice(0, all() ? undefined : WORKERS)
+  const more = () => o().working.length > WORKERS
   return (
-    <Card testTag="work" gap={8}>
+    <Card testTag="work" gap={more() ? 1 : 8} padding={more() ? [7, 14, 14, 14] : undefined}>
       <Title
         note={count() || undefined}
         end={
-          <Show when={o().working.length > WORKERS}>
+          <Show when={more()}>
             <Text
               testTag="work-all"
               role="small"
               tone="secondary"
+              padding={[7, 0]}
               onPress={() => setAll(!all())}
               a11yLabel={all() ? 'Show less' : `Show all ${count()}`}
             >
@@ -480,16 +490,17 @@ export function JustNow(props: { plain?: boolean }) {
   const [all, setAll] = createSignal(false)
   const o = () => overview() as Overview
   const news = () => o().recent.slice(0, all() ? undefined : NEWS)
+  const more = () => o().recent.length > NEWS
   return (
-    <Card testTag="news" gap={12}>
+    <Card testTag="news" gap={more() ? 8 : 12} padding={more() ? HEAD_BUTTON : undefined}>
       <Title
         end={
-          <Show when={o().recent.length > NEWS}>
+          <Show when={more()}>
             <IconButton
               testTag="news-all"
               icon={all() ? 'chevron-up' : 'chevron-down'}
               label={all() ? 'Show less' : 'Show more of what happened'}
-              size={24}
+              size={32}
               tone="muted"
               onPress={() => setAll(!all())}
             />
@@ -498,16 +509,18 @@ export function JustNow(props: { plain?: boolean }) {
       >
         Just now
       </Title>
-      <For
-        each={news()}
-        fallback={
-          <Text role="small" tone="muted">
-            Nothing happened yet.
-          </Text>
-        }
-      >
-        {(n) => <NewsRow news={n} plain={props.plain} />}
-      </For>
+      <Column gap={4} padding={[0, more() ? 4 : 0, 0, 0]}>
+        <For
+          each={news()}
+          fallback={
+            <Text role="small" tone="muted">
+              Nothing happened yet.
+            </Text>
+          }
+        >
+          {(n) => <NewsRow news={n} plain={props.plain} />}
+        </For>
+      </Column>
     </Card>
   )
 }
@@ -520,7 +533,14 @@ function NewsRow(props: { news: Recent; plain?: boolean }) {
     else if (project_id) showProject(project_id)
   }
   const title = (weight?: number) => (
-    <Text role="small" tone="default" weight={weight} maxLines={1} onPress={open}>
+    <Text
+      role="small"
+      tone="default"
+      weight={weight}
+      maxLines={1}
+      padding={weight ? [4, 0] : [4, 0, 0, 0]}
+      onPress={open}
+    >
       {n().ticket?.title ?? n().milestone?.name ?? ''}
     </Text>
   )
@@ -536,7 +556,7 @@ function NewsRow(props: { news: Recent; plain?: boolean }) {
         fallback={
           <Column gap={0} weight={1}>
             {title()}
-            <Text role="small" tone="muted" maxLines={1}>
+            <Text role="small" tone="muted" maxLines={1} padding={[0, 0, 4, 0]} onPress={open}>
               {didWords(n(), who(), true)}
             </Text>
           </Column>

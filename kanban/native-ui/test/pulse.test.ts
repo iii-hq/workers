@@ -5,7 +5,18 @@
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { HostError } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
-import { callsOf, onTop, type Payload, type Started, sample, sentenceOf, shown, start, topCard } from './fake'
+import {
+  callsOf,
+  onTop,
+  type Payload,
+  type Started,
+  sample,
+  sentenceOf,
+  shown,
+  start,
+  topCard,
+  unanswered,
+} from './fake'
 import { programme } from './world'
 
 const WIDE = { windowClass: 'wide', width: 1320, platform: 'macos' } as const
@@ -220,6 +231,52 @@ describe('pulse of one project', () => {
     expect(callsOf(host, 'project::agents').filter((p) => !p.dry_run)).toHaveLength(1)
   })
 
+  it('the rules that change are the ones the person read: changed meanwhile, nothing is written', async () => {
+    const { host, fake, answers } = await open({ storage: ONE })
+    await host.step('say', 'agents', 1)
+    await host.tick(300)
+    // Another person gave one more to the first rule.
+    fake.rules.webhooks[0].max += 1
+    answers.confirms.push(true)
+    await press(host, 'let-agents')
+    expect(callsOf(host, 'project::agents').filter((p) => !p.dry_run)).toEqual([])
+    expect(host.toasts.at(-1)?.text).toBe(
+      'The rules changed while you were reading them. Nothing was changed: look again',
+    )
+    // The next time it says them as they are.
+    answers.confirms.push(true)
+    await press(host, 'let-agents')
+    expect(host.dialogs.at(-1)).toMatchObject({ message: expect.stringContaining('Backend Engineer: 4.') })
+    expect(callsOf(host, 'project::agents').filter((p) => !p.dry_run)).toHaveLength(1)
+  })
+
+  it('a change of the agents nobody answered for is looked at before it is called a failure', async () => {
+    const { host, fake, answers } = await open({ storage: ONE })
+    /** The next write: made, or not, and nobody says so. */
+    const doubt = (made: boolean) => {
+      fake.overrides['project::agents'] = (p) => {
+        delete fake.overrides['project::agents']
+        const answer = p.dry_run || made ? fake.answer('kanban::project::agents', p) : null
+        if (p.dry_run) doubt(made)
+        else throw unanswered()
+        return answer
+      }
+    }
+    await host.step('say', 'agents', 1)
+    await host.tick(300)
+    doubt(false)
+    answers.confirms.push(true)
+    await press(host, 'let-agents')
+    expect(host.toasts.at(-1)?.text).toBe("It still has 4 agents. The engine didn't answer in time")
+    // The number that was tried is still there to be tried again.
+    expect(host.prop('let-agents', 'text')).toBe('Let 5 agents work at once')
+    doubt(true)
+    answers.confirms.push(true)
+    await press(host, 'let-agents')
+    expect(host.toasts.at(-1)).toMatchObject({ text: 'Webhooks v2: 5 agents at once', kind: 'success' })
+    expect(host.findAll('let-agents')).toHaveLength(0)
+  })
+
   it('a number the rules can’t have says why', async () => {
     const { host, fake } = await open({ storage: ONE })
     fake.overrides['project::agents'] = () => {
@@ -255,6 +312,30 @@ describe('pulse of one project', () => {
   })
 })
 
+describe('what a finger can reach', () => {
+  it('no sign is smaller than 32, and on the narrowest phone the ring leaves its words their room', async () => {
+    for (const env of [{ width: 320 }, { width: 390 }, WIDE])
+      for (const storage of [ONE, {}]) {
+        const { host } = await open({ env, storage: { ...storage, view: 'pulse' } })
+        const small = host
+          .findAll({ type: 'IconButton' })
+          .filter((n) => Number(n.props?.size ?? 36) < 32)
+          .map((n) => n.props?.testTag)
+        expect(small).toEqual([])
+        host.dispose()
+      }
+    const size = async (width: number) => {
+      const { host } = await open({ env: { width }, storage: ONE })
+      const ring = Number(host.findAll({ type: 'Ring' })[0].props?.size)
+      host.dispose()
+      return ring
+    }
+    expect(await size(390)).toBe(180)
+    // 288 less the ring and the gap: 130 for a square, "In progress" and its number.
+    expect(await size(320)).toBe(140)
+  })
+})
+
 describe('pulse when there is little to say', () => {
   it('nothing waits, nobody works, nothing happened', async () => {
     const { host } = await open({
@@ -270,6 +351,20 @@ describe('pulse when there is little to say', () => {
     const height = (h: TestHost) => (h.prop('pulse', 'layouts') as Payload[])[2].rows[0].height
     expect(height(host)).toBeLessThan(120)
     expect(height((await open()).host)).toBeGreaterThan(200)
+  })
+
+  it('of more milestones than a ring has arcs for, the last one is the last arc', async () => {
+    const { host } = await open({
+      storage: ONE,
+      change: (o) => {
+        const [p] = o.projects
+        const [, m] = p.milestones
+        p.milestones = Array.from({ length: 30 }, (_, i) => ({ ...m, id: `m${i}`, n: i + 1, name: `Step ${i + 1}` }))
+      },
+    })
+    const arcs = host.findAll({ type: 'Ring' })[0].props?.arcs as { id: string }[]
+    expect(arcs).toHaveLength(24)
+    expect([arcs[0].id, arcs[22].id, arcs[23].id]).toEqual(['m0', 'm22', 'm29'])
   })
 
   it('a long name gives way to its number, which stays whole', async () => {
@@ -305,6 +400,20 @@ describe('pulse when there is little to say', () => {
     expect(host.findAll('lanes')).toHaveLength(1)
     await host.select('views-wide', 3)
     expect(host.findAll('list')).toHaveLength(1)
+  })
+
+  it('a first read that failed says it once, with nothing turning under it', async () => {
+    for (const view of ['pulse', 'timeline'] as const) {
+      const fake = programme()
+      fake.hold('overview::get')
+      const { host } = await open({ fake, storage: { view } })
+      expect(host.findAll({ type: 'Spinner' })).toHaveLength(1)
+      fake.waiting('overview::get')[0].reject(new HostError('timeout', 'timed out'))
+      await host.settle()
+      expect(host.findAll('pulse-error')).toHaveLength(1)
+      expect(host.findAll({ type: 'Spinner' })).toHaveLength(0)
+      host.dispose()
+    }
   })
 
   it('a read that fails says why with Retry; later ones keep what is on screen', async () => {

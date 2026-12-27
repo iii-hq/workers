@@ -173,8 +173,13 @@ function Strip() {
                   </Text>
                 }
               >
-                <Text testTag="for-you" role="strong" tone="attention">{`${forYou().length} for you`}</Text>
-                <Text testTag="go-through" role="small" tone="secondary" onPress={goThrough}>
+                <Text
+                  testTag="for-you"
+                  role="strong"
+                  tone="attention"
+                  onPress={goThrough}
+                >{`${forYou().length} for you`}</Text>
+                <Text testTag="go-through" role="small" tone="secondary" padding={[2, 0, 10, 0]} onPress={goThrough}>
                   Go through →
                 </Text>
               </Show>

@@ -16,6 +16,7 @@ import {
   shown,
   start,
   topCard,
+  unanswered,
 } from './fake'
 import { NOW, programme } from './world'
 
@@ -64,6 +65,26 @@ describe('lanes', () => {
     expect(laneOrder(host)).toContain('in_progress')
     const all = await open({ ...byMilestone, filters: {} })
     expect(laneOrder(all.host)).toContain('in_progress')
+  })
+
+  it('a drop nobody answered for is looked at before it is called a failure', async () => {
+    const { host, fake } = await open(byMilestone)
+    fake.overrides['ticket::update'] = (p) => {
+      delete fake.overrides['ticket::update']
+      fake.answer('kanban::ticket::update', p)
+      throw unanswered()
+    }
+    await host.drop('lane:ms:sa', 'ticket-67', 0, 'lane:ms:sp')
+    await host.settle()
+    expect(keysOf(host, 'ms:sa')).toContain('KAN-67')
+    expect(host.toasts.at(-1)?.text).toBe('KAN-67 goes with Security audit')
+    fake.overrides['ticket::update'] = () => {
+      throw unanswered()
+    }
+    await host.drop('lane:ms:sa', 'ticket-66', 0, 'lane:ms:sp')
+    await host.settle()
+    expect(keysOf(host, 'ms:sp')).toContain('KAN-66')
+    expect(host.toasts.at(-1)?.text).toBe("KAN-66 hasn't changed. The engine didn't answer in time")
   })
 
   it('a card dropped on another one leaves the first and joins it', async () => {

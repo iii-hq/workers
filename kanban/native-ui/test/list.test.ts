@@ -296,6 +296,31 @@ describe('the list on a wide screen', () => {
   })
 })
 
+describe('what is done to several on a phone', () => {
+  it('has room for the three used most, and the rest behind one sign', async () => {
+    const { host, answers } = await open({ env: { width: 320 } })
+    await host.press('choose')
+    await check(host, 't4')
+    const bar = host.find('list-bar').id
+    const signs = host.findAll({ type: 'IconButton' }, { within: bar }).filter((n) => n.props?.visible !== false)
+    expect(signs.map((n) => n.props?.testTag)).toEqual([
+      'bar-move',
+      'bar-assign',
+      'bar-priority',
+      'bar-more',
+      'bar-clear',
+    ])
+    // 36 each and the gaps leave the words a fifth of the page.
+    const gap = Number(host.prop('list-bar', 'gap'))
+    expect(320 - 32 - signs.length * 36 - signs.length * gap).toBeGreaterThan(64)
+    answers.menus.push('Delete…')
+    answers.confirms.push(true)
+    await host.press('bar-more')
+    await host.settle()
+    expect(callsOf(host, 'ticket::delete')).toHaveLength(1)
+  })
+})
+
 describe('the list when things are not as usual', () => {
   it('opened while the first rows are on their way, it still gets every ticket', async () => {
     const fake = new FakeKanban()

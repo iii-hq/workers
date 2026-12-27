@@ -170,6 +170,23 @@ describe('done means', () => {
     await fake.elsewhere('ticket::update', { id: 'KAN-4', description: LIST.replace('[ ]', '[x]') })
     expect(itemOf(host, '@done')).toMatchObject({ count: '2 of 2' })
     expect(itemOf(host, '@c1')).toMatchObject({ met: 'Met' })
+    // The worker counts none of it, so no ring does.
+    expect(itemOf(host, '@ring')).toBeUndefined()
+  })
+
+  it('the tickets that can be its parent are cut with how many more there are', async () => {
+    const fake = sample()
+    for (let i = 0; i < 230; i++) fake.add({ title: `One of many ${i}`, status: 'todo' })
+    const started = await start({ fake })
+    await openCard(started.host, 'in_review', 't4')
+    await fromTicketMenu(started, 'Set parent…')
+    await started.host.tick(1_000)
+    const rows = () => started.host.items(onTop(started.host, 'pick-list')) as Record<string, unknown>[]
+    expect(rows()).toHaveLength(201)
+    expect(rows().at(-1)?.title).toMatch(/^\d+ more tickets: search for a word of the title or a number$/)
+    await started.host.type(onTop(started.host, 'pick-search'), 'many 229')
+    await started.host.tick(1_000)
+    expect(rows().map((r) => r.kind)).toEqual([0])
   })
 
   it('a description without one has no such section', async () => {

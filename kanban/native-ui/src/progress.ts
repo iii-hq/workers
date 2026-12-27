@@ -16,11 +16,13 @@ export interface Health {
   text: string
   tone: Tone
   icon: IconName
+  /** The same where there is a cell for it, when `text` is long. */
+  short?: string
 }
 
 const late = (text: string): Health => ({ text, tone: 'attention', icon: 'triangle-alert' })
 const good = (text: string): Health => ({ text, tone: 'success', icon: 'circle-check' })
-const calm = (text: string): Health => ({ text, tone: 'muted', icon: 'clock' })
+const calm = (text: string, short?: string): Health => ({ text, tone: 'muted', icon: 'clock', ...(short && { short }) })
 
 const days = (n: number) => plural(n, 'day')
 
@@ -49,7 +51,11 @@ export function projectHealth({ state, counts }: Pick<ProjectRow, 'state' | 'cou
     case 'quiet':
       return calm(`Quiet for ${days(state.quiet_days)}`)
     default:
-      return calm(counts.total ? (MISSING[state.why] ?? 'No date yet') : 'No tickets yet')
+      if (!counts.total) return calm('No tickets yet')
+      return calm(
+        MISSING[state.why] ?? 'No date yet',
+        state.why === 'empty_milestone' ? 'An empty milestone' : undefined,
+      )
   }
 }
 
@@ -69,7 +75,8 @@ export function milestoneHealth(m: Milestone, when: When): Health {
   if (m.state === 'completed') {
     const at = m.completed_at
     const done = at === null ? 'Done' : `Done ${dateOf(when.calendar.day(at), when.today)}`
-    return m.reopened ? calm(`${done}, ${m.reopened} open again`) : good(done)
+    const again = `${m.reopened} open again`
+    return m.reopened ? calm(`${done}, ${again}`, again) : good(done)
   }
   if (m.state === 'ready') return good('Ready to complete')
   if (m.off_days !== null) return offHealth(m.off_days)
@@ -110,11 +117,15 @@ export const percentOf = (c: Counts): number =>
 /** The arcs a Ring draws at most (limits.maxRingArcs). */
 export const MOST_ARCS = 24
 
-/** A milestone is as long as its tickets; past the most there are arcs for, the first completed ones are left out. */
+/**
+ * A milestone is as long as its tickets. Past the most there are arcs for, the first completed ones are left out, then
+ * the open ones before the last: that one says when the project lands.
+ */
 export function arcsOf(milestones: readonly Milestone[], when: When): RingArc[] {
   let extra = milestones.length - MOST_ARCS
   const shown = milestones.filter((m) => extra <= 0 || m.state !== 'completed' || extra-- <= 0)
-  return shown.slice(0, MOST_ARCS).map((m) => ({
+  const drawn = shown.length > MOST_ARCS ? [...shown.slice(0, MOST_ARCS - 1), ...shown.slice(-1)] : shown
+  return drawn.map((m) => ({
     id: m.id,
     label: milestoneWords(m, when),
     parts: partsOf(m.counts),

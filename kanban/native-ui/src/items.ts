@@ -328,7 +328,8 @@ export function milestoneItem(m: Milestone, own: string, hue: Hue, when: When): 
 
 /** What done means of a ticket, inside, and the steps of its plan around it; null where it has neither. */
 export function ringItem(t: Ticket, steps: readonly StepSaid[], hue: Hue): Item | null {
-  const points = pointsOf(t)
+  // As the worker counts them: a list of the description is only read.
+  const points = t.criteria
   const met = points.filter((c) => c.met).length
   if (!points.length && !steps.length) return null
   const inside = points.length ? `${met} of ${points.length} met` : ''

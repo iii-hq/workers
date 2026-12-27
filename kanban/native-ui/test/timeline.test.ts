@@ -47,6 +47,19 @@ type Track = {
 const tracks = (host: { prop: (t: string, p: string) => unknown }) => host.prop('lanes', 'tracks') as Track[]
 
 describe('the timeline of every project', () => {
+  it('past the lanes it can draw, it says how many projects are left out', async () => {
+    const { host } = await open({
+      change: (o) => {
+        const [row] = o.projects
+        if (o.projects.length === 1) return
+        o.projects = Array.from({ length: 70 }, (_, i) => ({ ...row, id: `p${i}`, name: `Project ${i}` }))
+      },
+    })
+    await host.tick(50)
+    expect(tracks(host)).toHaveLength(64)
+    expect(host.prop('more-lanes', 'text')).toBe('6 more projects without a lane: choose one above to see it')
+  })
+
   it('is a lane for each, with its milestones, when they land late, and who is on them', async () => {
     const { host } = await open()
     expect(host.prop('headline', 'text')).toBe('1 milestone is due in the next 7 days')

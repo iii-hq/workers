@@ -2,7 +2,7 @@
  * How far a ticket is: the ring, what done means with its proofs, the plan, where it stands in its milestones, and the
  * two answers a finished one waits for.
  */
-import type { TestHost } from '@iii-dev/native-ui/testing'
+import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
 import {
   callsOf,
@@ -16,6 +16,7 @@ import {
   talkOf,
   ticketList,
   topCard,
+  unanswered,
 } from './fake'
 import { NOW, programme } from './world'
 
@@ -327,6 +328,76 @@ describe('ready for you', () => {
     await host.settle()
     await host.back()
     expect(callsOf(host, 'ticket::move')).toHaveLength(0)
+  })
+
+  it.each<[string, (t: Payload) => void, string]>([
+    ['an agent took it again', (t) => Object.assign(t, { status: 'in_progress' }), 'KAN-61 is in In progress now'],
+    ['it was deleted', (t) => Object.assign(t, { deleted_at: at(0) }), 'KAN-61 was deleted'],
+    [
+      'something it had to be is not met any more',
+      (t) => Object.assign(t, { criteria: { met: 5, total: 6 } }),
+      "KAN-61 isn't ready any more, 5 of 6 is met now",
+    ],
+  ])('approved after %s, nothing changes and it says what did', async (_, change, why) => {
+    const { host, fake } = await openTicket('KAN-61', programme(), WIDE)
+    // No event said it here.
+    change(fake.get('KAN-61') as Payload)
+    await host.press(onTop(host, 'approve'))
+    await host.settle()
+    expect(callsOf(host, 'ticket::move')).toEqual([])
+    expect(host.toasts.at(-1)?.text).toBe(`Nothing changed: ${why}`)
+  })
+
+  /** Sends KAN-61 back with `words`, or with what is in the field. */
+  const sends = async (host: TestHost, words?: string) => {
+    await host.press(onTop(host, 'send-back'))
+    await host.settle()
+    const field = onTop(host, { type: 'TextField' })
+    const had = host.prop(field, 'value')
+    if (words !== undefined) await host.type(field, words)
+    await host.press(onTop(host, { type: 'Button', kind: 'primary' }))
+    await host.settle()
+    return had
+  }
+
+  it('sent back with no answer from the engine: the words that arrived are not said twice', async () => {
+    const { host, fake } = await openTicket('KAN-61', programme(), WIDE)
+    let sent: Payload = {}
+    fake.overrides['comment::create'] = (p) => {
+      delete fake.overrides['comment::create']
+      sent = p
+      throw unanswered()
+    }
+    await sends(host, 'Not on a phone.')
+    expect(host.toasts.at(-1)?.text).toBe(
+      "It isn't known whether your words arrived. KAN-61 stays where it is, and your words are kept for the next try",
+    )
+    expect(fake.get('KAN-61')?.status).toBe('in_review')
+    // It lands after all, and no event says so.
+    fake.later(() => fake.answer('kanban::comment::create', sent as never))
+    expect(await sends(host)).toBe('Not on a phone.')
+    expect(fake.get('KAN-61')?.comments.filter((c: Payload) => c.body === 'Not on a phone.')).toHaveLength(1)
+    expect(fake.get('KAN-61')?.status).toBe('in_progress')
+    expect(host.toasts.at(-1)?.text).toBe('KAN-61 went back')
+  })
+
+  it('sent back when the move fails after the words: they are said once', async () => {
+    const { host, fake } = await openTicket('KAN-61', programme(), WIDE)
+    fake.overrides['ticket::move'] = () => {
+      delete fake.overrides['ticket::move']
+      throw new HostError('invocation_failed', 'the board file is busy')
+    }
+    await sends(host, 'Not on a phone.')
+    expect(host.toasts.at(-1)?.text).toBe("Couldn't move KAN-61: the board file is busy")
+    await sends(host)
+    expect(callsOf(host, 'comment::create')).toHaveLength(1)
+    expect(fake.get('KAN-61')?.status).toBe('in_progress')
+    // It went: the next time starts from nothing.
+    await fake.elsewhere('ticket::move', { id: 'KAN-61', status: 'in_review' })
+    await host.tick(500)
+    await host.press(onTop(host, 'send-back'))
+    await host.settle()
+    expect(host.prop(onTop(host, { type: 'TextField' }), 'value')).toBe('')
   })
 
   it('on a phone’s “For you” it is approved from its card', async () => {

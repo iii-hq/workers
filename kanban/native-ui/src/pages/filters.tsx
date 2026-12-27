@@ -37,7 +37,7 @@ import {
   toggled,
   UPDATED_WINDOWS,
 } from '../filters'
-import { priorityLabel, projectHue } from '../format'
+import { plural, priorityLabel, projectHue } from '../format'
 import {
   agents,
   boardRows,
@@ -178,7 +178,7 @@ export function FiltersPage() {
     <Page
       testTag="filters-page"
       title="Filters"
-      subtitle={complete() ? `${shown()} of ${rows().length} tickets` : null}
+      subtitle={complete() ? `${shown()} of ${plural(rows().length, 'ticket')}` : null}
       top={
         <TextField
           testTag="filter-text"

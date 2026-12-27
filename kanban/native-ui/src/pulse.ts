@@ -8,10 +8,11 @@
 import { type Accessor, batch, createMemo, createRoot, createSignal, IiiError, untrack } from '@iii-dev/native-ui'
 import { type AgentsChange, kanban, pause } from './api'
 import { view } from './choices'
+import { plural } from './format'
 import { type Need, type Overview, type ProjectRow, partOf } from './overview'
 import { type When, whenOf } from './progress'
-import { shared } from './read'
-import { filters, OFFLINE, onChange, online, readable, toast } from './state'
+import { alike, shared } from './read'
+import { filters, OFFLINE, onChange, online, readable, toast, unsure } from './state'
 
 /** The last answer for each project looked at, and for all of them (`''`): one that comes back is there at once. */
 const [answers, setAnswers] = createSignal<ReadonlyMap<string, Overview>>(new Map())
@@ -280,15 +281,37 @@ export function tryAgents(project: string, agents: number, now: number): void {
   }, 250)
 }
 
-/** Lets as many agents as tried work on the project; resolves with whether it was done. */
-export async function letAgents(project: string): Promise<boolean> {
-  const t = trialOf(project)
-  if (!t?.change || changing()) return false
+/** Lets `agents` work on the project, as `read` said the rules would change; resolves with whether it was done. */
+export async function letAgents(project: string, agents: number, read: AgentsChange): Promise<boolean> {
+  if (changing()) return false
   setChanging(true)
+  const still = () => {
+    const t = trialOf(project)
+    return t?.agents === agents ? t : null
+  }
   try {
-    await kanban.agentsOf(project, t.agents, false)
+    // Somebody else can change the rules while the person reads them.
+    const now = await kanban.agentsOf(project, agents, true)
+    if (!alike(now.rules, read.rules)) {
+      const t = still()
+      if (t) setTrial({ ...t, change: now })
+      toast('The rules changed while you were reading them. Nothing was changed: look again', 'error')
+      return false
+    }
+    try {
+      await kanban.agentsOf(project, agents, false)
+    } catch (err) {
+      if (!unsure(err)) throw err
+      // Nobody said whether it was done: how many there are says it.
+      const now = await kanban.agentsOf(project, agents, true).catch(() => null)
+      if (now?.from !== agents) {
+        const said = now ? `It still has ${plural(now.from, 'agent')}` : "It isn't known whether the agents changed"
+        toast(`${said}. ${readable(err)}`, 'error')
+        return false
+      }
+    }
     await readPulse()
-    endTrial()
+    if (still()) endTrial()
     return true
   } catch (err) {
     toast(`Couldn't change it: ${readable(err)}`, 'error')

@@ -20,7 +20,7 @@ import {
 } from '@iii-dev/native-ui'
 import type { View } from '../choices'
 import { lasting } from '../format'
-import { type Seen, useOverview } from '../home'
+import { type Seen, useArchived, useOverview } from '../home'
 import type { Overview, ProjectRow } from '../overview'
 import type { Health } from '../progress'
 import { now } from '../state'
@@ -38,12 +38,14 @@ export function useHome() {
   }
   const read = useOverview(id)
   const project = () => (id() ? read.answer()?.projects.find((p) => p.id === id()) : undefined)
-  const there = () => !id() || !!project()
+  const archived = useArchived(() => id() || null)
+  const there = () => !archived() && (!id() || !!project())
   return {
     seen: {
       ...read,
       answer: () => (there() ? read.answer() : undefined),
       gone: () => read.gone() || (!!read.answer() && !there()),
+      archived,
     },
     id,
     size: w.size,
@@ -82,6 +84,15 @@ export const Say = (props: { tag: string; words: string; icon?: IconName; tone?:
   </Column>
 )
 
+export const Reading = () => (
+  <Column weight={1} align="center" justify="center">
+    <Spinner testTag="reading" />
+  </Column>
+)
+
+/** One answer for whatever a widget is about in a project that is archived. */
+export const putAway = (name: string | null | undefined) => (name ? `${name} is archived` : null)
+
 /** The frame: what it tells, or why it can't; and how old that is when it can't be read any more. */
 export function Frame(props: {
   tag: string
@@ -114,12 +125,8 @@ export function Frame(props: {
         when={props.seen.answer()}
         fallback={
           <Show
-            when={props.seen.gone() ? 'This project is gone' : props.seen.why()}
-            fallback={
-              <Column weight={1} align="center" justify="center">
-                <Spinner testTag="reading" />
-              </Column>
-            }
+            when={putAway(props.seen.archived?.()) ?? (props.seen.gone() ? 'This project is gone' : props.seen.why())}
+            fallback={<Reading />}
           >
             {(why: () => string) => <Say tag="in-the-way" words={why()} />}
           </Show>
@@ -142,7 +149,7 @@ export const briefly = ({ text }: Health, off: number | null): string =>
       ? 'No date'
       : text.replace(/^(Done|Quiet) .*/, '$1').replace(' yet', '')
 
-/** What a narrow column has room for. */
-export const shortly = (text: string): string => (text.length > 18 || text.includes('milestone') ? 'No date yet' : text)
+/** What there is room for in one cell. */
+export const shortly = ({ text, short }: Health): string => short ?? text
 
 export const FIRST = 'Give it a first milestone and it gets a date'

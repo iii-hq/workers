@@ -23,7 +23,6 @@ import {
   type AskAnswer,
   type Brief,
   type ChangeEvent,
-  type Comment,
   kanban,
   type OpenAsk,
   type Outcome,
@@ -44,6 +43,7 @@ import { pick, pickAgent } from './pages/pick'
 import { hueOfProject } from './progress'
 import { followProject, projectAt, when } from './pulse'
 import { linesOf, mergeLines, subtaskDefaults } from './rules'
+import { arrived, type Doubt, doubtOf } from './said'
 import {
   agentOf,
   columns,
@@ -72,20 +72,6 @@ function mergeLinks(mentions: readonly Summary[], mentionedBy: readonly Summary[
   return [...rows.values()]
 }
 
-/** A comment sent and never answered for: it may be on the ticket, or land on it later. */
-interface Doubt {
-  /** The field as it was sent. */
-  sent: string
-  body: string
-  parent: string | null
-  /** The comments there were, and when the ticket had changed last, by the worker's clock. */
-  before: ReadonlySet<string>
-  since: number
-  /** When it was sent, by this device's. */
-  at: number
-}
-/** A comment that went out arrives in this time or not at all: the same words later are somebody's own. */
-const ARRIVES_WITHIN = 10 * 60_000
 const ARRIVED = 'Your comment arrived'
 
 /**
@@ -96,7 +82,9 @@ const fields = new Map<string, ReturnType<typeof newField>>()
 function newField() {
   const [draft, setDraft] = createSignal('')
   const [sending, setSending] = createSignal(false)
-  return { draft, setDraft, sending, setSending, doubt: null as Doubt | null }
+  /** The comment nobody answered for, and the field as it was sent. */
+  const doubt = null as (Doubt & { sent: string }) | null
+  return { draft, setDraft, sending, setSending, doubt }
 }
 function fieldOf(key: string) {
   const field = fields.get(key) ?? newField()
@@ -468,7 +456,10 @@ export function createDesk(key: string) {
       }
       return !!next
     } catch (err) {
-      toast(`${failure}: ${readable(err)}`, 'error')
+      toast(
+        unsure(err) ? `It isn't known whether it was saved. ${readable(err)}` : `${failure}: ${readable(err)}`,
+        'error',
+      )
       void read(true)
       return false
     } finally {
@@ -820,22 +811,9 @@ export function createDesk(key: string) {
     if (replyTo()?.id === sent.parent) setReplyTo(null)
     if (draft().startsWith(sent.sent)) setDraft(draft().slice(sent.sent.length).trimStart())
   }
-  /**
-   * Whether `t` has the comment nobody knew about. The same words by somebody else in the minutes after it would pass
-   * for it. Read here in that time, or written in it: either clock may be wrong.
-   */
+  /** Whether `t` has the comment nobody knew about. */
   const heard = (t: Ticket): boolean => {
-    const d = field.doubt
-    if (!d) return false
-    const inTime = Date.now() - d.at <= ARRIVES_WITHIN
-    const mine = (c: Comment) =>
-      c.author === 'user' &&
-      c.body === d.body &&
-      c.parent_id === d.parent &&
-      !d.before.has(c.id) &&
-      !(Date.parse(c.created_at) < d.since) &&
-      (inTime || Date.parse(c.created_at) - d.at <= ARRIVES_WITHIN)
-    if (!t.comments.some(mine)) return false
+    if (!field.doubt || !arrived(t, field.doubt)) return false
     settled()
     return true
   }
@@ -868,15 +846,7 @@ export function createDesk(key: string) {
         }
       }
       const body = sent.trim()
-      const there = ticket() ?? t
-      field.doubt = {
-        sent,
-        body,
-        parent,
-        before: new Set(there.comments.map((c) => c.id)),
-        since: Date.parse(there.updated_at),
-        at: Date.now(),
-      }
+      field.doubt = { sent, ...doubtOf(ticket() ?? t, body, parent) }
       const next = await kanban.comment(t.id, body, parent)
       settled()
       wrote(next)

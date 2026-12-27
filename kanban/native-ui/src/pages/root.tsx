@@ -465,7 +465,6 @@ function ProjectButton() {
         testTag="project-menu"
         icon="chevrons-up-down"
         label="Choose a project"
-        size={28}
         tone="muted"
         onPress={choose}
       />

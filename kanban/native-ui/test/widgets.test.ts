@@ -86,7 +86,7 @@ describe('waits for you', () => {
     await widget('waits', 'M', W, { fake })
     await press('answer-0')
     expect(text('need-says')).toBe("Your answer didn't go: this question was answered in the terminal")
-    expect(host.prop('answer-0', 'enabled')).not.toBe(false)
+    expect(host.prop('answer-0', 'enabled')).toBe(true)
   })
 
   it('gives a long question its second line on a phone, and leaves out who asks', async () => {
@@ -221,7 +221,13 @@ describe('how far it is', () => {
     expect(text('no-milestone')).toBe('Give it a first milestone and it gets a date')
     host.dispose()
     await widget('far', 'S', { project: 'docs' })
-    expect(text('how')).toBe('No date yet')
+    expect(text('how')).toBe('No milestones yet')
+    host.dispose()
+    const over = programme((o) => {
+      Object.assign(o.projects[0].state, { code: 'none', why: 'no_open_milestone' })
+    })
+    await widget('far', 'S', W, { fake: over })
+    expect(text('how')).toBe('No open milestone')
     host.dispose()
     await widget(
       'far',
@@ -352,6 +358,61 @@ describe('a milestone', () => {
     expect((host.find({ type: 'Blocks' }).props as Payload).items).toHaveLength(12)
   })
 
+  it('without the list of its tickets it says how many are left, never that all are done', async () => {
+    const hollow = () =>
+      programme((o) => {
+        for (const p of o.projects) for (const m of p.milestones) m.tickets = null
+      })
+    const fake = hollow()
+    const { overview } = fake
+    let own: 'hangs' | 'fails' = 'hangs'
+    fake.overview = (p) => {
+      if (!p.project) return overview?.(p)
+      if (own === 'fails') throw new HostError('timeout', 'timed out')
+      return new Promise(() => {})
+    }
+    await widget('milestone', 'L', { milestone: 'sp' }, { fake })
+    expect(host.findAll('all-done')).toHaveLength(0)
+    expect(text('no-list')).toBe('5 tickets left. Reading which ones')
+    host.dispose()
+    own = 'fails'
+    await widget('milestone', 'L', { milestone: 'sp' }, { fake })
+    expect(host.findAll('all-done')).toHaveLength(0)
+    expect(text('no-list')).toBe("5 tickets left. Which ones can't be read now: The engine didn't answer in time")
+  })
+
+  it('says in one cell that some are open again', async () => {
+    const fake = programme((o) => {
+      const m = o.projects.find((p: Payload) => p.id === 'webhooks').milestones[0]
+      Object.assign(m, { reopened: 1, counts: { ...m.counts, done: m.counts.total - 1, todo: 1 } })
+    })
+    await widget('milestone', 'S', { milestone: 'rp' }, { fake })
+    expect(words()).toContain('1 open again')
+    expect(words()).not.toContain('No date yet')
+    await host.resizeWidget(1, surface('M', DESK))
+    expect(root().badge).toBe('Done Dec 1, 1 open again')
+  })
+
+  it('and a widget of its project say the same when that project is archived', async () => {
+    const away = () => {
+      const fake = programme()
+      const { overview } = fake
+      const old = fake.projects.find((p) => p.id === 'webhooks') as Payload
+      old.archived_at = '2026-12-01T00:00:00Z'
+      // As the worker: the one asked for by name is still answered.
+      fake.overview = (p) => {
+        const o = overview?.(p) as Payload
+        return p.project ? o : { ...o, projects: o.projects.filter((x: Payload) => x.id !== 'webhooks') }
+      }
+      return fake
+    }
+    await widget('milestone', 'M', { milestone: 'sp' }, { fake: away() })
+    expect(text('no-milestone')).toBe('Webhooks v2 is archived')
+    host.dispose()
+    await widget('far', 'M', W, { fake: away() })
+    expect(text('in-the-way')).toBe('Webhooks v2 is archived')
+  })
+
   it('says that every ticket is done, and that none is open', async () => {
     await widget('milestone', 'L', { milestone: 'rp' })
     expect(text('all-done')).toBe('Every ticket is done')
@@ -422,6 +483,45 @@ describe('what all of them do', () => {
     expect(reads()).toHaveLength(2)
     await host.tick(2_000)
     expect(reads()).toHaveLength(3)
+  })
+
+  it('taken off Home, the last one stops listening, and one put there again reads', async () => {
+    const { fake, inst } = await widget('far', 'M', W)
+    const second = await host.mountWidget('done', {}, surface('M'))
+    await host.settle()
+    await host.unmountWidget(inst)
+    const before = reads().length
+    await fake.elsewhere('ticket::update', { id: 'ticket-61', title: 'News' })
+    await host.tick(10_000)
+    // Only what is still there is read.
+    expect(reads().slice(before)).toEqual([''])
+    await host.unmountWidget(second)
+    await fake.elsewhere('ticket::update', { id: 'ticket-61', title: 'More news' })
+    await host.tick(10 * 60_000)
+    expect(reads()).toHaveLength(before + 1)
+    await host.mountWidget('far', W, surface('M'))
+    await host.settle()
+    expect(reads().at(-1)).toBe('webhooks')
+    expect(reads()).toHaveLength(before + 2)
+  })
+
+  it('take every choice their form offers', async () => {
+    const fake = programme()
+    await home(fake)
+    for (const id of EVERY) {
+      const key = id === 'milestone' ? 'milestone' : 'project'
+      expect(host.widgetForm(id, 'M')).toEqual([key])
+      const { options } = fake.answer(`kanban::${key}::options`, {}) as { options: Payload[] }
+      expect(options.length).toBeGreaterThan(4)
+      for (const { value, label } of options) {
+        const inst = await host.mountWidget(id, { [key]: value }, surface('M'))
+        await host.settle()
+        const seen = words()
+        expect([label, /is gone|is archived|Nobody knows/.test(seen)]).toEqual([label, false])
+        if (value !== 'any' && key === 'milestone') expect(root().title).toBe(label)
+        await host.unmountWidget(inst)
+      }
+    }
   })
 
   it('are quiet while Home is not seen, and read when it is again', async () => {

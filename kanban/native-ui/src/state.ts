@@ -50,6 +50,7 @@ import {
   withoutScope,
 } from './filters'
 import type { Milestone } from './overview'
+import { alike } from './read'
 
 // ── Words ───────────────────────────────────────────────────────────────────
 
@@ -353,6 +354,16 @@ export function goLive(also?: () => unknown): () => void {
 
 // ── Moving ──────────────────────────────────────────────────────────────────
 
+/** The ticket after a write nobody answered for: the write may have been made. Null when it was refused, or can't be read. */
+const asItIs = (id: string, err: unknown): Promise<Ticket | null> =>
+  unsure(err) ? kanban.ticket(id).catch(() => null) : Promise.resolve(null)
+
+/** Why a write isn't there: refused, not made yet when it was looked for, or nobody knows. */
+const failure = (err: unknown, looked: unknown, act: string, notYet: string, done: string): string =>
+  !unsure(err)
+    ? `Couldn't ${act}: ${readable(err)}`
+    : `${looked ? notYet : `It isn't known whether ${done}`}. ${readable(err)}`
+
 /** The writes of one card go one after the other: a second drop must not overtake the first. */
 const tails = new Map<string, Promise<unknown>>()
 /** Moves on screen that the worker has not answered yet, with the card's version when they were made. */
@@ -395,7 +406,18 @@ export function moveTicket(id: string, status: string, index?: number, from?: st
       return ticket
     } catch (err) {
       if (optimistic.get(id) === pending) optimistic.delete(id)
-      toast(`Couldn't move ${row?.key ?? 'the ticket'}: ${readable(err)}`, 'error')
+      const key = row?.key ?? 'the ticket'
+      const now = await asItIs(id, err)
+      // In the same column, only its time says that it was put in another place.
+      if (
+        now?.status === status &&
+        (left !== status || (row && Date.parse(now.updated_at) > Date.parse(row.updated_at)))
+      ) {
+        noteOwn(now)
+        write(summaryOf(now), { moved: true, from: left })
+        return now
+      }
+      toast(failure(err, now, `move ${key}`, `${key} hasn't moved`, `${key} moved`), 'error')
       if ((await load(true)) === 'failed' && row && at >= 0 && memo.versions.get(id) === version) {
         setLanes((current) => upsert(current, { ...row, order: at + 1 }, { moved: true }, memo.placed))
       }
@@ -437,7 +459,14 @@ export function changeTicket(row: Summary, drawn: Partial<Summary>, patch: JsonO
       wrote(await kanban.update(row.id, patch))
       return true
     } catch (err) {
-      toast(`Couldn't change ${row.key}: ${readable(err)}`, 'error')
+      const now = await asItIs(row.id, err)
+      const card = now && summaryOf(now)
+      if (now && card && (Object.keys(drawn) as (keyof Summary)[]).every((k) => alike(card[k], drawn[k]))) {
+        wrote(now)
+        return true
+      }
+      const { key } = row
+      toast(failure(err, now, `change ${key}`, `${key} hasn't changed`, `${key} changed`), 'error')
       if (findRow(lanes(), row.id) === next) put(row)
       return false
     }

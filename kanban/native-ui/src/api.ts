@@ -740,6 +740,9 @@ export const kanban = {
   /** What a milestone's own page needs besides what the overview says. */
   milestoneText: async (id: string): Promise<string> =>
     str(obj(await call('milestone::get', { milestone: id }))?.description),
+  /** The project of a milestone, whether or not it is archived. */
+  projectOfMilestone: async (id: string): Promise<string | null> =>
+    strOrNull(obj(await call('milestone::get', { milestone: id }))?.project_id),
   /** The person says it is met, or not any more: they need no proof, whoever else does. */
   criterion: (id: string, criterion: string, met: boolean) =>
     call('ticket::criterion', { id, criterion, met, actor: 'user' }),

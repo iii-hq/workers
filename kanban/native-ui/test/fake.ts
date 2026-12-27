@@ -391,6 +391,8 @@ export class FakeKanban {
       'project::list',
       'project::create',
       'project::agents',
+      'project::options',
+      'milestone::options',
       'release::list',
       'overview::get',
       'ticket::criterion',
@@ -822,6 +824,23 @@ export class FakeKanban {
             r.max = to[i].to
           })
         return { from, to: p.agents, rules: to }
+      }
+      // The choices of a widget's form, from the same overview (kanban/src/choices.rs).
+      case 'project::options':
+      case 'milestone::options': {
+        const { projects = [] } = (this.overview?.({}) ?? {}) as Payload
+        const works = projects.filter((x: Payload) => x.kind === 'work')
+        const done = (c: Payload) => (c.total ? `${c.done} of ${c.total} done` : 'No tickets yet')
+        const options =
+          name === 'project::options'
+            ? works.map((x: Payload) => ({ value: x.id, label: x.name, detail: done(x.counts) }))
+            : works.flatMap((x: Payload) =>
+                x.milestones
+                  .filter((m: Payload) => m.state !== 'completed')
+                  .map((m: Payload) => ({ value: m.id, label: m.name, detail: `${x.name}, ${done(m.counts)}` })),
+              )
+        const any = name === 'project::options' ? 'Every project' : 'The next one due'
+        return { options: [{ value: 'any', label: any }, ...options].slice(0, 64) }
       }
       case 'overview::get':
         if (this.overview) return this.overview(p)

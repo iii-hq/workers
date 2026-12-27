@@ -56,6 +56,9 @@ export async function pick(params: PickParams): Promise<{ value: string | null }
   return { value: typeof value === 'string' ? value : null }
 }
 
+/** Tickets listed at once: past these, a search finds the others. */
+const MOST_TICKETS = 200
+
 /** An agent id, null for nobody, undefined after Back. */
 export async function pickAgent(current: string | null): Promise<string | null | undefined> {
   const picked = await pick({ kind: 'agent', current })
@@ -233,13 +236,13 @@ export function PickPage(props: { params: JsonObject }) {
         const parents = new Set(list.filter((t) => t.parent_id).map((t) => t.parent_id as string))
         const self = typeof params.self === 'string' ? params.self : ''
         const mode = params.mode === 'attach' ? 'attach' : 'parent'
-        return list
-          .filter((t) => matchesQuery(t.key, t.title))
+        const found = list
+          .filter((t) => t.id !== self && matchesQuery(t.key, t.title))
           .map((t) => ({ t, why: pickRefusal(t, self, mode, parents, keys) }))
-          .filter(({ t }) => t.id !== self)
           .sort((a, b) => Number(!!a.why) - Number(!!b.why) || keyNumber(a.t.key) - keyNumber(b.t.key))
-          .slice(0, 200)
-          .map(({ t, why }) =>
+        const more = found.length - MOST_TICKETS
+        return [
+          ...found.slice(0, MOST_TICKETS).map(({ t, why }) =>
             choice({
               key: t.id,
               title: `${t.key}  ${t.title}`,
@@ -248,7 +251,9 @@ export function PickPage(props: { params: JsonObject }) {
               value: mode === 'parent' ? t.key : t.id,
               enabled: !why,
             }),
-          )
+          ),
+          ...(more > 0 ? [header(`${plural(more, 'more ticket')}: search for a word of the title or a number`)] : []),
+        ]
       }
     }
   })

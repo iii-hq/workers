@@ -15,13 +15,14 @@ import {
   useWidget,
 } from '@iii-dev/native-ui'
 import { openTicket } from '../actions'
-import { useOverview } from '../home'
+import { plural } from '../format'
+import { useArchived, useOverview, useProjectOf } from '../home'
 import type { Milestone, Overview, Part, Piece } from '../overview'
 import { How, Tickets } from '../pieces'
 import { hueOfProject, MOST_BLOCKS, milestoneSaid, type When } from '../progress'
 import { nextOf } from '../timeline'
 import { Ago } from '../ui'
-import { ANY, at, badgeTone, Frame, listOf, Say, shortly, worksOf } from './frame'
+import { ANY, at, badgeTone, Frame, listOf, putAway, Reading, Say, shortly, worksOf } from './frame'
 
 /** The most a square may have so that `n` of them fit in `w` by `h`, 6 to 26 dp: in one row while they can be of 16. */
 export function sideOf(n: number, w: number, h: number): number {
@@ -53,6 +54,14 @@ function MilestoneView() {
     for (const p of o.projects) for (const m of p.milestones) if (m.id === id()) return { p, m }
     return undefined
   })
+  /** Not in the answer: of a project that is archived, or gone. */
+  const lost = useProjectOf(() => (all.answer() && !found() && id() !== ANY ? id() : null))
+  const archived = useArchived(() => lost()?.project ?? null)
+  const missing = () => {
+    if (id() === ANY) return 'No milestone is open'
+    const at = lost()
+    return putAway(archived()) ?? at?.why ?? (at?.project === null ? 'This milestone is gone' : null)
+  }
   /** The answer for every project leaves out the tickets of the large ones: its own has them. */
   const own = useOverview(() => {
     const f = found()
@@ -81,11 +90,9 @@ function MilestoneView() {
         <Show
           when={m()}
           fallback={
-            <Say
-              tag="no-milestone"
-              icon="milestone"
-              words={id() === ANY ? 'No milestone is open' : 'This milestone is gone'}
-            />
+            <Show when={missing()} fallback={<Reading />}>
+              {(words: () => string) => <Say tag="no-milestone" icon="milestone" words={words()} />}
+            </Show>
           }
         >
           {(it: () => Milestone) => (
@@ -96,6 +103,7 @@ function MilestoneView() {
               size={w.size()}
               box={w.box()}
               working={(own.answer() ?? all.answer())?.working ?? []}
+              why={own.why()}
             />
           )}
         </Show>
@@ -111,6 +119,7 @@ function Told(props: {
   size: string
   box: { w: number; h: number }
   working: Overview['working']
+  why: string | null
 }) {
   const m = () => props.milestone
   const words = createMemo(() => milestoneSaid(m(), props.when))
@@ -132,7 +141,7 @@ function Told(props: {
           </Row>
           {/* The ring of a ticket that waits goes 3 dp past its block: the cell would cut it. */}
           <Column testTag="foot" gap={8} padding={[0, 0, 3, 0]}>
-            <How health={{ ...words().health, text: shortly(words().health.text) }} />
+            <How health={{ ...words().health, text: shortly(words().health) }} />
             <Tickets milestone={m()} hue={props.hue} height={12} />
           </Column>
         </Column>
@@ -159,15 +168,16 @@ function Told(props: {
           />
         </Show>
         <Show when={large()}>
-          <Pieces milestone={m()} hue={props.hue} working={props.working} />
+          <Pieces milestone={m()} hue={props.hue} working={props.working} why={props.why} />
         </Show>
       </Column>
     </Show>
   )
 }
 
-/** The tickets still open, what waits first, and since when somebody works on one. */
-function Pieces(props: { milestone: Milestone; hue: Hue; working: Overview['working'] }) {
+/** The tickets still open, what waits first, and since when somebody works on one. `why`: they couldn't be read. */
+function Pieces(props: { milestone: Milestone; hue: Hue; working: Overview['working']; why: string | null }) {
+  const left = () => props.milestone.counts.total - props.milestone.counts.done
   const rows = listOf(() => {
     const since = new Map(props.working.map((w) => [w.ticket.id, w.since]))
     return (props.milestone.tickets ?? [])
@@ -184,10 +194,18 @@ function Pieces(props: { milestone: Milestone; hue: Hue; working: Overview['work
   })
   return (
     <Show
-      when={props.milestone.counts.done < props.milestone.counts.total && props.milestone.tickets}
+      when={left() > 0 && props.milestone.tickets}
       fallback={
         <Show when={props.milestone.counts.total}>
-          <Say tag="all-done" words="Every ticket is done" icon="circle-check" tone="success" />
+          <Show
+            when={left() > 0}
+            fallback={<Say tag="all-done" words="Every ticket is done" icon="circle-check" tone="success" />}
+          >
+            <Say
+              tag="no-list"
+              words={`${plural(left(), 'ticket')} left. ${props.why ? `Which ones can't be read now: ${props.why}` : 'Reading which ones'}`}
+            />
+          </Show>
         </Show>
       }
     >
@@ -198,13 +216,14 @@ function Pieces(props: { milestone: Milestone; hue: Hue; working: Overview['work
         source={rows}
         templates={[
           (r) => (
-            <Row gap={10} padding={[6, 0]}>
+            <Row gap={10}>
               <Blocks size="square" side={12} label="" hue={props.hue} items={r.items as never} />
               <Text
                 role="small"
                 tone="default"
                 weight={1}
                 maxLines={1}
+                padding={[6, 0]}
                 text={r.title}
                 onPress={(row: { key: string }) => void openTicket(row.key)}
               />

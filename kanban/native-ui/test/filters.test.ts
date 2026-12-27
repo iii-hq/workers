@@ -201,4 +201,27 @@ describe('releases and projects', () => {
       ['Old site', 'No tickets', true],
     ])
   })
+
+  it('keeps the runs of the agent kits apart from the projects', async () => {
+    const fake = sample()
+    fake.projects.splice(1, 0, {
+      id: 'dw',
+      name: 'Fix the flaky test',
+      color: null,
+      lead: 'deepwork',
+      archived_at: null,
+    })
+    const { host, answers } = await start({ fake })
+    await fromMenu({ host, answers }, 'Projects')
+    const titles = (host.items(onTop(host, 'plan-list')) as Record<string, unknown>[]).map((r) => r.title)
+    expect(titles).toEqual(['Webhooks v2', 'Agent runs', 'Fix the flaky test', 'Archived', 'Old site'])
+  })
+
+  it('counts one ticket as one', async () => {
+    const fake = new FakeKanban()
+    fake.add({ title: 'Alone', status: 'todo' })
+    const started = await start({ fake })
+    await openFilters(started)
+    expect(started.host.prop(onTop(started.host, 'filters-page'), 'subtitle')).toBe('1 of 1 ticket')
+  })
 })

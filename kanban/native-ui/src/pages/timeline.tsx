@@ -149,6 +149,8 @@ const NoProjects = () => (
 
 /** Milestones named over the lanes. */
 const NEXT = 3
+/** Lanes a Timeline draws (limits.maxTracks). */
+const MOST_LANES = 64
 /** A window lower than this scrolls whole: the lanes would have nothing left. */
 const TALL = 640
 
@@ -166,7 +168,8 @@ function Every() {
       .slice(0, NEXT),
   )
   const axis = createMemo(() => axisOf(span(), when()))
-  const tracks = createMemo(() => projectTracks(works().slice(0, 64), axis(), when(), facesOf()))
+  const tracks = createMemo(() => projectTracks(works().slice(0, MOST_LANES), axis(), when(), facesOf()))
+  const more = () => works().length - MOST_LANES
   const tall = () => !iii.env.height || iii.env.height >= TALL
   const body = (grow: boolean) => (
     <>
@@ -200,6 +203,11 @@ function Every() {
           milestone && !milestone.startsWith('@') ? openMilestone(track, milestone) : showProject(track)
         }
       />
+      <Show when={more() > 0}>
+        <Text testTag="more-lanes" role="small" tone="muted">
+          {`${plural(more(), 'more project')} without a lane: choose one above to see it`}
+        </Text>
+      </Show>
       <Later>
         <Foot />
       </Later>
@@ -422,7 +430,7 @@ function Picked(props: { project: ProjectRow; milestone: Milestones }) {
   const of = (part: Part) => (m().tickets ?? []).filter((t) => t.stage === part)
   const more = (n: number) => (
     <Show when={n > 0}>
-      <Text testTag="more-of-it" role="small" tone="muted" onPress={() => setView('board')}>
+      <Text testTag="more-of-it" role="small" tone="muted" padding={[8, 0]} onPress={() => setView('board')}>
         {`and ${n} more`}
       </Text>
     </Show>
@@ -442,16 +450,25 @@ function Picked(props: { project: ProjectRow; milestone: Milestones }) {
           </>
         }
       >
-        <For each={of(part).slice(0, MOST.done)}>
-          {(t) => (
-            <Row gap={8}>
-              <Icon name="check" size={14} tone="success" />
-              <Text role="small" tone="secondary" weight={1} maxLines={1} onPress={() => void openTicket(t.key)}>
-                {t.title}
-              </Text>
-            </Row>
-          )}
-        </For>
+        <Column gap={0}>
+          <For each={of(part).slice(0, MOST.done)}>
+            {(t) => (
+              <Row gap={8}>
+                <Icon name="check" size={14} tone="success" />
+                <Text
+                  role="small"
+                  tone="secondary"
+                  weight={1}
+                  maxLines={1}
+                  padding={[4.5, 0]}
+                  onPress={() => void openTicket(t.key)}
+                >
+                  {t.title}
+                </Text>
+              </Row>
+            )}
+          </For>
+        </Column>
         {more(m().counts[part] - Math.min(MOST.done, of(part).length))}
       </Show>
     </Column>

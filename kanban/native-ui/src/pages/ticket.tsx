@@ -718,9 +718,17 @@ function Part(props: { row: Bound<Item>; desk: Desk }) {
               (item: Item, on: boolean) => item.point && void tell(() => props.desk.meet(item.point as string, on)),
             )}
           />
-          <Text role="small" tone="muted" padding={[0, 0, 0, 30]} text={r.proof} visible={r.isUnder} onPress={see} />
+          <Text role="small" tone="muted" padding={[6, 0, 6, 30]} text={r.proof} visible={r.isUnder} onPress={see} />
         </Column>
-        <Text testTag="proof" role="small" tone="muted" text={r.proof} visible={r.hasProof} onPress={see} />
+        <Text
+          testTag="proof"
+          role="small"
+          tone="muted"
+          padding={[8, 0]}
+          text={r.proof}
+          visible={r.hasProof}
+          onPress={see}
+        />
       </Row>
       <Row gap={10} padding={[4, 0]} align="start" visible={r.isCriterion}>
         <Icon name={r.metIcon} size={18} tone={r.metTone} a11yLabel={r.met} />

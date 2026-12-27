@@ -15,6 +15,7 @@ import {
   createMemo,
   createRoot,
   createSignal,
+  For,
   type Hue,
   Icon,
   IconButton,
@@ -746,6 +747,23 @@ export function ListBar() {
     })
   const free = () => online() && !doing() && chosenRows().length > 0
   const wide = isWide
+  /** Placed where its tickets are all of one project. */
+  const rest: [label: string, icon: string, run: () => void, on?: () => boolean][] = [
+    ['Milestone', 'milestone', run('Changing', setMilestone), placed],
+    ['Label', 'tag', run('Labelling', addLabel)],
+    ['Delete', 'trash-2', run('Deleting', removeMany)],
+  ]
+  let dots: NodeRef | undefined
+  /** On a phone there is room for the three used most. */
+  const others = () =>
+    tell(async () => {
+      const there = rest.filter(([, , , on]) => !on || on())
+      const choice = await iii.ui.actionMenu(dots ?? null, {
+        title: `${chosenRows().length} chosen`,
+        actions: there.map(([label, icon]) => ({ label: `${label}…`, icon, destructive: label === 'Delete' })),
+      })
+      there[choice]?.[2]()
+    })
   const Act = (props: { tag: string; icon: string; label: string; onPress: () => void }) => (
     <Show
       when={wide()}
@@ -766,7 +784,7 @@ export function ListBar() {
   )
   return (
     <Show when={chosen().size > 0 || picking() || doing()}>
-      <Row testTag="list-bar" gap={8} padding={[8, EDGE]}>
+      <Row testTag="list-bar" gap={wide() ? 8 : 4} padding={[8, EDGE]}>
         <Show when={doing()}>
           <Spinner size={14} />
         </Show>
@@ -776,11 +794,29 @@ export function ListBar() {
         <Act tag="bar-move" icon="columns-2" label="Move" onPress={run('Moving', moveMany)} />
         <Act tag="bar-assign" icon="user-plus" label="Assign" onPress={run('Assigning', assign)} />
         <Act tag="bar-priority" icon="signal-high" label="Priority" onPress={run('Changing', setPriority)} />
-        <Show when={placed()}>
-          <Act tag="bar-milestone" icon="milestone" label="Milestone" onPress={run('Changing', setMilestone)} />
+        <Show
+          when={wide()}
+          fallback={
+            <IconButton
+              testTag="bar-more"
+              ref={(node) => {
+                dots = node
+              }}
+              icon="ellipsis"
+              label="More to do with them"
+              enabled={free()}
+              onPress={() => void others()}
+            />
+          }
+        >
+          <For each={rest}>
+            {([label, icon, act, on]) => (
+              <Show when={!on || on()}>
+                <Act tag={`bar-${label.toLowerCase()}`} icon={icon} label={label} onPress={act} />
+              </Show>
+            )}
+          </For>
         </Show>
-        <Act tag="bar-label" icon="tag" label="Label" onPress={run('Labelling', addLabel)} />
-        <Act tag="bar-delete" icon="trash-2" label="Delete" onPress={run('Deleting', removeMany)} />
         <IconButton testTag="bar-clear" icon="x" label="Choose none" onPress={clearChosen} />
       </Row>
     </Show>

@@ -73,6 +73,9 @@ export const Square = (props: { hue: Hue; label?: string; size?: number; state?:
 )
 
 /** What a tile is about, and a few words after it. */
+/** Around a card whose first line ends in a button of 32: its words stand where the others' do. */
+export const HEAD_BUTTON: [number, number, number, number] = [10, 10, 14, 14]
+
 export const Title = (props: { children: string; note?: string | number | null; end?: JSX.Element }) => (
   <Row gap={7}>
     <Text role="smallStrong" maxLines={1}>
@@ -242,13 +245,21 @@ export function Needs(props: { needs: readonly Need[]; first?: number; plain?: b
     <>
       <For each={props.needs.slice(0, first())}>{card}</For>
       <Show when={rest().length > 0}>
-        <Row gap={8} padding={[6, 2]}>
+        <Row gap={8} padding={[0, 2]}>
           <Row gap={4} visible={!props.plain}>
             <For each={[...new Set(rest().map((n) => hueIn(n.project_id)))].slice(0, 4)}>
               {(hue) => <Square hue={hue} />}
             </For>
           </Row>
-          <Text testTag="you-more" role="small" tone="secondary" weight={1} maxLines={1} onPress={() => setAll(!all())}>
+          <Text
+            testTag="you-more"
+            role="small"
+            tone="secondary"
+            weight={1}
+            maxLines={1}
+            padding={[8, 0]}
+            onPress={() => setAll(!all())}
+          >
             {`${rest().length} more: ${needWords(rest())}`}
           </Text>
           <Icon name={all() ? 'chevron-down' : 'chevron-right'} size={16} tone="muted" />
@@ -348,7 +359,8 @@ export function MilestoneCard(props: {
   return (
     <Card
       testTag={`ms-${m().id}`}
-      gap={10}
+      gap={props.brief ? 10 : 6}
+      padding={props.brief ? undefined : HEAD_BUTTON}
       weight={props.weight}
       width={props.width}
       // By its border: the fill of a selected card is the grey of the blocks still to do.
@@ -381,29 +393,31 @@ export function MilestoneCard(props: {
           }}
           icon="ellipsis"
           label={`${m().name}: change it`}
-          size={24}
+          size={32}
           tone="muted"
           onPress={() => void milestoneMenu(m().id, dots)}
         />
       </Row>
-      <Tickets
-        milestone={m()}
-        hue={props.hue}
-        side={squares() ? (m().counts.total > 40 ? 14 : m().state === 'completed' ? 16 : 22) : undefined}
-        height={props.brief ? 16 : undefined}
-        opens={!props.brief}
-      />
-      <Show when={!props.brief && words().road}>
-        <Road
-          testTag={`road-${m().id}`}
-          label={words().road}
+      <Column gap={10} padding={[0, props.brief ? 0 : 4, 0, 0]}>
+        <Tickets
+          milestone={m()}
           hue={props.hue}
-          from={m().start ?? undefined}
-          due={m().due ?? undefined}
-          lands={m().lands ?? undefined}
-          words={{ ...(props.roomy && { now: 'Today' }), due: words().due, lands: words().lands }}
+          side={squares() ? (m().counts.total > 40 ? 14 : m().state === 'completed' ? 16 : 22) : undefined}
+          height={props.brief ? 16 : undefined}
+          opens={!props.brief}
         />
-      </Show>
+        <Show when={!props.brief && words().road}>
+          <Road
+            testTag={`road-${m().id}`}
+            label={words().road}
+            hue={props.hue}
+            from={m().start ?? undefined}
+            due={m().due ?? undefined}
+            lands={m().lands ?? undefined}
+            words={{ ...(props.roomy && { now: 'Today' }), due: words().due, lands: words().lands }}
+          />
+        </Show>
+      </Column>
     </Card>
   )
 }

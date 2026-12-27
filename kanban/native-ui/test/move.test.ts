@@ -4,7 +4,19 @@
  * the optimistic splice with its revert, one card's writes in order.
  */
 import { describe, expect, it } from 'vitest'
-import { callsOf, cards, countOf, FakeKanban, keysOf, onTop, type Started, sample, start, topCard } from './fake'
+import {
+  callsOf,
+  cards,
+  countOf,
+  FakeKanban,
+  keysOf,
+  onTop,
+  type Started,
+  sample,
+  start,
+  topCard,
+  unanswered,
+} from './fake'
 
 /** Five cards in To do (KAN-1 … KAN-5), labelled so a filter can show only some, and two in Doing. */
 function board(): FakeKanban {
@@ -98,8 +110,28 @@ describe('drag and drop', () => {
     await host.drop('lane:in_progress', 't1', 0, 'lane:todo')
     await host.tick(30_000)
     await host.settle()
-    expect(host.toasts.at(-1)).toEqual({ text: "Couldn't move KAN-1: The engine didn't answer in time", kind: 'error' })
+    expect(host.toasts.at(-1)).toEqual({ text: "KAN-1 hasn't moved. The engine didn't answer in time", kind: 'error' })
     expect(keysOf(host, 'todo')).toEqual(['KAN-1', 'KAN-2', 'KAN-3', 'KAN-4', 'KAN-5'])
+  })
+
+  it('a move nobody answered for is looked at before it is called a failure', async () => {
+    const { host, fake } = await start({ fake: board(), live: false })
+    fake.overrides['ticket::move'] = (p) => {
+      delete fake.overrides['ticket::move']
+      fake.answer('kanban::ticket::move', p)
+      throw unanswered()
+    }
+    await host.drop('lane:in_progress', 't1', 0, 'lane:todo')
+    await host.settle()
+    expect(host.toasts).toEqual([])
+    expect(keysOf(host, 'in_progress')).toContain('KAN-1')
+    // And when the ticket can't be read either, nobody knows.
+    fake.overrides['ticket::move'] = fake.overrides['ticket::get'] = () => {
+      throw unanswered('connection_lost')
+    }
+    await host.drop('lane:in_progress', 't2', 0, 'lane:todo')
+    await host.settle()
+    expect(host.toasts.at(-1)?.text).toBe("It isn't known whether KAN-2 moved. The engine is not connected")
   })
 
   it('two drops of one card go to the worker one after the other', async () => {

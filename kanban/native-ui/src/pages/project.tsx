@@ -21,13 +21,14 @@ import {
   type TilesLayout,
 } from '@iii-dev/native-ui'
 import { letMoreWork, newMilestone } from '../actions'
-import { sameIds } from '../format'
+import { plural, sameIds } from '../format'
 import type { Overview, ProjectRow } from '../overview'
 import { Landing, Legend, MilestoneCard, Needs, ProjectRing, Title } from '../pieces'
 import { curveOf, endWords, hueOfProject, offWords, paceWords } from '../progress'
 import {
   changing,
   endTrial,
+  failed,
   overview,
   pickedOf,
   pickMilestone,
@@ -39,7 +40,7 @@ import {
   when,
 } from '../pulse'
 import { online } from '../state'
-import { EDGE, First, isWide, Later } from '../ui'
+import { EDGE, First, isWide, Later, room } from '../ui'
 import { JustNow, useNeeds, WorkingNow } from './pulse'
 
 const layouts = (milestones: readonly string[], you: boolean): TilesLayout[] => {
@@ -143,7 +144,7 @@ function Progress(props: { project: ProjectRow; picked: string | null; onPick: (
       fallback={
         <Column testTag="progress" gap={16}>
           <Row gap={18}>
-            {ring(180)}
+            {ring(Math.max(130, Math.min(180, room() - 2 * EDGE - 18 - 130)))}
             <Column weight={1}>
               <Legend counts={counts()} hue={hue()} />
             </Column>
@@ -271,7 +272,7 @@ export function Agents(props: { project: ProjectRow }) {
             {agents() === 1 ? 'Let 1 agent work' : `Let ${agents()} agents work at once`}
           </Button>
           <Button testTag="keep-agents" small kind="ghost" enabled={!changing()} onPress={endTrial}>
-            {`Keep ${p().limit}`}
+            {`Keep ${plural(p().limit as number, 'agent')}`}
           </Button>
         </Row>
       </Show>
@@ -299,7 +300,9 @@ export function LandingOf(props: { project: ProjectRow; height: number }) {
           when={!overview()?.partial}
           fallback={
             <Column height={props.height} justify="center">
-              <Spinner />
+              <Show when={!failed()}>
+                <Spinner />
+              </Show>
             </Column>
           }
         >

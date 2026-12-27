@@ -25,7 +25,7 @@ export function each<T extends { id: string }>(v: unknown, read: (raw: Raw) => T
 }
 
 /** Whether two answers say the same. */
-function alike(a: unknown, b: unknown): boolean {
+export function alike(a: unknown, b: unknown): boolean {
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return a === b
   if (Array.isArray(a)) {
     if (!Array.isArray(b) || a.length !== b.length) return false

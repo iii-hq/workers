@@ -3,8 +3,8 @@
  * widgets hear the bus once, and those about the same project read it once.
  */
 
-import { type Accessor, createEffect, createMemo, createSignal, iii, onCleanup } from '@iii-dev/native-ui'
-import { listen } from './api'
+import { type Accessor, createEffect, createMemo, createSignal, iii, onCleanup, untrack } from '@iii-dev/native-ui'
+import { type ChangeEvent, kanban, listen, PLAN_EVENT } from './api'
 import type { Overview } from './overview'
 import type { When } from './progress'
 import { daysOf, hold, known, NOT_FOUND, reader } from './pulse'
@@ -46,17 +46,65 @@ function keeperOf(key: string): Keeper {
   return it
 }
 
+/** The archived projects by id, once a widget is about one project or one milestone: an answer for all leaves them out. */
+const [archived, setArchived] = createSignal<ReadonlyMap<string, string> | null>(null)
+let shelf = 0
+let wanted = false
+const readArchived = async (): Promise<void> => {
+  const mine = ++shelf
+  try {
+    const all = await kanban.projects()
+    if (mine === shelf) setArchived(new Map(all.filter((p) => p.archived).map((p) => [p.id, p.name])))
+  } catch {
+    // Nothing is said of it: it is asked again within the minute.
+  }
+}
+/** The name of a project that is archived; null: it isn't, or nobody knows yet. */
+export function useArchived(idOf: () => string | null): Accessor<string | null> {
+  const id = createMemo(idOf)
+  createEffect(() => {
+    if (!id() || !iii.env.visible || !online()) return
+    wanted = true
+    if (!untrack(archived)) void readArchived()
+  })
+  return () => archived()?.get(id() ?? '') ?? null
+}
+
+/** Where a milestone that no answer has is: its project, `null` when it is gone, or why nobody knows. Undefined while it is asked. */
+export function useProjectOf(milestoneOf: () => string | null) {
+  const milestone = createMemo(milestoneOf)
+  const [said, setSaid] = createSignal<{ project: string | null; why?: string } | undefined>()
+  createEffect(() => {
+    const id = milestone()
+    setSaid(undefined)
+    if (id === null || !iii.env.visible || !online()) return
+    const say = (it: { project: string | null; why?: string }) => {
+      if (id === untrack(milestone)) setSaid(it)
+    }
+    kanban.projectOfMilestone(id).then(
+      (project) => say({ project }),
+      (err: unknown) => {
+        const why = readable(err)
+        say(/^milestone not found\b/.test(why) ? { project: null } : { project: null, why })
+      },
+    )
+  })
+  return said
+}
+
 let stop: (() => void) | undefined
 /** From the first widget that is seen to the last. */
 function hear(): () => void {
   // Without them the widgets say the agents' ids.
   if (!agents().length) void loadAgents()
-  const news = () => {
+  const news = (event?: ChangeEvent) => {
+    if (event?.event === PLAN_EVENT && wanted) void readArchived()
     for (const key of seen.keys()) keepers.get(key)?.soon()
   }
-  const off = listen(news, news)
+  const off = listen(news, () => news())
   const tick = setInterval(() => {
     setNow(Date.now())
+    if (wanted && !archived()) void readArchived()
     for (const key of seen.keys()) {
       const k = keepers.get(key)
       if (k && (k.failed() || Date.now() - k.at >= OLD)) void k.read()
@@ -99,6 +147,8 @@ export interface Seen {
   since: Accessor<number | null>
   /** It is about a project that isn't there any more. */
   gone: Accessor<boolean>
+  /** The name of its project, put away: what it shows would not change any more. */
+  archived?: Accessor<string | null>
 }
 
 /** Follows what is known of a project, or of all of them (`''`), while Home is seen; null: of nothing. */

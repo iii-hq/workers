@@ -5,10 +5,11 @@ import { kanban, type Summary, type Ticket } from './api'
 import { quickAnswers } from './asks'
 import { allRows } from './board'
 import { setLane, setOpened } from './choices'
-import { mark, numbered, plural, priorityLabel, shareText } from './format'
+import { mark, numbered, plural, priorityLabel, shareText, statusLabel } from './format'
 import { pick, pickAgent } from './pages/pick'
 import { letAgents, trialOf } from './pulse'
 import type { TicketRow } from './rows'
+import { arrived, type Doubt, doubtOf } from './said'
 import { stagesOf } from './stages'
 import {
   filters,
@@ -25,7 +26,10 @@ import {
   readable,
   scope,
   setFilters,
+  summaryOf,
   toast,
+  unsure,
+  write,
   wrote,
 } from './state'
 import { answer, asks } from './waiting'
@@ -141,11 +145,11 @@ export async function letMoreWork(p: { id: string; name: string }): Promise<void
   const { agents, change } = trial
   const rules = change.rules.map((r) => `${nameOf(r.agent)}: ${r.from === r.to ? r.to : `${r.from} to ${r.to}`}`)
   const ok = await iii.ui.confirm({
-    title: `${agents === 1 ? '1 agent' : `${agents} agents`} at once on ${p.name}?`,
+    title: `${plural(agents, 'agent')} at once on ${p.name}?`,
     message: `The dispatch rules that name it change. ${rules.join('. ')}.`,
-    confirm: agents === 1 ? 'Let 1 work' : `Let ${agents} work`,
+    confirm: `Let ${plural(agents, 'agent')} work`,
   })
-  if (ok && (await letAgents(p.id))) toast(`${p.name}: ${plural(agents, 'agent')} at once`, 'success')
+  if (ok && (await letAgents(p.id, agents, change))) toast(`${p.name}: ${plural(agents, 'agent')} at once`, 'success')
 }
 
 // ── One ticket ──────────────────────────────────────────────────────────────
@@ -220,29 +224,86 @@ export function answerCard(item: TicketRow, i: number): void {
 
 // ── A ticket that is ready ──────────────────────────────────────────────────
 
+/** The stage of a column. */
+const stageOf = (id: string) => {
+  const m = meta()
+  return m && stagesOf({ columns: m.columns, done: m.done, canceled: m.canceled }).get(id)
+}
+
+/**
+ * The ticket as the worker has it, right before it is closed or sent back: an agent goes on while the person reads.
+ * Null when it is no longer there to be looked at, and why is said.
+ */
+async function inReview(row: Summary): Promise<Ticket | null> {
+  const t = await kanban.ticket(row.id)
+  if (!t.deleted_at && stageOf(t.status) === 'review') return t
+  write(summaryOf(t))
+  toast(
+    t.deleted_at
+      ? `Nothing changed: ${t.key} was deleted`
+      : `Nothing changed: ${t.key} is in ${statusLabel(meta()?.columns ?? [], t.status)} now`,
+  )
+  return null
+}
+
 /** Everything it had to be is met, and the person says so: it is done. */
 export async function approve(row: Summary): Promise<void> {
   const done = meta()?.done
-  if (done && (await moveTicket(row.id, done))) toast(`${row.key} is done`, 'success')
+  const t = done && (await inReview(row))
+  if (!done || !t) return
+  const { met, total } = t.met
+  const asks = t.open_questions > 0
+  if (asks || !total || met < total) {
+    write(summaryOf(t))
+    const why = asks ? 'it asks you something first' : `${met} of ${total} is met now`
+    return toast(`Nothing changed: ${t.key} isn't ready any more, ${why}`)
+  }
+  if (await moveTicket(t.id, done, undefined, t.status)) toast(`${t.key} is done`, 'success')
 }
+
+/** What was said to send a ticket back, until it went: it is still there on the next try, and isn't said twice. */
+const back = new Map<string, { words: string; doubt: Doubt | null }>()
 
 /** Back to the one who worked on it, with what is missing. */
 export async function sendBack(row: Summary): Promise<void> {
   const m = meta()
   if (!m) return
+  const before = back.get(row.id)
   const said = await iii.nav.push<{ text: string }>('text', {
     title: `Send ${row.key} back`,
+    initial: before?.words ?? '',
     multiline: true,
     plain: true,
     placeholder: 'What is missing, or what to change',
     save: 'Send it back',
   })
   if (typeof said?.text !== 'string') return
-  const stages = stagesOf({ columns: m.columns, done: m.done, canceled: m.canceled })
-  const to = m.columns.find((c) => stages.get(c.id) === 'doing')?.id ?? m.defaultStatus
-  // The words first: whoever takes it again reads them.
-  if (said.text.trim()) wrote(await kanban.comment(row.id, said.text.trim(), null))
-  if (await moveTicket(row.id, to)) toast(`${row.key} went back`)
+  const to = m.columns.find((c) => stageOf(c.id) === 'doing')?.id ?? m.defaultStatus
+  const words = said.text.trim()
+  back.set(row.id, { words, doubt: before?.doubt ?? null })
+  const t = await inReview(row)
+  if (!t) return
+  // The words first: whoever takes it again reads them. The ones of the try before may have arrived.
+  const there = before?.doubt?.body === words && arrived(t, before.doubt)
+  if (words && !there) {
+    const doubt = doubtOf(t, words, null)
+    try {
+      const next = await kanban.comment(t.id, words, null)
+      back.set(t.id, { words, doubt })
+      wrote(next)
+    } catch (err) {
+      if (!unsure(err)) throw err
+      back.set(t.id, { words, doubt })
+      const now = await kanban.ticket(t.id).catch(() => null)
+      if (!now || !arrived(now, doubt)) {
+        const stays = `${t.key} stays where it is, and your words are kept for the next try`
+        return toast(`It isn't known whether your words arrived. ${stays}`, 'error')
+      }
+    }
+  }
+  if (!(await moveTicket(t.id, to, undefined, t.status))) return
+  back.delete(t.id)
+  toast(`${t.key} went back`)
 }
 
 /** The same from a card, where the ticket is only a row. */
