@@ -273,6 +273,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         "slack::auth::test",
         "Check a token and return the identity it acts as (auth.test): the bot's, or the user's with use_user_token, in the default or the named workspace.",
+        Some(false),
         |d, req: Routed<AuthTestReq>| async move {
             let value =
                 slack::call_routed(&d, "auth.test", serde_json::json!({}), &req.route()).await?;
@@ -284,6 +285,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         "slack::config-status",
         "Validate the configured Slack credentials and report each workspace, which tokens are set, the identity of each, and health (for the console badge).",
+        Some(false),
         |d, _req: ConfigStatusReq| async move { config_status(&d).await },
     );
 }

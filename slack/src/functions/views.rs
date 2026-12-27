@@ -51,28 +51,32 @@ slack_method!(
     "slack::views::open",
     "views.open",
     "Open a Block Kit modal.",
-    OpenReq
+    OpenReq,
+    needs_human: true
 );
 slack_method!(
     publish,
     "slack::views::publish",
     "views.publish",
     "Publish the App Home tab for a user.",
-    PublishReq
+    PublishReq,
+    needs_human: true
 );
 slack_method!(
     update,
     "slack::views::update",
     "views.update",
     "Update an open view.",
-    UpdateReq
+    UpdateReq,
+    needs_human: true
 );
 slack_method!(
     push,
     "slack::views::push",
     "views.push",
     "Push a new modal onto the stack.",
-    PushReq
+    PushReq,
+    needs_human: true
 );
 
 pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {

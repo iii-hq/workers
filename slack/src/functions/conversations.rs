@@ -102,84 +102,96 @@ slack_method!(
     "slack::conversations::list",
     "conversations.list",
     "List channels/DMs the bot can see.",
-    ListReq
+    ListReq,
+    needs_human: false
 );
 slack_method!(
     info,
     "slack::conversations::info",
     "conversations.info",
     "Get metadata for one conversation.",
-    ChannelReq
+    ChannelReq,
+    needs_human: false
 );
 slack_method!(
     history,
     "slack::conversations::history",
     "conversations.history",
     "Fetch a conversation's message history.",
-    HistoryReq
+    HistoryReq,
+    needs_human: false
 );
 slack_method!(
     replies,
     "slack::conversations::replies",
     "conversations.replies",
     "Fetch the replies in a thread.",
-    RepliesReq
+    RepliesReq,
+    needs_human: false
 );
 slack_method!(
     create,
     "slack::conversations::create",
     "conversations.create",
     "Create a channel.",
-    CreateReq
+    CreateReq,
+    needs_human: true
 );
 slack_method!(
     invite,
     "slack::conversations::invite",
     "conversations.invite",
     "Invite users to a channel.",
-    InviteReq
+    InviteReq,
+    needs_human: true
 );
 slack_method!(
     join,
     "slack::conversations::join",
     "conversations.join",
     "Join a public channel.",
-    ChannelReq
+    ChannelReq,
+    needs_human: true
 );
 slack_method!(
     members,
     "slack::conversations::members",
     "conversations.members",
     "List member ids of a conversation.",
-    ChannelReq
+    ChannelReq,
+    needs_human: false
 );
 slack_method!(
     open,
     "slack::conversations::open",
     "conversations.open",
     "Open a direct message (DM) or group DM channel with users.",
-    OpenReq
+    OpenReq,
+    needs_human: true
 );
 slack_method!(
     set_topic,
     "slack::conversations::set-topic",
     "conversations.setTopic",
     "Set a channel topic.",
-    SetTopicReq
+    SetTopicReq,
+    needs_human: true
 );
 slack_method!(
     set_purpose,
     "slack::conversations::set-purpose",
     "conversations.setPurpose",
     "Set a channel purpose.",
-    SetPurposeReq
+    SetPurposeReq,
+    needs_human: true
 );
 slack_method!(
     archive,
     "slack::conversations::archive",
     "conversations.archive",
     "Archive a channel.",
-    ChannelReq
+    ChannelReq,
+    needs_human: true
 );
 
 pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {

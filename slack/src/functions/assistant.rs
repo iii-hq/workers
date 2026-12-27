@@ -52,21 +52,24 @@ slack_method!(
     "slack::assistant::set-status",
     "assistant.threads.setStatus",
     "Set the assistant-thread status (the thinking indicator).",
-    SetStatusReq
+    SetStatusReq,
+    needs_human: true
 );
 slack_method!(
     set_title,
     "slack::assistant::set-title",
     "assistant.threads.setTitle",
     "Set the assistant-thread title.",
-    SetTitleReq
+    SetTitleReq,
+    needs_human: true
 );
 slack_method!(
     set_suggested_prompts,
     "slack::assistant::set-suggested-prompts",
     "assistant.threads.setSuggestedPrompts",
     "Set suggested prompts for an assistant thread (≤4).",
-    SetSuggestedPromptsReq
+    SetSuggestedPromptsReq,
+    needs_human: true
 );
 
 pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
