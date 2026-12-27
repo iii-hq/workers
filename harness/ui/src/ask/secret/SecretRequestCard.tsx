@@ -225,7 +225,8 @@ export function SecretRequestCard(props: { readonly host: Host; readonly view: S
     )
   } else if (item === null) {
     content = <Line icon={Lock} text="can't be shown here. Reload the page, or update the console." note={said} />
-  } else if (saved || answering) {
+  } else if (answering || (saved && over === null)) {
+    // A save that arrives after the time was up is still told. Whether it counts, the entry says.
     content = <Line icon={Check} label={item.label} text={`${saved ? 'saved, ' : ''}telling the agent…`} note={said} />
   } else if (over !== null) {
     const text = over === 'expired' ? 'not answered in time' : 'closed'

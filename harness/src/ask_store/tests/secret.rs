@@ -570,7 +570,13 @@ async fn a_card_that_ends_without_a_value_lets_go_of_it() {
                 let asked_at = deps.cancels.tick(None);
                 close_later(&deps, "s", Closing::Stopped { asked_at });
             }
-            _ => close_later(&deps, "s", Closing::Archived),
+            _ => close_later(
+                &deps,
+                "s",
+                Closing::Archived {
+                    heard_at: AgentMessage::now_ms(),
+                },
+            ),
         }
         settles_to(&db, "s", "q", state).await;
         forgets(&db, &entry).await;
@@ -685,6 +691,57 @@ async fn a_stop_closes_only_the_stopped_chats_secret_card() {
     server.abort();
 }
 
+// Prevents: a stop that a restart undoes, when the saved answer had not reached
+// the agent: it was delivered then, with a value that still worked.
+#[tokio::test]
+async fn a_stop_lets_go_of_a_saved_value_whose_answer_is_on_its_way() {
+    for stopped_after in [true, false] {
+        let (deps, db, server) = with_shell().await;
+        let entry = asks(&deps, "q", json!({})).await.unwrap();
+        saved(&db, &entry, json!({"NPM_TOKEN": ONCE}));
+        let before = deps.cancels.tick(None);
+        db.lock().unwrap().fail_close = true;
+        let undelivered = answered(&deps, json!({"secret": {"saved": true}})).await;
+        assert!(undelivered.is_err());
+        assert_eq!(state_of(&db, "s", "q"), "answering");
+        let asked_at = if stopped_after {
+            deps.cancels.tick(None)
+        } else {
+            before
+        };
+        crate::ask_store::secret::close(&deps, "s", Closing::Stopped { asked_at })
+            .await
+            .unwrap();
+        if stopped_after {
+            forgets(&db, &entry).await;
+        } else {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(db.lock().unwrap().forgotten.is_empty(), "given since");
+        }
+        server.abort();
+    }
+}
+
+// Prevents: an archive that is worked off late closing the card a chat asked
+// after it was brought back.
+#[tokio::test]
+async fn an_archive_leaves_a_card_that_was_asked_since() {
+    let (deps, db, server) = with_shell().await;
+    let entry = asks(&deps, "q", json!({})).await.unwrap();
+    let archived = |heard_at: i64| Closing::Archived { heard_at };
+    crate::ask_store::secret::close(&deps, "s", archived(entry.asked_at - 1))
+        .await
+        .unwrap();
+    assert_eq!(state_of(&db, "s", "q"), "open");
+    crate::ask_store::secret::close(&deps, "s", archived(entry.asked_at))
+        .await
+        .unwrap();
+    assert_eq!(state_of(&db, "s", "q"), "withdrawn");
+    forgets(&db, &entry).await;
+    assert_eq!(db.lock().unwrap().forgotten.len(), 1);
+    server.abort();
+}
+
 // Prevents: a value for one use that outlives its chat. It belongs to the
 // chat, also when the agent has been told of it.
 #[tokio::test]
@@ -705,7 +762,13 @@ async fn an_archived_or_deleted_chat_forgets_what_it_saved_for_one_use() {
             assert!(db.lock().unwrap().forgotten.is_empty());
         }
         match how {
-            "archived" => close_later(&deps, "s", Closing::Archived),
+            "archived" => close_later(
+                &deps,
+                "s",
+                Closing::Archived {
+                    heard_at: AgentMessage::now_ms(),
+                },
+            ),
             "deleted" => purge(&deps, "s").await.unwrap(),
             "archived while the harness was off" => {
                 db.lock().unwrap().metadata = Some(json!({"archived_at": 1}));

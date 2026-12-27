@@ -402,10 +402,13 @@ fn forget_after(deps: &Deps, request_id: String, wait: Duration, attempt: u32) {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Closing {
     /// The chat was stopped at `asked_at`: a turn the person began since, and
-    /// its card, go on.
+    /// its card, go on. A value whose answer was given before and has not
+    /// reached the agent goes, also when the answer is delivered after a restart.
     Stopped { asked_at: i64 },
-    /// The chat was archived: what it saved for one use goes too.
-    Archived,
+    /// The harness heard at `heard_at` that the chat was archived: what it saved
+    /// for one use goes too. A card asked since, in a chat that was brought
+    /// back, stays.
+    Archived { heard_at: i64 },
 }
 
 /// Close the open secret cards of `session_id`, in the background: the caller
@@ -430,7 +433,14 @@ pub(crate) fn close_later(deps: &Deps, session_id: &str, why: Closing) {
 
 pub(super) async fn close(deps: &Deps, session_id: &str, why: Closing) -> Result<(), HarnessError> {
     let mut cards = all(deps).await?;
-    cards.retain(|entry| entry.session_id == session_id && entry.secret.is_some());
+    cards.retain(|entry| {
+        entry.session_id == session_id
+            && entry.secret.is_some()
+            && match why {
+                Closing::Stopped { .. } => true,
+                Closing::Archived { heard_at } => entry.asked_at <= heard_at,
+            }
+    });
     if cards.is_empty() {
         return Ok(());
     }
@@ -442,21 +452,28 @@ pub(super) async fn close(deps: &Deps, session_id: &str, why: Closing) -> Result
                 .filter(|turn| turn.began_after(asked_at))
                 .map(|turn| turn.turn_id)
         }
-        Closing::Archived => None,
+        Closing::Archived { .. } => None,
     };
     let withdraw = match why {
         Closing::Stopped { .. } => Withdrawal {
             reason: Some(WithdrawReason::TurnStopped),
             detail: None,
         },
-        Closing::Archived => Withdrawal {
+        Closing::Archived { .. } => Withdrawal {
             reason: Some(WithdrawReason::Other),
             detail: Some("archived".into()),
         },
     };
     let mut closed = false;
     for card in &cards {
-        if matches!(why, Closing::Archived) {
+        let goes = match why {
+            Closing::Stopped { asked_at } => {
+                card.state == AskState::Answering
+                    && card.answered_at.is_none_or(|at| at <= asked_at)
+            }
+            Closing::Archived { .. } => true,
+        };
+        if goes {
             forget(deps, card);
         }
         let close = |current: &Entry| {
@@ -493,7 +510,8 @@ pub(super) async fn recover(deps: &Deps, entry: &Entry) {
     }
     match deps.session().await.metadata_of(&entry.session_id).await {
         Ok(Some(metadata)) if is_archived(&metadata) => {
-            close_later(deps, &entry.session_id, Closing::Archived);
+            let heard_at = AgentMessage::now_ms();
+            close_later(deps, &entry.session_id, Closing::Archived { heard_at });
         }
         Ok(_) => {}
         Err(error) => {
