@@ -30,7 +30,9 @@ mod person;
 
 use commands::{Running, ask};
 pub use heard::{Ears, ON_WORK_CHANGED_DESC, ON_WORK_CHANGED_ID, on_work_changed};
-pub(crate) use person::{Mark, clear as clear_needs_person, look_at_all as look_at_needs_person};
+pub(crate) use person::{
+    Mark, SCOPE as PERSON_SCOPE, clear as clear_needs_person, look_at_all as look_at_needs_person,
+};
 pub use person::{
     NEEDS_PERSON_DESC, NEEDS_PERSON_ID, NeedsPersonRequest, NeedsPersonResponse, needs_person,
     start as start_needs_person,

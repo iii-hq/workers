@@ -31,7 +31,7 @@ pub const NEEDS_PERSON_DESC: &str = "Say that what this conversation waits for c
      Not for a yes to a call (make the call), a question (harness::ask) or a secret. Outside a \
      turn, pass `session_id`.";
 
-const SCOPE: &str = "harness_needs_person";
+pub(crate) const SCOPE: &str = "harness_needs_person";
 const MAX_CHARS: usize = 80;
 const MAX_IDS: usize = 20;
 /// What ended may be what wakes the agent: its turn has begun by then, and can say it again.

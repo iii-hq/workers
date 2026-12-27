@@ -3358,7 +3358,7 @@ runs, which can say it again (the same words keep their `since_ms` and ring nobo
 standing observer or a monitor is there for good: a mark on it goes once a turn that began after
 it was said ends without saying it again. It also goes when the person writes, with the
 conversation, with `waiting: false`, and when nobody could read for ten minutes what it hangs on.
-It is kept in state (`harness_needs_person`), and looked at on each ring and every minute.
+It is kept in the harness's own state (`harness_needs_person`), which no agent writes, and looked at on each ring and every minute.
 
 `what` is one line of at most 80 characters without a link. It is text and nothing else: no
 client offers a yes or a field beside it. So that an honest agent finds the right way, it is
