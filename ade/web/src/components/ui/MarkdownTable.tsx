@@ -124,12 +124,14 @@ function CopyTableButton({
 
   const run = async (copy: (table: HTMLTableElement) => Promise<boolean>) => {
     window.clearTimeout(copiedTimer.current)
-    let ok = false
-    try {
-      ok = table.current !== null && (await copy(table.current))
-    } catch (cause) {
+    const attempt = async () =>
+      table.current !== null && (await copy(table.current))
+    // Waited for even when it fails at once: this click closes the menu first,
+    // and would close it over the message.
+    const ok = await attempt().catch((cause: unknown) => {
       console.error('a table could not be read', cause)
-    }
+      return false
+    })
     setCopied(ok)
     if (ok) {
       copiedTimer.current = window.setTimeout(() => setCopied(false), 1200)
