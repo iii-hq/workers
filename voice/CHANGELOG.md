@@ -148,6 +148,8 @@
 
 ### Fixed
 
+- **The question before a talk in a conversation itself says what is sent of what is
+  typed there**: the answer, which isn't spoken, and not the message.
 - **The clean-up works with a model that must think.** Some refuse a question
   without thinking, though their provider lists them as able to: they are asked
   once more, with little, and at once from then on.

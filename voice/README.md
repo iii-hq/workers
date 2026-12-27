@@ -1024,8 +1024,8 @@ What it sends is below, and what the engine's traces keep of it is in
 - **A call's words go to the agent**, as messages of the side chat, on the model
   its conversation runs on.
 - **A talk in a conversation of its own** sends the person's voice, silence included, the `brief` that the caller
-  gave, the last 12 messages, the text of the answers and what is typed there meanwhile to the service that talks. The
-  agent gets what the person asks for, and what was said and not asked beside its next message.
+  gave, the last 12 messages and the text of the answers, those to what is typed there meanwhile too, to the service
+  that talks. The agent gets what the person asks for, and what was said and not asked beside its next message.
 - **A talk in a side chat sends more**: the person's voice, silence included, the title of the
   conversation, how it began and its last messages word for word with their
   commands (up to 18 KB), what is new in it about every 20 seconds, the side chat's

@@ -538,7 +538,7 @@ side chat since this change (`conversation`).
   ends (`ends_in_secs`, 5 minutes before), and once for each time it says so: a push that always asks for more moves
   nothing.
 - **H61 The yes is for who talks alone.** The question names what goes to it: the voice, what Home shows and the titles
-  of the chats that work or wait, the last 12 messages, every answer, and what is typed; and its price. The harness has the
+  of the chats that work or wait, the last 12 messages, and every answer, even to what is typed; and its price. The harness has the
   conversation already. When Act is by itself it also says "Whoever is near the microphone can ask for things."
 - **H62 Nothing is sent before the words are whole**: a second without speaking, two and a half when the microphone heard
   something. In a side chat a request goes at once and is taken back, because it only reads; here what was half said
