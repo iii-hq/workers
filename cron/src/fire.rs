@@ -162,15 +162,16 @@ pub fn chat_of(definition: &Definition, run: Option<&str>) -> Option<String> {
 /// From this long after its time a run tells its agent that it is late.
 const LATE: TimeDelta = TimeDelta::minutes(5);
 
-/// The prompt of a run of `scheduled_at` that starts `now`. A late one says
-/// for when it was, and what time it is: "remind me at 16:00" two days later
+/// The prompt of a run of `scheduled_at` that starts `now`, and what time that
+/// is: iii's own agent is not told which day "today" is. For when it was
+/// planned, when that was another minute: "remind me at 16:00" two days later
 /// is another message. A command stays as it is: words after it are its own.
 fn prompt(agent: &AgentWork, definition: &Definition, scheduled_at: i64, now: i64) -> String {
     let planned = DateTime::from_timestamp_millis(scheduled_at);
     let (Some(planned), Some(now)) = (planned, DateTime::from_timestamp_millis(now)) else {
         return agent.prompt.clone();
     };
-    if now - planned < LATE || agent.prompt.trim_start().starts_with('/') {
+    if agent.prompt.trim_start().starts_with('/') {
         return agent.prompt.clone();
     }
     let tz = definition.timezone();
@@ -179,12 +180,18 @@ fn prompt(agent: &AgentWork, definition: &Definition, scheduled_at: i64, now: i6
             .format("%A, %-d %B %Y, %H:%M")
             .to_string()
     };
-    format!(
-        "{}\n\n(This scheduled run is late. It was planned for {}, and it is now {}, {tz} time.)",
-        agent.prompt,
-        on_its_clock(planned),
-        on_its_clock(now),
-    )
+    let late = now - planned >= LATE;
+    let (planned, now) = (on_its_clock(planned), on_its_clock(now));
+    let time = if late {
+        format!(
+            "This scheduled run is late. It was planned for {planned}, and it is now {now}, {tz} time."
+        )
+    } else if planned == now {
+        format!("It is now {now}, {tz} time.")
+    } else {
+        format!("It is now {now}, {tz} time. This scheduled run was planned for {planned}.")
+    };
+    format!("{}\n\n({time})", agent.prompt)
 }
 
 impl Firing<'_> {
@@ -285,10 +292,13 @@ impl Firing<'_> {
             return Outcome::Failed("the schedule has no chat".to_string());
         };
         let asked_at = Utc::now().timestamp_millis();
-        let mut prompt = match self.waited {
-            true => agent.prompt.clone(),
-            false => prompt(agent, self.definition, self.scheduled_at, asked_at),
+        // One that waited for its model says nothing of that.
+        let planned = if self.waited {
+            asked_at
+        } else {
+            self.scheduled_at
         };
+        let mut prompt = prompt(agent, self.definition, planned, asked_at);
         if agent.quiet {
             prompt = quiet::asked(&prompt);
         }
@@ -851,6 +861,14 @@ mod tests {
         below: Option<Vec<Value>>,
     }
 
+    /// The prompt that was `sent`. Fails when it does not say what time it is.
+    fn but_for_the_time(sent: &Value) -> &str {
+        let message = sent["message"].as_str().unwrap();
+        let (prompt, time) = message.split_once("\n\n(It is now ").unwrap();
+        assert!(time.contains(" time."), "{message}");
+        prompt
+    }
+
     impl Harness {
         fn with(statuses: &[Value]) -> Self {
             Self {
@@ -888,6 +906,13 @@ mod tests {
                 .iter()
                 .filter(|call| call.function_id == HARNESS_UNQUEUE_FN);
             asked.map(|call| call.payload.clone()).collect()
+        }
+
+        /// What was sent, but for the time each run is told.
+        fn sent_but_for_the_time(&self) -> Value {
+            let mut sent = self.sent();
+            sent["message"] = json!(but_for_the_time(&sent));
+            sent
         }
 
         fn sent(&self) -> Value {
@@ -1036,7 +1061,7 @@ mod tests {
         let outcome = run(&harness, &schedule(None, Some("ops"))).await;
         assert_eq!(outcome, Outcome::Ok);
         assert_eq!(
-            harness.sent(),
+            harness.sent_but_for_the_time(),
             json!({
                 "session_id": "cron-s1",
                 "message": "Look at the failed runs",
@@ -1093,7 +1118,7 @@ mod tests {
             .collect();
         assert_eq!(sent.len(), 2, "the refused one, then the one that counts");
         assert_eq!(sent[1]["session_id"], "cron-s1-claude-code");
-        assert_eq!(sent[1]["message"], "Look at the failed runs");
+        assert_eq!(but_for_the_time(sent[1]), "Look at the failed runs");
         assert!(sent[1].get("harness").is_none() && sent[1].get("model").is_none());
     }
 
@@ -1137,7 +1162,7 @@ mod tests {
         let schedule = in_claude_code(None);
         assert_eq!(run(&harness, &schedule).await, Outcome::Ok);
         assert_eq!(
-            harness.sent(),
+            harness.sent_but_for_the_time(),
             json!({
                 "session_id": "cron-s1-claude-code",
                 "message": "Look at the failed runs",
@@ -1214,7 +1239,8 @@ mod tests {
         // One that did not ask for it hears of every answer.
         let harness = answering(json!({}), &done, nothing());
         assert_eq!(run(&harness, &schedule(None, None)).await, Outcome::Ok);
-        assert_eq!(harness.sent()["message"], "Look at the failed runs");
+        let sent = harness.sent_but_for_the_time();
+        assert_eq!(sent["message"], "Look at the failed runs");
         // What goes wrong is never quiet.
         let failed = json!({ "status": "failed", "turn_id": "t-1", "result_error": "no credit" });
         let harness = answering(json!({}), &failed, nothing());
@@ -1477,8 +1503,17 @@ mod tests {
         };
         let planned = at("2026-12-24T19:00:00Z");
         let told = |now: &str| prompt(agent, &schedule, planned, at(now));
-        assert_eq!(told("2026-12-24T19:00:01Z"), "Look at the failed runs");
-        assert_eq!(told("2026-12-24T19:04:59Z"), "Look at the failed runs");
+        assert_eq!(
+            told("2026-12-24T19:00:01Z"),
+            "Look at the failed runs\n\n(It is now Thursday, 24 December 2026, 16:00, \
+             America/Sao_Paulo time.)"
+        );
+        assert_eq!(
+            told("2026-12-24T19:04:59Z"),
+            "Look at the failed runs\n\n(It is now Thursday, 24 December 2026, 16:04, \
+             America/Sao_Paulo time. This scheduled run was planned for Thursday, 24 December \
+             2026, 16:00.)"
+        );
         assert_eq!(
             told("2026-12-26T13:12:00Z"),
             "Look at the failed runs\n\n(This scheduled run is late. It was planned for Thursday, \
@@ -1492,6 +1527,15 @@ mod tests {
         };
         let days_later = at("2026-12-26T13:12:00Z");
         assert_eq!(prompt(&command, &schedule, planned, days_later), "/compact");
+        assert_eq!(prompt(&command, &schedule, planned, planned), "/compact");
+        // Midnight on its own clock, not on UTC's, and passed before it started.
+        let planned = at("2026-12-28T02:59:00Z");
+        assert_eq!(
+            prompt(agent, &schedule, planned, at("2026-12-28T03:01:00Z")),
+            "Look at the failed runs\n\n(It is now Monday, 28 December 2026, 00:01, \
+             America/Sao_Paulo time. This scheduled run was planned for Sunday, 27 December 2026, \
+             23:59.)"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -1519,7 +1563,10 @@ mod tests {
             waited: true,
         };
         assert_eq!(waited.run(&harness).await, Outcome::Ok);
-        assert_eq!(harness.sent()["message"], "Look at the failed runs");
+        let sent = harness.sent_but_for_the_time();
+        assert_eq!(sent["message"], "Look at the failed runs");
+        let told = harness.sent()["message"].to_string();
+        assert!(!told.contains("planned"), "{told}");
     }
 
     fn at_its_limit() -> Value {

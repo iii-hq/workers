@@ -82,6 +82,12 @@ async fn passed(keeper: &Arc<Keeper>, id: &str, count: u64) {
     .await;
 }
 
+/// The prompt of a send, but for the time each run is told.
+fn prompt_of(sent: &Value) -> &str {
+    let message = sent["message"].as_str().unwrap();
+    message.split("\n\n(It is now ").next().unwrap()
+}
+
 fn sent(world: &World) -> usize {
     world.calls_of(SEND).len()
 }
@@ -132,7 +138,7 @@ async fn nothing_is_sent_while_the_limit_holds_and_one_run_is_made_after_seven_f
     until("it ran", || log(&keeper, &id).totals.ok == 1).await;
     a_while().await;
     assert_eq!(sent(&world), 1);
-    assert_eq!(world.calls_of(SEND)[0].payload["message"], "Look");
+    assert_eq!(prompt_of(&world.calls_of(SEND)[0].payload), "Look");
     let log = log(&keeper, &id);
     assert_eq!(
         (log.fired, log.totals.skipped, log.totals.missed),
@@ -482,7 +488,7 @@ async fn schedules_that_wait_without_a_time_start_one_after_the_other_too() {
             target: starts(json!({ "session_id": "c", "prompt": prompt })),
             ..waking(&expression)
         };
-        made.push((create(&keeper, wanted).await, json!(prompt)));
+        made.push((create(&keeper, wanted).await, prompt));
     }
     for (id, _) in &made {
         passed(&keeper, id, 1).await;
@@ -493,10 +499,10 @@ async fn schedules_that_wait_without_a_time_start_one_after_the_other_too() {
     // All came at the same time: then it goes by their ids.
     made.sort_by(|(one, _), (two, _)| one.cmp(two));
     let sends = world.calls_of(SEND);
-    let went: Vec<&Value> = sends.iter().map(|it| &it.payload["message"]).collect();
-    let prompts: Vec<&Value> = made.iter().map(|(_, prompt)| prompt).collect();
+    let went: Vec<&str> = sends.iter().map(|it| prompt_of(&it.payload)).collect();
+    let prompts: Vec<&str> = made.iter().map(|(_, prompt)| *prompt).collect();
     assert_eq!(went, prompts);
-    let started = |(id, _): &(String, Value)| {
+    let started = |(id, _): &(String, &str)| {
         let log = log(&keeper, id);
         log.active[0].started_at.unwrap()
     };
