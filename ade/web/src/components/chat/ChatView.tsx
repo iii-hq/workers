@@ -284,6 +284,7 @@ import {
   type ComposerSubmitPayload,
   composerControlNodes,
 } from './Composer'
+import { ChatPageButtons } from './ChatPageButtons'
 import { ContextUsage } from './ContextUsage'
 import {
   ConversationDetailsDialog,
@@ -4778,6 +4779,11 @@ export function ChatView({
                     />
                   )}
                 </div>
+                <ChatPageButtons
+                  conversationId={conversation.id}
+                  commands={commands}
+                  touch={phoneViewport}
+                />
                 {asideEnabled ? (
                   /* The pane button (§1.3.4): panel-right, panel-right-close
                      while the pane is open beside the chat; on a phone it

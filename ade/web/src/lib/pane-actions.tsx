@@ -15,6 +15,9 @@ export interface PaneActions {
   closeOthers?(): void
   /** Screens the tab already shows: they cannot be opened beside again. */
   openScreens: readonly TabScreen[]
+  /** Open one of the chat's pages beside this chat pane, or close it when it
+      is there. */
+  togglePage(screen: TabScreen): void
   /** Whose panel this is, and the way to change it. Absent where no chat is
       on screen beside it. */
   chat?: {

@@ -94,6 +94,7 @@ import {
 } from '@/lib/pane-focus'
 import { paneTabIds, paneTabsOf } from '@/lib/pane-tabs'
 import {
+  requestPanelOpen,
   setAskingChat,
   subscribePanelOpen,
   subscribeScreenOpen,
@@ -1664,6 +1665,32 @@ export function WorkspacePanes({
     }
   }
 
+  /** A chat pane's button for one of its pages (`PageRegistration.chatButton`). */
+  const togglePageBeside = (chatPaneId: string, screen: TabScreen) => {
+    const pageId = extPageIdForScreen(screen)
+    const chatId = chatsShownIn(activeTab).find(
+      (chat) => chat.paneId === chatPaneId,
+    )?.chatId
+    if (pageId === null || !chatId) return
+    const column = columnForChat(activeTab, screen, chatId)
+    if (column < 0) {
+      requestPanelOpen({ pageId, conversationId: chatId })
+      return
+    }
+    const paneId = paneIds[column]
+    // In front of other tabs of its pane, only its own tab goes.
+    const paneTabs = paneTabsOf(activeTab, paneId)
+    const paneTab = paneTabs.find((entry) => entry.screen === screen)
+    if (paneTab && paneTabs.length > 1)
+      onRequestClosePaneTab(activeTab.id, paneTab.id, () =>
+        workspace.closePaneTab(activeTab.id, paneId, paneTab.id),
+      )
+    else
+      onRequestClosePanes(activeTab.id, [paneId], () =>
+        requestPanelRemoval(column),
+      )
+  }
+
   const resetSizes = () => {
     if (enteringPanel || exitingPanelRef.current) return
     const equal = Array.from({ length: columns }, () => 1 / columns)
@@ -1885,6 +1912,7 @@ export function WorkspacePanes({
                                 ? () => requestOnlyPane(paneId)
                                 : undefined,
                             openScreens: screensOpenFor(paneId),
+                            togglePage: (page) => togglePageBeside(paneId, page),
                             chat: paneChatAction(paneId, screen),
                             busy: panelInteractionDisabled,
                           }

@@ -363,6 +363,46 @@ export function normalizeTerminalWorkspace(
   }
 }
 
+/** Where the terminal page keeps a chat's terminals in this browser: how they
+    are laid out, and what it needs to attach to each again. Closing the page
+    and opening it later is a new pane, so neither goes by the pane. */
+export function terminalPageKeys(owner: string): {
+  layout: string
+  leases: string
+} {
+  return {
+    layout: `iii::shell-ui::terminal-layout::${owner}`,
+    leases: `iii::shell-ui::terminal-leases::chat::${owner}`,
+  }
+}
+
+export function loadTerminalLayout(
+  store: Storage | null,
+  key: string,
+  root: string,
+): TerminalWorkspaceState {
+  try {
+    const saved: unknown = JSON.parse(store?.getItem(key) ?? 'null')
+    return normalizeTerminalWorkspace(saved, root)
+  } catch {
+    return createTerminalWorkspace(root)
+  }
+}
+
+/** Nothing is kept for a chat whose last terminal is closed. */
+export function saveTerminalLayout(
+  store: Storage | null,
+  key: string,
+  state: TerminalWorkspaceState,
+): void {
+  try {
+    if (state.tabs.length === 0) store?.removeItem(key)
+    else store?.setItem(key, JSON.stringify(state))
+  } catch {
+    // Storage is full or blocked: the terminals come back, their splits don't.
+  }
+}
+
 function normalizeLayoutRatios(layout: TerminalLayoutNode): TerminalLayoutNode {
   if (layout.type === 'pane') return layout
   return {

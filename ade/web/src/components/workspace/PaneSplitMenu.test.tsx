@@ -30,6 +30,7 @@ function actions(overrides: Partial<PaneActions> = {}): PaneActions {
   return {
     split: vi.fn(),
     openScreens: ['ext:ide'],
+    togglePage: vi.fn(),
     busy: false,
     ...overrides,
   }

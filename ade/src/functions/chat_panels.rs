@@ -18,9 +18,9 @@ use serde_json::{Value, json};
 use super::workspace::{BelongsTo, Direction};
 
 /// The pages that are a chat's own when nothing else is said. The console
-/// reads it from the page (`belongsTo`), which this worker can't see; the same
-/// two are named in `web/src/lib/chat-panels.ts`.
-const CHAT_PAGES: [&str; 2] = ["ext:browser", "ext:ide"];
+/// reads it from the page (`belongsTo`), which this worker can't see; the first
+/// two are named in `web/src/lib/chat-panels.ts` too, for workers from before it.
+const CHAT_PAGES: [&str; 3] = ["ext:browser", "ext:ide", "ext:ide-terminal"];
 
 const KEY: &str = "chatPanels";
 /// Half of the tab, what the console gives a page opened beside a chat.

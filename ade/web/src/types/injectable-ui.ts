@@ -354,6 +354,19 @@ export interface PageRegistration {
    * panel. An older console ignores this and shares every page.
    */
   belongsTo?: 'chat' | 'workspace'
+  /**
+   * A button for this page in the header of every chat, for a page people reach
+   * for all day. Give it to a page that belongs to a chat (`belongsTo: 'chat'`).
+   * It opens the page beside its chat, and closes it when it is there; the
+   * shortcut does the same anywhere in the chat. For the same key to close the
+   * page from inside it, the page registers a command of its own that calls
+   * `onRequestClose`. An older console ignores this.
+   */
+  chatButton?: {
+    /** Drawn at 16px, as in `PageHeader`. */
+    icon: React.ReactNode
+    shortcut?: PageShortcut
+  }
   /** The page body (right pane). Receives `PageRenderProps` — a plain
       `() => <Page />` render stays valid and simply ignores them. */
   render: React.ComponentType<PageRenderProps>
