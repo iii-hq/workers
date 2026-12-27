@@ -383,8 +383,9 @@ The policy's `reason` for a hold is kept on the pending record as
 asks; when the policy saw no argument values it is the gate's own sentence.
 This goes for every hold a policy asks for, judged or not, except where
 `always_ask` or a sub-agent in another harness holds the call anyway. The reason is
-stored, listed and sent to the observers of `approval::on-pending-created`
-unredacted: a policy must not quote an argument's value in it.
+the policy's own text and is not redacted, so only `approval::get-pending`, the
+read of this one call, returns it: `approval::on-pending-created` and
+`approval::list-pending` leave it out.
 
 `approval::evaluate` answers `needs_approval` where the policy says `allow`,
 since a probe's arguments need not be the call's. A caller that runs exactly
@@ -554,8 +555,9 @@ denies every `approval::*` call, in every mode, and while `never`,
 floor, a `configuration::*` call goes through the ladder like any other
 function, so mode `full`, a grant, an `allow` rule or the policy can let it
 through: keeping it off agent allow-lists is then the only defense.
-`list_pending` / `get_pending` are read-only and their arguments redacted
-(a `policy_reason` is not), but they enumerate held calls **across sessions** — keep them off agent allow-lists
+`list_pending` / `get_pending` are read-only and redacted (but for the
+`policy_reason` that `get_pending` returns), but they
+enumerate held calls **across sessions** — keep them off agent allow-lists
 too.
 
 ## Local development & testing

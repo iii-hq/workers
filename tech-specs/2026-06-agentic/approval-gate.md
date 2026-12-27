@@ -657,8 +657,7 @@ a different function.") — the denial is information the agent can adapt to, no
 ### `PendingApprovalRecord`
 
 The inbox payload — shared by both triggers, `list_pending`, and `get_pending`. Self-describing
-(all ids inside the value) and notification-safe (arguments pass through redaction; `policy_reason`
-does not, so a policy must not quote argument values):
+(all ids inside the value) and notification-safe (arguments pass through redaction):
 
 ```typescript
 type PendingApprovalRecord = {
@@ -683,7 +682,8 @@ type PendingApprovalRecord = {
   // function_call — notification copy without opening the transcript. Best-effort.
   assistant_excerpt?: string;
   // Why the policy wants a person, or the gate's own sentence when the policy saw no argument values:
-  // one line, clipped, not redacted. Absent for any other hold.
+  // one line, clipped, not redacted. Only `get_pending` returns it: the triggers and `list_pending`
+  // leave it out. Absent for any other hold.
   policy_reason?: string;
 };
 ```
@@ -826,8 +826,7 @@ recursive redaction walk before leaving the worker (ported from
 `secret`, `authorization`, `*_key`, `*_token`, …) are replaced with `<redacted>`, strings are
 clipped to 256 code points, and recursion is depth-capped (hostile self-referential args cannot
 overflow). The walk never mutates its input. This is what makes pending records safe to forward to
-notification channels (push payloads, Slack messages) without leaking call arguments, as long as the
-policy's own `reason`, kept as `policy_reason`, quotes none.
+notification channels (push payloads, Slack messages) without leaking call arguments.
 
 ## Human-only defense
 

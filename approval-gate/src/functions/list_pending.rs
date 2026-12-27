@@ -90,7 +90,10 @@ pub async fn handle(
     };
 
     Ok(ListPendingResponse {
-        pending: page,
+        pending: page
+            .into_iter()
+            .map(PendingApprovalRecord::without_policy_reason)
+            .collect(),
         next_cursor,
     })
 }

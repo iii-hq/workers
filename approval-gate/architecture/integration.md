@@ -53,14 +53,13 @@ Event: the `PendingApprovalRecord` plus `status: "pending"` — ids
 caller's own, so a surface can show where the call runs), denormalized
 `session_title` / `session_description` / `session_metadata` (omitted when
 session-manager was unreachable at hold time), sub-agent `depth`, `kind`
-and, for a `filesystem_access` hold, `access_request`; for a hold the policy
-asked for, its `policy_reason`. The optional
+and, for a `filesystem_access` hold, `access_request`. A `policy_reason` is
+not in it: read it with `approval::get-pending` where the call is shown. The optional
 `approved` field is `true` only while `approval::resolve` resumes an allowed
 `function` call, so a later gate binding of the same call in the same turn
 continues; it is absent (false) on a new hold.
 Self-sufficient for notification copy — no follow-up reads needed, and safe
-to forward to push/Slack payloads (arguments are redacted and clipped;
-`policy_reason` is clipped only, so it is as safe as what your policy writes).
+to forward to push/Slack payloads (arguments are redacted and clipped).
 
 ### `approval::on-pending-resolved`
 
@@ -207,8 +206,8 @@ the gate hold/deny.
   `configuration::*` writes only while `never`, `always_ask` or `always_judge` lists
   anything. Keep both off agent allow-lists.
 - **Don't give agents `list_pending` / `get_pending` either**: read-only and
-  their arguments redacted (a `policy_reason` is not), but they enumerate held
-  calls **across sessions** (same
+  redacted (but for the `policy_reason` that `get_pending` returns), but they
+  enumerate held calls **across sessions** (same
   multi-tenant leak caveat as `session::list`).
 - **Don't execute a held function yourself** after an allow — always go
   through `approval::resolve` so the harness runs the call through its

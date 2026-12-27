@@ -1354,6 +1354,25 @@ mod tests {
             );
             let mut held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_2").await;
             assert_eq!(held["policy_reason"], json!("made up"));
+            // Whoever opens this call reads why; the list doesn't say it.
+            let opened = crate::functions::get_pending::handle(
+                &stack.deps,
+                serde_json::from_value(json!({ "session_id": "s_1", "function_call_id": "c_2" }))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .expect("the held call");
+            assert_eq!(opened.pending.policy_reason.as_deref(), Some("made up"));
+            let listed = crate::functions::list_pending::handle(
+                &stack.deps,
+                serde_json::from_value(json!({ "session_id": "s_1" })).unwrap(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(listed.pending.len(), 1);
+            assert_eq!(listed.pending[0].function_call_id, "c_2");
+            assert_eq!(listed.pending[0].policy_reason, None);
             // The person allows it: the resume is not judged again, or this
             // address, which the policy denies, would be refused.
             held["approved"] = json!(true);

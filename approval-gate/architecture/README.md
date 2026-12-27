@@ -57,7 +57,7 @@ flowchart LR
 | Term | Meaning |
 |---|---|
 | **hold** | The gate's hook answer that parks the call: the harness checkpoints it `pending` with `held_by`, the turn parks, and the inbox record is the human-facing handle. |
-| **pending record** | `approval_pending/<session_id>/<function_call_id>` — self-describing, its arguments redacted (a `policy_reason` is not), ephemeral; exists only while the call is held. |
+| **pending record** | `approval_pending/<session_id>/<function_call_id>` — self-describing, redacted (but for `policy_reason`, which only `get_pending` returns), ephemeral; exists only while the call is held. |
 | **emit gate** | The rule that whoever reads the record's live value at deletion (and only them) calls `approval::on-pending-resolved` — exactly-once across racing deletion paths. |
 | **mode** | Per-session permission mode: `manual` (default) / `auto` / `full`. |
 | **`approved_always`** | Per-session grants from an approval prompt; honoured in **every** mode (remembered human decisions). |
