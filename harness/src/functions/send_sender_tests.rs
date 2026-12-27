@@ -304,6 +304,51 @@ async fn a_message_keeps_the_device_it_was_written_on() {
     assert_eq!(from("theirs"), Value::Null);
 }
 
+/// The device is a claim, never used for a permission: a message with one is
+/// taken for whose it is, and runs under what it may do, as without.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_changes_nothing_of_what_a_message_may_do() {
+    let callers = || {
+        [
+            ("a person's app", invocation_from("ade"), true),
+            ("a workflow", invocation_from("workflow"), false),
+            ("an agent", call_of("other", "conn-forger"), false),
+        ]
+    };
+    for (who, _, person) in callers() {
+        let mut got = Vec::new();
+        for from in [Value::Null, json!({ "device": { "name": "Studio Mac" } })] {
+            let stack = stack().await;
+            let send = async |key: &str| {
+                let (_, ctx, _) = callers().into_iter().find(|it| it.0 == who).unwrap();
+                let req = json!({ "session_id": "s", "message": "hello", "idempotency_key": key,
+                    "options": { "from": from, "functions": { "allow": ["state::get"] } } });
+                let req = serde_json::from_value(req).unwrap();
+                let sent = iii_sdk::scope(ctx, Box::pin(handle_call(&stack.deps, req))).await;
+                sent.unwrap()
+            };
+            stack.reset("s", TurnStatus::Completed).await;
+            send("starts").await;
+            let turn = crate::state::get_turn(&stack.deps.iii, "s", 1000).await;
+            let options = json!(turn.unwrap().unwrap().options);
+            stack.reset("s", TurnStatus::Running).await;
+            assert_eq!(send("waits").await.queued, Some(true), "{who}");
+            let rows = crate::state::list_queued(&stack.deps.iii, "s", 1000).await;
+            let row = rows.unwrap().remove(0);
+            assert_eq!(row.from.is_some(), !from.is_null(), "{who}");
+            got.push(json!([
+                options,
+                row.channel,
+                row.origin,
+                row.sender,
+                row.written_at.is_some()
+            ]));
+        }
+        assert_eq!(got[0], got[1], "{who}");
+        assert_eq!(got[0][4], person, "{who}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_queued_message_that_moves_keeps_its_sender() {
     let stack = stack().await;

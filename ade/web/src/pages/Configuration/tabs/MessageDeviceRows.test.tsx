@@ -70,6 +70,7 @@ it('is not there on a harness that tells its agents nothing', async () => {
 
 it('names this device for the next message', async () => {
   await render({ tell_device: true })
+  expect(document.body.textContent).toContain('Give it a name')
   const input = field() as HTMLInputElement
   act(() => {
     input.focus()
@@ -79,6 +80,7 @@ it('names this device for the next message', async () => {
   expect(loadDeviceName()).toBe('Studio Mac')
   expect(thisDevice().device?.name).toBe('Studio Mac')
   expect(document.body.textContent).toContain('Agents read: Studio Mac')
+  expect(document.body.textContent).not.toContain('Give it a name')
 })
 
 it('switches it off for every device, and says when that was not saved', async () => {

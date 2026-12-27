@@ -29,6 +29,7 @@ export function MessageDeviceRows() {
   const [refusal, setRefusal] = useState<string | null>(null)
   if (tellDevice === null) return null
 
+  const here = sentFromText(describeBrowser(navigator, name))
   const change = (on: boolean) => {
     setRefusal(null)
     setTellDevice(on).catch((err: unknown) =>
@@ -57,13 +58,17 @@ export function MessageDeviceRows() {
         <SettingsRow
           id={GENERAL_ANCHOR.deviceName}
           label={DEVICE_NAME_TITLE}
-          description={`Agents read: ${sentFromText(describeBrowser(navigator, name))}`}
+          description={
+            name
+              ? `Agents read: ${here}`
+              : `This is: ${here}. Give it a name, so that agents can tell your devices apart.`
+          }
           control={
             <Input
               // A name saved in another tab starts the field anew.
               key={name}
               aria-label={DEVICE_NAME_TITLE}
-              placeholder="No name"
+              placeholder="Name this device"
               defaultValue={name}
               maxLength={DEVICE_NAME_MAX}
               className="w-56"
