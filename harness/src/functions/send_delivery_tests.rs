@@ -1170,8 +1170,23 @@ async fn a_hook_stops_a_model_switch_in_a_copy() {
         data.forked_from.insert("copy".into(), "s".into());
         data.forked_from.insert("copy-of-it".into(), "copy".into());
     }
+    // The original went on with another model since, so the copy's own words count.
+    let mut original = turn("s").await.unwrap();
+    original.options.model = "another-model".into();
+    crate::state::put_turn(&stack.deps.iii, &original, 1000)
+        .await
+        .unwrap();
+    let mut reply = crate::types::message::empty_assistant("p", &model);
+    reply.content = vec![crate::types::content::ContentBlock::text("Done.")];
+    let reply = AgentMessage::Assistant(reply);
+    for copy in ["copy", "copy-of-it"] {
+        let entry = json!({"entry_id": "e_1", "message": reply});
+        let mut data = stack.data.lock().unwrap();
+        data.messages.insert(copy.into(), vec![entry]);
+    }
     let send = |id: &str, model: &str| {
-        let send = json!({"session_id": id, "message": "go on", "model": model});
+        let send = json!({"session_id": id, "message": "go on", "model": model,
+            "provider": "p"});
         handle(&stack.deps, serde_json::from_value(send).unwrap())
     };
     let asked = |point: &str| -> Vec<Value> {

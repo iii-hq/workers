@@ -2297,7 +2297,7 @@ pub(crate) fn message_preview(message: &AgentMessage) -> Option<String> {
 
 /// Ask the `pre_model_switch` hook whether the conversation `session_id`, whose
 /// last turn is `prev`, may take the model of `options`. A copy that no turn ran
-/// in yet has the words of another conversation, so that one's last turn counts.
+/// in yet goes on from the conversation whose words it has.
 /// Answers the switch it allowed, if there is one: a running turn keeps its
 /// model.
 pub(crate) async fn ask_model_switch(
@@ -2311,11 +2311,7 @@ pub(crate) async fn ask_model_switch(
             .hooks
             .judges(crate::hooks::HookPoint::PreModelSwitch, session_id) =>
         {
-            let source = turn_of_a_copys_source(deps, session_id).await?;
-            source.map(|turn| TurnRecord {
-                session_id: session_id.to_string(),
-                ..turn
-            })
+            turn_before_a_copy(deps, session_id).await?
         }
         _ => None,
     };
@@ -3119,9 +3115,12 @@ fn tell_model_switch(deps: &Deps, before: &TurnRecord, record: &TurnRecord) {
     }
 }
 
-/// The last turn of the conversation `session_id` was copied from, or of the
-/// one that was a copy of, while none of them has run a turn itself.
-async fn turn_of_a_copys_source(
+/// The turn a copied conversation goes on from, for the model-switch hooks: the
+/// last one of the conversation `session_id` was copied from, or of the one that
+/// was a copy of, while none of them has run a turn itself. That conversation
+/// may run on another model by now, so the model is the one that wrote the
+/// copy's own last reply.
+async fn turn_before_a_copy(
     deps: &Deps,
     session_id: &str,
 ) -> Result<Option<TurnRecord>, HarnessError> {
@@ -3129,16 +3128,40 @@ async fn turn_of_a_copys_source(
     let session = deps.session().await;
     let mut seen = std::collections::BTreeSet::new();
     let mut at = session_id.to_string();
-    while seen.insert(at.clone()) {
+    let mut turn = loop {
         let Some((Some(source), _)) = session.origin(&at).await? else {
             return Ok(None);
         };
-        if let Some(turn) = crate::state::get_turn(&deps.iii, &source, timeout).await? {
-            return Ok(Some(turn));
+        let turn = crate::state::get_turn_unhydrated(&deps.iii, &source, timeout).await?;
+        if let Some(turn) = turn {
+            break turn;
+        }
+        if !seen.insert(at) {
+            return Ok(None);
         }
         at = source;
+    };
+    turn.session_id = session_id.to_string();
+    let usage = crate::clients::session::Projection::Usage;
+    let replies = session.messages_from(session_id, None, usage).await?;
+    let last = replies
+        .into_iter()
+        .rev()
+        .find_map(|entry| match entry.message {
+            Some(AgentMessage::Assistant(reply)) => Some((reply.model, reply.provider)),
+            _ => None,
+        });
+    if let Some((model, provider)) = last {
+        let options = &mut turn.options;
+        let (id, named) = crate::agents::split_catalog_key(&options.model);
+        let named = options.provider.clone().or(named);
+        // A turn that left the provider to the router names none; a reply does.
+        if id != model || named.is_some_and(|named| named != provider) {
+            options.model = model;
+            options.provider = Some(provider);
+        }
     }
-    Ok(None)
+    Ok(Some(turn))
 }
 
 /// Write what holds this turn into its session's metadata, for the copies a
@@ -3537,8 +3560,8 @@ pub(crate) async fn seed_new(
     {
         let (deps, record) = (deps.clone(), record.clone());
         tokio::spawn(async move {
-            match turn_of_a_copys_source(&deps, &record.session_id).await {
-                Ok(Some(source)) => tell_model_switch(&deps, &source, &record),
+            match turn_before_a_copy(&deps, &record.session_id).await {
+                Ok(Some(before)) => tell_model_switch(&deps, &before, &record),
                 Ok(None) => {}
                 Err(error) => {
                     tracing::warn!(session_id = %record.session_id, %error, "could not tell whether the copy took another model");

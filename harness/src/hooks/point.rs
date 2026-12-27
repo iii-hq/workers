@@ -83,7 +83,7 @@ hook_points! {
         name: "pre_model_switch",
         answers: &[HookAnswer::Deny],
         fail_closed: true,
-        description: "Synchronous hook: before a harness::send, or a harness::spawn that names an existing session, gives an iii conversation between turns another model than its last turn had. May deny, which refuses the call with model_switch_refused and starts nothing. A message that joins a running turn keeps that turn's model and does not ask; a copy of a conversation has no last turn to compare with, and a compaction names its own model, so a rule about models observes on-pre-compact (`compact.model`) too. Each matching observer's target is called with the hook input, the turn being the conversation's last one, plus `switch` { from, to }, each { model, provider? }; the harness gets back the merged outcome { decision, reason? }.",
+        description: "Synchronous hook: before a harness::send, or a harness::spawn that names an existing session, gives an iii conversation between turns another model than its last turn had. May deny, which refuses the call with model_switch_refused and starts nothing. A message that joins a running turn keeps that turn's model and does not ask. The first turn of a copied conversation asks too, compared with the model of the copy's last reply. A compaction names its own model, so a rule about models observes on-pre-compact (`compact.model`) too. Each matching observer's target is called with the hook input, the turn being the conversation's last one (for a copy, that of the conversation it was copied from), plus `switch` { from, to }, each { model, provider? }; the harness gets back the merged outcome { decision, reason? }.",
         input_format: schema_value::<ModelSwitchInput>,
     },
     PostModelSwitch => HookSpec {
@@ -91,7 +91,7 @@ hook_points! {
         name: "post_model_switch",
         answers: &[],
         fail_closed: false,
-        description: "Hook: after an iii conversation's new turn took another model than its last one had, whatever started it. Observe only, and the turn does not wait for it. Each matching observer's target is called with the hook input of the new turn plus `switch` { from, to }, each { model, provider? }.",
+        description: "Hook: after an iii conversation's new turn took another model than its last one had, or a copied conversation's first turn another than wrote the copy's last reply, whatever started it. Observe only, and the turn does not wait for it. Each matching observer's target is called with the hook input of the new turn plus `switch` { from, to }, each { model, provider? }.",
         input_format: schema_value::<ModelSwitchInput>,
     },
     PreTurn => HookSpec {
