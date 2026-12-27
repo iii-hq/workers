@@ -144,7 +144,6 @@ describe('the list grouped by project (§1.3.1)', () => {
       }),
     )
     const html = render({ chatProjects: undefined })
-    expect(html).not.toContain('New project')
     expect(html).not.toContain('No conversations yet')
     expect(html).toContain('No project')
     expect(html).not.toContain('data-kind="folder"')

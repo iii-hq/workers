@@ -75,6 +75,28 @@ describe('the top of the chat list', () => {
     off()
   })
 
+  it.each([
+    ['left', 'pl-10', 'pr-10'],
+    ['right', 'pr-10', 'pl-10'],
+  ] as const)(
+    "stops short of the sidebar's own button on the %s",
+    async (side, kept, free) => {
+      await draw({ toggleGutter: side })
+      expect(row()?.classList.contains(kept)).toBe(true)
+      expect(row()?.classList.contains(free)).toBe(false)
+    },
+  )
+
+  it('has a button in the empty list too', async () => {
+    const onCreate = vi.fn()
+    await draw({ onCreate })
+    const start = [...host.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Start a chat',
+    )
+    await act(async () => start?.click())
+    expect(onCreate).toHaveBeenCalledOnce()
+  })
+
   it('has a way back to the chat when the list is the whole page', async () => {
     const onClose = vi.fn()
     await draw({ narrow: true, onClose })

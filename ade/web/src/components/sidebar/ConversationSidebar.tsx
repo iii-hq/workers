@@ -87,11 +87,11 @@ interface ConversationSidebarProps {
   /** Touch-sized rows and always-visible actions when the list is the whole narrow page. */
   narrow?: boolean
   /**
-   * The host's collapse toggle sits at the right end of the first row (a
+   * The end of the first row where the host's collapse toggle sits (a
    * PageSidebar with no title row): the row stops short of it and drops 2px
    * so the two share one centre line.
    */
-  toggleGutter?: boolean
+  toggleGutter?: 'left' | 'right'
   /** Start a conversation: the New chat button at the top of the sidebar. */
   onCreate?: () => void
   /**
@@ -197,7 +197,6 @@ const NAV_ROW = cn(
   'h-auto gap-2.5 rounded-sm px-2.5 font-inter font-medium',
 )
 
-/** The quiet icon buttons beside the list title and along the bottom row. */
 function loadStringSet(storageKey: string): Set<string> {
   if (typeof window === 'undefined') return new Set()
   try {
@@ -238,7 +237,7 @@ export function ConversationSidebar({
   conversations,
   activeId,
   narrow = false,
-  toggleGutter = false,
+  toggleGutter,
   onCreate,
   onClose,
   onAddProject,
@@ -1118,8 +1117,8 @@ export function ConversationSidebar({
     })
   }
 
-  /* The 8px gutter plus the nav row's own 10px inset puts every glyph, the
- heading and the empty copy on one 18px column. */
+  /* The 8px gutter plus the nav row's own 10px inset puts every glyph and the
+ empty copy on one 18px column. */
   return (
     <div
       className={cn('flex min-h-0 flex-1 flex-col font-inter', NEUTRAL_SURFACE)}
@@ -1128,8 +1127,10 @@ export function ConversationSidebar({
       <nav
         aria-label="Chat actions"
         className={cn(
-          'flex items-center gap-0.5 px-2 pb-1',
-          toggleGutter ? 'pt-3 pr-10' : 'pt-2.5',
+          '@container flex items-center gap-0.5 px-2 pb-1',
+          toggleGutter ? 'pt-3' : 'pt-2.5',
+          toggleGutter === 'left' && 'pl-10',
+          toggleGutter === 'right' && 'pr-10',
         )}
       >
         {/* Search is the console's one search: the ⌘K palette, which lists
@@ -1145,7 +1146,10 @@ export function ConversationSidebar({
           )}
         >
           <Search className="size-4 shrink-0" aria-hidden />
-          <span className="min-w-0 flex-1 truncate">Search</span>
+          {/* In a very narrow list the glyph says it alone, not a cut word. */}
+          <span className="hidden min-w-0 flex-1 truncate @min-[9.5rem]:block">
+            Search
+          </span>
         </Pressable>
         <ConversationFilterMenu
           view={effectiveView}
@@ -1193,7 +1197,19 @@ export function ConversationSidebar({
         {sections.length === 0 ? (
           <div className="flex flex-col items-start gap-2 px-2.5 py-6 font-inter text-base text-ink-ghost sm:text-sm">
             {started.length === 0 ? (
-              'No chats yet. Start one with New chat.'
+              <>
+                No chats yet.
+                {onCreate ? (
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    className="-ml-2.5"
+                    onClick={onCreate}
+                  >
+                    Start a chat
+                  </Button>
+                ) : null}
+              </>
             ) : (
               <>
                 {/* Every chat is hidden by the kind filter, not missing:
