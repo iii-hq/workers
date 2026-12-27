@@ -396,8 +396,10 @@ so that what a caller may do never depends on its arguments:
 - `shell::servers::stop-own` is an agent's and reaches what was started in its
   own chat, anything else is `not_this_chat`, also when only a program that ends
   with it names another chat or none. That counts every process in its group,
-  not only those that listen; one whose environment can't be read is not taken
-  for a stranger's. The chat comes from the harness, in
+  not only those that listen. One whose environment can't be read counts as the
+  chat's when the group is in the session of a command that this worker started
+  for the chat: nobody gets into a session who wasn't started in it. Otherwise it
+  is `not_this_chat` too. The chat comes from the harness, in
   the call's metadata, and only on the calls of its own turns. It counts only
   when the harness itself makes the call: the worker asks the engine
   (`engine::workers::info`) whether the calling connection is the one that

@@ -498,15 +498,22 @@ fn another_users_server_is_shown_and_cant_be_stopped() {
 /// Who else is in a server's group, as far as that can be read.
 #[test]
 fn a_group_has_strangers_only_when_it_is_known() {
-    for (env, of_another_chat, of_no_chat) in [
-        (Some(started_from("chat")), false, false),
-        (Some(agent_session("chat")), false, false),
-        (None, false, false),
-        (Some(started_from("other")), true, false),
-        (Some(Env::default()), false, true),
+    let ours = || Some(started_from("chat"));
+    let agents = || Some(agent_session("chat"));
+    for (server, env, of_another_chat, of_no_chat, unknown) in [
+        (ours(), ours(), false, false, false),
+        (ours(), agents(), false, false, false),
+        // In the session of the chat's command, so started by it.
+        (ours(), None, false, false, false),
+        (ours(), Some(started_from("other")), true, false, false),
+        (ours(), Some(Env::default()), false, true, false),
+        // An agent's own mark says nothing about who else is in there.
+        (agents(), agents(), false, false, false),
+        (agents(), None, false, false, true),
+        (agents(), ours(), false, false, false),
     ] {
         let mut made = Made::new();
-        made.runs(300, 1, 300, "node", Some(started_from("chat")));
+        made.runs(300, 1, 300, "node", server);
         made.listens(300, "127.0.0.1", 5173);
         made.runs(301, 1, 300, "sleep", env.clone());
         made.runs(302, 1, 302, "sleep", Some(started_from("elsewhere")));
@@ -515,9 +522,33 @@ fn a_group_has_strangers_only_when_it_is_known() {
         let strangers = Strangers {
             of_another_chat,
             of_no_chat,
+            unknown,
         };
         assert_eq!(found[0].strangers, strangers, "{env:?}");
         assert_eq!(found[0].server.ask_first, of_another_chat, "{env:?}");
+    }
+}
+
+/// With no environment to read at all, a job of this worker says whose its session
+/// is, as long as the job's number still stands for it.
+#[test]
+fn a_job_speaks_for_all_in_its_session() {
+    for (session, start, unknown) in [("chat", 3000, false), ("chat", 1, true)] {
+        let mut made = Made::new();
+        made.runs(299, WORKER, 299, "sh", Some(agent_session("chat")));
+        made.runs(300, WORKER, 300, "sh", None);
+        made.runs(301, 299, 300, "node", None);
+        made.listens(301, "127.0.0.1", 5173);
+        made.roots.jobs.push(JobRoot {
+            id: "job".to_string(),
+            pid: 300,
+            start: Some(start),
+            session: Some(session.to_string()),
+        });
+        let table = ProcTable::from_procs(made.procs.clone());
+        let found = found(&table, &made.listeners, &[], &made.roots, &made);
+        assert_eq!(found[0].server.session_id.as_deref(), Some("chat"));
+        assert_eq!(found[0].strangers.unknown, unknown, "{start}");
     }
 }
 

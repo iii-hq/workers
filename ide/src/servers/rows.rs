@@ -190,12 +190,14 @@ pub(super) struct Found {
 
 /// What a server's group has that names another chat than its own, or none,
 /// listening or not. One that names none may still be the chat's: a program can
-/// start a helper with a short environment of its own. One whose environment can't
-/// be read doesn't count.
+/// start a helper with a short environment of its own.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Strangers {
     pub of_another_chat: bool,
     pub of_no_chat: bool,
+    /// Its environment can't be read, and nothing else says whose it is. See
+    /// [`Look::is_all_from`].
+    pub unknown: bool,
 }
 
 /// Names a process and a port: its number, when it started, the port.
@@ -388,19 +390,47 @@ impl<'a> Look<'a> {
     /// What `group` has beside the programs of `chat`.
     fn strangers(&self, group: Option<u32>, chat: Option<&str>) -> Strangers {
         let members = group.and_then(|group| self.members.get(&group));
+        let members = members.map(Vec::as_slice).unwrap_or(&[]);
         let mut found = Strangers::default();
-        for env in members
-            .into_iter()
-            .flatten()
-            .filter_map(|pid| self.machine.env(*pid))
-        {
+        let mut unread = false;
+        for pid in members {
+            let Some(env) = self.machine.env(*pid) else {
+                // Without a start it has just ended.
+                unread |= self.machine.start_token(*pid).is_some();
+                continue;
+            };
             match env.chat() {
                 None => found.of_no_chat = true,
                 Some(its) if chat.is_some_and(|chat| chat != its) => found.of_another_chat = true,
                 Some(_) => {}
             }
         }
+        found.unknown = unread && !chat.is_some_and(|chat| self.is_all_from(chat, members));
         found
+    }
+
+    /// Whether all `members` of a group were started from `chat`, also those whose
+    /// environment can't be read.
+    ///
+    /// The system keeps a group within one session, and a process is in a session
+    /// only when it was started in it, or began it. This worker starts each command
+    /// in a session of its own
+    /// ([`build_command`](crate::exec::host::build_command)) with the chat's mark.
+    /// So one such mark in the group, or a job of the chat that began the session,
+    /// speaks for all of them. An agent's `III_SESSION_ID` doesn't: its shells can
+    /// run in the session of a terminal.
+    fn is_all_from(&self, chat: &str, members: &[u32]) -> bool {
+        members.iter().any(|pid| {
+            let env = self.machine.env(*pid);
+            let marked = env.is_some_and(|env| env.started_from.as_deref() == Some(chat));
+            let session = self.machine.session(*pid);
+            marked
+                || self.roots.jobs.iter().any(|job| {
+                    session == Some(job.pid)
+                        && job.session.as_deref() == Some(chat)
+                        && self.still_has(job)
+                })
+        })
     }
 
     /// iii's own processes, an agent's process with its helper programs, and
