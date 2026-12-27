@@ -194,6 +194,8 @@ impl Server {
             };
             return Err(format!("{text}. Nothing was done. {form}"));
         };
+        // Asked while the answer counts as out: cut short here, its chats hear.
+        let read_registered = self.registry.target(&read_id(&self.name)).await.is_some();
         // Before the next round's form, which takes its place.
         answering.settle();
         let question = answering.question.clone();
@@ -208,7 +210,7 @@ impl Server {
             Ok(Some(CallToolResponse::Complete(result))) => {
                 let ctx = BlockCtx {
                     server: &self.name,
-                    read_registered: self.registry.target(&read_id(&self.name)).await.is_some(),
+                    read_registered,
                     asked_uri: None,
                     many: false,
                 };
@@ -327,6 +329,7 @@ impl Manager {
         let (mut answering, responses) = self.forms.begin(&request)?;
         let Some((server, conn)) = ready else {
             answering.settle();
+            answering.outcome = Some(FormOutcome::Failed);
             let declined = chat_text(request.action, FormOutcome::Failed);
             self.forms
                 .tell(&answering.question, declined.unwrap_or(DROPPED));
@@ -345,9 +348,11 @@ impl Manager {
                 "the entry or the sign-in of `{name}` is changing, so the answer was not sent"
             ));
         }
+        answering.log_sending();
         let answered = server
             .repeat(conn, &mut answering, responses, request.action)
             .await?;
+        answering.outcome = Some(answered.outcome);
         if let Some(ended) = chat_text(request.action, answered.outcome) {
             self.forms.tell(&answering.question, ended);
         }

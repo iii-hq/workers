@@ -1,7 +1,9 @@
 //! The forms MCP servers wait on: a `tools/call` answered `input_required`
 //! asks a person to fill one in before the tool runs. The open ones live in
 //! this worker's memory only, since a call's arguments can hold private
-//! content: never in a store, a log line, a trace or an event.
+//! content: never in a store, a log line, a trace or an event. The log says
+//! of an answer which connection it came through, to which call, and what came
+//! of it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, Weak};
@@ -106,6 +108,17 @@ pub enum FormAction {
     Cancel,
 }
 
+impl FormAction {
+    /// As it is spelled in a request.
+    fn word(self) -> &'static str {
+        match self {
+            FormAction::Accept => "accept",
+            FormAction::Decline => "decline",
+            FormAction::Cancel => "cancel",
+        }
+    }
+}
+
 /// No `Debug`: the content is a person's.
 #[derive(Deserialize, JsonSchema)]
 pub struct AnswerRequest {
@@ -131,6 +144,19 @@ pub enum FormOutcome {
     /// The answer did nothing: `message` says why, and whether the form
     /// stays open.
     NotSent,
+}
+
+impl FormOutcome {
+    /// As it is spelled in a response.
+    fn word(self) -> &'static str {
+        match self {
+            FormOutcome::Done => "done",
+            FormOutcome::Failed => "failed",
+            FormOutcome::AskedAgain => "asked_again",
+            FormOutcome::Unknown => "unknown",
+            FormOutcome::NotSent => "not_sent",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -326,6 +352,9 @@ impl Forms {
             id: request.id.clone(),
             question: asked.question.clone(),
             out: false,
+            outcome: None,
+            action: request.action,
+            by: crate::managed::caller(),
             over: false,
         };
         Ok((answering, responses))
@@ -384,10 +413,37 @@ pub(crate) struct Answering {
     pub question: Question,
     /// Whether the server may have read the answer.
     pub out: bool,
+    /// What whoever answered is told came of it.
+    pub outcome: Option<FormOutcome>,
+    action: FormAction,
+    /// The connection the answer came through, as the engine names it: no person.
+    by: Option<String>,
     over: bool,
 }
 
 impl Answering {
+    /// Writes down that the answer goes out now. What came of it follows when
+    /// the `Answering` ends, however it ends.
+    pub fn log_sending(&self) {
+        self.log("sending");
+    }
+
+    /// One line for whoever asks later how a call was agreed to. The server
+    /// and the tool are said by name, and nothing of the arguments, the form
+    /// or the values given.
+    fn log(&self, outcome: &str) {
+        tracing::info!(
+            form = self.id.as_str(),
+            server = self.question.server.as_str(),
+            tool = &*self.question.params.name,
+            sign_in = self.question.account.generation.as_deref(),
+            by = self.by.as_deref().unwrap_or("unknown"),
+            action = self.action.word(),
+            outcome,
+            "a form was answered"
+        );
+    }
+
     /// The form is done with: its answer reached the server, or never will.
     pub fn settle(&mut self) {
         self.over = true;
@@ -418,15 +474,19 @@ impl Answering {
 
 impl Drop for Answering {
     fn drop(&mut self) {
-        if self.over {
-            return;
+        if !self.over {
+            if self.out {
+                self.settle();
+                self.forms.tell(&self.question, LOST);
+            } else {
+                self.release();
+            }
         }
-        if self.out {
-            self.settle();
-            self.forms.tell(&self.question, LOST);
-        } else {
-            self.release();
-        }
+        let left = match self.out {
+            true => FormOutcome::Unknown,
+            false => FormOutcome::NotSent,
+        };
+        self.log(self.outcome.unwrap_or(left).word());
     }
 }
 

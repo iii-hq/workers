@@ -3,8 +3,8 @@
 
 mod support;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mcp_client::forms::{AnswerRequest, AnswerResponse, FormOutcome, MAX_OPEN, MAX_ROUNDS};
@@ -598,12 +598,129 @@ async fn one_limit_covers_the_answer_and_the_renewal_of_its_token() {
     let id = ask(&host, &m).await;
     slow.store(true, Ordering::SeqCst);
     mock.require_bearer("tok-2").await;
+    let (log, _guard) = Log::start();
     let started = std::time::Instant::now();
     let refused = m.answer_form(allow(&id)).await.unwrap_err();
     assert!(refused.ends_with("The form stays open"), "{refused}");
+    let logged = log.answers();
+    assert_eq!(logged.len(), 2, "{logged:?}");
+    assert!(logged[1].ends_with(r#"outcome="not_sent""#), "{logged:?}");
     let limit = fast_timings().call;
     assert!(started.elapsed() < limit * 2, "{:?}", started.elapsed());
     assert_eq!(m.forms().forms[0].id, id);
+}
+
+/// What the worker logs on this thread while the guard lives.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Log {
+    fn start() -> (Log, tracing::subscriber::DefaultGuard) {
+        // tracing remembers for the whole process whether anyone wants a line.
+        // Without this, a test on another thread that nobody listens to can be
+        // asked first, and the line is off here as well.
+        static EVERY_THREAD: std::sync::Once = std::sync::Once::new();
+        EVERY_THREAD.call_once(|| {
+            let sink = tracing_subscriber::fmt().with_writer(std::io::sink);
+            sink.init();
+        });
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        (log, tracing::subscriber::set_default(subscriber))
+    }
+
+    fn all(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+
+    /// The lines about answers, each from its text on.
+    fn answers(&self) -> Vec<String> {
+        self.all()
+            .lines()
+            .filter_map(|line| line.split_once("a form was answered "))
+            .map(|(_, fields)| fields.to_string())
+            .collect()
+    }
+}
+
+/// An answer that came through the connection `name`.
+fn through(name: &str) -> iii_sdk::InvocationCtx {
+    iii_sdk::InvocationCtx {
+        caller: Some(iii_sdk::Caller {
+            worker_id: Some("w-1".into()),
+            worker_name: Some(name.into()),
+            ..Default::default()
+        }),
+        metadata: None,
+        ..from_chat("")
+    }
+}
+
+#[tokio::test]
+async fn the_log_says_what_an_answer_came_through_and_what_came_of_it() {
+    let (mock, host, m) = ready().await;
+    let (log, _guard) = Log::start();
+    let line = |id: &str, by: &str, action: &str, outcome: &str| {
+        format!(
+            r#"form="{id}" server="srv" tool="send_message" by="{by}" action="{action}" outcome="{outcome}""#
+        )
+    };
+    let id = ask(&host, &m).await;
+    // Turned away before it is anybody's answer.
+    let wrong = json!({"approval_choice": {"approval_choice": "MAYBE"}});
+    m.answer_form(answer(&id, "accept", wrong))
+        .await
+        .unwrap_err();
+    assert!(log.answers().is_empty());
+
+    iii_sdk::scope(through("browser:1f"), m.answer_form(allow(&id)))
+        .await
+        .unwrap();
+    let declined = ask(&host, &m).await;
+    m.answer_form(answer(&declined, "decline", json!({})))
+        .await
+        .unwrap();
+    // Its task dies while the answer is out.
+    let lost = ask(&host, &m).await;
+    mock.delay("tools/call", Duration::from_secs(30)).await;
+    let before = calls(&mock).await.len();
+    let (manager, late) = (m.clone(), allow(&lost));
+    let task = tokio::spawn(async move { manager.answer_form(late).await });
+    eventually("the answer is out", || async {
+        calls(&mock).await.len() > before
+    })
+    .await;
+    task.abort();
+    let _ = task.await;
+
+    assert_eq!(
+        log.answers(),
+        [
+            line(&id, "browser:1f", "accept", "sending"),
+            line(&id, "browser:1f", "accept", "done"),
+            line(&declined, "unknown", "decline", "sending"),
+            line(&declined, "unknown", "decline", "failed"),
+            line(&lost, "unknown", "accept", "sending"),
+            line(&lost, "unknown", "accept", "unknown"),
+        ]
+    );
+    for private in ["private words", "dana@example.com", "ALLOW_ONCE"] {
+        assert!(!log.all().contains(private), "{private}");
+    }
 }
 
 #[tokio::test]
