@@ -42,6 +42,21 @@ pub(super) fn item(state: &mut Value, number: u64) -> &mut Value {
     items.find(|item| item["number"] == number).unwrap()
 }
 
+/// A page tells the two apart by this, and not by what a field is called.
+#[tokio::test]
+async fn a_field_that_takes_something_away_says_so() {
+    let day = Day::new().await;
+    let got = opened(&day, ISSUE).await;
+    let needs = got
+        .can
+        .iter()
+        .flat_map(|action| action.needs.iter().flatten());
+    let away = needs.filter(|need| need.removes.is_some());
+    let away: Vec<_> = away.map(|n| (n.field.as_str(), n.removes)).collect();
+    let fields = ["remove_labels", "remove_assignees", "remove_milestone"];
+    assert_eq!(away, fields.map(|field| (field, Some(true))));
+}
+
 /// The function replaces all of a description, and here is only its start.
 #[tokio::test]
 async fn a_text_that_is_cut_is_not_sent_back() {

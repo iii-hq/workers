@@ -69,6 +69,9 @@ pub struct Need {
     /// What goes there: a text when it is missing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub of: Option<Of>,
+    /// What is named there is taken away. Not there for the others.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removes: Option<bool>,
 }
 
 /// What a field takes that is no text.
@@ -136,6 +139,15 @@ impl Action {
         self
     }
 
+    /// [`Self::takes`] for a field that takes away what it names.
+    fn takes_away(self, field: &str, name: &str, of: Of) -> Self {
+        let mut this = self.takes(field, name, false, of);
+        if let Some(need) = this.needs.as_mut().and_then(|needs| needs.last_mut()) {
+            need.removes = Some(true);
+        }
+        this
+    }
+
     /// `field` is one of these, each an id and its name.
     fn one_of(self, field: &str, name: &str, required: bool, all: &[(&str, &str)]) -> Self {
         let mut this = self.needs(field, name, required);
@@ -159,6 +171,7 @@ impl Need {
             required,
             values: None,
             of: None,
+            removes: None,
         }
     }
 }
@@ -387,18 +400,18 @@ fn edit(edit: Action, read: &ItemResponse) -> Action {
 
 fn labels(edit: Action) -> Action {
     let edit = edit.takes("add_labels", "Labels to add", false, Of::Labels);
-    edit.takes("remove_labels", "Labels to take away", false, Of::Labels)
+    edit.takes_away("remove_labels", "Labels to take away", Of::Labels)
 }
 
 fn assignees(edit: Action) -> Action {
     let edit = edit.takes("add_assignees", "People to add", false, Of::People);
-    edit.takes("remove_assignees", "People to take away", false, Of::People)
+    edit.takes_away("remove_assignees", "People to take away", Of::People)
 }
 
 fn milestone(edit: Action) -> Action {
     let edit = edit.takes("milestone", "Milestone", false, Of::Milestone);
     let out = "Take it out of its milestone";
-    edit.takes("remove_milestone", out, false, Of::Boolean)
+    edit.takes_away("remove_milestone", out, Of::Boolean)
 }
 
 fn on_issue(to: &To, node: &Value, read: &ItemResponse) -> Vec<Action> {
