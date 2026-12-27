@@ -738,6 +738,22 @@ async fn a_used_up_limit_fails_the_turn_with_its_code_and_reset() {
     let completed = run_turn(&s, "t1", json!({})).await;
     assert_eq!(completed["status"], "failed");
     assert_eq!(completed["failure"], failure, "{completed}");
+
+    // And codex-acp 2.13.0, with Codex's name for it and the time in words.
+    let words = "You've hit your usage limit. Try again at Oct 6th, 2026 6:00 PM.";
+    let data = json!({"message": words, "codexErrorInfo": "usageLimitExceeded"});
+    let limit = json!({"code": -32603, "message": "Internal error", "data": data});
+    let s = boot(
+        v2_steps(json!([{"idle_error": limit}])),
+        wants_v2(),
+        fast_run(),
+    )
+    .await;
+    let completed = run_turn(&s, "t1", json!({})).await;
+    assert_eq!(completed["reason"], words, "{completed}");
+    assert_eq!(completed["failure"]["code"], "llm.usage_limit");
+    #[cfg(unix)]
+    assert!(completed["failure"]["details"]["resets_at_ms"].is_u64());
 }
 
 #[tokio::test]
