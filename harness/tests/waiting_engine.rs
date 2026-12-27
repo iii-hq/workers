@@ -29,6 +29,8 @@ use tokio::sync::RwLock;
 
 const LIST: &str = "harness::waiting::list";
 const STOP: &str = "harness::waiting::stop";
+/// Where the stand-in for the sessions keeps the sub-agents.
+const CHILDREN: &str = "test children";
 
 fn on(worker: &IIIClient, id: &str, answer: impl Fn(Value) -> Value + Send + Sync + 'static) {
     worker.register_function(
@@ -62,7 +64,7 @@ async fn until(what: &str, mut holds: impl FnMut() -> bool) {
 
 type Rows = Arc<Mutex<BTreeMap<(String, String), Value>>>;
 
-/// State and sessions. `cc` runs in the harness `other`; nobody has a sub-agent.
+/// State and sessions. `cc` runs in the harness `other`.
 async fn backends(engine: &Engine, rows: &Rows) -> IIIClient {
     let worker = register_worker(&engine.url, worker_options("backends"));
     let key = |data: &Value| {
@@ -122,7 +124,16 @@ async fn backends(engine: &Engine, rows: &Rows) -> IIIClient {
         json!({ "meta": { "session_id": data["session_id"], "title": "", "harness": harness,
             "metadata": {} } })
     });
-    on(&worker, "session::list", |_| json!({ "sessions": [] }));
+    let at = rows.clone();
+    on(&worker, "session::list", move |data| {
+        let parent = &data["metadata"]["parent_session_id"];
+        let at = at.lock().unwrap();
+        let children = at.iter().filter(|((scope, _), _)| scope == CHILDREN);
+        let children = children.map(|(_, child)| child.clone());
+        let of = |child: &Value| child["metadata"]["parent_session_id"] == *parent;
+        json!({ "sessions": children.filter(of).collect::<Vec<_>>() })
+    });
+    event(&worker, "session::on-status-changed");
     on(
         &worker,
         "session::append",
@@ -456,7 +467,8 @@ async fn another_harnesss_commands_ring_and_stop_there() {
         eprintln!("skipped: no iii 0.28+ engine binary");
         return;
     };
-    let _backends = backends(&engine, &Rows::default()).await;
+    let rows = Rows::default();
+    let sessions = backends(&engine, &rows).await;
     let (on_shell, theirs) = (Runs::default(), Runs::default());
     let shell = shell(&engine, &on_shell).await;
     let other = other_harness(&engine, &theirs).await;
@@ -508,5 +520,24 @@ async fn another_harnesss_commands_ring_and_stop_there() {
     theirs.commands.lock().unwrap().clear();
     emit(&other, "other::background::on-changed", change("state")).await;
     client.hears("cc", "it ended").await;
+    assert!(client.entries("cc").await.is_empty());
+
+    // A sub-agent its agent runs itself: only its session says that it has ended.
+    let child = |status: &str| {
+        json!({ "session_id": "a", "title": "Look around", "status": status, "created_at": 1,
+            "metadata": { "parent_session_id": "cc", "read_only": true } })
+    };
+    let at = (CHILDREN.to_string(), "a".to_string());
+    rows.lock().unwrap().insert(at.clone(), child("working"));
+    assert_eq!(client.entries("cc").await, ["agent:a subagent waiting"]);
+    until("hears sessions", || {
+        sessions.is_observed("session::on-status-changed")
+    })
+    .await;
+    client.settles().await;
+    rows.lock().unwrap().insert(at, child("done"));
+    let done = json!({ "session_id": "a", "status": "done" });
+    emit(&sessions, "session::on-status-changed", done).await;
+    client.hears("cc", "the sub-agent ended").await;
     assert!(client.entries("cc").await.is_empty());
 }

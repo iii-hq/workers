@@ -3074,7 +3074,8 @@ unless an observer is on its job's end. A server of the chat whose command has e
 line, which can hold a password. `harness::on-waiting-changed { session_id }` rings
 when the list may have changed; one that comes while you read means read again. For the
 commands the harness observes `shell::on-job-finished` and each harness's
-`background::on-changed`, once a list has named one of theirs, and
+`background::on-changed`, for the sub-agents another harness's agent runs itself
+`session::on-status-changed`, each once a list has named one of theirs, and
 `shell::servers::on-changed` while a client shows a list that changes with the servers
 (`harness::waiting::on-work-changed`). Without a shell worker that can name a chat's
 commands, `commands` is in `unknown`. `harness::waiting::stop { session_id, id }`
@@ -3115,7 +3116,8 @@ The harness also observes, for its own plumbing: `engine::on-workers-changed`,
 `engine::on-functions-changed`, `directory::skills::on-change`, `cron::on-tick`
 (`{ expression }`, the pending-call sweep), `session::on-deleted`,
 `configuration::on-updated`, `compose::on-operation-progress` (terminal events)
-and `ade::ui::asset` for its console UI.
+and `ade::ui::asset` for its console UI. For `harness::waiting::list` it observes
+what is named there.
 
 See the spec at
 [`tech-specs/2026-06-agentic/harness.md`](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/harness.md)

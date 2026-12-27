@@ -2,8 +2,9 @@
 //! rings `harness::on-waiting-changed`, so no client reads the list on a timer.
 //!
 //! A worker is observed once somebody has read a list with its commands in it. A shell's
-//! event names the job and not the chat, so what each list named is remembered: in memory
-//! only, because a client reads its list again when the harness comes back.
+//! event names the job and not the chat, and a session's status not whose sub-agent it is,
+//! so what each list named is remembered: in memory only, because a client reads its list
+//! again when the harness comes back.
 //!
 //! A command can turn into a server later, once it listens on a port, and a server can
 //! outlive its command. To say so the shell looks at the whole machine every few seconds, so
@@ -26,14 +27,16 @@ pub const ON_WORK_CHANGED_ID: &str = "harness::waiting::on-work-changed";
 const SERVERS_CHANGED: &str = "shell::servers::on-changed";
 
 pub const ON_WORK_CHANGED_DESC: &str = "Internal: an observer of shell::on-job-finished, \
-     shell::servers::on-changed and each harness's background::on-changed; rings harness::on-waiting-changed for the chats whose \
+     shell::servers::on-changed, session::on-status-changed and each harness's \
+     background::on-changed; rings harness::on-waiting-changed for the chats whose \
      harness::waiting::list named the command.";
 
 #[derive(Default)]
 struct Known {
     /// The events observed, each with the namespace of its worker.
     observed: BTreeSet<(Option<String>, String)>,
-    /// The chats whose list had commands in it, each with its shell jobs.
+    /// The chats whose list had commands in it, each with its shell jobs and the sub-agents
+    /// its agent runs itself, by their ids.
     chats: BTreeMap<String, BTreeSet<String>>,
     /// The chats whose list is being read, and how often.
     reading: BTreeMap<String, usize>,
@@ -64,12 +67,12 @@ impl Ears {
         }
     }
 
-    /// The chats to ring when the job `job_id` ends.
-    fn job_ended(&self, job_id: &str) -> BTreeSet<String> {
+    /// The chats to ring when the job or sub-agent `id` ends.
+    fn ended(&self, id: &str) -> BTreeSet<String> {
         let mut known = self.known();
         let mut chats: BTreeSet<String> = known.reading.keys().cloned().collect();
         for (chat, jobs) in &mut known.chats {
-            if jobs.remove(job_id) {
+            if jobs.remove(id) {
                 chats.insert(chat.clone());
             }
         }
@@ -91,7 +94,7 @@ pub(super) struct Reading {
 }
 
 impl Reading {
-    /// The list names these shell jobs, or other commands when there are none.
+    /// The list names these shell jobs and sub-agents, or other commands when there are none.
     pub(super) fn found(&self, jobs: BTreeSet<String>, any_commands: bool) {
         let mut known = self.ears.known();
         // Another reading can have seen one that began since this one looked.
@@ -203,7 +206,8 @@ pub struct WorkChanged {
 }
 
 /// `shell::on-job-finished` names a job, a harness's `background::on-changed` a chat,
-/// `shell::servers::on-changed` the servers there are.
+/// `shell::servers::on-changed` the servers there are, `session::on-status-changed` a session
+/// with its status.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct Work {
     #[serde(default)]
@@ -212,6 +216,8 @@ pub struct Work {
     pub session_id: Option<String>,
     #[serde(default)]
     pub servers: Option<serde_json::Value>,
+    #[serde(default)]
+    pub status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -229,12 +235,20 @@ pub async fn on_work_changed(
         known.with_servers.clear();
         follow_servers(deps, &mut known);
     }
-    let mut chats = match &req.input.job_id {
-        Some(job_id) => deps.ears.job_ended(job_id),
-        None => BTreeSet::new(),
+    let Work {
+        job_id,
+        session_id,
+        servers,
+        status,
+    } = req.input;
+    let mut chats = match (&job_id, &session_id, &status) {
+        (Some(job_id), ..) => deps.ears.ended(job_id),
+        // Of a sub-agent. A turn of iii's rings by itself.
+        (None, Some(agent), Some(status)) if status != "working" => deps.ears.ended(agent),
+        (None, Some(_), Some(_)) => BTreeSet::new(),
+        _ => session_id.iter().cloned().collect(),
     };
-    chats.extend(req.input.session_id);
-    if req.input.servers.is_some() {
+    if servers.is_some() {
         chats.extend(deps.ears.known().with_servers.iter().cloned());
     }
     ring(deps, chats).await;
@@ -260,7 +274,7 @@ mod tests {
     fn the_chats_that_name_a_job_hear_of_its_end_once() {
         let ears = Ears::default();
         let first = ears.reading("s");
-        assert_eq!(ears.job_ended("build"), set(&["s"]), "while it is read");
+        assert_eq!(ears.ended("build"), set(&["s"]), "while it is read");
         let second = ears.reading("s");
         second.found(set(&["build", "tests"]), true);
         // It looked before `tests` began.
@@ -268,9 +282,9 @@ mod tests {
         drop((first, second));
         ears.reading("other").found(set(&["build"]), true);
 
-        assert_eq!(ears.job_ended("tests"), set(&["s"]));
-        assert_eq!(ears.job_ended("build"), set(&["other", "s"]));
-        assert!(ears.job_ended("build").is_empty());
+        assert_eq!(ears.ended("tests"), set(&["s"]));
+        assert_eq!(ears.ended("build"), set(&["other", "s"]));
+        assert!(ears.ended("build").is_empty());
         assert_eq!(ears.all(), set(&["other", "s"]));
 
         // Nothing runs there any more.
