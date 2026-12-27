@@ -310,6 +310,7 @@
  ],
  "left_out": {"for_you":0,"projects":0,"working":0},
  "now": 1797344760000,
+ "offsets": [[1787702400000,0]],
  "projects": [
   {
    "agents": {"limit":4,"working":5},

@@ -123,8 +123,10 @@ async fn the_overview_of_three_thousand_tickets() {
     for n in 0..10 {
         sessions.began(&format!("session-{n}"), now.timestamp_millis(), true);
     }
+    // As a screen asks: with a zone, and so with its offsets.
+    let given = Some("America/New_York".to_string());
     let moment = || Moment {
-        calendar: Calendar::new(now, zone(Some("America/Sao_Paulo")).unwrap()),
+        calendar: Calendar::new(now, zone(given.as_deref()).unwrap()),
         workers: who_works(&board, &context, &sessions),
     };
     println!("  who works, 10 sessions: {:.1} ms", median!(20, moment()));
@@ -134,6 +136,7 @@ async fn the_overview_of_three_thousand_tickets() {
     for project in [None, Some("Project 3".to_string())] {
         let input = OverviewInput {
             project,
+            zone: given.clone(),
             ..OverviewInput::default()
         };
         let read = || overview(&board, &config, &input, &moment()).unwrap();
@@ -144,6 +147,7 @@ async fn the_overview_of_three_thousand_tickets() {
     for limit in [None, Some(50)] {
         let input = BoardGetInput {
             limit,
+            zone: given.clone(),
             ..BoardGetInput::default()
         };
         let read = || board_view(&board, &config, &input, &moment());
@@ -154,6 +158,7 @@ async fn the_overview_of_three_thousand_tickets() {
     let input = TicketListInput {
         sort: TicketSort::NeedsYou,
         limit: Some(50),
+        zone: given.clone(),
         ..TicketListInput::default()
     };
     let read = || ticket_list_view(&board, &config, &input, &moment()).unwrap();

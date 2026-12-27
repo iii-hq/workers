@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::board::{BoardContext, TicketRef, by_order, find_project, key_number, trimmed};
 use crate::config::KanbanConfig;
-use crate::days::{Calendar, instant};
+use crate::days::{Calendar, Offset, instant};
 use crate::for_you::{ForYou, Need, cut, for_you, need};
 use crate::functions::{Ctx, moment};
 use crate::limits::limit_of;
@@ -251,6 +251,9 @@ pub struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub burn: Option<Burn>,
     pub left_out: LeftOut,
+    /// Only when `zone` was given: its clock, for a reader that knows no timezones. Each is `[from_ms, minutes]`: from that instant on (epoch ms), clocks are that many minutes ahead of UTC, behind it below 0. The first holds at the oldest instant here (and before it); then one for each change, up to a year after now or after the newest instant here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offsets: Option<Vec<Offset>>,
 }
 
 /* ── the request ──────────────────────────────────────────────────────── */
@@ -848,7 +851,11 @@ pub fn overview(
         },
         burn,
         left_out,
+        offsets: None,
     };
+    // `done.by_day` and the projects' `by_week` go back to a day that they don't say.
+    let first = today - chrono::Days::new(u64::from(days).max(WEEKS as u64 * 7) - 1);
+    answer.offsets = calendar.offsets(input.zone.as_deref(), &(&answer, calendar.start(first)));
     // The tickets of the milestones last, in the room the rest left.
     let used = serde_json::to_vec(&answer).map_or(LONGEST, |text| text.len());
     let mut room = LONGEST.saturating_sub(used);

@@ -26,6 +26,7 @@ use crate::board::{
 };
 use crate::config::{Column, KanbanConfig};
 use crate::criteria::CriterionInput;
+use crate::days::Offset;
 use crate::events::{
     ChangeEvent, CommentEvent, ON_CHANGE_FN, ON_COMMENT_FN, ObserverCounts, PROGRESS_EVENT,
     TicketPayload, emit_change, emit_comment, emit_plan, observer_counts, plan_events,
@@ -636,6 +637,9 @@ pub struct BoardView {
     pub releases: Vec<ReleaseView>,
     /// The milestones of the projects that are not archived, completed ones too, by project and in their order: their dates, their tickets by stage, and when they land.
     pub milestones: Vec<MilestoneRow>,
+    /// Only when `zone` was given: its clock, for a reader that knows no timezones. Each is `[from_ms, minutes]`: from that instant on (epoch ms), clocks are that many minutes ahead of UTC, behind it below 0. The first holds at the oldest instant here (and before it); then one for each change, up to a year after now or after the newest instant here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offsets: Option<Vec<Offset>>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -645,6 +649,9 @@ pub struct TicketList {
     pub count: u64,
     /// Tickets that pass the filters, before `offset` and `limit`.
     pub total: u64,
+    /// Only when `zone` was given: its clock, for a reader that knows no timezones. Each is `[from_ms, minutes]`: from that instant on (epoch ms), clocks are that many minutes ahead of UTC, behind it below 0. The first holds at the oldest instant here (and before it); then one for each change, up to a year after now or after the newest instant here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offsets: Option<Vec<Offset>>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -1073,7 +1080,7 @@ pub fn board_view(
     };
     let context = BoardContext::from(config);
     let stages = context.stages();
-    BoardView {
+    let mut view = BoardView {
         columns: config
             .columns
             .iter()
@@ -1121,7 +1128,10 @@ pub fn board_view(
         projects: plan::project_views(board, &context, true),
         releases: plan::release_views(board, &context),
         milestones: overview::milestone_rows(board, &context, moment),
-    }
+        offsets: None,
+    };
+    view.offsets = moment.calendar.offsets(input.zone.as_deref(), &view);
+    view
 }
 
 async fn board_get(ctx: Arc<Ctx>, input: BoardGetInput) -> Result<BoardView, Error> {
@@ -1420,6 +1430,7 @@ pub fn ticket_list_view(
     Ok(TicketList {
         count: tickets.len() as u64,
         total,
+        offsets: moment.calendar.offsets(input.zone.as_deref(), &tickets),
         tickets,
     })
 }
