@@ -321,7 +321,7 @@ async fn a_running_turn_or_a_working_session_is_turn_running() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_conversation_with_limits_does_not_move() {
     let stack = switch_stack().await;
-    let limits = json!({ "allow": ["home::look"], "ask": ["*"], "deny": [] });
+    let limits = json!({ "allow": ["home::look"], "ask": ["*"], "unheld": true });
     let sent = json!({ "session_id": "s1", "message": "hello",
         "options": { "functions": limits } });
     crate::functions::send::handle(&stack.deps, request(sent))
