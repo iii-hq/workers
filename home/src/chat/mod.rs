@@ -900,9 +900,13 @@ impl Chats {
             _ => return Some(problem("harness_gone", named("cannot start yet"), "who")),
         }
         if own.unheld() == Some(true) && !choice.unheld {
+            let what = match &own.lifted {
+                Some(why) => format!("{why} Change that"),
+                None => "Update its worker".to_string(),
+            };
             let message = format!(
                 "Nothing holds {} to what this chat may do: what has to wait for your yes would not wait. \
-                 Update its worker, or choose it again if that is fine with you.",
+                 {what}, or choose it again if that is fine with you.",
                 own.name
             );
             return Some(problem("not_held", message, "who"));

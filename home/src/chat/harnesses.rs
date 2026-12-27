@@ -51,6 +51,11 @@ pub struct Harness {
     pub holds: Holds,
     /// `holds` as a sentence for the screen.
     pub words: String,
+    /// Why nothing holds one that could be held: a rule of the person's in it.
+    /// Part of `words`.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub lifted: Option<String>,
 }
 
 impl Harness {
@@ -95,6 +100,7 @@ fn one(entry: &Value, asks: bool) -> Harness {
     let name = Some(text("name", MAX_NAME)).filter(|name| !name.is_empty());
     let name = name.unwrap_or_else(|| name_of(&id));
     let own = id == III;
+    let lifted = Some(text("limits_detail", MAX_DETAIL)).filter(|why| asks && !why.is_empty());
     let knows = match own || has("instructions") {
         true => Knows::Told,
         false => Knows::Note,
@@ -120,7 +126,12 @@ fn one(entry: &Value, asks: bool) -> Harness {
         ),
         (false, true) => (
             Holds::None,
-            format!("{name} decides by itself what it runs. These four lines don't hold it."),
+            match &lifted {
+                Some(why) => format!("{why} So these four lines don't hold it."),
+                None => {
+                    format!("{name} decides by itself what it runs. These four lines don't hold it.")
+                }
+            },
         ),
     };
     let knows_words = match knows {
@@ -140,6 +151,7 @@ fn one(entry: &Value, asks: bool) -> Harness {
         knows_words,
         holds,
         words,
+        lifted,
     }
 }
 
@@ -191,6 +203,25 @@ mod tests {
             all[3].knows_words,
             "It isn't told about Home here. An update of acp-client may change that."
         );
+    }
+
+    #[test]
+    fn a_rule_that_lets_one_past_the_lines_is_named() {
+        let why = "Your Codex rule \"iii call\" lets it call functions without asking.";
+        let mut all = list(json!({ "limits": true }));
+        all["harnesses"][2]["limits_detail"] = json!(why);
+        let one = of(&all).remove(2);
+        assert_eq!((one.holds, one.unheld()), (Holds::None, Some(true)));
+        assert_eq!(
+            one.words,
+            format!("{why} So these four lines don't hold it.")
+        );
+        assert_eq!(one.lifted.as_deref(), Some(why));
+        // Behind an older harness worker that is not what is missing.
+        all["harnesses"][0]["capabilities"] = json!({});
+        let one = of(&all).remove(2);
+        assert!(one.words.starts_with("Update the harness"));
+        assert_eq!(one.lifted, None);
     }
 
     #[test]

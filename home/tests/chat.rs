@@ -445,6 +445,14 @@ async fn a_harness_that_stops_holding_the_lines_waits_for_the_person_to_choose_i
     let problem = chat.problem.unwrap();
     assert_eq!((&*problem.code, &*problem.way_out), ("not_held", "who"));
     assert!(problem.message.starts_with("Nothing holds Claude Code"));
+    assert!(problem.message.contains("Update its worker, or choose it"));
+    let mut why = claude("ready", false);
+    why["harnesses"][1]["limits_detail"] = json!("Your rule lets it.");
+    engine.says("harness::harnesses::list", why);
+    let problem = chats.get(checked()).await.unwrap().problem.unwrap();
+    assert_eq!(problem.code, "not_held");
+    let message = problem.message;
+    assert!(message.contains("Your rule lets it. Change that, or choose it"));
     // Another line, or a call, is no yes to that.
     let line = chats.set(may(json!({ "act": "never" }))).await.unwrap();
     assert_eq!(word(&line), None);
