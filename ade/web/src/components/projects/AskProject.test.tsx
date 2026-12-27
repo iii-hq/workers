@@ -357,6 +357,8 @@ describe('the caret', () => {
     expect(document.activeElement).not.toBe(field())
     // But it is in the window, for whoever hears the page.
     expect(document.activeElement?.closest('[role="dialog"]')).not.toBeNull()
+    // Enter there does what it does in the field.
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Take api')
     let duringTheTap = 0
     await act(async () => {
       row('web')?.click()
