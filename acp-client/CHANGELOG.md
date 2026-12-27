@@ -304,7 +304,7 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   ends about 10 s later, but only if the last step there is that finished answer
   and nothing of the conversation is still at work; else it goes on. When
   Antigravity ends a message whose last step is an error, the turn fails with the
-  server's sentence.
+  server's sentence. When the database can't be read, the log says why.
 - **After a stop, Antigravity answers the next message, not the one before.**
   It goes on in a new process, in the same session where it can open that again.
 - **An engine URL with a path or a fragment is no longer passed to agents.** It

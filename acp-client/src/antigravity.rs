@@ -9,7 +9,9 @@
 //! not ended its prompt. The step types and where each thing
 //! stands are T3 Code's (`AntigravityTurnOutcome.ts`).
 
+use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -40,6 +42,8 @@ pub(crate) struct Watch {
     grace: Duration,
     /// When to look whether the prompt is over: set by the end of a reply.
     look_at: Option<Instant>,
+    /// The log has why a read of this prompt's failed: once is enough.
+    told: AtomicBool,
 }
 
 impl Watch {
@@ -54,15 +58,33 @@ impl Watch {
         let known = *since;
         let before = match Places::of(entry, session) {
             Some(places) => read(move || Before::now(places, known)).await,
-            None => None,
+            None => Err("nothing names its folder".into()),
         };
-        // Not known at the first prompt: every step counts from then on.
-        since.get_or_insert(before.as_ref().map_or(-1, |before| before.step));
-        Watch {
+        let mut watch = Watch {
             agent: entry.name.clone(),
-            before,
+            before: None,
             grace,
             look_at: None,
+            told: AtomicBool::new(false),
+        };
+        watch.before = watch.or_log("before a prompt", before);
+        // Not known at the first prompt: every step counts from then on.
+        since.get_or_insert(watch.before.as_ref().map_or(-1, |before| before.step));
+        watch
+    }
+
+    /// What was read. Why it was not goes to the log, never what the steps
+    /// say: without them the reset's time and the early end are missing, and
+    /// nothing else would tell that `agy` keeps them another way now.
+    fn or_log<T>(&self, when: &str, read: Result<T, String>) -> Option<T> {
+        match read {
+            Ok(read) => Some(read),
+            Err(error) => {
+                if !self.told.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(agent = %self.agent, %when, %error, "could not read the agent's own steps, so the turn goes by its answer alone");
+                }
+                None
+            }
         }
     }
 
@@ -100,7 +122,8 @@ impl Watch {
             self.look_at = None;
             return false;
         };
-        read(move || before.finished()).await == Some(true)
+        let finished = read(move || before.finished()).await;
+        self.or_log("after a reply", finished) == Some(true)
     }
 
     /// The words and the report of a prompt that failed, from the `answer` it
@@ -135,14 +158,20 @@ impl Watch {
     /// The error the prompt ended with, when there is one to tell by.
     async fn last_error(&self) -> Option<String> {
         let before = self.before.clone()?;
-        read(move || before.last_error()).await
+        let error = read(move || before.last_error()).await;
+        self.or_log("after a prompt", error)?
     }
 }
 
-/// Runs `look` where it may block; nothing when it takes too long.
-async fn read<T: Send + 'static>(look: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
+/// Runs `look` where it may block; an error too when it takes too long.
+async fn read<T: Send + 'static>(
+    look: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> Result<T, String> {
     let look = tokio::task::spawn_blocking(look);
-    timeout(READ, look).await.ok()?.ok()?
+    let read = timeout(READ, look).await;
+    let read = read.map_err(|_| format!("no answer within {} s", READ.as_secs()))?;
+    read.map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
 }
 
 /// A session's steps as they were before a prompt.
@@ -157,13 +186,13 @@ struct Before {
 }
 
 impl Before {
-    fn now(places: Places, since: Option<i64>) -> Option<Before> {
-        let file = places.find().ok()?;
+    fn now(places: Places, since: Option<i64>) -> io::Result<Before> {
+        let file = places.find()?;
         let step = match &file {
-            Some((file, _)) => steps::last_index(file).ok()?,
+            Some((file, _)) => steps::last_index(file).map_err(io::Error::other)?,
             None => -1,
         };
-        Some(Before {
+        Ok(Before {
             places,
             file,
             step,
@@ -171,21 +200,24 @@ impl Before {
         })
     }
 
-    fn last_error(&self) -> Option<String> {
-        steps::last_error(&self.file()?, self.step).ok()?
+    fn last_error(&self) -> io::Result<Option<String>> {
+        steps::last_error(&self.file()?, self.step).map_err(io::Error::other)
     }
 
-    fn finished(&self) -> Option<bool> {
+    fn finished(&self) -> io::Result<bool> {
         let file = self.file()?;
-        let done = steps::finished(&file, self.step, self.since).ok()?;
-        Some(done && !files::has_others(&file))
+        let done = steps::finished(&file, self.step, self.since).map_err(io::Error::other)?;
+        Ok(done && !files::has_others(&file))
     }
 
     /// The database, when its steps follow on the ones from before.
-    fn file(&self) -> Option<PathBuf> {
-        let now = self.places.find().ok()??;
-        let same = self.file.as_ref().is_none_or(|before| *before == now);
-        same.then_some(now.0)
+    fn file(&self) -> io::Result<PathBuf> {
+        let now = self.places.find()?;
+        let now = now.ok_or_else(|| io::Error::other("no database of this session"))?;
+        match self.file.as_ref().is_none_or(|before| *before == now) {
+            true => Ok(now.0),
+            false => Err(io::Error::other("another file in its place")),
+        }
     }
 }
 
@@ -293,6 +325,35 @@ mod tests {
         database.execute("CREATE TABLE steps (a)", []).unwrap();
         drop(database);
         assert_eq!(resets(watch.failure(&refusal()).await), None);
+    }
+
+    /// What the log gets: the cause, and nothing of the steps.
+    #[tokio::test]
+    async fn a_read_that_fails_says_why() {
+        let home = tempfile::tempdir().unwrap();
+        let entry = agent(home.path(), &["acp"]);
+        let watch = Watch::begin(&entry, SESSION, READ, &mut None).await;
+        let why = |watch: &Watch| {
+            let before = watch.before.as_ref().unwrap();
+            before.last_error().unwrap_err().to_string()
+        };
+        assert_eq!(why(&watch), "no database of this session");
+        let file = write(home.path(), "antigravity-cli", &[]);
+        let database = Connection::open(&file).unwrap();
+        database.execute("DROP TABLE steps", []).unwrap();
+        assert!(why(&watch).contains("no such table"), "{}", why(&watch));
+        // Told once for each prompt.
+        assert!(!watch.told.load(Ordering::Relaxed));
+        assert_eq!(
+            watch.failure(&json!({"stopReason": "end_turn"})).await,
+            None
+        );
+        assert!(watch.told.load(Ordering::Relaxed));
+        let slow = || {
+            std::thread::sleep(READ + Duration::from_millis(500));
+            Ok(())
+        };
+        assert_eq!(read(slow).await, Err("no answer within 2 s".to_string()));
     }
 
     #[cfg(unix)]
