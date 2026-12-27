@@ -96,7 +96,7 @@ test.each(['waits', 'throws'])('a stop ends the turn once the run is over: %s', 
   expect(place.calls('send').at(-1)!.send).toEqual({ model: { id: 'auto' } })
 })
 
-test('a stop the run never answers ends the turn after 10 s, and the next one ends that run', async () => {
+test('a stop the run never answers ends the turn after 8 s, and the next one ends that run', async () => {
   const place = new Place(WAITS)
   const running = place.start()
   const sessionId = await running.ready()
@@ -105,7 +105,7 @@ test('a stop the run never answers ends the turn after 10 s, and the next one en
   const start = Date.now()
   running.send({ method: 'session/cancel', params: { sessionId } })
   expect((await answer).result).toEqual({ stopReason: 'cancelled' })
-  expect(Date.now() - start).toBeGreaterThan(9900)
+  expect(Date.now() - start).toBeGreaterThan(7900)
   expect((await running.prompt(sessionId, 'quick')).result).toEqual({ stopReason: 'end_turn' })
   expect((await running.prompt(sessionId, 'quick')).result).toEqual({ stopReason: 'end_turn' })
   const local = place.calls('send').map(({ send }) => send.local)

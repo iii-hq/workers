@@ -3,8 +3,8 @@ import { fromCursor } from './errors.ts'
 import type { CursorAgent, ModelSelection, RunResult } from './sdk.ts'
 import { Updates } from './updates.ts'
 
-/** How long a stopped run may take to say it is over. */
-const STOP_MS = 10_000
+/** How long a stopped run may take to say it is over. The worker waits 10 s for us, then ends the process. */
+const STOP_MS = 8_000
 
 export interface TurnRequest {
   agent: CursorAgent
