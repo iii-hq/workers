@@ -23,6 +23,7 @@ use crate::ask_store::AskState;
 use crate::clients::session::{MetaPatch, SessionClient, SessionSummary};
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::functions::ext_turn;
 use crate::functions::harnesses::{III, Route, resolve_route};
 use crate::functions::send::is_read_only;
 use crate::side_chat::{self, Base};
@@ -476,7 +477,10 @@ async fn ready(
                     .insert(side_chat::HELD_TO_READS.into(), json!(copy));
             }
         }
-        Some(Base::Foreign { target, .. }) => {
+        Some(Base::Foreign { target, last }) => {
+            if let Some(last) = last {
+                ext_turn::seed_copy(deps, last, copy).await?;
+            }
             let mut known = json!({ "entry_id": end.entry_id });
             if let Some(turn_id) = base.and_then(Base::last_turn).filter(|_| end.whole) {
                 known["last_turn_id"] = json!(turn_id);

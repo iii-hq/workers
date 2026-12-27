@@ -345,7 +345,8 @@ impl SideChatLock {
             account: last
                 .and_then(|last| last.account.clone())
                 .filter(|account| account.source != AccountSource::Fallback),
-            functions: None,
+            // Of a function policy, only one that asks the person applies there.
+            functions: last.and_then(|last| last.limits.clone()),
             skills: None,
             fs_scope: root.map(|root| json!({ FS_SCOPE_ROOT_KEY: root })),
             created_at_ms: AgentMessage::now_ms(),
@@ -1059,6 +1060,9 @@ async fn tag(
         Base::Foreign { target, last } => {
             fork_in_worker(deps, target, &parent.session_id, side_chat_id, json!({})).await?;
             let last = last.as_deref();
+            if let Some(last) = last {
+                ext_turn::seed_copy(deps, last, side_chat_id).await?;
+            }
             let lock = SideChatLock::from_foreign(side_chat_id, parent, forked_at, last);
             (lock, false)
         }
@@ -1818,4 +1822,4 @@ async fn append_summary(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
