@@ -51,6 +51,29 @@ fn the_limit_is_what_the_rules_that_name_it_allow() {
     assert_eq!(limit_of(&board, &[], "webhooks"), None);
 }
 
+/// The preview of the overview divides by the limit, so a number edited by hand must never make it 0.
+#[test]
+fn a_rule_edited_to_no_agents_still_counts_one() {
+    let board = board();
+    let one = |max_running: Value| {
+        let mut stored = stored();
+        stored["dispatch"] = json!([{ "assignee": "qa-engineer", "model": "demo/model",
+            "projects": [{ "project": "webhooks", "root": "/srv/qa", "max_running": max_running }] }]);
+        let limit = limit_of(&board, &normalize(&stored).dispatch, "webhooks");
+        (
+            limit,
+            change(&board, &mut stored, "webhooks", 3).map(|change| (change.from, change.to)),
+        )
+    };
+    assert_eq!(one(json!(0)), (Some(1), Ok((1, 3))));
+    // Not a number of agents at all: the dispatch drops the rule, and there is no limit to divide by.
+    for wrong in [json!(-1), json!("0"), Value::Null] {
+        let (limit, changed) = one(wrong);
+        assert_eq!(limit, None);
+        assert!(changed.unwrap_err().contains("no dispatch rule names"));
+    }
+}
+
 #[test]
 fn one_more_goes_to_the_longest_queue_and_nothing_else_changes() {
     let mut value = stored();
