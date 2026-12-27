@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use super::heard::{background_changes, listen, may_become_a_server};
 use super::{End, Entry, Kind, Part, State, observer_entry_id, tells};
 use crate::bindings::Binding;
 use crate::clients::engine::resolve_namespace;
@@ -82,6 +83,7 @@ impl Running {
     /// goes on in this chat's name.
     pub async fn read(deps: &Deps, session_id: &str, ended: Vec<&str>) -> Self {
         let sessions: Vec<&str> = std::iter::once(session_id).chain(ended).collect();
+        let reading = deps.ears.reading(session_id);
         let (shells, background) =
             tokio::join!(shell_jobs(deps, &sessions), background_of(deps, session_id));
         let mut running = Self::default();
@@ -91,12 +93,15 @@ impl Running {
             running.jobs.extend(jobs);
         }
         running.background = running.keep(Part::Commands, background);
+        let ids = running.jobs.iter().map(|(_, job)| job.job_id.clone());
+        reading.found(ids.collect(), !running.background.is_empty());
         // Reading the ports takes a look at the whole machine: only to tell a server
         // from a command that ends.
         if !(running.jobs.is_empty() && running.background.is_empty()) {
             let servers = servers(deps).await;
             running.servers = running.keep(Part::Servers, servers);
         }
+        may_become_a_server(deps, session_id, running.may_have_a_server_later());
         running
     }
 
@@ -118,6 +123,25 @@ impl Running {
         entries
     }
 
+    /// Whether a command runs that is no server, and the shell can tell when it is one.
+    fn may_have_a_server_later(&self) -> bool {
+        let told_apart = !self.unread.iter().any(|(part, _)| *part == Part::Servers);
+        let is_job = |job: &Job| {
+            let mut servers = self.servers.iter();
+            servers.any(|server| server.job_id.as_ref() == Some(&job.job_id))
+        };
+        let is_background = |item: &Background| {
+            let mut groups = self.servers.iter().filter_map(|s| s.group.as_ref());
+            groups.any(|group| item.groups.contains(group))
+        };
+        let runs = |item: &Background| item.kind != "monitor" && item.state == "running";
+        // Another shell's servers are not read.
+        let mut own = self.jobs.iter().filter(|(shell, _)| shell.is_none());
+        let mut background = self.background.iter().filter(|(_, item)| runs(item));
+        told_apart
+            && (own.any(|(_, job)| !is_job(job)) || background.any(|(_, i)| !is_background(i)))
+    }
+
     fn keep<T>(&mut self, part: Part, read: Result<Vec<T>, HarnessError>) -> Vec<T> {
         read.unwrap_or_else(|error| {
             self.unread.push((part, error));
@@ -127,14 +151,14 @@ impl Running {
 }
 
 /// The background jobs of iii's own agent, by shell: a job started with `namespace`
-/// runs under that namespace's shell. An older shell cannot name them: they are missing,
-/// as they were everywhere before, and that is not said in every chat.
+/// runs under that namespace's shell. Without one that can name them, nobody can say.
 async fn shell_jobs(
     deps: &Deps,
     sessions: &[&str],
 ) -> Vec<(Option<String>, Result<Vec<Job>, HarnessError>)> {
     if deps.function_known_absent(SESSION_JOBS).await {
-        return Vec::new();
+        let error = "no shell worker that names a chat's commands";
+        return vec![(None, Err(HarnessError::Dependency(error.into())))];
     }
     let own = resolve_namespace(SESSION_JOBS, None);
     let shells: BTreeSet<Option<String>> = deps
@@ -145,6 +169,9 @@ async fn shell_jobs(
         .filter(|f| f.function_id == "shell::exec_bg")
         .map(|f| Some(f.namespace.clone()).filter(|namespace| *namespace != own))
         .collect();
+    for shell in &shells {
+        listen(deps, shell.clone(), JOB_FINISHED.into(), None);
+    }
     let read = |namespace: Option<String>| async move {
         let payload = json!({ "session_ids": sessions });
         let answer = ask(
@@ -182,6 +209,8 @@ async fn background_of(
             Ok(Vec::new())
         };
     }
+    let on_changed = format!("{harness}{}", BACKGROUND_SUFFIXES[3]);
+    listen(deps, None, on_changed, Some(background_changes()));
     let payload = json!({ "session_id": session_id });
     let answer = ask(deps, None, &function_id, payload, READ_TIMEOUT_MS).await?;
     let items = rows(answer, "items")?;

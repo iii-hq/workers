@@ -3070,8 +3070,13 @@ its agent goes on when one ends; a monitor is `running`). One that listens on a 
 `shell::servers::list` is a `server`, with that list's id as `server_id`: `running`,
 unless an observer is on its job's end.
 `title` is the agent's words for the command or the program's name, never the command
-line, which can hold a password. No event says that a command or a
-harness's own sub-agent has ended: read the list every few seconds while it has one. `harness::waiting::stop { session_id, id }`
+line, which can hold a password. `harness::on-waiting-changed { session_id }` rings
+when the list may have changed; one that comes while you read means read again. For the
+commands the harness observes `shell::on-job-finished` and each harness's
+`background::on-changed`, once a list has named one of theirs, and
+`shell::servers::on-changed` while one could still become a server
+(`harness::waiting::on-work-changed`). Without a shell worker that can name a chat's
+commands, `commands` is in `unknown`. `harness::waiting::stop { session_id, id }`
 (internal) ends one item that says `can_stop`, and answers `{ stopped }`. One with
 `ask_first` ends something iii did not start as well: the person is asked, and the
 call says `asked: true`, else it is refused (`ask_first`). An observer or timer stopped this way does not tell

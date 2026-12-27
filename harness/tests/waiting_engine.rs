@@ -1,0 +1,495 @@
+//! `harness::waiting::list` and `harness::waiting::stop`, called over a real engine
+//! (`III_ENGINE_BIN`, or `iii` on PATH; skipped without one). The workers behind them
+//! (state, sessions, the shell, another harness) are stand-ins that keep to the real ones'
+//! contracts:
+//!
+//! - the list reads across those workers, and names the part it could not read;
+//! - `harness::on-waiting-changed` rings when a command ends or becomes a server, so no
+//!   client has to read on a timer;
+//! - a Stop reaches the worker the entry is from, and one with `ask_first` is refused until
+//!   the person was asked.
+
+#[path = "support/engine.rs"]
+mod engine;
+
+use engine::{Engine, isolated_engine_028, worker_options};
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use harness::config::WorkerConfig;
+use harness::deps::Deps;
+use harness::events::TurnEvents;
+use iii_sdk::{
+    CallAction, CallRequest, Capture, IIIClient, RegisterFunction, Source, register_worker,
+};
+use serde_json::{Value, json};
+use tokio::sync::RwLock;
+
+const LIST: &str = "harness::waiting::list";
+const STOP: &str = "harness::waiting::stop";
+
+fn on(worker: &IIIClient, id: &str, answer: impl Fn(Value) -> Value + Send + Sync + 'static) {
+    worker.register_function(
+        id,
+        RegisterFunction::new(move |data: Value| Ok::<_, iii_sdk::Error>(answer(data))),
+    );
+}
+
+/// An event function: what it is called with is what its observers get.
+fn event(worker: &IIIClient, id: &str) {
+    worker.register_function(
+        id,
+        RegisterFunction::new(|event: Value| Ok::<_, iii_sdk::Error>(event)).private(),
+    );
+}
+
+async fn connect(worker: &IIIClient) {
+    worker
+        .wait_until_registered(Duration::from_secs(10))
+        .await
+        .expect("registered");
+}
+
+async fn until(what: &str, mut holds: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !holds() {
+        assert!(Instant::now() < deadline, "never: {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+type Rows = Arc<Mutex<BTreeMap<(String, String), Value>>>;
+
+/// State and sessions. `cc` runs in the harness `other`; nobody has a sub-agent.
+async fn backends(engine: &Engine, rows: &Rows) -> IIIClient {
+    let worker = register_worker(&engine.url, worker_options("backends"));
+    let key = |data: &Value| {
+        let text = |name: &str| data[name].as_str().unwrap_or_default().to_string();
+        (text("scope"), text("key"))
+    };
+    for private in ["", "harness::"] {
+        let id = |name: &str| format!("{private}state::{name}");
+        let at = rows.clone();
+        on(&worker, &id("get"), move |data| {
+            at.lock()
+                .unwrap()
+                .get(&key(&data))
+                .cloned()
+                .unwrap_or_default()
+        });
+        let at = rows.clone();
+        on(&worker, &id("set"), move |data| {
+            at.lock().unwrap().insert(key(&data), data["value"].clone());
+            json!({})
+        });
+        let at = rows.clone();
+        on(&worker, &id("delete"), move |data| {
+            at.lock().unwrap().remove(&key(&data));
+            json!({})
+        });
+        let at = rows.clone();
+        on(&worker, &id("list"), move |data| {
+            let at = at.lock().unwrap();
+            let of_scope = at.iter().filter(|((scope, _), _)| data["scope"] == **scope);
+            of_scope.map(|(_, row)| row.clone()).collect()
+        });
+    }
+    let at = rows.clone();
+    on(&worker, "harness::state::compare-and-set", move |data| {
+        let mut at = at.lock().unwrap();
+        let current = at.get(&key(&data)).cloned().unwrap_or_default();
+        let swapped = current == data["expected"];
+        if swapped && data["value"].is_null() {
+            at.remove(&key(&data));
+        } else if swapped {
+            at.insert(key(&data), data["value"].clone());
+        }
+        json!({ "swapped": swapped, "current": current })
+    });
+    on(
+        &worker,
+        "state::claim-namespace",
+        |_| json!({ "claimed": true }),
+    );
+    on(&worker, "session::get", |data| {
+        let harness = if data["session_id"] == "cc" {
+            "other"
+        } else {
+            ""
+        };
+        json!({ "meta": { "session_id": data["session_id"], "title": "", "harness": harness,
+            "metadata": {} } })
+    });
+    on(&worker, "session::list", |_| json!({ "sessions": [] }));
+    on(
+        &worker,
+        "session::append",
+        |data| json!({ "entry_id": data["entry_id"] }),
+    );
+    connect(&worker).await;
+    worker
+}
+
+/// A worker that runs commands: what runs, and the stops it was asked for.
+#[derive(Clone, Default)]
+struct Runs {
+    commands: Arc<Mutex<Vec<Value>>>,
+    servers: Arc<Mutex<Vec<Value>>>,
+    stops: Arc<Mutex<Vec<(String, Value)>>>,
+}
+
+impl Runs {
+    fn stopped(&self, id: &str, data: Value, answer: Value) -> Value {
+        self.stops.lock().unwrap().push((id.to_string(), data));
+        answer
+    }
+    fn stops(&self) -> Vec<(String, Value)> {
+        std::mem::take(&mut *self.stops.lock().unwrap())
+    }
+}
+
+fn job(id: &str) -> Value {
+    json!({ "job_id": id, "session_id": "s", "program": "npm", "started_at_ms": 1 })
+}
+
+async fn shell(engine: &Engine, runs: &Runs) -> IIIClient {
+    let worker = register_worker(&engine.url, worker_options("shell"));
+    on(&worker, "shell::exec_bg", |_| json!({}));
+    let of = runs.clone();
+    on(&worker, "shell::list-session-jobs", move |data| {
+        let jobs = of.commands.lock().unwrap().clone();
+        let asked = data["session_ids"].as_array().cloned().unwrap_or_default();
+        let jobs = jobs
+            .into_iter()
+            .filter(|job| asked.contains(&job["session_id"]));
+        json!({ "jobs": jobs.collect::<Vec<_>>() })
+    });
+    let of = runs.clone();
+    on(
+        &worker,
+        "shell::servers::list",
+        move |_| json!({ "servers": *of.servers.lock().unwrap(), "supported": true, "read_at_ms": 1 }),
+    );
+    let of = runs.clone();
+    on(&worker, "shell::kill", move |data| {
+        of.stopped("shell::kill", data, json!({ "killed": true }))
+    });
+    let of = runs.clone();
+    on(&worker, "shell::servers::stop", move |data| {
+        of.stopped("shell::servers::stop", data, json!({ "state": "stopped" }))
+    });
+    event(&worker, "shell::on-job-finished");
+    event(&worker, "shell::servers::on-changed");
+    connect(&worker).await;
+    worker
+}
+
+/// The harness `other`, whose agent runs commands of its own.
+async fn other_harness(engine: &Engine, runs: &Runs) -> IIIClient {
+    let worker = register_worker(&engine.url, worker_options("other"));
+    on(&worker, "other::harness::turn", |_| json!({}));
+    let of = runs.clone();
+    on(
+        &worker,
+        "other::background::list",
+        move |_| json!({ "items": *of.commands.lock().unwrap(), "now_ms": 1 }),
+    );
+    let of = runs.clone();
+    on(&worker, "other::background::stop", move |data| {
+        of.stopped("other::background::stop", data, json!({}))
+    });
+    event(&worker, "other::background::on-changed");
+    connect(&worker).await;
+    worker
+}
+
+async fn harness(engine: &Engine) -> Arc<Deps> {
+    let iii = Arc::new(register_worker(&engine.url, worker_options("harness")));
+    let cfg = WorkerConfig {
+        session_timeout_ms: 5_000,
+        dispatch_timeout_ms: 5_000,
+        ..WorkerConfig::default()
+    };
+    let deps = Arc::new(Deps::new(
+        iii.clone(),
+        Arc::new(RwLock::new(Arc::new(cfg))),
+        harness::discovery::new_cell(),
+        harness::skills::new_cell(),
+        TurnEvents::register(&iii),
+        harness::hooks::HookRegistry::register(&iii),
+    ));
+    harness::functions::register_all(&iii, &deps);
+    connect(&iii).await;
+    harness::discovery::seed(&iii, &deps.functions, 5_000).await;
+    deps
+}
+
+/// A client that shows the list, and what rang for it.
+struct Client {
+    iii: IIIClient,
+    rang: Arc<Mutex<Vec<String>>>,
+}
+
+impl Client {
+    async fn new(engine: &Engine) -> Self {
+        let iii = register_worker(&engine.url, worker_options("client"));
+        let rang: Arc<Mutex<Vec<String>>> = Arc::default();
+        let heard = rang.clone();
+        on(&iii, "client::rang", move |event| {
+            let session_id = event["input"]["session_id"].as_str().unwrap_or_default();
+            heard.lock().unwrap().push(session_id.to_string());
+            json!({})
+        });
+        connect(&iii).await;
+        let source = Source::function("harness::on-waiting-changed").capture([Capture::Input]);
+        let observer = iii.observe(source, "client::rang");
+        observer.ready().await.expect("observes the list");
+        Self { iii, rang }
+    }
+
+    async fn call(&self, id: &str, payload: Value) -> Result<Value, String> {
+        let request = CallRequest {
+            function_id: id.into(),
+            payload,
+            action: None,
+            timeout_ms: Some(20_000),
+        };
+        let answer = self.iii.call(request).await;
+        answer.map_err(|error| error.to_string())
+    }
+
+    async fn list(&self, session_id: &str) -> Value {
+        let asked = json!({ "session_id": session_id });
+        self.call(LIST, asked).await.expect("the list")
+    }
+
+    /// `id kind state` of each entry.
+    async fn entries(&self, session_id: &str) -> Vec<String> {
+        let list = self.list(session_id).await;
+        let word = |entry: &Value, key: &str| entry[key].as_str().unwrap().to_string();
+        let entry = |e: &Value| ["id", "kind", "state"].map(|key| word(e, key)).join(" ");
+        let mut entries: Vec<String> = list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(entry)
+            .collect();
+        entries.sort();
+        entries
+    }
+
+    async fn stop(&self, session_id: &str, id: &str, asked: bool) -> Result<Value, String> {
+        let req = json!({ "session_id": session_id, "id": id, "asked": asked });
+        self.call(STOP, req).await
+    }
+
+    /// Waits for the ring, and forgets it.
+    async fn hears(&self, session_id: &str, why: &str) {
+        until(why, || {
+            let mut rang = self.rang.lock().unwrap();
+            let heard = rang.iter().any(|id| id == session_id);
+            rang.clear();
+            heard
+        })
+        .await;
+    }
+
+    /// Lets the rings of what was set up come in, and forgets them.
+    async fn settles(&self) {
+        loop {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            if std::mem::take(&mut *self.rang.lock().unwrap()).is_empty() {
+                return;
+            }
+        }
+    }
+}
+
+async fn emit(worker: &IIIClient, id: &str, payload: Value) {
+    let request = CallRequest {
+        function_id: id.into(),
+        payload,
+        action: Some(CallAction::Void),
+        timeout_ms: None,
+    };
+    worker.call(request).await.expect("called");
+}
+
+fn finished(id: &str) -> Value {
+    json!({ "job_id": id, "argv": ["npm"], "status": "finished", "exit_code": 0,
+        "started_at_ms": 1, "finished_at_ms": 2, "duration_ms": 1 })
+}
+
+// Prevents: a list that takes a shell it could not ask for "nothing runs", a client that
+// has to read on a timer to notice an end, and a Stop that reaches the wrong worker or
+// ends what iii did not start without a word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn iiis_own_chat_is_listed_rung_for_and_stopped() {
+    let Some(engine) = isolated_engine_028().await else {
+        eprintln!("skipped: no iii 0.28+ engine binary");
+        return;
+    };
+    let rows = Rows::default();
+    let _backends = backends(&engine, &rows).await;
+    let deps = harness(&engine).await;
+    let client = Client::new(&engine).await;
+
+    assert_eq!(client.list("s").await["unknown"], json!(["commands"]));
+
+    let runs = Runs::default();
+    *runs.commands.lock().unwrap() = vec![job("build"), job("dev"), job("tests")];
+    let server = json!({ "id": "42-1:5173", "name": "vite", "job_id": "dev", "can_stop": true,
+        "ask_first": true });
+    *runs.servers.lock().unwrap() = vec![server.clone()];
+    let shell = shell(&engine, &runs).await;
+    harness::discovery::refresh(&deps.iii, &deps.functions, 5_000).await;
+    let observer = json!({ "id": "o1", "owner": { "session_id": "s" }, "created_at": 1,
+        "source": { "function_id": "workflow::on-run-completed" },
+        "target": { "function_id": "harness::send" }, "lifecycle": { "once": true } });
+    let at = ("harness_binding".to_string(), "o1".to_string());
+    rows.lock().unwrap().insert(at.clone(), observer);
+
+    let list = client.list("s").await;
+    assert_eq!(
+        (&list["waiting"], &list["unknown"]),
+        (&json!(true), &Value::Null)
+    );
+    assert_eq!(
+        client.entries("s").await,
+        [
+            "command:build command running",
+            "command:dev server running",
+            "command:tests command running",
+            "observer:o1 observer waiting"
+        ]
+    );
+
+    // A command ends, and nobody has asked since.
+    let is_heard = |id: &'static str| {
+        let shell = shell.clone();
+        move || shell.is_observed(id)
+    };
+    until("hears jobs end", is_heard("shell::on-job-finished")).await;
+    until("hears new servers", is_heard("shell::servers::on-changed")).await;
+    client.settles().await;
+    runs.commands.lock().unwrap().remove(0);
+    emit(&shell, "shell::on-job-finished", finished("build")).await;
+    client.hears("s", "build ended").await;
+    assert_eq!(client.entries("s").await.len(), 3);
+
+    // Its server ends what iii did not start: not without the person's yes.
+    let refused = client.stop("s", "command:dev", false).await.unwrap_err();
+    assert!(refused.contains("ask_first"), "{refused}");
+    assert!(runs.stops().is_empty());
+    let stopped = json!({ "stopped": true });
+    assert_eq!(
+        client.stop("s", "command:dev", true).await.unwrap(),
+        stopped
+    );
+    let asked = json!({ "id": "42-1:5173", "asked": true });
+    let [(id, data)] = &runs.stops()[..] else {
+        panic!("one stop");
+    };
+    assert_eq!(id, "shell::servers::stop");
+    assert!(
+        asked
+            .as_object()
+            .unwrap()
+            .iter()
+            .all(|(k, v)| &data[k] == v),
+        "{data}"
+    );
+
+    // A job goes to the shell, an observer is the harness's own.
+    assert_eq!(
+        client.stop("s", "command:tests", false).await.unwrap(),
+        stopped
+    );
+    let stops = runs.stops();
+    assert_eq!((stops.len(), &*stops[0].0), (1, "shell::kill"));
+    assert_eq!(stops[0].1["job_id"], "tests");
+    assert_eq!(
+        client.stop("s", "observer:o1", false).await.unwrap(),
+        stopped
+    );
+    assert!(!rows.lock().unwrap().contains_key(&at));
+    assert!(runs.stops().is_empty());
+
+    // Not this chat's to stop, or gone already.
+    for (session_id, id) in [("elsewhere", "command:tests"), ("s", "command:build")] {
+        let answer = client.stop(session_id, id, true).await.unwrap();
+        assert_eq!(answer, json!({ "stopped": false }), "{id}");
+    }
+    assert!(runs.stops().is_empty());
+
+    // Nothing left that could become a server: the shell need not look any more.
+    *runs.commands.lock().unwrap() = vec![job("dev")];
+    client.list("s").await;
+    let looks = is_heard("shell::servers::on-changed");
+    until("stops looking for servers", || !looks()).await;
+}
+
+// Prevents: another harness's dev server said to be waited for until somebody happens to
+// read again, a ring for every line a command prints, and a Stop that goes to the shell.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_harnesss_commands_ring_and_stop_there() {
+    let Some(engine) = isolated_engine_028().await else {
+        eprintln!("skipped: no iii 0.28+ engine binary");
+        return;
+    };
+    let _backends = backends(&engine, &Rows::default()).await;
+    let (on_shell, theirs) = (Runs::default(), Runs::default());
+    let shell = shell(&engine, &on_shell).await;
+    let other = other_harness(&engine, &theirs).await;
+    let background = json!({ "id": "b1", "kind": "shell", "state": "running",
+        "description": "Start the dev server", "started_at_ms": 1, "groups": ["42-1"] });
+    *theirs.commands.lock().unwrap() = vec![background];
+    let _deps = harness(&engine).await;
+    let client = Client::new(&engine).await;
+
+    assert_eq!(client.entries("cc").await, ["command:b1 command waiting"]);
+    until("hears its commands", || {
+        other.is_observed("other::background::on-changed")
+    })
+    .await;
+    until("hears new servers", || {
+        shell.is_observed("shell::servers::on-changed")
+    })
+    .await;
+    client.settles().await;
+
+    // Its port opens.
+    let server = json!({ "id": "42-1:5173", "name": "vite", "group": "42-1", "can_stop": true });
+    *on_shell.servers.lock().unwrap() = vec![server.clone()];
+    let now = json!({ "servers": [server], "supported": true, "read_at_ms": 2 });
+    emit(&shell, "shell::servers::on-changed", now).await;
+    client.hears("cc", "it is a server").await;
+    assert_eq!(client.entries("cc").await, ["command:b1 server running"]);
+
+    // What it prints is not news, its end is.
+    client.settles().await;
+    let change = |change: &str| json!({ "id": "b1", "session_id": "cc", "change": change });
+    emit(&other, "other::background::on-changed", change("output")).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(client.rang.lock().unwrap().is_empty());
+
+    let stopped = client.stop("cc", "command:b1", false).await.unwrap();
+    assert_eq!(stopped, json!({ "stopped": true }));
+    let [(id, data)] = &theirs.stops()[..] else {
+        panic!("one stop");
+    };
+    assert_eq!(
+        (&**id, &data["id"]),
+        ("other::background::stop", &json!("b1"))
+    );
+    assert_eq!(data["session_id"], "cc");
+    assert!(on_shell.stops().is_empty());
+
+    client.settles().await;
+    theirs.commands.lock().unwrap().clear();
+    emit(&other, "other::background::on-changed", change("state")).await;
+    client.hears("cc", "it ended").await;
+    assert!(client.entries("cc").await.is_empty());
+}
