@@ -31,20 +31,23 @@ pub const STT_MODELS: [(&str, &str); 4] = [
 
 /// Text-to-speech models to declare before the first refresh lands, so a
 /// fresh install has something to pick, and for a key that may not list them.
-/// Eleven v4 is not among them: their models page offers it through the Text
-/// to Dialogue API, and this worker speaks through Text to Speech.
-const STATIC_TTS_MODELS: [(&str, &str); 3] = [
+/// Their models page offers the two of Eleven v4 through Text to Dialogue; they
+/// answer Text to Speech too (measured on 2026-12-25).
+const STATIC_TTS_MODELS: [(&str, &str); 5] = [
     ("eleven_multilingual_v2", "Eleven Multilingual v2"),
     ("eleven_flash_v2_5", "Eleven Flash v2.5"),
     ("eleven_v3", "Eleven v3"),
+    ("eleven_v4", "Eleven v4"),
+    ("eleven_v4_turbo", "Eleven v4 Turbo"),
 ];
 
 /// Their models page, on the two for every day: Multilingual v2 "delivers
-/// superior quality", Flash v2.5 is the "ultra-fast" one.
+/// superior quality", Flash v2.5 is the "ultra-fast" one. Of the newest
+/// generation Eleven v4 is the one for quality and v4 Turbo the one for speed.
 fn trait_of(id: &str) -> Option<SpeechTrait> {
     match id {
-        "eleven_multilingual_v2" => Some(SpeechTrait::Better),
-        "eleven_flash_v2_5" => Some(SpeechTrait::Faster),
+        "eleven_multilingual_v2" | "eleven_v4" => Some(SpeechTrait::Better),
+        "eleven_flash_v2_5" | "eleven_v4_turbo" => Some(SpeechTrait::Faster),
         _ => None,
     }
 }
@@ -311,7 +314,13 @@ mod tests {
                 .map(|m| m.id.as_str())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(marked(SpeechTrait::Better), ["eleven_multilingual_v2"]);
-        assert_eq!(marked(SpeechTrait::Faster), ["eleven_flash_v2_5"]);
+        assert_eq!(
+            marked(SpeechTrait::Better),
+            ["eleven_multilingual_v2", "eleven_v4"]
+        );
+        assert_eq!(
+            marked(SpeechTrait::Faster),
+            ["eleven_flash_v2_5", "eleven_v4_turbo"]
+        );
     }
 }

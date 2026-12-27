@@ -1,0 +1,38 @@
+{
+  "function_id": "harness::limits::get",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "SessionRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "always": {
+        "description": "The functions the person always allows in it, as a card names them.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "limited": {
+        "description": "The conversation's policy asks the person.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "always",
+      "limited"
+    ],
+    "title": "GetResponse",
+    "type": "object"
+  }
+}
