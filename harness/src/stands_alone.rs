@@ -161,6 +161,15 @@ pub(crate) async fn is_next(deps: &Deps, session_id: &str) -> Result<bool, Harne
     Ok(rows.first().is_some_and(has_own_turn))
 }
 
+/// Whether the queue goes on with a turn, not only with bare commands, nor while it waits
+/// for an open question ([`list_due`]). Unreadable counts as no: an end told early does less
+/// harm than one nobody hears of.
+pub(crate) async fn is_followed(deps: &Deps, session_id: &str) -> bool {
+    let is_command = |row: &QueuedMessage| row.alone.is_some_and(|alone| alone.command);
+    let rows = list_due(deps, session_id).await.unwrap_or_default();
+    rows.iter().any(|row| !is_command(row))
+}
+
 /// Whether a message with a turn of its own waits to go on by itself: in an idle session
 /// what comes now waits behind it, also when no person sent it.
 pub(crate) fn waits<'a>(

@@ -1960,6 +1960,9 @@ fn end_word(status: TurnStatus) -> &'static str {
 /// Nothing followed the ended turn `done` after all, though its end said so: only a
 /// fresh session stood behind it. Its end is told again, as the last one.
 async fn say_over(deps: &Deps, done: &ExtTurnRecord) {
+    // The fresh session may have been refused, in a chat that still waits.
+    let waiting_for_limit =
+        crate::limit_wait::waiting_after(deps, &done.session_id, &done.turn_id, done.status).await;
     deps.events
         .emit_completed(
             &done.session_id,
@@ -1977,6 +1980,7 @@ async fn say_over(deps: &Deps, done: &ExtTurnRecord) {
                 .await
                 .unwrap_or(1),
             None,
+            waiting_for_limit.as_ref(),
         )
         .await;
     crate::child_report::on_foreign_completed(deps, done, true);
@@ -2227,6 +2231,8 @@ async fn settle(
     // Nothing continues it: no queued message starts now, and its own
     // message is not held for a retry ([`holds_queue`]).
     let terminal = !holds_queue(&done) && queued.is_empty();
+    let waiting_for_limit =
+        crate::limit_wait::waiting_after(deps, session_id, turn_id, done.status).await;
     deps.events
         .emit_completed(
             session_id,
@@ -2241,6 +2247,7 @@ async fn settle(
             foreign_snapshot(&done).as_ref(),
             open_asks,
             None,
+            waiting_for_limit.as_ref(),
         )
         .await;
     // A sub-agent's end for good notifies its parent (chat-harnesses H32); a
