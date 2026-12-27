@@ -23,6 +23,7 @@ const UNSTYLED = ['title', 'href', 'placeholder'] as const
 /** Where a covered link seems to lead: copied, dragged or opened from the
  *  browser's menu it says nothing, not even where this console is. */
 const NOWHERE = 'about:blank'
+const coverOf = (name: string) => (name === 'href' ? NOWHERE : '')
 
 // Firefox opens a link on `keypress`.
 const OPENS = ['click', 'auxclick', 'keydown', 'keypress']
@@ -108,9 +109,6 @@ export function maskDocument(
   // is still one, and a page that changes or removes it is seen doing so.
   const taken = new WeakMap<Element, Map<string, string>>()
   const robbed = new Set<WeakRef<Element>>()
-  // Changes made here that `onChanges` hasn't been told of yet: any other one
-  // is the page's.
-  const written = new WeakMap<Element, Map<string, number>>()
   // A link whose address is back for the click it is getting.
   const opening = new Set<Element>()
   const dirty = new Set<Node>()
@@ -200,32 +198,36 @@ export function maskDocument(
     )
   }
 
-  const write = (node: Element, name: string, value: string) => {
-    const counts = written.get(node) ?? new Map<string, number>()
-    written.set(node, counts.set(name, (counts.get(name) ?? 0) + 1))
-    node.setAttribute(name, value)
-  }
-
   const take = (node: Element) => {
-    if (opening.has(node)) return
+    if (opening.has(node) || !node.isConnected) return
     for (const name of UNSTYLED) {
       const value = node.getAttribute(name)
-      if (!value || !has(decoded(value))) continue
+      // The cover itself, though a person's word may be in it.
+      if (!value || value === coverOf(name) || !has(decoded(value))) continue
       // An icon's `<use>` has one too, which shows nowhere.
       if (name === 'href' && !/^(?:a|area)$/.test(node.localName)) continue
       const own = taken.get(node) ?? new Map<string, string>()
       if (own.size === 0) robbed.add(new WeakRef(node))
       taken.set(node, own.set(name, value))
-      write(node, name, name === 'href' ? NOWHERE : '')
+      node.setAttribute(name, coverOf(name))
     }
   }
 
-  /** The page has written or removed what was taken: its word counts. */
-  const letGo = (node: Element, name: string) => {
-    const counts = written.get(node)
-    const mine = counts?.get(name) ?? 0
-    if (mine > 0) counts?.set(name, mine - 1)
-    else taken.get(node)?.delete(name)
+  /** What was changed while it was covered, the page has changed: covering
+   *  itself only ever changes what is not. Its word counts from then on. */
+  const letGo = ({ target, attributeName: name, oldValue }: MutationRecord) => {
+    if (!name || oldValue !== coverOf(name)) return
+    const node = target as Element
+    if (!(name === 'href' && opening.has(node))) taken.get(node)?.delete(name)
+  }
+
+  /** Nobody watches an element that has left the page, so it gets back what is
+   *  its own. */
+  const giveBack = (node: Element) => {
+    for (const [name, value] of taken.get(node) ?? [])
+      if (node.getAttribute(name) === coverOf(name))
+        node.setAttribute(name, value)
+    taken.delete(node)
   }
 
   /** A link still opens, by a click, a middle click or Enter: its address is
@@ -242,7 +244,7 @@ export function maskDocument(
     const href = link && taken.get(link)?.get('href')
     if (!link || !href) return
     opening.add(link)
-    write(link, 'href', href)
+    link.setAttribute('href', href)
     view.setTimeout(() => {
       opening.delete(link)
       if (observers.size > 0) take(link)
@@ -260,6 +262,7 @@ export function maskDocument(
         if (ranges.has(node)) dirty.add(node)
         scanField(node)
         if (node.isConnected) take(node)
+        else giveBack(node)
         const shadow = node.shadowRoot
         if (shadow && node.isConnected && !observers.has(shadow))
           observe(shadow)
@@ -275,13 +278,18 @@ export function maskDocument(
     if (isElement(event.target)) scanField(event.target)
   }
 
-  const onChanges = (changes: MutationRecord[]) => {
+  /** Those that nobody has been told of yet, wherever they are. */
+  const waiting = () =>
+    [...observers.values()].flatMap((observer) => observer.takeRecords())
+
+  const onChanges = (told: MutationRecord[]) => {
+    const changes = [...told, ...waiting()]
+    // All of them first: what is covered below is covered after them.
+    for (const change of changes) letGo(change)
     for (const change of changes) {
       if (change.type === 'characterData') queue(change.target.parentNode)
       else if (change.type === 'attributes') {
-        const node = change.target as Element
-        if (change.attributeName) letGo(node, change.attributeName)
-        take(node)
+        take(change.target as Element)
         scanField(change.target)
       } else {
         queue(change.target)
@@ -303,8 +311,8 @@ export function maskDocument(
       childList: true,
       characterData: true,
       attributeFilter: ['value', 'type', ...UNSTYLED],
+      attributeOldValue: true,
     })
-    // After it: what is taken here is then seen as taken here.
     visit(container)
     root.addEventListener('input', onInput, true)
     // A field may get its old value back on blur without an input event.
@@ -312,11 +320,6 @@ export function maskDocument(
   }
 
   function disconnect(root: Document | ShadowRoot) {
-    // What the page did in this very moment counts too.
-    for (const { attributeName, target } of observers
-      .get(root)
-      ?.takeRecords() ?? [])
-      if (attributeName) letGo(target as Element, attributeName)
     observers.get(root)?.disconnect()
     observers.delete(root)
     root.adoptedStyleSheets = root.adoptedStyleSheets.filter((s) => s !== sheet)
@@ -344,12 +347,13 @@ export function maskDocument(
   for (const type of OPENS) doc.addEventListener(type, onOpen, true)
   return () => {
     for (const type of OPENS) doc.removeEventListener(type, onOpen, true)
+    // What the page did in this very moment counts too.
+    for (const change of waiting()) letGo(change)
     for (const root of [...observers.keys()]) disconnect(root)
     for (const root of [...ranges.keys()]) clearRanges(root)
     for (const ref of robbed) {
       const node = ref.deref()
-      for (const [name, value] of (node && taken.get(node)) ?? [])
-        node?.setAttribute(name, value)
+      if (node) giveBack(node)
     }
     if (proto.attachShadow === attachAndObserve)
       proto.attachShadow = attachShadow
