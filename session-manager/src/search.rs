@@ -277,8 +277,8 @@ impl SearchDocBuilder {
 
 /// `text` with each Markdown link as its words alone: `see [the
 /// plan](https://x.y/1)` reads `see the plan`. A chat shows no more of it, and
-/// a search for `github` would find every chat with a link. Code keeps its
-/// brackets, and an address that stands there itself stays.
+/// a search for `github` would find every chat with a link. A picture keeps its
+/// file name, code its brackets, and an address that stands there itself stays.
 fn without_addresses(text: &str) -> Cow<'_, str> {
     if !text.contains("](") {
         return Cow::Borrowed(text);
@@ -286,26 +286,34 @@ fn without_addresses(text: &str) -> Cow<'_, str> {
     let mut hidden: Vec<Range<usize>> = Vec::new();
     // The mark and length of the code block a line is in.
     let mut fence: Option<(char, usize)> = None;
+    // Where the paragraph began: a link may go on over a line's end.
+    let mut paragraph = 0;
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
-        let inner = line.trim_start_matches([' ', '\t', '>']);
+        let inner = after_markers(line);
         let mark = inner.chars().next().filter(|ch| ['`', '~'].contains(ch));
         let run = mark.map_or(0, |mark| inner.chars().take_while(|&ch| ch == mark).count());
+        let mut is_code = fence.is_some();
         match (fence, mark) {
             (Some(open), Some(mark)) => {
                 if mark == open.0 && run >= open.1 && inner[run..].trim().is_empty() {
                     fence = None;
                 }
             }
-            (Some(_), None) => {}
             // "```a```" is code within a line.
             (None, Some(mark)) if run >= 3 && !(mark == '`' && inner[run..].contains('`')) => {
                 fence = Some((mark, run));
+                is_code = true;
             }
-            (None, _) => hide_addresses(line, offset, &mut hidden),
+            _ => {}
+        }
+        if is_code || line.trim().is_empty() {
+            hide_addresses(&text[paragraph..offset], paragraph, &mut hidden);
+            paragraph = offset + line.len();
         }
         offset += line.len();
     }
+    hide_addresses(&text[paragraph..], paragraph, &mut hidden);
     hidden.sort_unstable_by_key(|range| range.start);
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
@@ -317,10 +325,30 @@ fn without_addresses(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// Adds to `hidden` what a chat doesn't show of the links in `line`, which
-/// starts at `offset`: the brackets and the address.
-fn hide_addresses(line: &str, offset: usize, hidden: &mut Vec<Range<usize>>) {
-    let bytes = line.as_bytes();
+/// `line` without what a quote or a list puts before its words.
+fn after_markers(line: &str) -> &str {
+    let mut inner = line.trim_start_matches([' ', '\t', '>']);
+    loop {
+        let number = inner.trim_start_matches(|ch: char| ch.is_ascii_digit());
+        let marks: &[char] = if number.len() < inner.len() {
+            &['.', ')']
+        } else {
+            &['-', '*', '+']
+        };
+        match number.strip_prefix(marks) {
+            Some(rest) if rest.starts_with([' ', '\t']) => {
+                inner = rest.trim_start_matches([' ', '\t', '>']);
+            }
+            _ => return inner,
+        }
+    }
+}
+
+/// Adds to `hidden` what a chat doesn't show of the links in `text`, which
+/// starts at `offset`: the brackets and the address, and of a picture the way
+/// to its file.
+fn hide_addresses(text: &str, offset: usize, hidden: &mut Vec<Range<usize>>) {
+    let bytes = text.as_bytes();
     let mut labels: Vec<usize> = Vec::new();
     let mut at = 0;
     while at < bytes.len() {
@@ -336,15 +364,26 @@ fn hide_addresses(line: &str, offset: usize, hidden: &mut Vec<Range<usize>>) {
             }
             b']' => {
                 let label = labels.pop();
-                let address = address_len(&line[at + 1..]);
+                let address = label.and_then(|_| address_len(&text[at + 1..]));
                 let (Some(label), Some(address)) = (label, address) else {
                     at += 1;
                     continue;
                 };
-                let picture = label > 0 && bytes[label - 1] == b'!';
-                hidden.push(offset + label - usize::from(picture)..offset + label + 1);
-                hidden.push(offset + at..offset + at + 1 + address);
-                at += 1 + address;
+                let end = at + 1 + address;
+                if label > 0 && bytes[label - 1] == b'!' {
+                    hidden.push(offset + label - 1..offset + label + 1);
+                    hidden.push(offset + at..offset + at + 1);
+                    let inner = &text[at + 2..end - 1];
+                    let file = match inner.rfind('/') {
+                        _ if inner.trim_start().starts_with("data:") => inner.len(),
+                        slash => slash.map_or(0, |slash| slash + 1),
+                    };
+                    hidden.push(offset + at + 2..offset + at + 2 + file);
+                } else {
+                    hidden.push(offset + label..offset + label + 1);
+                    hidden.push(offset + at..offset + end);
+                }
+                at = end;
             }
             _ => at += 1,
         }
@@ -377,7 +416,11 @@ const MAX_ADDRESS: usize = 4096;
 fn address_len(rest: &str) -> Option<usize> {
     let inner = rest.strip_prefix('(')?.trim_start();
     let end = if inner.starts_with('<') {
-        inner.find('>')? + 1
+        inner
+            .bytes()
+            .take(MAX_ADDRESS)
+            .position(|byte| byte == b'>')?
+            + 1
     } else {
         let mut depth = 0usize;
         inner.bytes().take(MAX_ADDRESS).position(|byte| {
@@ -1415,9 +1458,11 @@ mod tests {
     fn only_what_a_chat_does_not_show_is_left_out() {
         for (text, shown) in [
             ("[PR](https://x.y)s", "PRs"),
-            ("a ![diagram](/tmp/a.png) b", "a diagram b"),
+            ("a ![diagram](/tmp/a.png) b", "a diagram(a.png) b"),
+            ("![x](data:image/png;base64,iVBOR/w0KG)", "x()"),
+            ("[the\nplan](https://x.y/1) b", "the\nplan b"),
             ("[[1]](https://x.y/a_(b)) c", "[1] c"),
-            ("[![build](a.svg)](https://x.y)", "build"),
+            ("[![build](a.svg)](https://x.y)", "build(a.svg)"),
             ("[a](<b c>) [d]( e 'f' )", "a d"),
             ("> - [é](/ü) ö", "> - é ö"),
         ] {
@@ -1434,6 +1479,9 @@ mod tests {
             "[a](b",
             "a](b)",
             "[a]\n(b)",
+            "[a\n\nb](c)",
+            "1. ```js\n   run[name](event)\n   ```",
+            "- ~~~\n  run[name](event)",
         ] {
             assert_eq!(without_addresses(shown_as_written), shown_as_written);
         }
