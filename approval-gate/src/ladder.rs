@@ -50,6 +50,12 @@
 //!      about the function, so those calls run. The worker's `false` is not:
 //!      it counts as no mark
 //!
+//! With `allow_listing_commands`, a shell command known to only list
+//! ([`shell_judge`]) runs where step 8 without a policy, or step 11, would ask
+//! about it for want of anybody's word. Every other question and every denial
+//! stands, and so does the question for a probe, whose arguments are not the
+//! call's.
+//!
 //! Inline rules are the operator's explicit lines; the policy decides the
 //! rest. `never` and `always_ask` are the deployment's floor under both, and
 //! under every mode. No writes happen here: holding is the gate's job.
@@ -60,6 +66,7 @@ use crate::config::WorkerConfig;
 use crate::decision;
 use crate::permissions::Decision;
 use crate::policy::{self, Mark, PolicyClient, PolicyVerdict, Subject};
+use crate::shell_judge;
 use crate::types::{ApprovalSettings, MatchedConstraint, PermissionMode};
 
 /// The call being decided.
@@ -186,10 +193,13 @@ pub async fn decide_since(
     policy_client: &dyn PolicyClient,
     asker: Asker,
 ) -> Outcome {
-    // Only an allow changes from here on, so nothing below gets a call denied
+    // A command that only lists needs no answer nobody gave. Apart from that
+    // only an allow changes from here on, so nothing below gets a call denied
     // or makes the gate looser.
+    let only_lists = only_lists(cfg, settings, call, asker);
     let outcome = decide_by_settings(cfg, settings, call, policy_client, asker).await;
-    if outcome != Outcome::Allow {
+    let unanswered = outcome == Outcome::Hold(HoldCause::NoRule) && only_lists;
+    if outcome != Outcome::Allow && !unanswered {
         return outcome;
     }
     if writes_own_entry(call.function_id, call.arguments) {
@@ -198,7 +208,43 @@ pub async fn decide_since(
     let spent = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let left = MARK_READ_BY_MS.saturating_sub(spent).max(1);
     let timeout_ms = left.min(MARK_LOOKUP_BUDGET_MS);
-    mark(cfg, settings, call, policy_client, timeout_ms).await
+    match mark(cfg, settings, call, policy_client, timeout_ms).await {
+        Outcome::Hold(HoldCause::Unmarked) if only_lists => Outcome::Allow,
+        outcome => outcome,
+    }
+}
+
+/// Whether the deployment judges shell commands and this one is known to
+/// only list. Never where somebody else has a say: with a `policy`, a
+/// `rules` line that matches the call (mode full does not read them, so it
+/// would not have shown), or a list that is not valid as a whole, since a line
+/// in it may have been meant for this call.
+fn only_lists(
+    cfg: &WorkerConfig,
+    settings: &ApprovalSettings,
+    call: &CallView<'_>,
+    asker: Asker,
+) -> bool {
+    if !cfg.allow_listing_commands || asker == Asker::Probe || cfg.policy.is_some() {
+        return false;
+    }
+    let (ns, implicit, id) = (call.namespace, call.implicit_namespace, call.function_id);
+    let unruled = cfg.rules_if_valid().is_some_and(|rules| {
+        rules.check_call(ns, implicit, id, call.arguments, settings.mode) == Decision::NeedsApproval
+    });
+    if !unruled {
+        return false;
+    }
+    match shell_judge::judge(call.function_id, call.arguments) {
+        Some(shell_judge::Verdict::NeedsNoHuman) => true,
+        Some(shell_judge::Verdict::NeedsHuman(why)) => {
+            // The reason can quote the command, so it stays out of the log
+            // unless somebody asks for it.
+            tracing::debug!(function_id = %call.function_id, %why, "the command needs a person");
+            false
+        }
+        None => false,
+    }
 }
 
 /// Step 10: what a function's own mark makes of a call everything else allows.
@@ -848,6 +894,182 @@ pub(crate) mod tests {
                     assert_eq!(after, expected, "{mode:?} {marked:?}");
                 }
             }
+        }
+    }
+
+    const SHELL: &str = "shell::exec";
+
+    async fn run_command(
+        cfg: &WorkerConfig,
+        s: &ApprovalSettings,
+        line: &str,
+        p: &FakePolicy,
+        asker: Asker,
+    ) -> Outcome {
+        run_command_in(cfg, s, line, p, asker, false).await
+    }
+
+    /// `limited`: the session has limits of its own.
+    async fn run_command_in(
+        cfg: &WorkerConfig,
+        s: &ApprovalSettings,
+        line: &str,
+        p: &FakePolicy,
+        asker: Asker,
+        limited: bool,
+    ) -> Outcome {
+        let arguments = json!({ "command": line, "fs_scope": { "root": "/work" } });
+        let call = CallView {
+            session_id: "s_1",
+            function_id: SHELL,
+            namespace: Some("laptop"),
+            implicit_namespace: Some("laptop"),
+            arguments: &arguments,
+            limited,
+        };
+        decide(cfg, s, &call, p, asker).await
+    }
+
+    fn letting_lists_run(cfg: WorkerConfig) -> WorkerConfig {
+        WorkerConfig {
+            allow_listing_commands: true,
+            ..cfg
+        }
+    }
+
+    /// With `allow_listing_commands`, a command that only lists runs where nobody has
+    /// said anything about it. Any other one asks as before.
+    #[tokio::test]
+    async fn a_command_that_only_lists_runs_where_nobody_said_anything() {
+        let p = allowing_marked(Ok(Mark::None));
+        let unruled = || asking_unmarked(config(vec![json!("mail::*")], None));
+        for mode in MODES {
+            let s = settings(mode, &[]);
+            let asked = if mode == PermissionMode::Full {
+                HoldCause::Unmarked
+            } else {
+                HoldCause::NoRule
+            };
+            let asked = Outcome::Hold(asked);
+            let cfg = letting_lists_run(unruled());
+            assert_eq!(
+                run_command(&cfg, &s, "ls -la", &p, Asker::Gate).await,
+                Outcome::Allow,
+                "{mode:?}"
+            );
+            for line in ["rm a", "ls /etc", "npm test", "cat a"] {
+                assert_eq!(
+                    run_command(&cfg, &s, line, &p, Asker::Gate).await,
+                    asked,
+                    "{mode:?} {line}"
+                );
+            }
+            // Off, and for a probe, whose arguments need not be the call's.
+            assert_eq!(
+                run_command(&unruled(), &s, "ls -la", &p, Asker::Gate).await,
+                asked
+            );
+            assert_eq!(
+                run_command(&cfg, &s, "ls -la", &p, Asker::Probe).await,
+                asked
+            );
+        }
+    }
+
+    /// A session's own limits judge a call after the gate, so they change
+    /// nothing in what the two settings ask, unless the person left the asking
+    /// to them; and mode full asks about an unmarked function there too.
+    #[tokio::test]
+    async fn a_sessions_own_limits_leave_the_two_settings_as_they_are() {
+        let p = allowing_marked(Ok(Mark::None));
+        let cfg = letting_lists_run(asking_unmarked(config(vec![], None)));
+        for mode in MODES {
+            for line in ["ls -la", "rm a"] {
+                let s = settings(mode, &[]);
+                let without = run_command(&cfg, &s, line, &p, Asker::Gate).await;
+                let with = run_command_in(&cfg, &s, line, &p, Asker::Gate, true).await;
+                assert_eq!(with, without, "{mode:?} {line}");
+            }
+            let s = limits_asking(mode);
+            let expected = if mode == PermissionMode::Full {
+                Outcome::Hold(HoldCause::Unmarked)
+            } else {
+                Outcome::Allow
+            };
+            assert_eq!(
+                run_command_in(&cfg, &s, "rm a", &p, Asker::Gate, true).await,
+                expected,
+                "{mode:?}"
+            );
+        }
+    }
+
+    /// Whatever a person or the function's worker said stands, also about a
+    /// command that only lists.
+    #[tokio::test]
+    async fn the_command_judge_overrules_nobody() {
+        let s = settings(PermissionMode::Manual, &[]);
+        let plain = || allowing_marked(Ok(Mark::None));
+        let holds = |cause| Outcome::Hold(cause);
+        let listed = |never: &[&str], always_ask: &[&str]| WorkerConfig {
+            rules: vec![],
+            policy: None,
+            ..floored(never, always_ask)
+        };
+        for (cfg, p, expected) in [
+            (listed(&[SHELL], &[]), plain(), never_hit(SHELL)),
+            (listed(&[], &[SHELL]), plain(), ask_hit(SHELL)),
+            (
+                config(vec![], None),
+                allowing_marked(Ok(Mark::NeedsHuman)),
+                holds(HoldCause::Marked),
+            ),
+            (
+                config(vec![], None),
+                allowing_marked(Err("timed out".into())),
+                holds(HoldCause::MarkUnread),
+            ),
+            (
+                config(vec![json!({ "function": "x", "action": "?" })], None),
+                plain(),
+                holds(HoldCause::NoRule),
+            ),
+            (
+                config(vec![], Some("p::check")),
+                FakePolicy::replying(json!({ "decision": "needs_approval" })),
+                holds(HoldCause::Policy { reason: None }),
+            ),
+        ] {
+            assert_eq!(
+                run_command(&letting_lists_run(cfg), &s, "ls", &p, Asker::Gate).await,
+                expected
+            );
+        }
+        for denying in [
+            (config(vec![json!("!shell::*")], None), plain()),
+            (
+                config(vec![], Some("p::check")),
+                FakePolicy::replying(json!({ "decision": "deny" })),
+            ),
+        ] {
+            let (cfg, p) = denying;
+            assert!(matches!(
+                run_command(&letting_lists_run(cfg), &s, "ls", &p, Asker::Gate).await,
+                Outcome::Deny(_)
+            ));
+        }
+        // Mode full reads neither rules nor the policy, but there they speak
+        // about the command all the same.
+        let full = settings(PermissionMode::Full, &[]);
+        for cfg in [
+            config(vec![json!("!shell::*")], None),
+            config(vec![], Some("p::check")),
+        ] {
+            let cfg = letting_lists_run(asking_unmarked(cfg));
+            assert_eq!(
+                run_command(&cfg, &full, "ls", &plain(), Asker::Gate).await,
+                holds(HoldCause::Unmarked)
+            );
         }
     }
 

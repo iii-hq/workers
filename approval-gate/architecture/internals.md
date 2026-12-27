@@ -113,7 +113,9 @@ adapt to).
    most 500 ms; marked or unread → **hold**, unless `needs_no_human` lists the
    function). An `approved_always` grant lifts `true`, not `"each_time"` and not
    an unread mark. With `ask_unmarked_in_full`, an unmarked function that only
-   mode `full` allows holds too (`ladder::only_full_allows`).
+   mode `full` allows holds too (`ladder::only_full_allows`). With
+   `allow_listing_commands`, a shell command that only lists (`shell_judge::judge`)
+   continues where only an unmatched call or that setting would hold it.
 5. Config rules fallback: `allow` → continue; `deny` → deny with the permissions
    envelope reason.
 6. No rule matched: without `policy` configured, or with a `rules` list
@@ -269,7 +271,7 @@ update it **re-fetches** via `configuration::get` (ignoring the delivered
 event) and swaps the cell, only for a stored value that validates: a failed
 read, an invalid value and a `null` entry all keep the previous snapshot
 (`configuration::reloaded`), since the built-in default after startup would
-drop `never`, `always_ask`, `needs_no_human`, `ask_unmarked_in_full` and `policy`. The observer of `harness::hook::on-pre-call` is
+drop `never`, `always_ask`, `needs_no_human`, `ask_unmarked_in_full`, `allow_listing_commands` and `policy`. The observer of `harness::hook::on-pre-call` is
 fixed at worker startup (`["*"]`, 5s, fail-closed). The config
 parse is **strict** (`deny_unknown_fields`): an unparseable stored value is
 rejected and the last-good snapshot kept, so a typo'd operator edit can't

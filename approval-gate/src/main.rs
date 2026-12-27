@@ -186,10 +186,11 @@ async fn main() -> Result<()> {
             || seed.always_ask != cfg.always_ask
             || seed.needs_no_human != cfg.needs_no_human
             || seed.ask_unmarked_in_full != cfg.ask_unmarked_in_full
+            || seed.allow_listing_commands != cfg.allow_listing_commands
             || seed.policy != cfg.policy)
     {
         tracing::warn!(
-            "the stored configuration entry is authoritative: the seed's never, always_ask, needs_no_human, ask_unmarked_in_full or policy differ from it and were not applied; change them with configuration::set"
+            "the stored configuration entry is authoritative: the seed's never, always_ask, needs_no_human, ask_unmarked_in_full, allow_listing_commands or policy differ from it and were not applied; change them with configuration::set"
         );
     }
 

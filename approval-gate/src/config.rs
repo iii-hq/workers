@@ -258,6 +258,15 @@ pub struct WorkerConfig {
     /// `approved_always` grant covers it. Default false: mode full runs it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ask_unmarked_in_full: bool,
+    /// Judge `shell::exec` and `shell::exec_bg` by the command: one that only
+    /// lists names, sizes, counts or dates (`ls`, `find`, `du`, `wc`, `stat`),
+    /// inside the chat's folder, runs without a question where no rule, list,
+    /// policy or mark speaks about it. One that shows what is in a file does
+    /// not, nor one that cannot be taken apart for sure: those are decided as
+    /// without this setting. Default false: the gate does not look at the
+    /// command.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_listing_commands: bool,
 }
 
 impl WorkerConfig {
@@ -464,6 +473,7 @@ impl Default for WorkerConfig {
             always_ask: Vec::new(),
             needs_no_human: Vec::new(),
             ask_unmarked_in_full: false,
+            allow_listing_commands: false,
         }
     }
 }
@@ -582,6 +592,7 @@ mod tests {
             "always_ask",
             "needs_no_human",
             "ask_unmarked_in_full",
+            "allow_listing_commands",
         ] {
             assert!(
                 props.get(field).is_some(),
@@ -752,6 +763,7 @@ mod tests {
         assert!(stored.get("always_ask").is_none(), "{stored}");
         assert!(stored.get("needs_no_human").is_none(), "{stored}");
         assert!(stored.get("ask_unmarked_in_full").is_none(), "{stored}");
+        assert!(stored.get("allow_listing_commands").is_none(), "{stored}");
         let floored = WorkerConfig {
             never: vec!["secrets::*".into()],
             always_ask: vec!["shell::*".into()],

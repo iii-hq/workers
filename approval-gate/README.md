@@ -71,7 +71,7 @@ stored, as on a restart, and boot goes on with that entry. On a first boot,
 with nothing stored, boot fails instead: registering would seed the
 built-in defaults, not what the file was for. On a restart the stored entry
 wins over a seed that loads, too; when the seed's `never`, `always_ask`,
-`needs_no_human`, `ask_unmarked_in_full` or `policy` differ from it, the gate logs that they were not applied. Change a
+`needs_no_human`, `ask_unmarked_in_full`, `allow_listing_commands` or `policy` differ from it, the gate logs that they were not applied. Change a
 running gate's floor with `configuration::set`, not with its seed.
 
 Hold → decide → release, from any client:
@@ -122,6 +122,9 @@ implementation):
     be read; `needs_no_human` lifts it always (below)
 11. with `ask_unmarked_in_full`, a call that only mode `full` allows, of a
     function without a mark → **hold** (below)
+
+With `allow_listing_commands`, a shell command that only lists runs where step 8 without
+a `policy`, or step 11, would ask ([below](#shell-commands-judged-by-the-command)).
 
 Step 8 restores the spec's policy step
 ([§ Yaml policy dependency](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/approval-gate.md#yaml-policy-dependency)).
@@ -433,6 +436,34 @@ written by an operator. A grant stored before namespaces existed
 covers only the namespace a call without `namespace` runs in. Modes are
 unchanged.
 
+### Shell commands judged by the command
+
+One function, `shell::exec`, covers listing a folder and deleting it. With
+`allow_listing_commands: true` the gate looks at the command of a `shell::exec` or
+`shell::exec_bg` call:
+
+- **It runs without a question** when every part only lists names, sizes, counts
+  or dates: `ls`, `find`, `du`, `wc`, `stat`, and a few that touch no file
+  (`pwd`, `echo`, `date`, `basename`, `dirname`, `uname`, `whoami`, `true`,
+  `false`), only with options the list names, given
+  before the paths, only on paths inside the chat's folder.
+- **A command that shows what is in a file asks as before:** `cat`, `head`,
+  `tail`, `grep`, `rg`, `sed`, `sort`, `diff` and the like, whatever file it is.
+- **Everything else asks as before:** an unknown program or option, a path that
+  may be outside, `env`, `stdin` or a sandbox `target`, a chat without a folder.
+- **A line for `sh -c` or `bash -c` is taken apart** at `&&`, `||`, `;`, `|` and
+  new lines, and every command in it is judged. With anything the gate cannot
+  read for sure in it (a variable, `$(…)`, a wildcard outside quotes, a
+  redirection into a file, `&`), the whole line asks.
+- **It overrules nobody.** `never`, `always_ask`, a matching line in `rules`, a
+  worker's mark and a session's own limits decide as they do without it, and with a
+  `policy` configured it changes nothing. In mode `full` it matters only
+  together with `ask_unmarked_in_full`.
+- `git` asks: with some options it does more than list. The list lives in
+  `src/shell_judge/commands.rs`.
+- **It reads names, not the machine:** which file `ls` is on that machine and
+  where a link inside the folder leads it doesn't see.
+
 ## Event functions
 
 Both are private functions: only this worker calls them, anyone may observe
@@ -556,7 +587,8 @@ stored values are never overwritten except to add a missing `rules` field.
   "never": ["secrets::*"],         // denied in every mode; no grant lifts it (default [])
   "always_ask": ["shell::*"],      // held in every mode unless "approve always" (default [])
   "needs_no_human": ["mail::draft"], // ignore these functions' own needs_human mark (default [])
-  "ask_unmarked_in_full": false    // true: mode full asks about functions nobody marked (default false)
+  "ask_unmarked_in_full": false,   // true: mode full asks about functions nobody marked (default false)
+  "allow_listing_commands": false          // true: a shell command that only lists runs without a question (default false)
 }
 ```
 
