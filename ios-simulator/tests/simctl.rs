@@ -18,6 +18,8 @@ use ios_simulator::control::{Caller, Doing};
 use ios_simulator::events::{Events, ON_DEVICE_CHANGED_FN};
 use ios_simulator::functions::register_all;
 use ios_simulator::sim::Sim;
+use opentelemetry::baggage::BaggageExt;
+use opentelemetry::{Context, KeyValue};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
@@ -361,9 +363,22 @@ async fn call(
     answer.map_err(|e| e.to_string())
 }
 
+/// Call `id` in a turn of `session`: named only in the turn's baggage, as for
+/// what a harness's own programs call.
+async fn call_in_turn(
+    iii: &IIIClient,
+    session: &str,
+    id: &str,
+    input: Value,
+) -> Result<Value, String> {
+    let named = KeyValue::new("iii.session.id", session.to_string());
+    let _turn = Context::current_with_baggage([named]).attach();
+    call(iii, None, id, input).await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs programs: III_ENGINE_BIN and III_SESSION_MANAGER_BIN"]
-async fn two_chats_and_a_sub_agent_on_one_simulator() {
+async fn two_chats_a_sub_agent_and_a_person_on_one_simulator() {
     LazyLock::force(&FOLDER);
     let dir = FOLDER.join("two-chats");
     fs::create_dir_all(dir.join("set")).unwrap();
@@ -433,6 +448,34 @@ async fn two_chats_and_a_sub_agent_on_one_simulator() {
     );
     let used_by = &list.await.unwrap()["devices"][0]["used_by"];
     assert_eq!(used_by["chat"]["id"], login.as_str(), "{used_by}");
+
+    // While a person has control every agent waits, however it is named and
+    // also when it says the person's word.
+    const OPEN_URL: &str = "ios-simulator::open-url";
+    let control = async |seconds: u64| {
+        let input = json!({ "udid": udid, "holder": "window-a", "seconds": seconds });
+        call(&harness, None, "ios-simulator::control", input).await
+    };
+    let input = json!({ "udid": udid, "url": "https://example.com", "holder": "window-a" });
+    let as_agent = async || {
+        [
+            call(&harness, Some(&login), OPEN_URL, input.clone()).await,
+            call_in_turn(&harness, &login, OPEN_URL, input.clone()).await,
+        ]
+    };
+    control(60).await.unwrap();
+    for refused in as_agent().await {
+        let refused = refused.unwrap_err();
+        assert!(refused.contains("a person has control"), "{refused}");
+    }
+    call(&harness, None, OPEN_URL, input.clone()).await.unwrap();
+    control(0).await.unwrap();
+    for allowed in as_agent().await {
+        allowed.unwrap();
+    }
+    let refused = call_in_turn(&harness, &other, OPEN_URL, input.clone()).await;
+    let refused = refused.unwrap_err();
+    assert!(refused.contains("in use: the chat"), "{refused}");
 
     // Without the hold nobody waits.
     shared.store(Arc::new(WorkerConfig {
