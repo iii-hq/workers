@@ -332,8 +332,6 @@ const EACH_TIME: &[&str] = &[
     "iii-cloud::secret*",
     "iii-cloud::values::save",
     "github::run::rerun",
-    // More agents of a project at work, at once.
-    "kanban::project::agents",
     // A card moved to To do starts the agent it is for, whoever the call says
     // moved it; a comment wakes who works on it. What a card says of its work,
     // and a milestone, are seen by whoever has the board open.
@@ -344,8 +342,6 @@ const EACH_TIME: &[&str] = &[
     "kanban::ticket::criterion",
     "kanban::milestone::create",
     "kanban::milestone::update",
-    "kanban::milestone::complete",
-    "kanban::milestone::reopen",
     "kanban::ticket::restore",
     "kanban::comment::create",
     "kanban::question::answer",
@@ -532,7 +528,8 @@ const EACH_TIME: &[&str] = &[
 ];
 
 /// Never, whatever the lines say: what would change the lines, the chat or who
-/// is asked, and what the iii app itself keeps from a chat.
+/// is asked, what the iii app itself keeps from a chat, and what a worker
+/// refuses to every agent, so that a yes would do nothing.
 const DENIED: &[&str] = &[
     "home::chat::*",
     "home::state::*",
@@ -556,6 +553,11 @@ const DENIED: &[&str] = &[
     // The microphone, and the person's account by the minute.
     "voice::talk::*",
     "shell::workspace::*",
+    // The person's own on the board, where they do it.
+    "kanban::project::agents",
+    "kanban::milestone::complete",
+    "kanban::milestone::reopen",
+    "kanban::milestone::delete",
 ];
 
 /// The policy for the harness (`options.functions`). It says `ask` even when
@@ -726,10 +728,7 @@ mod tests {
             ("kanban::ticket::move", "ask each time"),
             ("kanban::ticket::plan", "ask each time"),
             ("kanban::ticket::criterion", "ask each time"),
-            ("kanban::project::agents", "ask each time"),
             ("kanban::milestone::update", "ask each time"),
-            ("kanban::milestone::complete", "ask each time"),
-            ("kanban::milestone::delete", "ask each time"),
             ("kanban::comment::create", "ask each time"),
             ("bridge.invoke_async", "ask each time"),
             ("tmux::terminal::open", "ask each time"),
@@ -848,6 +847,12 @@ mod tests {
                 "session::append-many",
                 "session::store::get-entries",
                 "voice::talk::start",
+                // kanban refuses these to a call made in an agent's turn: a
+                // card for one asks for a yes that does nothing.
+                "kanban::project::agents",
+                "kanban::milestone::complete",
+                "kanban::milestone::reopen",
+                "kanban::milestone::delete",
             ] {
                 assert_eq!(verdict(&may, id), "never", "{id}");
             }
