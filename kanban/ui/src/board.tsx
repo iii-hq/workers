@@ -1064,7 +1064,8 @@ export function BoardPage({
       >
         <HubTabs narrow={narrow} onChange={setView} value={view} />
       </PageHeader>
-      <TeamBoardBar remote={teamBoard} />
+      {/* A board that could not be read says why itself. */}
+      <TeamBoardBar remote={loadError ? null : teamBoard} />
       <PageMain>
         {view === 'overview' ? (
           <div className="kb-plan kb-hub-overview" data-narrow={narrow ? 'true' : undefined}>

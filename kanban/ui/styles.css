@@ -1396,3 +1396,8 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+
+/* The settings form: the key field is a card, not a row, so it brings no space of its own. */
+[data-iii-ui="kanban"] .kb-settings-token {
+  margin-bottom: 32px;
+}

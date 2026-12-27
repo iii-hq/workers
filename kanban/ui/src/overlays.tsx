@@ -529,7 +529,7 @@ function KanbanConfigForm({
           ) : null}
         </SettingsList>
         {SecretField ? (
-          <div data-field="remote.token" id="kanban-remote-token">
+          <div className="kb-settings-token" data-field="remote.token" id="kanban-remote-token">
             <SecretField
               consumers={['kanban']}
               environment
