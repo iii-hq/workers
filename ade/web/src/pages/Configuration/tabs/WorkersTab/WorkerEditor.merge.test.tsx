@@ -13,6 +13,8 @@ const engine = vi.hoisted(() => ({
   failWrite: false,
   /** An engine that knows `expected`. */
   compares: false,
+  /** One that hands the entry to an older engine. */
+  unsupported: false,
   beforeRead: undefined as undefined | (() => Promise<void>),
   beforeWrite: undefined as undefined | (() => void),
 }))
@@ -30,6 +32,9 @@ vi.mock('@/lib/iii-client', () => ({
       if (id === 'configuration::set') {
         engine.beforeWrite?.()
         if (engine.failWrite) throw new Error('the disk is full')
+        if (engine.unsupported && 'expected' in payload) {
+          throw Object.assign(new Error('no'), { code: 'EXPECTED_UNSUPPORTED' })
+        }
         if (
           engine.compares &&
           JSON.stringify(payload.expected) !== JSON.stringify(engine.value)
@@ -114,6 +119,7 @@ beforeEach(async () => {
   engine.failRead = false
   engine.failWrite = false
   engine.compares = false
+  engine.unsupported = false
   engine.beforeRead = undefined
   engine.beforeWrite = undefined
   queries = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -318,6 +324,13 @@ describe('WorkerEditor when the entry changes while it is open', () => {
     expect(notice()?.textContent).toContain('9')
   })
 
+  it('saves without the comparison where the engine cannot pass it on', async () => {
+    engine.unsupported = true
+    edit({ limit: 5 })
+    await press('Save changes')
+    expect(engine.value).toMatchObject({ limit: 5 })
+  })
+
   it('gives up, and says so, when others are always faster', async () => {
     engine.compares = true
     edit({ limit: 5 })
@@ -328,7 +341,7 @@ describe('WorkerEditor when the entry changes while it is open', () => {
     await press('Save changes')
     expect(n).toBe(3)
     expect(engine.writes).toEqual([])
-    expect(container.textContent).toContain('changed')
+    expect(container.textContent).toContain('somebody else keeps changing')
     expect(form.value).toMatchObject({ limit: 5 })
   })
 

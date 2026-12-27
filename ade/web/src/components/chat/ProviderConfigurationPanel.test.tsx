@@ -25,6 +25,9 @@ const transport = vi.hoisted(() => ({
   schemaErrors: new Map<string, unknown>(),
   valueErrors: new Map<string, unknown>(),
   setError: null as unknown,
+  /** An engine that knows `expected`, and what happens right before a write. */
+  compares: false,
+  beforeSet: undefined as undefined | (() => void),
   pendingSet: null as { promise: Promise<unknown> } | null,
   pendingGets: new Map<string, { promise: Promise<unknown> }>(),
   call: vi.fn(),
@@ -102,6 +105,8 @@ function resetTransport() {
   transport.schemaErrors.clear()
   transport.valueErrors.clear()
   transport.setError = null
+  transport.compares = false
+  transport.beforeSet = undefined
   transport.pendingSet = null
   transport.pendingGets.clear()
   transport.call.mockReset()
@@ -132,6 +137,14 @@ function resetTransport() {
       }
       if (functionId === 'configuration::set') {
         if (transport.setError) throw transport.setError
+        transport.beforeSet?.()
+        if (
+          transport.compares &&
+          JSON.stringify(payload.expected) !==
+            JSON.stringify(transport.values.get(id))
+        ) {
+          throw { code: 'VALUE_CHANGED', message: 'changed' }
+        }
         const apply = () => {
           const oldValue = transport.values.get(id) ?? null
           transport.values.set(id, payload.value as JsonValue)
@@ -502,6 +515,7 @@ describe('ProviderConfigurationPanel lifecycle with real QueryClient hooks', () 
     await clickButton('save')
     const writes = callsFor('configuration::set')
     expect(writes).toHaveLength(1)
+    expect(writes[0]?.[1].expected).toBeDefined()
     expect(writes[0]?.[1]).toMatchObject({
       id: 'renamed-router',
       value: {
@@ -619,6 +633,33 @@ describe('ProviderConfigurationPanel lifecycle with real QueryClient hooks', () 
         other: { api_url: 'https://other.example' },
       },
     })
+  })
+
+  it('merges once more when somebody saves between its read and its write', async () => {
+    transport.compares = true
+    const view = mount()
+    await waitForText('Provider settings')
+    const url = view.querySelector<HTMLInputElement>('input[inputmode="url"]')
+    if (!url) throw new Error('no address field')
+    changeInput(url, 'https://mine.example')
+    transport.beforeSet = () => {
+      transport.beforeSet = undefined
+      transport.values.set('team-blue-router', {
+        providers: {
+          'openai-codex': { api_url: 'https://old.example', max_tokens: 9 },
+        },
+      })
+    }
+    await clickButton('save')
+    await flush()
+    await flush()
+    expect(callsFor('configuration::set')).toHaveLength(2)
+    expect(transport.values.get('team-blue-router')).toEqual({
+      providers: {
+        'openai-codex': { api_url: 'https://mine.example', max_tokens: 9 },
+      },
+    })
+    expect(view.textContent).not.toContain('Saving')
   })
 
   it('writes nothing until one of two values is chosen', async () => {

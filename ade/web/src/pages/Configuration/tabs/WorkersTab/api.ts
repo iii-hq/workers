@@ -128,8 +128,18 @@ export async function setConfiguration(
   payload: SetConfigurationPayload,
 ): Promise<SetResponse> {
   const client = await getIiiClient()
-  return client.call<SetResponse>(
-    'configuration::set',
-    payload as unknown as Record<string, unknown>,
-  )
+  const set = (input: SetConfigurationPayload) =>
+    client.call<SetResponse>(
+      'configuration::set',
+      input as unknown as Record<string, unknown>,
+    )
+  try {
+    return await set(payload)
+  } catch (error) {
+    // The engine passes the entry on to one that cannot compare: save as with
+    // an engine that does not know the field.
+    if (errorCode(error) !== 'EXPECTED_UNSUPPORTED') throw error
+    const { expected: _, ...plain } = payload
+    return set(plain)
+  }
 }

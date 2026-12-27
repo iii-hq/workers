@@ -19,6 +19,7 @@ import {
   type JsonSchema,
   type JsonValue,
   MAX_SAVE_ATTEMPTS,
+  type SetResponse,
 } from '@/pages/Configuration/tabs/WorkersTab/api'
 import { ConflictNotice } from '@/pages/Configuration/tabs/WorkersTab/ConflictNotice'
 import { isDirty, jsonEqual } from '@/pages/Configuration/tabs/WorkersTab/dirty'
@@ -311,6 +312,8 @@ export function ProviderConfigurationPanel({
   const schemaQuery = useConfigurationSchema(effectiveConfigurationId)
   const valueQuery = useConfigurationValue(effectiveConfigurationId)
   const setMutation = useSetConfiguration(effectiveConfigurationId)
+  // Its own: a key can be stored while the form saves.
+  const keyMutation = useSetConfiguration(effectiveConfigurationId)
 
   const editorIdentity = effectiveConfigurationId
     ? `${effectiveConfigurationId}\u0000${providerId}`
@@ -463,6 +466,13 @@ export function ProviderConfigurationPanel({
     },
     [onDirtyChange],
   )
+  // Closed: a save that is refused now is not tried again.
+  useEffect(
+    () => () => {
+      generationRef.current += 1
+    },
+    [],
+  )
 
   const providerSchema = useMemo(
     () => providerSchemaOf(schemaQuery.data?.schema ?? null, providerId),
@@ -541,7 +551,7 @@ export function ProviderConfigurationPanel({
     unresolved.length === 0 &&
     status.kind !== 'saving'
 
-  const save = async (attempt = 1): Promise<void> => {
+  const save = async () => {
     if (
       !canSave ||
       editorIdentity === null ||
@@ -552,118 +562,98 @@ export function ProviderConfigurationPanel({
     const saveIdentity = editorIdentity
     const saveId = effectiveConfigurationId
     const saveGeneration = generationRef.current
+    const left = () =>
+      identityRef.current !== saveIdentity ||
+      generationRef.current !== saveGeneration
     setStatus({ kind: 'saving' })
     setServerErrors(new Map())
-
-    // The router's entry holds every provider, and a write replaces all of
-    // it: read it again, so that only what was edited here changes.
-    let mergedValue: JsonValue | null
-    let savedDraft: JsonValue
-    let current: JsonValue
     try {
-      current = await getConfiguration(saveId, { raw: true })
-      if (
-        identityRef.current !== saveIdentity ||
-        generationRef.current !== saveGeneration ||
-        baselineRef.current === undefined ||
-        draftRef.current === undefined
-      )
-        return
-      const slice = providerSliceFromValue(current, providerId)
-      if (slice.kind !== 'ready') throw new Error(slice.message)
-      const merged = mergeDraft(
-        baselineRef.current,
-        draftRef.current,
-        slice.value,
-      )
-      setBaseline(slice.value)
-      setDraft(merged.value)
-      if (merged.conflicts.length > 0) {
-        setConflicts(merged.conflicts)
-        setStatus({ kind: 'idle' })
-        return
-      }
-      if (
-        providerSchema &&
-        validateConfig(merged.value, providerSchema).size > 0
-      ) {
-        throw new Error(
-          'these settings do not fit together any more, check the marked ones',
+      let written: JsonValue
+      let response: SetResponse
+      for (let attempt = 1; ; attempt++) {
+        // The router's entry holds every provider, and a write replaces all
+        // of it: read it again, so that only what was edited here changes.
+        const current = await getConfiguration(saveId, { raw: true })
+        if (
+          left() ||
+          baselineRef.current === undefined ||
+          draftRef.current === undefined
         )
-      }
-      savedDraft = merged.value
-      mergedValue = mergeProviderConfigurationValue(
-        current,
-        providerId,
-        merged.value,
-      )
-      if (mergedValue === null) {
-        throw new Error(
-          'The raw router value cannot safely preserve its shape.',
+          return
+        const slice = providerSliceFromValue(current, providerId)
+        if (slice.kind !== 'ready') throw new Error(slice.message)
+        const merged = mergeDraft(
+          baselineRef.current,
+          draftRef.current,
+          slice.value,
         )
-      }
-    } catch (error) {
-      if (
-        identityRef.current === saveIdentity &&
-        generationRef.current === saveGeneration
-      ) {
-        setStatus({ kind: 'error', message: parseSetError(error).message })
-      }
-      return
-    }
-    setMutation.mutate(
-      { id: saveId, value: mergedValue, expected: current },
-      {
-        onSuccess: (response) => {
-          if (
-            identityRef.current !== saveIdentity ||
-            generationRef.current !== saveGeneration
+        setBaseline(slice.value)
+        setDraft(merged.value)
+        if (merged.conflicts.length > 0) {
+          setConflicts(merged.conflicts)
+          setStatus({ kind: 'idle' })
+          return
+        }
+        if (
+          providerSchema &&
+          validateConfig(merged.value, providerSchema).size > 0
+        ) {
+          throw new Error(
+            'these settings do not fit together any more, check the marked ones',
           )
-            return
-          const savedSlice = providerSliceFromValue(
-            response.new_value,
-            providerId,
+        }
+        const whole = mergeProviderConfigurationValue(
+          current,
+          providerId,
+          merged.value,
+        )
+        if (whole === null) {
+          throw new Error(
+            'The raw router value cannot safely preserve its shape.',
           )
-          if (savedSlice.kind !== 'ready') {
-            setStatus({ kind: 'error', message: savedSlice.message })
-            return
-          }
-          const draftChangedDuringSave = isDirty(savedDraft, draftRef.current)
-          draftsByIdentityRef.current.delete(saveIdentity)
-          pendingRestoreRef.current = null
-          setBaseline(savedSlice.value)
-          if (draftChangedDuringSave) {
-            setStatus({ kind: 'idle' })
-          } else {
-            setDraft(savedSlice.value)
-            setStatus({ kind: 'saved', savedAtMs: Date.now() })
-          }
-          void ctx?.refreshModels()
-        },
-        onError: (error) => {
-          if (
-            identityRef.current !== saveIdentity ||
-            generationRef.current !== saveGeneration
-          )
-            return
+        }
+        written = merged.value
+        try {
+          response = await setMutation.mutateAsync({
+            id: saveId,
+            value: whole,
+            expected: current,
+          })
+          break
+        } catch (error) {
           // Somebody saved between the read and the write: merge with that.
-          if (attempt < MAX_SAVE_ATTEMPTS && isValueChanged(error)) {
-            void save(attempt + 1)
-            return
-          }
-          const parsed = parseSetError(error)
-          setStatus({ kind: 'error', message: parsed.message })
-          setServerErrors(
-            new Map([
-              [
-                relativeProviderPointer(parsed.pointer, providerId),
-                parsed.message,
-              ],
-            ]),
-          )
-        },
-      },
-    )
+          if (left() || attempt >= MAX_SAVE_ATTEMPTS || !isValueChanged(error))
+            throw error
+        }
+      }
+      if (left()) return
+      const saved = providerSliceFromValue(response.new_value, providerId)
+      if (saved.kind !== 'ready') {
+        setStatus({ kind: 'error', message: saved.message })
+        return
+      }
+      draftsByIdentityRef.current.delete(saveIdentity)
+      pendingRestoreRef.current = null
+      setBaseline(saved.value)
+      setConflicts([])
+      if (isDirty(written, draftRef.current)) {
+        // Edited while the save ran.
+        setStatus({ kind: 'idle' })
+      } else {
+        setDraft(saved.value)
+        setStatus({ kind: 'saved', savedAtMs: Date.now() })
+      }
+      void ctx?.refreshModels()
+    } catch (error) {
+      if (left()) return
+      const parsed = parseSetError(error)
+      setStatus({ kind: 'error', message: parsed.message })
+      setServerErrors(
+        new Map([
+          [relativeProviderPointer(parsed.pointer, providerId), parsed.message],
+        ]),
+      )
+    }
   }
 
   // A key change from the credential field lands at once, alone: read the
@@ -675,6 +665,7 @@ export function ProviderConfigurationPanel({
       if (effectiveConfigurationId === null) {
         throw new Error('The router configuration is not resolved yet.')
       }
+      const identity = identityRef.current
       for (let attempt = 1; ; attempt++) {
         const current = await getConfiguration(effectiveConfigurationId, {
           raw: true,
@@ -692,7 +683,7 @@ export function ProviderConfigurationPanel({
           )
         }
         try {
-          await setMutation.mutateAsync({
+          await keyMutation.mutateAsync({
             id: effectiveConfigurationId,
             value: merged,
             expected: current,
@@ -704,6 +695,8 @@ export function ProviderConfigurationPanel({
           }
         }
       }
+      // Stored for the provider it was typed for; another one may show by now.
+      if (identityRef.current !== identity) return
       setBaseline((value) =>
         value === undefined ? value : withApiKey(value, next),
       )
@@ -726,7 +719,7 @@ export function ProviderConfigurationPanel({
         if (result && result.models > 0) void ctx?.refreshModels()
       })()
     },
-    [ctx, effectiveConfigurationId, providerId, setMutation],
+    [ctx, effectiveConfigurationId, keyMutation, providerId],
   )
 
   const shownProvider = freshProvider ?? provider
