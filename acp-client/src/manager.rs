@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use schemars::JsonSchema;
 use serde::Serialize;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use tokio::task::JoinHandle;
 
 use crate::agent_path::{PathSources, build, read_shell_path, usable_folders};
@@ -23,6 +23,7 @@ use crate::functions::agent_functions;
 use crate::host::{Host, state_get, state_set};
 use crate::options::Records;
 use crate::probe::{ProbeTimings, probe};
+use crate::process::find_on_agent_path;
 use crate::reconcile::Registry;
 use crate::runtime::{RunTimings, Runs};
 use crate::sign_in::{SignInTimings, SignIns};
@@ -89,6 +90,9 @@ pub struct ManagerOptions {
     /// for the agent (`iii/acp/uploads`); `None` is the worker's user's.
     pub uploads_cache: Option<PathBuf>,
     pub sign_in: SignInTimings,
+    /// Where Codex keeps the person's own command rules (`rules.rs`). The
+    /// default names no folder, so a test never reads the person's.
+    pub codex: crate::rules::Folders,
     /// Run at the start of each detection, on its blocking thread, so a test
     /// can hold a detection the way a dead mount would.
     #[cfg(feature = "test-fixtures")]
@@ -699,7 +703,29 @@ impl Manager {
     /// From the cache alone: never starts a process.
     pub async fn describe(&self, key: &str) -> Result<Value, String> {
         let (entry, cache) = self.snapshot(key)?;
-        Ok(describe::describe(&entry, cache.as_ref()))
+        let mut said = describe::describe(&entry, cache.as_ref());
+        said["capabilities"]["instructions"] = json!(self.gets_note(&entry));
+        // A command of its that calls iii is asked about (`limits.rs`), unless
+        // a rule of the person's lets it past. Read in Codex's own folder: an
+        // added account has a link to it, and one with other rules, or a
+        // project's, is seen when a turn starts there.
+        if !crate::builtin::asks_in(self.options.builtins, &entry).is_empty() {
+            let why = self.options.codex.lifted(None, None);
+            said["capabilities"]["limits"] = json!(why.is_none());
+            if let Some(why) = why {
+                said["limits_detail"] = json!(why);
+            }
+        }
+        Ok(said)
+    }
+
+    /// Whether the agent gets the iii note, which ends with the instructions
+    /// of the conversation's client. A relative entry of its PATH has no
+    /// folder yet, so it doesn't count.
+    fn gets_note(&self, entry: &AgentEntry) -> bool {
+        let path = self.agent_path_for(entry);
+        self.iii_url().is_some()
+            && find_on_agent_path("iii", &entry.env, path.as_deref(), Path::new("/")).is_ok()
     }
 
     pub async fn models(&self, key: &str) -> Result<Value, String> {
