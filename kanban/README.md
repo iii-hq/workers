@@ -287,18 +287,26 @@ read.
 When each ticket was started and done is read back from its own activity.
 
 **Going back to an older worker.** It refuses a version 4 file and leaves it
-untouched, so it cannot silently drop what it doesn't know. To go back:
+untouched, so it cannot silently drop what it doesn't know. Read `version` in
+`board.json` first. Below 4, nothing was written since the update: skip steps 3
+and 4, no file moves. At 4, the board to go back to is the `board.v<N>.json`
+with the highest number: `board.v3.json`, or `board.v2.json` when it went from
+version 2 straight to 4. With no such copy the board began at version 4, and an
+older worker can only start an empty one. Then:
 
 1. Take every `stage` out of the columns in the configuration. An older worker
    refuses the whole entry over one: until it is out, it opens an empty board in
    the default `data/kanban` instead of yours, and writes there.
-2. Stop the worker, move `board.json` away and rename `board.v3.json` to
-   `board.json`. Rename it rather than copy it: a copy that is there is never
-   replaced, so the next update would keep none of what the older worker wrote.
-3. If `dispatch` rules start agents, set `next_number` in the file you put back
+2. If `dispatch` rules start agents, let the ones at work end, or stop them. The
+   older board doesn't know those started since the update, and could start a
+   second agent on the same ticket.
+3. Stop the worker, move `board.json` away and rename the copy to `board.json`.
+   Rename it rather than copy it: a copy that is there is never replaced, so the
+   next update would keep none of what the older worker wrote.
+4. If `dispatch` rules start agents, set `next_number` in the file you put back
    to what the one you moved away has: a new ticket would otherwise take a key
    whose session the harness already ran, and no agent would start on it.
-4. Start the older worker.
+5. Stop the worker if it still runs, and start the older one.
 
 The board is as it was at the update, without what was written since. The
 configuration is not: a number of agents changed since stays. An older worker
