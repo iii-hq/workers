@@ -53,6 +53,48 @@ describe('the header', () => {
     expect(keysOf(again.host, 'todo')).toEqual(['KAN-6'])
   })
 
+  it('the name and the views have the width the buttons leave, and the arrows stay right after a short name', async () => {
+    const long = sample()
+    const name = 'A project whose name says far more than a header has room for'
+    long.projects.push({ id: 'p3', name, color: 'amber', lead: null, archived_at: null })
+    long.add({ title: 'A page per worker', status: 'todo', project_id: 'p3' })
+    // [the header's width, the name's, whether the name gives way, whether the views are in it]
+    const shape = async (width: number, windowClass: 'compact' | 'wide', fake: FakeKanban, project?: string) => {
+      const filters = { projects: project ? [project] : [] }
+      const { host } = await start({ fake, storage: { filters }, env: { windowClass, width } })
+      const inIt = !!host.findAll('views-wide').length
+      expect(host.findAll('views')).toHaveLength(inIt ? 0 : 1)
+      return [host.prop('header', 'width'), host.prop('project-row', 'width'), host.prop('project', 'weight'), inIt]
+    }
+    for (const width of [360, 402, 440]) {
+      expect(await shape(width, 'compact', sample())).toEqual([width - 190, undefined, undefined, false])
+      expect(await shape(width, 'compact', long, 'p3')).toEqual([width - 190, width - 190, 1, false])
+    }
+    // Wide, the four views come after the name where both fit, and stand under the bar until then: on the narrowest page
+    // (a window of 720 less the app's own rail), on an iPad held upright.
+    for (const [width, name, inIt] of [
+      [636, 360, false],
+      [675, 360, false],
+      [798, 360, false],
+      [799, 200, true],
+      [948, 349, true],
+      [1320, 360, true],
+    ] as const) {
+      const most = name + (inIt ? 340 : 0)
+      expect(await shape(width, 'wide', sample()), `${width}`).toEqual([most, undefined, undefined, inIt])
+      expect(await shape(width, 'wide', long, 'p3'), `${width}`).toEqual([most, name, 1, inIt])
+    }
+  })
+
+  // The desktop app draws a bar's own child at the top of it when that child has a width, and in the middle when not.
+  it('nothing that stands in a header itself has a width, only what is inside it', async () => {
+    const { host } = await start({ env: { windowClass: 'wide', width: 1320 } })
+    const leading = () => host.tree()?.slots?.leading?.map((n) => n.props?.width)
+    expect(leading()).toEqual([undefined])
+    await openCard(host, 'in_progress', 't1')
+    expect(leading()).toEqual([undefined])
+  })
+
   it('a project in amber or green is drawn grey, so amber only says what waits', async () => {
     const fake = sample()
     fake.projects.push({ id: 'p3', name: 'Docs site', color: 'amber', lead: null, archived_at: null })

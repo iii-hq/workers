@@ -38,6 +38,7 @@ import { SPANS, setSpan, setView, span } from '../choices'
 import { dateOf } from '../days'
 import { needOf, personOf, workOf } from '../derived'
 import { plural, sameIds } from '../format'
+import { header } from '../header'
 import { type Overview, PARTS, type Part, type Piece, type ProjectRow } from '../overview'
 import {
   Bar,
@@ -78,7 +79,7 @@ import {
   projectHeadline,
   projectTracks,
 } from '../timeline'
-import { Choice, EDGE, isRoomy, isWide, Later, room } from '../ui'
+import { Choice, EDGE, isWide, Later, room } from '../ui'
 import { Agents, FirstMilestone, LandingOf, Waits } from './project'
 import { FirstProject, NoneOfThem, useNeeds, WithOverview, worksOf } from './pulse'
 
@@ -172,7 +173,7 @@ function Every() {
         <Head
           of={head()}
           end={
-            <Show when={!isRoomy()}>
+            <Show when={!header().picker}>
               <Row padding={[6, 0, 0, 0]}>
                 <SpanPicker />
               </Row>

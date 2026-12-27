@@ -840,23 +840,33 @@ or a computer:
   has it, its key, and its priority only when it is high or urgent. Drag a card
   to another column or place, or long-press it for Move to, Assign, Priority,
   Copy key and Share. Long columns load a page at a time (`offset`, `total`).
+  With one project on screen its milestones stand over the columns (a touch on
+  one shows only its tickets), and the columns can be its milestones, or the
+  people, in place of the states: a card dropped on a milestone is put in it.
 - **The list**: a sentence says what it shows, and each part of it opens its
   choice ("Show open tickets of Webhooks v2, with anyone, by what needs me.").
   On a wide screen a mark over each column divides its tickets, and a touch on
-  a part keeps those; J and K move, X chooses, Enter opens. Several chosen
+  a part keeps those; J and K move, X chooses, Enter opens. By milestone, each
+  one stands over its tickets with how it goes. Several chosen
   tickets are moved, assigned, labelled or deleted at once.
 - **The search**: a word narrows what is shown; a ticket's number and Enter
   open that ticket, wherever it is.
 - **A ticket**: its state in a sentence whose parts open their choices, what
   it asks with each option's words, the description in Markdown (ticket keys
-  are links), what done means when the description has a checklist (`- [ ]`,
-  `- [x]`), subtasks, tied tickets, and the conversation, with the changes
-  between two comments on one line. Write a comment or a reply as `user`, edit
+  are links), what done means with the proof of each line that is met (or the
+  checklist of the description, `- [ ]` and `- [x]`, when nothing else says
+  it), a ring with both, the plan of the agent on it, the milestones it is in
+  and the day it is due, subtasks, tied tickets, and the conversation, with the
+  changes between two comments on one line. A ticket whose lines are all met is
+  approved, or sent back with a word, at the foot of it. Write a comment or a reply as `user`, edit
   the title and the description, delete and restore behind a confirmation. On a
   wide screen the other tickets stand on one side and what this one belongs to
   on the other; both can be closed.
+- **A milestone** is made and edited on a page of its own: its name, what it
+  is, the day it is due and its place among the others. Completing one asks
+  where its open tickets go; deleting one leaves its tickets where they are.
 - **New ticket**, **new project**, **filters** (text, assignee, priority,
-  labels, project, release, updated) and the **releases** and **projects** to
+  labels, project, milestone, release, updated) and the **releases** and **projects** to
   read, each a tap away from its tickets. The runs of the agent kits stand
   apart in the project's menu, under Agent runs. The view, the project, the
   filters and the closed sides are kept on the device.

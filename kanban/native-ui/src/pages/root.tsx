@@ -41,10 +41,11 @@ import { GROUPS, restoreChoices, setGroup, setView, VIEWS, type View, view, visi
 import { names, shownRows } from '../derived'
 import { activeCount, isEmpty, withoutScope } from '../filters'
 import { mark, projectHue } from '../format'
+import { header, VIEWS_ROOM } from '../header'
 import { grouping, groupings } from '../lanes'
 import { milestoneWords, otherWords, whoWords } from '../look'
 import { Square } from '../pieces'
-import { failed, followPulse, readPulse, subject, turnDay, watching } from '../pulse'
+import { failed, followPulse, readPulse, turnDay, watching } from '../pulse'
 import { keyNumber } from '../rules'
 import {
   boardRows,
@@ -66,7 +67,7 @@ import {
   setNow,
   stampVisit,
 } from '../state'
-import { Blank, Choice, EDGE, isRoomy, isWide, room } from '../ui'
+import { Blank, Choice, EDGE, isWide } from '../ui'
 import { asks, followAsks, readAsks, settle } from '../waiting'
 import { Board, startsIn, stripShown } from './board'
 import { ListBar, ListView, listKeys } from './list'
@@ -171,7 +172,7 @@ export function RootPage() {
   }
   const more = async () => {
     const items: [string, string, () => unknown, string?][] = [
-      ...(shows('board') && !isRoomy()
+      ...(shows('board') && !header().picker
         ? [['Lanes by…', 'columns-2', chooseLanes, GROUPS.find((g) => g.id === grouping())?.label] as never]
         : []),
       ...(projectOf(scope()) ? [['New milestone', 'milestone', () => newMilestone(scope() as string)] as never] : []),
@@ -197,31 +198,35 @@ export function RootPage() {
     <Page
       testTag="board"
       // The project, then the ways to look at it; what is done with them is at the end.
-      leading={[
-        <ProjectButton />,
-        <Row visible={isWide()} padding={[0, 8]}>
-          <Choice tag="views-wide" of={VIEWS} now={view()} onPick={setView} />
-        </Row>,
-      ]}
+      leading={
+        // The inner row always has a width: on an iPhone and an iPad the page's title, which this one leaves empty, takes
+        // its share of what is free from a row without one, and cuts the name or the views. The outer one has none: the
+        // desktop app draws a bar's child with a width at the top of the bar, and one without in the middle.
+        <Row>
+          <Row testTag="header" gap={8} width={header().name + (header().views ? VIEWS_ROOM : 0)}>
+            <ProjectButton />
+            <Show when={header().views}>
+              <Choice tag="views-wide" of={VIEWS} now={view()} onPick={setView} />
+            </Show>
+          </Row>
+        </Row>
+      }
       actions={
         // One row: the hosts put a page's actions at the top of the bar, where the field is the taller one.
         <Row gap={4}>
-          <Show when={isRoomy() && shows('timeline') && subject() === ''}>
+          <Show when={header().picker}>
             <Row padding={[0, 8]}>
-              <SpanPicker />
+              <Show when={shows('board')} fallback={<SpanPicker />}>
+                <Lanes />
+              </Show>
             </Row>
           </Show>
-          <Show when={isRoomy() && shows('board') && !!meta()}>
-            <Row padding={[0, 8]}>
-              <Lanes />
-            </Row>
-          </Show>
-          <Show when={isRoomy()}>
+          <Show when={header().field}>
             <Search testTag="search" width={220} />
           </Show>
           <IconButton
             testTag="search-toggle"
-            visible={!isRoomy()}
+            visible={!header().field}
             icon="search"
             label={searching() ? 'Close the search' : 'Search'}
             active={searching() || !!filters().q}
@@ -277,12 +282,12 @@ export function RootPage() {
         </Row>
       }
       top={[
-        <Show when={!isWide()}>
+        <Show when={!header().views}>
           <Row padding={[8, EDGE, 4, EDGE]}>
             <Choice tag="views" weight={1} of={VIEWS} now={view()} onPick={setView} />
           </Row>
         </Show>,
-        <Show when={searching() && !isRoomy()}>
+        <Show when={searching() && !header().field}>
           <Search testTag="search" padding={[4, EDGE]} autofocus />
         </Show>,
         <Show when={shows('board') && besides() && meta()}>
@@ -415,11 +420,10 @@ const KEYS = [
 function ProjectButton() {
   let anchor: NodeRef | undefined
   const choose = () => void tell(() => chooseProject(anchor ?? null))
-  // What the header's buttons leave: they are of a fixed size, the name is not (nor are the person's letters).
-  const most = () => (isWide() ? Math.min(360, room() * 0.3) : room() - 190)
-  const long = () => 60 + projectName().length * 10 > most()
+  // A name that may not fit gives way to the arrows; one that does has them right after it.
+  const long = () => 60 + projectName().length * 8.5 > header().name
   return (
-    <Row gap={8} width={long() ? most() : undefined}>
+    <Row testTag="project-row" gap={8} width={long() ? header().name : undefined}>
       <Show when={scope()} fallback={<Icon name="layers" size={16} tone="secondary" />}>
         <Square hue={projectHue(projectOf(scope())?.color)} />
       </Show>

@@ -127,6 +127,28 @@ describe('pulse of every project', () => {
   })
 })
 
+describe('what the header has room for', () => {
+  it('the name keeps its width: the search, then the lanes or the time, then the views go to their other place', async () => {
+    const bar = async (view: string, width: number) => {
+      const { host } = await open({ storage: { view, ...(view === 'board' ? ONE : {}) }, env: { ...WIDE, width } })
+      const slots = host.tree()?.slots ?? {}
+      const inIt = [...slots.leading, ...slots.actions].map((n) => n.id)
+      return ['views-wide', view === 'board' ? 'group' : 'span', 'search'].filter((tag) =>
+        inIt.some((id) => host.findAll(tag, { within: id }).length),
+      )
+    }
+    expect(await bar('board', 1320)).toEqual(['views-wide', 'group', 'search'])
+    expect(await bar('board', 1200)).toEqual(['views-wide', 'group'])
+    expect(await bar('board', 1000)).toEqual(['views-wide', 'search'])
+    expect(await bar('board', 900)).toEqual(['views-wide'])
+    expect(await bar('board', 750)).toEqual([])
+    expect(await bar('timeline', 1320)).toEqual(['views-wide', 'span', 'search'])
+    expect(await bar('timeline', 1000)).toEqual(['views-wide', 'span'])
+    expect(await bar('timeline', 900)).toEqual(['views-wide'])
+    expect(await bar('timeline', 750)).toEqual([])
+  })
+})
+
 describe('pulse of one project', () => {
   it('an arc picked is told in the middle and lights its milestone; a block opens its ticket', async () => {
     const { host } = await open({ storage: ONE })
