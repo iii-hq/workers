@@ -24,7 +24,7 @@ export default function (pi: any) {
       return { block: true, reason: `${event.toolName} needs approval in the iii chat, and no one can answer here.` };
     }
     // pi-acp makes "Allow" an allow_once option and "Deny" a reject_once option.
-    // The question is whole: acp-client says on the card what a very long one leaves out.
+    // The question is whole: acp-client declines one that is too long to read on a card.
     const choice = await ctx.ui.select(`Allow ${event.toolName}? ${target}`, ["Allow", "Deny"], {
       signal: ctx.signal,
     });
