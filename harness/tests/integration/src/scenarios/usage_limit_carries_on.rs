@@ -98,7 +98,8 @@ fn verify(run: &RunEvidence) -> anyhow::Result<()> {
     let replied_at_ms = run
         .transcript
         .iter()
-        .filter(|item| item["message"]["role"] == "assistant")
+        // The failed turn leaves an empty one that ends with `error`.
+        .filter(|item| item["message"]["stop_reason"] == "end")
         .find_map(|item| item["message"]["timestamp"].as_u64());
     anyhow::ensure!(
         resets_at_ms.is_some() && replied_at_ms >= resets_at_ms,
