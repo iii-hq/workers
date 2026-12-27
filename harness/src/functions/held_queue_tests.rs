@@ -856,6 +856,22 @@ async fn at_a_limit_the_queue_waits_until_an_answer_gets_through() {
     assert_eq!(next.status, TurnStatus::Running);
 }
 
+// Prevents: what the person set to be asked first being lost with a message that waits
+// for the limit, which runs with the options of the turn before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_policy_that_asks_holds_though_its_message_waits() {
+    let stack = at_the_limit().await;
+    let policy = json!({ "allow": ["*"], "ask": ["shell::exec"] });
+    let mut asks = request("s", "agent", None, None);
+    asks.options = serde_json::from_value(json!({ "functions": policy })).unwrap();
+
+    let sent = handle_call(&stack.deps, asks).await.unwrap();
+
+    assert_eq!(sent.queued, Some(true));
+    let functions = turn(&stack).await.options.functions.unwrap();
+    assert_eq!(functions.ask, Some(vec!["shell::exec".to_string()]));
+}
+
 // Prevents: a Resume that writes the queue into the chat before the provider has
 // answered, where a refused try leaves it unanswered and nobody can edit it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
