@@ -312,15 +312,15 @@ impl EngineClient {
         descriptor_of(&resp)
     }
 
-    /// Whether `function_id`, wherever a call to it goes, names `field` among its
-    /// inputs. Read afresh, and for an internal function too, whose inputs the
-    /// snapshot leaves out.
+    /// Whether `function_id` names `field` among its inputs, in the namespace that
+    /// a call without one goes to: the harness's own. Read afresh, and for an
+    /// internal function too, whose inputs the snapshot leaves out.
     pub async fn takes(&self, function_id: &str, field: &str) -> Result<bool, HarnessError> {
         let info = self
             .iii
             .call(CallRequest {
                 function_id: "engine::functions::info".into(),
-                payload: json!({ "function_id": function_id }),
+                payload: json!({ "function_id": function_id, "namespace": own_namespace() }),
                 action: None,
                 timeout_ms: Some(self.timeout_ms),
             })

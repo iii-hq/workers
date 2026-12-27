@@ -312,6 +312,12 @@ async fn an_older_session_manager_makes_no_copy() {
         assert_eq!(code(&error).as_deref(), Some("cannot_fork"));
     }
     assert!(fake.calls_to("session::fork").is_empty());
+    // Asked about the one the call would reach, not another namespace's.
+    let own = crate::clients::engine::own_namespace();
+    assert_eq!(
+        fake.calls_to("engine::functions::info")[0]["namespace"],
+        json!(own)
+    );
     // Side chats go on as they did.
     fake.open().await;
     assert_eq!(fake.sessions(), 2);
