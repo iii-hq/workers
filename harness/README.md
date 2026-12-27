@@ -1537,19 +1537,22 @@ the reply it follows, and one line or `null`. It is asked once per reply, and
 every client gets the same answer. `null` too while a turn runs, after a failed
 or stopped one, in a sub-agent's or an automation's chat, an hour after the
 reply, and without an idea, a model or the `writing` worker; it never fails for
-those. The cost is counted to the conversation's day, as a title's is.
-`next_prompt.enabled` in the Chat settings turns it off.
+those. A suggestion's budget is about 3,500 tokens in and 50 out: each message
+is cut to 2,000 characters, so the six are at most 12,000, the instructions add
+about 400 tokens, and the answer is one line of under 20 words. Nothing is asked
+for a chat nobody has open. The cost is counted to the conversation's day, as a
+title's is. `next_prompt.enabled` in the Chat settings turns it off.
 
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
-claude_code: { skip_permissions } }`
+claude_code: { skip_permissions }, next_prompt: { enabled } }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations; `descriptions.agent_writes` is always
 `false`, for older apps that read it: agents no longer write descriptions);
 `harness::chat-settings::set { patch }` merges the patch into the stored
 configuration on the server, `autocompact` into the `harness` entry and
-`default_model` and `claude_code` into `harness-chat` (an `autocompact` field set to `null`
+`default_model`, `claude_code` and `next_prompt` into `harness-chat` (an `autocompact` field set to `null`
 is removed; `tokens` and `instructions` stay while the mode is `off`; the
 default, off with neither, is not stored). A `descriptions: { agent_writes }`
 patch from an older app is accepted and changes nothing. A `descriptions` key
@@ -1568,6 +1571,17 @@ which is not stored. A `claude_code` that is not an object, another key in it,
 or a `skip_permissions` that is not a boolean is `bad_setting`, with `field`
 naming it (`claude_code`, `claude_code.<key>` or
 `claude_code.skip_permissions`).
+
+`next_prompt.enabled` is whether an open chat suggests the person's next
+message (`harness::next-prompt`), `true` until someone turns it off. The key is
+always in the answer and in `on-changed`: a client asks for no suggestion, and
+hides the switch, on a harness whose answer has no `next_prompt`. `{ "patch": {
+"next_prompt": { "enabled": false } } }` turns it off; `true` or `null` turns it
+on, which is not stored. A `next_prompt` that is not an object, another key in
+it, or an `enabled` that is not a boolean is `bad_setting`, with `field` naming
+it (`next_prompt` or `next_prompt.<key>`). It is kept in the `harness-chat`
+entry. A stored value the harness can't read counts as off, because somebody may
+have turned it off: it sends the end of a chat to another model.
 
 `default_model` is the model new conversations start with on this engine, for
 every device: the last one picked for a new conversation, also set from
