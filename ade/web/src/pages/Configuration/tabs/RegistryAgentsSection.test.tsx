@@ -548,6 +548,44 @@ describe('an installed agent', () => {
     expect(find('Update ONE')).toBeDefined()
   })
 
+  it('is installed again in the same version, when its files are damaged', async () => {
+    const now = version('1.3.0')
+    engine.answers.installed = { agents: [agent({ now })], installs: [] }
+    await render()
+    await click('More for ONE')
+    await click('Install again', 'menuitem')
+    expect(text()).toContain('Install ONE again')
+    expect(text()).not.toContain('→')
+    // Installed by now, and it waits for the person.
+    engine.answers.status = { ...INSTALL, step: 'done' }
+    engine.answers.installed = {
+      agents: [agent({ now, new: { ...now, fingerprint: 'page-1' } })],
+      installs: [],
+    }
+    await click('Install 1.3.0 again')
+    expect(called('install')).toEqual([{ id: 'one', fingerprint: 'page-1' }])
+    await settle(2_100)
+    expect(text()).toContain('1.3.0 was installed again')
+    expect(text()).not.toContain('go back to')
+    expect(find('Use the new files')).toBeDefined()
+  })
+
+  it('offers no second way beside an update or a version that waits', async () => {
+    const now = version('1.2.0')
+    for (const more of [{ listed: '1.3.0' }, { new: version('1.3.0') }]) {
+      engine.answers.installed = {
+        agents: [agent({ now, ...more })],
+        installs: [],
+      }
+      await render()
+      await click('More for ONE')
+      expect(find('Remove', 'menuitem')).toBeDefined()
+      expect(find('Install again', 'menuitem')).toBeUndefined()
+      await act(async () => root?.unmount())
+      host?.remove()
+    }
+  })
+
   it('goes back to the version before', async () => {
     engine.answers.back = {}
     await render()

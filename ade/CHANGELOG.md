@@ -36,8 +36,8 @@
 - **Agents of the public ACP registry, in Settings.** With an acp-client that installs them,
   Settings has "Agents from the registry": search the list, see what an agent would bring and from
   where, install exactly that, then say when chats may use it. An update goes through the same page
-  and never comes by itself; one click goes back to the version before, and Remove takes iii's copy
-  away. The search is T3 Code's.
+  and never comes by itself; one click goes back to the version before, another installs the same
+  version again when its files are damaged, and Remove takes iii's copy away. The search is T3 Code's.
 - **One dialog for everything one can add.** The model picker's +, ⌘K, Settings and the Providers
   dialog open the same one, as in T3 Code: agents on this computer that wait for a sign-in, the main
   agents, model providers, and the rest of the ACP registry, with one search over all of it. On a

@@ -119,7 +119,13 @@ function Views({ store, start, onUsed, onSignIn, onClose }: Props) {
   const { id, name, view } = opened
   if (view === 'page') {
     return (
-      <View title={`${opened.now ? 'Update' : 'Add'} ${name}`}>
+      <View
+        title={
+          opened.again
+            ? `Install ${name} again`
+            : `${opened.now ? 'Update' : 'Add'} ${name}`
+        }
+      >
         <AgentPage
           opened={opened}
           onInstall={(install) => {

@@ -108,6 +108,17 @@ export function stands(install: Install): string {
       return `Installing ${install.version}`
   }
 }
+/** For files that are damaged, or that the agent changed itself. */
+export const INSTALL_AGAIN = 'Install again'
+export function installLabel(version: string, now: string | null): string {
+  if (now === version) return `Install ${version} again`
+  return `${now ? 'Update to' : 'Install'} ${version}`
+}
+export function waits(next: string, now: string): string {
+  return next === now
+    ? `${next} was installed again and waits for you.`
+    : `${next} is installed and waits for you. Chats use ${now}.`
+}
 export const WAITS_FOR_YES = 'Installed. No chat uses it before you say so.'
 export function gone(name: string): string {
   return `${name} isn’t being installed any more. It was stopped, removed or taken into use in another window.`
@@ -122,9 +133,13 @@ export function firstWaits(name: string): string {
   return `${name} was installed and started once. No chat uses it before you say so.`
 }
 export function nextWaits(next: string, now: string): string {
+  if (next === now) {
+    return `${next} was installed again and started once. Open chats take the new files with their next message.`
+  }
   return `${next} was installed and started once. Open chats take it with their next message. You can go back to ${now} at any time.`
 }
 export function takeLabel(next: string, now: string | null): string {
+  if (next === now) return 'Use the new files'
   return now ? `Switch to ${next}` : 'Use it in chats'
 }
 export function inChats(name: string): string {

@@ -239,7 +239,7 @@ function AgentRow({
     ? W.stands(install)
     : next
       ? now
-        ? `${next.version} is installed and waits for you. Chats use ${now.version}.`
+        ? W.waits(next.version, now.version)
         : W.WAITS_FOR_YES
       : null
   return (
@@ -325,6 +325,13 @@ function AgentRow({
             {install?.step === 'failed' ? (
               <DropdownMenuItem onClick={() => onDismiss(install)}>
                 Dismiss the failed install
+              </DropdownMenuItem>
+            ) : null}
+            {now && !next && !listed && !moves ? (
+              <DropdownMenuItem
+                onClick={() => onOpen({ ...opened, view: 'page', again: true })}
+              >
+                {W.INSTALL_AGAIN}
               </DropdownMenuItem>
             ) : null}
             {before && !(install && isRunning(install)) ? (

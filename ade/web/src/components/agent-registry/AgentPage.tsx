@@ -21,6 +21,8 @@ export interface Opened {
   npm: boolean
   /** The version chats use now. */
   now: string | null
+  /** The person wants that version once more. */
+  again?: boolean
   /**
    * What the window shows of it. The page asks the publisher or npm, so only
    * the person leads there.
@@ -113,7 +115,7 @@ export function AgentPage({
               <p className="text-sm font-medium text-ink">
                 {page.name}{' '}
                 <span className="font-normal text-ink-faint tabular-nums">
-                  {opened.now
+                  {opened.now && opened.now !== page.version
                     ? `${opened.now} → ${page.version}`
                     : page.version}
                 </span>
@@ -180,7 +182,7 @@ export function AgentPage({
             )}
             onClick={() => void install(page)}
           >
-            {opened.now ? 'Update to' : 'Install'} {page.version}
+            {W.installLabel(page.version, opened.now)}
           </Button>
         )}
       </Actions>
