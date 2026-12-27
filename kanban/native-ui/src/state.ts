@@ -17,6 +17,7 @@ import {
   FIRST_PAGE,
   kanban,
   listen,
+  PLAN_EVENT,
   type Project,
   type Release,
   type Summary,
@@ -277,7 +278,7 @@ export async function more(id: string): Promise<void> {
 
 let planTimer: number | undefined
 
-/** A card names a project or release the app has not heard of: read the board again, after the burst. */
+/** The projects or the releases changed, or a card names one not heard of: read the board again, after the burst. */
 function planSoon(): void {
   if (planTimer !== undefined) clearTimeout(planTimer)
   planTimer = setTimeout(() => {
@@ -306,6 +307,8 @@ export function onChange(listener: (event: ChangeEvent) => void): () => void {
 
 function onEvent(event: ChangeEvent): void {
   if (event.event === CONFIG_EVENT) void load(true)
+  // A project or a release changed: the board names them.
+  else if (event.event === PLAN_EVENT) planSoon()
   else if (event.ticket) {
     const s = event.ticket
     write(s, {

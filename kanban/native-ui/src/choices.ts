@@ -7,7 +7,13 @@
 import { createSignal, iii } from '@iii-dev/native-ui'
 import { coerceLook, DEFAULT_LOOK, type Look } from './look'
 
-export type View = 'board' | 'list'
+export type View = 'pulse' | 'timeline' | 'board' | 'list'
+
+export const VIEWS: { id: View; label: string }[] = [
+  { id: 'pulse', label: 'Pulse' },
+  { id: 'board', label: 'Board' },
+  { id: 'list', label: 'List' },
+]
 
 /** The lane of what waits for the person, before the columns on a phone. */
 export const FOR_YOU = '@you'
@@ -19,7 +25,7 @@ export interface Sides {
   about: boolean
 }
 
-const [view, setViewSignal] = createSignal<View>('board')
+const [view, setViewSignal] = createSignal<View>('pulse')
 const [lane, setLaneSignal] = createSignal<string | null>(null)
 const [unfolded, setUnfolded] = createSignal<readonly string[]>([])
 const [look, setLookSignal] = createSignal<Look>(DEFAULT_LOOK)
@@ -37,6 +43,11 @@ export function setView(next: View): void {
   if (view() === next) return
   setViewSignal(next)
   keep('view', next)
+}
+
+/** A view for a moment (what a search found): the one the person chose comes back the next time. */
+export const visitView = (next: View): void => {
+  setViewSignal(next)
 }
 
 export function setLane(id: string): void {
@@ -71,7 +82,7 @@ export async function restoreChoices(): Promise<void> {
     }
   }
   await Promise.all([
-    read('view', (v) => (v === 'board' || v === 'list') && setViewSignal(v)),
+    read('view', (v) => VIEWS.some((x) => x.id === v) && setViewSignal(v as View)),
     read('lane', (v) => typeof v === 'string' && !lane() && setLaneSignal(v)),
     read('unfolded', (v) => Array.isArray(v) && setUnfolded(v.filter((x): x is string => typeof x === 'string'))),
     read('look', (v) => setLookSignal(coerceLook(v))),

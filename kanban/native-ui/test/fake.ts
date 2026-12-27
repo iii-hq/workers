@@ -84,6 +84,10 @@ export class FakeKanban {
   host: TestHost | null = null
   /** The events of the writes from now on are lost on their way. */
   deaf = false
+  /** What `overview::get` answers; null: a worker older than it. */
+  overview: ((payload: Payload) => unknown) | null = null
+  /** The dispatch rules that name a project, by its id: the agents of each. */
+  rules: Record<string, { agent: string; max: number }[]> = {}
   /** Answers by function id (without `kanban::`) that win over the fake's own. */
   overrides: Record<string, (payload: Payload) => unknown> = {}
   private held = new Map<string, Held[]>()
@@ -325,7 +329,10 @@ export class FakeKanban {
       'question::answer',
       'agent::list',
       'project::list',
+      'project::create',
+      'project::agents',
       'release::list',
+      'overview::get',
     ]
     const out: Record<string, (payload: any) => unknown> = {}
     for (const id of ids) {
@@ -593,6 +600,33 @@ export class FakeKanban {
         return { projects: this.plan().projects }
       case 'release::list':
         return { releases: this.plan().releases }
+      case 'project::create': {
+        if (this.projects.some((x) => x.name.toLowerCase() === p.name.toLowerCase()))
+          fail(`a project named ${p.name} already exists`)
+        const project = { id: `p${this.projects.length + 1}`, color: null, lead: null, archived_at: null, ...p }
+        this.projects.push(project)
+        return { ...project, status: 'active', total: 0, done: 0 }
+      }
+      case 'project::agents': {
+        const rules = this.rules[p.project] ?? fail(`no dispatch rule names project ${p.project}`)
+        const from = rules.reduce((sum, r) => sum + r.max, 0)
+        if (p.agents < rules.length) fail(`agents must be from ${rules.length} to 99, got ${p.agents}`)
+        // As limits.rs shares them, roughly: the first rule takes the difference it can.
+        let off = p.agents - from
+        const to = rules.map((r) => {
+          const next = Math.max(1, r.max + off)
+          off -= next - r.max
+          return { agent: r.agent, from: r.max, to: next }
+        })
+        if (!p.dry_run)
+          rules.forEach((r, i) => {
+            r.max = to[i].to
+          })
+        return { from, to: p.agents, rules: to }
+      }
+      case 'overview::get':
+        if (this.overview) return this.overview(p)
+        throw new HostError('function_not_found', `Function ${fn} not found`)
       default:
         throw new HostError('function_not_found', `Function ${fn} not found`)
     }
@@ -644,7 +678,8 @@ export async function start(
     calls: fake.calls(),
     env: options.env,
     ui: options.ui ?? answers.ui(),
-    storage: options.storage,
+    // The tickets, unless a test says where the person was: the app opens on Pulse.
+    storage: { view: 'board', ...options.storage },
   })
   if (options.live !== false) fake.host = host
   if (options.mount !== false) {

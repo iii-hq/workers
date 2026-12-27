@@ -28,7 +28,10 @@ const [sending, setSending] = createSignal<ReadonlyMap<string, string>>(new Map(
 /** What became of the last answer to a question that is still open, in a sentence. */
 const [refused, setRefused] = createSignal<ReadonlyMap<string, string>>(new Map())
 
-export { asks, refused, sending }
+/** Answers given here that arrived: the question's id → what was answered, in words. */
+const [said, setSaid] = createSignal<ReadonlyMap<string, string>>(new Map())
+
+export { asks, refused, said, sending }
 
 /** Questions known to be over: a read answered before the end can't open them again. */
 const closed = new Set<string>()
@@ -160,15 +163,15 @@ export async function answer(
   ask: OpenAsk,
   key: string,
   answers: AskAnswer[] | null,
-  said: string,
+  words: string,
   onScreen: () => boolean = () => false,
 ): Promise<Outcome | null> {
   const tell: typeof toast = (text, kind) => {
     if (!onScreen()) toast(text, kind)
   }
-  const refuse = (why: string, words = why) => {
+  const refuse = (why: string, told = why) => {
     setRefused(put(refused(), ask.id, why))
-    tell(words, 'error')
+    tell(told, 'error')
   }
   if (sending().has(ask.id)) return null
   if (!online()) {
@@ -177,13 +180,16 @@ export async function answer(
   }
   given.set(ask.id, answers)
   batch(() => {
-    setSending(put(sending(), ask.id, said))
+    setSending(put(sending(), ask.id, words))
     setRefused(put(refused(), ask.id, null))
   })
   const done = (outcome: Outcome) => {
-    batch(() => close(ask.id))
+    batch(() => {
+      close(ask.id)
+      setSaid(put(said(), ask.id, words))
+    })
     if (outcome === 'not_delivered') tell(`${key}: ${UNHEARD}. ${WRITE_TO_IT}`)
-    else tell(`${key}: ${said}`, 'success')
+    else tell(`${key}: ${words}`, 'success')
     return outcome
   }
   try {
@@ -214,8 +220,8 @@ export async function answer(
       const next = read
         ? 'The question is still open: you can answer again.'
         : 'The ticket says so once the engine answers.'
-      const words = `It isn't known whether your answer arrived. ${next}`
-      refuse(words, `${key}: ${words}`)
+      const doubt = `It isn't known whether your answer arrived. ${next}`
+      refuse(doubt, `${key}: ${doubt}`)
     } else {
       refuse(`Your answer didn't go: ${why}`, `Couldn't answer ${key}: ${why}`)
       // Already over, says the worker, and no event said so here.

@@ -7,6 +7,7 @@ import { allRows } from './board'
 import { setLane, setOpened } from './choices'
 import { mark, plural, priorityLabel, shareText } from './format'
 import { pick, pickAgent } from './pages/pick'
+import { letAgents, trialOf } from './pulse'
 import type { TicketRow } from './rows'
 import {
   filters,
@@ -83,7 +84,7 @@ export async function newTicket(status?: string | null): Promise<void> {
 /** Projects in the header's menu: past these, a page with a search. */
 const PROJECTS_SHOWN = 9
 
-const showProject = (id: string | null) => setFilters({ ...filters(), projects: id === null ? [] : [id] })
+export const showProject = (id: string | null) => setFilters({ ...filters(), projects: id === null ? [] : [id] })
 
 /** The projects with something open first, the ones with the most of it before. */
 export async function chooseProject(anchor: NodeRef | null): Promise<void> {
@@ -114,6 +115,25 @@ export async function chooseProject(anchor: NodeRef | null): Promise<void> {
     const picked = await pick({ kind: 'project', current: now })
     if (picked) showProject(picked.value ?? '')
   }
+}
+
+export async function newProject(): Promise<void> {
+  const result = await iii.nav.push<{ id: string }>('new-project')
+  if (result && typeof result.id === 'string') showProject(result.id)
+}
+
+/** Another number of agents at once, once the person has read which rule changes. */
+export async function letMoreWork(p: { id: string; name: string }): Promise<void> {
+  const trial = trialOf(p.id)
+  if (!trial?.change) return
+  const { agents, change } = trial
+  const rules = change.rules.map((r) => `${nameOf(r.agent)}: ${r.from === r.to ? r.to : `${r.from} to ${r.to}`}`)
+  const ok = await iii.ui.confirm({
+    title: `${agents === 1 ? '1 agent' : `${agents} agents`} at once on ${p.name}?`,
+    message: `The dispatch rules that name it change. ${rules.join('. ')}.`,
+    confirm: agents === 1 ? 'Let 1 work' : `Let ${agents} work`,
+  })
+  if (ok && (await letAgents(p.id))) toast(`${p.name}: ${plural(agents, 'agent')} at once`, 'success')
 }
 
 // ── One ticket ──────────────────────────────────────────────────────────────

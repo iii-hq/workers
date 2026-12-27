@@ -1,0 +1,201 @@
+/**
+ * What Pulse and the Timeline show: the worker's own picture of every project
+ * or of one (`overview::get`), read while one of them is on screen and again
+ * after what the bus says changed. And how many agents a project would have,
+ * tried out before anything is changed.
+ */
+
+import { batch, createMemo, createRoot, createSignal, IiiError } from '@iii-dev/native-ui'
+import { type AgentsChange, kanban } from './api'
+import { view } from './choices'
+import type { Overview, ProjectRow } from './overview'
+import { type When, whenOf } from './progress'
+import { shared } from './read'
+import { filters, OFFLINE, onChange, online, readable, toast } from './state'
+
+/** The last answer for each project looked at, and for all of them (`''`): one that comes back is there at once. */
+const [answers, setAnswers] = createSignal<ReadonlyMap<string, Overview>>(new Map())
+const [failed, setFailed] = createSignal<string | null>(null)
+/** The worker answers the board, but doesn't know this function. */
+const [older, setOlder] = createSignal(false)
+
+export { failed, older }
+
+const KEPT = 12
+const NO_ZONE: Overview['offsets'] = [[0, 0]]
+
+/** The one project on screen, `''` for all of them or several, or null for the tickets of none. */
+export const subject = (): string | null => {
+  const { projects } = filters()
+  return projects.length === 1 ? projects[0] || null : ''
+}
+/** The answer for what is on screen, or undefined until there is one. */
+export const overview = createRoot(() => createMemo((): Overview | undefined => answers().get(subject() ?? '')))
+/** The days of the answer on screen: the same object until the day or the zone changes. */
+const days = createRoot(() =>
+  createMemo<{ of: Overview['offsets']; it: When }>(
+    (before) => {
+      const o = overview() ?? { offsets: NO_ZONE, now: 0 }
+      const it = whenOf(o)
+      return before.of === o.offsets && before.it.today === it.today ? before : { of: o.offsets, it }
+    },
+    { of: NO_ZONE, it: whenOf({ offsets: NO_ZONE, now: 0 }) },
+  ),
+)
+export const when = (): When => days().it
+/** A project of the answer on screen. */
+export const projectRow = (id: string | null | undefined): ProjectRow | undefined =>
+  id ? overview()?.projects.find((p) => p.id === id) : undefined
+
+const keep = (key: string, value: Overview) => {
+  const next = new Map(answers())
+  const before = next.get(key)
+  next.delete(key)
+  next.set(key, shared(before, value))
+  for (const old of next.keys()) if (next.size > KEPT) next.delete(old)
+  setAnswers(next)
+}
+
+/** Pulse or the Timeline is on screen. */
+export const watching = () => view() === 'pulse' || view() === 'timeline'
+
+let turn = 0
+let reading = false
+let again = false
+let timer: number | undefined
+
+export async function readPulse(): Promise<void> {
+  const key = subject()
+  if (!watching() || key === null) return
+  const mine = ++turn
+  reading = true
+  again = false
+  try {
+    const read = await kanban.overview(key || null)
+    if (mine !== turn) return
+    batch(() => {
+      keep(key, read)
+      setFailed(null)
+      setOlder(false)
+    })
+    // What is being tried out was worked out from what there was before.
+    const t = trialOf(key)
+    const limit = read.projects[0]?.limit
+    if (t) limit ? tryAgents(key, t.agents, limit) : endTrial()
+  } catch (err) {
+    if (mine !== turn) return
+    batch(() => {
+      const unknown = err instanceof IiiError && err.code === 'function_not_found'
+      setOlder(unknown)
+      setFailed(unknown ? null : readable(err))
+    })
+  } finally {
+    if (mine === turn) {
+      reading = false
+      if (again) soon()
+    }
+  }
+}
+
+/** One read for a burst of events, and never two at once. */
+function soon(): void {
+  if (reading) {
+    again = true
+    return
+  }
+  if (timer !== undefined) return
+  timer = setTimeout(() => {
+    timer = undefined
+    void readPulse()
+  }, 400)
+}
+
+/** Follows the board while the app is on screen. */
+export const followPulse = (): (() => void) => onChange(() => watching() && soon())
+
+/** The day went by with the app open: every date is told from today. */
+export function turnDay(now: number): void {
+  if (overview() && watching() && when().calendar.day(now) !== when().today) void readPulse()
+}
+
+// ── Agents at once ──────────────────────────────────────────────────────────
+
+/** Another number of agents for a project: nothing has changed yet. */
+export interface Trial {
+  project: string
+  agents: number
+  /** What the worker says of it; null until it has. */
+  answer: Overview | null
+  change: AgentsChange | null
+  /** Why it can't be that many. */
+  refused: string | null
+}
+
+const [trial, setTrial] = createSignal<Trial | null>(null)
+const [changing, setChanging] = createSignal(false)
+let trying: number | undefined
+let tried = 0
+
+/** The trial for `project`, unless it is of another one. */
+export const trialOf = (project: string): Trial | null => {
+  const t = trial()
+  return t?.project === project ? t : null
+}
+export { changing }
+
+export function endTrial(): void {
+  tried++
+  clearTimeout(trying)
+  setTrial(null)
+}
+
+/** Shows what the project would be with `agents` at once; with the number it has, the trial is over. */
+export function tryAgents(project: string, agents: number, now: number): void {
+  if (agents < 1 || agents > 99) return
+  if (agents === now) return endTrial()
+  if (!online()) return toast(OFFLINE, 'error')
+  const before = trialOf(project)
+  const mine = ++tried
+  setTrial({
+    project,
+    agents,
+    answer: before?.answer ?? null,
+    change: before?.agents === agents ? before.change : null,
+    refused: null,
+  })
+  clearTimeout(trying)
+  // A few touches on the sign are one question.
+  trying = setTimeout(async () => {
+    const say = (said: Partial<Trial>) => {
+      const t = trialOf(project)
+      if (mine === tried && t) setTrial({ ...t, ...said })
+    }
+    try {
+      const [answer, change] = await Promise.all([
+        kanban.overview(project, agents),
+        kanban.agentsOf(project, agents, true),
+      ])
+      say({ answer, change })
+    } catch (err) {
+      say({ answer: null, refused: readable(err) })
+    }
+  }, 250)
+}
+
+/** Lets as many agents as tried work on the project; resolves with whether it was done. */
+export async function letAgents(project: string): Promise<boolean> {
+  const t = trialOf(project)
+  if (!t?.change || changing()) return false
+  setChanging(true)
+  try {
+    await kanban.agentsOf(project, t.agents, false)
+    await readPulse()
+    endTrial()
+    return true
+  } catch (err) {
+    toast(`Couldn't change it: ${readable(err)}`, 'error')
+    return false
+  } finally {
+    setChanging(false)
+  }
+}

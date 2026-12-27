@@ -1,7 +1,7 @@
 /**
  * The root page: one header for every view (the project, its colour and the
- * menu of the others; Board and List; the search; New ticket; the rest behind
- * the ⋮) over the board by state or the list.
+ * menu of the others; the views; the search; New ticket, or New project; the
+ * rest behind the ⋮) over the pulse, the board by state or the list.
  */
 
 import {
@@ -28,14 +28,14 @@ import {
   TextField,
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
-import { chooseProject, findTicket, newTicket, openTicket, tell } from '../actions'
-import { restoreChoices, setView, type View, view } from '../choices'
+import { chooseProject, findTicket, newProject, newTicket, openTicket, tell } from '../actions'
+import { restoreChoices, setView, type View, VIEWS, view, visitView } from '../choices'
 import { names, shownRows } from '../derived'
 import { activeCount, withoutScope } from '../filters'
 import { projectHue } from '../format'
 import { otherWords, whoWords } from '../look'
 import { keyNumber } from '../rules'
-import { squareOf } from '../stages'
+import { failed, followPulse, readPulse, turnDay, watching } from '../pulse'
 import {
   boardRows,
   clearFilters,
@@ -56,15 +56,12 @@ import {
   setNow,
   stampVisit,
 } from '../state'
-import { EDGE, isRoomy, isWide, room, Swatch } from '../ui'
+import { Square } from '../pieces'
+import { EDGE, isRoomy, isWide, room } from '../ui'
 import { asks, followAsks, readAsks, settle } from '../waiting'
 import { Board, columnOnScreen } from './board'
 import { ListBar, ListView, listKeys } from './list'
-
-const VIEWS: { id: View; label: string }[] = [
-  { id: 'board', label: 'Board' },
-  { id: 'list', label: 'List' },
-]
+import { Pulse } from './pulse'
 
 /** The tickets on screen are the ones of every project, of some, or of none. */
 export const projectName = (): string => {
@@ -82,6 +79,7 @@ export function RootPage() {
   const [ready, setReady] = createSignal(false)
   const [searching, setSearching] = createSignal(false)
   let menuButton: NodeRef | undefined
+  let makeButton: NodeRef | undefined
 
   onMount(() => {
     void Promise.all([restore(), restoreChoices()]).finally(() => setReady(true))
@@ -91,10 +89,19 @@ export function RootPage() {
   createEffect(() => {
     if (!ready() || !iii.env.visible) return
     onCleanup(followAsks())
-    onCleanup(goLive(readAsks))
+    onCleanup(followPulse())
+    onCleanup(
+      goLive(() => {
+        void readAsks()
+        void readPulse()
+      }),
+    )
     void loadAgents()
     setNow(Date.now())
-    const tick = setInterval(() => setNow(Date.now()), 60_000)
+    const tick = setInterval(() => {
+      setNow(Date.now())
+      turnDay(Date.now())
+    }, 60_000)
     onCleanup(() => {
       clearInterval(tick)
       stampVisit()
@@ -109,25 +116,43 @@ export function RootPage() {
         if (now && before === false && iii.env.visible && ready()) {
           void load(true)
           void readAsks()
+          void readPulse()
         }
       },
     ),
   )
+  // Another view or another project: what it shows is read as it comes on screen.
+  createEffect(on([view, () => filters().projects.join('\n')], () => ready() && void readPulse(), { defer: true }))
   // The list orders every ticket, so it needs them all.
   createEffect(() => ready() && needWhole('list', view() === 'list'))
   // A question whose ticket isn't here: looked for once the board or the questions change.
   createEffect(on([boardRows, asks], () => settle()))
 
   const shows = (name: View) => view() === name
+  /** Every project is on screen: what is made here is another one. */
+  const makesProject = () => watching() && !scope()
+  /** A phone has room for one sign: it asks which when both make sense. */
+  const make = async () => {
+    // One lane is on screen: the new ticket starts there.
+    if (!makesProject()) return newTicket(shows('board') ? columnOnScreen() : null)
+    const items = [
+      { label: 'New ticket', icon: 'square-check', run: () => newTicket() },
+      { label: 'New project', icon: 'folder', run: () => newProject() },
+    ]
+    const choice = await iii.ui.actionMenu(makeButton ?? null, {
+      actions: items.map(({ label, icon }) => ({ label, icon })),
+    })
+    await items[choice]?.run()
+  }
   const more = async () => {
     const items: [string, string, () => unknown][] = [
       ['Filters', 'funnel', () => iii.nav.push('filters')],
       ['Releases', 'rocket', () => iii.nav.push('releases')],
       ['Projects', 'folder', () => iii.nav.push('projects')],
-      ['Refresh', 'refresh-cw', () => Promise.all([load(), readAsks()])],
+      ['Refresh', 'refresh-cw', () => Promise.all([load(), readAsks(), readPulse()])],
     ]
-    if (!isWide() && shows('list')) items.unshift(['New ticket', 'plus', () => newTicket()])
-    if (narrowed()) items.push(['Clear filters', 'x', clearFilters])
+    if (!isWide() ? shows('list') : makesProject()) items.unshift(['New ticket', 'plus', () => newTicket()])
+    if (narrowed() && !watching()) items.push(['Clear filters', 'x', clearFilters])
     const n = activeCount(withoutScope(filters()))
     const choice = await iii.ui.actionMenu(menuButton ?? null, {
       actions: items.map(([label, icon]) => ({ label, icon, hint: label === 'Filters' && n ? `${n} on` : undefined })),
@@ -180,18 +205,20 @@ export function RootPage() {
             kind="primary"
             icon="plus"
             enabled={online() && !!meta()}
-            onPress={() => void newTicket()}
+            onPress={() => void tell(() => (makesProject() ? newProject() : newTicket()))}
           >
-            Ticket
+            {makesProject() ? 'Project' : 'Ticket'}
           </Button>
           <IconButton
             testTag="new-ticket"
             visible={!isWide() && !shows('list')}
+            ref={(node) => {
+              makeButton = node
+            }}
             icon="plus"
-            label="New ticket"
+            label={makesProject() ? 'New ticket or project' : 'New ticket'}
             enabled={online() && !!meta()}
-            // A phone shows one lane: the new ticket starts there.
-            onPress={() => void newTicket(columnOnScreen())}
+            onPress={() => void tell(make)}
           />
           <IconButton
             testTag="board-menu"
@@ -200,7 +227,7 @@ export function RootPage() {
             }}
             icon="ellipsis-vertical"
             label="More"
-            active={narrowed()}
+            active={narrowed() && !watching()}
             onPress={() => void more()}
           />
         </Row>
@@ -222,6 +249,22 @@ export function RootPage() {
         </Show>,
         <Show when={shows('board') && narrowed() && meta()}>
           <Narrowed />
+        </Show>,
+        <Show when={watching() && !loadError() ? failed() : null}>
+          {(message: () => string) => (
+            <StatusPanel
+              testTag="pulse-error"
+              variant="alert"
+              headline="Couldn't read the projects"
+              detail={message()}
+              padding={[8, EDGE]}
+              action={
+                <Button testTag="pulse-retry" small enabled={online()} onPress={() => void readPulse()}>
+                  Retry
+                </Button>
+              }
+            />
+          )}
         </Show>,
         <Show when={loadError()}>
           {(message: () => string) => (
@@ -248,70 +291,79 @@ export function RootPage() {
       shortcuts={shows('list') ? KEYS : []}
       onShortcut={(id: string) => listKeys.press(id)}
     >
-      <Show
-        when={meta()}
-        fallback={
-          <Show when={!loadError()}>
-            <Spinner testTag="board-loading" padding={32} />
-          </Show>
-        }
-      >
-        <Choose>
-          <Match when={!meta()?.columns.length}>
-            <EmptyState
-              testTag="no-columns"
-              icon="columns-2"
-              title="No columns configured"
-              description="Add one in the worker's configuration."
-            />
-          </Match>
-          <Match when={!boardRows().length && !readingAll()}>
-            <Nothing
-              title="No ticket yet"
-              words="Write the first one here, or ask an agent to put its work on the board."
-            />
-          </Match>
-          <Match when={!shownRows().length && !readingAll() && gone()}>
-            <EmptyState
-              testTag="project-gone"
-              icon="folder"
-              title="This project is gone"
-              description="Its tickets, if they were kept, are in the other projects."
-              actions={
-                <Button testTag="all-projects" small onPress={() => setFilters({ ...filters(), projects: [] })}>
-                  Show all projects
-                </Button>
-              }
-            />
-          </Match>
-          <Match when={!shownRows().length && !readingAll() && !narrowed()}>
-            <Nothing
-              title={`Nothing in ${projectName()} yet`}
-              words="A ticket belongs to a project from its own page, or from the start."
-            />
-          </Match>
-          <Match when={!shownRows().length && !readingAll()}>
-            <EmptyState
-              testTag="no-match"
-              icon="funnel"
-              title="No ticket is like that"
-              description={`${projectName()} has others.`}
-              actions={
-                <Button testTag="clear" small onPress={clearFilters}>
-                  Clear filters
-                </Button>
-              }
-            />
-          </Match>
-          <Match when={shows('list')}>
-            <ListView />
-          </Match>
-          <Match when={true}>
-            <Board />
-          </Match>
-        </Choose>
+      <Show when={!ready() || !watching()} fallback={<Pulse />}>
+        <Tickets />
       </Show>
     </Page>
+  )
+}
+
+/** The board or the list, or why there is nothing in it. */
+function Tickets() {
+  return (
+    <Show
+      when={meta()}
+      fallback={
+        <Show when={!loadError()}>
+          <Spinner testTag="board-loading" padding={32} />
+        </Show>
+      }
+    >
+      <Choose>
+        <Match when={!meta()?.columns.length}>
+          <EmptyState
+            testTag="no-columns"
+            icon="columns-2"
+            title="No columns configured"
+            description="Add one in the worker's configuration."
+          />
+        </Match>
+        <Match when={!boardRows().length && !readingAll()}>
+          <Nothing
+            title="No ticket yet"
+            words="Write the first one here, or ask an agent to put its work on the board."
+          />
+        </Match>
+        <Match when={!shownRows().length && !readingAll() && gone()}>
+          <EmptyState
+            testTag="project-gone"
+            icon="folder"
+            title="This project is gone"
+            description="Its tickets, if they were kept, are in the other projects."
+            actions={
+              <Button testTag="all-projects" small onPress={() => setFilters({ ...filters(), projects: [] })}>
+                Show all projects
+              </Button>
+            }
+          />
+        </Match>
+        <Match when={!shownRows().length && !readingAll() && !narrowed()}>
+          <Nothing
+            title={`Nothing in ${projectName()} yet`}
+            words="A ticket belongs to a project from its own page, or from the start."
+          />
+        </Match>
+        <Match when={!shownRows().length && !readingAll()}>
+          <EmptyState
+            testTag="no-match"
+            icon="funnel"
+            title="No ticket is like that"
+            description={`${projectName()} has others.`}
+            actions={
+              <Button testTag="clear" small onPress={clearFilters}>
+                Clear filters
+              </Button>
+            }
+          />
+        </Match>
+        <Match when={view() === 'list'}>
+          <ListView />
+        </Match>
+        <Match when={true}>
+          <Board />
+        </Match>
+      </Choose>
+    </Show>
   )
 }
 
@@ -328,11 +380,11 @@ function ProjectButton() {
   const choose = () => void tell(() => chooseProject(anchor ?? null))
   // What the header's buttons leave: they are of a fixed size, the name is not (nor are the person's letters).
   const most = () => (isWide() ? Math.min(360, room() * 0.3) : room() - 190)
-  const long = () => 60 + projectName().length * 12 > most()
+  const long = () => 60 + projectName().length * 10 > most()
   return (
     <Row gap={8} width={long() ? most() : undefined}>
       <Show when={scope()} fallback={<Icon name="layers" size={16} tone="secondary" />}>
-        <Swatch block={squareOf(projectHue(projectOf(scope())?.color))} label="" />
+        <Square hue={projectHue(projectOf(scope())?.color)} />
       </Show>
       <Text
         testTag="project"
@@ -364,9 +416,19 @@ function Search(props: { testTag: string; width?: number; padding?: [number, num
   const [text, setText] = createSignal(filters().q)
   let timer: number | undefined
   onCleanup(() => clearTimeout(timer))
+  /** Where the person was before the words took them to the tickets that have them. */
+  let from: View | null = null
   const say = (q: string) => {
     clearTimeout(timer)
-    if (q !== filters().q) setFilters({ ...filters(), q })
+    if (q === filters().q) return
+    setFilters({ ...filters(), q })
+    if (q && watching()) {
+      from = view()
+      visitView('list')
+    } else if (!q && from && view() === 'list') {
+      visitView(from)
+      from = null
+    }
   }
   // The filters were cleared, or changed on their own page.
   createEffect(

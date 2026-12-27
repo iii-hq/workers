@@ -79,10 +79,10 @@ describe('the header', () => {
     expect(host.find('nothing').props).toMatchObject({ title: 'Nothing in Project 13 yet' })
   })
 
-  it('Board and List are kept, and the rest is behind the menu', async () => {
+  it('the view is kept, and the rest is behind the menu', async () => {
     const started = await start()
     const { host, answers } = started
-    await host.select('views', 1)
+    await host.select('views', 2)
     expect(host.findAll('lanes')).toHaveLength(0)
     expect(host.findAll('list')).toHaveLength(1)
     expect(host.storage.get('view')).toBe('list')

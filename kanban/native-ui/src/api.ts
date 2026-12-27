@@ -6,6 +6,8 @@
  */
 
 import { IiiError, iii, type JsonObject, type Unsubscribe } from '@iii-dev/native-ui'
+import { type Overview, overviewOf } from './overview'
+import { arr, each, num, obj, type Raw, str, strings, strOrNull } from './read'
 
 export interface Column {
   id: string
@@ -198,7 +200,7 @@ export interface Links {
   mentioned_by: Summary[]
 }
 
-/** A `kanban::on-change` delivery (args `ticket: summary`): a card, or `config.updated` alone. */
+/** A `kanban::on-change` delivery (args `ticket: summary`): a card, or an event that names no ticket. */
 export interface ChangeEvent {
   event: string
   at: string
@@ -213,30 +215,13 @@ export interface ChangeEvent {
 
 export const CHANGE_FN = 'kanban::on-change'
 export const CONFIG_EVENT = 'config.updated'
+/** A project, a release or a milestone changed. */
+export const PLAN_EVENT = 'plan.updated'
+/** Somebody began or stopped working on a ticket. */
+export const WORKING_EVENT = 'working.updated'
+const WITHOUT_TICKET: readonly string[] = [CONFIG_EVENT, PLAN_EVENT, WORKING_EVENT]
 
 // ── Reading values ──────────────────────────────────────────────────────────
-
-type Raw = Record<string, unknown>
-
-const obj = (v: unknown): Raw | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Raw) : null)
-const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : fallback)
-const strOrNull = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
-const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
-const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
-const strings = (v: unknown): string[] => arr(v).filter((s): s is string => typeof s === 'string')
-
-/** Entries of `v` read by `read`, the bad ones skipped; a repeated id keeps its last entry, where it last is. */
-function each<T extends { id: string }>(v: unknown, read: (raw: Raw) => T | null): T[] {
-  const byId = new Map<string, T>()
-  for (const entry of arr(v)) {
-    const raw = obj(entry)
-    const item = raw && read(raw)
-    if (!item) continue
-    byId.delete(item.id)
-    byId.set(item.id, item)
-  }
-  return [...byId.values()]
-}
 
 export function summaryOf(raw: Raw): Summary | null {
   const id = raw.id
@@ -522,12 +507,12 @@ export function linksOf(v: unknown): Links {
   return { mentions: summariesOf(raw.mentions), mentioned_by: summariesOf(raw.mentioned_by) }
 }
 
-/** A `kanban::on-change` payload, or null when it is neither a ticket event nor `config.updated`. */
+/** A `kanban::on-change` payload, or null when it is neither a ticket's event nor one that names none. */
 export function changeOf(v: unknown): ChangeEvent | null {
   const raw = obj(v)
   if (!raw || typeof raw.event !== 'string') return null
-  if (raw.event === CONFIG_EVENT)
-    return { event: CONFIG_EVENT, at: str(raw.at), ticket: null, from: null, comment: null, activity: null }
+  if (WITHOUT_TICKET.includes(raw.event))
+    return { event: raw.event, at: str(raw.at), ticket: null, from: null, comment: null, activity: null }
   const ticketRaw = obj(raw.ticket)
   const ticket = ticketRaw && summaryOf(ticketRaw)
   if (!ticket) return null
@@ -582,7 +567,54 @@ async function written(fn: string, payload: JsonObject): Promise<Ticket> {
   return ticket
 }
 
+/** A timezone the worker didn't know: its days are UTC's then. */
+let refusedZone: string | null = null
+const zoned = (): JsonObject => (iii.env.timeZone === refusedZone ? {} : { zone: iii.env.timeZone })
+
+/** An answer whose days are the person's. */
+async function inZone(fn: string, payload: JsonObject): Promise<unknown> {
+  try {
+    return await call(fn, { ...payload, ...zoned() })
+  } catch (err) {
+    if (refusedZone === iii.env.timeZone || !(err instanceof Error) || !/\bzone must be\b/.test(err.message)) throw err
+    refusedZone = iii.env.timeZone
+    return call(fn, payload)
+  }
+}
+
+/** How many agents a project may have at once, by the rules that start them. */
+export interface AgentsChange {
+  from: number
+  to: number
+  rules: { agent: string; from: number; to: number }[]
+}
+
 export const kanban = {
+  /** Every project, or one with its chart; `agents`: as it would be with that many. */
+  overview: async (project: string | null, agents?: number): Promise<Overview> => {
+    const read = overviewOf(
+      await inZone('overview::get', { ...(project ? { project } : {}), ...(agents ? { agents } : {}) }),
+    )
+    if (!read) throw new Error("The kanban worker's answer can't be read")
+    return read
+  },
+  /** Changes how many agents work on a project at once, or (`dry`) says what that would change. */
+  agentsOf: async (project: string, agents: number, dry: boolean): Promise<AgentsChange> => {
+    const raw = obj(await call('project::agents', { project, agents, ...(dry ? { dry_run: true } : {}) }))
+    return {
+      from: num(raw?.from),
+      to: num(raw?.to),
+      rules: arr(raw?.rules)
+        .map(obj)
+        .filter((r): r is Raw => !!r)
+        .map((r) => ({ agent: str(r.agent), from: num(r.from), to: num(r.to) })),
+    }
+  },
+  createProject: async (payload: JsonObject): Promise<Project> => {
+    const [project] = projectsOf([await call('project::create', payload)])
+    if (!project) throw new Error("The kanban worker didn't return the project")
+    return project
+  },
   config: () => call('config::info').then(configOf),
   /** The board, `limit` rows per column (none = every row). */
   board: (limit?: number) => call('board::get', limit ? { limit } : {}).then(readBoard),
