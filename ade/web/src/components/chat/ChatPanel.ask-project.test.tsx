@@ -17,8 +17,8 @@ vi.mock('@/lib/conversations-context', () => ({
 vi.mock('@/hooks/use-container-narrow', () => ({
   useContainerNarrow: () => [() => {}, false],
 }))
-vi.mock('@/hooks/use-media-query', () => ({
-  DESKTOP_POINTER_QUERY: '(hover: hover) and (pointer: fine)',
+vi.mock('@/hooks/use-media-query', async (original) => ({
+  ...(await original<typeof import('@/hooks/use-media-query')>()),
   useMediaQuery: () => false,
 }))
 vi.mock('@/components/sidebar/ConversationSidebar', () => ({

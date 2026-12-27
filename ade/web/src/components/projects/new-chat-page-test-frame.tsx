@@ -1,6 +1,7 @@
 /** The palette around a pane's question, for tests: `App`'s own window state
  *  (`usePaletteWindow`) with a stand-in for the "Add project" page. */
 import { CommandPalette } from '@/components/CommandPalette'
+import { Pressable } from '@/components/ui/Pressable'
 import { useKeybindings } from '@/hooks/use-keybindings'
 import { usePaletteWindow } from '@/hooks/use-palette-window'
 import { useNewChatQuestion } from '@/lib/palette/new-chat-page'
@@ -35,7 +36,7 @@ export function PaletteFrame() {
             ? {
                 label: page.page,
                 onEscape: exit,
-                content: <button type="button" data-page-back onClick={exit} />,
+                content: <Pressable data-page-back onClick={exit} />,
               }
             : null
       }
