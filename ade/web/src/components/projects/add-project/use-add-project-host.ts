@@ -52,6 +52,7 @@ export function useAddProjectHost({
   screenOptions: readonly ScreenOption[]
   openScreen: (screen: TabScreen) => void
   openChat: (id: string) => void
+  /** The Workers page at this one, which can be added there. */
   openWorker: (name: string) => void
   onClose: () => void
   onExit: () => void
@@ -119,11 +120,14 @@ export function useAddProjectHost({
       openWorkerSetup: (worker) => {
         onClose()
         // Where accounts are connected, else the worker's own page, else its
-        // row among the workers.
+        // row among the workers. One that doesn't run has only the last.
+        const signsIn = capabilities.repositorySources.some(
+          (source) => source.worker === worker,
+        )
         const page =
           screenOptions.find(({ label }) => /^connections$/i.test(label)) ??
           screenOptions.find(({ source }) => source === worker)
-        if (page && worker !== 'ide') openScreen(page.value)
+        if (page && signsIn) openScreen(page.value)
         else openWorker(worker)
       },
       captureProjectOpen: () => {

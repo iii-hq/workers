@@ -80,7 +80,17 @@ export const SetupRequired: Story = {
   },
 }
 
-/** An older harness: only a folder that is there. */
+/** No worker for a service: they clone by address all the same. */
+export const NoServiceWorkers: Story = {
+  args: { capabilities: { ...EVERYTHING, repositorySources: [] } },
+}
+
+/** Opened at one source, as the palette's search does. */
+export const AtGitHub: Story = {
+  args: { ...NoServiceWorkers.args, source: 'github' },
+}
+
+/** An older harness: only a folder that is there; the others say why. */
 export const OlderHarness: Story = {
   args: {
     capabilities: {

@@ -6,8 +6,8 @@
  * https://github.com/pingdotgg/t3code), changed for iii.
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
  *
- * iii: a service has a row when there is a worker for it. Added: the folder of a
- * new project, the account's repositories, a repository that is here already and
+ * iii: what the sources are is in `sources.ts`. Added: the folder of a new
+ * project, the account's repositories, a repository that is here already and
  * fetching older versions later.
  */
 import {
@@ -25,27 +25,20 @@ import type {
   RepositoryInfo,
   RepositorySource,
 } from '@/lib/backend/repositories'
-import type { ChatCapabilities } from '@/lib/chat-capabilities'
 import { remoteProjectSourceIcon } from './CommandPaletteAddProject'
 import {
   type AddProjectRemoteSource,
-  type AddProjectRemoteSourceReadinessEntry,
   addProjectRemoteSourceLabel,
-  addProjectRemoteSourcePathHint,
-  sortAddProjectProviderSources,
 } from './operations'
 import {
   type CommandPaletteActionItem,
   type CommandPaletteGroup,
   ITEM_ICON_CLASS,
 } from './palette-logic'
+import type { ProjectSource } from './sources'
 import type { ExistingRepository } from './use-add-project-views'
 import type { RepositoryList } from './use-repository-lists'
 
-/** The worker that does what touches the disk. */
-const IDE_WORKER = 'ide'
-const IDE_HINT = 'Needs the IDE worker, or a newer one.'
-const READY: AddProjectRemoteSourceReadinessEntry = { ready: true, hint: null }
 const OPENS = (
   <ChevronRight
     aria-hidden
@@ -53,134 +46,72 @@ const OPENS = (
   />
 )
 
-function setupRequired(label: string, hint: string, onOpen: () => void) {
+function connectButton(source: ProjectSource, onOpen: () => void) {
+  const label = source.ready ? 'Connect' : 'Setup Required'
   return (
     <Button
       variant="outline"
       size="sm"
       className="ms-auto shrink-0"
-      aria-label={`Setup Required: ${label}`}
-      title={hint}
+      aria-label={`${label}: ${source.title}`}
+      title={source.hint ?? undefined}
       onClick={onOpen}
+      // The list takes every Enter in it for the row that is lit.
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') event.stopPropagation()
+      }}
     >
-      <TriangleAlert aria-hidden className="text-warn" />
-      Setup Required
+      {source.ready ? null : (
+        <TriangleAlert aria-hidden className="text-warn" />
+      )}
+      {label}
     </Button>
   )
 }
 
+function sourceIcon(id: string) {
+  if (id === 'new')
+    return <FolderGit2 aria-hidden className={ITEM_ICON_CLASS} />
+  if (id === 'local')
+    return <FolderPlus aria-hidden className={ITEM_ICON_CLASS} />
+  return remoteProjectSourceIcon(id, ITEM_ICON_CLASS)
+}
+
+/** One row for each source of `listProjectSources`. */
 export function buildAddProjectSourceGroups(input: {
-  capabilities: ChatCapabilities
-  lists: Readonly<Record<string, RepositoryList>>
+  sources: readonly ProjectSource[]
   openWorkerSetup: (worker: string) => void
   startNewProject: () => void
   startAddProjectBrowse: (pendingItemValue: string) => Promise<void>
   startAddProjectClone: (source: AddProjectRemoteSource) => void
 }): CommandPaletteGroup[] {
-  const { capabilities: caps, openWorkerSetup } = input
-  const row = (
-    item: Omit<CommandPaletteActionItem, 'kind'>,
-    readiness: AddProjectRemoteSourceReadinessEntry,
-    worker: string,
-  ): CommandPaletteActionItem =>
-    readiness.ready
-      ? { kind: 'action', ...item }
-      : {
-          kind: 'action',
-          ...item,
-          searchTerms: [...item.searchTerms, 'setup required'],
-          // A row that can't be taken says why.
-          description: readiness.hint ?? item.description,
-          disabled: true,
-          titleTrailingContent: setupRequired(
-            item.title,
-            readiness.hint ?? '',
-            () => openWorkerSetup(worker),
-          ),
-          run: async () => {},
-        }
-
-  const localFolderItemValue = 'action:add-project:local'
-  const sourceItems: CommandPaletteActionItem[] = []
-
-  if (caps.createNewProjects) {
-    sourceItems.push(
-      row(
-        {
-          value: 'action:add-project:new',
-          searchTerms: [
-            'new project',
-            'create',
-            'empty',
-            'repository',
-            'git init',
-          ],
-          title: 'New project',
-          description: 'Start a new Git repository from a name',
-          icon: <FolderGit2 aria-hidden className={ITEM_ICON_CLASS} />,
-          run: async () => input.startNewProject(),
-        },
-        caps.createRepositories ? READY : { ready: false, hint: IDE_HINT },
-        IDE_WORKER,
-      ),
-    )
-  }
-  sourceItems.push({
-    kind: 'action',
-    value: localFolderItemValue,
-    searchTerms: ['local', 'folder', 'directory', 'browse'],
-    title: 'Local folder',
-    description: 'Browse a folder on disk',
-    icon: <FolderPlus aria-hidden className={ITEM_ICON_CLASS} />,
-    run: () => input.startAddProjectBrowse(localFolderItemValue),
+  const items = input.sources.map((source): CommandPaletteActionItem => {
+    const { id, connect } = source
+    const value = `action:add-project:${id}`
+    return {
+      kind: 'action',
+      value,
+      searchTerms: [
+        ...source.searchTerms,
+        ...(source.ready ? [] : ['setup required']),
+        ...(connect === null ? [] : ['connect']),
+      ],
+      title: source.title,
+      description: source.description,
+      icon: sourceIcon(id),
+      disabled: !source.ready,
+      action:
+        connect === null
+          ? undefined
+          : connectButton(source, () => input.openWorkerSetup(connect)),
+      run: async () => {
+        if (id === 'new') input.startNewProject()
+        else if (id === 'local') await input.startAddProjectBrowse(value)
+        else input.startAddProjectClone(id)
+      },
+    }
   })
-
-  if (caps.cloneProjects) {
-    const readinessOf = (source: AddProjectRemoteSource) => {
-      if (!caps.cloneRepositories) return { ready: false, hint: IDE_HINT }
-      return input.lists[source]?.signIn
-        ? {
-            ready: false,
-            hint: `${addProjectRemoteSourceLabel(source)} is not authenticated.`,
-          }
-        : READY
-    }
-    const orderedSources: AddProjectRemoteSource[] = [
-      'url',
-      ...sortAddProjectProviderSources(caps.repositorySources, readinessOf).map(
-        (source) => source.worker,
-      ),
-    ]
-    for (const source of orderedSources) {
-      const label = addProjectRemoteSourceLabel(source)
-      sourceItems.push(
-        row(
-          {
-            value: `action:add-project:${source}`,
-            searchTerms: [
-              'clone',
-              'remote',
-              'repository',
-              'repo',
-              'git',
-              label,
-            ],
-            title: source === 'url' ? 'Git URL' : `${label} repository`,
-            description:
-              source === 'url'
-                ? 'Clone from a remote URL'
-                : `Clone ${label} ${addProjectRemoteSourcePathHint(source)}`,
-            icon: remoteProjectSourceIcon(source, ITEM_ICON_CLASS),
-            run: async () => input.startAddProjectClone(source),
-          },
-          readinessOf(source),
-          caps.cloneRepositories ? source : IDE_WORKER,
-        ),
-      )
-    }
-  }
-
-  return [{ value: 'sources', label: 'Sources', items: sourceItems }]
+  return [{ value: 'sources', label: 'Sources', items }]
 }
 
 export function buildNewProjectGroups(input: {

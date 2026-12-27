@@ -12,3 +12,20 @@ it('keeps the chat a page was opened for when it is asked for again', () => {
   })
   expect(palettePageAfter(forChat, { query: '#' })).toBeNull()
 })
+
+it('begins at a source, and keeps the chat when another is asked for', () => {
+  const page = 'add-project'
+  const atGitHub = palettePageAfter(null, {
+    page,
+    source: 'github',
+    chatId: 'a',
+  })
+  expect(atGitHub).toEqual({ page, source: 'github', chatId: 'a' })
+  expect(palettePageAfter(atGitHub, { page })).toBe(atGitHub)
+  expect(palettePageAfter(atGitHub, { page, source: 'github' })).toBe(atGitHub)
+  expect(palettePageAfter(atGitHub, { page, source: 'url' })).toEqual({
+    page,
+    source: 'url',
+    chatId: 'a',
+  })
+})

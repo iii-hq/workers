@@ -9,11 +9,11 @@
  * | `patchMeta`      | `session::patch-meta`       | read-modify-write through `session::set-meta` |
  * | `folders`        | `harness::folders::list`    | the old `harness::projects::*` folder catalogue |
  * | `projects`       | `harness::projects::create` | no projects UI; the list groups by folder     |
- * | `cloneProjects` | `harness::projects::clone`    | "Add project" has no "Git URL" and no services |
- * | `createNewProjects` | `harness::projects::create-new` | "Add project" has no "New project"      |
+ * | `cloneProjects` | `harness::projects::clone`    | "Git URL" and the services say the harness needs an update |
+ * | `createNewProjects` | `harness::projects::create-new` | "New project" says the same             |
  * | `cloneRepositories` | `shell::repository::clone` | "Git URL" says the IDE worker needs an update |
  * | `createRepositories` | `shell::repository::create` | "New project" says the same               |
- * | `repositorySources` | `<worker>::repo::view`   | "Add project" has no row for that service      |
+ * | `repositorySources` | `<worker>::repo::view`   | GitHub and GitLab clone by address; no row for another service |
  * | `setDescription` | `harness::set-description`  | descriptions by hand; no agent switch         |
  * | `contextItems`   | `harness::context-items`    | the pane parses the loaded transcript         |
  * | `chatSettings`   | `harness::chat-settings::get` | no Session descriptions setting             |
