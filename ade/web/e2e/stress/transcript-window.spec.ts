@@ -121,9 +121,16 @@ const rowState = (page: Page, key: string) =>
       : null
   }, key)
 
-/** Fraction of the viewport covered by rows, the worst frame while `run` goes. */
-const worstCoverage = async (page: Page, run: () => Promise<void>) => {
-  await page.evaluate((row) => {
+/** Fraction of the viewport covered by rows, the worst frame while `run` goes.
+ *  `asShown` looks after the list's own work in each frame, so at what that
+ *  frame is about to show, not at what the last one left. */
+const worstCoverage = async (
+  page: Page,
+  run: () => Promise<void>,
+  asShown = false,
+) => {
+  const probe = { row: ROW, asShown }
+  await page.evaluate(({ row, asShown }) => {
     const list = document.querySelector<HTMLElement>('[data-message-list]')
     if (!list) throw new Error('no list')
     const state = { min: 1, stop: false }
@@ -139,10 +146,15 @@ const worstCoverage = async (page: Page, run: () => Promise<void>) => {
         )
       }
       state.min = Math.min(state.min, covered / box.height)
-      if (!state.stop) requestAnimationFrame(tick)
+      if (!state.stop) next()
     }
-    requestAnimationFrame(tick)
-  }, ROW)
+    // Asked for once the frame is over, the tick comes after the list's own.
+    const next = () =>
+      asShown
+        ? setTimeout(() => requestAnimationFrame(tick))
+        : requestAnimationFrame(tick)
+    next()
+  }, probe)
   await run()
   return page.evaluate(() => {
     const state = (
@@ -298,6 +310,22 @@ test.describe('transcript window', () => {
       await page.evaluate(() => window.__transcript?.append(15))
       await page.waitForTimeout(1200)
     })
+    expect(worst).toBeGreaterThan(0.5)
+    await expectAtTail(page)
+  })
+
+  test('no frame of the glide after a burst is shown without its rows', async ({
+    page,
+  }) => {
+    await open(page, 'turns=60')
+    const worst = await worstCoverage(
+      page,
+      async () => {
+        await page.evaluate(() => window.__transcript?.append(15))
+        await page.waitForTimeout(1200)
+      },
+      true,
+    )
     expect(worst).toBeGreaterThan(0.5)
     await expectAtTail(page)
   })
