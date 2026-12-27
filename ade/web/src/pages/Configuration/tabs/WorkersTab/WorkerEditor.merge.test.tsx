@@ -82,15 +82,15 @@ const press = async (name: string) => {
   await act(async () => target.click())
   await settle()
 }
+// The plain ones are for the engine's hooks: those run inside the `act` of the
+// press that called it, and a second `act` there breaks every later one.
 /** What the page does when the engine reports a change. */
-const readAgain = () =>
-  act(async () => {
-    await queries.invalidateQueries({
-      queryKey: configurationKeys.rawValue('demo'),
-    })
-  })
-const edit = (patch: Record<string, unknown>) =>
-  act(() => form.onChange({ ...(form.value as object), ...patch } as never))
+const readAgainNow = () =>
+  queries.invalidateQueries({ queryKey: configurationKeys.rawValue('demo') })
+const readAgain = () => act(readAgainNow)
+const editNow = (patch: Record<string, unknown>) =>
+  form.onChange({ ...(form.value as object), ...patch } as never)
+const edit = (patch: Record<string, unknown>) => act(() => editNow(patch))
 const notice = () =>
   container.querySelector('[aria-label="Settings changed elsewhere"]')
 
@@ -157,7 +157,8 @@ describe('WorkerEditor when the entry changes while it is open', () => {
     await press('Save changes')
     await press('Use the saved value for limit')
     expect(form.value).toMatchObject({ limit: 9 })
-    expect(notice()).toBeNull()
+    // Nothing is left to save: the bar fades out with the notice in it.
+    await vi.waitFor(() => expect(notice()).toBeNull())
     expect(engine.writes).toEqual([])
   })
 
@@ -176,7 +177,7 @@ describe('WorkerEditor when the entry changes while it is open', () => {
     edit({ limit: 5 })
     engine.beforeRead = async () => {
       engine.value = { ...engine.value, limit: 9 }
-      await readAgain()
+      await readAgainNow()
     }
     await press('Save changes')
     expect(engine.writes).toEqual([])
@@ -243,7 +244,7 @@ describe('WorkerEditor when the entry changes while it is open', () => {
 
   it('does not take its own write for a change from elsewhere', async () => {
     edit({ limit: 5 })
-    engine.beforeWrite = () => edit({ limit: 6 })
+    engine.beforeWrite = () => editNow({ limit: 6 })
     await press('Save changes')
     await readAgain()
     expect(engine.value).toMatchObject({ limit: 5 })
@@ -271,7 +272,7 @@ describe('WorkerEditor when the entry changes while it is open', () => {
 
   it('keeps what is typed while the save runs', async () => {
     edit({ limit: 5 })
-    engine.beforeWrite = () => edit({ mode: 'typed' })
+    engine.beforeWrite = () => editNow({ mode: 'typed' })
     await press('Save changes')
     expect(engine.value).toMatchObject({ limit: 5, mode: 'fast' })
     expect(form.value).toMatchObject({ limit: 5, mode: 'typed' })
