@@ -565,7 +565,20 @@ impl Turn {
             env.insert(variable.to_string(), folder.clone());
         }
         // Once: a second try with another version starts the same files.
-        let checked = Checked::of(&self.entry).await.map_err(Failure::Other)?;
+        let checked = match Checked::of(&self.entry).await {
+            Ok(checked) => checked,
+            Err(why) => {
+                // Settings say so too, as after a probe.
+                let detail = why.clone();
+                self.manager
+                    .record_outcome(&self.origin(), move |c| {
+                        c.status = ProbeStatus::Failed;
+                        c.detail = Some(detail);
+                    })
+                    .await;
+                return Err(Failure::Other(why));
+            }
+        };
         let (process, inbound, opened, folder) = loop {
             let entry = &self.entry;
             // Before the process starts: `cwd` can lead elsewhere later. The

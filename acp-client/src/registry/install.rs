@@ -22,6 +22,7 @@ use super::shelf::ShowRequest;
 use super::unpack;
 use crate::builtin::iii_cli_env;
 use crate::cache::ProbeStatus;
+use crate::checked::Checked;
 use crate::manager::Manager;
 use crate::probe::probe;
 use crate::writer::now_ms;
@@ -507,15 +508,27 @@ impl Manager {
         persons(&req.session_id)?;
         let meant =
             |v: &Option<Version>| v.as_ref().is_some_and(|v| v.fingerprint == req.fingerprint);
+        let damaged = self.damaged(&req.id).await?;
         self.change_installed(&req.id, |versions| {
             if meant(&versions.new) {
-                versions.take_over();
+                versions.take_over(damaged.as_deref());
                 return Ok(());
             }
             // Said twice.
             meant(&versions.now).then_some(()).ok_or(ANOTHER.into())
         })
         .await
+    }
+
+    /// The folder of the version that starts, when its files aren't the ones
+    /// that were installed any more.
+    async fn damaged(&self, id: &str) -> Result<Option<String>, String> {
+        let all = self.installed.all(self.host().as_ref()).await?;
+        let Some(now) = all.get(id).and_then(|versions| versions.now.as_ref()) else {
+            return Ok(None);
+        };
+        let holds = Checked::of(&now.entry(id, &self.agents())).await;
+        Ok(holds.is_err().then(|| now.folder.clone()))
     }
 
     /// Back to this version, the one before, which was started once already.

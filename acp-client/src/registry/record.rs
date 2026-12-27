@@ -56,14 +56,21 @@ impl Versions {
         self.now.iter().chain(&self.before).chain(&self.new)
     }
 
-    /// The person saw the new one: it takes over.
-    pub(super) fn take_over(&mut self) {
+    /// The person saw the new one: it takes over. `damaged` is the folder of
+    /// the one that starts, when it isn't what was installed any more: nothing
+    /// to go back to.
+    pub(super) fn take_over(&mut self, damaged: Option<&str>) {
         let Some(new) = self.new.take() else {
             return;
         };
         let old = self.now.replace(new);
-        // The same version once more is a repair: what it repairs is nothing
-        // to go back to.
+        if old
+            .as_ref()
+            .is_some_and(|old| Some(old.folder.as_str()) == damaged)
+        {
+            return;
+        }
+        // Nor is the same version, installed once more.
         let same = |old: &Version, now: &Version| {
             old.version == now.version
                 && old.program.sha256 == now.program.sha256

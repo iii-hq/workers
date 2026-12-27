@@ -505,6 +505,27 @@ async fn a_repair_keeps_the_version_before() {
     assert_ne!(worker.entry("reg-made-up").await.unwrap().command, damaged);
 }
 
+/// Nor does an update make the damaged one the version to go back to.
+#[tokio::test]
+async fn an_update_of_a_damaged_agent_keeps_the_version_before_it() {
+    let desk = Desk::new();
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    update(&desk, &worker, "2.0.0").await;
+    see(&worker).await;
+    let damaged = worker.entry("reg-made-up").await.unwrap().command;
+    std::fs::set_permissions(&damaged, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(&damaged, "#!/bin/sh\necho made up\n").unwrap();
+    update(&desk, &worker, "3.0.0").await;
+    see(&worker).await;
+    assert_eq!(
+        versions(&worker).await,
+        [some("3.0.0"), some("1.0.0"), None]
+    );
+}
+
 /// A write the state worker took and then could not keep.
 #[tokio::test]
 async fn a_record_that_cannot_be_stored_is_what_it_was_after_a_restart() {
@@ -560,6 +581,33 @@ async fn turn(desk: &Desk, turn: &str) {
         reports.iter().any(ended)
     })
     .await;
+}
+
+/// Where it shows first is a chat, and the settings know it from then on.
+#[tokio::test]
+async fn a_message_to_a_changed_agent_is_seen_in_the_settings_too() {
+    let desk = Desk::new();
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    let described = || async { desk.host.invoke(HARNESS, json!({})).await.unwrap() };
+    assert_eq!(described().await["state"], "ready");
+
+    let program = desk.folders()[0].join("made-up");
+    let open = std::fs::Permissions::from_mode(0o700);
+    std::fs::set_permissions(&program, open).unwrap();
+    std::fs::write(&program, "#!/bin/sh\necho made up\n").unwrap();
+    turn(&desk, "t1").await;
+    let now = described().await;
+    assert_ne!(now["state"], "ready", "{now}");
+    assert!(now.to_string().contains("Install it again"), "{now}");
+
+    // Installed again, it is ready again.
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    assert_eq!(described().await["state"], "ready");
 }
 
 /// An open chat takes the new version, or the one gone back to, with its next
