@@ -400,6 +400,119 @@ describe('a question that arrives while the person types', () => {
     expect(panels()).toHaveLength(1)
   })
 
+  /** A button beside the box, and one under a reply. */
+  const beside = () =>
+    document.querySelector<HTMLElement>(
+      '.composer-shell button:not(:disabled)',
+    ) as HTMLElement
+  const chatElement = () =>
+    document.querySelector('[data-chat-session-id]') as HTMLElement
+  /** The focus leaves the box for `to`, and React draws before it is there. */
+  const goesTo = async (to: HTMLElement) => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', false)
+    field().focus()
+    const nowhere = vi
+      .spyOn(document, 'activeElement', 'get')
+      .mockReturnValue(document.body)
+    field().dispatchEvent(
+      new FocusEvent('focusout', { bubbles: true, relatedTarget: to }),
+    )
+    // No timer runs in here, and React has drawn what it wants to draw.
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    nowhere.mockRestore()
+    if (to.isConnected) to.focus()
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    await settled()
+    await settled()
+  }
+
+  it('takes the caret when they were on the way to a button beside the box', async () => {
+    await show()
+    await strike('t')
+    await arrives(ask())
+    const button = beside()
+    await goesTo(button)
+    expect(panels()).toHaveLength(1)
+    expect(button.isConnected).toBe(false)
+    expect(document.activeElement).toBe(field())
+    // The empty answer box sends nothing.
+    await enter()
+    expect(isOpen('q1')).toBe(true)
+    expect(answer).not.toHaveBeenCalled()
+  })
+
+  it('leaves the focus on a button that stays', async () => {
+    await show()
+    const reply = chatElement().appendChild(document.createElement('footer'))
+    const copy = reply.appendChild(document.createElement('button'))
+    await strike('t')
+    await arrives(ask())
+    await goesTo(copy)
+    expect(panels()).toHaveLength(1)
+    expect(document.activeElement).toBe(copy)
+    reply.remove()
+  })
+
+  it('has the composer in focus when its own box is locked', async () => {
+    await show()
+    await strike('t')
+    await arrives(ask({ questions: [{ ...place, freeText: false }] }))
+    await goesTo(beside())
+    expect(panels()).toHaveLength(1)
+    const shell = document.querySelector('.composer-shell')
+    expect(document.activeElement).toBe(shell)
+    expect(shell?.getAttribute('aria-label')).toBe('Choose an option above')
+    // The message's own box is another one, and called what it always was.
+    settle('q1', { phase: 'closed' })
+    await rings()
+    await settled()
+    expect(panels()).toHaveLength(0)
+    expect(shell?.isConnected).toBe(false)
+    expect(
+      document.querySelector('.composer-shell')?.hasAttribute('aria-label'),
+    ).toBe(false)
+  })
+
+  it('takes no focus from a button that stays when nobody types', async () => {
+    await show()
+    const reply = chatElement().appendChild(document.createElement('footer'))
+    const copy = reply.appendChild(document.createElement('button'))
+    copy.focus()
+    await arrives(ask())
+    expect(panels()).toHaveLength(1)
+    expect(document.activeElement).toBe(copy)
+    reply.remove()
+  })
+
+  it('waits on when the button opens the file dialog', async () => {
+    await show()
+    await strike('t')
+    await arrives(ask())
+    const files = document.querySelector<HTMLElement>(
+      '.composer-shell input[type=file]',
+    ) as HTMLElement
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', false)
+    field().focus()
+    beside().focus()
+    files.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    await settled()
+    expect(panels()).toHaveLength(0)
+  })
+
+  it('goes on waiting when they are back in the box at once', async () => {
+    await show()
+    await strike('t')
+    await arrives(ask())
+    await act(async () => {
+      field().focus()
+      beside().focus()
+      field().focus()
+    })
+    await settled()
+    expect(panels()).toHaveLength(0)
+  })
+
   it('waits for a character still being composed', async () => {
     await show()
     await strike('t')

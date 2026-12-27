@@ -14,6 +14,7 @@ import {
   shownIndex,
   subscribeDrafts,
 } from './answer-drafts'
+import { isAboveBox, isInComposer } from './question-keys'
 import type { ComposerTypingGuard } from './useComposerTypingGuard'
 
 /** The question on screen, and what its answer box starts with. */
@@ -162,8 +163,7 @@ function focusAfter(
   const here =
     before.locked && active === document.body
       ? before.here
-      : active?.closest('[data-chat-session-id]') === chat &&
-        active?.closest('footer') != null
+      : isInComposer(active, chat) || isAboveBox(active, chat)
   if (done && touch) return { here, focus: false }
   const onOptions = !done && active?.closest('[data-question-panel]') != null
   return { here, focus: here && !onOptions }

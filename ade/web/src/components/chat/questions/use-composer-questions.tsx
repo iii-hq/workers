@@ -94,9 +94,11 @@ const TOO_MANY_PICTURES =
 const filesStamp = (files: readonly Attachment[] = []) =>
   files.map((file) => file.id).join()
 
+const CHOOSE = 'Choose an option above'
+
 function placeholderFor(question: AskQuestion, sending: boolean): string {
   if (sending) return 'Submitting…'
-  if (!question.freeText) return 'Choose an option above'
+  if (!question.freeText) return CHOOSE
   if (question.options.length === 0) return 'Type your answer'
   return 'Type your own answer, or leave this blank to use the selected option'
 }
@@ -340,6 +342,22 @@ export function useComposerQuestions(
       messageFilesChanged({ shown, generation }, attachments, change),
     [messageFilesChanged, shown, generation],
   )
+
+  // The box of a question without words of one's own takes no caret. The
+  // composer around it has the focus then: no key answers from there, and the
+  // options are one step back.
+  useLayoutEffect(() => {
+    if (!shown.focus || !shown.locked || shown.sending) return
+    if (document.activeElement !== document.body) return
+    const shell = chatRef.current?.querySelector<HTMLElement>(
+      'footer .composer-shell',
+    )
+    if (!shell) return
+    shell.tabIndex = -1
+    shell.setAttribute('role', 'group')
+    shell.setAttribute('aria-label', CHOOSE)
+    shell.focus({ preventScroll: true })
+  }, [shown, chatRef])
 
   const takes = useCallback(
     (id: string) => offered && known.split('\n').includes(id),

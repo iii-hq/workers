@@ -50,6 +50,25 @@ export function isAnswerBox(
   )
 }
 
+/** Whether `target` is in what a question replaces: the box of `chat` and its
+ *  buttons, not what stands around it or under a reply. */
+export function isInComposer(
+  target: EventTarget | null,
+  chat: Element | null,
+): boolean {
+  const shell = elementOf(target)?.closest('.composer-shell')
+  return Boolean(chat && shell?.closest(CHAT) === chat)
+}
+
+/** Whether `target` is in the question or the notice above the box of `chat`. */
+export function isAboveBox(
+  target: EventTarget | null,
+  chat: Element | null,
+): boolean {
+  const banner = elementOf(target)?.closest('[data-slot="composer-banner"]')
+  return Boolean(chat && banner?.closest(CHAT) === chat)
+}
+
 /** Whether `target` is in the question that `chat` shows. */
 function isInQuestion(target: Element, chat: Element): boolean {
   return target.closest(PANEL)?.closest(CHAT) === chat

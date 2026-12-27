@@ -20,7 +20,7 @@ import {
   updateComposerTypingGuard,
 } from './composerTypingGuard'
 import { createPageClock } from './page-clock'
-import { isAnswerBox, isFileInputOf } from './question-keys'
+import { isAnswerBox, isFileInputOf, isInComposer } from './question-keys'
 
 const EVENTS = [
   'focusin',
@@ -102,7 +102,19 @@ export function useComposerTypingGuard(
     if (event.type === 'focusin') return dispatch({ type: 'focus' })
     if (event.type === 'focusout') {
       composing.current = false
-      if (!choosingFile.current) dispatch({ type: 'blur' })
+      if (choosingFile.current) return
+      const { relatedTarget } = event as FocusEvent
+      if (!isInComposer(relatedTarget, chatRef.current)) {
+        return dispatch({ type: 'blur' })
+      }
+      // On the way to a button of the composer the focus is nowhere yet. A
+      // question let through now would replace the box and that button, and
+      // leave the focus on the page.
+      setTimeout(() => {
+        if (choosingFile.current) return
+        if (isAnswerBox(document.activeElement, chatRef.current)) return
+        dispatch({ type: 'blur' })
+      })
       return
     }
     choosingFile.current = false
