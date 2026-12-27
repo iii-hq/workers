@@ -414,13 +414,7 @@ impl Turn {
         }
         let parked = lock(&conv.live).take();
         *slot = parked.and_then(|parked| parked.take(conv));
-        let asks = match Habits::asks_by_rules(&self.entry) {
-            true => {
-                let chat = self.manager.deciding_mode(&self.req.session_id).await;
-                self.asks_by_rules(chat)
-            }
-            false => false,
-        };
+        let asks = self.asks_from_start().await;
         self.reuse(slot, &cwd, asks).await;
         let started = slot.is_none();
         let live = match slot {
@@ -484,6 +478,14 @@ impl Turn {
         let model = live.values.model().and_then(|m| m.current);
         self.writer.set_model(model.as_deref().unwrap_or_default());
         live.set_model(model.as_deref().unwrap_or_default());
+        // A start takes a while, and the chat's mode can have changed in it.
+        if !live.asks_by_rules && self.asks_from_start().await {
+            self.stop_live(slot).await;
+            return Err(Failure::Other(format!(
+                "This chat's permission mode changed while {0} was starting, so it didn't get the message. Send it again: {0} then starts in a way that fits the chat.",
+                self.entry.name
+            )));
+        }
         self.prompt(slot, events).await
     }
 
@@ -2637,6 +2639,15 @@ impl Turn {
         let data = json!({"reason": "permission_declined", "message": message, "tone": "warn"});
         let writes = self.mapper.notice(&format!("declined_{n}"), data);
         self.writer.apply(writes).await;
+    }
+
+    /// Whether an agent that asks by its rules is to start with ones that do.
+    async fn asks_from_start(&self) -> bool {
+        if !Habits::asks_by_rules(&self.entry) {
+            return false;
+        }
+        let chat = self.manager.deciding_mode(&self.req.session_id).await;
+        self.asks_by_rules(chat)
     }
 
     /// Whether the agent's process is to have rules that ask: in a chat on
