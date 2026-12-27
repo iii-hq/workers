@@ -234,7 +234,7 @@ Light and dark themes via `data-theme` + CSS custom properties. Persisted to `lo
 | `ade::workspace::close` | `{ screen, session_id? }` | `{ tab_ids }` |
 | `ade::workspace::get` (internal) | `{}` | `{ value, path }` — the raw layout document and the file it lives in |
 | `ade::workspace::set` (internal) | `{ value, expected_revision? }` | `{ ok }` — replaces the document wholesale (the SPA's read-modify-write path). Every write stamps the document's `revision`; with `expected_revision` older than the stored one, nothing is written and the call fails `WORKSPACE_CONFLICT` |
-| `ade::themes::list` | `{ id? }` | `{ themes: [{ id, name, made_by, can_change, light, dark }], color_names, theme? }` |
+| `ade::themes::list` | `{ id? }` | `{ themes: [{ id, name, made_by, can_change, light, dark }], color_names, theme? }` — with `id`, `theme` has its colours in the form `set` takes |
 | `ade::themes::set` | `{ id?, name?, light?, dark?, session_id? }` | `{ id, shown, adjusted, note }` |
 | `ade::themes::read` (internal) | `{}` | `{ themes, change? }` — the added themes with their colours, and the one an agent wants to show right now |
 | `ade::themes::save` (internal) | `{ theme }` | `{ ok }` — a person's save |

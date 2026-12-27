@@ -67,6 +67,18 @@ pub struct Listed {
     pub dark: bool,
 }
 
+/// A theme's colours in the form `set` takes, so that a change can start from
+/// them.
+#[derive(Debug, PartialEq, Serialize, JsonSchema)]
+pub struct ThemeColors {
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub light: Option<Colors>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dark: Option<Colors>,
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ListOutput {
     pub themes: Vec<Listed>,
@@ -75,14 +87,14 @@ pub struct ListOutput {
     /// The colours of the theme asked for with `id`; iii's own themes keep
     /// theirs in the console.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub theme: Option<Theme>,
+    pub theme: Option<ThemeColors>,
 }
 
-async fn list(store: &ThemeStore, input: ListInput) -> Result<ListOutput, Refused> {
+/// What `ade::themes::list` answers when these themes were added.
+pub fn listing(themes: &[Theme], input: ListInput) -> Result<ListOutput, Refused> {
     no_others(&input.others, "`id`")?;
-    let themes = store.load().await?;
     if let Some(id) = &input.id {
-        is_there(&themes, id)?;
+        is_there(themes, id)?;
     }
     let own = BUILT_IN.iter().map(|id| Listed {
         id: id.to_string(),
@@ -105,7 +117,13 @@ async fn list(store: &ThemeStore, input: ListInput) -> Result<ListOutput, Refuse
         color_names: ROLES.to_vec(),
         theme: input
             .id
-            .and_then(|id| themes.iter().find(|theme| theme.id == id).cloned()),
+            .and_then(|id| themes.iter().find(|theme| theme.id == id))
+            .map(|theme| ThemeColors {
+                id: theme.id.clone(),
+                name: theme.name.clone(),
+                light: theme.light.as_ref().map(|side| side.colors.clone()),
+                dark: theme.dark.as_ref().map(|side| side.colors.clone()),
+            }),
     })
 }
 
@@ -347,7 +365,10 @@ pub fn register(iii: &Arc<IIIClient>, place: Arc<WorkspaceStore>) {
         "ade::themes::list",
         RegisterFunction::new_async(move |input: ListInput| {
             let store = themes.clone();
-            async move { list(&store, input).await.map_err(remote) }
+            async move {
+                let themes = store.load().await.map_err(remote)?;
+                listing(&themes, input).map_err(remote)
+            }
         })
         .description(
             "The console's colour themes with their ids, who made each and whether you can change \
@@ -493,6 +514,10 @@ mod tests {
     impl Bench {
         async fn set(&self, input: AgentSetInput) -> Result<AgentSetOutput, Refused> {
             set(&self.store, &self.showing, input, None, true).await
+        }
+
+        async fn list(&self, input: ListInput) -> Result<ListOutput, Refused> {
+            listing(&self.store.load().await?, input)
         }
     }
 
@@ -678,7 +703,7 @@ mod tests {
         }
         assert_eq!(bench.store.load().await.unwrap().len(), 1);
         let wrong = serde_json::from_value(json!({ "theme": made.id })).unwrap();
-        assert!(list(&bench.store, wrong).await.is_err());
+        assert!(bench.list(wrong).await.is_err());
         // The contract names the fields alone.
         let schema = json!(schemars::schema_for!(AgentSetInput));
         let fields: Vec<_> = schema["properties"].as_object().unwrap().keys().collect();
@@ -694,16 +719,22 @@ mod tests {
             id: Some(made.id.clone()),
             ..ListInput::default()
         };
-        let all = list(&bench.store, input).await.unwrap();
+        let all = bench.list(input).await.unwrap();
         assert_eq!(all.themes.len(), BUILT_IN.len() + 1);
         let last = all.themes.last().unwrap();
         assert_eq!((last.made_by, last.can_change), ("agent", true));
-        assert_eq!(all.theme, Some(kept.clone()));
+        // The colours go back into `set` as they come.
+        let theme = json!(all.theme);
+        let again = json!({ "id": theme["id"], "dark": theme["dark"] });
+        let again = serde_json::from_value(again).unwrap();
+        assert_eq!(bench.set(again).await.unwrap().id, made.id);
+        assert_eq!(bench.store.load().await.unwrap(), [kept.clone()]);
+        assert_eq!(theme["dark"], json!({ "background": "#102018" }));
         assert_eq!(all.color_names, ROLES);
 
         kept.by_agent = false;
         bench.store.save(kept).await.unwrap();
-        let all = list(&bench.store, ListInput::default()).await.unwrap();
+        let all = bench.list(ListInput::default()).await.unwrap();
         let last = all.themes.last().unwrap();
         assert_eq!((last.made_by, last.can_change), ("person", false));
         assert_eq!(all.theme, None);
@@ -713,10 +744,10 @@ mod tests {
             id: Some(id.into()),
             ..ListInput::default()
         };
-        let own = list(&bench.store, of(BUILT_IN[0])).await.unwrap();
+        let own = bench.list(of(BUILT_IN[0])).await.unwrap();
         assert_eq!(own.theme, None);
         assert!(matches!(
-            list(&bench.store, of("gone")).await,
+            bench.list(of("gone")).await,
             Err(Refused::Invalid(_))
         ));
     }
