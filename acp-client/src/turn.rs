@@ -742,6 +742,7 @@ impl Turn {
                     subagents,
                     between,
                     named: Named::default(),
+                    asked: Default::default(),
                 }))
             }
             Err(_) if process.rpc.is_closed() => Err(self.exited(process).await),
@@ -2281,10 +2282,15 @@ impl Turn {
                     .map(Value::take)
                     .unwrap_or_default(),
             ),
-            Inbound::Request { id, method, params } => {
+            Inbound::Request {
+                id,
+                method,
+                mut params,
+            } => {
                 match method == elicitation::METHOD {
                     true => self.question(&live.process.rpc, id, params).await,
                     false => {
+                        live.asked.complete(&mut params);
                         let (rpc, folder) = (&live.process.rpc, live.folder.as_ref());
                         self.permission(rpc, folder, &mut live.named, id, params)
                             .await
@@ -2311,6 +2317,7 @@ impl Turn {
             | Inbound::ReplayComplete { .. } => return None,
         };
         live.named.note(session.as_deref(), &update);
+        live.asked.note(session.as_deref(), &update);
         let turn = Some(self.req.turn_id.as_str());
         if session.as_deref() != Some(live.acp_session_id.as_str()) {
             live.subagents
