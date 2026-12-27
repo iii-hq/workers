@@ -419,7 +419,7 @@ pub struct Sess {
     pub slow_said: bool,
     /// The model Claude Code went on with by itself since its start
     /// (`moved_model.rs`).
-    pub moved_to: Option<String>,
+    pub went: Option<crate::cli::moved_model::Went>,
     /// Messages sent into the running turn that Claude Code has not shown
     /// in its transcript yet, oldest first.
     pub steers: Vec<Steer>,
@@ -644,7 +644,7 @@ impl Sess {
             launching: Default::default(),
             retrying: Default::default(),
             slow_said: false,
-            moved_to: None,
+            went: None,
             steers: Vec::new(),
             typing: Chain::new(),
             naming: Chain::new(),
@@ -795,6 +795,9 @@ pub struct SavedSession {
     pub calls: Vec<(String, String)>,
     #[serde(default)]
     pub launch: Option<Launch>,
+    /// [`Sess::went`]: Claude Code goes on while the worker restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub went: Option<crate::cli::moved_model::Went>,
     /// [`Sess::picks`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picks: Option<Value>,

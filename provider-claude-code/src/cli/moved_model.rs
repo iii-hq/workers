@@ -7,11 +7,15 @@
 //! conversation's stored `model`, so without this it names a model that no
 //! longer answers.
 
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cli::catalog::model_id;
 use crate::cli::in_use::PATCH_META_FN;
 use crate::cli::models;
+use crate::cli::sess::Want;
 use crate::cli::worker::Worker;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +35,19 @@ pub struct Moved {
     from: String,
     to: String,
     why: Why,
+}
+
+/// The models of a move that holds for the session: it runs on `to` until
+/// Claude Code starts again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Went {
+    pub from: String,
+    pub to: String,
+}
+
+/// The model of a catalog key: `claude-code::claude-opus-5-6`, or a plain id.
+fn model_of(key: &str) -> Option<String> {
+    model_id(key.rsplit("::").next().unwrap_or(key))
 }
 
 /// What a `system` line of the transcript says of a move, if it is one.
@@ -72,33 +89,66 @@ impl Moved {
 
     /// The conversation's `model` after the move, if it still names the old one.
     fn follow(&self, stored: &str) -> Option<String> {
-        let at = stored.rfind("::").map_or(0, |at| at + 2);
-        let (provider, model) = stored.split_at(at);
-        let same = model_id(model).as_deref() == Some(self.from.as_str());
+        let provider = &stored[..stored.rfind("::").map_or(0, |at| at + 2)];
+        let same = model_of(stored).as_deref() == Some(self.from.as_str());
         same.then(|| format!("{provider}{}", self.to))
     }
 }
 
 impl Worker {
-    /// Says a move in the Chat, and has the conversation's model follow it. A
-    /// model the person picked meanwhile stays.
-    pub(crate) async fn model_moved(&self, id: &str, moved: &Moved) {
-        let once = moved.why == (Why::Refused { once: true });
-        if !once {
-            self.with(id, |s| s.moved_to = Some(moved.to.clone()));
-        }
-        let stored = match self
+    /// The conversation's stored `model`, as its picker shows it.
+    async fn picked_model(&self, id: &str) -> Option<String> {
+        let stored = self
             .call("session::get", json!({ "session_id": id }), 10_000)
-            .await
-        {
-            Ok(stored) => stored,
+            .await;
+        match stored {
+            Ok(stored) => stored["meta"]["metadata"]["model"]
+                .as_str()
+                .map(str::to_string),
             Err(error) => {
                 tracing::debug!(%error, session = %id, "reading the conversation's model failed");
-                Value::Null
+                None
             }
+        }
+    }
+
+    /// `want` on the model Claude Code moved to, where it names the one from
+    /// before: a message that was sent, or queued, before the move. Once the
+    /// person picks that one again the conversation names it, and it stays.
+    pub(crate) async fn want_after_move(&self, id: &str, want: &Want) -> Want {
+        let mut want = want.clone();
+        let went = self.with(id, |s| {
+            let launched = s.launch.as_ref().and_then(|l| l.model.clone());
+            Some((s.went.clone()?, launched))
+        });
+        let (Some((went, launched)), Some(model)) = (went.flatten(), want.model.clone()) else {
+            return want;
         };
-        let model = stored["meta"]["metadata"]["model"].as_str();
-        let next = model.and_then(|model| moved.follow(model));
+        let before =
+            model_id(&model).as_ref() == Some(&went.from) || Some(&model) == launched.as_ref();
+        if before
+            && model != went.to
+            && self.picked_model(id).await.as_deref().and_then(model_of) == Some(went.to.clone())
+        {
+            want.model = Some(went.to);
+        }
+        want
+    }
+
+    /// Says a move in the Chat, and has the conversation's model follow it. A
+    /// model the person picked meanwhile stays.
+    pub(crate) async fn model_moved(self: &Arc<Self>, id: &str, moved: &Moved) {
+        let once = moved.why == (Why::Refused { once: true });
+        if !once {
+            let went = Went {
+                from: moved.from.clone(),
+                to: moved.to.clone(),
+            };
+            self.with(id, |s| s.went = Some(went));
+            self.save_state();
+        }
+        let model = self.picked_model(id).await;
+        let next = model.as_deref().and_then(|model| moved.follow(model));
         // Claude Code says a restriction at every start with that model.
         if moved.why == Why::Restricted && model.is_some() && next.is_none() {
             return;
