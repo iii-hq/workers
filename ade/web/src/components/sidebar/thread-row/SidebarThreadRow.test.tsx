@@ -112,7 +112,7 @@ describe('what stands on a card', () => {
     drawn('pullRequest', 'spacer', 'title')
     expect(box()?.contains(title())).toBe(false)
     expect(box()?.parentElement).toBe(title()?.parentElement)
-    expect(box()?.getAttribute('style')).toBe('flex-grow: 1;')
+    expect(box()?.getAttribute('style')).toBe('--spacers: 1;')
     drawn('title', 'pullRequest')
     expect(box()?.contains(title())).toBe(true)
     // The time says nothing beside a status, and leaves no gap either.

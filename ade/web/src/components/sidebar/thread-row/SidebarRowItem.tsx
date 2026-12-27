@@ -8,7 +8,7 @@
  * requests and issues come in ready-made. No branch.
  */
 import { Bot, Monitor } from '@iii-workers/icons'
-import { Fragment, type ReactNode } from 'react'
+import { type CSSProperties, Fragment, type ReactNode } from 'react'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import {
   Tooltip,
@@ -219,10 +219,14 @@ export function SidebarRowItems({
     <>
       <div
         className={cn(
-          'flex h-5 min-w-0 items-center gap-1.5 overflow-x-clip',
+          'flex h-5 min-w-0 grow-(--spacers) items-center gap-1.5 overflow-x-clip',
           LINE_END_ROOM,
         )}
-        style={{ flexGrow: before.filter(({ id }) => id === 'spacer').length }}
+        style={
+          {
+            '--spacers': before.filter(({ id }) => id === 'spacer').length,
+          } as CSSProperties
+        }
       >
         {draw(before)}
       </div>
