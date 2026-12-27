@@ -33,9 +33,11 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::archive::Overdue;
 use super::{Binding, BindingStore};
 use crate::deps::Deps;
 use crate::subscriptions::fired;
@@ -56,12 +58,20 @@ const RETIRE_ROUNDS: usize = 8;
 /// unarchived conversation, and at the end of the time in which an archive can
 /// be undone. After a pass that could not read or write all it needed, one more
 /// runs by itself, after a wait that grows ([`super::archive::try_again`]).
-/// Otherwise never on a clock: the deadlines themselves are the binding timers
+/// That one also runs as soon as functions are registered: a worker that comes
+/// back does so some time after it connects. Otherwise never on a clock: the deadlines themselves are the binding timers
 /// each pass sets (again).
 pub async fn run(deps: Arc<Deps>) {
+    let mut functions = crate::discovery::subscribe_changes();
     sweep(&deps).await;
     loop {
-        deps.kicks.bindings.notified().await;
+        tokio::select! {
+            () = deps.kicks.bindings.notified() => {}
+            // Functions come and go with every console: no pass for these.
+            _ = functions.changed() => if !super::archive::is_retry_set(&deps) {
+                continue;
+            },
+        }
         sweep(&deps).await;
     }
 }
@@ -175,8 +185,14 @@ async fn retire_due_attempt(deps: &Deps, binding_id: &str, due: i64, attempt: u3
             }
             return false;
         }
-        if super::archive::outlasts_deadline(deps, &binding).await {
-            return false;
+        match super::archive::overdue(deps, &binding).await {
+            Overdue::Free => {}
+            Overdue::Kept => return false,
+            Overdue::Unknown => {
+                let wait = super::archive::look_again_in(attempt);
+                recheck_in(deps, binding_id, due, wait, attempt);
+                return false;
+            }
         }
         if retire_spent(deps, &store, &binding).await {
             return true;
@@ -222,13 +238,18 @@ fn recheck_later(deps: &Deps, binding_id: &str, due: i64, attempt: u32) -> bool 
     if attempt >= RETRY_ATTEMPTS {
         return false;
     }
+    let wait = Duration::from_millis((RETRY_BASE_MS << attempt) as u64);
+    recheck_in(deps, binding_id, due, wait, attempt);
+    true
+}
+
+fn recheck_in(deps: &Deps, binding_id: &str, due: i64, wait: Duration, attempt: u32) {
     let worker = deps.clone();
     let id = binding_id.to_string();
-    let at = AgentMessage::now_ms() + (RETRY_BASE_MS << attempt);
+    let at = AgentMessage::now_ms() + wait.as_millis() as i64;
     deps.expiry_timers.arm(binding_id, at, async move {
         retire_due_attempt(&worker, &id, due, attempt + 1).await;
     });
-    true
 }
 
 /// Retire one spent binding: compare-and-delete FIRST (only while the record

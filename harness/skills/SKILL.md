@@ -403,9 +403,6 @@ deadline with no notice. For a fan-out, observe each
 child key, each with a deadline, and read each result with `state::get` once
 notified. An observer that notifies you is once by default, a call observer is standing; bound standing
 observers with `lifecycle` and remove them with `harness::unobserve { id }`.
-`session::archive` on the conversation pauses every observer that notifies you after 60
-seconds, and unarchiving brings them back; a message says which. Observers with a `target`
-go on.
 Nothing throttles an observer, and a cycle routed through a state write
 re-enters at depth 0 and every lap is a paid turn: design reactions acyclically.
 See `architecture/reactive-observers.md` for the full payload.

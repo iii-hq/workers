@@ -11,6 +11,7 @@ mod back;
 mod held;
 mod pause;
 mod undo;
+mod unreadable;
 
 fn observer(id: &str, owner: &str) -> Binding {
     Binding {

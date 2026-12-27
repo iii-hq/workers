@@ -2988,8 +2988,15 @@ it, its sub-agents and its side chats, also when the harness was down at that
 moment: nothing they observe starts another turn there. For 60 seconds the archive
 can be undone without a loss: deliveries and deadlines wait, and
 `session::unarchive` lets them through at once, in order and before anything newer.
-Up to 100 events wait per observer; past that the newest are dropped, logged once,
-and a harness restart in between loses them.
+Up to 100 events wait per observer; past that the newest are dropped and the
+conversation is told how many. A harness restart in between loses them.
+
+The same holds while nobody can say whether a conversation is archived, because it or
+a parent cannot be read, as when session-manager restarts: what would start a turn
+there waits until it is known, however long that takes. The harness logs each failed
+look, looks again as soon as a worker connects or registers its functions, and at least
+every five minutes. `harness::observe` is refused then. An observer with a `target` does
+not wait: it can lose what comes meanwhile.
 
 After the 60 seconds the engine's observers are disposed, so a source nobody else
 observes can stop. Their records stay: `harness::observers::list` shows them with

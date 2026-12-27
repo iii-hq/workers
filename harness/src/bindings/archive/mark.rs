@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use serde_json::{Map, Value};
 
 use crate::deps::Deps;
+use crate::error::HarnessError;
 use crate::types::message::AgentMessage;
 
 /// The root metadata key `session::archive` writes (epoch ms).
@@ -24,7 +25,8 @@ pub(super) enum Mark {
     Active,
     /// It or an ancestor has this `archived_at`.
     ArchivedAt(i64),
-    /// It or an ancestor could not be read. Never taken for archived.
+    /// It or an ancestor could not be read. Taken neither for archived nor for
+    /// active: what would start a turn waits ([`super::held`]).
     Unreadable,
 }
 
@@ -55,6 +57,8 @@ pub(super) struct Marks {
     known: HashMap<String, Mark>,
     /// Reads that failed in a row.
     failed: u32,
+    /// The last of them: which session, and why.
+    unread: String,
 }
 
 impl Marks {
@@ -81,6 +85,8 @@ impl Marks {
                 Ok(metadata) => metadata.unwrap_or_default(),
                 Err(error) => {
                     self.failed += 1;
+                    let id = path.last().map_or(session_id, String::as_str);
+                    self.unread = format!("session {id} could not be read: {error}");
                     tracing::warn!(session_id, %error, "could not read whether a conversation is archived");
                     break Mark::Unreadable;
                 }
@@ -107,15 +113,33 @@ pub(super) async fn mark_of(deps: &Deps, session_id: &str) -> Mark {
     Marks::default().of(deps, session_id).await
 }
 
-/// Whether `session_id` counts as archived, undoable or not. `false` when that
-/// cannot be read: one turn too many shows, a lost notification does not.
-pub async fn is_archived(deps: &Deps, session_id: &str) -> bool {
-    mark_of(deps, session_id).await.is_archived()
+/// [`mark_of`], with an error for [`Mark::Unreadable`] that names the session
+/// that could not be read: `session_id`, or a parent.
+pub(super) async fn read_mark(deps: &Deps, session_id: &str) -> Result<Mark, HarnessError> {
+    let mut marks = Marks::default();
+    match marks.of(deps, session_id).await {
+        Mark::Unreadable => Err(HarnessError::Dependency(format!(
+            "conversation {session_id} cannot be read right now ({})",
+            marks.unread
+        ))),
+        mark => Ok(mark),
+    }
+}
+
+/// Whether `session_id` counts as archived, undoable or not.
+pub async fn read_archived(deps: &Deps, session_id: &str) -> Result<bool, HarnessError> {
+    Ok(read_mark(deps, session_id).await?.is_archived())
 }
 
 /// Whether `session_id` counts as archived and the undo time is over.
-pub async fn is_final(deps: &Deps, session_id: &str) -> bool {
-    mark_of(deps, session_id).await.is_final()
+pub async fn read_final(deps: &Deps, session_id: &str) -> Result<bool, HarnessError> {
+    Ok(read_mark(deps, session_id).await?.is_final())
+}
+
+/// [`read_archived`], `false` when that cannot be read. For a notice about
+/// something that is over already: nothing comes back to it later.
+pub async fn is_archived(deps: &Deps, session_id: &str) -> bool {
+    mark_of(deps, session_id).await.is_archived()
 }
 
 /// The numeric mark, read as session-manager reads it.

@@ -1129,7 +1129,16 @@ async fn handle(
     validate_lifecycle(req.lifecycle.as_ref())?;
     validate_event_action(req.action.as_deref())?;
     // The archive would pause it ([`crate::bindings::archive`]): say so instead.
-    if req.target.is_none() && crate::bindings::archive::is_archived(deps, session_id).await {
+    let archived = req.target.is_none()
+        && crate::bindings::archive::read_archived(deps, session_id)
+            .await
+            .map_err(|error| match error {
+                HarnessError::Dependency(why) => HarnessError::Dependency(format!(
+                    "{why}, so no observer was created: try again in a moment"
+                )),
+                error => error,
+            })?;
+    if archived {
         return Err(HarnessError::InvalidRequest(
             "this conversation is archived, so no observer can notify it: unarchive it first, or \
              name a `target` function to call instead"

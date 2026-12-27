@@ -58,6 +58,10 @@
   without a `target` is refused while the conversation is archived. Observers with a `target`
   go on. The Archive entry in the ADE's sidebar does none of this: it files the chat in that
   browser only.
+- **What notifies a conversation waits while session-manager is away.** Nobody can say then
+  whether the conversation is archived, so deliveries, child reports and deadlines wait, up to
+  100 events for each observer, and arrive late and in order. Before, they were tried once and
+  could be lost. An observer with a `target` can still lose what comes meanwhile.
 - Observer terminology: "wake" / "arm" is now observe / observer / observing / notify in every
   model-facing text, notice, error and doc. `harness::status` answers `observing` (was
   `expects_wake`) and, verbose, `observers` (was `armed_wakes`); both old keys still go out with

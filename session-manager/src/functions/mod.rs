@@ -195,7 +195,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         iii,
         state,
         archive::FUNCTION_ID,
-        "Archive a root conversation: set metadata.archived_at (now, or `at` for an import: epoch ms, at most now) under the session's write lock without bumping updated_at. Only session::archive and session::unarchive write archived_at. Its sub-agents and side chats count as archived with it. Already archived: changed false, the first archived_at kept, no event. The harness pauses the observers that notify the conversation after 60 seconds, and session::unarchive brings them back, however late. Calls session::on-meta-updated.",
+        "Archive a root conversation: set metadata.archived_at (now, or `at` for an import: epoch ms, at most now) under the session's write lock without bumping updated_at. Only session::archive and session::unarchive write archived_at. Its sub-agents and side chats count as archived with it. Already archived: changed false, the first archived_at kept, no event. The harness pauses the observers that notify the conversation after 60 seconds, and session::unarchive brings them back, however late; an observer with a `target` goes on. Calls session::on-meta-updated.",
         false,
         |d, r| async move { archive::handle(&d, r).await },
     );

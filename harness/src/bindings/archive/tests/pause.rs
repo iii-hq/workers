@@ -197,7 +197,7 @@ async fn an_exchange_that_waits_on_a_paused_observer_ends_and_the_observer_stays
 }
 
 // Prevents: a session store that is briefly away costing a conversation its
-// observers, or starting them in an archived one.
+// observers, starting them in an archived one, or starting a turn on a guess.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unreadable_session_changes_nothing() {
     let stack = stack(true).await;
@@ -206,8 +206,8 @@ async fn an_unreadable_session_changes_nothing() {
     store(&stack, &paused);
     stack.data.lock().unwrap().fail_session_get = true;
 
-    let stopped = stops_delivery(&stack.deps, &active, &json!({ "tick": 1 }), None).await;
-    assert_eq!(stopped, None);
+    let stopped = stops_delivery(&stack.deps, &active, &json!({ "tick": 1 }), None, true).await;
+    assert_eq!(stopped.unwrap().gate.as_deref(), Some("unreadable"));
     let all = vec![active.clone(), paused.clone()];
     assert_eq!(settle(&stack.deps, all).await, vec![active.clone()]);
     assert_eq!(read(&stack, "sub_1").await, active);

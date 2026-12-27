@@ -13,13 +13,13 @@ use crate::state::QUEUE_SCOPE;
 /// the unarchive brought and not the end of the time.
 const LEFT_MS: i64 = 50_000;
 
-async fn tick(stack: &Stack, n: usize) -> DeliverResult {
+pub(super) async fn tick(stack: &Stack, n: usize) -> DeliverResult {
     deliver_event(stack, "sub_1", json!({ "tick": n })).await
 }
 
 /// What `s1` was sent, in order: a message for a running turn waits in the
 /// session's queue, any other is appended.
-fn told(stack: &Stack) -> Vec<String> {
+pub(super) fn told(stack: &Stack) -> Vec<String> {
     let data = stack.data.lock().unwrap();
     data.calls
         .iter()
@@ -36,7 +36,7 @@ fn told(stack: &Stack) -> Vec<String> {
 }
 
 /// [`told`] when the events `ticks` arrived in this order, and nothing else.
-fn ticks(ticks: impl IntoIterator<Item = usize>) -> Vec<String> {
+pub(super) fn ticks(ticks: impl IntoIterator<Item = usize>) -> Vec<String> {
     ticks
         .into_iter()
         .enumerate()
@@ -49,12 +49,12 @@ fn ticks(ticks: impl IntoIterator<Item = usize>) -> Vec<String> {
 
 /// The ticks that wait, taken out of the queue.
 fn waiting(stack: &Stack) -> Vec<u64> {
-    std::iter::from_fn(|| stack.deps.archive.held.take_next("sub_1"))
+    std::iter::from_fn(|| stack.deps.archive.held.take_next("sub_1").ok())
         .map(|(_, event)| event["tick"].as_u64().unwrap())
         .collect()
 }
 
-async fn queue_ends(stack: &Stack) {
+pub(super) async fn queue_ends(stack: &Stack) {
     wait_for("the end of the queue", || {
         !stack.deps.archive.held.contains("sub_1")
     })
@@ -119,18 +119,33 @@ async fn a_second_archive_holds_events_again() {
     }
 }
 
-// Prevents: a busy source filling the memory while an archive can be undone.
+// Prevents: a busy source filling the memory while an archive can be undone,
+// and events that are gone without the conversation knowing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_queue_drops_the_newest_events_past_its_limit() {
+async fn a_queue_drops_the_newest_events_past_its_limit_and_says_so() {
     let stack = stack(false).await;
-    store(&stack, &observer("sub_1", "s1"));
+    let binding = observer("sub_1", "s1");
+    store(&stack, &binding);
     archive_with(&stack, LEFT_MS);
 
     for n in 1..=HELD_MAX + 5 {
-        assert_eq!(tick(&stack, n).await.gate.as_deref(), Some("archived"));
+        let event = json!({ "tick": n });
+        assert!(hold(&stack.deps, &binding, &event, None, true));
+    }
+    assert_eq!(stack.deps.archive.waiting("sub_1"), HELD_MAX);
+    // All but the newest it kept, which would take long to deliver.
+    for n in 1..HELD_MAX {
+        let (_, event) = stack.deps.archive.held.take_next("sub_1").unwrap();
+        assert_eq!(event["tick"], n);
     }
 
-    assert_eq!(waiting(&stack), Vec::from_iter(1..=HELD_MAX as u64));
+    unarchive(&stack).await;
+    queue_ends(&stack).await;
+    wait_for("the notice", || told(&stack).len() == 2).await;
+    let told = told(&stack);
+    assert_eq!(told[..1], ticks([HELD_MAX]));
+    assert!(told[1].starts_with("e_dropped_sub_1_"), "{told:?}");
+    assert!(told[1].contains("5 more events came"), "{told:?}");
 }
 
 // Prevents: events of a conversation that is back lost behind a slow condition.
@@ -150,7 +165,7 @@ async fn the_limit_ends_with_the_archive() {
             &binding,
             &json!({ "tick": n }),
             None,
-            None
+            false
         ));
     }
 
@@ -259,11 +274,10 @@ async fn events_wait_in_the_order_of_their_calls() {
     let binding = observer("sub_1", "s1");
     store(&stack, &binding);
     archive_with(&stack, LEFT_MS);
-    let until = Some(AgentMessage::now_ms() + LEFT_MS);
 
     for n in [5, 3, 4, 1, 2] {
         let event = json!({ "tick": n });
-        assert!(hold(&stack.deps, &binding, &event, Some(n), until));
+        assert!(hold(&stack.deps, &binding, &event, Some(n), true));
     }
 
     assert_eq!(waiting(&stack), [1, 2, 3, 4, 5]);

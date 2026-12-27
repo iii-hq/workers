@@ -17,7 +17,9 @@
 //! archived or unarchived ([`on_session_meta_updated`]) and at the end of the
 //! undo time, and again ([`try_again`]) when it could not read or write what
 //! it needed. A delivery asks by itself ([`stops_delivery`]), because an event
-//! can be lost and a call can already be on its way.
+//! can be lost and a call can already be on its way. When nobody can say
+//! whether the conversation is archived, because it or a parent cannot be read,
+//! deliveries wait in the same queue until that is known.
 //!
 //! Only what the conversation observes to notify itself is paused
 //! ([`notifies_itself`]). An observer that calls a function starts no turn and
@@ -36,8 +38,9 @@ use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
 use held::Held;
+pub(super) use held::look_again_in;
 use mark::{Mark, Marks, archived_at, mark_of};
-pub use mark::{is_archived, is_final};
+pub use mark::{is_archived, read_archived, read_final};
 
 use super::Binding;
 use super::expiry::ObserverLost;
@@ -84,7 +87,8 @@ pub struct Archive {
     /// The sessions seen with an `archived_at`: a meta update without one
     /// matters only for these.
     marked: Arc<Mutex<HashSet<String>>>,
-    /// Changes with every unarchive, which wakes the queues.
+    /// Changes with every unarchive, and when a delivery finds a conversation
+    /// active whose older events still wait. It wakes the queues.
     undone: Arc<watch::Sender<()>>,
 }
 
@@ -93,8 +97,8 @@ impl Archive {
         self.marked.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// How many events wait for `binding_id` because its archive can still be
-    /// undone. Public for the end-to-end test only.
+    /// How many events wait for `binding_id` ([`held`]). Public for the
+    /// end-to-end test only.
     pub fn waiting(&self, binding_id: &str) -> usize {
         self.held.waiting(binding_id)
     }
@@ -112,12 +116,17 @@ fn pass_at(deps: &Deps, timer: &str, at: i64) {
 /// run one after a while. A retry that is set already stays as it is, so many
 /// failures in a moment make the wait no longer.
 pub fn try_again(deps: &Deps) {
-    if deps.archive.timer.is_armed(RETRY_TIMER) {
+    if is_retry_set(deps) {
         return;
     }
     let retries = deps.archive.retries.fetch_add(1, Ordering::Relaxed);
     let at = AgentMessage::now_ms() + retry_wait(retries);
     pass_at(deps, RETRY_TIMER, at);
+}
+
+/// Whether a pass failed and the next one waits for [`try_again`]'s timer.
+pub fn is_retry_set(deps: &Deps) -> bool {
+    deps.archive.timer.is_armed(RETRY_TIMER)
 }
 
 /// The wait after `retries` that failed.
@@ -196,15 +205,18 @@ fn is_on_hold(binding: &Binding, mark: Mark) -> bool {
     }
 }
 
-/// At delivery: `Some` when an archive stops it. While the archive can be
-/// undone `event` waits in the binding's queue; past that it is dropped. A
-/// child report past it goes on to its gate, which retires it. `started_at` is
-/// when the observed call started, if the delivery says so.
+/// At delivery: `Some` when an archive stops it, or may. While the archive can
+/// be undone, or nobody can say whether there is one, `event` waits in the
+/// binding's queue; past the undo time it is dropped. A child report past it
+/// goes on to its gate, which retires it. `started_at` is when the observed
+/// call started, if the delivery says so. `readable` is false when the caller
+/// could not read the conversation.
 pub async fn stops_delivery(
     deps: &Deps,
     binding: &Binding,
     event: &Value,
     started_at: Option<i64>,
+    readable: bool,
 ) -> Option<DeliverResult> {
     const PAUSED: &str =
         "the owner's conversation is archived; unarchiving it brings the observer back";
@@ -214,12 +226,30 @@ pub async fn stops_delivery(
     if binding.paused_at.is_some() {
         return Some(DeliverResult::stopped("archived", PAUSED));
     }
-    let mark = mark_of(deps, &binding.owner.session_id).await;
-    if held::hold(deps, binding, event, started_at, mark.undo_until()) {
-        return Some(DeliverResult::stopped(
-            "archived",
-            "the owner's conversation was just archived; delivered in order if that is undone",
-        ));
+    let mark = if readable {
+        mark_of(deps, &binding.owner.session_id).await
+    } else {
+        Mark::Unreadable
+    };
+    let waits = mark == Mark::Unreadable || mark.undo_until().is_some();
+    if held::hold(deps, binding, event, started_at, waits) {
+        if mark == Mark::Active {
+            // Its task may still wait after looks that failed.
+            deps.archive.undone.send_replace(());
+        }
+        return Some(match mark {
+            Mark::Active => {
+                DeliverResult::stopped("waits", "older events of this observer are delivered first")
+            }
+            Mark::Unreadable => DeliverResult::stopped(
+                "unreadable",
+                "the owner's conversation or a parent cannot be read; delivered in order once it can",
+            ),
+            Mark::ArchivedAt(_) => DeliverResult::stopped(
+                "archived",
+                "the owner's conversation was just archived; delivered in order if that is undone",
+            ),
+        });
     }
     if !is_on_hold(binding, mark) {
         return None;
@@ -228,28 +258,42 @@ pub async fn stops_delivery(
     Some(DeliverResult::stopped("archived", PAUSED))
 }
 
-/// Whether an archive keeps `binding` past its deadline. A binding pass comes
-/// when that is over: at an unarchive, at the end of the undo time, and once
-/// the events that came before the deadline are delivered.
-pub async fn outlasts_deadline(deps: &Deps, binding: &Binding) -> bool {
+/// What a deadline that passed has to do with an archive.
+pub enum Overdue {
+    /// Nothing.
+    Free,
+    /// An archive keeps the binding. A pass comes when that is over: at an
+    /// unarchive, at the end of the undo time, and once the events that came
+    /// before the deadline are delivered.
+    Kept,
+    /// Nobody can say: the deadline looks again by itself. It does not leave
+    /// that to the pass, whose retry one broken conversation makes rare for all.
+    Unknown,
+}
+
+pub async fn overdue(deps: &Deps, binding: &Binding) -> Overdue {
     if binding.paused_at.is_some() || deps.archive.held.contains(&binding.id) {
-        return true;
+        return Overdue::Kept;
     }
-    if !is_concerned(binding)
-        || !is_on_hold(binding, mark_of(deps, &binding.owner.session_id).await)
-    {
-        return false;
+    if !is_concerned(binding) {
+        return Overdue::Free;
     }
-    // The archive's own event may be lost, and with it the pass's timer.
-    deps.kicks.bindings.notify_one();
-    true
+    match mark_of(deps, &binding.owner.session_id).await {
+        Mark::Unreadable => Overdue::Unknown,
+        mark if is_on_hold(binding, mark) => {
+            // The archive's own event may be lost, and with it the pass's timer.
+            deps.kicks.bindings.notify_one();
+            Overdue::Kept
+        }
+        _ => Overdue::Free,
+    }
 }
 
 /// In the binding pass: pause what notifies an archived conversation, bring
 /// back what was paused in one that is not archived any more, and return the
 /// bindings no archive holds. While an archive can be undone its bindings are
 /// left alone, and the pass runs again when the first of these times is over.
-/// What cannot be read stays as it is; for a paused one the pass tries again.
+/// What cannot be read stays as it is, and the pass tries again.
 pub async fn settle(deps: &Deps, bindings: Vec<Binding>) -> Vec<Binding> {
     let mut marks = Marks::default();
     let mut next_pass: Option<i64> = None;
@@ -264,6 +308,7 @@ pub async fn settle(deps: &Deps, bindings: Vec<Binding>) -> Vec<Binding> {
         }
         let owner = binding.owner.session_id.clone();
         let mark = marks.of(deps, &owner).await;
+        failed |= mark == Mark::Unreadable;
         if is_on_hold(&binding, mark) {
             match mark.undo_until() {
                 Some(until) => next_pass = Some(next_pass.map_or(until, |at| at.min(until))),
@@ -462,18 +507,10 @@ async fn give_up(deps: &Deps, binding_id: &str, reason: &str) -> Result<(), Harn
         return Ok(());
     };
     let owner = binding.owner.session_id.clone();
-    match mark_of(deps, &owner).await {
-        Mark::Active => {}
-        Mark::ArchivedAt(_) => {
-            pause_all(deps, owner, vec![binding]).await?;
-            deps.kicks.bindings.notify_one();
-            return Ok(());
-        }
-        Mark::Unreadable => {
-            return Err(HarnessError::Dependency(format!(
-                "session {owner} or a parent could not be read"
-            )));
-        }
+    if read_archived(deps, &owner).await? {
+        pause_all(deps, owner, vec![binding]).await?;
+        deps.kicks.bindings.notify_one();
+        return Ok(());
     }
     if !store.delete_if_unchanged(&binding).await? {
         return Err(HarnessError::State("its record moved".to_string()));
@@ -540,6 +577,23 @@ fn named(binding: &Binding) -> String {
     match crate::functions::observers_list::binding_label(binding) {
         Some(label) => format!("`{source}` ({label})"),
         None => format!("`{source}`"),
+    }
+}
+
+/// Tell the owner that `dropped` events of `binding` did not fit into its queue
+/// ([`held`]), after those that did.
+async fn tell_dropped(deps: &Deps, binding: &Binding, dropped: usize) {
+    let text = format!(
+        "[notification] observer {} (id {}): {dropped} more events came while this conversation \
+         was archived or could not be read, and were dropped. If they matter, read the current \
+         state.",
+        named(binding),
+        binding.id
+    );
+    let entry_id = format!("e_dropped_{}_{}", binding.id, AgentMessage::now_ms());
+    let message = AgentMessage::user_text(text);
+    if let Err(error) = inject_notice(deps, binding, message, &entry_id).await {
+        tracing::warn!(binding = %binding.id, dropped, %error, "dropped events could not be told");
     }
 }
 

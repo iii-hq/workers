@@ -367,10 +367,8 @@ pub async fn handle(
         }
     };
 
-    if super::delete_session_tree::guard_owner(deps, &binding.owner.session_id)
-        .await?
-        .is_some()
-    {
+    let deleted_by = super::delete_session_tree::guard_owner(deps, &binding.owner.session_id).await;
+    if matches!(deleted_by, Ok(Some(_))) {
         return Ok(DeliverResult::stopped(
             "deleting",
             "owner session is being deleted",
@@ -391,13 +389,17 @@ pub async fn handle(
     }
 
     // The binding pass pauses these; this is for the call that came first, for
-    // an archive no event told of, and for one that can still be undone.
+    // an archive no event told of, for one that can still be undone, and for a
+    // conversation that cannot be read.
     let started_at = origin.map(|origin| origin.started_at_ms);
+    let readable = deleted_by.is_ok();
     if let Some(stopped) =
-        crate::bindings::archive::stops_delivery(deps, &binding, &event, started_at).await
+        crate::bindings::archive::stops_delivery(deps, &binding, &event, started_at, readable).await
     {
         return Ok(stopped);
     }
+    // What starts no turn does not wait.
+    deleted_by?;
 
     fire(deps, binding, event, None).await
 }

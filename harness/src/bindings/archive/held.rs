@@ -1,6 +1,7 @@
-//! What the observers of an archived conversation bring while the archive can
-//! still be undone: one queue per binding, delivered in order once it is. Held
-//! in this process only, so a restart loses the events, not the observer.
+//! What the observers of a conversation bring while its archive can still be
+//! undone, or while nobody can say whether it is archived: one queue per
+//! binding, delivered in order once it is known to be active. Held in this
+//! process only, so a restart loses the events, not the observer.
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -10,18 +11,19 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::mark::{Mark, mark_of};
+use super::mark::{Mark, read_mark};
 use crate::bindings::Binding;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::{delete_session_tree, observer_deliver};
 use crate::types::message::AgentMessage;
 
-/// After a failed read, for about a minute.
-const RETRY_DELAYS_S: [u64; 6] = [1, 2, 4, 8, 16, 32];
+/// The longest wait between two looks at a conversation that cannot be read.
+/// What may have changed that ends it early ([`once_undone`]).
+const LOOK_MAX_S: u64 = 300;
 
-/// The most events that wait in one queue while an archive can be undone; past
-/// it the newest are dropped.
+/// The most events that wait in one queue; past it the newest are dropped, and
+/// the conversation is told how many.
 pub(super) const HELD_MAX: usize = 100;
 
 /// The queues by binding id. One lasts from its first event until its last is
@@ -42,8 +44,8 @@ struct Waiting {
 struct Queue {
     /// In the order of the calls that brought them.
     events: VecDeque<Waiting>,
-    /// An event was dropped, and that is logged.
-    dropped: bool,
+    /// How many events were dropped.
+    dropped: usize,
 }
 
 impl Held {
@@ -65,21 +67,22 @@ impl Held {
 
     /// Take the next event and the time it came. Without one the queue ends,
     /// under the same lock, so an event that comes now is either in it or
-    /// delivered at once.
-    pub(super) fn take_next(&self, binding_id: &str) -> Option<(i64, Value)> {
+    /// delivered at once; the error is how many events were dropped.
+    pub(super) fn take_next(&self, binding_id: &str) -> Result<(i64, Value), usize> {
         let mut queues = self.lock();
-        let next = queues.get_mut(binding_id)?.events.pop_front();
-        if next.is_none() {
-            queues.remove(binding_id);
+        let queue = queues.get_mut(binding_id).ok_or(0_usize)?;
+        match queue.events.pop_front() {
+            Some(next) => Ok((next.came_at, next.event)),
+            None => Err(queues.remove(binding_id).map_or(0, |queue| queue.dropped)),
         }
-        next.map(|next| (next.came_at, next.event))
     }
 }
 
 impl Queue {
-    /// `archived`: the conversation still is. Once it is not, nothing is dropped:
-    /// a slow condition may let events come faster than they are delivered.
-    fn push(&mut self, binding: &Binding, event: &Value, started_at: Option<i64>, archived: bool) {
+    /// `waits`: the conversation is not known to be active. Once it is, nothing
+    /// is dropped: a slow condition may let events come faster than they are
+    /// delivered.
+    fn push(&mut self, binding: &Binding, event: &Value, started_at: Option<i64>, waits: bool) {
         // The first event uses a once observer up, unless a condition or the
         // gate of a child report can refuse it.
         let first_is_enough = binding.lifecycle.once
@@ -88,7 +91,7 @@ impl Queue {
         if first_is_enough && !self.events.is_empty() {
             return;
         }
-        if !archived || self.events.len() < HELD_MAX {
+        if !waits || self.events.len() < HELD_MAX {
             let came_at = AgentMessage::now_ms();
             let started_at = started_at.unwrap_or(came_at);
             // Deliveries overlap: a later call's can get here first.
@@ -104,36 +107,34 @@ impl Queue {
                     event,
                 },
             );
-        } else if !std::mem::replace(&mut self.dropped, true) {
-            tracing::warn!(
-                binding = %binding.id,
-                "{HELD_MAX} events wait for an archive to be undone; newer ones are dropped"
-            );
+        } else {
+            if self.dropped == 0 {
+                tracing::warn!(binding = %binding.id, "{HELD_MAX} events wait for a conversation; newer ones are dropped");
+            }
+            self.dropped += 1;
         }
     }
 }
 
-/// Whether `event` has to wait, and then it is queued: the archive can be
-/// undone until `undo_until`, or older events of the binding still wait, which
-/// it must not overtake.
+/// Whether `event` has to wait, and then it is queued: its conversation is not
+/// known to be active (`waits`), or older events of the binding still wait,
+/// which it must not overtake.
 pub(super) fn hold(
     deps: &Deps,
     binding: &Binding,
     event: &Value,
     started_at: Option<i64>,
-    undo_until: Option<i64>,
+    waits: bool,
 ) -> bool {
     let mut queues = deps.archive.held.lock();
     let opens = !queues.contains_key(&binding.id);
-    if opens && undo_until.is_none() {
+    if opens && !waits {
         return false;
     }
-    queues.entry(binding.id.clone()).or_default().push(
-        binding,
-        event,
-        started_at,
-        undo_until.is_some(),
-    );
+    queues
+        .entry(binding.id.clone())
+        .or_default()
+        .push(binding, event, started_at, waits);
     drop(queues);
     if opens {
         tokio::spawn(deliver(deps.clone(), binding.id.clone()));
@@ -152,24 +153,39 @@ fn deliver(deps: Deps, binding_id: String) -> Pin<Box<dyn Future<Output = ()> + 
                 break;
             };
             // The queue ends with its last event: one that is there now is new.
-            let Some((came_at, event)) = deps.archive.held.take_next(&binding_id) else {
-                break;
-            };
-            observer_deliver::deliver_held(&deps, binding, event, came_at).await;
+            match deps.archive.held.take_next(&binding_id) {
+                Ok((came_at, event)) => {
+                    observer_deliver::deliver_held(&deps, binding, event, came_at).await;
+                }
+                Err(0) => break,
+                Err(dropped) => {
+                    super::tell_dropped(&deps, &binding, dropped).await;
+                    break;
+                }
+            }
         }
         // A deadline that passed meanwhile waited for this.
         deps.kicks.bindings.notify_one();
     })
 }
 
-/// The binding, as soon as its conversation is not archived. `None` when
-/// nothing can be delivered any more: the binding is gone, or the undo time
-/// is over, and the binding pass pauses it (a child report goes on to its
-/// gate, which retires it). A failed read says neither and is repeated.
+/// The binding, as soon as its conversation is known not to be archived. `None`
+/// when nothing can be delivered any more: the binding is gone, or the undo
+/// time is over, and the binding pass pauses it (a child report goes on to its
+/// gate, which retires it). A failed read says neither. It is repeated for as
+/// long as it fails, each time with a line in the log: the conversation cannot
+/// be told, and dropping its events would be a guess.
+///
+/// A wait between two looks ends early when session-manager may be back: a
+/// worker connects, or functions are registered, which a worker does some time
+/// after it connects. So it does when another delivery has just read the
+/// conversation.
 async fn once_undone(deps: &Deps, binding_id: &str) -> Option<Binding> {
     // From before the first look, so no unarchive falls in between.
     let mut undone = deps.archive.undone.subscribe();
-    let mut delays = RETRY_DELAYS_S.iter();
+    let mut workers = crate::engine_events::subscribe_changes();
+    let mut functions = crate::discovery::subscribe_changes();
+    let mut failures = 0;
     loop {
         match look(deps, binding_id).await {
             Ok(None) => return None,
@@ -178,20 +194,28 @@ async fn once_undone(deps: &Deps, binding_id: &str) -> Option<Binding> {
                     let left = (until - AgentMessage::now_ms()).max(0) as u64;
                     let _ =
                         tokio::time::timeout(Duration::from_millis(left), undone.changed()).await;
-                    delays = RETRY_DELAYS_S.iter();
+                    failures = 0;
                 }
                 None if super::is_on_hold(&binding, mark) => return None,
                 None => return Some(binding),
             },
             Err(error) => {
-                let Some(delay) = delays.next() else {
-                    tracing::warn!(binding = %binding_id, %error, "held events dropped: their conversation stays unreadable");
-                    return None;
-                };
-                tokio::time::sleep(Duration::from_secs(*delay)).await;
+                let wait = look_again_in(failures);
+                tracing::warn!(binding = %binding_id, %error, ?wait, "events wait until their conversation can be read");
+                tokio::select! {
+                    _ = tokio::time::sleep(wait) => failures += 1,
+                    _ = undone.changed() => {}
+                    _ = workers.changed() => {}
+                    _ = functions.changed() => {}
+                }
             }
         }
     }
+}
+
+/// The wait after `failures` looks in a row that could not read.
+pub(in crate::bindings) fn look_again_in(failures: u32) -> Duration {
+    Duration::from_secs((1_u64 << failures.min(9)).min(LOOK_MAX_S))
 }
 
 /// The binding and whether its conversation is archived; `None` when the
@@ -210,11 +234,6 @@ async fn look(deps: &Deps, binding_id: &str) -> Result<Option<(Binding, Mark)>, 
     {
         return Ok(None);
     }
-    let mark = mark_of(deps, owner).await;
-    if mark == Mark::Unreadable {
-        return Err(HarnessError::Dependency(format!(
-            "session {owner} or a parent could not be read"
-        )));
-    }
+    let mark = read_mark(deps, owner).await?;
     Ok(Some((binding, mark)))
 }

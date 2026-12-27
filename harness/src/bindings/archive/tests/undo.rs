@@ -138,6 +138,24 @@ async fn a_child_report_waits_for_the_undo_time() {
     assert_eq!(messages(&stack, "s1"), ["e_fire_cr_1_1"]);
 }
 
+// Prevents: a report that starts a turn in a parent nobody can read, and one
+// that is lost with the read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_report_waits_while_its_parent_cannot_be_read() {
+    let stack = stack(false).await;
+    let event = report_of_an_ended_child(&stack);
+    stack.data.lock().unwrap().fail_session_get = true;
+
+    let result = deliver_event(&stack, "cr_1", event).await;
+
+    assert_eq!(result.gate.as_deref(), Some("unreadable"), "{result:?}");
+    assert_eq!(stored(&stack).await, ["cr_1"]);
+    assert!(messages(&stack, "s1").is_empty());
+    stack.data.lock().unwrap().fail_session_get = false;
+    wait_for("the held report", || !messages(&stack, "s1").is_empty()).await;
+    assert_eq!(messages(&stack, "s1"), ["e_fire_cr_1_1"]);
+}
+
 // Prevents: the deadline of an observer or of a child report, or its removal,
 // starting a turn in an archived conversation, or leaving it waiting for good.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -78,7 +78,7 @@ pub fn subscribe_changes() -> tokio::sync::watch::Receiver<u64> {
     ENGINE_CHANGES.subscribe()
 }
 
-fn note_engine_change() {
+pub(crate) fn note_engine_change() {
     ENGINE_CHANGES.send_modify(|generation| *generation = generation.wrapping_add(1));
 }
 

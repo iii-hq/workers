@@ -302,7 +302,7 @@ binding that notifies its own owner:
 | archived for less than 60 s | any | leaves it, and sets one timer for the end of the first such time |
 | archived for longer | active | pauses it |
 | not archived | paused | brings it back |
-| unreadable | any | leaves it, and runs again if it is paused |
+| unreadable | any | leaves it, and runs again |
 
 The pass runs at boot, on every worker change, at that timer, and when
 `session::on-meta-updated` tells of an archive or an unarchive, so a lost event is
@@ -336,11 +336,27 @@ once observers, standing ones and child reports alike into one queue per binding
 the time; then it reads the mark again before each event and delivers them one after
 the other, so they never compete for the claim. The queue is in the order in which the
 observed calls started (`started_at_ms`), because the engine's deliveries overlap; while
-it lasts, a new event joins it. It holds 100 events; past that the newest are dropped, logged once. A once
+it lasts, a new event joins it. It holds 100 events; past that the newest are dropped, and the
+conversation is told how many after the last one it kept (`e_dropped_<id>_<time>`). A once
 observer holds its first event only, unless a condition or the report gate can refuse
 it. A held event is judged by the time it came, so a deadline waits for the queue. The
 queue is in memory: a harness restart loses it (a child report is rebuilt from the
 child's record).
+
+**Unreadable** is neither archived nor active: a turn started on a guess is paid, and may
+be in a conversation somebody put away. While the owner or a parent cannot be read, the
+hop puts the event into the same queue. The queue's task looks again after 1 s, then after
+twice as long each time, up to five minutes. It looks at once when a worker connects or
+functions are registered (session-manager registers its own some time after it connects),
+and when another delivery has just read the conversation. It never gives up, because dropping the events would be a
+guess too; each failed look is a warning in the log, since the conversation itself cannot
+be told. A deadline looks again by itself, at the same pace: the pass's own retry is
+shared, and one conversation that stays unreadable makes it rare for all. A failed pass
+runs again when functions are registered, too. A child report whose parent cannot be read
+at the gate is retried like any store error. An observer with a target starts no turn and
+does not wait, so it can lose the event when the deletion guard cannot be read. Notices
+about something that is over (a failing condition, a retired record, a removal) go out
+even when a parent cannot be read, because nothing comes back to them.
 
 Past the 60 seconds the hop drops a delivery and kicks the pass, in case the archive's
 event was lost. Call targets are left alone. No notice is sent to an archived
@@ -433,7 +449,7 @@ still recovers its notification from Compose's persisted terminal event.
 | `bindings/migrate.rs` | stored records from before 0.26 |
 | `bindings/expiry.rs` | deadline timers, retirement, observer-lost notices |
 | `bindings/archive.rs` | pausing an archived conversation's observers, and their return |
-| `bindings/archive/held.rs` | the events that wait while an archive can be undone |
+| `bindings/archive/held.rs` | the events that wait while an archive can be undone, or cannot be ruled out |
 | `bindings/compose.rs` | Compose notification recovery and the standing terminal watch |
 | `child_report.rs` | child reports: creation, gate, catch-up and their texts |
 | `conditions.rs` | the condition contract |

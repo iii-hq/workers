@@ -768,7 +768,10 @@ pub(crate) async fn gate(deps: &Deps, b: &Binding, event: Value) -> Result<Value
         || crate::bindings::expiry::stopped_turn(deps, owner)
             .await
             .is_some()
-        || crate::bindings::archive::is_final(deps, owner).await
+        || match crate::bindings::archive::read_final(deps, owner).await {
+            Ok(archived) => archived,
+            Err(error) => return Err(DeliverResult::stopped("store", error.to_string())),
+        }
     {
         retire_quietly(deps, owner, &reports).await;
         return Err(stop(
