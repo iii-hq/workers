@@ -649,7 +649,7 @@ mod tests {
         assert_eq!(
             crate::cli::permission::decide(
                 &permission,
-                &json!({ "answers": answers_with_attachments(&permission, "Allow once", Some("[Image 1] Allow once"), note) })
+                &json!({ "answers": answers_with_attachments(&permission, "Allow once", Some("[image.png] Allow once"), note) })
             ),
             crate::cli::permission::Decision::AllowOnce
         );
@@ -660,9 +660,13 @@ mod tests {
         );
         // A free text says where its picture stands.
         assert_eq!(
-            answers_with_attachments(&permission, "like this", Some("[Image 1] like this"), note)
-                [0]["other"],
-            format!("[Image 1] like this\n\n{note}")
+            answers_with_attachments(
+                &permission,
+                "like this",
+                Some("[image.png] like this"),
+                note
+            )[0]["other"],
+            format!("[image.png] like this\n\n{note}")
         );
         // Picks stay picks; the note joins the last free text.
         let request = question_card(&three()).unwrap().request;

@@ -126,22 +126,34 @@ pub struct MessageText {
     pub prompt: String,
 }
 
-/// A file's name as a label: without brackets, which would end it, and never
-/// a picture's name.
-fn file_label(name: &str) -> String {
+/// `name` when no attachment before it has it, else `name-2`, `name-3`…, the
+/// number before the extension. The app does the same when a file is attached;
+/// this is for one that does not. Without brackets, which end a label.
+fn own_name(name: &str, before: &[Attachment]) -> String {
+    static PARTS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?is)^(.+?)((?:\.tar)?\.[^\s./\\]{1,12})$").unwrap());
     let name = name.replace(['[', ']'], "");
-    match name.starts_with("Image ") {
-        true => format!("file {name}"),
-        false => name,
+    let (stem, extension) = PARTS
+        .captures(&name)
+        .and_then(|parts| Some((parts.get(1)?.as_str(), parts.get(2)?.as_str())))
+        .unwrap_or((name.as_str(), ""));
+    let key = |name: &str| -> String { name.to_lowercase().nfc().collect() };
+    let taken = |name: &str| before.iter().any(|a| key(&a.label) == key(name));
+    let mut own = name.clone();
+    let mut n = 2;
+    while taken(&own) {
+        own = format!("{stem}-{n}{extension}");
+        n += 1;
     }
+    own
 }
 
 #[derive(Default)]
 struct Attachment<'a> {
-    /// What the sentence calls it: `Image 1` for the message's first picture
-    /// (`Image #1` is Claude Code's own name for one pasted into its prompt),
-    /// else the file's name.
+    /// What the sentence and the list call it: its name, which no other
+    /// attachment of the message has.
     label: String,
+    is_picture: bool,
     /// A picture's inline bytes and their type.
     picture: Option<(&'a str, Option<&'a str>)>,
     /// The type of the stored original.
@@ -156,7 +168,6 @@ struct Attachment<'a> {
 fn attached(content: &[Value]) -> (Vec<Attachment<'_>>, Vec<Option<usize>>) {
     let mut found: Vec<Attachment> = Vec::new();
     let mut at = Vec::new();
-    let mut pictures = 0;
     for block in content {
         let image = match block["type"].as_str() {
             Some("file") => false,
@@ -175,29 +186,7 @@ fn attached(content: &[Value]) -> (Vec<Attachment<'_>>, Vec<Option<usize>>) {
         // A picture stands where its reference does, wherever its bytes come.
         let twin = image && known.is_some();
         let index = known.unwrap_or_else(|| {
-            // By what it is: a picture from an archive often has no type, and
-            // SVG is sent as text.
-            let picture = image
-                || mime.is_some_and(|m| m.starts_with("image/") && m != "image/svg+xml")
-                || content.iter().any(|b| {
-                    id.is_some() && b["type"] == "image" && b["attachment_id"].as_str() == id
-                });
-            let label = if picture {
-                pictures += 1;
-                format!("Image {pictures}")
-            } else {
-                let name = file_label(&shown_name(name, "file"));
-                let same = found.iter().filter(|a| {
-                    a.name
-                        .is_some_and(|n| file_label(&shown_name(Some(n), "file")) == name)
-                });
-                match same.count() {
-                    0 => name,
-                    n => format!("{name} ({})", n + 1),
-                }
-            };
             found.push(Attachment {
-                label,
                 attachment_id: id,
                 ..Attachment::default()
             });
@@ -205,6 +194,7 @@ fn attached(content: &[Value]) -> (Vec<Attachment<'_>>, Vec<Option<usize>>) {
         });
         let a = &mut found[index];
         a.name = a.name.or(name);
+        a.is_picture |= image;
         if image {
             let data = block["data"].as_str().filter(|data| !data.is_empty());
             a.picture = a.picture.or(data.map(|data| (data, mime)));
@@ -213,48 +203,84 @@ fn attached(content: &[Value]) -> (Vec<Attachment<'_>>, Vec<Option<usize>>) {
         }
         at.push((!twin).then_some(index));
     }
+    for index in 0..found.len() {
+        let a = &found[index];
+        let name = shown_name(a.name, if a.is_picture { "image" } else { "file" });
+        found[index].label = own_name(&name, &found[..index]);
+    }
     (found, at)
 }
 
+/// `text` with the name of each attachment it points at with an
+/// `@attachment(id="…")` token, which is how the iii app marks its place, and
+/// those attachments. A token in code, or for a file the message does not
+/// carry, stays as written.
+fn with_names(text: &str, found: &[Attachment]) -> (String, Vec<usize>) {
+    let mut out = String::with_capacity(text.len());
+    let mut stand = Vec::new();
+    let mut at = 0;
+    for (range, token) in mention_contract::parse_prose_mention_spans(text) {
+        let index = found
+            .iter()
+            .position(|a| token.name == "attachment" && a.attachment_id == Some(token.id.as_str()));
+        if let Some(index) = index {
+            out.push_str(&text[at..range.start]);
+            out.push_str(&format!("[{}]", found[index].label));
+            stand.push(index);
+            at = range.end;
+        }
+    }
+    out.push_str(&text[at..]);
+    (out, stand)
+}
+
 /// The words with each attachment named where it stands, as in `make
-/// [Image 1] look like [Image 2]`. `None` when all come after the words:
-/// they are only listed.
+/// [image.png] look like [image-2.png]`: at its token in the text, else
+/// where its block is. `None` when all come after the words: they are only
+/// listed.
 fn words_in_place(content: &[Value], found: &[Attachment], at: &[Option<usize>]) -> Option<String> {
-    let text = |block: &Value| {
-        block["text"]
-            .as_str()
-            .filter(|text| block["type"] == "text" && !text.is_empty())
-            .map(str::to_string)
-    };
-    let first = content.iter().position(|b| text(b).is_some())?;
-    let last = content.iter().rposition(|b| text(b).is_some())?;
-    if at[..last].iter().all(Option::is_none) {
+    let mut marked = Vec::new();
+    let texts: Vec<Option<String>> = content
+        .iter()
+        .map(|block| {
+            let text = block["text"]
+                .as_str()
+                .filter(|text| block["type"] == "text" && !text.is_empty())?;
+            let (text, stand) = with_names(text, found);
+            marked.extend(stand);
+            Some(text)
+        })
+        .collect();
+    let first = texts.iter().position(Option::is_some)?;
+    let last = texts.iter().rposition(Option::is_some)?;
+    let stands = |index: &Option<usize>| index.filter(|index| !marked.contains(index));
+    let mut named = !marked.is_empty();
+    if !named && at[..last].iter().all(Option::is_none) {
         return None;
     }
     // A command is one only at the very start.
-    let command = text(&content[first]).is_some_and(|t| t.starts_with('/'));
+    let command = texts[first].as_deref().is_some_and(|t| t.starts_with('/'));
     let mut words = String::new();
     let mut after_file = false;
-    let mut named = false;
-    for (block, stands) in content.iter().zip(at) {
-        if let Some(index) = stands {
+    for (text, index) in texts.iter().zip(at) {
+        if let Some(index) = stands(index) {
             if words.is_empty() && command {
                 continue;
             }
             if words.ends_with(|c: char| !c.is_whitespace()) {
                 words.push(' ');
             }
-            words.push_str(&format!("[{}]", found[*index].label));
+            words.push_str(&format!("[{}]", found[index].label));
             after_file = true;
             named = true;
-        } else if let Some(text) = text(block) {
+        } else if let Some(text) = text {
             // What the app adds to the words (`<attached-file …>`) starts a line.
             if !words.is_empty() && (!after_file || text.starts_with('<')) {
                 words.push('\n');
             } else if after_file && text.starts_with(char::is_alphanumeric) {
                 words.push(' ');
             }
-            words.push_str(&text);
+            words.push_str(text);
             after_file = false;
         }
     }
@@ -400,11 +426,7 @@ impl Worker {
         let mut files = Vec::new();
         let mut missing = Vec::new();
         for a in &found {
-            let what = if a.label.starts_with("Image ") {
-                "an image"
-            } else {
-                "a file"
-            };
+            let what = if a.is_picture { "an image" } else { "a file" };
             match self.save_attachment(id, a).await {
                 Some(file) if named => {
                     files.push(format!("{}: {}", a.label, file.display()));
@@ -563,12 +585,12 @@ mod tests {
         assert_eq!(
             sent(content).await,
             [
-                "make [Image 1] look like [Image 2], see [notes.txt] and [notes.txt (2)] about [Image 1]",
-                "Image 1: image.png = stored",
+                "make [image.png] look like [IMG_1.HEIC], see [notes.txt] and [notes-2.txt] about [image.png]",
+                "image.png: image.png = stored",
                 // Claude Code can't open HEIC: the picture the app converted.
-                "Image 2: IMG_1.jpg = inline",
+                "IMG_1.HEIC: IMG_1.jpg = inline",
                 "notes.txt: notes.txt = stored",
-                "notes.txt (2): notes.txt = stored",
+                "notes-2.txt: notes.txt = stored",
             ]
         );
     }
@@ -581,11 +603,11 @@ mod tests {
         let around = |t: &str| [a(), vec![text(t)], b(), vec![text("<attached-file x>")]].concat();
         assert_eq!(
             sent(around("should look like")).await[0],
-            "[Image 1] should look like [Image 2]\n<attached-file x>"
+            "[image.png] should look like [image-2.png]\n<attached-file x>"
         );
         assert_eq!(
             sent(around("/review")).await[0],
-            "/review [Image 2]\n<attached-file x>"
+            "/review [image-2.png]\n<attached-file x>"
         );
     }
 
@@ -603,13 +625,60 @@ mod tests {
             b_picture,
             a_picture,
         ];
-        assert_eq!(sent(content).await[0], "make [Image 1] look like [Image 2]");
+        assert_eq!(
+            sent(content).await[0],
+            "make [image.png] look like [image-2.png]"
+        );
+    }
+
+    // The iii app marks the place in the text and sends the files after it.
+    #[tokio::test]
+    async fn a_file_stands_where_its_token_does() {
+        let text = |t: &str| vec![json!({ "type": "text", "text": t })];
+        let content = [
+            text(
+                "make @attachment(id=\"a\") look like @attachment(id=\"b\"), not @attachment(id=\"gone\") or `@attachment(id=\"a\")`",
+            ),
+            picture("a", "image.png", "image/png").to_vec(),
+            picture("b", "image-2.png", "image/png").to_vec(),
+        ]
+        .concat();
+        assert_eq!(
+            sent(content).await,
+            [
+                "make [image.png] look like [image-2.png], not @attachment(id=\"gone\") or `@attachment(id=\"a\")`",
+                "image.png: image.png = stored",
+                "image-2.png: image-2.png = stored",
+            ]
+        );
     }
 
     #[test]
-    fn a_files_name_never_reads_as_a_picture() {
-        assert_eq!(file_label("a] [Image 2].txt"), "a Image 2.txt");
-        assert_eq!(file_label("Image 1"), "file Image 1");
+    fn a_taken_name_gets_a_number_before_its_extension() {
+        let own = |names: &[&str]| -> Vec<String> {
+            let blocks: Vec<Value> = names
+                .iter()
+                .map(|name| json!({ "type": "file", "name": name }))
+                .collect();
+            let (found, _) = attached(&blocks);
+            found.into_iter().map(|a| a.label).collect()
+        };
+        assert_eq!(
+            own(&["a] [b.txt", "x.tar.gz", "X.tar.gz", ".env", ".env", "", ""]),
+            [
+                "a b.txt",
+                "x.tar.gz",
+                "X-2.tar.gz",
+                ".env",
+                ".env-2",
+                "file",
+                "file-2"
+            ]
+        );
+        assert_eq!(
+            own(&["i.png", "i-2.png", "i.png"]),
+            ["i.png", "i-2.png", "i-3.png"]
+        );
     }
 
     #[tokio::test]

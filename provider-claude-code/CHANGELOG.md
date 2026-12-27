@@ -5,8 +5,9 @@
 ### Added
 
 - **Claude Code knows which picture you mean.** A picture or file that stands in the
-  sentence is named there and in the list of files: `make [Image 1] look like
-  [Image 2]`, then `Image 1: <path>`. Before, it got the words on lines of their own
+  sentence is named there and in the list of files: `make [image.png] look
+  like [image-2.png]`, then `image.png: <path>`. Its place is where its block is, or
+  where the text has its `@attachment(id="…")`. Before, it got the words on lines of their own
   and a list of paths. A picture is saved once, not twice, and a HEIC photo as the
   JPEG the app made of it, which Claude Code can open.
 - **A conversation with limits** (chat-harnesses Part 9). Where the harness says
