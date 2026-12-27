@@ -113,7 +113,7 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
             match super::ext_turn::stop(deps, &foreign).await {
                 Ok(Some(answer)) => {
                     stopping |= answer.stopping;
-                    // It ended the wait too, under the lock.
+                    // It ended the wait too, or the end of the turn it stops does.
                     waits_left.remove(&node.session_id);
                     continue;
                 }
@@ -150,6 +150,10 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
         {
             Ok(outcome) => {
                 stopping |= outcome.stopping;
+                if outcome.stopping {
+                    // The turn's end ends the wait too.
+                    waits_left.remove(&node.session_id);
+                }
                 // The abort is persisted; only deletion needs confirmation.
                 for reason in outcome.unconfirmed {
                     tracing::warn!(session_id = %node.session_id, %reason, "stop not confirmed");
