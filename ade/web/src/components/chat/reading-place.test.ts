@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Message } from '@/types/chat'
 import {
+  currentReadingPlace,
   findReadingPlace,
   readReadingPlace,
   saveReadingPlace,
@@ -87,4 +88,25 @@ describe('finding it again', () => {
   it('is the end when nothing later is left', () => {
     expect(find('m9', 90)).toBeNull()
   })
+})
+
+it('loses nothing of the place to rounding, however often it is left', () => {
+  // A row half a pixel off, as lines of 25.5px make them.
+  const rowTop = 1000.5
+  let scrollTop = 1200
+  const at = (top: number) => ({ top, bottom: top + 900 }) as DOMRect
+  const container = document.createElement('div')
+  const content = document.createElement('div')
+  const node = document.createElement('div')
+  node.dataset.messageRow = 'a'
+  node.dataset.index = '0'
+  content.append(node)
+  container.getBoundingClientRect = () => at(0)
+  node.getBoundingClientRect = () => at(rowTop - scrollTop)
+  for (let visit = 0; visit < 5; visit++) {
+    const place = currentReadingPlace(container, content, [row('a', 1)])
+    // As the list lands: a whole pixel, for Safari.
+    scrollTop = Math.round(rowTop + (place?.offset ?? 0))
+  }
+  expect(scrollTop).toBe(1200)
 })

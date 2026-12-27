@@ -83,7 +83,8 @@ export function currentReadingPlace(
       ? {
           entry: message.id,
           at: message.createdAt,
-          offset: Math.round(top - rect.top),
+          // Not rounded: landing does that, and twice is a pixel with each visit.
+          offset: top - rect.top,
         }
       : null
   }

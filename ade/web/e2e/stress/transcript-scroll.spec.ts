@@ -129,14 +129,14 @@ test('a scrollbar drag lands on the row its position promised', async ({
 }) => {
   // Every fifth row is one line, the others 800px, and none above the tail is
   // drawn yet: where a row stands is a guess, and the same part of the height
-  // has to lead to the same part of the chat.
+  // has to lead to the same part of the chat, give or take a row.
   await open(page, 'turns=200&uniform=46')
   for (const part of [0.6, 0.3, 0.1]) {
     await scrollTo(page, (await metrics(page)).scrollHeight * part)
-    await expect(
-      page.locator(rowSelector(`row-${Math.round(200 * part)}`)),
-      `row at ${part} left the view`,
-    ).toBeInViewport()
+    await atRest(page)
+    const { key } = await anchor(page)
+    const row = Number(key.replace('row-', ''))
+    expect(Math.abs(row - 200 * part), `row at ${part}`).toBeLessThan(2)
   }
 })
 

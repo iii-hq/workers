@@ -193,7 +193,8 @@ test.describe('the reading place', () => {
     await scrollTo(page, 0.3)
     const left = await place(page)
     expect(Number(left.row?.match(/\d+/)?.[0])).toBeLessThan(80)
-    for (let visit = 0; visit < 2; visit++) {
+    // More than one: a pixel lost with each would add up.
+    for (let visit = 0; visit < 4; visit++) {
       await page.reload()
       await shown(page)
       const back = await place(page)
