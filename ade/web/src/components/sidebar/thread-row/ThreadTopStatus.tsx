@@ -136,7 +136,11 @@ export function ThreadTopStatusLabel({
   topStatus,
   status,
   thread,
+  iconOnly = false,
 }: {
+  /** The word is for the tooltip and a screen reader, where a name needs the
+   *  room. */
+  iconOnly?: boolean
   topStatus: NonNullable<
     ReturnType<typeof resolveSidebarThreadStatus>['topStatus']
   >
@@ -153,14 +157,19 @@ export function ThreadTopStatusLabel({
   return (
     <span
       data-status={status === 'ready' ? 'done' : status}
+      title={iconOnly ? topStatus.label : undefined}
       className={cn(
         'inline-flex items-center gap-1 font-medium',
         topStatus.className,
       )}
     >
       <Icon aria-hidden className="size-4 shrink-0" />
-      {topStatus.label}
-      {durationStart !== null ? (
+      {iconOnly ? (
+        <span className="sr-only">{topStatus.label}</span>
+      ) : (
+        topStatus.label
+      )}
+      {durationStart !== null && !iconOnly ? (
         <span aria-hidden className="thread-row__duration">
           <WorkingDuration startedAt={durationStart} />
         </span>
