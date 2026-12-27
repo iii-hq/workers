@@ -117,6 +117,93 @@ describe('selectionQuote', () => {
   })
 })
 
+describe('the reply a selection lies in', () => {
+  const messages = [
+    { id: 'u1', role: 'user', content: 'Do they sync?', createdAt: 1 },
+    { id: 'e1:1', role: 'assistant', content: 'They **stay**.', createdAt: 2 },
+    { id: 'e1:3', role: 'assistant', content: 'Per pane.', createdAt: 3 },
+  ] as Message[]
+  let root: HTMLElement
+
+  beforeAll(() => {
+    // jsdom lays nothing out.
+    Range.prototype.getBoundingClientRect ??= () => new DOMRect()
+  })
+  beforeEach(() => {
+    root = document.createElement('section')
+    root.dataset.chatSessionId = 's1'
+    root.innerHTML =
+      '<div data-message-row="u1"><p id="question">Do they sync?</p></div>' +
+      '<div data-message-row="t1"><p id="thought">Thinking</p></div>' +
+      '<div data-message-row="e1:1"><b id="name">Agent</b>' +
+      '<div data-reply-prose="e1:1"><p id="one">They stay.</p></div>' +
+      '<span id="footer">12:30</span></div>' +
+      '<div data-message-row="e1:3">' +
+      '<div data-reply-prose="e1:3"><p id="two">Per pane.</p></div></div>'
+    document.body.appendChild(root)
+  })
+  afterEach(() => {
+    window.getSelection()?.removeAllRanges()
+    root.remove()
+  })
+
+  const textOf = (id: string) =>
+    root.querySelector(`#${id}`)?.firstChild as Text
+  function mark(from: string, start: number, to: string, end: number) {
+    window
+      .getSelection()
+      ?.setBaseAndExtent(textOf(from), start, textOf(to), end)
+    return selectionQuote(root, messages)
+  }
+
+  it('names the text, all of it, and copies the marked range', () => {
+    const reply = mark('one', 5, 'one', 9)?.reply
+    expect(reply).toMatchObject({
+      sessionId: 's1',
+      messageId: 'e1',
+      textId: 'e1:1',
+      text: 'They **stay**.',
+    })
+    expect(reply?.element()?.textContent).toBe('They stay.')
+    window.getSelection()?.removeAllRanges()
+    expect(reply?.range.toString()).toBe('stay')
+    expect(mark('two', 0, 'two', 3)?.reply?.textId).toBe('e1:3')
+  })
+
+  it('looks for the element each time', () => {
+    const reply = mark('one', 0, 'one', 4)?.reply
+    const prose = reply?.element() as HTMLElement
+    const again = prose.cloneNode(true) as HTMLElement
+    prose.remove()
+    // The entry's other text, still on the page, is not the one.
+    expect(reply?.element()).toBeNull()
+    root.appendChild(again)
+    expect(reply?.element()).toBe(again)
+    root.dataset.chatSessionId = 's2'
+    expect(reply?.element()).toBeNull()
+  })
+
+  it('is absent outside of one finished text, where the quote may still be', () => {
+    for (const id of ['question', 'thought', 'name', 'footer']) {
+      const picked = mark(id, 0, id, 3)
+      expect(picked?.quote.text, id).toBeTruthy()
+      expect(picked?.reply, id).toBeUndefined()
+    }
+    expect(mark('name', 0, 'one', 4)?.reply).toBeUndefined()
+    expect(mark('one', 0, 'footer', 2)?.reply).toBeUndefined()
+    expect(mark('one', 0, 'two', 3)).toBeNull()
+    textOf('one').parentElement?.setAttribute('data-streaming', 'true')
+    expect(mark('one', 0, 'one', 4)?.quote).toBeDefined()
+    expect(mark('one', 0, 'one', 4)?.reply).toBeUndefined()
+  })
+
+  it('takes a triple click, which ends at the start of what follows', () => {
+    const reply = mark('one', 0, 'footer', 0)?.reply
+    expect(reply?.range.toString()).toBe('They stay.')
+    expect(reply?.element()?.contains(reply.range.endContainer)).toBe(true)
+  })
+})
+
 describe('sideChatsLeftByClosedTabs', () => {
   const lock = 'iii-ade-instance'
   let held: Array<{ name: string }>

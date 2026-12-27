@@ -47,6 +47,7 @@ import {
   registerExtPage,
   registerExtProviderConfigForm,
   registerExtRenderer,
+  registerExtSelectionAction,
   registerExtSessionChip,
   registerExtSessionTurnSummary,
   setUiAssetsStatus,
@@ -500,6 +501,30 @@ function makeHost(
                 <Block {...props} />
               </ScopedExtension>
             ),
+          }),
+        )
+      },
+      registerSelectionAction(action) {
+        return track(
+          registerExtSelectionAction({
+            ...action,
+            scope,
+            path,
+            icon: (
+              <ScopedExtension scope={scope} path={path}>
+                {action.icon}
+              </ScopedExtension>
+            ),
+            async run(props) {
+              try {
+                await action.run(props)
+              } catch (error) {
+                console.error(
+                  `[iii-ui] selection action ${action.id} of ${path} threw`,
+                  error,
+                )
+              }
+            },
           }),
         )
       },

@@ -99,7 +99,9 @@ import {
 import { belongsToEntry } from '@/lib/sessions/entry-mapper'
 import type { SessionMeta, TranscriptItem } from '@/lib/sessions/types'
 import { PortalScope } from '@/lib/ui-scope'
+import { useExtSelectionActions } from '@/lib/ui-slots'
 import type { Conversation, SystemMessage } from '@/types/chat'
+import type { SelectionActionProps } from '@/types/injectable-ui'
 import { ChatContextPanel } from './ChatContextPanel'
 import { ChatView } from './ChatView'
 import { ContextSectionsMenu } from './ContextSectionsMenu'
@@ -1719,16 +1721,20 @@ export function QuoteChip({
 
 /** Half the toolbar's width, to keep it on screen near the edges. */
 const TOOLBAR_HALF = 112
-/** What a selection toolbar points at: the quote, where it is, and the
- *  transcript box it must stay inside. */
+/** Half of what a worker's entry adds to it: a 28px square and the gap. */
+const TOOLBAR_ENTRY_HALF = 15
+/** What a selection toolbar points at: the quote, where it is, the
+ *  transcript box it must stay inside, and the reply workers' entries get. */
 export interface SelectedQuote {
   quote: SideChatQuote
   rect: DOMRect
   bounds: DOMRect
+  reply?: SelectionActionProps
 }
 
 /**
- * Floats Copy and "Ask in side chat" over text selected in the transcript.
+ * Floats Copy and "Ask in side chat" over text selected in the transcript,
+ * and what workers add (`registerSelectionAction`) over text of one reply.
  * `read` says what is selected (see `selectionQuote`); the toolbar shows
  * once the pointer lets go, follows the selection while it scrolls, and
  * hides on Escape, a press elsewhere, or the selection leaving the box.
@@ -1745,6 +1751,7 @@ export function SelectionToolbar({
   const readRef = useRef(read)
   readRef.current = read
   const toolbarRef = useRef<HTMLDivElement>(null)
+  const actions = useExtSelectionActions()
   useEffect(() => {
     let pressed = false
     let pressedInTranscript = false
@@ -1805,15 +1812,20 @@ export function SelectionToolbar({
     }
   }, [])
   if (!shown) return null
-  const { quote, rect, bounds } = shown
+  const { quote, rect, bounds, reply } = shown
   // Above the selection, or below it at the top of the transcript and on
   // touch screens, where the system's own selection menu sits above.
   const below =
     rect.top - 48 < bounds.top ||
     window.matchMedia?.('(pointer: coarse)').matches
+  // At most the screen's width: what doesn't fit wraps.
+  const half = Math.min(
+    TOOLBAR_HALF + (reply ? actions.length * TOOLBAR_ENTRY_HALF : 0),
+    window.innerWidth / 2 - 8,
+  )
   const center = Math.min(
-    Math.max(rect.left + rect.width / 2, TOOLBAR_HALF + 8),
-    window.innerWidth - TOOLBAR_HALF - 8,
+    Math.max(rect.left + rect.width / 2, half + 8),
+    window.innerWidth - half - 8,
   )
   return createPortal(
     <div
@@ -1821,7 +1833,7 @@ export function SelectionToolbar({
       role="toolbar"
       aria-label="Selection"
       data-selection-toolbar=""
-      className="fixed z-50 flex items-center gap-0.5 rounded-md bg-panel-raised p-0.5 shadow-floating"
+      className="fixed z-50 flex w-max max-w-[calc(100vw-1rem)] flex-wrap items-center gap-0.5 rounded-md bg-panel-raised p-0.5 shadow-floating"
       style={{
         left: center,
         top: below ? rect.bottom + 8 : rect.top - 8,
@@ -1854,6 +1866,30 @@ export function SelectionToolbar({
         <MessageSquareQuote aria-hidden />
         Ask in side chat
       </Button>
+      {reply
+        ? actions.map((action) => (
+            <IconButton
+              key={`${action.path} ${action.id}`}
+              label={action.label}
+              size="sm"
+              tooltipSide={below ? 'bottom' : 'top'}
+              // The 44px a thumb gets elsewhere would cover the neighbours.
+              className="pointer-coarse:after:w-full"
+              onClick={() => {
+                setShown(null)
+                window.getSelection()?.removeAllRanges()
+                void action.run(reply)
+              }}
+            >
+              <span
+                aria-hidden
+                className="flex size-4 items-center justify-center overflow-hidden"
+              >
+                {action.icon}
+              </span>
+            </IconButton>
+          ))
+        : null}
     </div>,
     document.body,
   )
