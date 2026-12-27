@@ -212,8 +212,9 @@ pub const MAX_ANSWER_IMAGE_BYTES: usize = 6 * 1024 * 1024;
 /// that a listing of the entries stays under the engine's limit with room for
 /// the rest of them.
 const MAX_WAITING_IMAGE_BYTES: usize = 10 * 1024 * 1024;
-/// The lock under which pictures are counted and stored. No session has this id.
-const IMAGES_LOCK: &str = "/ask-pictures";
+/// Held while pictures are counted and stored. Not one of `deps.locks`: those go
+/// by session id, any text can be one, and an answer may hold its session's.
+static IMAGES_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The `data` of the pictures in `answers`, in bytes.
 fn image_bytes(answers: &[Answer]) -> usize {
@@ -837,13 +838,13 @@ fn check_caller_channel(by: &AnswerBy) -> Result<(), HarnessError> {
 async fn room_for_images(
     deps: &Deps,
     next: &Entry,
-) -> Result<Option<crate::locks::LockGuard>, HarnessError> {
+) -> Result<Option<tokio::sync::MutexGuard<'static, ()>>, HarnessError> {
     let of = |entry: &Entry| image_bytes(entry.answers.as_deref().unwrap_or_default());
     let bytes = of(next);
     if bytes == 0 {
         return Ok(None);
     }
-    let guard = deps.locks.guard(IMAGES_LOCK).await;
+    let guard = IMAGES_LOCK.lock().await;
     let entries = all(deps).await?;
     let waiting: usize = entries
         .iter()
