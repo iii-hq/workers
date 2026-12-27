@@ -16,6 +16,9 @@
   stopped, with the reason and the failure's code, and
   `harness::hook::on-post-call-refused` of a call that did not run, with who
   refused it. Both only watch.
+- **`harness::hooks::list` names the other events too.** Settings, skills,
+  projects, a file or a worktree that changed, a question for the person and
+  more, with the function to observe and whether a worker here announces it.
 - **Hooks before and after a model switch.** `harness::hook::on-pre-model-switch`
   may refuse a send, or another task by `harness::spawn`, that would give an iii
   conversation another model (`model_switch_refused`), and

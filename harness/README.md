@@ -3047,6 +3047,16 @@ the default `on_error`, and the observers active now in the order they run. One
 with `static_prompt: true` only adds its `inject_prompt` to the prompt; its
 target is never called.
 
+Its `events` are the moments that are announced once they have happened, by the
+harness or another worker: a turn that ended, a conversation compacted or
+deleted, a question or an approval for the person, settings, skills, agent
+profiles or projects that changed, a file that changed, a worktree made or
+removed. A worker observes them like a hook, to watch only; what one carries and
+which args it takes is its own function's contract. An agent can't observe the
+`harness::*` ones. `available: false` says that no worker here
+announces it. A worktree somebody makes with plain `git` isn't announced, and
+neither is a question of an MCP server, since `mcp-client` lets a server ask none.
+
 | Function | Runs | Input adds | The harness gets back |
 |---|---|---|---|
 | `harness::hook::on-pre-model-switch` | Before a `harness::send`, or a `harness::spawn` that names an existing session, gives an iii conversation between turns another model than its last turn had. A spawn from a turn that names no model brings its caller's. The same model with a provider named on one side only counts as a switch, since the router may have picked another. A deny refuses the call with `model_switch_refused` and starts nothing; nothing of a refused message is stored. A message that joins a running turn keeps that turn's model and does not ask. If that turn ends before the message lands and an observer judges this conversation, the message is accepted and runs on the conversation's model, and so does one whose conversation took another model while the hook ran. The answer then names that model in `model_kept`. The first message to a copy of a conversation counts too, by the model that wrote the copy's last reply; a copy without a reply asks nobody. A compaction names its own model, and the console's "Compact and switch" compacts with the new one before the send: a rule about models observes `on-pre-compact` (`compact.model`) too. | `switch { from, to }`, each `{ model, provider? }`; the turn is the conversation's last one, for a copy that of the conversation it was copied from (`turn_id` is empty when no turn of that one is left, and there is no `metadata`) | `decision`, `reason?` |

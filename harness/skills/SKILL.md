@@ -411,7 +411,9 @@ See `architecture/reactive-observers.md` for the full payload.
 
 The harness hosts synchronous, in-path hook functions, `harness::hook::on-*`;
 `harness::hooks::list` (internal, but may be called by id) names each in the order
-a turn reaches them, with what an observer may answer. A sibling
+a turn reaches them, with what an observer may answer, and in `events` what is
+announced once it has happened (settings, skills, files, worktrees, a turn's
+end), which may only be watched. A sibling
 observes one with args `{ functions?, sessions?, priority?, timeout_ms?,
 on_error?, inject_prompt?, ... }`; at each point the harness calls the function
 and its observers' targets run in `priority` order in the turn's critical path,
