@@ -4,14 +4,29 @@
 mod world;
 
 use iii_kanban::config::normalize;
-use iii_kanban::limits::{change, limit_of};
-use iii_kanban::store::Board;
+use iii_kanban::limits::{self, AgentsChange, limit_of};
+use iii_kanban::store::{Board, Ticket};
 use serde_json::{Value, json};
 use world::boards;
 
 fn board() -> Board {
     let now = iii_kanban::days::instant("2026-12-15T14:26:00.000Z").unwrap();
     boards::board(now)
+}
+
+/// The stored value as the configuration worker reads it to the others.
+fn read(stored: &Value) -> Value {
+    let text = stored.to_string().replace("${QA_ROOT}", "/srv/qa-main");
+    serde_json::from_str(&text.replace("${UNSET}", "")).unwrap()
+}
+
+fn change(
+    board: &Board,
+    stored: &mut Value,
+    project: &str,
+    agents: u32,
+) -> Result<AgentsChange, String> {
+    limits::change(board, &read(stored), stored, project, agents)
 }
 
 /// Backend 2, frontend 1 and QA 1 on Webhooks v2, as a person wrote them.
@@ -27,7 +42,7 @@ fn stored() -> Value {
                 { "project": " webhooks V2 ", "root": "/srv/webhooks", "max_running": 2, "note": "mine" },
             ])),
             rule("frontend-engineer", json!([{ "project": "webhooks", "root": "/srv/webhooks-web" }])),
-            rule("qa-engineer", json!([{ "project": "webhooks", "root": "${QA_ROOT}" }, { "project": "webhooks", "root": "/srv/qa", "max_running": 1 }])),
+            rule("qa-engineer", json!([{ "project": "webhooks", "root": "${UNSET}" }, { "project": "webhooks", "root": "${QA_ROOT}", "max_running": 1 }])),
         ],
     })
 }
@@ -44,7 +59,7 @@ fn shares(stored: &mut Value, agents: u32) -> (u32, u32, Vec<(String, u32, u32)>
 
 #[test]
 fn the_limit_is_what_the_rules_that_name_it_allow() {
-    let (board, rules) = (board(), normalize(&stored()).dispatch);
+    let (board, rules) = (board(), normalize(&read(&stored())).dispatch);
     assert_eq!(limit_of(&board, &rules, "webhooks"), Some(4));
     assert_eq!(limit_of(&board, &rules, "billing"), Some(2));
     assert_eq!(limit_of(&board, &rules, "docs"), None);
@@ -92,7 +107,7 @@ fn one_more_goes_to_the_longest_queue_and_nothing_else_changes() {
     expected["dispatch"][2]["projects"][0]["max_running"] = json!(2);
     assert_eq!(value, expected);
     assert_eq!(
-        limit_of(&board(), &normalize(&value).dispatch, "webhooks"),
+        limit_of(&board(), &normalize(&read(&value)).dispatch, "webhooks"),
         Some(5)
     );
 
@@ -100,6 +115,119 @@ fn one_more_goes_to_the_longest_queue_and_nothing_else_changes() {
     let (_, _, rules) = shares(&mut stored(), 9);
     let to: Vec<u32> = rules.iter().map(|rule| rule.2).collect();
     assert_eq!(to, [4, 4, 1]);
+}
+
+/// A `${VAR}` root is one the dispatch works in: its number changes, and it stays as it was written.
+#[test]
+fn a_root_from_the_environment_is_found_and_kept() {
+    let mut value = stored();
+    let qa = json!({ "assignee": "qa-engineer", "model": "demo/model", "projects": [
+        { "project": "billing", "root": "${QA_ROOT}" }, { "project": "webhooks", "root": "${QA_ROOT}" }] });
+    value["dispatch"] = json!([qa]);
+    assert_eq!(
+        shares(&mut value, 3),
+        (1, 3, vec![("qa-engineer".into(), 1, 3)])
+    );
+    let mut expected = json!([qa]);
+    expected[0]["projects"][1]["max_running"] = json!(3);
+    assert_eq!(value["dispatch"], expected);
+
+    // Someone saved another configuration between the two reads.
+    let config = read(&value);
+    value["dispatch"][0]["projects"][0]["project"] = json!("docs");
+    let before = value.clone();
+    let error = limits::change(&board(), &config, &mut value, "webhooks", 4).unwrap_err();
+    assert!(error.contains("try again"), "{error}");
+    assert_eq!(value, before);
+}
+
+/// The dispatch gives a card to the first rule that wants it, also when that one has no room.
+#[test]
+fn a_rule_that_never_gets_a_card_adds_no_agents() {
+    let board = board();
+    let rule = |assignee: &str, extra: Value| {
+        let mut rule = json!({ "assignee": assignee, "model": "demo/model",
+            "projects": [{ "project": "webhooks", "root": "/srv/webhooks" }] });
+        rule.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        rule
+    };
+    let limit = |rules: Value| {
+        limit_of(
+            &board,
+            &normalize(&json!({ "dispatch": rules })).dispatch,
+            "webhooks",
+        )
+    };
+    let plain = json!({});
+    let twice = json!([
+        rule("qa-engineer", plain.clone()),
+        rule("qa-engineer", plain.clone())
+    ]);
+    assert_eq!(limit(twice.clone()), Some(1));
+    // The second one takes the cards of an actor the first doesn't.
+    let actors = json!({ "actors": ["user", "tech-lead"] });
+    assert_eq!(
+        limit(json!([
+            rule("qa-engineer", plain.clone()),
+            rule("qa-engineer", actors.clone())
+        ])),
+        Some(2)
+    );
+    assert_eq!(
+        limit(json!([
+            rule("qa-engineer", actors),
+            rule("qa-engineer", plain.clone())
+        ])),
+        Some(1)
+    );
+    // The first one also takes what is its agent's.
+    let agent = json!({ "agent": "qa-engineer" });
+    assert_eq!(
+        limit(json!([
+            rule("backend-engineer", agent.clone()),
+            rule("qa-engineer", plain.clone())
+        ])),
+        Some(1)
+    );
+    assert_eq!(
+        limit(json!([
+            rule("qa-engineer", plain),
+            rule("backend-engineer", agent)
+        ])),
+        Some(2)
+    );
+    let mut value = json!({ "dispatch": twice });
+    assert_eq!(
+        shares(&mut value, 4),
+        (1, 4, vec![("qa-engineer".into(), 1, 4)])
+    );
+    assert_eq!(value["dispatch"][0]["projects"][0]["max_running"], 4);
+    assert_eq!(value["dispatch"][1], twice[1]);
+}
+
+/// A card in Backlog waits for nobody, and one an agent moved to To do is not the dispatch's.
+#[test]
+fn only_the_cards_a_rule_would_start_are_its_queue() {
+    let not_started: [fn(&mut Ticket); 2] = [
+        |ticket| ticket.status = "backlog".into(),
+        |ticket| {
+            ticket.created_by = "tech-lead".into();
+            ticket.activity.clear();
+        },
+    ];
+    for put_aside in not_started {
+        let mut board = board();
+        for ticket in board.tickets.values_mut() {
+            if ticket.assignee.as_deref() == Some("frontend-engineer") && ticket.status == "todo" {
+                put_aside(ticket);
+            }
+        }
+        let changed = change(&board, &mut stored(), "webhooks", 5).unwrap();
+        let to: Vec<u32> = changed.rules.iter().map(|rule| rule.to).collect();
+        assert_eq!(to, [3, 1, 1]);
+    }
 }
 
 #[test]

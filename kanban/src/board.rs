@@ -28,14 +28,16 @@ pub fn now() -> String {
 /// The timestamp of the next write, taken under the store lock: the clock
 /// (`now_ms`, Unix milliseconds), or 1 ms past the newest `updated_at` on the
 /// board when the clock has not moved past it (same millisecond, or stepped
-/// back). Every write to a ticket or to its plan therefore carries a strictly
-/// greater `updated_at`, which the console uses as the ticket's version.
+/// back). Every write to a ticket, to its plan or to a milestone therefore
+/// carries a strictly greater `updated_at`, which the console uses as the
+/// ticket's version, and which tells a changed milestone from a moved one.
 pub fn next_at(board: &Board, now_ms: i64) -> String {
     let newest = board
         .tickets
         .values()
         .map(|ticket| &ticket.updated_at)
         .chain(board.plans.values().map(|plan| &plan.at))
+        .chain(board.milestones.values().map(|step| &step.updated_at))
         .filter_map(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
         .map(|updated| updated.timestamp_millis())
         .max();
@@ -150,7 +152,7 @@ pub fn changed_at<'a>(ticket: &'a Ticket, plan: Option<&'a Plan>) -> &'a str {
 pub fn summarize(ticket: &Ticket, plan: Option<&Plan>) -> TicketSummary {
     TicketSummary {
         criteria: criteria::count(&ticket.criteria),
-        plan: plan.map(progress::count),
+        plan: plan.filter(|plan| !plan.is_empty()).map(progress::count),
         working: None,
         open_questions: crate::questions::open_questions(ticket),
         id: ticket.id.clone(),
@@ -278,7 +280,7 @@ pub fn ticket_view(
             updated_at: changed_at(ticket, plan).to_string(),
             ..ticket.clone()
         },
-        plan: plan.cloned(),
+        plan: plan.and_then(Plan::shown),
     }
 }
 

@@ -15,10 +15,16 @@ A ticket is reviewable when it sits in `in_review` and the last mover was not yo
 ```json
 kanban::ticket::list { "status": "in_review" }
 kanban::ticket::get { "id": "KAN-7" }        // description, criteria, comments, activity inline
-kanban::activity::list { "ticket_id": "KAN-7", "types": ["ticket.moved", "comment.created"] }
+kanban::activity::list { "ticket_id": "KAN-7", "types": ["ticket.updated", "ticket.moved", "comment.created"] }
 ```
 
-Read the ticket's `criteria` **before** the comments, so the engineer's summary cannot reframe what you are checking (an older ticket lists them in its description). Then read the comments. A criterion that is already `met` carries the engineer's `proof`: that says where to look, and it is still a claim until you see it. Look too for lines in the activity that say a criterion was dropped or taken back.
+Read the ticket's `criteria` **before** the comments, so the engineer's summary cannot reframe what you are checking. An older ticket has none there and lists them in its description: put them in `criteria` first, word for word, so that your verdict has where to go. If the description lists none either, ask the person what done means instead of making it up.
+
+```json
+kanban::ticket::update { "id": "KAN-7", "criteria": ["<each one, as the description has it>"], "actor": "product-manager" }
+```
+
+Then read the comments. A criterion that is already `met` carries the engineer's `proof`: that says where to look, and it is still a claim until you see it. Look too for lines in the activity that say a criterion was dropped or taken back.
 
 ## Three verdicts per criterion
 

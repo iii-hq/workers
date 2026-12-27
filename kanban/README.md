@@ -516,7 +516,8 @@ the newest instant of the answer. New York, asked in December 2026:
 
 `kanban::project::agents { project, agents, dry_run? }` changes how many agents
 work on a project at once: the sum of `max_running` of the dispatch rules that
-name it. One more goes to the rule with the longest queue, one less comes from
+name it (a rule after another that takes all its cards starts no agent, and
+doesn't count). One more goes to the rule with the longest queue, one less comes from
 the one with the fewest running, and each keeps one. `kanban::overview::get`
 with `agents` shows first when the project would land. It writes the `kanban`
 entry of the configuration, which only a person does: an agent's call fails
@@ -663,14 +664,14 @@ The args choose which calls reach an observer:
   ticket and every subtask of it, including subtasks attached later;
   `release_id` and `project_id` (`kanban::on-change` only; id or name) keep the
   tickets in that release or project and the write that moved one out of it;
-  `events` keeps those event names. An unknown reference matches nothing; no
-  args keep every call.
+  `events` keeps those event names. An unknown reference matches nothing.
+- `ticket.progress`, `plan.updated` and `working.updated` reach only an observer
+  whose `events` names them: the first may come every minute, from the very agent
+  an observer wakes. Without `events`, every other event does.
 - `config.updated`, `plan.updated` and `working.updated` never reach an observer
   with `ticket_id` or `parent_id`. With `project_id` the last two reach it when
   they are of that project; with `release_id`, only a `plan.updated` of that
   release does.
-- An agent that observes a ticket for what is said on it passes `events`:
-  `ticket.progress` may come every minute.
 - `kanban::on-comment` needs `ticket_id` or `parent_id`: an observer with
   neither is rejected with `TICKET_OR_PARENT_REQUIRED`. `author` keeps one
   author, `exclude_author` drops one (your own id), `root_only` ignores

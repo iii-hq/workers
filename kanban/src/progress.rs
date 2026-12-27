@@ -137,7 +137,7 @@ fn set_steps(
 }
 
 /// Write a ticket's plan: `steps` replaces them all, `doing` the words about
-/// now (`Some(None)` clears them). A plan left with neither is gone. Returns
+/// now (`Some(None)` clears them). A plan left with neither is shown nowhere. Returns
 /// the ticket's id, `None` for an unknown one, and whether anything changed.
 pub fn set_plan(
     board: &mut Board,
@@ -171,18 +171,16 @@ pub fn set_plan(
     if let Some(words) = doing {
         next.doing = words.and_then(clean_doing);
     }
-    if next.steps.is_empty() && next.doing.is_none() {
-        if current.is_some() {
-            board.plans.shift_remove(&id);
-        }
-        return Ok(Some((id, current.is_some())));
-    }
-    next.by = actor.to_string();
-    next.session_id = crate::session_links::caller().map(|caller| caller.session_id);
-    if current.as_ref() == Some(&next) {
+    let session_id = crate::session_links::caller().map(|caller| caller.session_id);
+    let same = match &current {
+        None => next.is_empty(),
+        Some(known) if known.is_empty() && next.is_empty() => true,
+        Some(known) => *known == next && known.by == actor && known.session_id == session_id,
+    };
+    if same {
         return Ok(Some((id, false)));
     }
-    next.at = at.to_string();
+    next.written(session_id, actor, at);
     board.plans.insert(id.clone(), next);
     Ok(Some((id, true)))
 }
@@ -287,7 +285,7 @@ fn standing(
             key: ticket.key.clone(),
             status: ticket.status.clone(),
             criteria: criteria::count(&ticket.criteria),
-            plan: board.plans.get(&id).cloned(),
+            plan: board.plan(&id).and_then(Plan::shown),
             criterion,
             id: id.clone(),
         }),

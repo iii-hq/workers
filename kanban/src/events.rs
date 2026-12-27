@@ -118,7 +118,8 @@ pub struct ChangeArgs {
     pub ticket: Option<TicketDetail>,
     /// Event names to deliver (ticket.created, ticket.updated, ticket.moved,
     /// ticket.deleted, ticket.restored, ticket.progress, comment.created,
-    /// config.updated, plan.updated, working.updated). Omit for all.
+    /// config.updated, plan.updated, working.updated). Omit for all but
+    /// ticket.progress, plan.updated and working.updated, which only come when named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub events: Option<Vec<String>>,
 }
@@ -235,9 +236,12 @@ pub struct PlanEvent {
     /// The project it is, or the one the milestone is of; null for a release.
     pub project_id: Option<String>,
     pub at: String,
-    /// The project's name, for a `project_id` arg; the call's metadata has it.
+    /// The project's names, now and before, for a `project_id` arg; the call's metadata has them.
     #[serde(skip)]
     pub projects: Vec<EntityRef>,
+    /// The release's names, now and before, for a `release_id` arg; the call's metadata has them.
+    #[serde(skip)]
+    pub releases: Vec<EntityRef>,
 }
 
 /// `working.updated` on `kanban::on-change`: an agent began or ended its work
@@ -254,19 +258,30 @@ pub struct WorkingEvent {
     pub projects: Vec<EntityRef>,
 }
 
+/// An entity by each name it has and had: an observer may know it by either.
+fn names(id: &str, found: [Option<String>; 2]) -> Vec<EntityRef> {
+    let [now, before] = found;
+    let before = before.filter(|before| now.as_ref() != Some(before));
+    now.into_iter()
+        .chain(before)
+        .map(|name| EntityRef {
+            id: id.to_string(),
+            name,
+        })
+        .collect()
+}
+
 /// The `plan.updated` events of a write made at `at`: one for each project,
 /// release and milestone that differs from how it was. A milestone whose place
 /// only moved to make room for another is not told: that other one is.
 pub fn plan_events(before: &Board, after: &Board, at: &str) -> Vec<PlanEvent> {
-    let named = |project_id: Option<&String>| {
-        project_id
-            .and_then(|id| after.projects.get(id))
-            .map(|project| EntityRef {
-                id: project.id.clone(),
-                name: project.name.clone(),
-            })
-            .into_iter()
-            .collect()
+    let project_names = |id: &String| {
+        let of = |board: &Board| Some(board.projects.get(id)?.name.clone());
+        names(id, [of(after), of(before)])
+    };
+    let release_names = |id: &String| {
+        let of = |board: &Board| Some(board.releases.get(id)?.name.clone());
+        names(id, [of(after), of(before)])
     };
     let told = |kind: PlanKind, id: &String, project_id: Option<&String>| PlanEvent {
         event: PLAN_EVENT.to_string(),
@@ -274,7 +289,8 @@ pub fn plan_events(before: &Board, after: &Board, at: &str) -> Vec<PlanEvent> {
         id: id.clone(),
         project_id: project_id.cloned(),
         at: at.to_string(),
-        projects: named(project_id),
+        projects: project_id.map(project_names).unwrap_or_default(),
+        releases: Vec::new(),
     };
     let mut events = Vec::new();
     if !after.projects.same(&before.projects) {
@@ -304,11 +320,10 @@ pub fn plan_events(before: &Board, after: &Board, at: &str) -> Vec<PlanEvent> {
             .iter()
             .filter(|(id, release)| before.releases.get(*id) != Some(release))
             .map(|(id, _)| id);
-        events.extend(
-            changed
-                .chain(gone)
-                .map(|id| told(PlanKind::Release, id, None)),
-        );
+        events.extend(changed.chain(gone).map(|id| PlanEvent {
+            releases: release_names(id),
+            ..told(PlanKind::Release, id, None)
+        }));
     }
     events
 }
@@ -389,7 +404,7 @@ pub fn register(iii: &IIIClient) {
         ON_CHANGE_FN,
         RegisterFunction::new(|event: Value| Ok::<_, Error>(event))
             .description(
-                "Called after every kanban mutation with the whole ticket (parent, subtasks and progress included). Four events are shorter: ticket.progress (a plan or a criterion changed) carries the ticket's summary, config.updated follows a configuration reload, plan.updated { kind, id, project_id } says a project, release or milestone changed, and working.updated { project_ids } that who works on a ticket did. Observe it with args { ticket_id?, parent_id?, release_id?, project_id?, ticket?, events? }: ticket_id and parent_id match the uuid or the human key (parent_id also selects each subtask); release_id and project_id take an id or a name (tickets in it and tickets moved out of it); an observer with ticket_id or parent_id gets no event without a ticket, one with release_id only that release's plan.updated. Each observer's target receives the event, or with ticket: \"summary\" the event with its ticket cut to the board-card fields.",
+                "Called after every kanban mutation with the whole ticket (parent, subtasks and progress included). Four events are shorter: ticket.progress (a plan or a criterion changed) carries the ticket's summary, config.updated follows a configuration reload, plan.updated { kind, id, project_id } says a project, release or milestone changed, and working.updated { project_ids } that who works on a ticket did. Observe it with args { ticket_id?, parent_id?, release_id?, project_id?, ticket?, events? }: ticket_id and parent_id match the uuid or the human key (parent_id also selects each subtask); release_id and project_id take an id or a name (tickets in it and tickets moved out of it); an observer with ticket_id or parent_id gets no event without a ticket, one with release_id only that release's plan.updated. ticket.progress, plan.updated and working.updated come only to an observer whose events names them; without events, all the others do. Each observer's target receives the event, or with ticket: \"summary\" the event with its ticket cut to the board-card fields.",
             )
             .request_format(format::<ChangeDelivery>())
             .response_format(format::<ChangeDelivery>())
@@ -473,7 +488,13 @@ impl<'a> Subject<'a> {
     }
 }
 
-/// An `events` arg narrows by event name; absent or empty, every event.
+/// The events an observer gets only when its `events` names them. A plan is
+/// written as often as once a minute, by the agent an observer may be waking,
+/// and whoever observed the board before there were plans asked for none.
+const ASKED_FOR: [&str; 3] = [PROGRESS_EVENT, PLAN_EVENT, WORKING_EVENT];
+
+/// An `events` arg narrows by event name; absent or empty, every event but the
+/// ones that are [`ASKED_FOR`].
 fn selects_event(args: &Value, event: &str) -> bool {
     let mut names = args
         .get("events")
@@ -484,7 +505,10 @@ fn selects_event(args: &Value, event: &str) -> bool {
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .peekable();
-    names.peek().is_none() || names.any(|name| name == event)
+    match names.peek() {
+        None => !ASKED_FOR.contains(&event),
+        Some(_) => names.any(|name| name == event),
+    }
 }
 
 /// Whether the entity an arg names is among `found` (id, name); an empty arg
@@ -568,25 +592,24 @@ pub fn matches_config(args: &Value) -> bool {
 }
 
 /// `plan.updated` reaches an observer of that project or that release, and one
-/// that selects nothing.
+/// that selects neither.
 fn selects_plan<'r>(
     args: &Value,
-    release: Option<&str>,
+    releases: impl IntoIterator<Item = (&'r str, &'r str)>,
     projects: impl IntoIterator<Item = (&'r str, &'r str)>,
 ) -> bool {
     !names_a_ticket(args)
-        && selects_entity(text(args, "release_id"), release.map(|id| (id, id)))
+        && selects_entity(text(args, "release_id"), releases)
         && selects_entity(text(args, "project_id"), projects)
         && selects_event(args, PLAN_EVENT)
 }
 
 pub fn matches_plan(args: &Value, event: &PlanEvent) -> bool {
-    let release = (event.kind == PlanKind::Release).then_some(event.id.as_str());
-    selects_plan(args, release, pairs(&event.projects))
+    selects_plan(args, pairs(&event.releases), pairs(&event.projects))
 }
 
 /// `working.updated` reaches an observer of one of its projects, and one that
-/// selects nothing.
+/// selects none.
 fn selects_working<'r>(
     args: &Value,
     projects: impl IntoIterator<Item = (&'r str, &'r str)>,
@@ -609,11 +632,7 @@ pub fn wants_change(args: &Value, call: &Call) -> bool {
     let projects = listed(call, PROJECTS_KEY);
     match event {
         CONFIG_EVENT => matches_config(args),
-        PLAN_EVENT => {
-            let release = str_at(&call.input, "id")
-                .filter(|_| str_at(&call.input, "kind") == Some("release"));
-            selects_plan(args, release, projects)
-        }
+        PLAN_EVENT => selects_plan(args, listed(call, RELEASES_KEY), projects),
         WORKING_EVENT => selects_working(args, projects),
         _ => selects_change(
             args,
@@ -784,7 +803,11 @@ pub async fn emit_change(iii: &IIIClient, event: &ChangeEvent) {
 
 /// Call `kanban::on-change` with `plan.updated`, when anything observes it.
 pub async fn emit_plan(iii: &IIIClient, event: &PlanEvent) {
-    emit_untold(iii, event, projects_metadata(&event.projects)).await;
+    let metadata = match event.releases.is_empty() {
+        true => projects_metadata(&event.projects),
+        false => Some(json!({ RELEASES_KEY: event.releases })),
+    };
+    emit_untold(iii, event, metadata).await;
 }
 
 /// Call `kanban::on-change` with `working.updated`, when anything observes it.

@@ -11,13 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::board::find_project;
-use crate::config;
-use crate::dispatch::{
-    DispatchProject, DispatchRule, assigned_to_rule, normalize, resolve_project,
-};
+use crate::dispatch::{DispatchProject, DispatchRule, normalize, resolve_project, runs, waits};
 use crate::functions::{Ctx, refused};
-use crate::stages::Stage;
-use crate::store::{Board, config_snapshot};
+use crate::store::{Board, Ticket, config_snapshot};
 
 /// The code of a refusal: an agent asked for what only a person does.
 pub const PERSON_ONLY: &str = "PROJECT_PERSON_ONLY";
@@ -35,12 +31,37 @@ fn entry_of<'a>(
         .find(|entry| resolve_project(board, &entry.project) == Some(project_id))
 }
 
+/// The rules that start agents on a project, each with its place for it. One
+/// that only takes the cards an earlier one takes starts none: the dispatch
+/// gives each card to the first rule that wants it.
+fn starters<'a>(
+    board: &Board,
+    rules: impl IntoIterator<Item = &'a DispatchRule>,
+    project_id: &str,
+) -> Vec<(&'a DispatchRule, &'a DispatchProject)> {
+    let mut found: Vec<(&DispatchRule, &DispatchProject)> = Vec::new();
+    for rule in rules {
+        let Some(entry) = entry_of(board, rule, project_id) else {
+            continue;
+        };
+        let covered = |(earlier, _): &(&DispatchRule, _)| {
+            let names = [earlier.assignee.as_str(), earlier.agent()];
+            names.contains(&rule.assignee.as_str())
+                && names.contains(&rule.agent())
+                && rule.actors.iter().all(|a| earlier.actors.contains(a))
+        };
+        if !found.iter().any(covered) {
+            found.push((rule, entry));
+        }
+    }
+    found
+}
+
 /// The agents a project may have at once; `None` when no rule names it.
 pub fn limit_of(board: &Board, rules: &[DispatchRule], project_id: &str) -> Option<u32> {
-    rules
-        .iter()
-        .filter_map(|rule| entry_of(board, rule, project_id))
-        .map(|entry| entry.max_running)
+    starters(board, rules, project_id)
+        .into_iter()
+        .map(|(_, entry)| entry.max_running)
         .reduce(u32::saturating_add)
 }
 
@@ -69,53 +90,65 @@ struct Place {
     entry: usize,
     agent: String,
     has: u32,
-    /// Its cards in To do, and in progress.
+    /// The cards it would start, and the ones it has in progress.
     queue: i64,
     running: i64,
 }
 
-/// The rules of a stored configuration that name a project. Each is read as the
-/// dispatch reads it, so one it would drop is not here.
-fn places(
-    board: &Board,
-    stored: &Value,
-    project_id: &str,
-    stage: impl Fn(&str) -> Stage,
-) -> Vec<Place> {
-    let rules = stored["dispatch"].as_array().into_iter().flatten();
-    rules
+/// The rules of a configuration that start agents on a project. Each is read as
+/// the dispatch reads it, so one it would drop is not here.
+fn places(board: &Board, config: &Value, project_id: &str) -> Vec<Place> {
+    let stored = config["dispatch"].as_array().into_iter().flatten();
+    let rules: Vec<(usize, &Value, DispatchRule)> = stored
         .enumerate()
         .filter_map(|(index, raw)| {
             let rule = normalize(Some(&json!([raw]))).into_iter().next()?;
-            let named = entry_of(board, &rule, project_id)?;
+            Some((index, raw, rule))
+        })
+        .collect();
+    starters(board, rules.iter().map(|(_, _, rule)| rule), project_id)
+        .into_iter()
+        .filter_map(|(rule, named)| {
+            let (index, raw, _) = rules
+                .iter()
+                .find(|(_, _, known)| std::ptr::eq(known, rule))?;
             let entry = raw["projects"].as_array()?.iter().position(|entry| {
                 let text = |key: &str| entry[key].as_str().unwrap_or_default().trim();
                 text("project") == named.project && text("root") == named.root
             })?;
-            let cards = |wanted: Stage| {
-                let mut cards = 0;
-                for ticket in board.tickets.values() {
-                    if ticket.deleted_at.is_none()
-                        && ticket.parent_id.is_none()
-                        && ticket.project_id.as_deref() == Some(project_id)
-                        && assigned_to_rule(ticket, &rule)
-                        && stage(&ticket.status) == wanted
-                    {
-                        cards += 1;
-                    }
-                }
-                cards
+            let cards = |takes: fn(&Ticket, &DispatchRule) -> bool| {
+                let mine = board.tickets.values().filter(|ticket| {
+                    ticket.project_id.as_deref() == Some(project_id) && takes(ticket, rule)
+                });
+                mine.count() as i64
             };
             Some(Place {
-                rule: index,
+                rule: *index,
                 entry,
                 agent: rule.agent().to_string(),
                 has: named.max_running,
-                queue: cards(Stage::Todo),
-                running: cards(Stage::Doing),
+                queue: cards(waits),
+                running: cards(runs),
             })
         })
         .collect()
+}
+
+/// Whether `stored` is what `config` was read from: the same, but for the text
+/// a `${VAR}` stands for.
+fn reads_as(stored: &Value, config: &Value) -> bool {
+    match (stored, config) {
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| reads_as(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, a)| b.get(key).is_some_and(|b| reads_as(a, b)))
+        }
+        (Value::String(text), _) if text.contains("${") => true,
+        _ => stored == config,
+    }
 }
 
 /// Share `agents` among the rules: each one more goes to the rule with the
@@ -143,9 +176,11 @@ fn share(places: &[Place], agents: u32) -> Vec<u32> {
 }
 
 /// Change the agents of a project in a stored configuration. Everything else in
-/// it is left as it was, a field this worker doesn't know too.
+/// it is left as it was: a field this worker doesn't know, a `${VAR}`. `config`
+/// is the same with each `${VAR}` read, which is what the dispatch goes by.
 pub fn change(
     board: &Board,
+    config: &Value,
     stored: &mut Value,
     project: &str,
     agents: u32,
@@ -157,8 +192,13 @@ pub fn change(
     if project.archived_at.is_some() {
         return Err(format!("project {name} is archived; restore it first"));
     }
-    let stages = config::normalize(stored).stages();
-    let places = places(board, stored, &project.id, |status| stages.of(status));
+    if !reads_as(&stored["dispatch"], &config["dispatch"]) {
+        return Err(
+            "the kanban configuration changed while it was read; nothing was written, try again"
+                .to_string(),
+        );
+    }
+    let places = places(board, config, &project.id);
     if places.is_empty() {
         return Err(format!(
             "no dispatch rule names project {name}, so nothing starts agents on it; add one in the kanban configuration's `dispatch`"
@@ -245,12 +285,17 @@ pub async fn project_agents(ctx: Arc<Ctx>, input: AgentsInput) -> Result<AgentsC
     let board = ctx.store.read().await.map_err(Error::Handler)?;
     // Read last, right before it is written: the configuration worker has no way
     // to write only over what was read, so an edit made in between is lost.
-    // As it was written: a `${VAR}` in it stays one.
-    let entry = json!({ "id": id, "raw": true });
-    let mut stored = configuration(&ctx.iii, "configuration::get", entry).await?["value"].take();
+    // As the dispatch reads it, then as it was written: a `${VAR}` in it stays one.
+    let read = async |raw: bool| {
+        let entry = json!({ "id": id, "raw": raw });
+        let mut answer = configuration(&ctx.iii, "configuration::get", entry).await?;
+        Ok::<_, Error>(answer["value"].take())
+    };
+    let config = read(false).await?;
+    let mut stored = read(true).await?;
     let before = stored.clone();
-    let change =
-        change(&board, &mut stored, &input.project, input.agents).map_err(Error::Handler)?;
+    let change = change(&board, &config, &mut stored, &input.project, input.agents)
+        .map_err(Error::Handler)?;
     if input.dry_run || stored == before {
         return Ok(change);
     }

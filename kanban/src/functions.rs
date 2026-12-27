@@ -979,7 +979,7 @@ pub fn views<'a>(
 }
 
 /// The outcome of a mutation of one ticket, plus the tickets it wrote besides
-/// (`related`: the old and new parent of an attach). The events are called
+/// (`related`: the old and new parent of an attach, its subtasks). Its own event is called
 /// only when the ticket differs from how it was before: a patch, move, delete
 /// or restore that changed nothing calls no event function (its activity tail
 /// would be stale). The result is the ticket's view on the board after the write.
@@ -998,14 +998,13 @@ pub fn ticket_outcome(
             context.canceled_status.as_deref(),
         )
     });
-    let tickets = if before == after {
-        Vec::new()
-    } else {
-        view.iter()
-            .cloned()
-            .chain(views(board, context, related))
-            .collect()
-    };
+    // Subtasks may be written while the ticket itself stays as it was.
+    let tickets = view
+        .iter()
+        .filter(|_| before != after)
+        .cloned()
+        .chain(views(board, context, related))
+        .collect();
     Outcome {
         result: view,
         tickets,

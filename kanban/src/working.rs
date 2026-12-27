@@ -25,7 +25,7 @@ use crate::dispatch::{Ack, harness_status, parse_session_id, runs_card};
 use crate::events::{ON_CHANGE_FN, WORKING_EVENT, WorkingEvent, emit_working};
 use crate::functions::Ctx;
 use crate::progress;
-use crate::store::{Activity, Board, Ticket, config_snapshot};
+use crate::store::{Activity, Board, Plan, Ticket, config_snapshot};
 
 pub const ON_STATUS_FN: &str = "kanban::working::on-status-changed";
 pub const ON_TURN_FN: &str = "kanban::working::on-turn-completed";
@@ -96,7 +96,9 @@ impl Sessions {
             return false;
         }
         self.ended.retain(|_, ended| at - *ended < REMEMBER_MS);
-        self.ended.insert(session_id.to_string(), at);
+        // An end that comes late doesn't make the newest one older.
+        let ended = self.ended.entry(session_id.to_string()).or_insert(at);
+        *ended = at.max(*ended);
         self.running.remove(session_id).is_some()
     }
 
@@ -116,9 +118,10 @@ impl Sessions {
         changed || self.running.len() != before
     }
 
-    /// It can't be confirmed that this one runs.
-    pub fn forget(&mut self, session_id: &str) -> bool {
-        self.running.remove(session_id).is_some()
+    /// It can't be confirmed that this one runs, as it was `known` when that
+    /// was asked: a turn that began since then stays.
+    pub fn forget(&mut self, session_id: &str, known: &Running) -> bool {
+        self.get(session_id) == Some(known) && self.running.remove(session_id).is_some()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -146,6 +149,18 @@ pub struct Worker {
     pub since: Option<i64>,
 }
 
+/// Each session's last write of a plan: (session, profile it wrote as, when).
+fn plan_writes(plan: Option<&Plan>) -> impl DoubleEndedIterator<Item = (&str, &str, &str)> {
+    // One written by hand, or by none that is remembered, still says whose it is.
+    let own = plan
+        .filter(|plan| plan.writers.is_empty())
+        .and_then(|plan| Some((plan.session_id.as_deref()?, plan.by.as_str(), &*plan.at)));
+    let writers = plan.into_iter().flat_map(|plan| &plan.writers);
+    writers
+        .map(|writer| (&*writer.session_id, &*writer.by, &*writer.at))
+        .chain(own)
+}
+
 /// The ticket each running session wrote on last.
 fn last_written<'a>(board: &'a Board, sessions: &'a Sessions) -> HashMap<&'a str, &'a Ticket> {
     let writes = board.tickets.values().flat_map(|ticket| {
@@ -155,7 +170,7 @@ fn last_written<'a>(board: &'a Board, sessions: &'a Sessions) -> HashMap<&'a str
             .iter()
             .filter(|entry| entry.kind != "ticket.created")
             .filter_map(|entry| Some((entry.session_id.as_deref()?, entry.at.as_str())))
-            .chain(plan.and_then(|plan| Some((plan.session_id.as_deref()?, plan.at.as_str()))))
+            .chain(plan_writes(plan).map(|(session_id, _, at)| (session_id, at)))
             .map(move |(session_id, at)| (session_id, at, ticket))
     });
     let mut last: HashMap<&str, (&str, &Ticket)> = HashMap::new();
@@ -220,8 +235,9 @@ fn who(board: &Board, ticket: &Ticket, session_id: &str) -> String {
         .filter(|entry| own(entry.session_id.as_deref()))
         .map(|entry| entry.actor.as_str())
         .chain(
-            plan.filter(|plan| own(plan.session_id.as_deref()))
-                .map(|plan| plan.by.as_str()),
+            plan_writes(plan)
+                .filter(|(writer, _, _)| *writer == session_id)
+                .map(|(_, by, _)| by),
         )
         .chain(ticket.assignee.as_deref())
         .find(|name| !name.is_empty() && *name != "user")
@@ -235,11 +251,13 @@ fn doing(
     ticket: &Ticket,
     session_id: &str,
 ) -> Option<String> {
-    // A plan of another session says what that one did.
+    // A plan that another session wrote since says what that one does. A person's edit leaves it the agent's.
     let planned = board
-        .plans
-        .get(&ticket.id)
-        .filter(|plan| plan.session_id.as_deref() == Some(session_id))
+        .plan(&ticket.id)
+        .filter(|plan| {
+            let last = plan_writes(Some(plan)).next_back();
+            last.is_some_and(|(writer, _, _)| writer == session_id)
+        })
         .and_then(progress::doing);
     if let Some(words) = planned {
         return Some(words.to_string());
@@ -605,13 +623,16 @@ async fn read_again(ctx: &Ctx) -> Result<(), Error> {
     let board = ctx.store.read().await.map_err(Error::Handler)?;
     let context = BoardContext::from(&config_snapshot(&ctx.config));
     for worker in ctx.working.workers(&board, &context) {
+        let Some(known) = lock(&ctx.working.sessions).get(&worker.session_id).copied() else {
+            continue;
+        };
         let runs = match harness_status(ctx, &worker.session_id).await {
             Ok(status) => is_running(&status),
             Err(_) => false,
         };
         if !runs {
             ctx.working
-                .change(|sessions| sessions.forget(&worker.session_id));
+                .change(|sessions| sessions.forget(&worker.session_id, &known));
         }
     }
     Ok(())
@@ -665,6 +686,23 @@ mod tests {
         assert_eq!(sessions.get("s").unwrap().since, Some(400));
         assert!(!sessions.ended("s", 350));
         assert!(!sessions.is_empty());
+    }
+
+    #[test]
+    fn a_late_end_and_a_late_answer_leave_the_newer_turn_alone() {
+        let mut sessions = Sessions::default();
+        sessions.ended("s", 200);
+        sessions.ended("s", 100);
+        assert!(!sessions.began("s", 150, true), "it ended after that");
+
+        // The harness was asked about the turn before this one.
+        sessions.began("s", 300, true);
+        let known = *sessions.get("s").unwrap();
+        sessions.began("s", 400, true);
+        assert!(!sessions.forget("s", &known));
+        let known = *sessions.get("s").unwrap();
+        assert!(sessions.forget("s", &known) && sessions.is_empty());
+        assert!(!sessions.forget("s", &known));
     }
 
     #[test]

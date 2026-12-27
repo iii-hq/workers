@@ -35,8 +35,9 @@ const eventHandler = {
 }
 
 /**
- * What the read model shows of the board. Not `ticket.progress` (what an agent is doing now, as often as
- * once a minute) nor `working.updated`: neither is in it, and each event rebuilds it whole.
+ * What the read model shows of the board. Not `ticket.progress` (a plan, as often as once a minute, or a
+ * criterion) nor `working.updated`: of both it has only when a ticket last changed, which a scope someone
+ * watches reads again every minute anyway, and each event rebuilds every scope whole.
  */
 const BOARD_EVENTS = [
   'ticket.created',

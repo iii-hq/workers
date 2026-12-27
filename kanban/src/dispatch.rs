@@ -309,6 +309,29 @@ pub(crate) fn resolve_project<'a>(board: &'a Board, reference: &str) -> Option<&
         .map(|project| project.id.as_str())
 }
 
+/// A card the rule has in progress.
+pub(crate) fn runs(ticket: &Ticket, rule: &DispatchRule) -> bool {
+    live(ticket)
+        && ticket.parent_id.is_none()
+        && ticket.status == IN_PROGRESS
+        && assigned_to_rule(ticket, rule)
+}
+
+/// A card the rule would start.
+pub(crate) fn waits(ticket: &Ticket, rule: &DispatchRule) -> bool {
+    live(ticket)
+        && ticket.parent_id.is_none()
+        && ticket.status == TODO
+        && assigned_to_rule(ticket, rule)
+        && {
+            let actor = match ticket.assignee.as_deref().map(str::trim) {
+                Some(assignee) => trigger_actor(ticket, assignee),
+                None => ticket.created_by.as_str(),
+            };
+            rule.actors.iter().any(|a| a == actor)
+        }
+}
+
 /// Every action the rules call for on this board, in board order.
 pub fn plan(board: &Board, rules: &[DispatchRule]) -> Vec<Action> {
     let mut actions = Vec::new();
@@ -323,13 +346,9 @@ pub fn plan(board: &Board, rules: &[DispatchRule]) -> Vec<Action> {
         let root_of = |project_id: Option<&str>| {
             project_id.and_then(|id| mapped.iter().find(|(pid, _)| *pid == id).map(|(_, p)| *p))
         };
-        let top_level = |ticket: &&Ticket| live(ticket) && ticket.parent_id.is_none();
         let mut running: Vec<(&str, u32)> = Vec::new();
-        for ticket in board.tickets.values().filter(top_level) {
-            if ticket.status == IN_PROGRESS
-                && assigned_to_rule(ticket, rule)
-                && let Some(project) = root_of(ticket.project_id.as_deref())
-            {
+        for ticket in board.tickets.values().filter(|t| runs(t, rule)) {
+            if let Some(project) = root_of(ticket.project_id.as_deref()) {
                 match running.iter_mut().find(|(root, _)| *root == project.root) {
                     Some((_, count)) => *count += 1,
                     None => running.push((project.root.as_str(), 1)),
@@ -339,16 +358,7 @@ pub fn plan(board: &Board, rules: &[DispatchRule]) -> Vec<Action> {
         let mut queue: Vec<&Ticket> = board
             .tickets
             .values()
-            .filter(top_level)
-            .filter(|t| t.status == TODO && assigned_to_rule(t, rule))
-            .filter(|t| root_of(t.project_id.as_deref()).is_some())
-            .filter(|t| {
-                let actor = match t.assignee.as_deref().map(str::trim) {
-                    Some(assignee) => trigger_actor(t, assignee),
-                    None => t.created_by.as_str(),
-                };
-                rule.actors.iter().any(|a| a == actor)
-            })
+            .filter(|t| waits(t, rule) && root_of(t.project_id.as_deref()).is_some())
             .collect();
         queue.sort_by(|a, b| board::by_order(a, b));
         for ticket in queue {
