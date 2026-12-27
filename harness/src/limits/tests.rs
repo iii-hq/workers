@@ -457,7 +457,7 @@ async fn an_agent_never_sets_what_the_person_is_asked() {
             let request = json!({ "session_id": to, "message": "Go on.",
                 "options": { "functions": functions } });
             let request = serde_json::from_value(request).unwrap();
-            let sent = send::handle_from_invoke(&fake.deps, request, MAIN, false).await;
+            let sent = send::handle_from_invoke(&fake.deps, request, MAIN, false, None).await;
             let error = sent.expect_err("refused");
             assert_eq!(code(&error).as_deref(), Some("limits_not_yours"));
         }
