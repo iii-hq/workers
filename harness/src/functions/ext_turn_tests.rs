@@ -1358,6 +1358,39 @@ async fn a_report_for_a_deleted_session_is_stale() {
     assert!(stack.calls("session::set-status").is_empty());
 }
 
+// Prevents: a harness from before the field reading the row without it and
+// failing every compare-and-set on the turn after a rollback.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_end_of_the_cache_is_told_but_not_kept_in_the_turn() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "hello").await;
+    report(
+        &stack.deps,
+        report_req(json!({
+            "session_id": "s1", "turn_id": turn, "kind": "progress",
+            "context": { "used": 1200, "size": 200000, "cache_expires_at_ms": 42 }
+        })),
+    )
+    .await
+    .unwrap();
+    let record = stack.record("s1").await;
+    assert_eq!(
+        serde_json::to_value(&record).unwrap()["context"],
+        json!({ "used": 1200, "size": 200000 })
+    );
+    assert_eq!(record.context.unwrap().cache_expires_at_ms, None);
+    let status = crate::functions::status::handle(
+        &stack.deps,
+        serde_json::from_value(json!({ "session_id": "s1", "verbose": true })).unwrap(),
+    )
+    .await
+    .unwrap();
+    let status = serde_json::to_value(status).unwrap();
+    assert_eq!(status["context"]["total"], 1200);
+    assert_eq!(status["context"]["cache_expires_at_ms"], 42);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn progress_keeps_the_context_and_changes_nothing_else() {
     let stack = Stack::new().await.with_fake_worker().await;
