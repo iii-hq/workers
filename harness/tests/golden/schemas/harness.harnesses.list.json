@@ -140,6 +140,13 @@
             "description": "What a session records as its `harness` (a worker name; `iii` for this worker's own loop).",
             "type": "string"
           },
+          "limits_detail": {
+            "description": "Why a harness that can hold a conversation to its limits doesn't declare `limits` now, for the person: a rule of theirs in its agent lets it past them (chat-harnesses H56).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "mark": {
             "description": "The provider mark that stands for the harness, by provider id (`claude-code`, `openai-codex`): it runs that provider's agent. A client that carries the mark draws it in its brand colour.",
             "type": [

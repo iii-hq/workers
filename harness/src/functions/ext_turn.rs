@@ -140,14 +140,17 @@ impl TurnOpts {
     /// As the worker gets them.
     fn wire(&self) -> Map<String, Value> {
         let mut own = self.clone();
-        let limited = own.limits.take().is_some();
-        own.person &= limited;
+        let limits = own.limits.take();
+        own.person &= limits.is_some();
         let mut wire = match serde_json::to_value(own) {
             Ok(Value::Object(wire)) => wire,
             _ => Map::new(),
         };
-        if limited {
+        if let Some(limits) = limits {
             wire.insert("limited".into(), json!(true));
+            if limits.unheld {
+                wire.insert("unheld".into(), json!(true));
+            }
         }
         wire
     }
@@ -316,6 +319,7 @@ impl ExtTurnRecord {
             side_chats: false,
             instructions: false,
             limits: false,
+            limits_detail: None,
         }
     }
 }
@@ -445,6 +449,22 @@ fn may_run(target: &ForeignTarget, limits: Option<&FunctionPolicy>) -> bool {
     target.limits || limits.is_none_or(|limits| limits.unheld)
 }
 
+/// `target` as it describes itself, read again where it held nobody when the
+/// registry last changed: the person may have taken away the rule that let it
+/// past their limits.
+async fn as_it_is(deps: &Deps, target: &ForeignTarget) -> Result<ForeignTarget, HarnessError> {
+    use super::harnesses::{Route, resolve_route};
+    let mut now = resolve_route(deps, Some(&target.harness), None).await?.0;
+    if !matches!(&now, Route::Foreign(now) if now.limits) {
+        deps.routes.forget();
+        now = resolve_route(deps, Some(&target.harness), None).await?.0;
+    }
+    match now {
+        Route::Foreign(now) => Ok(now),
+        Route::Iii => Ok(target.clone()),
+    }
+}
+
 /// Why `target` got no message, for the person who wrote it.
 async fn not_held(deps: &Deps, target: &ForeignTarget) -> String {
     let mut can = vec!["iii".to_string()];
@@ -454,11 +474,17 @@ async fn not_held(deps: &Deps, target: &ForeignTarget) -> String {
         true => last,
         false => format!("{} and {last}", can.join(", ")),
     };
-    format!(
-        "{} can't hold this conversation to its limits: it would do what has to wait for your yes. \
-         So it didn't get the message. {can} can.",
-        target.name
-    )
+    let name = &target.name;
+    match &target.limits_detail {
+        Some(why) => format!(
+            "Nothing would hold {name} to this conversation's limits, so it didn't get the message. \
+             {why} {can} can hold it to them."
+        ),
+        None => format!(
+            "{name} can't hold this conversation to its limits: it would do what has to wait for your yes. \
+             So it didn't get the message. {can} can."
+        ),
+    }
 }
 
 /// Refuses what would start a turn, or join one, that nothing holds to
@@ -468,6 +494,10 @@ async fn refuse_unheld(
     target: &ForeignTarget,
     limits: Option<&FunctionPolicy>,
 ) -> Result<(), HarnessError> {
+    if may_run(target, limits) {
+        return Ok(());
+    }
+    let target = &as_it_is(deps, target).await?;
     if may_run(target, limits) {
         return Ok(());
     }
@@ -492,20 +522,15 @@ async fn unheld_end(
     if may_run(target, limits) {
         return None;
     }
-    let now = super::harnesses::resolve_route(deps, Some(&target.harness), None).await;
-    match now {
-        Ok((super::harnesses::Route::Foreign(now), _)) if now.limits => None,
-        Ok(_) => {
+    match as_it_is(deps, target).await {
+        Ok(now) if now.limits => None,
+        Ok(now) => {
             let failure = TurnFailure {
                 code: LIMITS_NOT_HELD.into(),
                 retryable: true,
                 details: None,
             };
-            Some(TurnEnd::refused(
-                not_held(deps, target).await,
-                failure,
-                None,
-            ))
+            Some(TurnEnd::refused(not_held(deps, &now).await, failure, None))
         }
         Err(error) => Some(not_started(target, error.to_string())),
     }

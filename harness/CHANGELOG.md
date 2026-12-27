@@ -29,7 +29,9 @@
   internal: `harness::limits::check`, `::always`, `::get`, `::forget`. Such a
   conversation doesn't switch harness. One that doesn't declare `limits` gets no
   message under such a policy (`limits_not_held`), unless the policy says that the
-  person knows: `unheld: true`.
+  person knows: `unheld: true`, which its turns carry too. A worker may say why it
+  holds nobody to one now (`limits_detail` of its description, in
+  `harness::harnesses::list` and in the refusal).
 - **A voice call in any conversation, not only in a side chat** (home-views H60–H64).
   `options.voice.returnable` gives words said aloud back in every conversation when
   something waits for a tap. `harness::side-chat::said` takes `own: true`: what a call

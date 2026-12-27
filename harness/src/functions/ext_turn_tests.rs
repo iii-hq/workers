@@ -974,6 +974,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
         side_chats: false,
         instructions: false,
         limits: false,
+        limits_detail: None,
     };
     let read_before = StoredSession {
         harness: Some("acp-fake".into()),

@@ -1741,7 +1741,11 @@ message under a policy that asks: `limits_not_held`, whose message says which ha
 That is by what its worker declares when the message would reach it, so an older worker put
 back is seen too; a message that waited then fails its turn with that code, and goes first
 once it may. A client whose person was told that nothing but the agent's own rules holds the
-conversation there says so in the policy, `unheld: true`, and it is kept as the rest is. A
+conversation there says so in the policy, `unheld: true`, and it is kept as the rest is; the
+worker gets it with each turn, beside `limited`. A worker that holds a conversation only
+while something of the person's lets it (Codex's own command rules) declares `limits: false`
+meanwhile, with `limits_detail`, which the refusal repeats, and may fail a turn with
+`failure.code: "limits_not_held"` when it sees only then that it can't. A
 sub-agent never has that word: an iii conversation with limits starts one only in a harness
 that declares it. `harness::switch` refuses to move such a conversation (`not_switchable`).
 
@@ -2522,7 +2526,7 @@ answers the harnesses a conversation can run in:
 
 `iii` comes first; after it, every harness whose worker registers
 `<namespace>::harness::describe`, which answers `{ id, name, description?,
-worker?, state, detail?, mark?, icon_svg?, account_family?, capabilities? }` within 3 s (one
+worker?, state, detail?, limits_detail?, mark?, icon_svg?, account_family?, capabilities? }` within 3 s (one
 that fails, times out, names a malformed id or `iii` is left out and logged).
 `mark` names the provider mark that stands for the harness, by provider id
 (`claude-code` for a harness that runs Claude Code), and `icon_svg` is the
@@ -2561,7 +2565,9 @@ only passes the flag on, and iii's own loop declares none. `instructions` says a
 turn's `instructions` (at most 32 KB, else `instructions_too_long`): the conversation's
 later turns keep the text until a send brings another. Where it is not set the option is
 dropped, as every other option of iii's loop is. `limits` says it holds a conversation to
-a policy that asks the person (see [A conversation's limits](#a-conversations-limits)).
+a policy that asks the person (see [A conversation's limits](#a-conversations-limits)); a
+harness that could and doesn't now says why in `limits_detail`, one or two sentences for the
+person (a rule of theirs in the agent), kept only while `limits` is not set.
 `said` says that a turn's `said`, what a voice call in the conversation said and heard and
 the agent has not read, reaches the agent apart from the message.
 A capability it does not
