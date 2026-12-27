@@ -233,7 +233,7 @@ async fn a_conversation_the_bot_cannot_read_is_read_as_the_person() {
     );
 }
 
-/// A watch that does not say so is not read as the person.
+/// Nobody said that it may be.
 #[tokio::test]
 async fn a_place_for_the_bot_only_is_not_read_as_the_person() {
     let (slack, _) =
@@ -254,6 +254,11 @@ async fn a_place_for_the_bot_only_is_not_read_as_the_person() {
     let by_bot = |r: &Request| r.header("authorization") == Some("Bearer xoxb-bot");
     assert!(asked.iter().all(by_bot));
     assert_eq!(deps.messages.poll.lock().await.readings[&place].refusals, 3);
+    let problems = deps.messages.problems();
+    assert!(
+        problems[0].contains("turn on observe_as_person"),
+        "{problems:?}"
+    );
 }
 
 #[tokio::test]

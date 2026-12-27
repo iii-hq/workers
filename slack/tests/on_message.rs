@@ -157,7 +157,11 @@ async fn a_message_that_turns_out_to_be_for_the_person_reaches_each_observer_onc
         json!({ "input.channel": { "$eq": "C1" } }),
         json!({ "input.for_me": { "$eq": true } }),
     ];
-    let Some(o) = observed(with_person(&slack), filters).await else {
+    let cfg = WorkerConfig {
+        observe_as_person: true,
+        ..with_person(&slack)
+    };
+    let Some(o) = observed(cfg, filters).await else {
         return;
     };
     let now = Instant::now();
@@ -182,6 +186,33 @@ async fn a_message_that_turns_out_to_be_for_the_person_reaches_each_observer_onc
     assert_eq!((channel.len(), person.len()), (1, 1), "each once");
     assert_eq!(channel[0]["event_id"], person[0]["event_id"]);
     assert_eq!(person[0]["for_me"], true);
+}
+
+#[tokio::test]
+async fn observing_alone_reads_nothing_as_the_person() {
+    // Neither the channel nor a search: the bot may read nothing here.
+    let (slack, _) =
+        slack(|_| Response::json(json!({ "ok": false, "error": "channel_not_found" }))).await;
+    let filters = vec![
+        json!({ "input.channel": { "$eq": "C1" } }),
+        json!({ "input.for_me": { "$eq": true } }),
+        json!({ "input.user": { "$eq": "U1" } }),
+    ];
+    let Some(o) = observed(with_person(&slack), filters).await else {
+        return;
+    };
+    let now = Instant::now();
+    for seconds in [0, 3, 20, 40] {
+        step(&o.deps, now + Duration::from_secs(seconds)).await;
+    }
+    let requests = slack.requests();
+    let mut reads = requests.iter().filter(|r| r.path != "/api/auth.test");
+    assert!(reads.all(|r| r.path == "/api/conversations.history"
+        && r.header("authorization") == Some("Bearer xoxb-bot")));
+    let problems = o.deps.messages.problems();
+    assert_eq!(problems.len(), 3, "{problems:?}");
+    let names_it = |problem: &String| problem.contains("urn on observe_as_person");
+    assert!(problems.iter().all(names_it), "{problems:?}");
 }
 
 #[tokio::test]

@@ -46,8 +46,7 @@ pub enum Place {
     Channel {
         workspace: String,
         channel: String,
-        /// Not to be read as the person when the bot cannot: a watch that does
-        /// not say so.
+        /// Not to be read as the person when the bot cannot: nobody said so.
         bot_only: bool,
     },
     Thread {

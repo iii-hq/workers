@@ -32,6 +32,7 @@ the worker's environment, or seed them from a config file:
 ```yaml
 bot_token: "${SLACK_BOT_TOKEN}"   # xoxb-; required unless user_token is set
 user_token: "${SLACK_USER_TOKEN}" # xoxp-; required unless bot_token is set
+observe_as_person: false          # true: observers may read what only the user token can
 timeout_ms: 10000
 max_download_bytes: 10485760      # slack::files::download size limit (10 MiB; at most 32 MiB)
 ```
@@ -62,7 +63,7 @@ error.
 One worker can serve more than one Slack workspace. The top-level tokens stay
 the default workspace, so an existing configuration is unchanged; `workspaces`
 adds named ones, each with a `bot_token`, a `user_token` or both, and optionally
-its own `api_base_url` (else the top-level one):
+its own `api_base_url` (else the top-level one) and `observe_as_person`:
 
 ```yaml
 bot_token: "${SLACK_BOT_TOKEN}"     # the default workspace
@@ -317,7 +318,7 @@ to hear of. The fields to filter on:
 |---|---|
 | `input.channel` | The conversation's id. Name it with `$eq` or `$in`: see below |
 | `input.for_me` | `true` for a message to the person behind the `user_token`: see [Messages for you](#messages-for-you) |
-| `input.user` | Who wrote it. Without a channel, what that person writes anywhere the user token can read, as far as Slack's search lists it |
+| `input.user` | Who wrote it. Without a channel, what that person writes anywhere the user token can read, as far as Slack's search lists it, once [you let observers use it](#what-only-you-can-read) |
 | `input.workspace` | The configured workspace; absent from a filter, the default one. See [A workspace that is not configured](#a-workspace-that-is-not-configured) |
 | `input.thread_ts` | The message whose thread it answers in; absent outside a thread |
 | `input.kind` | `message`, `reply`, `edited` or `notice`; `input.subtype` is Slack's own name for a special one |
@@ -369,6 +370,16 @@ most 15 minutes later. It also goes away when nobody observes the conversation
 any more. One refusal for asking too often, or Slack being down, passes by itself
 and is not listed; Slack's [lower limit](#how-soon-a-message-shows-up) is.
 
+### What only you can read
+
+Observing alone reads nothing with the user token. An observer of a channel the
+bot is not in hears nothing, and `on_message_problems` says so. Set
+`observe_as_person: true` to let every observer of `slack::on-message` read with
+the `user_token` where the bot can't: a channel or thread its filter names, what
+one person writes anywhere (`input.user`), and [messages for you](#messages-for-you).
+It is per workspace, and needless without a `bot_token`: the user token then
+reads everything.
+
 ### Messages for you
 
 ```rust
@@ -393,9 +404,10 @@ around a match, and the thread of an answer to see whether you take part. When
 Slack's events or another observer's channel bring the same message first, it is
 still one event with one `event_id`, and each observer gets it once.
 
-**It needs a `user_token` with the scope `search:read`.** Without one the worker
-cannot know who you are, and Slack's search takes no bot token: an observer of
-`input.for_me` then hears nothing. `slack::config-status` says so in
+**It needs a `user_token` with the scope `search:read`, and `observe_as_person:
+true`.** Without the token the worker cannot know who you are, and Slack's search
+takes no bot token: an observer of `input.for_me` then hears nothing. Without the
+setting it hears only of what the bot can read. `slack::config-status` says so in
 `on_message_problems`, and so does the log.
 
 ### Let a chat follow a channel, a thread or a person
@@ -474,8 +486,9 @@ There are two sources, and a message that both find is one event with one
   `message.groups`, `message.im`, `message.mpim`).
 - **Reading**, for every engine Slack cannot reach. The worker reads only what a
   filter or a watch names: a channel, a thread, a person, or what is for you (the
-  last two through Slack's search, which needs a `user_token`). An observer that
-  names none of them hears only of what Slack's events bring.
+  last two through Slack's search, which needs a `user_token`, and for a filter
+  `observe_as_person`). An observer that names none of them hears only of what
+  Slack's events bring.
 
 How often it may read is Slack's decision, per method, workspace and app
 ([rate limits](https://docs.slack.dev/apis/web-api/rate-limits/), as of December
