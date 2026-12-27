@@ -8,8 +8,10 @@
  * sleeping tab (page closed, tab kept) dims and keeps its icon, a moon when
  * it has none; an incognito tab is dark with the hat-and-glasses glyph and
  * says so, since nothing done in it is kept. A raised hand marks a tab that
- * waits for a person.
- * Middle-click closes, arrows step the selection, `+` opens a tab.
+ * waits for a person. A tab that is not in the default profile carries its
+ * profile's name.
+ * Middle-click closes, arrows step the selection, `+` opens a tab, and
+ * the arrow beside it one in another profile.
  */
 
 import { IconButton } from '@iii-dev/console-ui'
@@ -19,6 +21,8 @@ import type { KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import { useState } from 'react'
 import type { BrowserSessionInfo } from '../lib/browser'
 import { cn } from '../lib/cn'
+import { profileBadge } from '../lib/profiles'
+import { ProfileMenu, type ProfileMenuProps } from './ProfileMenu'
 
 interface TabStripProps {
   tabs: BrowserSessionInfo[]
@@ -31,6 +35,8 @@ interface TabStripProps {
   onSelect: (sessionId: string) => void
   onClose: (sessionId: string) => void
   onNew: () => void
+  /** The arrow beside "New tab"; null with a worker that has no profiles. */
+  profileMenu?: Omit<ProfileMenuProps, 'disabled'> | null
 }
 
 function hostOf(url: string): string {
@@ -47,6 +53,13 @@ export function tabLabel(tab: Pick<BrowserSessionInfo, 'title' | 'url'>): string
   if (title) return title
   if (!tab.url || tab.url === 'about:blank') return 'New tab'
   return hostOf(tab.url) || tab.url
+}
+
+function asleepHint(because: string | undefined): string {
+  const again = 'select to load the page again'
+  if (because === 'crashed') return `Chromium crashed — ${again}`
+  if (because === 'make_room') return `Asleep to make room for another profile — ${again}`
+  return `Asleep — ${again}`
 }
 
 const READ_ICON = /^data:(image\/|application\/octet-stream)/i
@@ -87,6 +100,7 @@ export function TabStrip({
   onSelect,
   onClose,
   onNew,
+  profileMenu,
 }: TabStripProps) {
   // Roving selection: arrows move to the neighbouring tab, Delete closes.
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -122,12 +136,14 @@ export function TabStrip({
           const loading = loadingIds?.has(tab.session_id) === true
           const waiting = waitingIds?.has(tab.session_id) === true
           const label = tabLabel(tab)
+          const profile = profileBadge(tab)
           const hint = [
             label,
             waiting ? 'Waiting for you' : null,
             tab.url,
             tab.incognito ? 'Incognito — nothing is saved' : null,
-            asleep ? 'Asleep — select to load the page again' : null,
+            profile ? `Profile: ${profile}` : null,
+            asleep ? asleepHint(tab.asleep_because) : null,
           ]
             .filter(Boolean)
             .join('\n')
@@ -145,6 +161,7 @@ export function TabStrip({
                 active && 'is-active',
                 asleep && 'is-asleep',
                 tab.incognito && 'is-incognito',
+                profile !== null && 'is-in-profile',
                 waiting && 'is-waiting',
               )}
               onClick={() => onSelect(tab.session_id)}
@@ -178,6 +195,11 @@ export function TabStrip({
               </span>
               <span className="br-ui-tab-title">{label}</span>
               {tab.incognito ? <span className="br-ui-tab-private">Incognito</span> : null}
+              {profile !== null ? (
+                <span className="br-ui-tab-private br-ui-tab-profile" dir="auto">
+                  {profile}
+                </span>
+              ) : null}
               <IconButton
                 label={`close ${label}`}
                 tooltip={false}
@@ -202,6 +224,7 @@ export function TabStrip({
         >
           <Plus size={16} aria-hidden />
         </IconButton>
+        {profileMenu ? <ProfileMenu {...profileMenu} disabled={starting} /> : null}
       </div>
     </div>
   )

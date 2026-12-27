@@ -29,15 +29,26 @@ import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import { Globe, HatGlasses, Plus } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  BROWSER_ON_SESSION_STOPPED_FUNCTION_ID,
+  BROWSER_ON_SESSION_UPDATED_FUNCTION_ID,
   errorMessage,
   startBrowserSession,
   stopBrowserSession,
 } from '../lib/browser'
 import { cn } from '../lib/cn'
+import { useBrowserEvent } from '../lib/events'
 import { useWaitingHandoffs } from '../lib/handoffs'
 import { useOnScreen } from '../lib/on-screen'
+import {
+  DEFAULT_PROFILE_ID,
+  goneNotice,
+  sleepNotice,
+  type TabNotices,
+  useBrowserProfiles,
+} from '../lib/profiles'
 import { browserPageShows } from '../overlay/overlay-store'
 import { OtherTabBar } from './HandoffBar'
+import { ProfilesDialog } from './ProfilesDialog'
 import { SavedSetsDialog } from './SavedSetsDialog'
 import { type SessionActions, SessionView } from './SessionView'
 import { TabStrip, tabLabel } from './TabStrip'
@@ -119,7 +130,7 @@ export function BrowserPage({
   const [startError, setStartError] = useState<string | null>(null)
   const startingRef = useRef(false)
   const handleNewTab = useCallback(
-    async (incognito = false) => {
+    async (incognito = false, profile?: string) => {
       if (startingRef.current) return
       startingRef.current = true
       setStarting(true)
@@ -127,6 +138,7 @@ export function BrowserPage({
         // Opened here on purpose: the page shows it, no preview needed.
         const started = await startBrowserSession(host.iii, {
           incognito,
+          profile,
           preview: false,
         })
         setStartError(null)
@@ -153,6 +165,33 @@ export function BrowserPage({
     autoOpenedRef.current = true
     void handleNewTab(false)
   }, [loading, error, tabs.length, handleNewTab])
+
+  const { list: profiles, refresh: refreshProfiles } = useBrowserProfiles(host.iii)
+  const [managingProfiles, setManagingProfiles] = useState(false)
+  const profilesChanged = useCallback(() => {
+    void refreshProfiles()
+    refresh()
+  }, [refreshProfiles, refresh])
+  const hasProfiles = profiles !== null
+
+  // Tabs the worker put to sleep or closed that nobody left alone: said until
+  // dismissed or until there is something newer to say.
+  const [notices, setNotices] = useState<TabNotices>({})
+  const notice = [notices.asleep, notices.gone].filter(Boolean).join(' ')
+  useBrowserEvent({
+    host,
+    enabled: true,
+    functionId: BROWSER_ON_SESSION_UPDATED_FUNCTION_ID,
+    fnId: 'iii::browser-ui::slept',
+    onEvent: (payload) => setNotices((current) => ({ ...current, ...sleepNotice(payload) })),
+  })
+  useBrowserEvent({
+    host,
+    enabled: true,
+    functionId: BROWSER_ON_SESSION_STOPPED_FUNCTION_ID,
+    fnId: 'iii::browser-ui::gone',
+    onEvent: (payload) => setNotices((current) => ({ ...current, ...goneNotice(payload) })),
+  })
 
   // Closing the selected tab lands on its right-hand neighbour, else the
   // left one — the way every browser does it.
@@ -221,6 +260,14 @@ export function BrowserPage({
           detail: 'A private tab: nothing saved, closes when idle',
           keywords: ['private', 'incognito', 'session'],
           run: () => void handleNewTab(true),
+        },
+        {
+          id: 'manage-profiles',
+          title: 'Manage browser profiles',
+          detail: 'Sets of sign-ins kept apart, and which ones agents may use',
+          keywords: ['profile', 'login', 'account', 'agents'],
+          enabled: () => hasProfiles,
+          run: () => setManagingProfiles(true),
         },
         {
           id: 'close-tab',
@@ -423,7 +470,7 @@ export function BrowserPage({
           run: () => sessionActionsRef.current?.focusUrl(),
         },
       ]),
-    [commands, handleNewTab, closeTab, selected, selectedId, openSavedSets, host],
+    [commands, handleNewTab, closeTab, selected, selectedId, openSavedSets, host, hasProfiles],
   )
 
   const banner = error ?? startError
@@ -461,6 +508,15 @@ export function BrowserPage({
         </div>
       ) : null}
 
+      {notice ? (
+        <div className="br-ui-banner" role="status">
+          <StatusPanel variant="warn" headline={notice} />
+          <Button variant="ghost" size="sm" onClick={() => setNotices({})}>
+            Dismiss
+          </Button>
+        </div>
+      ) : null}
+
       <div
         className={cn(
           'br-ui-browser',
@@ -478,6 +534,17 @@ export function BrowserPage({
           onSelect={setSelectedId}
           onClose={closeTab}
           onNew={() => void handleNewTab(false)}
+          profileMenu={
+            profiles
+              ? {
+                  profiles: profiles.profiles,
+                  onOpenIn: (id) =>
+                    void handleNewTab(false, id === DEFAULT_PROFILE_ID ? undefined : id),
+                  onManage: () => setManagingProfiles(true),
+                  onOpened: () => void refreshProfiles(),
+                }
+              : null
+          }
         />
 
         {elsewhere ? (
@@ -551,6 +618,15 @@ export function BrowserPage({
         }
         initialKey={savedSets.key}
       />
+      {profiles ? (
+        <ProfilesDialog
+          iii={host.iii}
+          open={managingProfiles}
+          onOpenChange={setManagingProfiles}
+          list={profiles}
+          onChanged={profilesChanged}
+        />
+      ) : null}
     </PageShell>
   )
 }

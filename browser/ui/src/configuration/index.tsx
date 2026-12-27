@@ -53,6 +53,7 @@ const BROWSER_OWNED_TOP_LEVEL_FIELDS = [
   'data_dir',
   'headless',
   'max_sessions',
+  'max_browsers',
   'console_buffer',
   'network_buffer',
   'viewport_width',
@@ -88,6 +89,7 @@ const DEFAULTS = {
   data_dir: './data/browser',
   headless: true,
   max_sessions: 4,
+  max_browsers: 3,
   console_buffer: 500,
   network_buffer: 500,
   viewport_width: 1280,
@@ -147,6 +149,7 @@ const FIELD_SECTION: Record<string, SectionId> = {
   data_dir: 'launch',
   headless: 'launch',
   max_sessions: 'launch',
+  max_browsers: 'launch',
   allow_attach: 'launch',
   viewport_width: 'viewport',
   viewport_height: 'viewport',
@@ -910,8 +913,8 @@ function configSections(value: JsonObject): Array<{ id: SectionId; label: string
   ]
 }
 
-/** The browser's "Clear browsing data" for everything, from Settings: wipes
- * the profile (every site's cookies, logins, storage, cache) and downloads.
+/** The browser's "Clear browsing data" for the default profile, from Settings:
+ * wipes it (every site's cookies, logins, storage, cache) and downloads.
  * Tabs stay and reopen signed out. Rendered only with a bus client. */
 function ClearBrowserData({ iii }: { iii: ExtensionIii }) {
   const [confirming, setConfirming] = useState(false)
@@ -934,7 +937,8 @@ function ClearBrowserData({ iii }: { iii: ExtensionIii }) {
         headline="Clear browser data"
         detail={
           <>
-            Signs you out of every site and deletes downloads. This can't be undone.
+            Signs you out of every site in the default profile and deletes its downloads. This can't be
+            undone. Other profiles are cleared under "Manage profiles" in the browser.
             <div className="br-cfg-danger-action">
               <Button variant="ghost" size="sm" disabled={busy} onClick={() => setConfirming(true)}>
                 {busy ? 'Clearing' : 'Clear browser data'}
@@ -951,9 +955,9 @@ function ClearBrowserData({ iii }: { iii: ExtensionIii }) {
       <ConfirmDialog
         open={confirming}
         onOpenChange={setConfirming}
-        title="Clear all browser data?"
-        description="You'll be signed out of every site and downloads will be deleted. Tabs stay open."
-        confirmLabel="Clear everything"
+        title="Clear the default profile?"
+        description="You'll be signed out of every site in it and its downloads will be deleted. Its tabs stay open; incognito tabs close."
+        confirmLabel="Clear data"
         onConfirm={clear}
       />
     </ConfigSection>
@@ -1103,6 +1107,16 @@ export function BrowserConfigEditor({
                   hint="Beyond this, the oldest unwatched tab sleeps."
                   error={fieldError(errors, 'max_sessions')}
                   onChange={(next) => setNumber('max_sessions', next)}
+                />
+                <NumberField
+                  field="max_browsers"
+                  label="Maximum profiles in use"
+                  value={value.max_browsers}
+                  placeholder={DEFAULTS.max_browsers}
+                  min={1}
+                  hint="Each one runs its own Chromium. Beyond this, the profile used longest ago sleeps."
+                  error={fieldError(errors, 'max_browsers')}
+                  onChange={(next) => setNumber('max_browsers', next)}
                 />
                 <CheckField
                   field="headless"
