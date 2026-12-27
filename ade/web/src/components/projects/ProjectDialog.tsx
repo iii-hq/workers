@@ -40,6 +40,11 @@ import {
 } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import {
+  type MergeMethod,
+  ownSettings,
+  repositorySettings,
+} from '@/lib/repository-settings'
+import {
   type ProjectSkipPermissions,
   parseProjectSkipPermissions,
   type SkipPermissionsMode,
@@ -52,6 +57,7 @@ import {
   ProjectAutocompactSection,
 } from './ProjectAutocompactSection'
 import { ProjectDot } from './ProjectDot'
+import { ProjectMergeMethodSection } from './ProjectMergeMethodSection'
 import { ProjectSkipPermissionsSection } from './ProjectSkipPermissionsSection'
 
 /**
@@ -100,6 +106,8 @@ export async function saveProject(input: {
    * section doesn't show (D8).
    */
   skipPermissions?: ProjectSkipPermissions
+  /** The merge method; left out where the harness has no such setting. */
+  mergeMethod?: MergeMethod | null
   /** Edit: what changed, so the update stays a patch. */
   changed?: {
     name: boolean
@@ -108,6 +116,7 @@ export async function saveProject(input: {
     account?: boolean
     autocompact?: boolean
     skipPermissions?: boolean
+    mergeMethod?: boolean
   }
 }): Promise<{ project: ChatProject; moved: number }> {
   const result = input.id
@@ -127,6 +136,9 @@ export async function saveProject(input: {
         ...(input.skipPermissions && input.changed?.skipPermissions !== false
           ? { skip_permissions: input.skipPermissions }
           : {}),
+        ...(input.mergeMethod !== undefined && input.changed?.mergeMethod
+          ? { repositories: { merge_method: input.mergeMethod } }
+          : {}),
       })
     : await createProject({
         name: input.name,
@@ -140,6 +152,9 @@ export async function saveProject(input: {
           : {}),
         ...(input.skipPermissions
           ? { skip_permissions: input.skipPermissions }
+          : {}),
+        ...(input.mergeMethod
+          ? { repositories: { merge_method: input.mergeMethod } }
           : {}),
       })
   void refreshChatProjects()
@@ -207,6 +222,8 @@ export function ProjectDialog({
   const skip = useSkipPermissions(realBackend && open)
   const withSkipPermissions = skip.visible
   const [skipMode, setSkipMode] = useState<SkipPermissionsMode>('inherit')
+  const repositories = repositorySettings(chatSettings.settings)
+  const [mergeMethod, setMergeMethod] = useState<MergeMethod | null>(null)
   const [name, setName] = useState('')
   const [color, setColor] = useState<ProjectColor>('blue')
   const [folders, setFolders] = useState<string[]>([])
@@ -234,6 +251,7 @@ export function ProjectDialog({
     setAutocompactSeed(seed)
     setAutocompactText(formatTokens(seed))
     setSkipMode(parseProjectSkipPermissions(project?.skip_permissions).mode)
+    setMergeMethod(ownSettings(project ?? {}).merge_method ?? null)
     setErrors({})
     setSaving(false)
   }, [open])
@@ -349,6 +367,7 @@ export function ProjectDialog({
         ...(withAccounts ? { account } : {}),
         ...(autocompact ? { autocompact } : {}),
         ...(withSkipPermissions ? { skipPermissions: { mode: skipMode } } : {}),
+        ...(repositories ? { mergeMethod } : {}),
         changed: project
           ? {
               name: trimmed !== project.name,
@@ -377,6 +396,13 @@ export function ProjectDialog({
                       skipMode !==
                       parseProjectSkipPermissions(project.skip_permissions)
                         .mode,
+                  }
+                : {}),
+              ...(repositories
+                ? {
+                    mergeMethod:
+                      mergeMethod !==
+                      (ownSettings(project).merge_method ?? null),
                   }
                 : {}),
             }
@@ -630,6 +656,14 @@ export function ProjectDialog({
                 fieldRef={autocompactFieldRef}
               />
             </div>
+          ) : null}
+
+          {repositories ? (
+            <ProjectMergeMethodSection
+              method={mergeMethod}
+              global={repositories.merge_method}
+              onChange={setMergeMethod}
+            />
           ) : null}
 
           {errors.form ? (

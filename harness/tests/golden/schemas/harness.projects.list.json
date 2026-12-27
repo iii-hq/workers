@@ -93,6 +93,14 @@
             "description": "1-40 characters, trimmed, unique on the engine without regard to case.",
             "type": "string"
           },
+          "repositories": {
+            "additionalProperties": true,
+            "description": "What a merge from the console starts with in this project (`crate::repositories`): `{merge_method?: \"merge\" | \"squash\" | \"rebase\"}`. A field that is missing follows the Chat setting.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "skip_permissions": {
             "additionalProperties": true,
             "default": {

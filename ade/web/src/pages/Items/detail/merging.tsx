@@ -14,6 +14,7 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
 } from '@/components/shadcn/dropdown-menu'
+import { useRepositorySettings } from '@/hooks/use-repository-settings'
 import {
   autoMergeWaits,
   chooseMethod,
@@ -39,7 +40,7 @@ import { useItemActions } from './item-actions'
 const canGoIn = ({ item }: ItemAnswer) =>
   item.state.category === 'open' && item.merge?.state !== 'conflict'
 
-/** How it is merged: chosen for this one, else the way chosen last. */
+/** How it is merged: chosen for this one, else as set, else as last time. */
 export function useMethod() {
   const { answer } = useItemActions()
   const { item, can } = answer
@@ -56,11 +57,15 @@ export function useMethod() {
   )
   const on = ticked?.id === item.id ? ticked.on : preset
   const own = picked?.id === item.id ? picked.method : null
+  const usual = useRepositorySettings(item.host, item.scope)
   // Auto-merge has its own already.
   const set = item.merge?.auto?.method
   return {
     all,
-    method: chooseMethod(all, own, set, last),
+    method: chooseMethod(all, own, set, usual.settings?.merge_method, last),
+    /** It can still become another one. */
+    isPending: usual.isReading && !own,
+    isUnsure: usual.isUnsure && !own,
     choose: (method: string) => {
       setPicked({ id: item.id, method })
       setLast(method)
@@ -99,7 +104,7 @@ const alsoOf = (
  * always seen, since it can be ticked already when the item comes.
  */
 export function MergeNote({
-  method: { switches, preset, on },
+  method: { switches, preset, on, isUnsure },
 }: {
   method: Method
 }) {
@@ -110,11 +115,27 @@ export function MergeNote({
     ['merge', 'auto_merge'].map((name) => findAction(answer.can, name)),
     { switches, on: waits ? preset : on },
   )
-  if (!also || !canGoIn(answer)) return null
+  const canMerge = ['merge', 'auto_merge'].some((name) =>
+    findAction(answer.can, name),
+  )
+  if (!canGoIn(answer)) return null
   return (
-    <p dir="auto" className="px-4 pb-1 text-xs text-warn-strong wrap-anywhere">
-      Merging it also does this: {also}
-    </p>
+    <>
+      {also ? (
+        <p
+          dir="auto"
+          className="px-4 pb-1 text-xs text-warn-strong wrap-anywhere"
+        >
+          Merging it also does this: {also}
+        </p>
+      ) : null}
+      {isUnsure && canMerge ? (
+        <p role="status" className="px-4 pb-1 text-xs text-ink-faint">
+          It couldn’t be read what is set for merging in this project. Check the
+          method before you merge.
+        </p>
+      ) : null}
+    </>
   )
 }
 
@@ -154,7 +175,7 @@ export function MainMergeButton({
         also={alsoOf([action], method)}
         queues={!!action.queues}
         why={action.blocked?.why}
-        busy={!!busy}
+        busy={!!busy || method.isPending}
         sending={busy?.action === action.action}
         onConfirm={() =>
           void run(action, mergeInput(action, method.method, method.on))
@@ -166,7 +187,7 @@ export function MainMergeButton({
 
 /** What of merging isn't the main button: now, later, not at all, and how. */
 export function MergeMenu({
-  method: { all, method, choose, nameOf, switches, on, turn },
+  method: { all, method, choose, nameOf, switches, on, turn, isPending },
 }: {
   method: Method
 }) {
@@ -240,7 +261,7 @@ export function MergeMenu({
           <DropdownMenuItem
             key={action.action}
             closeOnClick={isArmed}
-            disabled={!!busy || !!why}
+            disabled={!!busy || !!why || isPending}
             data-agent-confirm={`${label} ${item.label} in ${item.scope}`}
             aria-description={`${what}: ${item.label} in ${item.scope}, commit ${commit.slice(0, 7)} into ${base}.${also ? ` It also does this: ${also}.` : ''}`}
             {...second.props(

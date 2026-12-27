@@ -51,6 +51,9 @@
   Jira stand among your saved views. An issue that is moved to another project stays open under its
   new key, with what you had begun. A comment only the team may read is marked "Internal", in Jira
   and in GitLab, and no longer folded away.
+- **A default merge method** in Settings, under "Repositories": merge, squash, rebase, or the one you
+  selected last on this device. A project can have its own, in its dialog; the row names the projects
+  that differ. A method the repository doesn't allow is never offered.
 - **One set of diff settings, for every diff.** Settings has a "Diffs" section: stacked or side by
   side, red and green or blue and orange, and whether changes in spaces, tabs and line ends are
   hidden. The chat, the IDE, the Workers page and worker pages follow it at once. It is kept on

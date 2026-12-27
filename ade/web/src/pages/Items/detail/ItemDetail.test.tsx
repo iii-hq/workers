@@ -30,6 +30,14 @@ vi.mock('../api/calls', async (original) => ({
   ...(await original<typeof import('../api/calls')>()),
   ...calls,
 }))
+const usual = vi.hoisted(() => ({
+  settings: null as object | null,
+  isReading: false,
+  isUnsure: false,
+}))
+vi.mock('@/hooks/use-repository-settings', () => ({
+  useRepositorySettings: () => ({ ...usual }),
+}))
 vi.mock('./files/FilesTab', () => ({ FilesTab: () => null }))
 
 let root: Root
@@ -87,6 +95,7 @@ async function open(first: ItemAnswer) {
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   localStorage.clear()
+  Object.assign(usual, { settings: null, isReading: false, isUnsure: false })
   calls.runAction.mockReset().mockResolvedValue({})
   calls.callWorker.mockReset().mockImplementation(async (_, name: string) => {
     if (name === 'sources') return { sources: [] }
@@ -728,6 +737,33 @@ it('keeps the way it is merged for the next one', async () => {
   )
   expect(button('Rebase and merge')).toBeTruthy()
   expect(localStorage.getItem('iii::merge-method')).toBe('rebase')
+})
+
+it('starts with the method that is set, and merges nothing before it is known', async () => {
+  localStorage.setItem('iii::merge-method', 'squash')
+  const mergeable = answerWith(
+    { can: [act('merge', { ...METHODS, ...seenNow })] },
+    { merge: { state: 'ready' } },
+  )
+  usual.isReading = true
+  await open(mergeable)
+  await press('Squash and merge')
+  expect(() => button('Squash aaaaaaa into main?')).toThrow()
+
+  Object.assign(usual, {
+    settings: { merge_method: 'rebase' },
+    isReading: false,
+  })
+  await open(mergeable)
+  button('Rebase and merge')
+  expect(text()).not.toContain('Check the method')
+  usual.isUnsure = true
+  await open(mergeable)
+  expect(text()).toContain('Check the method')
+  // One this repository doesn't allow is never offered.
+  usual.settings = { merge_method: 'merge' }
+  await open(mergeable)
+  button('Squash and merge')
 })
 
 it('shows a check in a state it doesn’t know, and doesn’t call it passed', async () => {
