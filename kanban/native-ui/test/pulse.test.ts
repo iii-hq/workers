@@ -246,6 +246,22 @@ describe('pulse when there is little to say', () => {
     expect(host.findAll('nothing-waits')).toHaveLength(1)
     expect(host.findAll('nobody-works')).toHaveLength(1)
     expect(words(host)).toContain('Nothing happened yet.')
+    // Two lines need no room for the cards that aren't there.
+    const height = (h: TestHost) => (h.prop('pulse', 'layouts') as Payload[])[2].rows[0].height
+    expect(height(host)).toBeLessThan(120)
+    expect(height((await open()).host)).toBeGreaterThan(200)
+  })
+
+  it('a long name gives way to its number, which stays whole', async () => {
+    const long = 'A milestone somebody named with a whole sentence'
+    const { host } = await open({
+      change: (o) => {
+        o.projects[1].milestones[1].name = long
+      },
+    })
+    const name = (text: string) => host.findAll({ type: 'Text' }).find((n) => n.props?.text === text)?.props
+    expect(name(long)?.weight).toBe(1)
+    expect(name('Last details')?.weight).toBeUndefined()
   })
 
   it('no project yet: it says what one is, and makes it', async () => {

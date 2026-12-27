@@ -136,3 +136,9 @@ export const shareText = (key: string, title: string) => (title ? `${key}: ${tit
 
 /** A milestone where one is chosen: its place, then its name. */
 export const numbered = (m: { n: number; name: string }): string => `${m.n}. ${cut(m.name, 60)}`
+
+/**
+ * The weight of a name with a number after it: a long one takes the line and gives way, so that the number stays whole;
+ * a short one takes none, and has the number right beside it.
+ */
+export const yields = (name: string, letters = 16): 1 | undefined => (name.length > letters ? 1 : undefined)

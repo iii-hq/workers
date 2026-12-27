@@ -28,6 +28,7 @@ import {
 import { openTicket } from './actions'
 import { lead, quickAnswers } from './asks'
 import { personOf } from './derived'
+import { yields } from './format'
 import { milestoneMenu } from './milestones'
 import type { Counts, Milestone, Need, Part, ProjectRow, Working } from './overview'
 import { PARTS } from './overview'
@@ -49,7 +50,7 @@ import {
 } from './progress'
 import { projectRow, when } from './pulse'
 import { planBlocks, planWords } from './rows'
-import { Ago } from './ui'
+import { Ago, room } from './ui'
 import { answer, refused, said, sending } from './waiting'
 
 export const PART_NAMES: Record<Part, string> = {
@@ -342,7 +343,7 @@ export function MilestoneCard(props: {
       <Row gap={10}>
         <Pin n={m().n} hue={props.hue} />
         <Row gap={10} weight={1}>
-          <Text role="strong" maxLines={1}>
+          <Text role="strong" weight={yields(m().name, room() >= 1240 ? 30 : 16)} maxLines={1}>
             {m().name}
           </Text>
           <Text role="small" tone="muted" maxLines={1} visible={squares()}>

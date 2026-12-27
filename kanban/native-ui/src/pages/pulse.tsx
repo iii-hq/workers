@@ -27,7 +27,7 @@ import { Switch as Choose } from 'solid-js'
 import { newProject, openTicket, showProject } from '../actions'
 import { setView } from '../choices'
 import { dateOf, WEEKDAYS, weekdayOf } from '../days'
-import { plural, sameIds } from '../format'
+import { plural, sameIds, yields } from '../format'
 import type { Need, Overview, ProjectRow, Recent } from '../overview'
 import {
   How,
@@ -98,7 +98,7 @@ export const worksOf = (o: Overview): ProjectRow[] => {
 /** Tiles at most, with the four others of the page (limits.maxTiles). */
 const MOST = 56
 
-const layouts = (ids: readonly string[], more: readonly string[]): TilesLayout[] => [
+const layouts = (ids: readonly string[], more: readonly string[], quiet: boolean): TilesLayout[] => [
   {
     rows: [
       { each: ['you'], min: 280 },
@@ -125,7 +125,7 @@ const layouts = (ids: readonly string[], more: readonly string[]): TilesLayout[]
           { w: 0.575, tiles: ['you'] },
           { w: 0.425, tiles: ['work'] },
         ],
-        height: 236,
+        height: quiet ? 112 : 236,
       },
       { each: ids, min: 190, grow: true },
       ...(more.length ? [{ each: more, min: 280 }] : []),
@@ -154,6 +154,8 @@ function Every() {
   )
   const more = () => works().length - ids().length
   const first = () => (ids().length ? ids() : ['none'])
+  /** Nothing waits and hardly anybody works: what is said of it takes a line. */
+  const quiet = createMemo(() => !o().for_you.length && o().working.length < 2)
   return (
     <Show when={works().length || o().for_you.length || !filters().projects.length} fallback={<NoneOfThem />}>
       <Column weight={1} padding={[isWide() ? 4 : 12, EDGE, EDGE, EDGE]}>
@@ -161,7 +163,7 @@ function Every() {
           testTag="pulse"
           weight={1}
           ids={['you', 'work', ...first(), ...(more() > 0 ? ['more'] : []), 'news', 'week']}
-          layouts={layouts(first(), more() > 0 ? ['more'] : [])}
+          layouts={layouts(first(), more() > 0 ? ['more'] : [], quiet())}
         >
           <ForYou />
           <WorkingNow project />
@@ -392,7 +394,7 @@ function ProjectTile(props: { id: string }) {
             }
           >
             <Row gap={7}>
-              <Text role="smallStrong" maxLines={1}>
+              <Text role="smallStrong" weight={yields(current()?.name ?? '')} maxLines={1}>
                 {current()?.name}
               </Text>
               <Text role="small" tone="muted" maxLines={1}>

@@ -319,6 +319,27 @@ describe('the board', () => {
     expect(host.storage.get('unfolded')).toEqual([])
   })
 
+  it('a window that narrows shows the lane the person chose; with none chosen, what waits, or the first one', async () => {
+    const narrowed = async (host: Awaited<ReturnType<typeof start>>['host']) => {
+      await host.env({ windowClass: 'compact', width: 640 })
+      await host.settle()
+      // At its default, the first, the host has no prop.
+      return host.lanes('lanes').titles[(host.prop('lanes', 'selected') as number | undefined) ?? 0]
+    }
+    const { host } = await start({ env: wide })
+    expect(await narrowed(host)).toBe('To do')
+    // The backlog stands aside; whoever unfolds it wants to see it.
+    await host.env(wide)
+    await host.settle()
+    await host.select('lanes', 0)
+    expect(await narrowed(host)).toBe('Backlog')
+
+    const fake = sample()
+    fake.ask('KAN-2', { header: 'Keys', question: 'How long?', options: [{ label: '7 days' }, { label: '30 days' }] })
+    const { host: asked } = await start({ env: wide, fake })
+    expect(await narrowed(asked)).toBe('For you')
+  })
+
   it('draws a card with its title, who, its key and what is above the rest, computed in the script', async () => {
     const { host } = await start()
     expect(cards(host, 'in_progress')[0]).toMatchObject({
