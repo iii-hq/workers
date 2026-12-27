@@ -24,7 +24,8 @@
   `stopped` once its process group is empty, also of one it started in its place
   when it was asked to end;
   `shell::servers::stop-own {id}` is an agent's, for its own chat's servers
-  only. Linux and macOS.
+  only, and refused when a program of another chat or of none would end with
+  one. Linux and macOS.
 - **A command that a restart of this worker ends or loses says so.** Its chat gets a
   line with the program's name, an observer of `shell::on-job-finished` for that job
   is notified, and `shell::status` answers instead of not knowing the job. Such a job

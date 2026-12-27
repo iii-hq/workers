@@ -59,6 +59,7 @@ INTEGRATION_WORKERS = {
     "context-manager",
     "iii-directory",
     "state",
+    "ide",
     "ade",
 }
 INTEGRATION_DOC_GLOBS = (

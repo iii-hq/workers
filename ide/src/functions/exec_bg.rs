@@ -155,11 +155,13 @@ pub(crate) async fn spawn_host_job(
     let (started, owner, mut group) = (record.clone(), owner_session_id.clone(), None);
     // Reserve before spawning: a rejected duplicate must never execute the
     // command, even briefly. The registry lock covers check, spawn and insert.
+    let mut start = None;
     let (_, running_guard) = jobs::try_create(&id, cfg.max_concurrent_jobs, || {
         let mut child = cmd.spawn().map_err(|e| format!("spawn: {e}"))?;
         crate::exec::host::pump_stdin(&mut child, &overrides.stdin);
         let host_pid = child.id();
         group = host_pid;
+        start = host_pid.and_then(iii_processes::start_token);
         Ok(JobHandle {
             record,
             finalized: false,
@@ -186,7 +188,7 @@ pub(crate) async fn spawn_host_job(
     // termination. The drain task below owns the un-reaped Child and is the ONLY
     // code that signals the process — so a kill request can never land on a pid
     // that wait() already reaped and the OS reused.
-    let (signals, mut end_requests) = jobs::register_kill_signal(&id);
+    let (signals, mut end_requests) = jobs::register_kill_signal(&id, start);
     tokio::spawn(async move {
         // Owns this job's contribution to the shell.jobs.running gauge: dropped
         // when this task ends (any path — completion, early return, or panic),

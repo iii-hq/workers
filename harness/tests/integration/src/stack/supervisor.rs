@@ -142,6 +142,16 @@ impl Stack {
         self.spawn_worker_with_env("harness", &bins.harness, extra_env)
     }
 
+    /// Spawn `ide`, which only a scenario with a shell runs. What it keeps for the person
+    /// goes into the run's folder.
+    pub fn spawn_shell(&mut self, bins: &StackBins) -> anyhow::Result<()> {
+        let bin = bins
+            .resolve("ide")
+            .ok_or_else(|| anyhow::anyhow!("missing --worker-bin for: ide"))?;
+        let home = self.paths.root.to_string_lossy().into_owned();
+        self.spawn_worker_with_env("ide", bin, &[("HOME".into(), home)])
+    }
+
     /// Spawn the production ADE worker on a run-scoped loopback port.
     pub fn spawn_console(&mut self, bin: &Path) -> anyhow::Result<String> {
         let port = free_loopback_port()?;
