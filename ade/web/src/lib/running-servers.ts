@@ -33,6 +33,8 @@ export interface ServersState {
   /** False: this computer's ports can't be read. Undefined: not asked yet. */
   supported?: boolean
   readAtMs: number
+  /** Which `localhost` they are on (`ServersAnswer`). */
+  localhost?: string
 }
 
 const NOTHING: ServersState = { servers: [], ended: [], readAtMs: 0 }
@@ -98,6 +100,7 @@ export function withAnswer(
       ),
       supported: answer.supported,
       readAtMs: answer.read_at_ms,
+      localhost: answer.localhost,
     },
   }
 }
@@ -189,6 +192,9 @@ export function useRunningServers(watch: boolean): ServersState {
     () => state,
   )
 }
+
+/** Which `localhost` the servers are on, as last read. */
+export const serversLocalhost = () => state.localhost
 
 /** Whether ports can be read there, as far as somebody has asked. */
 export function useServersSupported(): boolean {

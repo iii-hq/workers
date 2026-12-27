@@ -43,6 +43,11 @@ export interface ServersAnswer {
   /** False: ports can't be read there, so an empty list says nothing. */
   supported: boolean
   read_at_ms: number
+  /**
+   * Names the `localhost` the ports are on, to compare with another worker's:
+   * another machine has another one. Absent where it isn't known.
+   */
+  localhost?: string
 }
 
 /**

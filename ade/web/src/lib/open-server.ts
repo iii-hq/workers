@@ -2,8 +2,9 @@ import { type MouseEvent, useEffect, useState } from 'react'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { engineIsHere } from '@/lib/engines'
 import { errText } from '@/lib/errors'
-import { getIiiClient } from '@/lib/iii-client'
+import { getIiiClient, type IiiClient } from '@/lib/iii-client'
 import { requestPanelOpen } from '@/lib/panel-context'
+import { serversLocalhost } from '@/lib/running-servers'
 
 const isMac = () => /mac|iphone|ipad/i.test(navigator.platform)
 
@@ -25,7 +26,7 @@ function useEngineIsHere(): boolean {
 }
 
 /**
- * Opens an address of the engine's computer: in iii's browser, which runs
+ * Opens an address of the servers' computer: in iii's browser, if it runs
  * there, or with Cmd, Ctrl or the middle button in the person's own, which is
  * only right on that same computer.
  */
@@ -62,20 +63,39 @@ export function useOpenServer(): {
           : 'It runs on another computer. Install the browser worker to open it from here.',
       )
       if (!iii) return
-      openInIiiBrowser(url).catch((err: unknown) =>
+      openInIiiBrowser(url).then(setError, (err: unknown) =>
         setError(`Couldn't open it: ${errText(err)}`),
       )
     },
   }
 }
 
-/** Open `url` in a new tab of iii's browser, beside the chat. */
-async function openInIiiBrowser(url: string): Promise<void> {
+/**
+ * Whether iii's browser is known to mean another `localhost`. A browser worker
+ * that doesn't name its own says nothing about it.
+ */
+async function meansAnotherLocalhost(client: IiiClient): Promise<boolean> {
+  const servers = serversLocalhost()
+  if (!servers) return false
+  const { localhost } = await client
+    .call<{ localhost?: string }>('browser::sessions::list', {})
+    .catch(() => ({ localhost: undefined }))
+  return localhost !== undefined && localhost !== servers
+}
+
+/**
+ * Open `url` in a new tab of iii's browser, beside the chat; why not, when
+ * another program could answer there.
+ */
+async function openInIiiBrowser(url: string): Promise<string | null> {
   const client = await getIiiClient()
+  if (await meansAnotherLocalhost(client))
+    return "iii's browser runs on another machine or in another container than this server, so it can't open it."
   const { session_id } = await client.call<{ session_id: string }>(
     'browser::sessions::start',
     // The page shows it, so no preview of it floats up as well.
     { url, preview: false },
   )
   requestPanelOpen({ pageId: 'browser', context: { sessionId: session_id } })
+  return null
 }

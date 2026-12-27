@@ -20,6 +20,9 @@ const engine = vi.hoisted(() => ({
   servers: [] as unknown[],
   supported: true,
   readAt: 1,
+  /** Which `localhost` the ide worker is on, and the browser worker. */
+  localhost: undefined as string | undefined,
+  browserLocalhost: undefined as string | undefined,
   jobs: {} as Record<string, unknown>,
   stopError: null as unknown,
   calls: [] as [string, unknown][],
@@ -44,6 +47,7 @@ vi.mock('@/lib/iii-client', () => ({
             servers: engine.servers,
             supported: engine.supported,
             read_at_ms: engine.readAt++,
+            localhost: engine.localhost,
           })
         if (fn === 'shell::servers::stop')
           return engine.stopError
@@ -55,6 +59,11 @@ vi.mock('@/lib/iii-client', () => ({
             ? Promise.resolve({ job })
             : Promise.reject(new Error('no such job'))
         }
+        if (fn === 'browser::sessions::list')
+          return Promise.resolve({
+            sessions: [],
+            localhost: engine.browserLocalhost,
+          })
         if (fn === 'browser::sessions::start')
           return Promise.resolve({ session_id: 'b7' })
         if (fn === 'session::get')
@@ -80,6 +89,10 @@ vi.mock('@/lib/iii-client', () => ({
 vi.mock('@/lib/panel-context', () => ({ requestPanelOpen: engine.openPanel }))
 
 import { ChatContextPanel } from './ChatContextPanel'
+
+/** Two keys of `iii_processes::localhost_key`. */
+const HERE = '0f1a3c52-6b7d-4e21-9a55-3d0c8e7f1b24-4026531840'
+const THERE = 'c4b09e1d-2f38-47a6-8d13-5e6fa1720c9b-4026531840'
 
 const server = (
   port: number,
@@ -198,6 +211,8 @@ beforeEach(() => {
     servers: [],
     supported: true,
     readAt: 1,
+    localhost: undefined,
+    browserLocalhost: undefined,
     jobs: {},
     stopError: null,
     calls: [],
@@ -378,6 +393,37 @@ describe('opening a server', () => {
       expect(engine.openPanel).toHaveBeenCalledOnce()
     },
   )
+
+  it("opens nothing in iii's browser when that is on another machine", async () => {
+    engine.localhost = HERE
+    engine.browserLocalhost = THERE
+    await render()
+    expect(called('browser::sessions::list')).toEqual([])
+    await click('Open vite on 5173')
+    expect(called('browser::sessions::list')).toHaveLength(1)
+    expect(called('browser::sessions::start')).toEqual([])
+    expect(engine.openPanel).not.toHaveBeenCalled()
+    expect(section()?.querySelector('[role="alert"]')?.textContent).toContain(
+      "iii's browser runs on another machine or in another container",
+    )
+    // The person's own is another matter.
+    await click('Open vite on 5173', { metaKey: true })
+    expect(window.open).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['both are on the same machine', HERE, HERE],
+    ["the browser worker doesn't say", HERE, undefined],
+    ["the ide worker doesn't say", undefined, HERE],
+  ])("opens in iii's browser when %s", async (_, servers, browser) => {
+    engine.localhost = servers
+    engine.browserLocalhost = browser
+    await render()
+    await click('Open vite on 5173')
+    expect(called('browser::sessions::start')).toHaveLength(1)
+    expect(engine.openPanel).toHaveBeenCalledOnce()
+    expect(section()?.querySelector('[role="alert"]')).toBeNull()
+  })
 
   it('says what is missing when there is no iii browser over there', async () => {
     engine.connection = { wsUrl: 'wss://box.example.com/ws' }
