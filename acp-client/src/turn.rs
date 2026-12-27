@@ -2263,7 +2263,7 @@ impl Turn {
                 match method == elicitation::METHOD {
                     true => self.question(&live.process.rpc, id, params).await,
                     false => {
-                        live.asked.complete(&mut params);
+                        live.asked.complete(&mut params, &live.cwd);
                         let call = params.pointer("/toolCall/toolCallId");
                         let maker = call.and_then(Value::as_str);
                         let maker = maker.and_then(|call| live.subagents.maker(call));
