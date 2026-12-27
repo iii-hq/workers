@@ -33,7 +33,9 @@ import {
 } from '@/components/ui/DropdownMenu'
 import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
+import { TitleText } from '@/components/ui/TitleText'
 import { shortcutChord } from '@/lib/keybindings/chord'
+import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
 import {
   CHAT_SCREEN,
@@ -141,9 +143,13 @@ const INACTIVE_WASH =
  * it and shows whole, while a squeezed label overflows into the padding
  * (overflow clips at the padding edge) and fades there. The negative
  * margin folds that padding into the gap before the close.
+ *
+ * A title that runs from the right (`dir` on this box) starts at the left
+ * edge like the others while it fits; when it doesn't, its end leaves and
+ * fades on the left, within the gap after the icon.
  */
 export const TAB_LABEL =
-  '-mr-2 min-w-0 flex-1 overflow-hidden whitespace-nowrap pr-3 [mask-image:linear-gradient(to_right,black,black_calc(100%-0.75rem),transparent)]'
+  '-me-2 min-w-0 flex-1 overflow-hidden whitespace-nowrap pe-3 text-left [mask-image:linear-gradient(to_right,black,black_calc(100%-0.75rem),transparent)] rtl:pe-2 rtl:[mask-image:linear-gradient(to_left,black,black_calc(100%-0.5rem),transparent)]'
 
 /**
  * The active tab: the chrome's own fill (the sidebar tone), flared at its feet, so it runs straight down into the
@@ -669,7 +675,9 @@ export function TabStrip({
                     onCancel={() => setRenamingId(null)}
                   />
                 ) : (
-                  <span className={TAB_LABEL}>{label}</span>
+                  <span className={TAB_LABEL} dir={textDirection(label)}>
+                    <TitleText title={label} />
+                  </span>
                 )}
                 {tabs.length > 1 && renamingId !== tab.id ? (
                   // An inactive tab's close waits for the tab's hover or

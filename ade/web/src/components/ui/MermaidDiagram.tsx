@@ -106,6 +106,7 @@ export function MermaidDiagram({ source }: { source: string }) {
   return (
     <figure
       ref={figureRef}
+      dir="ltr"
       className="my-4 min-w-0 max-w-full rounded-lg border border-border bg-bg"
       data-mermaid-diagram=""
     >

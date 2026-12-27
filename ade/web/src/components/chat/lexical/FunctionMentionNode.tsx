@@ -154,6 +154,7 @@ export function FunctionMentionPill({
   return (
     <span
       ref={pillRef}
+      dir="ltr"
       contentEditable={false}
       data-function-id={functionId}
       className={cn(

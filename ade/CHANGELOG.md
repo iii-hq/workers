@@ -70,6 +70,13 @@
 
 ### Fixed
 
+- **Arabic and Hebrew read from the right.** Each paragraph, heading, list, quote and table in a
+  message takes the direction of its own words, also when it opens with an English name; while a
+  reply is written, a block changes sides once at most. List markers and the bar of a quote stand on
+  the right with it. Code, file paths, options and links in English stay in order from the left;
+  so does code in the composer. A chat's title does the same in the sidebar and on its tab, and one
+  that is too long shows its beginning and fades at its end. Text that runs from the left looks as
+  before.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

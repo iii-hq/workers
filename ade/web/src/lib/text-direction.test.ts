@@ -1,0 +1,44 @@
+// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
+// Changed for ADE.
+import { describe, expect, it } from 'vitest'
+import { textDirection } from './text-direction'
+
+describe('textDirection', () => {
+  it.each([
+    ['Arabic', 'اكتب دالة تجمع الأرقام', 'rtl'],
+    ['English', 'fix the failing test', 'ltr'],
+    [
+      'Arabic that opens with an English term',
+      'StrictMode: يعيد الـ render مرتين في التطوير',
+      'rtl',
+    ],
+    [
+      'English quoting one Arabic word',
+      'translate the label مرحبا for the login screen',
+      'ltr',
+    ],
+    [
+      'tied sentences use the whole-text word majority',
+      'Done. تم إصلاح المشكلة في الملف الرئيسي',
+      'rtl',
+    ],
+    [
+      'mostly Arabic sentences beside one long English one',
+      'هذا مثال على paragraph يحتوي على نص عربي و English words معًا. Arabic text should flow right-to-left while English words like JavaScript, React, and API should remain left-to-right within the same line. الأرقام 1234567890 ورموز مثل @username و #hashtag و 100$ تظهر في الاتجاه الصحيح. هذه جملة لاختبار RTL rendering في المتصفح أو المحرر.',
+      'rtl',
+    ],
+    ['slash-joined Hebrew words', 'English. שלום/עולם', 'rtl'],
+    [
+      'Arabic around a path with an Arabic file name',
+      'راجع src/components/ui/forms/زر.tsx',
+      'rtl',
+    ],
+    [
+      'Arabic around a file mention',
+      'راجع @apps/web/src/components/ChatView.tsx وأصلح الخطأ',
+      'rtl',
+    ],
+  ])('reads %s', (_, text, direction) => {
+    expect(textDirection(text)).toBe(direction)
+  })
+})

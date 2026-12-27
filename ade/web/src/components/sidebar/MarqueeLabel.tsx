@@ -1,5 +1,7 @@
-import type { CSSProperties, ReactNode } from 'react'
+import type { CSSProperties } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { TitleText } from '@/components/ui/TitleText'
+import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
 import './marquee-label.css'
 
@@ -9,7 +11,7 @@ const SPEED_PX_PER_S = 40
 const END_PAD_PX = 16
 
 interface MarqueeLabelProps {
-  children: ReactNode
+  children: string
   className?: string
 }
 
@@ -18,6 +20,7 @@ interface MarqueeLabelProps {
  * right to left at reading pace until its end is in view, holds there, and
  * snaps back when the pointer leaves. At rest it fades out at the right
  * edge instead of ellipsising, so the fade is the tell that there is more.
+ * A title that runs from the right does both the other way round.
  *
  * The hover itself is CSS (`.iii-ui-tree-item:hover`, fine pointers only,
  * and keyboard focus on the row); this component only measures how far the
@@ -64,12 +67,13 @@ export function MarqueeLabel({ children, className }: MarqueeLabelProps) {
   return (
     <span
       ref={outer}
+      dir={textDirection(children)}
       className={cn('sidebar-marquee', className)}
       data-overflow={distance > 0 ? '' : undefined}
       style={style}
     >
       <span ref={inner} className="sidebar-marquee__text">
-        {children}
+        <TitleText title={children} />
       </span>
     </span>
   )
