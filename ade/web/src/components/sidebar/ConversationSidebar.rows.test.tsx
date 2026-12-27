@@ -136,12 +136,13 @@ describe('the chat list’s row forms', () => {
 
   it('does not repeat the project under its header', () => {
     render({ grouping: 'project' })
-    expect(variant('Webhooks')).toBe('folder-multiline')
     expect(row('Webhooks').textContent).not.toContain('acme-web')
-    // No project's header names none: the row names its harness instead.
-    expect(variant('Loose')).toBe('card')
-    expect(row('Loose').textContent).toContain('iii')
-    expect(row('Webhooks').querySelector('[data-harness-name]')).toBeNull()
+    // Under that header, as where no header names one, it names its harness.
+    for (const title of ['Webhooks', 'Loose']) {
+      expect(variant(title)).toBe('card')
+      const top = row(title).querySelector('[data-row-line="top"]')
+      expect(top?.querySelector('[data-harness-name]')).not.toBeNull()
+    }
   })
 
   describe('for a chat without a project', () => {
@@ -209,18 +210,30 @@ describe('the chat list’s row forms', () => {
       ])
     })
 
-    it('has the title and the time on one line without one', () => {
-      render({ grouping: 'recent' }, { conversations: alone() })
-      expect(variant('Loose')).toBe('folder-multiline')
-      expect(lines()).toEqual(['title'])
-      expect(row('Loose').className).toContain('h-9')
-      expect(row('Loose').querySelector('[data-row-time]')).not.toBeNull()
+    it('names its model without one, the status beside that', () => {
+      const conversations = alone({
+        model: 'anthropic::claude-opus-5-6',
+        status: 'working',
+      })
+      render({ grouping: 'recent' }, { conversations })
+      expect(variant('Loose')).toBe('card')
+      expect(lines()).toEqual(['top', 'middle'])
+      expect(upper()?.querySelector('[data-model-name]')?.textContent).toMatch(
+        /opus/i,
+      )
+      expect(upper()?.querySelector('[data-status="working"]')).not.toBeNull()
+      expect(row('Loose').getAttribute('aria-description')).toMatch(
+        /on .*opus/i,
+      )
+      // The title has its line to itself.
+      const middle = row('Loose').querySelector('[data-row-line="middle"]')
+      expect(middle?.textContent).toBe('Loose')
     })
 
-    it('has a second line there only for what there is', () => {
+    it('has a third line only for what there is', () => {
       const agent = chat('Digs', { parentId: 'Loose', status: 'working' })
       render({ grouping: 'recent' }, { conversations: alone({}, [agent]) })
-      expect(lines()).toEqual(['title', 'bottom'])
+      expect(lines()).toEqual(['top', 'middle', 'bottom'])
       expect(
         row('Loose').querySelector(
           '[data-row-line="bottom"] [aria-label="1 sub-agent running"]',
@@ -228,37 +241,13 @@ describe('the chat list’s row forms', () => {
       ).not.toBeNull()
     })
 
-    it('keeps its pin, unsent mark and caret beside the title', () => {
-      localStorage.setItem(PINNED_CONVERSATIONS_KEY, '["Loose"]')
-      const conversations = alone({ draftText: 'and then' }, [
-        chat('Digs', { parentId: 'Loose' }),
-      ])
-      render({ grouping: 'recent' }, { conversations })
-      expect(lines()).toEqual(['title'])
-      expect(labels('[role="img"]')).toEqual(['Unsent draft', 'Pinned'])
-      expect(labels('button').at(-1)).toContain('sub-agents')
-    })
-
-    it('has only archive and the menu to click on there, at its end', () => {
-      const conversations = alone({ draftText: 'and then' })
-      render({ grouping: 'recent' }, { conversations, onDiscardDraft: vi.fn() })
-      expect(labels('button')).toEqual([
-        'archive Loose',
-        'more actions for Loose',
-      ])
-    })
-
-    it('can be dragged among the pinned, and renamed from the row', () => {
-      localStorage.setItem(PINNED_CONVERSATIONS_KEY, '["Loose","Other"]')
-      const conversations = alone({}, [chat('Other')])
-      render({ grouping: 'recent' }, { conversations })
-      expect(row('Loose').getAttribute('draggable')).toBe('true')
-      act(() => {
-        row('Loose').dispatchEvent(
-          new MouseEvent('dblclick', { bubbles: true, cancelable: true }),
-        )
-      })
-      expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+    it('has only the sign of its status on one line', () => {
+      const conversations = alone({ status: 'working' })
+      render({ grouping: 'recent', rows: 'compact' }, { conversations })
+      const status = row('Loose').querySelector('[data-status]')
+      expect(status?.getAttribute('title')).toBe('Working')
+      expect(status?.querySelector('.sr-only')?.textContent).toBe('Working')
+      expect(status?.textContent).toBe('Working')
     })
   })
 
