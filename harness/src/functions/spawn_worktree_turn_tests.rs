@@ -137,8 +137,13 @@ async fn a_held_parent_gets_no_child_that_sees_more_than_itself() {
     let child = spawn(&stack, &parent, None).await;
     let held = json!({ "root": format!("{FOLDER}/notes"), "boundary": "workspace" });
     assert_eq!(scope(&stack, &child.session_id).await, held);
+}
 
-    // A line break in the folder's name is part of the name.
+// Prevents: a worktree refused, or a child in its top, because the name of the
+// parent's folder has a line break, which git prints as it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_whose_name_has_a_line_break_gets_a_worktree() {
+    let (stack, parent) = held_parent().await;
     answer(&stack, EXEC_FN, git("two\nlines/", COMMIT));
     let made = json!({ "path": FOLDER, "folder": format!("{FOLDER}/two\nlines"),
         "branch": "agent-1", "created": true });
