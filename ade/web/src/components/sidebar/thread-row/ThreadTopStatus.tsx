@@ -13,6 +13,7 @@ import {
   CircleDashed,
   CircleDot,
   CircleHelp,
+  Gauge,
   ShieldAlert,
 } from '@iii-workers/icons'
 import { useClockValue } from '@/hooks/use-clock-value'
@@ -32,6 +33,8 @@ const TOP_STATUS_ICONS = {
   waiting: CircleDot,
   input: CircleHelp,
   approval: ShieldAlert,
+  // Not the sign of a failure: on one line nothing else tells the two apart.
+  limited: Gauge,
   failed: CircleAlert,
   done: CircleCheck,
 } as const
@@ -94,7 +97,7 @@ function resolveThreadStatusPresentation(input: {
     case 'limited':
       return {
         label: 'Limited',
-        icon: 'failed',
+        icon: 'limited',
         className: 'text-warn-strong',
       } as const
     case 'failed':
@@ -115,14 +118,14 @@ function resolveThreadStatusPresentation(input: {
 }
 
 /** Back from a snooze, for a row that has nothing stronger to say. */
-export function WokeLabel() {
+export function WokeLabel({ iconOnly = false }: { iconOnly?: boolean }) {
   return (
     <span
       data-status="woke"
       className="inline-flex items-center gap-1 font-medium text-accent-ink"
     >
       <BellRing aria-hidden className="size-4 shrink-0" />
-      Woke
+      <span className={iconOnly ? 'sr-only' : 'contents'}>Woke</span>
     </span>
   )
 }
@@ -144,8 +147,8 @@ export function ThreadTopStatusLabel({
   thread,
   iconOnly = false,
 }: {
-  /** The word is for the tooltip and a screen reader, where a name needs the
-   *  room. */
+  /** The word is for a screen reader and the row's hover card, where a name
+   *  needs the room. */
   iconOnly?: boolean
   topStatus: NonNullable<
     ReturnType<typeof resolveSidebarThreadStatus>['topStatus']

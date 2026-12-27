@@ -15,6 +15,7 @@ import {
 } from '@/lib/conversation-groups'
 import type { ConversationRows } from '@/lib/conversation-view'
 import {
+  BUILT_IN_HARNESS,
   conversationHarnessId,
   DEFAULT_HARNESS_ID,
   earlierHarnessIds,
@@ -319,6 +320,14 @@ const rowContent = (
     issueBadge: view.badges?.issues,
   })
 
+/** For a chat that has not even a model to name. */
+const harnessNameOf = (
+  conversation: Conversation,
+  providers: ReadonlyMap<string, SidebarProviderEntry>,
+) =>
+  providers.get(conversationHarnessId(conversation))?.name ??
+  BUILT_IN_HARNESS.name
+
 const labelOfModel = (
   { model }: Conversation,
   { models }: Pick<ConversationRowContext, 'models'>,
@@ -332,13 +341,14 @@ export function conversationRowView(
   const { underProject, runningSubagentCount } = place
   const { providers } = context
   const project = rowProject(conversation, context)
-  // Compact, and every sub-agent, is one line whatever the layout says. Every
-  // other chat is a card, so that its title never shares a line with its status.
+  // Compact, every sub-agent and what is filed away is one line whatever the
+  // layout says. Every other chat is a card, so that its title never shares a
+  // line with its status.
+  const filed = place.group.archived || place.group.shelf === 'snoozed'
   const variant =
-    context.rows === 'compact' || place.depth > 0
+    context.rows === 'compact' || place.depth > 0 || (filed && underProject)
       ? 'folder'
-      : (place.group.archived || place.group.shelf === 'snoozed') &&
-          !underProject
+      : filed
         ? 'slim'
         : 'card'
   const badges = context.badgesOf?.(conversation)
@@ -361,7 +371,7 @@ export function conversationRowView(
     harnessName: layout.top.some(namesHarness)
       ? providers.get(conversationHarnessId(conversation))?.name
       : layout.top.some(namesModel)
-        ? (modelLabel ?? undefined)
+        ? (modelLabel ?? harnessNameOf(conversation, providers))
         : undefined,
     runningSubagentCount,
     badges,
@@ -376,7 +386,7 @@ export interface DraftRowView {
   /** Named in place of a project. */
   harness?: SidebarProviderEntry
   /** Named where it has neither. */
-  modelLabel: string | null
+  modelLabel: string
   /** One line instead of a card. */
   compact: boolean
   height: number
@@ -404,7 +414,9 @@ export function draftRowView(
   return {
     project,
     harness,
-    modelLabel: labelOfModel(conversation, context),
+    modelLabel:
+      labelOfModel(conversation, context) ??
+      harnessNameOf(conversation, providers),
     compact,
     height: draftCardHeight(layout, { compact, touch }),
   }
