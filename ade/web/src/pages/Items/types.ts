@@ -1,6 +1,6 @@
 /**
  * What a worker answers for the two pages, version 1. Any worker may offer
- * `<worker>::items::sources`, `list` and the event `on-change`; a page finds them by these names and knows no worker
+ * `<worker>::items::sources`, `list`, `choices` and the event `on-change`; a page finds them by these names and knows no worker
  * by its own. A field a service doesn't have is left out, never filled in.
  */
 
@@ -177,6 +177,28 @@ export interface ListAnswer {
   read_at: string
   late?: Late | null
   refresh_after_ms: number
+}
+
+export interface ChoicesRequest {
+  kind: ItemKind
+  field: 'author' | 'assignee' | 'reviewer' | 'label' | 'milestone'
+  /** For the filter menu, ten at most. */
+  places?: string[]
+  /** What can be set on this item. */
+  id?: string
+  search?: string
+}
+
+export interface ChoicesAnswer {
+  /** `id` is what a filter or a field takes, `name` what a person reads. */
+  choices: {
+    id: string
+    name: string
+    avatar_url?: string | null
+    color?: string | null
+  }[]
+  more?: boolean | null
+  problems: Problem[]
 }
 
 export interface ItemsChanged {

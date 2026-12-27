@@ -15,7 +15,7 @@ function readLast(kind: ItemKind): View {
   }
 }
 
-/** What the list was last set to, in this browser. */
+/** The last filters, in this browser. The saved views are the server's. */
 export function useKeptView(kind: ItemKind) {
   const [view, setView] = useState(() => readLast(kind))
   return [
@@ -25,7 +25,7 @@ export function useKeptView(kind: ItemKind) {
       try {
         localStorage.setItem(lastKey(kind), JSON.stringify(next))
       } catch {
-        // Full or blocked: then the next start has the usual list.
+        // Full or blocked: then the next start has the usual filters.
       }
     },
   ] as const

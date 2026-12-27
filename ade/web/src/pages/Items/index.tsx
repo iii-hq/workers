@@ -41,7 +41,11 @@ export default function ItemsPage({
 }: ItemsPageProps) {
   const queries = useQueryClient()
   const { workers, isPending, error, refetch } = useItemWorkers()
-  const { sources, failed } = useItemSources(kind, workers, visible)
+  const {
+    sources,
+    failed,
+    isPending: readsSources,
+  } = useItemSources(kind, workers, visible)
   useItemsChange(kind, workers, visible)
   const reading = useIsFetching({ queryKey: ['items'] }) > 0
   const { title, icon: Icon } = PAGES[kind]
@@ -86,6 +90,7 @@ export default function ItemsPage({
               workers={workers}
               sources={sources}
               sourceProblems={failed}
+              readsSources={readsSources}
               visible={visible}
               onSelect={openThere}
             />

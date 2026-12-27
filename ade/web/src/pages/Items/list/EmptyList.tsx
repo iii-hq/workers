@@ -67,12 +67,12 @@ export function EmptyList({
       ? {
           title: `Nothing matches “${words}”`,
           description: onLoadMore
-            ? 'Nothing loaded so far matches. Load more, or try fewer words.'
-            : 'Try fewer words.',
+            ? 'Nothing loaded so far matches. Load more, or try fewer words or filters.'
+            : 'Try fewer words, or take a filter away.',
         }
       : {
-          title: `No open ${noun} on this service`,
-          description: 'The other services may have some.',
+          title: 'Nothing matches these filters',
+          description: 'Take a filter away to see more.',
         },
     nothing_open: {
       title: `No open ${noun}`,
@@ -90,7 +90,7 @@ export function EmptyList({
         ...(isError ? [{ label: 'Try again', onClick: onRetry }] : []),
         ...(onLoadMore ? [{ label: 'Load more', onClick: onLoadMore }] : []),
         ...(reason === 'no_match'
-          ? [{ label: 'Show everything', onClick: onClear }]
+          ? [{ label: 'Clear search and filters', onClick: onClear }]
           : []),
       ]}
     />
