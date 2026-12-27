@@ -505,14 +505,19 @@ fn rows_serving(models: &[Value], id: &str) -> ModelLookup {
 }
 
 /// Takes out the models of providers that a `router::provider::list` answer
-/// says are not available. One it doesn't name stays.
+/// says are not available, or lack the key they need. One it doesn't name
+/// stays, and so does one that signs in by itself.
 fn drop_unavailable(models: &mut Vec<Value>, providers: &Value) {
     let unavailable: Vec<&str> = providers
         .get("providers")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|p| p.get("available").and_then(Value::as_bool) == Some(false))
+        .filter(|p| {
+            let is_not = |field: &str| p.get(field).and_then(Value::as_bool) == Some(false);
+            let takes_a_key = p.get("credential_env_var").is_some_and(|v| !v.is_null());
+            is_not("available") || (is_not("configured") && takes_a_key)
+        })
         .filter_map(|p| p.get("id").and_then(Value::as_str))
         .collect();
     models.retain(|model| {
@@ -2354,15 +2359,19 @@ mod catalog_tests {
     #[test]
     fn models_of_an_unavailable_provider_are_not_offered() {
         let row = |provider: &str| json!({ "id": "m", "provider": provider });
-        let mut models = vec![row("on"), row("off"), row("unnamed")];
+        let mut models = ["on", "off", "keyless", "signs-in", "unnamed"]
+            .map(row)
+            .to_vec();
         let providers = json!({ "providers": [
-            { "id": "on", "available": true },
+            { "id": "on", "available": true, "configured": true, "credential_env_var": "KEY" },
             { "id": "off", "available": false },
+            { "id": "keyless", "available": true, "configured": false, "credential_env_var": "KEY" },
+            { "id": "signs-in", "available": true, "configured": false },
         ] });
         drop_unavailable(&mut models, &providers);
-        assert_eq!(models, [row("on"), row("unnamed")]);
+        assert_eq!(models, ["on", "signs-in", "unnamed"].map(row));
         drop_unavailable(&mut models, &Value::Null);
-        assert_eq!(models.len(), 2, "no answer hides nothing");
+        assert_eq!(models.len(), 3, "no answer hides nothing");
     }
 
     /// Prevents: a provider-less id that two providers serve (`models::get`

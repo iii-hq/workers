@@ -26,8 +26,8 @@ pub const MODEL_GET_ID: &str = "harness::mention::model::get";
 pub const MODEL_GET_DESC: &str = "Resolve a @model(id=…) chat mention to its pill, preview card and agent summary; null for an \
      unknown id. Declares the model mention provider.";
 pub const PROJECT_SEARCH_ID: &str = "harness::mention::project::search";
-pub const PROJECT_SEARCH_DESC: &str = "Search the chat projects for the @project mention menu, by name or folder; best match first, \
-     the project of the asking chat's folder last.";
+pub const PROJECT_SEARCH_DESC: &str = "Search the chat projects for the @project mention menu, by name or folder; best match first. \
+     Among equals the project of the asking chat's folder is last.";
 pub const PROJECT_GET_ID: &str = "harness::mention::project::get";
 pub const PROJECT_GET_DESC: &str = "Resolve a @project(id=…) chat mention to its pill, preview card and agent summary; null for an \
      unknown id. Declares the project mention provider.";
@@ -88,30 +88,35 @@ pub async fn model_search(
         .offered_models()
         .await
         .map_err(HarnessError::Dependency)?;
-    let models = model_rows(rows);
     Ok(MentionSearchResponse {
-        items: best(
-            &models,
-            req.trimmed_query(),
-            req.effective_limit(),
-            |model| {
-                (
-                    model.label(),
-                    vec![model.id.as_str(), model.provider.as_str()],
-                )
-            },
-        )
-        .into_iter()
-        .map(|model| MentionItem {
-            id: model.full_id(),
-            label: model.label().to_string(),
-            hint: None,
-            description: Some(model.provider.clone()),
-            icon: None,
-            color: None,
-        })
-        .collect(),
+        items: model_items(rows, req.trimmed_query(), req.effective_limit()),
     })
+}
+
+fn model_items(
+    rows: impl IntoIterator<Item = Value>,
+    query: &str,
+    limit: usize,
+) -> Vec<MentionItem> {
+    let mut models = model_rows(rows);
+    // The router lists them in no order of its own.
+    models.sort_by_cached_key(|model| (model.label().to_lowercase(), model.full_id()));
+    best(&models, query, limit, |model| {
+        (
+            model.label(),
+            vec![model.id.as_str(), model.provider.as_str()],
+        )
+    })
+    .into_iter()
+    .map(|model| MentionItem {
+        id: model.full_id(),
+        label: model.label().to_string(),
+        hint: None,
+        description: Some(model.provider.clone()),
+        icon: None,
+        color: None,
+    })
+    .collect()
 }
 
 pub async fn model_get(
@@ -156,7 +161,8 @@ fn model_view(model: &ModelRow) -> MentionView {
     MentionView {
         id: model.full_id(),
         label: model.label().to_string(),
-        hint: None,
+        // On the pill: two providers may serve one model.
+        hint: Some(model.provider.clone()),
         description: Some(model.provider.clone()),
         icon: None,
         color: None,
@@ -175,36 +181,46 @@ pub async fn project_search(
     deps: &Deps,
     req: MentionSearchRequest,
 ) -> Result<MentionSearchResponse, HarnessError> {
-    let mut projects = projects(deps).await?;
-    let here = req
+    let dir = req
         .context
         .as_ref()
-        .and_then(|context| context.working_dir.as_deref())
+        .and_then(|context| context.working_dir.as_deref());
+    Ok(MentionSearchResponse {
+        items: project_items(
+            projects(deps).await?,
+            dir,
+            req.trimmed_query(),
+            req.effective_limit(),
+        ),
+    })
+}
+
+/// `dir`: the folder of the asking chat.
+fn project_items(
+    mut projects: Vec<Project>,
+    dir: Option<&str>,
+    query: &str,
+    limit: usize,
+) -> Vec<MentionItem> {
+    let here = dir
         .and_then(|dir| crate::projects::project_of(dir, &projects))
         .map(|project| project.id.clone());
     // Another project is what somebody names; their own one comes last.
     projects.sort_by_key(|project| here.as_deref() == Some(project.id.as_str()));
-    Ok(MentionSearchResponse {
-        items: best(
-            &projects,
-            req.trimmed_query(),
-            req.effective_limit(),
-            |project| {
-                let folders = project.folders.iter().map(String::as_str).collect();
-                (project.name.as_str(), folders)
-            },
-        )
-        .into_iter()
-        .map(|project| MentionItem {
-            id: project.id.clone(),
-            label: project.name.clone(),
-            hint: None,
-            description: project.folders.first().cloned(),
-            icon: None,
-            color: shown_color(&project.color),
-        })
-        .collect(),
+    best(&projects, query, limit, |project| {
+        let folders = project.folders.iter().map(String::as_str).collect();
+        (project.name.as_str(), folders)
     })
+    .into_iter()
+    .map(|project| MentionItem {
+        id: project.id.clone(),
+        label: project.name.clone(),
+        hint: None,
+        description: project.folders.first().cloned(),
+        icon: None,
+        color: Some(shown_color(&project.color).to_string()),
+    })
+    .collect()
 }
 
 pub async fn project_get(
@@ -223,40 +239,71 @@ async fn projects(deps: &Deps) -> Result<Vec<Project>, HarnessError> {
     Ok(deps.projects.list(&file_path).await?.projects)
 }
 
+/// As many folders as the preview card has rows for, with one that says how
+/// many more there are.
+const CARD_FOLDERS: usize = 5;
+/// As many as fit into the agent's line, which is cut when it gets long.
+const TOLD_FOLDERS: usize = 3;
+
 /// Its name and folders, and nothing of its accounts and settings.
 fn project_view(project: &Project) -> MentionView {
+    let count = project.folders.len();
+    let mut fields: Vec<MentionField> = project
+        .folders
+        .iter()
+        .take(CARD_FOLDERS)
+        .enumerate()
+        .map(|(at, folder)| match count {
+            1 => MentionField::new("Folder", folder),
+            _ => MentionField::new(format!("Folder {}", at + 1), folder),
+        })
+        .collect();
+    if count > CARD_FOLDERS {
+        fields.push(MentionField::new(
+            "More",
+            format!("{} more folders", count - CARD_FOLDERS),
+        ));
+    }
+    let told: Vec<String> = project
+        .folders
+        .iter()
+        .take(TOLD_FOLDERS)
+        .map(|folder| quoted(folder))
+        .collect();
+    let folders = if count > TOLD_FOLDERS {
+        let all = json!({ "version": 2 });
+        format!("{TOLD_FOLDERS} of {count} folders, all with harness::projects::list {all}")
+    } else {
+        "folders".to_string()
+    };
     MentionView {
         id: project.id.clone(),
         label: project.name.clone(),
         hint: None,
         description: project.folders.first().cloned(),
         icon: None,
-        color: shown_color(&project.color),
-        fields: project
-            .folders
-            .iter()
-            .map(|folder| MentionField::new("Folder", folder))
-            .collect(),
+        color: Some(shown_color(&project.color).to_string()),
+        fields,
         open: None,
         summary: Some(format!(
-            "Project {} ({}) · folders: {} · naming it gives no access to them",
+            "Project {} ({}) · naming it gives no access to its folders · {folders}: {}",
             quoted(&project.name),
             project.id,
-            project
-                .folders
-                .iter()
-                .map(|folder| quoted(folder))
-                .collect::<Vec<_>>()
-                .join(", "),
+            told.join(", "),
         )),
         data: Some(json!({ "id": project.id, "name": project.name, "folders": project.folders })),
         updated_at: None,
     }
 }
 
-/// A project's colour where mentions have it too; the newer ones they lack.
-fn shown_color(name: &str) -> Option<String> {
-    color::ALL.contains(&name).then(|| name.to_string())
+/// A project's colour where mentions have it too. One of the newer ones they
+/// lack is neutral: without any it would be blue, as this provider is.
+fn shown_color(name: &str) -> &str {
+    if color::ALL.contains(&name) {
+        name
+    } else {
+        color::NEUTRAL
+    }
 }
 
 /// As a JSON string, so a name can't add a line of its own to the summary.
@@ -326,28 +373,31 @@ mod tests {
         })
     }
 
-    fn models() -> Vec<ModelRow> {
-        model_rows([
+    fn rows() -> [Value; 5] {
+        [
             model("anthropic", "claude-opus-5-6", Some("Opus 5.6")),
             model("openai", "gpt-6-astra", Some("Astra")),
             model("claude-code", "claude-opus-5-6", Some("Opus 5.6")),
             model("local", "octopus-1", None),
             json!({ "provider": "broken" }),
-        ])
+        ]
+    }
+
+    fn ids(items: Vec<MentionItem>) -> Vec<String> {
+        items.into_iter().map(|item| item.id).collect()
     }
 
     fn found(query: &str) -> Vec<String> {
-        best(&models(), query, 8, |m| {
-            (m.label(), vec![m.id.as_str(), m.provider.as_str()])
-        })
-        .into_iter()
-        .map(ModelRow::full_id)
-        .collect()
+        ids(model_items(rows(), query, 8))
     }
 
     fn project(id: &str, name: &str, color: &str, folder: &str) -> Project {
+        in_folders(id, name, color, &[folder])
+    }
+
+    fn in_folders(id: &str, name: &str, color: &str, folders: &[&str]) -> Project {
         serde_json::from_value(json!({
-            "id": id, "name": name, "color": color, "folders": [folder],
+            "id": id, "name": name, "color": color, "folders": folders,
             "account": { "mode": "pinned", "account_id": "acc_1" },
             "created_at_ms": 1, "updated_at_ms": 1,
         }))
@@ -375,8 +425,25 @@ mod tests {
     }
 
     #[test]
+    fn models_come_in_the_order_of_their_names() {
+        let by_name = [
+            "openai::gpt-6-astra",
+            "local::octopus-1",
+            "anthropic::claude-opus-5-6",
+            "claude-code::claude-opus-5-6",
+        ];
+        assert_eq!(found(""), by_name);
+        let mut turned = rows();
+        turned.reverse();
+        assert_eq!(ids(model_items(turned, "", 8)), by_name);
+        assert_eq!(ids(model_items(rows(), "", 2)), by_name[..2]);
+    }
+
+    #[test]
     fn a_model_says_that_the_chat_keeps_its_own() {
-        let view = model_view(&models()[1]);
+        let models = model_rows(rows());
+        let view = model_view(&models[1]);
+        assert_eq!(view.hint.as_deref(), Some("openai"));
         assert_eq!(view.id, "openai::gpt-6-astra");
         assert_eq!(view.fields.len(), 3);
         assert_eq!(view.fields[2].value, "tools");
@@ -385,7 +452,7 @@ mod tests {
             "Model \"Astra\" (openai::gpt-6-astra) · named by the person; this chat keeps running \
              on its own model"
         );
-        assert_eq!(model_view(&models()[3]).label, "octopus-1");
+        assert_eq!(model_view(&models[3]).label, "octopus-1");
     }
 
     #[test]
@@ -399,9 +466,33 @@ mod tests {
         assert_eq!(summary.lines().count(), 1, "a name adds no line");
         assert_eq!(shown.color.as_deref(), Some("blue"));
         assert_eq!(
-            project_view(&project("prj_2", "New", "matcha", "/n")).color,
-            None
+            project_view(&project("prj_2", "New", "matcha", "/n"))
+                .color
+                .as_deref(),
+            Some("neutral")
         );
+    }
+
+    #[test]
+    fn many_folders_leave_nothing_out_unsaid() {
+        let paths: Vec<String> = (1..=7)
+            .map(|n| format!("/home/somebody/work/customers/north/shop-{n}"))
+            .collect();
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let shown = project_view(&in_folders("prj_1", "Shop", "blue", &paths));
+        let labels: Vec<&str> = shown.fields.iter().map(|f| f.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Folder 1", "Folder 2", "Folder 3", "Folder 4", "Folder 5", "More"
+            ]
+        );
+        assert_eq!(shown.fields[5].value, "2 more folders");
+        let summary = shown.agent_summary();
+        assert!(summary.chars().count() <= 400, "{summary}");
+        assert!(summary.contains("no access"));
+        assert!(summary.contains("3 of 7 folders, all with harness::projects::list"));
+        assert!(summary.contains("shop-3") && !summary.contains("shop-4"));
     }
 
     #[test]
@@ -410,14 +501,16 @@ mod tests {
             project("prj_1", "Shop", "blue", "/work/storefront"),
             project("prj_2", "Store", "teal", "/work/pos"),
         ];
-        let hits = best(&all, "store", 8, |p| {
-            (
-                p.name.as_str(),
-                p.folders.iter().map(String::as_str).collect(),
-            )
-        });
-        let ids: Vec<&str> = hits.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, ["prj_2", "prj_1"]);
+        let found = |dir: Option<&str>, query: &str, limit: usize| {
+            ids(project_items(all.to_vec(), dir, query, limit))
+        };
+        assert_eq!(found(None, "store", 8), ["prj_2", "prj_1"]);
+        assert_eq!(found(None, "", 8), ["prj_1", "prj_2"]);
+        // The one of the asking chat's folder comes last.
+        let here = Some("/work/storefront/src");
+        assert_eq!(found(here, "", 8), ["prj_2", "prj_1"]);
+        assert_eq!(found(here, "shop", 8), ["prj_1"]);
+        assert_eq!(found(here, "", 1), ["prj_2"]);
     }
 
     #[test]

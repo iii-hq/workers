@@ -1666,8 +1666,11 @@ The ledger takes the new `mtime`, so each change is told once. The ide reports
 write `@model(id="anthropic::claude-opus-5-6")` or `@project(id="prj_…")` in a
 chat (`crates/mention-contract`). It only tells the agent what is meant: the
 chat keeps its model, and a project's folders become no more readable than they
-were. Models of providers that are not available are not offered. A project
-shows its name and folders, never its accounts.
+were. The menu leaves out models of providers that are not available or lack
+their key, when the router says so in time. A project shows its name and
+folders, never its accounts. What a mention stands for reaches iii's own agent,
+through the judge worker; an agent of another harness reads the mention as it is
+written.
 
 ## Side chats
 

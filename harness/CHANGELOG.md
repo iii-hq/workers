@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`@model` and `@project` in a chat.** The harness offers its projects and the
+  router's models to the `@` menu (`harness::mention::model::*` and
+  `harness::mention::project::*`, internal). Naming one tells the agent what is
+  meant and changes nothing: the chat keeps its model, and a project's folders
+  get no more readable.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that
