@@ -14,6 +14,7 @@ import { useUndoableList } from './use-undoable-list'
 let root: Root
 let failure: string | null
 let engine: Parameters<typeof useUndoableList>[2]
+const archiving = vi.fn<(id: string, done: Promise<() => boolean>) => void>()
 let pins: ReturnType<typeof usePinnedConversations>
 let filing: ReturnType<typeof useChatListArrangement>
 let list: ReturnType<typeof useUndoableList>
@@ -22,7 +23,7 @@ function Probe() {
   pins = usePinnedConversations()
   filing = useChatListArrangement()
   failure = useListFailure()
-  list = useUndoableList(pins, filing, engine)
+  list = useUndoableList(pins, filing, engine, archiving)
   return null
 }
 
@@ -31,6 +32,7 @@ beforeEach(async () => {
   vi.useFakeTimers()
   localStorage.clear()
   engine = undefined
+  archiving.mockClear()
   tellListFailure(null)
   savePinnedConversationIds(['a', 'b', 'c'])
   root = createRoot(document.createElement('div'))
@@ -108,6 +110,47 @@ describe('where the engine keeps the archive', () => {
     await undo()
     expect(set).toHaveBeenLastCalledWith('b', false)
     expect(pins.pinnedIds).toEqual(['a', 'b', 'c'])
+  })
+
+  it('says of each archive whether it got there', async () => {
+    const error = new Error('offline')
+    const got = async () => (await archiving.mock.lastCall?.[1])?.()
+    await show(
+      [],
+      answers(
+        { archived: true },
+        { archived: false },
+        { archived: false, error },
+      ),
+    )
+    await act(async () => list.archive('b'))
+    await expect(got()).resolves.toBe(true)
+    // The undo comes after the call was back.
+    await undo()
+    await expect(got()).resolves.toBe(false)
+    await act(async () => list.archive('c'))
+    await expect(got()).resolves.toBe(false)
+    // Taken back before the engine had answered.
+    let answer = () => {}
+    const slow = new Promise<{ archived: boolean }>((resolve) => {
+      answer = () => resolve({ archived: true })
+    })
+    await show([], vi.fn<Engine['set']>().mockReturnValue(slow))
+    await act(async () => {
+      list.archive('a')
+      currentUndo()?.undo()
+      answer()
+    })
+    await expect(got()).resolves.toBe(false)
+    // Brought back by a message in it: no error, and not there.
+    await show([], answers({ archived: false }))
+    await act(async () => list.archive('a'))
+    await expect(got()).resolves.toBe(false)
+    // Unarchiving is no archive.
+    archiving.mockClear()
+    await show(['d'], answers({ archived: false }))
+    await act(async () => list.archive('d'))
+    expect(archiving).not.toHaveBeenCalled()
   })
 
   it('puts the pin back, offers no undo and says why when it fails', async () => {

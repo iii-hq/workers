@@ -88,6 +88,7 @@ import { CustomSnoozeDialogHost } from './CustomSnoozeDialog'
 import { ImportConversationsDialog } from './ImportConversationsDialog'
 import { SnoozedLine } from './SnoozeMenu'
 import { useGroupActions } from './use-group-actions'
+import { useLeaveArchived } from './use-leave-archived'
 import { useSnoozeActions } from './use-snooze-actions'
 import { useSnoozeCommands } from './use-snooze-commands'
 
@@ -213,7 +214,8 @@ export function ChatPanel({
       ? null
       : (pendingShownChat() ?? loadPaneChat(ownKey) ?? activeId),
   )
-  /* A pane's chat stays in it when it is archived, here or elsewhere. */
+  /* A pane's chat stays in it when it is archived elsewhere, and until the
+     pane goes on from one archived here. */
   const openable = useMemo(
     () => [
       ...conversations,
@@ -755,16 +757,28 @@ export function ChatPanel({
     displayedId === null || displayedId === undefined
       ? undefined
       : asleep.get(displayedId)
+  /** The open chat was put aside: on to this one, or to a new one. */
+  const goOnTo = (next: string | undefined) => {
+    // A phone stays on its list, as after a discarded draft.
+    stayOnListRef.current = narrowView === 'list'
+    showInPane(next ?? createNew())
+    if (next) select(next)
+  }
   const snooze = useSnoozeActions({
     snoozing,
     conversations: listedConversations,
     openId: pinned ? null : (displayedId ?? null),
-    onLeave: (next) => {
-      // A phone stays on its list, as after a discarded draft.
-      stayOnListRef.current = narrowView === 'list'
-      showInPane(next ?? createNew())
-      if (next) select(next)
-    },
+    onLeave: goOnTo,
+  })
+  const onArchiving = useLeaveArchived({
+    listed: listedConversations,
+    archived: useMemo(
+      () => [...archivedConversations.chats, ...archivedConversations.below],
+      [archivedConversations],
+    ),
+    inEngine: archivedConversations.available === true,
+    openId: pinned ? null : (displayedId ?? null),
+    onLeave: goOnTo,
   })
   const groupedChats = useMemo(
     () => [...listedConversations, ...archivedChats],
@@ -899,6 +913,7 @@ export function ChatPanel({
               modelOptions={modelOptions}
               older={olderConversations}
               archive={archive}
+              onArchiving={onArchiving}
               snooze={snooze}
               woken={woken}
               needsKnown={needsAreKnown(needs)}

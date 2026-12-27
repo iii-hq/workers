@@ -90,6 +90,7 @@ import { useSidebarRowLayout } from '@/lib/sidebar-row-layout-store'
 import { cn } from '@/lib/utils'
 import type { Conversation, ModelOption } from '@/types/chat'
 import type { GroupActions } from '../chat/use-group-actions'
+import type { ChatArchiving } from '../chat/use-leave-archived'
 import type { SnoozeActions } from '../chat/use-snooze-actions'
 import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
 import { ConversationFilterMenu } from './ConversationFilterMenu'
@@ -132,6 +133,8 @@ interface ConversationSidebarProps {
   older?: OlderConversations
   /** The archive the engine keeps. */
   archive?: ArchivedConversations
+  /** A chat is being archived from this list. */
+  onArchiving?: ChatArchiving
   /** Putting chats to sleep and waking them (`Conversation.snoozed`). */
   snooze?: SnoozeActions
   /** The person's groups (`Conversation.chatGroup`). */
@@ -352,6 +355,7 @@ export function ConversationSidebar({
   conversations,
   older,
   archive,
+  onArchiving,
   snooze,
   groups,
   onCreateInGroup,
@@ -472,7 +476,9 @@ export function ConversationSidebar({
   const filing = useChatListArrangement()
   const { arrangement, archivedChats, archivedGroups, moveRow, moveGroup } =
     filing
-  const undoable = useUndoableList(pins, filing, archive)
+  const undoable = useUndoableList(pins, filing, archive, (id, done) =>
+    onArchiving?.(id, done, awakeOrder()),
+  )
   /* The Archived section holds the engine's archive and what this browser
      filed by itself. */
   const inArchive = archive?.available ? archive.chats : NO_CHATS

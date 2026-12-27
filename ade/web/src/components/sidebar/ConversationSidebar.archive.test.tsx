@@ -9,6 +9,7 @@ import {
   header,
   host,
   menuEntry,
+  onArchiving,
   render,
   row,
 } from './archive-list-kit'
@@ -99,6 +100,42 @@ describe('the Archived section', () => {
       chats: [chat('a', { needsYou: 'approval' }), chat('b')],
     })
     expect(header()?.textContent).toContain('1 waits for you')
+  })
+})
+
+describe('a chat on its way into the archive', () => {
+  const order = ['c', 'b', 'a']
+  const three = (extra = {}) =>
+    render([
+      chat('a', { updatedAt: 1 }),
+      chat('b', { updatedAt: 2, ...extra }),
+      chat('c', { updatedAt: 3 }),
+    ])
+
+  it('is told with the list as it stood, and whether it got there', async () => {
+    three()
+    await click(await menuEntry('b'))
+    expect(onArchiving).toHaveBeenCalledExactlyOnceWith(
+      'b',
+      expect.any(Promise),
+      order,
+    )
+    const isThere = await onArchiving.mock.calls[0][1]
+    expect(isThere()).toBe(true)
+  })
+
+  it('is told only once the person said yes to one that waits', async () => {
+    three({ needsYou: 'question' })
+    await click(await menuEntry('b'))
+    expect(onArchiving).not.toHaveBeenCalled()
+    await click(
+      button(
+        'Archive',
+        document.querySelector('[role="alertdialog"]') ?? document,
+      ),
+    )
+    expect(onArchiving).toHaveBeenCalledOnce()
+    expect(onArchiving.mock.calls[0][2]).toEqual(order)
   })
 })
 

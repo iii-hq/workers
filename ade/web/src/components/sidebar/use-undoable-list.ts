@@ -36,6 +36,8 @@ export function useUndoableList(
   >,
   /** The archive the engine keeps; without it chats are filed in this browser. */
   engine?: Pick<ArchivedConversations, 'chats' | 'set'>,
+  /** A chat is on its way into the archive; `done`: whether it is there. */
+  onArchiving?: (id: string, done: Promise<() => boolean>) => void,
 ) {
   const pin = useCallback(
     (id: string) => {
@@ -56,6 +58,7 @@ export function useUndoableList(
       // An archived chat leaves Pinned too: it is out of the way.
       const at = archived ? -1 : pinnedIds.indexOf(id)
       if (at !== -1) setPin(id, null)
+      let undone = false
       const move = async (to: boolean) => {
         // On its way there or back it may be filed here as well.
         if (!to && inEngine) archiveChat(id, false)
@@ -71,19 +74,27 @@ export function useUndoableList(
               `The chat was not ${to ? 'archived' : 'unarchived'}: ${errText(result.error)}`,
             )
         }
+        // Another wish for the chat can have overtaken this one.
+        return result ? result.archived : to
       }
       tellListFailure(null)
       const takeBack = offerUndo({
         kind: archived ? 'unarchive' : 'archive',
         summary: said(archived ? 'unarchived' : 'archived', 'chat'),
         undo: () => {
+          undone = true
           void move(archived)
           if (at !== -1) setPin(id, at)
         },
       })
-      void move(!archived)
+      const moved = move(!archived)
+      if (!archived)
+        onArchiving?.(
+          id,
+          moved.then((isArchived) => () => isArchived && !undone),
+        )
     },
-    [archivedChats, pinnedIds, setPin, archiveChat, engine],
+    [archivedChats, pinnedIds, setPin, archiveChat, engine, onArchiving],
   )
   const archiveProject = useCallback(
     (key: string) => {

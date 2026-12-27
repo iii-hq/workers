@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, type ComponentProps, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Conversation } from '@/types/chat'
 import type { PageCommand } from '@/types/injectable-ui'
 import type { ConversationSidebar } from '../sidebar/ConversationSidebar'
@@ -205,6 +205,177 @@ it('opens the next chat once the open one sleeps, else a new one', async () => {
   await act(async () => list().snooze?.snooze(['a'], {}, { order: ['a'] }))
   expect(calls.createNew).toHaveBeenCalledOnce()
   expect(calls.select).toHaveBeenCalledOnce()
+})
+
+describe('archiving the open chat', () => {
+  const order = ['a', 'b', 'c']
+  /** Archive these from the list; answer each call by hand. */
+  const archive = (...ids: string[]) =>
+    ids.map((id) => {
+      let there = false
+      let answer = () => {}
+      const done = new Promise<() => boolean>((resolve) => {
+        answer = () => resolve(() => there)
+      })
+      list().onArchiving?.(id, done, order)
+      const set = (archived: boolean) => {
+        there = archived
+        return act(async () => answer())
+      }
+      return Object.assign(set, {
+        undo: () => {
+          there = false
+        },
+      })
+    })
+  const three = () =>
+    render([chat('a'), chat('b', { updatedAt: 9 }), chat('c')], 'b')
+  /** The engine has it now: it left the list for the archive. */
+  const gone = (...ids: string[]) =>
+    render(
+      order.filter((id) => !ids.includes(id)).map((id) => chat(id)),
+      'b',
+      {
+        archivedConversations: {
+          available: true,
+          chats: ids.map((id) => chat(id)),
+          below: [chat('b-1', { parentId: 'b' })],
+        },
+      },
+    )
+
+  it('opens the next one of the list, once the call went through', async () => {
+    await three()
+    const [answer] = archive('b')
+    await gone('b')
+    expect(calls.select).not.toHaveBeenCalled()
+    await answer(true)
+    expect(calls.select).toHaveBeenCalledExactlyOnceWith('c')
+  })
+
+  it('stays when the call failed or was undone', async () => {
+    await three()
+    await archive('b')[0](false)
+    expect(calls.select).not.toHaveBeenCalled()
+    expect(calls.createNew).not.toHaveBeenCalled()
+  })
+
+  it('stays when another chat was archived', async () => {
+    await three()
+    const [answer] = archive('a')
+    await gone('a')
+    await answer(true)
+    expect(calls.select).not.toHaveBeenCalled()
+  })
+
+  it('goes on once for several, past all that went', async () => {
+    await three()
+    const [b, c] = archive('b', 'c')
+    await gone('b', 'c')
+    await b(true)
+    expect(calls.select).not.toHaveBeenCalled()
+    await c(true)
+    expect(calls.select).toHaveBeenCalledExactlyOnceWith('a')
+  })
+
+  it('stays when the open one of several was undone before the last call', async () => {
+    await three()
+    const [b, c] = archive('b', 'c')
+    await gone('c')
+    await b(true)
+    b.undo()
+    await c(true)
+    expect(calls.select).not.toHaveBeenCalled()
+    expect(calls.createNew).not.toHaveBeenCalled()
+  })
+
+  it('stays with a chat that was brought back before the last call', async () => {
+    await three()
+    const [b, c] = archive('b', 'c')
+    await gone('b', 'c')
+    await b(true)
+    // A message was sent in it: it is in the list again.
+    await gone('c')
+    await c(true)
+    expect(calls.select).not.toHaveBeenCalled()
+  })
+
+  it('goes on from the open one, not from the first that went', async () => {
+    await render([chat('a'), chat('b'), chat('c'), chat('d')], 'c')
+    const [a, c] = ['a', 'c'].map((id) => {
+      let answer = () => {}
+      const done = new Promise<() => boolean>((resolve) => {
+        answer = () => resolve(() => true)
+      })
+      list().onArchiving?.(id, done, ['a', 'b', 'c', 'd'])
+      return () => act(async () => answer())
+    })
+    await render([chat('b'), chat('d')], 'c', {
+      active: chat('c'),
+      archivedConversations: {
+        available: true,
+        chats: [chat('a'), chat('c')],
+        below: [],
+      },
+    })
+    await a()
+    await c()
+    expect(calls.select).toHaveBeenCalledExactlyOnceWith('d')
+  })
+
+  it('moves nothing once the pane is gone', async () => {
+    await three()
+    const [answer] = archive('b')
+    await act(async () => root.unmount())
+    await answer(true)
+    expect(calls.select).not.toHaveBeenCalled()
+    root = createRoot(host)
+  })
+
+  it('waits for no other click, whose call may hang', async () => {
+    await three()
+    archive('a')
+    await act(async () => {})
+    const [b] = archive('b')
+    await gone('a', 'b')
+    await b(true)
+    expect(calls.select).toHaveBeenCalledExactlyOnceWith('c')
+  })
+
+  it('stays when the open one of several failed', async () => {
+    await three()
+    const [b, c] = archive('b', 'c')
+    await gone('c')
+    await b(false)
+    await c(true)
+    expect(calls.select).not.toHaveBeenCalled()
+  })
+
+  it('goes on from a sub-agent of the archived chat, past a sleeping one', async () => {
+    await three()
+    const [answer] = archive('b')
+    await render([chat('a'), chat('c', { snoozed: { at: 1 } })], 'b-1', {
+      active: chat('b-1', { parentId: 'b' }),
+      archivedConversations: {
+        chats: [chat('b')],
+        below: [chat('b-1', { parentId: 'b' })],
+      },
+    })
+    await answer(true)
+    expect(calls.select).toHaveBeenCalledExactlyOnceWith('a')
+  })
+
+  it('opens a new chat when none is left', async () => {
+    await render([chat('b')], 'b')
+    const [answer] = archive('b')
+    await render([], 'b', {
+      active: chat('b'),
+      archivedConversations: { chats: [chat('b')], below: [] },
+    })
+    await answer(true)
+    expect(calls.select).not.toHaveBeenCalled()
+    expect(calls.createNew).toHaveBeenCalledOnce()
+  })
 })
 
 it('starts a chat for a group in its folder, and says which one', async () => {

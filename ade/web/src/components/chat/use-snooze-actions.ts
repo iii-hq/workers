@@ -10,6 +10,7 @@ import {
 } from '@/lib/chat-snooze'
 import { errText } from '@/lib/errors'
 import { tellListFailure, tellStayed } from '@/lib/list-failure'
+import { nextAwakeChat } from '@/lib/next-chat'
 import { offerUndo } from '@/lib/undo-offers'
 import type { Conversation } from '@/types/chat'
 
@@ -34,18 +35,6 @@ export interface SnoozeOrigin {
 
 const chats = (count: number, done: string) =>
   count === 1 ? `Chat ${done}` : `${count} chats ${done}`
-
-/** The first awake chat after these in the list, starting over at its end. */
-export function nextAwakeChat(
-  order: readonly string[],
-  leaving: ReadonlySet<string>,
-  isAwake: (id: string) => boolean,
-): string | undefined {
-  const from = order.findIndex((id) => leaving.has(id)) + 1
-  return [...order.slice(from), ...order.slice(0, from)].find(
-    (id) => !leaving.has(id) && isAwake(id),
-  )
-}
 
 export function useSnoozeActions({
   snoozing: { available, set, now },

@@ -4,6 +4,9 @@
 
 ### Changed
 
+- **Archiving the open chat opens the next one,** as snoozing it does, so going through finished
+  chats is one click each. It waits until the chat is in the archive. Undo brings the chat back to
+  the list; one archived on another device leaves this one as before.
 - **Archive in the chat list archives the chat, on every device.** It only filed the chat in that
   browser. Archive, Unarchive and Undo now go through `session::archive` and `session::unarchive`, and
   the Archived section shows what any device archived, the last one first. A chat that works, or whose

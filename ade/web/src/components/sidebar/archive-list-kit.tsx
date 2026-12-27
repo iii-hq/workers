@@ -27,6 +27,9 @@ export let host: HTMLElement
 /** What the engine keeps; a test spreads it and changes what it is about. */
 export let archive: ArchivedConversations
 
+/** What the list told of chats on their way into the archive. */
+export const onArchiving = vi.fn()
+
 export function render(conversations: Conversation[], now = archive) {
   archive = now
   act(() =>
@@ -35,6 +38,7 @@ export function render(conversations: Conversation[], now = archive) {
         <ConversationSidebar
           conversations={conversations}
           archive={archive}
+          onArchiving={onArchiving}
           activeId={null}
           onSelect={vi.fn()}
           onRename={vi.fn()}
@@ -77,6 +81,7 @@ export function closeList() {
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  onArchiving.mockClear()
   archive = {
     available: true,
     chats: [],
