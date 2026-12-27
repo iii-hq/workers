@@ -1176,7 +1176,8 @@ it for what they do with iii. It also lets a client tell another harness's
 agent what the conversation is for.
 
 Its first user is the `home` worker of `2026-12-home-views`, which numbers its
-decisions in the same row (H42 to H46, H50, H59 to H66 and H69 are there).
+decisions in the same row (H42 to H46, H50, H59 to H66, H69, H74 and H75 are
+there).
 Nothing here knows of it.
 
 | # | Decision | Why |
