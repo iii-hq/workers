@@ -72,3 +72,53 @@ fn a_failure_is_one_plain_sentence_of_why() {
         "{text}"
     );
 }
+
+/// Also when the spawn fails after the child has its session: a worktree
+/// nobody works in is only left over.
+#[test]
+fn the_log_names_a_worktree_until_its_child_has_started() {
+    use std::sync::{Arc, Mutex};
+    #[derive(Clone, Default)]
+    struct Logs(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Logs {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let req: SpawnRequest =
+        serde_json::from_value(json!({ "task": "x", "options": { "isolation": "worktree" } }))
+            .unwrap();
+    let said = |started: bool| {
+        let logs = Logs::default();
+        let sink = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish();
+        let _here = tracing::subscriber::set_default(subscriber);
+        let made = Made(Some(SpawnWorktree {
+            branch: "agent-1".into(),
+            folder: "/repo.agent-1".into(),
+            note: None,
+        }));
+        let given = made.settle(&req, "child", None).unwrap().unwrap();
+        assert_eq!(given.branch, "agent-1");
+        if started {
+            made.started();
+        } else {
+            drop(made);
+        }
+        let said = logs.0.lock().unwrap().clone();
+        String::from_utf8(said).unwrap()
+    };
+    assert_eq!(said(true), "");
+    let failed = said(false);
+    assert!(
+        failed.contains("agent-1") && failed.contains("/repo.agent-1"),
+        "{failed}"
+    );
+}
