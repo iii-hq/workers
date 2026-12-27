@@ -318,6 +318,39 @@ async fn boot_registers_seeds_and_reloads_its_configuration() {
     .expect("the worker logs the reload");
 }
 
+/// `metadata.needs_human` says whether a person must allow each call an agent makes.
+#[tokio::test]
+async fn every_function_carries_exactly_its_mark() {
+    let expected = std::collections::BTreeMap::from([
+        ("image_resize::resize".to_string(), json!(false)),
+        // Not marked.
+        ("image-resize::on-config-change".to_string(), Value::Null),
+        ("image-resize::ui-content".to_string(), Value::Null),
+    ]);
+    let (url, mut frames, _) = engine(false, false).await;
+    let _worker = worker(&url, &[], None);
+    let mut registered = std::collections::BTreeMap::new();
+    // Done when all are there and nothing else came for a while.
+    let _ = timeout(Duration::from_secs(20), async {
+        loop {
+            let quiet = Duration::from_millis(300);
+            let value = match timeout(quiet, frames.recv()).await {
+                Ok(value) => value.expect("worker stays connected"),
+                Err(_) if registered.len() >= expected.len() => break,
+                Err(_) => continue,
+            };
+            if value["type"] == "registerfunction" {
+                registered.insert(
+                    value["id"].as_str().unwrap().to_string(),
+                    value["metadata"]["needs_human"].clone(),
+                );
+            }
+        }
+    })
+    .await;
+    assert_eq!(registered, expected);
+}
+
 #[tokio::test]
 async fn boot_fails_when_the_configuration_service_fails() {
     let (url, _frames, _) = engine(true, false).await;

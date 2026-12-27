@@ -112,7 +112,8 @@ async fn main() -> Result<()> {
         })
         .description(
             "Downscale a JPEG, PNG or WebP image read from input_channel to fit or fill a box, never enlarging it, and write JPEG, PNG or lossy WebP bytes to output_channel.",
-        ),
+        )
+        .metadata(serde_json::json!({ "needs_human": false })),
     );
     ui::register(&iii);
 
