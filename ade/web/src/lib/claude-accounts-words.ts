@@ -955,6 +955,11 @@ export interface AccountResolution {
    * lock's, a sub-agent on its parent's.
    */
   locked?: Exclude<LockedAccount, null>
+  /**
+   * What decides it, its parent or its project, isn't read here: the engine
+   * may run it on another account.
+   */
+  unsure?: true
 }
 
 /**

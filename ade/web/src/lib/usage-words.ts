@@ -20,9 +20,9 @@ export function limitTone(left: number | null): UsageTone {
   return left > 10 ? 'warn' : 'danger'
 }
 
-/** By what is used: amber at 80 %, red at 90 %. */
+/** By what is used, as the header's meter: amber at 75 %, red at 90 %. */
 export function contextTone(used: number): UsageTone {
-  if (used < 80) return 'normal'
+  if (used < 75) return 'normal'
   return used < 90 ? 'warn' : 'danger'
 }
 

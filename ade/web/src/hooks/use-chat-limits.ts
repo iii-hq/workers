@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react'
 import {
   ACCOUNTS_CHANGED_FUNCTION_ID,
   type AccountUsage,
-  readAccountUsage,
+  type ChatRunsOn,
+  readChatUsage,
 } from '@/lib/backend/account-usage'
-import { conversationHarnessId, DEFAULT_HARNESS_ID } from '@/lib/harnesses'
+import { conversationHarnessId } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
 import { subscribeObserved } from '@/lib/observe-events'
 import type { Conversation } from '@/types/chat'
@@ -24,19 +25,11 @@ export interface ChatLimits {
   wait: LimitWait | null
 }
 
-/**
- * The account family a chat runs on: its harness, or for iii's own loop the
- * provider of its model. One without accounts (an API key) has no reading.
- */
-function familyOf({
-  harness,
-  model,
-}: Pick<Conversation, 'harness' | 'model'>): string | null {
-  const id = conversationHarnessId({ harness })
-  if (id !== DEFAULT_HARNESS_ID) return id
-  const [provider, rest] = model?.split('::') ?? []
-  return (rest && provider) || null
-}
+/** What only the chat's own view knows of the account it runs on. */
+export type LimitsRunOn = Pick<
+  ChatRunsOn,
+  'provider' | 'claudeAccount' | 'projectAccounts'
+>
 
 /**
  * Runs `read` now and after each call of one of `events`, while `key` is
@@ -89,17 +82,23 @@ function useFollowed<T>(
 
 /** The limits of the account a chat runs on; read only while `enabled`. */
 export function useChatLimits(
-  conversation: Pick<Conversation, 'id' | 'harness' | 'model' | 'status'>,
-  /** The account it runs on, where that is known. */
-  account: string | undefined,
+  conversation: Pick<
+    Conversation,
+    'id' | 'harness' | 'status' | 'sessionMetadata'
+  >,
+  runsOn: LimitsRunOn,
   enabled: boolean,
 ): ChatLimits {
-  const { id, status } = conversation
-  const family = familyOf(conversation)
+  const { id, status, sessionMetadata } = conversation
+  const chat: ChatRunsOn = {
+    harness: conversationHarnessId(conversation),
+    chatAccounts: sessionMetadata?.accounts,
+    ...runsOn,
+  }
   const usage = useFollowed(
-    enabled && family ? JSON.stringify([family, account]) : null,
+    enabled ? JSON.stringify(chat) : null,
     [{ id: ACCOUNTS_CHANGED_FUNCTION_ID }],
-    () => readAccountUsage(family ?? '', account),
+    () => readChatUsage(chat),
   )
   const wait = useFollowed(
     enabled && status !== 'working' ? `${id} ${status}` : null,

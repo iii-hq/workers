@@ -3,12 +3,15 @@ import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { seedChatProjectsForTests } from '@/hooks/use-chat-projects'
 import type { ChatBackend } from '@/lib/backend'
 import { seedClaudeAccountsForTests } from '@/lib/backend/claude-accounts'
 import { usageFixture } from '@/stories/fixtures/claude-accounts-fixtures'
 import type { Conversation } from '@/types/chat'
 
 const mocks = vi.hoisted(() => ({
+  /** What the side panel's limits were told of the chat. */
+  limitsRunOn: undefined as unknown,
   /** The tab's loaded conversations (a sub-agent's parent is looked up here). */
   conversations: [] as unknown[],
   call: vi.fn<(id: string, payload: unknown) => Promise<unknown>>(),
@@ -41,7 +44,10 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
 vi.mock('./Composer', () => ({ Composer: () => <textarea /> }))
 vi.mock('./ChatAside', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  ChatAside: () => null,
+  ChatAside: ({ limitsRunOn }: { limitsRunOn?: unknown }) => {
+    mocks.limitsRunOn = limitsRunOn
+    return null
+  },
 }))
 // The transcript reads which kind of locked conversation it is in.
 vi.mock('./MessageList', async (importOriginal) => {
@@ -109,6 +115,7 @@ afterEach(async () => {
   host.remove()
   document.body.innerHTML = ''
   seedClaudeAccountsForTests(null)
+  seedChatProjectsForTests(null)
   vi.unstubAllGlobals()
 })
 
@@ -253,4 +260,43 @@ it('falls back to its own account without the parent or its status', async () =>
     await new Promise((resolve) => setTimeout(resolve, 0))
   })
   expect(host.querySelector('[data-account-chip]')?.textContent).toBe('Work')
+})
+
+it("tells the panel's limits an account only when it is certain", async () => {
+  const known = { provider: 'claude-code', projectAccounts: null }
+  await open(sent)
+  expect(mocks.limitsRunOn).toEqual({ ...known, claudeAccount: 'default' })
+  // Its first turn hasn't named a provider, its harness has.
+  await open({ ...sent, id: 'new', harness: 'claude-code', messages: [] })
+  expect(mocks.limitsRunOn).toEqual({
+    provider: null,
+    claudeAccount: 'default',
+    projectAccounts: null,
+  })
+  // Nobody has read its project, or its parent, which may run on another one.
+  await open({ ...sent, id: 'in-project', projectId: 'prj_acme' })
+  expect(mocks.limitsRunOn).toEqual({ provider: 'claude-code' })
+  await open({ ...sent, id: 'child', parentId: 'parent' })
+  expect(mocks.limitsRunOn).toEqual(known)
+
+  const pinned = { codex: { mode: 'pinned', account_id: 'studio' } }
+  await act(async () =>
+    seedChatProjectsForTests([
+      {
+        id: 'prj_acme',
+        name: 'acme-web',
+        color: 'blue',
+        folders: [],
+        created_at_ms: 1,
+        updated_at_ms: 1,
+        accounts: pinned,
+      },
+    ]),
+  )
+  await open({ ...sent, id: 'in-project', projectId: 'prj_acme' })
+  expect(mocks.limitsRunOn).toEqual({
+    provider: 'claude-code',
+    claudeAccount: 'default',
+    projectAccounts: pinned,
+  })
 })

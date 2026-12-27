@@ -74,8 +74,8 @@ describe('what is left of a limit', () => {
   })
 })
 
-it('turns the context amber at 80 % and red at 90 % used', () => {
-  expect([79, 80, 89, 90].map(contextTone)).toEqual([
+it('turns the context amber at 75 % and red at 90 % used', () => {
+  expect([74, 75, 89, 90].map(contextTone)).toEqual([
     'normal',
     'warn',
     'warn',

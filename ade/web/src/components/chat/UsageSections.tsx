@@ -152,7 +152,7 @@ export function ContextWindowSection({
   snapshot: ContextSnapshot
 }) {
   const used = usable > 0 ? Math.round((total / usable) * 100) : null
-  const tone = contextTone(used ?? 0)
+  const tone = contextTone(usable > 0 ? (total / usable) * 100 : 0)
   const text =
     used === null
       ? `${formatTokens(total)} tokens`

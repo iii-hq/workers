@@ -78,6 +78,8 @@ export function chatAccountResolution(input: {
   /** Shown as a side chat (ChatView's `side`), whatever its metadata says. */
   sideChat?: boolean
   projects: readonly Pick<ChatProject, 'id' | 'name' | 'account'>[]
+  /** False while `projects` may lack one: nobody has read them yet. */
+  projectsRead?: boolean
   global: string | null
   /** The conversations loaded here, where a sub-agent's parent is looked for. */
   conversations?: readonly (AccountConversation & { id: string })[]
@@ -87,6 +89,7 @@ export function chatAccountResolution(input: {
   let conversation = input.conversation
   let sideChat = input.sideChat ?? false
   let sub = false
+  let unsure = false
   for (let depth = 0; depth < MAX_DEPTH; depth++) {
     const locked = lockedAccountOf(conversation, sideChat)
     if (locked === 'side-chat') {
@@ -111,6 +114,7 @@ export function chatAccountResolution(input: {
         return { account: turn.id, source, locked: 'sub-agent' }
       }
       // Nothing to read the parent's account from: the sub-agent's own.
+      unsure = true
       break
     }
     conversation = parent
@@ -122,10 +126,14 @@ export function chatAccountResolution(input: {
     projectId && projectId !== NO_PROJECT
       ? (input.projects.find((p) => p.id === projectId) ?? null)
       : null
-  const own = conversationResolution({
-    choice: claudeAccountOf(conversation.sessionMetadata),
-    project,
-    global: input.global,
-  })
+  const choice = claudeAccountOf(conversation.sessionMetadata)
+  const mayBePinned =
+    choice === ACCOUNT_DEFAULT &&
+    input.projectsRead === false &&
+    Boolean(projectId && projectId !== NO_PROJECT && !project)
+  const own: AccountResolution = {
+    ...conversationResolution({ choice, project, global: input.global }),
+    ...(unsure || mayBePinned ? { unsure: true } : {}),
+  }
   return sub ? { ...own, locked: 'sub-agent' } : own
 }

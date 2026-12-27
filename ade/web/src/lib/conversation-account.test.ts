@@ -86,7 +86,27 @@ describe("a conversation's account, as the engine runs it", () => {
     expect(chatAccountResolution({ ...base, conversation: child })).toEqual({
       account: 'default',
       source: 'session',
+      unsure: true,
     })
+  })
+
+  it('is unsure while a project, or a parent, is not read', () => {
+    const inBilling = { projectId: 'prj_billing', sessionMetadata: {} }
+    const unread = { ...base, projects: [], projectsRead: false }
+    const unsure = (extra: object) =>
+      chatAccountResolution({ ...unread, conversation: inBilling, ...extra })
+        .unsure
+    expect(unsure({})).toBe(true)
+    expect(unsure({ projects })).toBeUndefined()
+    // Read, and it isn't there: the engine takes the default too.
+    expect(unsure({ projectsRead: true })).toBeUndefined()
+    expect(unsure({ conversation: { projectId: 'none' } })).toBeUndefined()
+    const own = { ...inBilling, sessionMetadata: { claude_account: 'work' } }
+    expect(unsure({ conversation: own })).toBeUndefined()
+    const child = { conversation: { parentId: 'gone' } }
+    expect(unsure(child)).toBe(true)
+    const parentTurnAccount = { id: 'personal', source: 'session' }
+    expect(unsure({ ...child, parentTurnAccount })).toBeUndefined()
   })
 
   it('tells a side chat from a sub-agent', () => {

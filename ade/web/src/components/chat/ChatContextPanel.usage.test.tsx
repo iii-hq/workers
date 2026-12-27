@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import type { LimitsRunOn } from '@/hooks/use-chat-limits'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { resetFoldedGroups } from '@/lib/context-groups'
 import type { Conversation } from '@/types/chat'
@@ -11,6 +12,11 @@ import type { Conversation } from '@/types/chat'
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
 
+/** What each family runs, as its workers and `harness::accounts::list` say. */
+const RUNS: Record<string, string[]> = vi.hoisted(() => ({
+  'claude-code': ['iii', 'claude-code', 'tmux'],
+  codex: ['openai-codex', 'acp-codex'],
+}))
 const engine = vi.hoisted(() => ({
   /** The usage of each account, by family. */
   usage: {} as Record<string, Record<string, unknown>>,
@@ -26,26 +32,17 @@ vi.mock('@/lib/iii-client', () => ({
     browserId: 'tab',
     call: async (id: string, payload: Record<string, unknown>) => {
       engine.calls.push([id, payload])
-      if (id === 'harness::accounts::usage::read') {
-        const harness = payload.harness as string
-        const accounts = engine.usage[harness]
-        if (!accounts) throw new Error('unknown_harness')
-        return {
-          harnesses: [
-            {
-              id: harness,
-              accounts: Object.entries(accounts)
-                .filter(([id]) => !payload.account || payload.account === id)
-                .map(([id, usage]) => ({ id, usage })),
-            },
-          ],
-        }
-      }
       if (id === 'harness::accounts::list')
         return {
-          harnesses: Object.entries(engine.defaults).map(([id, value]) => ({
+          contract: 1,
+          harnesses: Object.entries(engine.usage).map(([id, accounts]) => ({
             id,
-            default: value,
+            runs: RUNS[id] ?? [id],
+            default: engine.defaults[id] ?? 'default',
+            accounts: Object.entries(accounts).map(([id, usage]) => ({
+              id,
+              usage,
+            })),
           })),
         }
       if (id === 'harness::status') return { waiting_for_limit: engine.wait }
@@ -92,8 +89,8 @@ async function render(
   extra: Partial<Conversation> = {},
   {
     active = true,
-    claudeAccount,
-  }: { active?: boolean; claudeAccount?: string } = {},
+    ...runsOn
+  }: { active?: boolean } & Partial<LimitsRunOn> = {},
 ) {
   if (!root) {
     view = document.body.appendChild(document.createElement('div'))
@@ -122,7 +119,7 @@ async function render(
           shellAvailable={false}
           githubAvailable={false}
           active={active}
-          claudeAccount={claudeAccount}
+          limitsRunOn={{ provider: null, projectAccounts: null, ...runsOn }}
         />
       </TooltipProvider>,
     )
@@ -164,11 +161,31 @@ afterEach(() => {
 })
 
 describe('the limits of a chat', () => {
-  it.each(['claude-code', 'codex'])(
+  const claudeAccount = 'default'
+  it.each([
+    ['Codex', 'codex', { harness: 'acp-codex' }, {}],
+    ["iii with Codex's models", 'codex', {}, { provider: 'openai-codex' }],
+    [
+      'Claude Code',
+      'claude-code',
+      { harness: 'claude-code' },
+      { claudeAccount },
+    ],
+    [
+      "iii with Claude Code's models",
+      'claude-code',
+      {},
+      { provider: 'claude-code', claudeAccount },
+    ],
+  ])(
     'shows the week, and opened the five hours, for %s',
-    async (harness) => {
-      engine.usage = { [harness]: { default: usage(37, 85) } }
-      await render({ harness })
+    async (_, family, chat, runsOn) => {
+      engine.usage = {
+        'claude-code': { default: usage(1) },
+        codex: { default: usage(1) },
+        [family]: { default: usage(37, 85) },
+      }
+      await render(chat, runsOn)
       expect(limits()).toContain('This week · 63% left')
       expect(limits()).not.toContain('Five hours')
       const row = [
@@ -180,35 +197,73 @@ describe('the limits of a chat', () => {
     },
   )
 
-  it("shows the account the chat runs on, never another one's", async () => {
+  it('shows the Claude Code account the chat runs on', async () => {
     engine.usage = { 'claude-code': { default: usage(37), work: usage(95) } }
     await render({ harness: 'claude-code' }, { claudeAccount: 'work' })
     expect(limits()).toContain('5% left')
-    expect(called('harness::accounts::usage::read')[0]?.[1]).toEqual({
-      harness: 'claude-code',
-      account: 'work',
-    })
   })
 
-  it('takes the default account where the chat names none', async () => {
-    engine.usage = { codex: { first: usage(10), second: usage(60) } }
-    engine.defaults = { codex: 'second' }
-    await render({ harness: 'codex' })
-    expect(limits()).toContain('40% left')
+  it.each([
+    ['its own', { codex: 'second' }, null, '40% left'],
+    [
+      "its project's",
+      undefined,
+      { codex: { mode: 'pinned', account_id: 'second' } },
+      '40% left',
+    ],
+    [
+      'the default, over its project',
+      { codex: 'global' },
+      { codex: { mode: 'pinned', account_id: 'second' } },
+      '90% left',
+    ],
+    ['the default', undefined, null, '90% left'],
+  ])(
+    'reads the Codex account of the chat: %s',
+    async (_, accounts, projectAccounts, left) => {
+      engine.usage = { codex: { first: usage(10), second: usage(60) } }
+      engine.defaults = { codex: 'first' }
+      await render(
+        { harness: 'acp-codex', sessionMetadata: { accounts } },
+        { projectAccounts },
+      )
+      expect(limits()).toContain(left)
+    },
+  )
+
+  it('shows nothing until it knows the account, not even the default', async () => {
+    engine.usage = {
+      'claude-code': { default: usage(37), work: usage(95) },
+      codex: { default: usage(37) },
+    }
+    await render({ harness: 'claude-code' })
+    expect(section('Limits')).toBeNull()
+    // Its project may pin another one.
+    await render({ harness: 'acp-codex' }, { projectAccounts: undefined })
+    expect(section('Limits')).toBeNull()
+    // Nobody knows the provider of its next turn yet.
+    await render()
+    expect(section('Limits')).toBeNull()
+    // Pinned to one that is gone.
+    await render({
+      harness: 'acp-codex',
+      sessionMetadata: { accounts: { codex: 'removed' } },
+    })
+    expect(section('Limits')).toBeNull()
   })
 
   it('has no row for an API key, nor before a first reading', async () => {
-    await render({ model: 'anthropic::some-model' })
-    expect(section('Limits')).toBeNull()
     engine.usage = { codex: { default: null } }
-    await render({ harness: 'codex' })
+    await render({}, { provider: 'anthropic' })
+    expect(section('Limits')).toBeNull()
+    await render({ harness: 'acp-codex' })
     expect(section('Limits')).toBeNull()
   })
 
   it('says how old an old reading is', async () => {
     const as_of_ms = Date.now() - 40 * 60_000
     engine.usage = { codex: { default: usage(37, 10, { as_of_ms }) } }
-    await render({ harness: 'codex' })
+    await render({ harness: 'acp-codex' })
     expect(limits()).toContain('read 40 min ago')
   })
 
@@ -216,20 +271,20 @@ describe('the limits of a chat', () => {
     const read = usage(97)
     Object.assign(read.windows[1] ?? {}, { reset_since_read: true })
     engine.usage = { codex: { default: read } }
-    await render({ harness: 'codex' })
+    await render({ harness: 'acp-codex' })
     expect(limits()).toContain('This week · starts again now, not read yet')
     expect(limits()).not.toContain('3%')
   })
 
   it('reads nothing while its item is off or the panel is closed', async () => {
     engine.usage = { codex: { default: usage(37) } }
-    await render({ harness: 'codex' }, { active: false })
+    await render({ harness: 'acp-codex' }, { active: false })
     window.localStorage.setItem('iii-context-shown', '[]')
     act(() => root?.unmount())
     root = null
     resetFoldedGroups()
-    await render({ harness: 'codex' })
-    expect(called('harness::accounts::usage::read')).toEqual([])
+    await render({ harness: 'acp-codex' })
+    expect(called('harness::accounts::list')).toEqual([])
     expect(called('harness::status')).toEqual([])
     expect(called('state::get')).toEqual([])
     expect(engine.observed.map(({ fn }) => fn)).not.toContain(
@@ -239,7 +294,7 @@ describe('the limits of a chat', () => {
 
   it('reads again when the accounts changed', async () => {
     engine.usage = { codex: { default: usage(37) } }
-    await render({ harness: 'codex' })
+    await render({ harness: 'acp-codex' })
     engine.usage = { codex: { default: usage(50) } }
     await emit('harness::accounts::on-changed', { harness: 'codex' })
     await vi.waitFor(() => expect(limits()).toContain('50% left'))
@@ -248,7 +303,7 @@ describe('the limits of a chat', () => {
   it('says when the chat goes on by itself, and when it only tries', async () => {
     const until_ms = Date.now() + HOUR
     engine.wait = { until_ms, provider_named: true }
-    await render({ harness: 'codex', status: 'error' })
+    await render({ harness: 'acp-codex', status: 'error' })
     expect(limits()).toMatch(/Goes on by itself at \d/)
     engine.wait = { until_ms, provider_named: false }
     await emit('harness::limits::on-changed', { session_id: 'main' })
@@ -268,7 +323,7 @@ describe('the context of a chat', () => {
     timestamp: total,
     ...extra,
   })
-  const agent = { estimator: 'agent', provider: 'codex' }
+  const agent = { estimator: 'agent', provider: 'acp-codex' }
 
   it('follows the live row', async () => {
     engine.context = row(91_325, {
@@ -296,7 +351,7 @@ describe('the context of a chat', () => {
 
   it('drops the number of the harness before', async () => {
     engine.context = row(91_325, agent)
-    await render({ harness: 'codex' })
+    await render({ harness: 'acp-codex' })
     expect(context()).toContain('91k of 1M')
     await render({ harness: 'claude-code' })
     expect(section('Context window')).toBeNull()
