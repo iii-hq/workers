@@ -163,7 +163,7 @@ import { TerminalPanel } from './TerminalPanel'
 import { TimelineTab } from './TimelineTab'
 import { TurnReviewBridge } from './TurnReviewBridge'
 import type { TreeChange } from './tree-model'
-import { describeRevert, revertTurn } from './turn-revert'
+import { describeRevert, lastRevertible, revertQuestion, revertTurn } from './turn-revert'
 import { useHarnessTurn, useTurnsChanged } from './turn'
 import { fetchSessionTurns, relativeToRoot, type SessionTurnSummary, turnTitle } from './turns'
 import { useCompareRefs } from './use-compare-refs'
@@ -1154,10 +1154,17 @@ export function ShellExplorerPage({
     afterDiskChange()
   }, [refreshTree, refreshSessionTurns, turnCache, afterDiskChange])
 
+  // Every way to revert comes through here, so each one asks: the Timeline,
+  // a turn's diff and the command palette. The turns are read through a ref:
+  // a new list must not redraw every turn of the Timeline.
+  const turnsRef = useRef({ sessionTurns, turnTitles })
+  turnsRef.current = { sessionTurns, turnTitles }
   const revertTurnFiles = useCallback(
     async (turnId: string, paths?: readonly string[]) => {
       if (!conversationId || reverting !== null) return
-      if (!(await confirmDiscardAllEdits())) return
+      const turn = turnsRef.current.sessionTurns.find((candidate) => candidate.turn_id === turnId)
+      const title = turnsRef.current.turnTitles.get(turnId)
+      if (!(await confirm(revertQuestion(turn, title, dirtyPathsRef.current.size, paths)))) return
       setReverting(turnId)
       setTimelineNote(null)
       try {
@@ -1182,7 +1189,7 @@ export function ShellExplorerPage({
         afterRevert()
       }
     },
-    [conversationId, reverting, confirmDiscardAllEdits, host, afterRevert, dropFileCache],
+    [conversationId, reverting, confirm, host, afterRevert, dropFileCache],
   )
 
   // ── diff tab loading (the active diff only; others keep what they had) ──
@@ -2070,6 +2077,8 @@ export function ShellExplorerPage({
     [sideTab, scm.changes, scm.unversioned, newestTurn, openDiffTab],
   )
 
+  const lastTurn = lastRevertible(sessionTurns, harnessTurn.active ? harnessTurn.turnId : null)
+
   // The page's verbs, for the palette and for the keyboard while this pane
   // has the focus. The keys stay clear of the console's own.
   // The commands read the page's latest verbs and state through a ref: they
@@ -2086,7 +2095,7 @@ export function ShellExplorerPage({
     stepChange,
     compareFile,
     conversationId,
-    sessionTurns,
+    lastTurn,
     revertTurnFiles,
   })
   verbsRef.current = {
@@ -2101,7 +2110,7 @@ export function ShellExplorerPage({
     stepChange,
     compareFile,
     conversationId,
-    sessionTurns,
+    lastTurn,
     revertTurnFiles,
   }
   useEffect(
@@ -2316,9 +2325,9 @@ export function ShellExplorerPage({
           title: 'Revert the last turn',
           detail: 'Put every file the last turn changed back',
           keywords: ['rollback', 'undo', 'turn', 'timeline'],
-          enabled: () => !!verbsRef.current.conversationId && verbsRef.current.sessionTurns.length > 0,
+          enabled: () => !!verbsRef.current.conversationId && verbsRef.current.lastTurn !== null,
           run: () => {
-            const last = verbsRef.current.sessionTurns[0]
+            const last = verbsRef.current.lastTurn
             if (last) void verbsRef.current.revertTurnFiles(last.turn_id)
           },
         },

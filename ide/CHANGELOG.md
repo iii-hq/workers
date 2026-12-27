@@ -272,6 +272,10 @@
 
 ### Fixed
 
+- **Every way to revert a turn asks first.** "Revert the last turn" in the
+  command palette and the revert button on a turn's diff put files back at
+  once, also over edits made since. They now ask what the Timeline asks, and
+  the palette's entry waits until the turn has ended.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine
