@@ -104,6 +104,17 @@ describe('a card that waits', () => {
     expect(card(host)).toMatchObject({ kind: 0 })
   })
 
+  it('the codes of the workers a refusal came through are not words for a person', async () => {
+    const { fake } = asked()
+    fake.overrides['question::answer'] = () => {
+      throw new HostError('invocation_failed', 'invocation_failed: harness/invalid_request: Not this one: it is over')
+    }
+    const { host } = await start({ fake })
+    await touch(host, 0)
+    await host.settle()
+    expect(host.toasts.at(-1)?.text).toBe("Couldn't answer KAN-1: Not this one: it is over")
+  })
+
   it('answered in the Chat at the same moment: the touch is told so, and the card closes', async () => {
     const { fake, question } = asked()
     fake.taken.set(question.id, 'chat')

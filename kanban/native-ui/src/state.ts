@@ -68,6 +68,8 @@ export function readable(err: unknown): string {
   return clean(message) || 'Something went wrong'
 }
 
+const CODE = /^(Error|IiiError|[a-z]+(_[a-z]+)+|[a-z_-]+\/[a-z_-]+):\s*/
+
 function clean(message: string): string {
   const text = message.trim()
   if (text.startsWith('{')) {
@@ -79,8 +81,10 @@ function clean(message: string): string {
       // Not JSON after all.
     }
   }
-  // `harness/invalid_request: already answered`: the code is for programs.
-  return text.replace(/^(Error|IiiError|[a-z_-]+\/[a-z_-]+):\s*/, '')
+  // `invocation_failed: harness/invalid_request: already answered`: the codes, one per worker it came through, are
+  // for programs.
+  const rest = text.replace(CODE, '')
+  return rest === text ? text : clean(rest)
 }
 
 export const toast = (text: string, kind?: 'info' | 'success' | 'error') => iii.ui.toast(text, kind)
