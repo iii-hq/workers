@@ -3081,7 +3081,9 @@ commands the harness observes `shell::on-job-finished` and each harness's
 (`harness::waiting::on-work-changed`). Whether one still does is asked with a ring every ten
 minutes. Without a shell worker that can name a chat's
 commands, `commands` is in `unknown`. `harness::waiting::stop { session_id, id }`
-(internal) ends one item that says `can_stop`, and answers `{ stopped }`. One with
+(internal) ends one item that says `can_stop`, and answers `{ stopped }`: `false` when the
+list doesn't name it any more. If the part it would be in could not be read, the call is
+refused as `unread` instead. One with
 `ask_first` ends something iii did not start as well: the person is asked, and the
 call says `asked: true`, else it is refused (`ask_first`). An observer or timer stopped this way does not tell
 the agent, which would start it: with nothing left to wait for, the chat ends as

@@ -395,6 +395,13 @@ async fn iiis_own_chat_is_listed_rung_for_and_stopped() {
 
     let unknown = client.list("s").await["unknown"].clone();
     assert_eq!(unknown, json!(["commands", "servers"]));
+    // Not "it is gone": nobody could say.
+    for id in ["command:build", "server:42-1:5173"] {
+        let refused = client.stop("s", id, false).await.unwrap_err();
+        assert!(refused.contains("unread"), "{refused}");
+    }
+    let gone = client.stop("s", "observer:o1", false).await.unwrap();
+    assert_eq!(gone, json!({ "stopped": false }));
 
     let runs = Runs::default();
     *runs.commands.lock().unwrap() = vec![job("build"), job("dev"), job("tests")];
