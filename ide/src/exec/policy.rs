@@ -152,8 +152,8 @@ fn windows_environment_policy_uses_native_name_semantics() {
 const RUNS: &str = "programs run what it says as a command";
 
 /// Variables a command can't be given, by what they do to a program, on top of
-/// [`is_dangerous_env_key`], every `*_PROXY` and `GIT_CONFIG*`. Compared
-/// without regard to case: npm reads its own in both.
+/// [`is_dangerous_env_key`], every `*_PROXY` and `GIT_CONFIG*`. npm and the
+/// proxies are read in both cases, the others as they stand here.
 // Kept short on purpose: no list knows every program.
 const REFUSED: &[(&str, &[&str])] = &[
     (
@@ -211,7 +211,7 @@ const REFUSED: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "programs connect to the address in it, so the value would be sent there",
+        "programs connect to the address in it",
         &[
             "DOCKER_HOST",
             "GOPROXY",
@@ -239,7 +239,13 @@ pub fn refused_env_key(name: &str) -> Option<&'static str> {
     if is_dangerous_env_key(name) {
         return Some("it changes which code programs load");
     }
-    let name = name.to_ascii_uppercase();
+    let upper = name.to_ascii_uppercase();
+    let any_case = cfg!(windows) || upper.starts_with("NPM_CONFIG_") || upper.ends_with("_PROXY");
+    let name = if any_case { upper.as_str() } else { name };
+    // These two only keep programs from the proxy and from the machine's settings.
+    if matches!(name, "NO_PROXY" | "GIT_CONFIG_NOSYSTEM") {
+        return None;
+    }
     if name.ends_with("_PROXY") {
         return Some("programs send their traffic through the address in it");
     }
@@ -248,16 +254,17 @@ pub fn refused_env_key(name: &str) -> Option<&'static str> {
     }
     REFUSED
         .iter()
-        .find(|(_, names)| names.contains(&name.as_str()))
+        .find(|(_, names)| names.contains(&name))
         .map(|(reason, _)| *reason)
 }
 
-/// Whether `value` only switches off what the variable is for: nothing in it,
-/// no settings file, or a command that shows, answers or changes nothing.
+/// Whether `value` only switches off what `key` is for: nothing in it, no
+/// settings file, or a command that shows, answers or changes nothing.
 /// `GIT_PAGER=cat` and `GIT_EDITOR=true` keep git from waiting for a person.
-fn switches_off(reason: &str, value: &str) -> bool {
+fn switches_off(key: &str, reason: &str, value: &str) -> bool {
     matches!(value, "" | "/dev/null")
         || (reason == RUNS && matches!(value, "cat" | "echo" | "true" | "false" | ":"))
+        || matches!((key, value), ("BROWSER", "none") | ("GOPROXY", "off"))
 }
 
 /// True when `key` is not an environment variable NAME, and therefore says
@@ -478,7 +485,9 @@ fn validate_env(env: &BTreeMap<String, String>) -> Result<BTreeMap<String, Strin
                 ),
             ));
         }
-        if let Some(reason) = refused_env_key(key).filter(|reason| !switches_off(reason, value)) {
+        if let Some(reason) =
+            refused_env_key(key).filter(|reason| !switches_off(key, reason, value))
+        {
             return Err(ExecError::new(
                 "S210",
                 format!(
@@ -731,7 +740,12 @@ mod tests {
             ("GIT_EDITOR", "true"),
             ("GIT_ASKPASS", "echo"),
             ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
             ("HTTPS_PROXY", ""),
+            ("no_proxy", "localhost"),
+            ("GOPROXY", "off"),
+            ("BROWSER", "none"),
+            ("browser", "firefox"),
             ("GIT_TERMINAL_PROMPT", "0"),
             ("NODE_ENV", "test"),
         ] {

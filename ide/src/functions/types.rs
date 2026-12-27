@@ -139,8 +139,11 @@ pub struct ExecRequest {
     #[schemars(skip)]
     pub fs_scope: Option<FsScope>,
     /// Per-call env values (host only, S210 on sandbox); exec-hijacking keys
-    /// (PATH, IFS, HOME, LD_*/DYLD_*, …) reject the whole call S210.
-    // Deny-only: see DANGEROUS_ENV_KEYS; values override forwarded ones, and
+    /// (PATH, IFS, HOME, LD_*/DYLD_*, …) reject the whole call S210, and so do
+    /// ones that load code, name a command, a proxy or a settings file
+    /// (PYTHONPATH, EDITOR, HTTPS_PROXY, GIT_CONFIG*, …) unless the value turns
+    /// them off (GIT_PAGER=cat). Put those into the command: env PYTHONPATH=….
+    // Deny-only: see refused_env_key; values override forwarded ones, and
     // `env.allow` only gates forwarding from the worker's own environment.
     #[serde(default)]
     pub env: Option<BTreeMap<String, String>>,
@@ -207,8 +210,11 @@ pub struct ExecBgRequest {
     #[schemars(skip)]
     pub session_id: Option<String>,
     /// Per-call env values (host only, S210 on sandbox); exec-hijacking keys
-    /// (PATH, IFS, HOME, LD_*/DYLD_*, …) reject the whole call S210.
-    // Deny-only: see DANGEROUS_ENV_KEYS; values override forwarded ones, and
+    /// (PATH, IFS, HOME, LD_*/DYLD_*, …) reject the whole call S210, and so do
+    /// ones that load code, name a command, a proxy or a settings file
+    /// (PYTHONPATH, EDITOR, HTTPS_PROXY, GIT_CONFIG*, …) unless the value turns
+    /// them off (GIT_PAGER=cat). Put those into the command: env PYTHONPATH=….
+    // Deny-only: see refused_env_key; values override forwarded ones, and
     // `env.allow` only gates forwarding from the worker's own environment.
     #[serde(default)]
     pub env: Option<BTreeMap<String, String>>,
