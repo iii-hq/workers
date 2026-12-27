@@ -50,6 +50,13 @@
 
 ### Fixed
 
+- **One damaged picture no longer breaks a chat.** When a provider refuses a request
+  over a picture, the step goes out again without it, with a marker for the model in
+  its place, and a notice in the chat says so. Later messages to that model leave it
+  out from the start; another model gets it, and so does this one when you send it
+  again. A provider seldom says which picture it means, so the others sent with it
+  are left out too. Before, the turn failed, and so did
+  every later one, because the picture went out with each of them.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one

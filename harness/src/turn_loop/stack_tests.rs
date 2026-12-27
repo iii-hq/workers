@@ -7,6 +7,8 @@ use futures_util::{SinkExt, StreamExt};
 use iii_sdk::{InitOptions, RegisterFunction, register_worker};
 use tokio::sync::{RwLock, mpsc, oneshot};
 
+mod refused_picture;
+
 #[test]
 fn completion_future_keeps_finalization_out_of_its_inline_state() {
     fn future_size<F: std::future::Future>(
@@ -187,6 +189,7 @@ async fn complete_child(parent_prompt_present: bool) {
         durable_abort: false,
         guard: deps.locks.guard("child").await,
         replayed: false,
+        refused_pictures: Vec::new(),
     });
     let deps = Arc::new(deps);
     let generated = Arc::new(Mutex::new(Some(generated)));
