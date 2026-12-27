@@ -179,6 +179,62 @@ async fn a_picture_and_its_file_twin_are_written_and_listed_once() {
 }
 
 #[tokio::test]
+async fn files_in_the_sentence_are_named_there_and_in_the_list() {
+    let png = "iVBORw0KGgo=";
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    attachments(
+        &s,
+        &[
+            ("a1", "image.png", png),
+            ("a2", "image.png", png),
+            ("a3", "notes.txt", "e30="),
+        ],
+    );
+    let words = |text: &str| json!({"type": "text", "text": text});
+    let reference = |id: &str| json!({"type": "file", "attachment_id": id, "name": "image.png", "mime": "image/png", "size": 8});
+    let picture = |id: &str, data: &str| json!({"type": "image", "mime": "image/png", "data": data, "attachment_id": id});
+    let content = json!([
+        words("make "),
+        reference("a1"),
+        words(" look like "),
+        reference("a2"),
+        words(", see "),
+        file("a3", "notes.txt"),
+        words(" about "),
+        reference("a1"),
+        // Sent the other way round.
+        picture("a2", "Yg=="),
+        picture("a1", "YQ=="),
+    ]);
+    s.turn("s1", "t1", message(content)).await.unwrap();
+    s.completed("s1", "t1").await;
+    let prompt = prompt(&s);
+    assert_eq!(
+        text(&prompt[0]),
+        "make [Image #1] look like [Image #2], see [notes.txt] about [Image #1]"
+    );
+    let lines: Vec<&str> = text(&prompt[1]).lines().collect();
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    for (line, name) in lines[1..].iter().zip(["Image #1", "Image #2", "notes.txt"]) {
+        let (label, path) = line.split_once(": ").unwrap();
+        assert_eq!(label, name);
+        assert!(std::path::Path::new(path).is_file(), "{line}");
+    }
+    // Each picture behind its name, in the order of the sentence.
+    let pictures: Vec<&Value> = prompt[2..]
+        .iter()
+        .map(|block| {
+            if block["type"] == "text" {
+                &block["text"]
+            } else {
+                &block["data"]
+            }
+        })
+        .collect();
+    assert_eq!(pictures, ["[Image #1]", "YQ==", "[Image #2]", "Yg=="]);
+}
+
+#[tokio::test]
 async fn a_twin_without_bytes_goes_to_the_agent_with_the_fetched_ones() {
     let png = "iVBORw0KGgo=";
     let s = boot(json!({}), json!({}), fast_run()).await;

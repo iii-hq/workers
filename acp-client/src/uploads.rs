@@ -518,7 +518,8 @@ impl Sent {
 /// folder: the text blocks with each `@attachment(id="…")` token replaced by
 /// that file's path, then [`ATTACHED`] and one path per `file` or `image`
 /// block, in block order, then, when the agent takes images, each picture as
-/// an ACP `image` block.
+/// an ACP `image` block. Files that stand in the sentence are named there and
+/// in the list ([`words_in_place`]).
 pub struct Prompt<'a> {
     pub host: &'a dyn Host,
     pub session_id: &'a str,
@@ -561,7 +562,9 @@ impl Prompt<'_> {
             .collect();
         let mut sent = Vec::new();
         let mut paths: HashMap<String, PathBuf> = HashMap::new();
-        let mut listed: Vec<String> = Vec::new();
+        // Which of `sent` each of `files` is.
+        let mut stands: Vec<usize> = Vec::new();
+        let mut listed: Vec<(String, usize)> = Vec::new();
         let mut pictures = Vec::new();
         let mut unnamed = 0;
         // The bytes fetched for a picture's attachment, kept for its `image`
@@ -575,7 +578,9 @@ impl Prompt<'_> {
         for block in &files {
             let id = block["attachment_id"].as_str().filter(|id| !id.is_empty());
             let twin = id.and_then(|id| twins.get(id).copied());
-            if !id.is_some_and(|id| listed.iter().any(|l| l == id)) {
+            let known = listed.iter().find(|(l, _)| Some(l.as_str()) == id);
+            stands.push(known.map_or(sent.len(), |(_, at)| *at));
+            if known.is_none() {
                 let (file, fetched) = self.block(block, twin, &mut unnamed).await;
                 if let (Some(path), Some(id)) = (&file.path, id) {
                     paths.insert(id.to_string(), path.clone());
@@ -586,7 +591,7 @@ impl Prompt<'_> {
                     fetched_for.insert(id.to_string(), data);
                 }
                 if let Some(id) = id {
-                    listed.push(id.to_string());
+                    listed.push((id.to_string(), sent.len()));
                 }
                 sent.push(file);
             }
@@ -595,7 +600,8 @@ impl Prompt<'_> {
                 let inline = block["data"].as_str().filter(|d| !d.is_empty());
                 let fetched = id.and_then(|id| fetched_for.get(id));
                 if let Some(data) = inline.or(fetched.map(String::as_str)) {
-                    pictures.push(json!({"type": "image", "mimeType": mime, "data": data}));
+                    let picture = json!({"type": "image", "mimeType": mime, "data": data});
+                    pictures.push((stands[stands.len() - 1], picture));
                 }
             }
         }
@@ -607,26 +613,59 @@ impl Prompt<'_> {
                 paths.insert(token.id.clone(), path);
             }
         }
-        let mut prompt: Vec<Value> = Vec::new();
-        for block in &blocks {
-            if block["type"] != "text" {
-                continue;
-            }
-            let Some(text) = block["text"].as_str() else {
-                continue;
-            };
-            let text = with_paths(text, &paths);
-            if !text.is_empty() {
-                prompt.push(json!({"type": "text", "text": text}));
-            }
-        }
+        let names = names(&files, &stands, &sent);
+        let mut standing = files.iter().zip(&stands).enumerate();
+        let mut place = || {
+            let (n, (block, at)) = standing.next()?;
+            // A picture stands where its reference does, wherever its bytes come.
+            let twin = block["type"] == "image" && stands[..n].contains(at);
+            (!twin).then_some(Piece::File(*at))
+        };
+        let pieces: Vec<Piece> = blocks
+            .iter()
+            .filter_map(|block| match block["type"].as_str()? {
+                "text" => {
+                    let words = with_paths(block["text"].as_str()?, &paths);
+                    (!words.is_empty()).then_some(Piece::Words(words))
+                }
+                "file" | "image" => place(),
+                _ => None,
+            })
+            .collect();
+        let placed = words_in_place(&pieces, &names);
+        let named = placed.is_some();
+        let mut prompt: Vec<Value> = match placed {
+            Some(words) => vec![json!({"type": "text", "text": words})],
+            None => pieces
+                .iter()
+                .filter_map(|piece| match piece {
+                    Piece::Words(words) => Some(json!({"type": "text", "text": words})),
+                    Piece::File(_) => None,
+                })
+                .collect(),
+        };
         if !sent.is_empty() {
-            let lines: Vec<String> = sent.iter().map(Sent::line).collect();
+            let lines: Vec<String> = sent
+                .iter()
+                .zip(&names)
+                .map(|(file, name)| match named {
+                    true => format!("{name}: {}", file.line()),
+                    false => file.line(),
+                })
+                .collect();
             let listing = format!("{ATTACHED}\n{}", lines.join("\n"));
             prompt.push(json!({"type": "text", "text": listing}));
         }
         self.folder.trim();
-        prompt.extend(pictures);
+        // In the order of their names, whatever order the app sent them in.
+        pictures.sort_by_key(|(at, _)| *at);
+        for (at, picture) in pictures {
+            // By name: one that was not sent would shift the count.
+            if named {
+                prompt.push(json!({"type": "text", "text": format!("[{}]", names[at])}));
+            }
+            prompt.push(picture);
+        }
         if prompt.is_empty() {
             prompt.push(json!({"type": "text", "text": ""}));
         }
@@ -708,6 +747,91 @@ impl Prompt<'_> {
     }
 }
 
+/// A part of the message: its words, or a file by its index in the list.
+enum Piece {
+    Words(String),
+    File(usize),
+}
+
+/// What the sentence and the list call each of `sent`: `Image #n` for the
+/// message's n-th picture, which is how the apps number their chips, else the
+/// name it was written under, which no other file of the turn has.
+fn names(files: &[&Value], stands: &[usize], sent: &[Sent]) -> Vec<String> {
+    let mut pictures = 0;
+    sent.iter()
+        .enumerate()
+        .map(|(at, file)| {
+            let picture = files.iter().zip(stands).any(|(block, stands)| {
+                *stands == at
+                    && (block["type"] == "image"
+                        || block["mime"].as_str().is_some_and(|mime| {
+                            mime.starts_with("image/") && mime != "image/svg+xml"
+                        }))
+            });
+            if picture {
+                pictures += 1;
+                return format!("Image #{pictures}");
+            }
+            let written = file.path.as_ref().and_then(|path| path.file_name());
+            file_label(&written.map_or_else(
+                || safe_name(&file.name),
+                |name| name.to_string_lossy().into_owned(),
+            ))
+        })
+        .collect()
+}
+
+/// A file's name as a label: without brackets, which would end it, and never
+/// a picture's name.
+fn file_label(name: &str) -> String {
+    let name = name.replace(['[', ']'], "");
+    match name.starts_with("Image #") {
+        true => format!("file {name}"),
+        false => name,
+    }
+}
+
+/// The words with each file named where it stands, as in `make [Image #1]
+/// look like [Image #2]`. `None` when all come after the words: they are only
+/// listed.
+fn words_in_place(pieces: &[Piece], names: &[String]) -> Option<String> {
+    let is_words = |piece: &Piece| matches!(piece, Piece::Words(_));
+    let first = pieces.iter().position(is_words)?;
+    let last = pieces.iter().rposition(is_words)?;
+    if pieces[..last].iter().all(is_words) {
+        return None;
+    }
+    // A command is one only at the very start.
+    let command = matches!(&pieces[first], Piece::Words(words) if words.starts_with('/'));
+    let mut out = String::new();
+    let mut after_file = false;
+    let mut named = false;
+    for piece in pieces {
+        match piece {
+            Piece::File(_) if out.is_empty() && command => {}
+            Piece::File(at) => {
+                if out.ends_with(|c: char| !c.is_whitespace()) {
+                    out.push(' ');
+                }
+                out.push_str(&format!("[{}]", names[*at]));
+                after_file = true;
+                named = true;
+            }
+            Piece::Words(words) => {
+                // What the app adds to the words (`<attached-file …>`) starts a line.
+                if !out.is_empty() && (!after_file || words.starts_with('<')) {
+                    out.push('\n');
+                } else if after_file && words.starts_with(char::is_alphanumeric) {
+                    out.push(' ');
+                }
+                out.push_str(words);
+                after_file = false;
+            }
+        }
+    }
+    named.then_some(out)
+}
+
 /// `text` with each `@attachment` token the apps draw as a pill (not one
 /// inside code) replaced by its file's path in `paths`; any other token
 /// stays as written.
@@ -773,6 +897,12 @@ pub fn plain(blocks: &[&Value], images: bool) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_files_name_never_reads_as_a_picture() {
+        assert_eq!(file_label("a] [Image #2].txt"), "a Image #2.txt");
+        assert_eq!(file_label("Image #1"), "file Image #1");
+    }
 
     fn temp_dir() -> PathBuf {
         let dir =
