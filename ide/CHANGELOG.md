@@ -199,6 +199,13 @@
 
 ### Changed
 
+- **`env` of `shell::exec` and `shell::exec_bg` takes fewer variables.** Those
+  that make a program load code (`PYTHONPATH`, `NODE_PATH`), run the value as a
+  command (`GIT_SSH_COMMAND`, `EDITOR`), send its traffic elsewhere (`*_PROXY`)
+  or read other settings (`GIT_CONFIG*`) are refused with `S210`, as in
+  `secret_env`. Values that only switch one off still work, such as
+  `GIT_PAGER=cat`, `GIT_EDITOR=true` or an empty one. A command that needs one
+  names it itself: `command: "env"`, `args: ["PYTHONPATH=src", "pytest"]`.
 - **A `C211` from `coder::*` names where the protected paths are listed.**
   The text a missing path and a protected path share now ends with
   "Protected-path globs are in coder::info non_accessible_globs; if this path

@@ -13,7 +13,7 @@ use tokio::process::Command;
 
 use crate::calls::CallFwd;
 use crate::exec::error::ExecError;
-use crate::exec::policy::{is_dangerous_env_key, is_invalid_env_key};
+use crate::exec::policy::{is_invalid_env_key, refused_env_key};
 use crate::exec::scrub::Active;
 use crate::target::Target;
 
@@ -28,108 +28,6 @@ const UNRESOLVED: &str = "S223";
 /// the program started.
 pub const STOPPED: &str = "the call was stopped before the command started, so nothing ran. A \
                            secret read for it is used up.";
-
-/// Variables no secret may go into, by what they do to a program. They come on
-/// top of the ones no per-call environment may set (`is_dangerous_env_key`) and
-/// of every `*_PROXY` and `GIT_CONFIG*`. Compared without regard to case: npm
-/// reads its own in both.
-// Kept short on purpose: a secret is bound to its variable, which the person
-// sees, and no list knows every program.
-const REFUSED: &[(&str, &[&str])] = &[
-    (
-        "it changes which code programs load",
-        &[
-            "BASHOPTS",
-            "CLASSPATH",
-            "DOTNET_STARTUP_HOOKS",
-            "GEM_HOME",
-            "GEM_PATH",
-            "GIT_EXEC_PATH",
-            "GIT_TEMPLATE_DIR",
-            "JAVA_TOOL_OPTIONS",
-            "JDK_JAVA_OPTIONS",
-            "LUA_CPATH",
-            "LUA_INIT",
-            "LUA_PATH",
-            "NODE_PATH",
-            "OPENSSL_CONF",
-            "PERL5DB",
-            "PERL5LIB",
-            "PERLLIB",
-            "PHPRC",
-            "PHP_INI_SCAN_DIR",
-            "PYTHONHOME",
-            "PYTHONPATH",
-            "RUBYLIB",
-            "SHELLOPTS",
-            "_JAVA_OPTIONS",
-        ],
-    ),
-    (
-        "programs run what it says as a command",
-        &[
-            "BROWSER",
-            "EDITOR",
-            "GIT_ASKPASS",
-            "GIT_EDITOR",
-            "GIT_EXTERNAL_DIFF",
-            "GIT_PAGER",
-            "GIT_PROXY_COMMAND",
-            "GIT_SEQUENCE_EDITOR",
-            "GIT_SSH",
-            "GIT_SSH_COMMAND",
-            "LESSCLOSE",
-            "LESSOPEN",
-            "NPM_CONFIG_SCRIPT_SHELL",
-            "PAGER",
-            "PROMPT_COMMAND",
-            "RUSTC_WRAPPER",
-            "SHELL",
-            "SSH_ASKPASS",
-            "SUDO_ASKPASS",
-            "VISUAL",
-        ],
-    ),
-    (
-        "programs connect to the address in it, so the value would be sent there",
-        &[
-            "DOCKER_HOST",
-            "GOPROXY",
-            "NPM_CONFIG_REGISTRY",
-            "PIP_EXTRA_INDEX_URL",
-            "PIP_INDEX_URL",
-            "UV_INDEX_URL",
-        ],
-    ),
-    (
-        "it changes which settings programs read",
-        &[
-            "CURL_HOME",
-            "NPM_CONFIG_USERCONFIG",
-            "PIP_CONFIG_FILE",
-            "WGETRC",
-            "XDG_CONFIG_HOME",
-        ],
-    ),
-];
-
-/// Why no secret may go into the variable `name`, if so.
-fn refused(name: &str) -> Option<&'static str> {
-    if is_dangerous_env_key(name) {
-        return Some("it changes which code programs load");
-    }
-    let name = name.to_ascii_uppercase();
-    if name.ends_with("_PROXY") {
-        return Some("programs send their traffic through the address in it");
-    }
-    if name.starts_with("GIT_CONFIG") {
-        return Some("it changes git's settings, and some of them are commands");
-    }
-    REFUSED
-        .iter()
-        .find(|(_, names)| names.contains(&name.as_str()))
-        .map(|(reason, _)| *reason)
-}
 
 /// What a secret is for, in the one form that counts: the object is saved with
 /// the secret, shown to the person, and has to be equal (as JSON) when the
@@ -242,7 +140,7 @@ impl SecretEnv {
                      harness::ask::secret"
                 ));
             }
-            if let Some(reason) = refused(&name) {
+            if let Some(reason) = refused_env_key(&name) {
                 return refuse(format!("secret_env can't set {name}: {reason}"));
             }
             if let Some(other) = wanted.iter().find(|other| other.reference == reference) {
