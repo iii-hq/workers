@@ -6,11 +6,11 @@
 //! and `fixtures/` cases that every app reads the same way.
 //!
 //! A request may hold fields nobody here knows, and they are left alone: the
-//! engine adds `_caller_worker_id` to every call.
+//! engine adds `_caller_worker_id` to the calls workers make.
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde::{Deserialize, Deserializer, Serialize, de::Error};
+use serde_json::{Value, json};
 
 use Refusal::{AppNotInFront, DeviceLocked, LinkNotAllowed, NotAvailable, PermissionMissing};
 
@@ -116,7 +116,7 @@ pub const FUNCTIONS: [FunctionSpec; 5] = [
         description: "Shows a notification on this device. It says that the notification was handed to the system, not that anybody read it.",
         private: false,
         observable: true,
-        refusals: &[],
+        refusals: &[LinkNotAllowed],
         request: schema::<NotificationRequest>,
         response: schema::<Shown>,
     },
@@ -124,7 +124,7 @@ pub const FUNCTIONS: [FunctionSpec; 5] = [
         id: APPS_OPEN,
         ability: Ability::Apps,
         title: "Open an app or a link",
-        description: "Opens an app or a web link on this device, in front of whatever is shown there. It opens nothing else and does nothing in it.",
+        description: "Opens an app or a web link on this device, in front of whatever is shown there. What it opens may act by itself, as when the person opens it.",
         private: false,
         observable: true,
         refusals: &[DeviceLocked, AppNotInFront, LinkNotAllowed, NotAvailable],
@@ -214,15 +214,48 @@ pub struct PhotoDetails {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct NotificationRequest {
+    #[serde(deserialize_with = "title")]
     #[schemars(length(min = 1, max = 100))]
     pub title: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "body",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[schemars(length(max = 1000))]
     pub body: Option<String>,
-    /// Opened when the person taps the notification: an `https` address, or
-    /// one of the app's own.
+    /// An `http` or `https` link, opened when the person taps the
+    /// notification. Any other is refused with `LINK_NOT_ALLOWED`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+}
+
+impl NotificationRequest {
+    /// Why this is not shown on any device.
+    pub fn refusal(&self) -> Option<Refusal> {
+        let link = self.url.as_deref();
+        link.filter(|url| !is_web_link(url)).map(|_| LinkNotAllowed)
+    }
+}
+
+fn title<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let title = String::deserialize(deserializer)?;
+    if (1..=100).contains(&title.chars().count()) {
+        Ok(title)
+    } else {
+        Err(D::Error::custom("`title` has 1 to 100 characters"))
+    }
+}
+
+fn body<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    let body = Option::<String>::deserialize(deserializer)?;
+    if body
+        .as_ref()
+        .is_some_and(|body| body.chars().count() > 1000)
+    {
+        return Err(D::Error::custom("`body` has at most 1000 characters"));
+    }
+    Ok(body)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -232,31 +265,74 @@ pub struct Shown {
 }
 
 /// One of the two.
-#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OpenRequest {
     /// The app's own id on this system: a package on Android, a bundle id on
-    /// a Mac. An iPhone or iPad opens no app by its id and answers
-    /// `NOT_AVAILABLE`: use a web link the app answers to.
+    /// a Mac.
     App(String),
-    /// An `http` or `https` link, opened as if the person had tapped it. Any
-    /// other is refused with `LINK_NOT_ALLOWED`: a link of an app's own can
-    /// make it send, buy or delete without another tap.
+    /// A web link ([`is_web_link`]).
     Url(String),
 }
 
+/// By hand: the derived one refuses every field but the one it names, and with
+/// it what the engine adds.
+impl JsonSchema for OpenRequest {
+    fn schema_name() -> String {
+        "OpenRequest".into()
+    }
+
+    fn json_schema(_: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+        let schema = json!({
+            "description": "One of the two.",
+            "type": "object",
+            "properties": {
+                "app": {
+                    "description": "The app's own id on this system: a package on Android, a bundle id on a Mac. An iPhone or iPad opens no app by its id and answers `NOT_AVAILABLE`: use a web link the app answers to.",
+                    "type": "string",
+                    "pattern": APP_ID,
+                },
+                "url": {
+                    "description": "An `http` or `https` link, opened as if the person had tapped it. Any other is refused with `LINK_NOT_ALLOWED`: a link of an app's own can make it send, buy or delete without another tap.",
+                    "type": "string",
+                },
+            },
+            "oneOf": [{ "required": ["app"] }, { "required": ["url"] }],
+        });
+        serde_json::from_value(schema).unwrap_or(schemars::schema::Schema::Bool(true))
+    }
+}
+
+/// What an app's id is made of, as a pattern.
+const APP_ID: &str = "^[A-Za-z0-9._-]{1,255}$";
+
+fn is_app_id(app: &str) -> bool {
+    (1..=255).contains(&app.len())
+        && app
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// A text that is there: `null` isn't one.
+fn text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
+}
+
 impl<'de> Deserialize<'de> for OpenRequest {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
         struct Fields {
+            #[serde(default, deserialize_with = "text")]
             app: Option<String>,
+            #[serde(default, deserialize_with = "text")]
             url: Option<String>,
         }
         let Fields { app, url } = Fields::deserialize(deserializer)?;
         match (app, url) {
-            (Some(app), None) => Ok(Self::App(app)),
+            (Some(app), None) if is_app_id(&app) => Ok(Self::App(app)),
+            (Some(_), None) => Err(D::Error::custom("`app` is not the id of an app")),
             (None, Some(url)) => Ok(Self::Url(url)),
-            _ => Err(serde::de::Error::custom("give `app` or `url`, one of them")),
+            _ => Err(D::Error::custom("give `app` or `url`, one of them")),
         }
     }
 }
@@ -271,14 +347,47 @@ impl OpenRequest {
     }
 }
 
-/// `http://` or `https://`, a host, and nothing a system could read differently.
-fn is_web_link(url: &str) -> bool {
+/// `http://` or `https://`, then a host with or without a port. No name or
+/// password before the host, which would hide the real one, and nowhere a
+/// space, a backslash, or a character nobody sees.
+pub fn is_web_link(url: &str) -> bool {
     let Some((scheme, rest)) = url.split_once("://") else {
         return false;
     };
     let web = scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http");
-    let host = rest.starts_with(|c: char| c.is_alphanumeric() || c == '[');
-    web && host && !url.contains(|c: char| c.is_whitespace() || c.is_control() || c == '\\')
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    web && is_host(&rest[..end]) && !url.contains(|c: char| c == '\\' || is_unseen(c))
+}
+
+fn is_host(host: &str) -> bool {
+    let is_port =
+        |port: &str| (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit());
+    if let Some(v6) = host.strip_prefix('[') {
+        let Some((address, port)) = v6.split_once(']') else {
+            return false;
+        };
+        return address.parse::<std::net::Ipv6Addr>().is_ok()
+            && (port.is_empty() || port.strip_prefix(':').is_some_and(is_port));
+    }
+    let (name, port) = match host.split_once(':') {
+        Some((name, port)) => (name, Some(port)),
+        None => (host, None),
+    };
+    let plain =
+        |c: char| !c.is_ascii() || c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_');
+    !name.is_empty()
+        && !name.starts_with(['.', '-'])
+        && name.chars().all(plain)
+        && port.is_none_or(is_port)
+}
+
+/// Spaces, control characters, and those that show nothing or turn the
+/// direction of what follows.
+fn is_unseen(c: char) -> bool {
+    c.is_whitespace()
+        || c.is_control()
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

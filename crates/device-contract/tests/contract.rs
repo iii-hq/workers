@@ -48,6 +48,24 @@ fn the_schemas_beside_the_crate_are_those_of_the_types() {
 }
 
 #[test]
+fn no_schema_tells_an_app_to_refuse_what_the_engine_adds() {
+    for function in &FUNCTIONS {
+        let schemas = format!("{}{}", (function.request)(), (function.response)());
+        assert!(!schemas.contains("additionalProperties"), "{}", function.id);
+    }
+    // It says that one of the two has to be there.
+    let open = (FUNCTIONS
+        .iter()
+        .find(|f| f.id == APPS_OPEN)
+        .unwrap()
+        .request)();
+    assert_eq!(
+        open["oneOf"],
+        json!([{ "required": ["app"] }, { "required": ["url"] }])
+    );
+}
+
+#[test]
 fn a_device_registers_what_was_switched_on_and_nothing_else() {
     assert!(registers(&[]).is_empty());
     assert_eq!(registers(&[Ability::Camera]), [CAMERA_CAPTURE]);
@@ -89,7 +107,9 @@ fn meaning(id: &str, request: Value) -> Result<(Value, Option<Refusal>), String>
     match id {
         LOCATION_CURRENT => read::<LocationRequest>(request).map(|(_, means)| (means, None)),
         CAMERA_CAPTURE => read::<CaptureRequest>(request).map(|(_, means)| (means, None)),
-        NOTIFICATION_SHOW => read::<NotificationRequest>(request).map(|(_, means)| (means, None)),
+        NOTIFICATION_SHOW => {
+            read::<NotificationRequest>(request).map(|(show, means)| (means, show.refusal()))
+        }
         APPS_OPEN => read::<OpenRequest>(request).map(|(open, means)| (means, open.refusal())),
         other => panic!("{other} takes no request"),
     }
@@ -127,7 +147,7 @@ fn every_case_reads_as_the_fixtures_say() {
         assert_eq!(got, case["result"], "{id}: {name}");
         seen.insert(id.to_string());
     }
-    // An event takes no request; every other function has a case.
+    // Only the app calls an event; every other function has a case.
     assert_eq!(seen.len(), FUNCTIONS.iter().filter(|f| !f.private).count());
     for case in cases["responses"].as_array().unwrap() {
         let id = case["function_id"].as_str().unwrap();

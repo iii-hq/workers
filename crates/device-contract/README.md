@@ -56,13 +56,16 @@ of a device has one provider.
   what the person can do: `PERMISSION_MISSING`, `DEVICE_LOCKED`,
   `APP_NOT_IN_FRONT`, `LINK_NOT_ALLOWED` or `NOT_AVAILABLE`. No function
   unlocks a device.
-- **`apps::open` opens and does nothing else.** Switching on `apps` is a yes to
-  that alone. It takes an app's id or a web link (`http`, `https`); any other
-  link is refused with `LINK_NOT_ALLOWED`, because a link of an app's own can
-  make it send, buy or delete without another tap.
+- **Links are web links.** `apps::open` and `notification::show` take `http` and
+  `https` with a host, and refuse any other with `LINK_NOT_ALLOWED`: a link of an
+  app's own can make it send, buy or delete without another tap. Refused too are
+  a name or password before the host, and characters nobody sees. The page or
+  the app behind a web link can still act, as when the person opens it, so
+  switching on `apps` is a yes to that.
 - **Leave alone what you don't know in a request.** The engine adds
-  `_caller_worker_id` to every call, so an app that refuses unknown fields
-  refuses every call.
+  `_caller_worker_id` to the calls workers make, so an app that refuses unknown
+  fields refuses nearly every call. A request that is none (`invalid` in the
+  cases) gets an error in words.
 
 ## What a phone doesn't allow
 

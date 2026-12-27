@@ -1,5 +1,5 @@
 {
-  "_comment": "Every app and this crate read these the same way. `result` is ok, invalid, or the code of the refusal; `means` is what an ok request says, with what was left out filled in.",
+  "_comment": "Every app and this crate read these the same way. `result` is ok, the code of the refusal, or invalid: that is no request of this function, and the app answers with an error in words. `means` is what an ok request says, with what was left out filled in.",
   "requests": [
     {
       "function_id": "camera::capture",
@@ -231,6 +231,171 @@
         "url": "iii.dev"
       },
       "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a host with a port",
+      "request": {
+        "url": "https://iii.dev:8443/x"
+      },
+      "result": "ok",
+      "means": {
+        "url": "https://iii.dev:8443/x"
+      }
+    },
+    {
+      "function_id": "apps::open",
+      "name": "an IPv6 address",
+      "request": {
+        "url": "http://[::1]:3000/"
+      },
+      "result": "ok",
+      "means": {
+        "url": "http://[::1]:3000/"
+      }
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a name with an umlaut",
+      "request": {
+        "url": "https://m\u00fcller.com/"
+      },
+      "result": "ok",
+      "means": {
+        "url": "https://m\u00fcller.com/"
+      }
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a name that is an emoji",
+      "request": {
+        "url": "https://\ud83c\udf55.com/"
+      },
+      "result": "ok",
+      "means": {
+        "url": "https://\ud83c\udf55.com/"
+      }
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a name before the host",
+      "request": {
+        "url": "https://example.org@example.com/"
+      },
+      "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a password before the host",
+      "request": {
+        "url": "https://a:b@example.com/"
+      },
+      "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a port and no host",
+      "request": {
+        "url": "https://:8443/"
+      },
+      "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a port that is none",
+      "request": {
+        "url": "https://iii.dev:x/"
+      },
+      "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a character nobody sees",
+      "request": {
+        "url": "https://iii\u200b.dev/"
+      },
+      "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "one that turns the direction",
+      "request": {
+        "url": "https://iii.dev/\u202egpj.exe"
+      },
+      "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "nothing",
+      "request": {
+        "url": ""
+      },
+      "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "an app without an id",
+      "request": {
+        "app": ""
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "a link in place of an app",
+      "request": {
+        "app": "shop://buy"
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "apps::open",
+      "name": "null in place of the other",
+      "request": {
+        "app": "com.android.settings",
+        "url": null
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::show",
+      "name": "with a text and a link",
+      "request": {
+        "title": "Done",
+        "body": "The report is there.",
+        "url": "https://iii.dev/report"
+      },
+      "result": "ok",
+      "means": {
+        "title": "Done",
+        "body": "The report is there.",
+        "url": "https://iii.dev/report"
+      }
+    },
+    {
+      "function_id": "notification::show",
+      "name": "a link of an app's own",
+      "request": {
+        "title": "Done",
+        "url": "shop://buy?item=1"
+      },
+      "result": "LINK_NOT_ALLOWED"
+    },
+    {
+      "function_id": "notification::show",
+      "name": "an empty title",
+      "request": {
+        "title": ""
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "notification::show",
+      "name": "a title of 101 characters",
+      "request": {
+        "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "result": "invalid"
     }
   ],
   "responses": [
