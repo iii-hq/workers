@@ -150,8 +150,9 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
         {
             Ok(outcome) => {
                 stopping |= outcome.stopping;
-                if outcome.stopping {
-                    // The turn's end ends the wait too.
+                if waits_left.contains_key(&node.session_id)
+                    && ends_wait(deps, &node.session_id, outcome.stopping).await
+                {
                     waits_left.remove(&node.session_id);
                 }
                 // The abort is persisted; only deletion needs confirmation.
@@ -171,6 +172,21 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
         return Err(HarnessError::Dependency(errors.join("; ")));
     }
     Ok(StopResponse { stopping })
+}
+
+/// Once more for a wait for the usage limit that a stop could not end at first.
+/// A turn it stops ends the wait too, as long as its end is still to come: one
+/// that was just ending may have noted the wait before it saw the stop.
+async fn ends_wait(deps: &Deps, session_id: &str, stopping: bool) -> bool {
+    if Box::pin(crate::limit_wait::stopped(deps, session_id, None))
+        .await
+        .is_ok()
+    {
+        return true;
+    }
+    let timeout_ms = deps.cfg().await.session_timeout_ms;
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout_ms).await;
+    stopping && matches!(turn, Ok(Some(turn)) if !turn.status.is_terminal())
 }
 
 /// Background jobs (`shell::exec_bg`) outlive the turn that started them, and
