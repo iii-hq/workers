@@ -15,6 +15,13 @@ export interface PaneActions {
   closeOthers?(): void
   /** Screens the tab already shows: they cannot be opened beside again. */
   openScreens: readonly TabScreen[]
+  /** Whose panel this is, and the way to change it. Absent where no chat is
+      on screen beside it. */
+  chat?: {
+    /** It stays when another chat is on screen. */
+    inEveryChat: boolean
+    setInEveryChat(next: boolean): void
+  }
   /** A pane is entering, leaving or being resized: try again in a moment. */
   busy: boolean
 }

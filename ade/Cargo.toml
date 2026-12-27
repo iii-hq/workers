@@ -21,6 +21,8 @@ iii-sdk = "=0.27.0"
 iii-console-ui = { path = "../crates/console-ui" }
 # Project-relative `data_dir` resolution shared by every worker (III_COMPOSE_DIR).
 iii-worker-paths = { path = "../crates/worker-paths" }
+# Which chat a call came from, for the panels an agent opens.
+iii-calling-chat = { path = "../crates/calling-chat" }
 # Chat mention provider descriptor + search/get wire types (`@trace(id=…)`).
 mention-contract = { path = "../crates/mention-contract" }
 # The token that lets the Console change a secret.
