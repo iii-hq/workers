@@ -1,7 +1,9 @@
 {
   "ability": "notifications",
   "description": "Shows a notification on this device. It says that the notification was handed to the system, not that anybody read it.",
-  "error_codes": [],
+  "error_codes": [
+    "LINK_NOT_ALLOWED"
+  ],
   "function_id": "notification::show",
   "observable": true,
   "private": false,
@@ -21,7 +23,7 @@
         "type": "string"
       },
       "url": {
-        "description": "Opened when the person taps the notification: an `https` address, or one of the app's own.",
+        "description": "An `http` or `https` link, opened when the person taps the notification. Any other is refused with `LINK_NOT_ALLOWED`.",
         "type": [
           "string",
           "null"

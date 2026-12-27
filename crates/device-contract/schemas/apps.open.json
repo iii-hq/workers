@@ -1,6 +1,6 @@
 {
   "ability": "apps",
-  "description": "Opens an app or a web link on this device, in front of whatever is shown there. It opens nothing else and does nothing in it.",
+  "description": "Opens an app or a web link on this device, in front of whatever is shown there. What it opens may act by itself, as when the person opens it.",
   "error_codes": [
     "DEVICE_LOCKED",
     "APP_NOT_IN_FRONT",
@@ -15,33 +15,29 @@
     "description": "One of the two.",
     "oneOf": [
       {
-        "additionalProperties": false,
-        "description": "The app's own id on this system: a package on Android, a bundle id on a Mac. An iPhone or iPad opens no app by its id and answers `NOT_AVAILABLE`: use a web link the app answers to.",
-        "properties": {
-          "app": {
-            "type": "string"
-          }
-        },
         "required": [
           "app"
-        ],
-        "type": "object"
+        ]
       },
       {
-        "additionalProperties": false,
-        "description": "An `http` or `https` link, opened as if the person had tapped it. Any other is refused with `LINK_NOT_ALLOWED`: a link of an app's own can make it send, buy or delete without another tap.",
-        "properties": {
-          "url": {
-            "type": "string"
-          }
-        },
         "required": [
           "url"
-        ],
-        "type": "object"
+        ]
       }
     ],
-    "title": "OpenRequest"
+    "properties": {
+      "app": {
+        "description": "The app's own id on this system: a package on Android, a bundle id on a Mac. An iPhone or iPad opens no app by its id and answers `NOT_AVAILABLE`: use a web link the app answers to.",
+        "pattern": "^[A-Za-z0-9._-]{1,255}$",
+        "type": "string"
+      },
+      "url": {
+        "description": "An `http` or `https` link, opened as if the person had tapped it. Any other is refused with `LINK_NOT_ALLOWED`: a link of an app's own can make it send, buy or delete without another tap.",
+        "type": "string"
+      }
+    },
+    "title": "OpenRequest",
+    "type": "object"
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
