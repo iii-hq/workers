@@ -10,6 +10,7 @@ by name with `engine::functions::list`, and a new service needs no new page.
 |---|---|
 | `<worker>::items::sources` | Which accounts there are, and what a list of one can be asked for |
 | `<worker>::items::list` | A page of items over any number of places |
+| `<worker>::items::read` | One item whole, with what can be done to it |
 | `<worker>::items::on-change` | A private event: these items changed, read them again |
 
 A field that the service does not have is left out. Never fill one with a guess,
@@ -91,6 +92,66 @@ Answer: `{ items, next?, total?, problems, unsupported, read_at, late?, refresh_
 | Say in `refresh_after_ms` when asking again makes sense, longer as the service's limit runs low. | The worker knows the limit. The page asks no sooner, and not at all while nobody looks. |
 | Keep the expensive parts out of a row. | A list is read again and again. |
 
+## Read
+
+Request: `{ id, account?, before?, fresh? }`
+
+Answer: `{ item, body, talk, earlier?, checks?, approvals?, reviewers?, ties?, can, unread, more?, milestone?, problems, read_at, late?, refresh_after_ms }`
+
+- `body` is `{ markup, value, base_url?, cut? }`. Say what markup it is and
+  convert nothing. `cut` is true when this is only the start of a very long text.
+- An entry of the `kind` `commit` has the whole id in `sha`.
+- `talk` is the conversation, the oldest first and the newest page of it.
+  `earlier`, sent back as `before`, gives the one before. An entry or an answer
+  that was hidden at the service says why in `hidden`.
+- `unread` names the parts that are missing or cut: `threads`, with how many in
+  `more`; `checks`, `labels`, `ties`, `reviewers`, `approvals`; or
+  `own_unsent_review` for a review of the person's own that waits at the service.
+- `problems` says what the service kept back, as in a list. A check that it
+  keeps back is in `unread`, and never one that failed.
+- What others wrote is outside text. Say so in the description.
+
+`can` is what this account can do with it now, so that no page guesses:
+
+| Field | Meaning |
+|---|---|
+| `action` | `comment`, `review`, `approve`, `merge`, `close`, `labels` and so on. One that does not exist for this service, account or state is not listed |
+| `function_id`, `input` | The worker's own function, and the part of its input that is fixed. For a merge that is the commit **and** the base that were read |
+| `queues?` | True for a merge that goes into the merge queue of its branch, which merges it later |
+| `asks` | True when the page asks the person first, and only for what is on the screen: a merge, a release, deleting, and whatever can set off a merge that waits for its last requirement |
+| `blocked?` | `{ why, name? }`: it exists and cannot be done now. The page shows it grey, with the reason |
+| `choices?`, `needs?` | What there is to choose from, and what has to be filled in: `[{ field, name, required, values?, of? }]` |
+
+`of` says what goes into a field: a text when it is missing, `boolean`,
+`people`, `labels` or `milestone`.
+
+`watch` is there while the item is open, when a chat can
+[watch it](events-and-watches.md): the page adds `watch_id` and `expires_at`,
+and observes first.
+
+### A thread on the code
+
+A thread says where it is in `on`, so that a page never needs to know how the
+service counts lines:
+`{ path, old_path?, old_line?, new_line?, start_old_line?, start_new_line?, outdated?, head_sha, version? }`
+
+- An added line has `new_line`, a removed one `old_line`, one that did not
+  change both. `path` is always the name the file has now.
+- `start_old_line` or `start_new_line` is the first line of several, and
+  `old_line` or `new_line` the last.
+- `outdated: true` on a thread whose lines are gone. The numbers are then those
+  it was written on. A thread on the whole file has none.
+- A service that names a thread's line by one side only gives that one.
+- `version` is an opaque text that says which diff the line is of. It
+  changes when the same commit is compared with something else.
+
+Offer nothing that destroys: an edit that replaces a whole text has no field for
+it when the text was `cut`. Say in `blocked` only what the service says. A check
+that failed is not the reason when nobody read whether it is a required one.
+
+The writes stay functions of their own, because approvals go by the name of a
+function.
+
 ## A change
 
 `on-change` takes `{ places?: [{ host, scope }], kinds? }` and is called with
@@ -120,8 +181,9 @@ Answer: `{ items, next?, total?, problems, unsupported, read_at, late?, refresh_
 is a sentence for a person, without a token or a text from an item.
 `rate_limited` has `retry_at` whenever the service says it.
 
-Where a call has to fail, its message begins with the code and a colon:
-`invalid: …`. Not every SDK passes the code of an error on.
+Where a call has to fail, as `read`, its message
+begins with the code and a colon: `not_found: acme/shop#12 was not found`.
+Not every SDK passes the code of an error on.
 
 ## One reader
 

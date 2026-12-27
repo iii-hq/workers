@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::Utc;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use tokio::sync::mpsc::unbounded_channel;
@@ -15,11 +16,12 @@ use super::format::Kind;
 use super::list::list;
 use super::looks::Looks;
 use super::on_change::{At, By, Checks, ItemsChanged, OnChangeArgs, gather};
+use super::read_tests::PULL;
+use super::seen;
 use super::tests::{TWO_MINUTES, later, spent};
 use crate::config::Config;
 use crate::reads::demo::{Day, asked};
-
-const PULL: &str = "pull_request:github.com/acme/shop#482";
+use crate::reads::item;
 
 /// How often it looks when no list shares the question.
 pub(super) const ALONE: Duration = Duration::from_secs(240);
@@ -439,4 +441,34 @@ async fn a_filtered_list_and_its_observer_stay_within_an_hours_share() {
     }
     let (_, points) = spent(&day);
     assert!((45..=60).contains(&points), "{points}");
+}
+
+/// While a watch looks at an item that is open on a page, the page asks GitHub
+/// for it once in ten minutes.
+#[tokio::test]
+async fn what_a_watch_has_looked_at_is_not_read_again() {
+    let day = Day::new().await;
+    let minute = Duration::from_secs(60);
+    let repo = crate::reads::gh::Repo::from(&"acme/shop".parse().unwrap());
+    let open = || item::whole(&day.cfg, &repo, 482, None, false, Some(minute));
+    let node = open().await.unwrap().value.node.clone();
+    let before = spent(&day).0;
+    let pull = Kind::PullRequest;
+    for _ in 0..4 {
+        later(TWO_MINUTES).await;
+        seen::looked("acme/shop", pull, 482, &node, Utc::now());
+        open().await.unwrap();
+    }
+    assert_eq!(spent(&day).0, before);
+    later(TWO_MINUTES).await;
+    seen::looked("acme/shop", pull, 482, &node, Utc::now());
+    open().await.unwrap();
+    assert_eq!(spent(&day).0, before + 1, "ten minutes are over");
+    // The watch finds that something happened: at once, not after a minute.
+    let mut other = node.clone();
+    other["updatedAt"] = json!("2026-12-18T17:25:59Z");
+    later(Duration::from_secs(5)).await;
+    seen::looked("acme/shop", pull, 482, &other, Utc::now());
+    open().await.unwrap();
+    assert_eq!(spent(&day).0, before + 2);
 }

@@ -64,6 +64,11 @@ impl<T> Got<T> {
     pub fn read_at(&self) -> String {
         self.read_at.to_rfc3339_opts(SecondsFormat::Secs, true)
     }
+
+    /// This older answer for a read that failed, if that passes by itself.
+    pub fn instead_of(&self, error: &Error) -> Option<Self> {
+        passing(error).map(|problem| late(self, &problem))
+    }
 }
 
 struct Slot<T> {
@@ -99,6 +104,21 @@ impl<T> Kept<T> {
     pub fn forget_before(&self, order: Order) {
         let mut since = self.since.lock().unwrap_or_else(|e| e.into_inner());
         *since = Some(since.map_or(order, |since| since.max(order)));
+    }
+
+    /// The answer to `question` and how old it is, if it may still stand in and
+    /// nothing was written since.
+    pub async fn last(&self, question: &str) -> Option<(Got<T>, Duration)> {
+        let slot = {
+            let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            slots.get(question).map(|(slot, _)| slot.clone())
+        }?;
+        let slot = slot.lock().await;
+        let (got, at, _) = slot.answer.as_ref()?;
+        let since = *self.since.lock().unwrap_or_else(|e| e.into_inner());
+        let written = since.is_some_and(|since| since > got.asked);
+        let age = at.elapsed();
+        (age < STANDS_IN && !written).then(|| (got.clone(), age))
     }
 
     fn slot(&self, question: &str) -> Arc<tokio::sync::Mutex<Slot<T>>> {
@@ -310,5 +330,25 @@ mod tests {
         let out = || async { Err(failure("not_signed_in", "gh auth login")) };
         assert!(kept.get("q", false, out).await.is_err());
         assert!(kept.get("q", false, down).await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_last_answer_says_how_old_it_is() {
+        let kept = Kept::new();
+        let read = || async { Ok((7, NEW)) };
+        kept.get("q", false, read).await.unwrap();
+        tokio::time::advance(NEW).await;
+        let (old, age) = kept.last("q").await.unwrap();
+        assert_eq!(age, NEW);
+        let limit = failure("rate_limited", "x");
+        let old = old.instead_of(&limit).unwrap();
+        assert_eq!((*old.value, old.late.is_some()), (7, true));
+        assert!(old.instead_of(&failure("not_found", "x")).is_none());
+        assert!(kept.last("another").await.is_none());
+        kept.forget();
+        assert!(kept.last("q").await.is_none(), "it was written to");
+        kept.get("q", false, read).await.unwrap();
+        tokio::time::advance(STANDS_IN).await;
+        assert!(kept.last("q").await.is_none(), "it is too old");
     }
 }

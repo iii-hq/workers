@@ -12,6 +12,7 @@ use super::ask::Ask;
 use super::format::ProblemCode;
 use super::list::ListResponse;
 use super::me::{Host, forget, me};
+use super::read::read;
 use super::sources::sources;
 use super::tests::{TWO_MINUTES, later, listed, spent};
 use crate::reads::demo::{Day, asked};
@@ -184,6 +185,10 @@ async fn a_host_is_known_by_the_name_it_gives_itself() {
     for name in [NAME, ALIAS] {
         let got = listed(&day, pulls(&[at(name)])).await.unwrap();
         assert_eq!(hosts(&got), BTreeSet::from([NAME]), "{name}");
+        // And so is what a row is opened by.
+        let id = json!({ "id": format!("pull_request:{name}/acme/shop#482") });
+        let got = read(&day.cfg, &asked(id)).await.unwrap();
+        assert_eq!(got.item.host, NAME);
     }
 }
 

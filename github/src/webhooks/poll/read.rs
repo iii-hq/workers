@@ -5,6 +5,7 @@
 //! [`normalize`](crate::webhooks::normalize) and the notification policies
 //! treat both alike.
 
+use chrono::Utc;
 use serde_json::{Map, Value, json};
 
 use super::Thing;
@@ -166,6 +167,7 @@ pub(super) async fn look(cfg: &Config, things: &[Thing], remarks: bool) -> Resul
         vars.insert(format!("p{i}"), json!(number));
     }
     let topics: Vec<_> = things.iter().map(|(topic, ..)| *topic).collect();
+    let asked_at = Utc::now();
     let answer = graphql(cfg, None, &query(&topics, remarks), Value::Object(vars))
         .await
         .map_err(Failure::read)?;
@@ -195,7 +197,7 @@ pub(super) async fn look(cfg: &Config, things: &[Thing], remarks: bool) -> Resul
             Topic::PullRequest => Kind::PullRequest,
             Topic::Issue => Kind::Issue,
         };
-        seen::looked(repo, kind, *number, node);
+        seen::looked(repo, kind, *number, node, asked_at);
         found.push(Ok(match topic {
             Topic::PullRequest => {
                 let rest = later_checks(cfg, repo, node, &mut kept).await?;

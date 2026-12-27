@@ -70,3 +70,4 @@ rules:
   # What a page for pull requests or issues reads (src/items).
   - github::items::sources
   - github::items::list
+  - github::items::read

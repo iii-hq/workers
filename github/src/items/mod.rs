@@ -6,9 +6,13 @@
 //! is asked once. What only keeps a page up to date stops at the last tenth of
 //! the login's hourly points and gives its last answer ([`crate::reads::limit`]).
 
+mod address;
 #[cfg(all(test, unix))]
 mod again_tests;
 mod ask;
+pub mod can;
+#[cfg(all(test, unix))]
+mod can_tests;
 mod change;
 pub mod format;
 #[cfg(all(test, unix))]
@@ -23,12 +27,18 @@ mod names;
 pub mod on_change;
 #[cfg(all(test, unix))]
 mod on_change_tests;
+#[cfg(all(test, unix))]
+mod on_tests;
 mod parts;
 mod problems;
+pub mod read;
+#[cfg(all(test, unix))]
+mod read_tests;
 pub(crate) mod rows;
 pub mod search;
 pub(crate) mod seen;
 pub mod sources;
+pub mod talk;
 #[cfg(all(test, unix))]
 mod tests;
 
@@ -71,6 +81,13 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell) {
         list::LIST_DESC,
         |c, r| async move { list::list(&c, &r).await.map_err(coded) },
     );
+    register(
+        iii,
+        cell,
+        read::READ_ID,
+        read::READ_DESC,
+        |c, r| async move { read::read(&c, &r).await.map_err(coded) },
+    );
 }
 
 /// The wire surface, in registration order.
@@ -81,6 +98,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
             sources::SOURCES_DESC,
         ),
         spec::<search::ListRequest, list::ListResponse>(list::LIST_ID, list::LIST_DESC),
+        spec::<read::ReadRequest, read::ReadResponse>(read::READ_ID, read::READ_DESC),
     ]
 }
 

@@ -7,6 +7,7 @@ pub mod attention;
 pub mod commits;
 pub mod info;
 pub mod issue;
+pub mod lines;
 pub mod passthrough;
 pub mod pr;
 pub mod release;

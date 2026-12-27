@@ -155,6 +155,11 @@ pub(crate) fn changed() -> Error {
     )
 }
 
+/// What `kept` has the answer to `of` under, for this account.
+pub(crate) fn question(account: &Account, of: &Value) -> String {
+    format!("{}\n{of}", account.key)
+}
+
 /// The answer to `of` that `kept` has for the account gh runs as now, or what
 /// `read` gives. An answer is only kept for the account it was read with.
 pub(crate) async fn answered<T, F, Fut>(
@@ -170,6 +175,22 @@ where
     Fut: Future<Output = Result<(T, Duration), Error>>,
 {
     let within = fresh.then_some(FRESH_EVERY);
+    answered_within(kept, cfg, host, of, within, read).await
+}
+
+/// [`answered`] for a caller who says how old a kept answer may be.
+pub(crate) async fn answered_within<T, F, Fut>(
+    kept: &Kept<T>,
+    cfg: &Config,
+    host: Option<&str>,
+    of: &Value,
+    within: Option<Duration>,
+    read: F,
+) -> Result<Got<T>, Error>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<(T, Duration), Error>>,
+{
     answered_or(&Mutex::new(None), kept, cfg, host, of, within, read).await
 }
 
@@ -193,7 +214,7 @@ where
     let mut account = account(cfg, host).await?;
     let mut tries = 0;
     loop {
-        let question = format!("{}\n{of}", account.key);
+        let question = question(&account, of);
         let got = kept
             .get_within(&question, within, || async {
                 let answer = read().await;

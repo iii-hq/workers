@@ -7,8 +7,9 @@ query($owner: String!, $name: String!, $number: Int!) {
 }
 fragment Who on Actor { __typename login ... on User { name } }
 fragment Threads on PullRequestReviewThreadConnection { nodes {
-  isResolved isOutdated path line startLine originalLine diffSide
+  isResolved isOutdated path line startLine originalLine originalStartLine diffSide startDiffSide subjectType
   comments(first: 30) { totalCount nodes {
     fullDatabaseId author { ...Who } body createdAt diffHunk pullRequestReview { fullDatabaseId }
+    isMinimized minimizedReason
   } }
 } }

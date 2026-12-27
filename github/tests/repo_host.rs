@@ -63,8 +63,8 @@ const MERGED: u64 = 3;
 
 /// Of a list of items: nothing but what the worker itself has given out is
 /// taken here, and anything else stops before gh. `src/items/search.rs`
-/// has the tests.
-const CHOSEN: [&str; 4] = ["sources", "cursor", "view", "filters"];
+/// and `src/items/address.rs` have the tests.
+const CHOSEN: [&str; 6] = ["sources", "cursor", "view", "filters", "id", "account"];
 
 /// What agents may call without asking a person.
 const ALLOWED: &str = include_str!("../iii-permissions.yaml");
@@ -618,6 +618,10 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
         }
         if id.starts_with("github::items::") {
             own.retain(|name, _| !CHOSEN.contains(&name.as_str()));
+            if id == "github::items::read" {
+                // One that no call before has read: what is known isn't asked.
+                own.insert("id".into(), json!("issue:ghe.example/acme/shop#5"));
+            }
             if own.contains_key("places") {
                 own.insert("places".into(), json!(["acme/shop"]));
             }

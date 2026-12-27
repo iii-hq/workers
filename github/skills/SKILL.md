@@ -91,7 +91,8 @@ an address: another host is refused unless a person listed it in
   `github::repo::overview`.
 - List pull requests or issues over several repositories with filters and pages:
   `github::items::list`. Read `problems`, `late` and `unsupported` before saying
-  that there is nothing.
+  that there is nothing. One of them: `github::items::read` with its `id`, where
+  `can` has the calls that fit it now, with the commit that was read.
 - Read why a run failed without downloading its log: `github::run::failed-log`.
 - Read the reports attached to a pull request: `github::pr::artifacts`, then
   `github::pr::artifact`.

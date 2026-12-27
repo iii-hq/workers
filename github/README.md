@@ -794,6 +794,7 @@ every worker with such items answers, so the page needs to know none of them:
 |---|---|---|
 | `github::items::sources` | `{}` | The accounts, one for each host: gh's own, and those in `allowed_hosts`. One that is not signed in is there with its `problem` |
 | `github::items::list` | `{ kind, sources?, places?, mine?, state?, filters?, search?, sort?, cursor?, limit?, fresh? }` | Pull requests or issues over any repositories, a page at a time, with what could not be read in `problems` |
+| `github::items::read` | `{ id, account?, before?, fresh? }` | One of them whole: its text, conversation, checks and reviewers, what is missing in `unread`, and in `can` what the login can do with it now |
 
 ```typescript
 const list = await iii.call('github::items::list', {
@@ -816,6 +817,21 @@ const list = await iii.call('github::items::list', {
   nobody is asked about it; with no other place the call is refused.
 - GitHub's search gives the first 1,000 of what it finds. A list that ends there
   says so in `problems`.
+
+**What can be done.** Each entry of `can` names the function to call and the part
+of its input that is fixed. A merge has the commit and the branch that were
+read, so what goes in is what was on the screen. Where `asks` is true, a page
+asks the person itself before it changes something. `queues` is true for a merge
+that only puts it into the merge queue of its branch. `approve` has it while
+auto-merge is on, since GitHub may merge right after.
+`blocked` says why something cannot be done now: a merge that waits for
+a review, a locked conversation, a review of one's own that was never sent. `can`
+is empty in an archived repository. `watch` is there while the item is open: add
+`watch_id` and `expires_at`, and observe first. `edit` names no `body` when the
+text was too long to be read whole, since the function replaces all of it.
+
+`ready` has `asks: true` while auto-merge is on, since GitHub may merge right
+after.
 
 **When to read again.** Observe `github::items::on-change`, with the
 repositories and kinds that the page shows, or without `places` for what
@@ -853,7 +869,13 @@ again it takes 1, and 1 or 2 more for each 25 pull requests that changed or
 whose checks run: up to 8 for a page of 100. Those with a failed check are read
 again every ten minutes. `refresh_after_ms` says when asking makes sense: every
 two minutes, longer as the points go. All windows that ask for the same list
-share one answer, also while checks run. A list
+share one answer, also while checks run. An item is 1 point, and
+`github::items::read` asks for one at most once a minute however many have it
+open, unless `fresh` is set, something was written, or a change was seen.
+`github::item` shares that read, and asks again after five seconds. While a chat
+watches the item, the looks of the watch tell whether it changed, and an open
+page reads it itself only every ten minutes, or as soon as it did. With more than
+100 checks it goes on reading every minute: a look compares the first 100. A list
 with other filters, or another `mine`, state, search, order or `limit`, is a
 question of its own. With more than 50 open, `on-change` takes 1 point more every
 four minutes, for what was closed.
@@ -863,11 +885,15 @@ list then answers what it last knew, with `late` saying since when and, in
 `problem.retry_at`, until when. A list that was never read has no items and says
 the same in `problems`: it is never just an empty one. GitHub's secondary limit,
 for too much at once, brings a pause of a minute and is named as what it is.
+Opening an item goes on to the last point, as every write does; only bringing
+one that is open up to date stops. An item that was read in the last quarter of
+an hour counts as open.
 
 **When something fails.** `sources` and `list` answer also when
 nothing could be read: `problems` then says until when to wait, or where to sign
-in. They fail only for a wrong question. The message then begins with the code:
-`invalid: …`.
+in. They fail only for a wrong question. `read` does fail, and the
+message begins with the code: `not_found: …`. The older functions, such as
+`github::pr::merge`, have the code beside the message only.
 
 **When a host is silent.** No list waits for a server that it is not over. One
 over several hosts answers when the slowest has, or has failed. `on-change` tells

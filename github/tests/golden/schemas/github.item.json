@@ -1139,6 +1139,13 @@
             "description": "True when `body` is only the start of it.",
             "type": "boolean"
           },
+          "hidden": {
+            "description": "Why GitHub folds it: `abuse`, `off-topic`, `spam`…",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "format": "uint64",
             "minimum": 0.0,
