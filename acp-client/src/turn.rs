@@ -2599,7 +2599,7 @@ impl Turn {
             Some(Said::Deny(why)) => {
                 let refusal = reject.as_deref().map(permission::selected);
                 let _ = rpc.respond(id, Ok(refusal.unwrap_or_else(permission::cancelled)));
-                let what = permission::title(&params).unwrap_or("a command");
+                let what = permission::brief(permission::title(&params).unwrap_or("a command"));
                 let message = format!("{name} may not run “{what}” here. {why}");
                 let data =
                     json!({"reason": "not_allowed_here", "message": message, "tone": "warn"});
@@ -2633,12 +2633,15 @@ impl Turn {
         };
         let _ = rpc.respond(id, Ok(answer));
         let what = permission::title(&params)
-            .map(|title| format!(" to “{title}”"))
+            .map(|title| format!(" to “{}”", permission::brief(title)))
             .unwrap_or_default();
-        let message = format!(
-            "{} asked for permission{what} and it could not be shown as a question, so it was declined. The agent's mode decides what it may do without asking.",
-            self.entry.name
-        );
+        let why = match permission::too_long(&params) {
+            Some(chars) => format!(
+                "with {chars} characters it is too long for a card, and nobody should say yes to what they can't read, so it was declined. Ask for smaller steps, or for a file"
+            ),
+            None => "it could not be shown as a question, so it was declined. The agent's mode decides what it may do without asking".to_string(),
+        };
+        let message = format!("{} asked for permission{what} and {why}.", self.entry.name);
         let data = json!({"reason": "permission_declined", "message": message, "tone": "warn"});
         let writes = self.mapper.notice(&format!("declined_{n}"), data);
         self.writer.apply(writes).await;
