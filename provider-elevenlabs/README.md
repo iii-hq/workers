@@ -44,8 +44,8 @@ the live list.
 
 | Function | Request | Response |
 |---|---|---|
-| `provider::elevenlabs::transcribe` | `{model?, audio_base64, mime?, language?}` | `{model, text, segments[{text, start_secs, end_secs}], language, duration_secs}` |
-| `provider::elevenlabs::transcribe_live` | `{model?, audio, sample_rate?, partials, language?}` | the same, without segments |
+| `provider::elevenlabs::transcribe` | `{model?, audio_base64, mime?, language?, terms?}` | `{model, text, segments[{text, start_secs, end_secs}], language, duration_secs}` |
+| `provider::elevenlabs::transcribe_live` | `{model?, audio, sample_rate?, partials, language?, terms?}` | the same, without segments |
 | `provider::elevenlabs::speak` | `{model?, text, voice?, format?, language?, speed?, words?, voice_settings?}` | `{model, audio_base64, mime, voice, duration_secs?, words?[{text, start, end}], characters_billed?}` |
 | `provider::elevenlabs::voices` | `{model?, language?, search?}` | `{voices[{id, name, languages[], gender?, description?, preview_url?, own?, category?}], searched?, more?}` |
 | `provider::elevenlabs::accents` | `{models?}` | `{accents[{tag, words}], told[]}` |
@@ -143,6 +143,11 @@ the live list.
   The chosen speed must be between 0.7 and 1.2 inclusive. The provider
   refuses unknown settings or an out-of-range speed with `provider/invalid_input`
   before estimating the audio size or contacting ElevenLabs.
+- `terms` are names and terms Scribe listens for (its `keyterms`). ElevenLabs
+  charges 20% more for a recording with them. `transcribe` sends the first 100 of
+  at most 50 characters and 5 words, `transcribe_live` the first 50 of at most
+  20 characters; one that does not fit is left out, and the recording is written
+  without it.
 - `language` on transcribe is an ISO 639-1 or 639-3 hint; on speak it is
   only sent to models that accept one. A tag with a region is taken too, and
   goes out without it (`pt-BR` as `pt`), as ElevenLabs refuses the region.

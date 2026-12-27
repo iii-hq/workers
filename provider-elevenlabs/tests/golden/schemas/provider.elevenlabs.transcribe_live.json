@@ -93,6 +93,14 @@
           "integer",
           "null"
         ]
+      },
+      "terms": {
+        "default": [],
+        "description": "As in `transcribe`, at most 50 of at most 20 characters.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       }
     },
     "required": [

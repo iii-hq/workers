@@ -9,6 +9,7 @@ use base64::Engine as _;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use llm_router::provider_scaffold::cache::ScaffoldCache;
+use llm_router::provider_scaffold::terms::{TermLimits, fitting};
 use llm_router::types::events::ErrorKind;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -82,6 +83,25 @@ pub struct TranscribeRequest {
     /// Accepted for the shared contract; Saaras takes no prompt.
     #[serde(default)]
     pub prompt: Option<String>,
+    /// Names and terms the recogniser listens for: `saaras:v4` takes them, at
+    /// most 50 of at most 64 characters. Another model gets none.
+    #[serde(default)]
+    pub terms: Vec<String>,
+}
+
+const TERMS: TermLimits = TermLimits {
+    count: 50,
+    chars: 64,
+    words: usize::MAX,
+    refused: &[],
+};
+
+/// The `keyterms` field of a request: one JSON list. None for a model that
+/// refuses it.
+fn keyterms(model: &str, terms: &[String]) -> Option<String> {
+    let terms = fitting(terms, TERMS);
+    (model.starts_with("saaras:v4") && !terms.is_empty())
+        .then(|| serde_json::json!(terms).to_string())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -332,6 +352,9 @@ pub async fn transcribe(
     if let Some(language) = sarvam_language(req.language.as_deref()) {
         form = form.text("language_code", language);
     }
+    if let Some(terms) = keyterms(&model, &req.terms) {
+        form = form.text("keyterms", terms);
+    }
     let response = http
         .post(format!("{}/speech-to-text", speech_origin(&cfg.api_url)))
         .header("api-subscription-key", &cfg.credential_value)
@@ -485,6 +508,17 @@ mod tests {
             ("opus", 24_000, "audio/ogg")
         );
         assert!(speak_format(Some("aiff")).is_err());
+    }
+
+    #[test]
+    fn only_the_model_that_listens_for_terms_gets_them() {
+        let terms = ["Vistaar".to_string(), "New \"Delhi\"".to_string()];
+        assert_eq!(
+            keyterms("saaras:v4", &terms).as_deref(),
+            Some(r#"["Vistaar","New \"Delhi\""]"#)
+        );
+        assert_eq!(keyterms("saaras:v3", &terms), None);
+        assert_eq!(keyterms("saaras:v4", &[]), None);
     }
 
     #[test]

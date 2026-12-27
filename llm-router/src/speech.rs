@@ -57,6 +57,12 @@ pub struct RouterTranscribeRequest {
     /// takes one.
     #[serde(default)]
     pub prompt: Option<String>,
+    /// Names and terms the speaker may say, the most important first, for a
+    /// recogniser that can listen for words. They make a word likelier where it
+    /// was said, and a provider that can't, or takes fewer, leaves them out. Some
+    /// services charge more for a recording with them.
+    #[serde(default)]
+    pub terms: Vec<String>,
 }
 
 /// (No `PartialEq`: `iii_sdk::StreamChannelRef` doesn't implement it.)
@@ -83,6 +89,9 @@ pub struct RouterTranscribeLiveRequest {
     /// BCP-47 language hint; the model detects the language when omitted.
     #[serde(default)]
     pub language: Option<String>,
+    /// As in `router::transcribe`.
+    #[serde(default)]
+    pub terms: Vec<String>,
 }
 
 /// One timed span of a transcript; times are absent when the provider
@@ -421,6 +430,13 @@ fn transcript(
     })
 }
 
+/// Without terms the request is the one of before.
+fn put_terms(payload: &mut Value, terms: &[String]) {
+    if !terms.is_empty() {
+        payload["terms"] = json!(terms);
+    }
+}
+
 pub fn make_transcribe(
     iii: IIIClient,
     registry: Arc<RegistryStore>,
@@ -445,20 +461,16 @@ pub fn make_transcribe(
                 &registered,
                 &models,
             )?;
-            let reply = forward(
-                &iii,
-                &provider,
-                TRANSCRIBE,
-                json!({
-                    "model": model,
-                    "audio_base64": req.audio_base64,
-                    "mime": req.mime.unwrap_or_else(|| "audio/wav".to_string()),
-                    "language": req.language,
-                    "prompt": req.prompt,
-                }),
-                TRANSCRIBE_TIMEOUT_MS,
-            )
-            .await?;
+            let mut payload = json!({
+                "model": model,
+                "audio_base64": req.audio_base64,
+                "mime": req.mime.unwrap_or_else(|| "audio/wav".to_string()),
+                "language": req.language,
+                "prompt": req.prompt,
+            });
+            put_terms(&mut payload, &req.terms);
+            let reply =
+                forward(&iii, &provider, TRANSCRIBE, payload, TRANSCRIBE_TIMEOUT_MS).await?;
             transcript(provider, TRANSCRIBE, reply)
         })
     }
@@ -482,13 +494,14 @@ pub fn make_transcribe_live(
                 &registered,
                 &models,
             )?;
-            let payload = json!({
+            let mut payload = json!({
                 "model": model,
                 "audio": req.audio,
                 "sample_rate": req.sample_rate.unwrap_or(16_000),
                 "partials": req.partials,
                 "language": req.language,
             });
+            put_terms(&mut payload, &req.terms);
             let reply = forward(&iii, &provider, TRANSCRIBE_LIVE, payload, LIVE_TIMEOUT_MS).await?;
             transcript(provider, TRANSCRIBE_LIVE, reply)
         })
@@ -710,6 +723,18 @@ mod tests {
             assert_eq!(said.duration_secs, Some(1.25));
             assert_eq!(said.audio_base64, audio);
         }
+    }
+
+    #[test]
+    fn terms_go_to_the_provider_only_when_there_are_some() {
+        let mut payload = json!({ "model": "scribe" });
+        put_terms(&mut payload, &[]);
+        assert_eq!(payload, json!({ "model": "scribe" }));
+        put_terms(&mut payload, &["acme-web".to_string()]);
+        assert_eq!(payload["terms"], json!(["acme-web"]));
+        let bare: RouterTranscribeRequest =
+            serde_json::from_value(json!({ "audio_base64": "UklGRg==" })).unwrap();
+        assert!(bare.terms.is_empty());
     }
 
     #[test]

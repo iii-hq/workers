@@ -78,8 +78,8 @@ same caller-supplied `request_id`.
 | `router::models::supports` | Check one capability flag for one model. |
 | `router::embed` | Batch text embeddings through the first embed-capable provider in the registry, then embed-only workers (`{model?, provider?, input[], local_only?}` → `{provider, model, embeddings[][]}`); providers without an embed surface are skipped. `local_only` keeps the call on this machine (see [Where a provider runs](#where-a-provider-runs)). |
 | `router::embed::providers` | The providers with a live embed surface, each with its `locality`, and `automatic`, the one a `router::embed` that names none reaches now (`{local_only?}` → `{providers[], automatic?, waiting[]}`). Calls no provider. |
-| `router::transcribe` | Speech to text: `{model?, provider?, audio_base64, mime?, language?, prompt?}` → `{provider, model, text, segments[]?, language?, duration_secs?}`. The provider comes from the named `provider`, else from the catalog owner of the `stt` model, else the first provider that declared one. |
-| `router::transcribe_live` | Speech to text while it is said: `{model?, provider?, audio, sample_rate?, partials, language?}`, where `audio` is a stream to read and `partials` a stream to write → once `audio` ends, the same reply as `router::transcribe`. See [Speech while it is said](#speech-while-it-is-said). |
+| `router::transcribe` | Speech to text: `{model?, provider?, audio_base64, mime?, language?, prompt?, terms?}` → `{provider, model, text, segments[]?, language?, duration_secs?}`. The provider comes from the named `provider`, else from the catalog owner of the `stt` model, else the first provider that declared one. |
+| `router::transcribe_live` | Speech to text while it is said: `{model?, provider?, audio, sample_rate?, partials, language?, terms?}`, where `audio` is a stream to read and `partials` a stream to write → once `audio` ends, the same reply as `router::transcribe`. See [Speech while it is said](#speech-while-it-is-said). |
 | `router::talk` | Somebody talks with a model that hears and speaks at once: `{provider, model?, voice?, instructions, history[{role, text}]?, sample_rate?, input, output}`, where `input` is a stream to read and `output` a stream to write → when it ends, `{provider, model, seconds, reason, confirmed}`. `provider` has no default. See [Talking](#talking). |
 | `router::talk::options` | The providers `router::talk` can use, and whether each can start now: `{provider?, model?}` → `{providers[{provider, name, state: ready\|no_key\|key_refused\|no_model\|unknown, detail?, key_name?, model, models[{id, name, usd_per_minute?}], voice, voices[{id, name, language, gender?}]}]}`. Costs nothing. |
 | `router::speak` | Text to speech: `{model?, provider?, text, voice?, format?, language?, speed?, words?, settings?}` → `{provider, model, audio_base64, mime, voice?, duration_secs?, words[{text, start, end}]?, characters_billed?}`. Same resolution over `tts` models. `duration_secs` is the provider's figure, else measured by the router from the audio; `words: true` asks for word timings (see [Speech providers](#speech-providers)). |
@@ -675,8 +675,8 @@ of a modality. A picker then offers two words instead of two ids.
 
 | Function | Request | Response |
 |---|---|---|
-| `provider::<id>::transcribe` | `{model?, audio_base64, mime, language?, prompt?}` | `{model, text, segments[{text, start_secs?, end_secs?}]?, language?, duration_secs?}` |
-| `provider::<id>::transcribe_live` | `{model?, audio, sample_rate, partials, language?}` | the same as `transcribe` |
+| `provider::<id>::transcribe` | `{model?, audio_base64, mime, language?, prompt?, terms?}` | `{model, text, segments[{text, start_secs?, end_secs?}]?, language?, duration_secs?}` |
+| `provider::<id>::transcribe_live` | `{model?, audio, sample_rate, partials, language?, terms?}` | the same as `transcribe` |
 | `provider::<id>::talk` | `{model?, voice?, instructions, history, sample_rate?, input, output}` | `{model, seconds, reason, confirmed}` |
 | `provider::<id>::talk_options` | `{model?}` | what `router::talk::options` says of one provider |
 | `provider::<id>::speak` | `{model?, text, voice?, format, language?, speed?, words?, voice_settings?}` | `{model, audio_base64, mime, voice?, duration_secs?, words[{text, start, end}]?, characters_billed?}` |
@@ -688,6 +688,13 @@ default. `format` is what the caller asked for (`mp3`, `wav`, `pcm16`,
 `opus`); answer with the container you produced and say so in `mime`.
 Credentials resolve through `router::provider::resolve` exactly as for
 chat providers.
+
+`terms` are names and terms the speaker may say, the most important first, for
+a service that can listen for words. They arrive only when the caller sent some.
+Send what the service takes (`provider_scaffold::terms` cuts them to its
+limits), and leave the rest out without an error. A service that only reads a
+text as context gets nothing from `terms`: it may write words of it that nobody
+said.
 
 `duration_secs` is optional for a provider. The router uses a positive
 numeric duration when supplied. Otherwise it preserves the audio and

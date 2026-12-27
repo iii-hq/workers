@@ -11,6 +11,8 @@ Sarvam model family:
   (`saaras:v3` default, `saaras:v4`, `saarika:v2.5`) behind
   `router::transcribe`: 22 Indian languages and English, detected when no
   hint is given, word timings folded into sentence segments.
+  `terms` (up to 50 names and terms) go to `saaras:v4` as its `keyterms`;
+  `saaras:v3` takes none and gets none.
 - **Text to speech**: `provider::sarvam::speak` runs Bulbul (`bulbul:v3`
   default, `bulbul:v2`) behind `router::speak`: 11 languages, 35+ speakers,
   mp3, wav, pcm16 or opus back.

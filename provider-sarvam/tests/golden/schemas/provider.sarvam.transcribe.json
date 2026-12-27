@@ -39,6 +39,14 @@
           "string",
           "null"
         ]
+      },
+      "terms": {
+        "default": [],
+        "description": "Names and terms the recogniser listens for: `saaras:v4` takes them, at most 50 of at most 64 characters. Another model gets none.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       }
     },
     "required": [
