@@ -717,8 +717,13 @@ describe('ChatContextPanel', () => {
     it('shows counts and failing checks, and offers the actions', async () => {
       const view = await open()
       const row = view.querySelector('section[aria-label="Pull requests"]')
-      expect(row?.textContent).toContain('+447')
-      expect(row?.textContent).toContain('−50')
+      // One piece, so that a narrow line leaves out both or none.
+      expect(
+        [...(row?.querySelectorAll('span') ?? [])].some(
+          (el) =>
+            el.textContent === '+447−50' && el.classList.contains('shrink-0'),
+        ),
+      ).toBe(true)
       expect(row?.textContent).toContain('1 failing')
       expect(
         [...document.querySelectorAll('[role^="menuitem"]')].map(
