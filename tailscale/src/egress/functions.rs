@@ -374,10 +374,15 @@ pub async fn verify(egress: &Egress, input: RouteInput) -> Result<VerifyOutput, 
     let verdict = exit_address::judge(seen, &expected, &state.exit_node.name);
     // An exit node that shares this machine's public address passes every check above while
     // proving nothing: the same page fetched without the route, over the same IP family, says so.
-    let (direct_address, direct_note) = match direct_address(&settings.egress.check_url, seen).await
-    {
-        Ok(address) => (Some(address), None),
-        Err(note) => (None, Some(note)),
+    // One deadline for all of it: looking up the page's name can hang as well as the fetch.
+    let direct = direct_address(&settings.egress.check_url, seen);
+    let (direct_address, direct_note) = match tokio::time::timeout(CHECK_TIMEOUT, direct).await {
+        Ok(Ok(address)) => (Some(address), None),
+        Ok(Err(note)) => (None, Some(note)),
+        Err(_) => (
+            None,
+            Some("the check page did not answer this machine in time".to_string()),
+        ),
     };
     // Last, after all that takes a while: the page may have been fetched through one exit node
     // and the endpoints read of another, or the route be down by now.
