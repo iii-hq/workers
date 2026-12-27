@@ -501,8 +501,9 @@ export function ConsoleSettingsTab({
               id={GENERAL_ANCHOR.sessionDescriptions}
               label={gt`Session descriptions`}
               description={
-                descriptionsError ??
-                gt`A one-line summary on each chat. Ones you edit stay yours.`
+                descriptionsError !== null
+                  ? gt`Not saved: ${{ reason: descriptionsError }}`
+                  : gt`A one-line summary on each chat. Ones you edit stay yours.`
               }
               control={
                 <span className="flex items-center gap-3 text-sm text-ink">
@@ -521,7 +522,7 @@ export function ConsoleSettingsTab({
                         .setAgentWrites(checked === true)
                         .catch((err: unknown) =>
                           setDescriptionsError(
-                            gt`Not saved: ${{ reason: err instanceof Error ? err.message : String(err) }}`,
+                            err instanceof Error ? err.message : String(err),
                           ),
                         )
                     }}

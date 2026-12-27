@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { openGeneralSettingsRow } from './reveal-general-row'
+import { GENERAL_LOADING, openGeneralSettingsRow } from './reveal-general-row'
 
 describe('openGeneralSettingsRow', () => {
   afterEach(() => {
@@ -51,6 +51,18 @@ describe('openGeneralSettingsRow', () => {
     openGeneralSettingsRow(['late-row'])
     vi.advanceTimersByTime(10_000)
     expect(appear('late-row')).not.toHaveBeenCalled()
+
+    // The time runs only once the settings are there.
+    const loading = document.createElement('div')
+    loading.id = GENERAL_LOADING
+    document.body.append(loading)
+    openGeneralSettingsRow(['patient-row'])
+    vi.advanceTimersByTime(10_000)
+    loading.remove()
+    expect(appear('patient-row')).toHaveBeenCalled()
+    openGeneralSettingsRow(['never-row'])
+    vi.advanceTimersByTime(10_000)
+    expect(appear('never-row')).not.toHaveBeenCalled()
     vi.useRealTimers()
   })
 })

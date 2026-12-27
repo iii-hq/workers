@@ -212,6 +212,28 @@ describe('Settings › Language', () => {
     expect(host?.textContent).toBe(english)
   })
 
+  it('changes an error that stands there, too', async () => {
+    serveLanguageFiles()
+    await act(() => startLanguage())
+    const row = () =>
+      document.getElementById(GENERAL_ANCHOR.sessionDescriptions)
+    await act(async () => {
+      document
+        .getElementById(`${GENERAL_ANCHOR.sessionDescriptions}-switch`)
+        ?.click()
+    })
+    await vi.waitFor(() => expect(row()?.textContent).toContain('Not saved: '))
+    await act(async () => {
+      saveLanguagePreference('de')
+      await vi.waitFor(() =>
+        expect(host?.querySelector('[lang="de"]')).toBeTruthy(),
+      )
+    })
+    expect(row()?.textContent).toContain('Nicht gespeichert: ')
+    expect(row()?.textContent).not.toContain('Not saved')
+    await act(async () => saveLanguagePreference('en'))
+  })
+
   it('says so when the language could not be loaded', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     vi.stubGlobal('fetch', async () => new Response('', { status: 404 }))

@@ -1,5 +1,6 @@
 import { type ComponentProps, lazy, Suspense } from 'react'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { GENERAL_LOADING } from '../lib/reveal-general-row'
 import type { ConsoleSettingsTab } from './ConsoleSettingsTab'
 import { EditorEmptyState } from './WorkersTab/EmptyState'
 
@@ -42,6 +43,7 @@ export function GeneralTab(props: Props) {
       fallback={
         <div
           role="status"
+          id={GENERAL_LOADING}
           // eslint-disable-next-line console/no-untranslated-copy -- said before the translations are here
           aria-label="Loading the General settings"
           className="flex w-full max-w-190 flex-col gap-4 px-5 pt-6 @3xl:px-14"
