@@ -26,7 +26,7 @@ describe('findProsePaths', () => {
   })
 
   it('ends a path where the next one begins', () => {
-    for (const between of [',', ', ', ';', '、'])
+    for (const between of [',', ', ', ';', '、', '→', ' — ', '—'])
       expect(found(`/w/a.ts${between}/w/b.ts:3`)).toEqual([
         ['/w/b.ts:3', 'b.ts:3'],
       ])

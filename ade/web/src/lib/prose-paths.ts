@@ -2,9 +2,9 @@ import { type FileMentionRef, formatLineRange } from './file-mention-token'
 import { fileShaped, parseMarkdownFileLink } from './markdown-file-link'
 
 /** What may stand in front of a path: a space, a bracket, a quote, a dash. */
-const BEFORE = String.raw`(?<![^\s([{<"'“„‘‚«‹—–→,;|（「、，；：])`
+const MAY_PRECEDE = String.raw`\s([{<"'“„‘‚«‹—–→,;|（「、，；：`
 /** One name in a path. The limits keep the search short in any text. */
-const NAME = String.raw`[^\s/:"'\x60<>|*?\\,;、，；（）]{1,255}`
+const NAME = String.raw`[^\s/:"'\x60<>|*?\\,;、，；（）→—]{1,255}`
 
 /**
  * An absolute path with a line, as reviews and compilers write it:
@@ -12,9 +12,16 @@ const NAME = String.raw`[^\s/:"'\x60<>|*?\\,;、，；（）]{1,255}`
  * number that goes on (`:12.5`, `:12/x`) is no line.
  */
 const PATH_RE = new RegExp(
-  String.raw`${BEFORE}/(?:${NAME}/){1,64}${NAME}:\d+(?:[-–]\d+|:\d+)?(?![\w/]|[-–.:]\w)`,
+  String.raw`(?<![^${MAY_PRECEDE}])/(?:${NAME}/){1,64}${NAME}:\d+(?:[-–]\d+|:\d+)?(?![\w/]|[-–.:]\w)`,
   'gu',
 )
+
+const OPEN_END_RE = new RegExp(`(?:^|[${MAY_PRECEDE}])$`, 'u')
+
+/** Whether a path may begin right after this text. */
+export function pathMayFollow(text: string): boolean {
+  return OPEN_END_RE.test(text)
+}
 
 export interface ProsePath {
   index: number

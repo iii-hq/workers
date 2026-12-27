@@ -55,7 +55,11 @@ import {
 } from '@/lib/markdown-file-link'
 import { findMentions } from '@/lib/mentions/token'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
-import { findProsePaths, shortPathLabel } from '@/lib/prose-paths'
+import {
+  findProsePaths,
+  pathMayFollow,
+  shortPathLabel,
+} from '@/lib/prose-paths'
 import { remotePictureHost } from '@/lib/remote-picture'
 import { SKILL_PREFIX, SKILL_TOKEN_SOURCE } from '@/lib/slash-commands'
 import {
@@ -92,12 +96,30 @@ const MENTION_RE = new RegExp(
  interactive mentions inside links. */
 /** Transform prose mentions into pills while leaving literal code and link labels intact. */
 function rehypeFnMention({ writing = false } = {}) {
-  return (tree: Root, file: { value?: unknown }) =>
-    walk(tree, writing && typeof file.value === 'string' ? file.value : '')
+  return (tree: Root, file: { value?: unknown }) => {
+    const source = typeof file.value === 'string' ? file.value : ''
+    walk(tree, true, writing ? source.length : -1)
+  }
 }
 
-/** Rewrite mention text without creating nested interactive elements or modifying code blocks. */
-function walk(node: Root | Element, unfinished: string): void {
+/**
+ * Whether a path may begin where this node does. Markdown cuts
+ * `src/__tests__/a/b.ts:3` or `src/<name>/a/b.ts:3` into pieces, and the last
+ * one only looks like a whole path. `first` is the answer for the start of the
+ * parent.
+ */
+function pathMayBegin(before: RootContent | undefined, first: boolean) {
+  if (!before) return first
+  if (before.type === 'text') return pathMayFollow(before.value)
+  if (before.type === 'element') return before.tagName === 'br'
+  return 'value' in before && /^<br\s*\/?>$/i.test(String(before.value))
+}
+
+/**
+ * Rewrite mention text without creating nested interactive elements or
+ * modifying code blocks. `end` is where a text still being written ends.
+ */
+function walk(node: Root | Element, first: boolean, end: number): void {
   if (
     node.type === 'element' &&
     (node.tagName === 'code' || node.tagName === 'pre' || node.tagName === 'a')
@@ -107,21 +129,18 @@ function walk(node: Root | Element, unfinished: string): void {
   const children = node.children as RootContent[]
   for (let i = 0; i < children.length; i++) {
     const child = children[i]
-    const before = children[i - 1]
+    const begins = pathMayBegin(children[i - 1], first)
     if (child.type === 'text') {
-      const parts = splitMention(
-        child.value,
-        // Right after bold text, code or a link this is no beginning: the
-        // `__tests__` in `src/__tests__/unit/a.ts:3` cuts the path in two.
-        !(before?.type === 'element' && before.tagName !== 'br'),
-        unfinished,
-      )
+      const last = child.position?.end.offset === end
+      const parts = splitMention(child.value, begins, last)
       if (parts.length > 0) {
         children.splice(i, 1, ...parts)
         i += parts.length - 1
       }
     } else if (child.type === 'element') {
-      walk(child, unfinished)
+      // A pair of `~` around text is often two home folders: `~/a and ~/b`.
+      const inline = child.tagName === 'em' || child.tagName === 'strong'
+      walk(child, child.tagName !== 'del' && (!inline || begins), end)
     }
   }
 }
@@ -213,11 +232,12 @@ function workerMentionSpans(value: string): MentionSpan[] {
 function prosePathSpans(
   value: string,
   begins: boolean,
-  unfinished: string,
+  unfinished: boolean,
 ): MentionSpan[] {
+  // The end of a text still being written may be half a line number.
+  const end = unfinished ? value.replace(/[-–:]$/, '').length : Infinity
   const found = findProsePaths(value).filter(
-    // The end of a text still being written may be half a line number.
-    ({ index, text }) => (begins || index > 0) && !unfinished.endsWith(text),
+    ({ index, text }) => (begins || index > 0) && index + text.length < end,
   )
   return found.map(({ index, text }) => ({
     index,
@@ -234,7 +254,7 @@ function prosePathSpans(
 function splitMention(
   value: string,
   begins: boolean,
-  unfinished: string,
+  unfinished: boolean,
 ): Array<Text | Element> {
   const spans = [
     ...builtinMentionSpans(value),

@@ -501,13 +501,24 @@ describe('chat file navigation', () => {
       'src/__tests__/unit/a.test.ts:12',
       '/w/pkg/__pycache__/sub/x.py:3',
       '`src`/lib/foo/a.ts:3',
+      'packages/<name>/src/a.ts:3',
+      'src<!-- x -->/unit/a.ts:3',
+      '(~/w/a.ts:3) and (~/w/b.ts:4)',
+      'src/**/unit/a.ts:3 and lib/**/unit/b.ts:4',
     ])
       expect(await links(text)).toEqual([])
     expect(await links('**Why:** /w/a.ts:3')).toHaveLength(1)
     expect(await links('one  \n/w/a.ts:3')).toHaveLength(1)
+    expect(await links('**/w/a.ts:3** and (*/w/b.ts:4*)')).toHaveLength(2)
+    expect(await links('| a |\n| - |\n| x<br>/w/a.ts:3 |')).toHaveLength(1)
     // While it is written, the last number may be half of one.
-    expect(await links('See /w/a.ts:3 and /w/b.ts:12-1', true)).toEqual([
-      expect.stringContaining('/w/a.ts:3 '),
-    ])
+    for (const end of ['12', '12-', '12-1']) {
+      const text = `See /w/a.ts:3, /w/a\\_b.ts:3 and /w/a.ts:${end}`
+      expect(await links(text, true)).toEqual([
+        expect.stringContaining('/w/a.ts:3 '),
+        expect.stringContaining('/w/a_b.ts:3 '),
+      ])
+    }
+    expect(await links('See /w/a.ts:12-15')).toHaveLength(1)
   })
 })
