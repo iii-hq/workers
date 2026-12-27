@@ -165,7 +165,8 @@ test("a project's own switches come first, and only what changed is sent", async
   await picture(page, info, 'project')
   const files = item(page, 'servers:files')
   await files.scrollIntoViewIfNeeded()
-  await expect(files.getByRole('combobox')).toHaveText('Off in all of iii')
+  // Beside it stands the arrow, which only the eye gets.
+  await expect(files.getByRole('combobox')).toContainText('Off in all of iii')
   await expect(files.getByRole('combobox')).toBeDisabled()
   await picture(page, info, 'project-off-in-iii')
   await page.getByRole('button', { name: 'Save' }).click()
