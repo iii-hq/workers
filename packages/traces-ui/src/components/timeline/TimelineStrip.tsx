@@ -114,6 +114,9 @@ const PRUNE_SLACK_MS = 15_000
 /** cadence of the prune re-evaluation while any bar is live: each tick
  *  re-lays out the whole strip, and the prune keeps `PRUNE_SLACK_MS` */
 const LIVENESS_TICK_MS = 5_000
+/** Frames without movement before the loop sleeps: more than one, for browsers
+ *  whose clock only moves in coarse steps. */
+const STILL_FRAMES = 30
 
 /* ------------------------------------------------------------------ */
 /* hierarchical layout (TraceTimeline's model on the live span feed)    */
@@ -798,11 +801,12 @@ function Timeline({
    * Runs per animation frame; React state is only touched on long jumps
    * (re-base) — never on the steady path. Growth is WIDTH-only: the
    * hierarchy owns the left edge, the right edge rides `viewNow`.
+   * Returns whether the clock moved: parked, there is nothing to animate.
    */
-  const applyMotion = useCallback(() => {
+  const applyMotion = useCallback((): boolean => {
     const m = motionRef.current
     const track = trackRef.current
-    if (!track || m.width <= 0) return
+    if (!track || m.width <= 0) return false
 
     const wallNow = Date.now()
     const clock = clockRef.current
@@ -811,6 +815,7 @@ function Timeline({
         ? 16
         : Math.min(1_000, Math.max(0, wallNow - clock.lastWall))
     clock.lastWall = wallNow
+    const before = clock.viewNow
 
     // Hovering a bar holds the view still, so the bar (and its card) stay
     // under the pointer while it is read; leaving catches up in one glide.
@@ -847,6 +852,7 @@ function Timeline({
     for (const { el, left } of liveBarsRef.current.values()) {
       el.style.width = `${Math.max(nowEdge - left, MIN_BAR_WIDTH)}px`
     }
+    return viewNow !== before
   }, [lastActivity])
 
   // Measure the viewport (px-per-ms scale) before first paint.
@@ -864,9 +870,14 @@ function Timeline({
   }, [])
 
   // Re-position after every commit so newly mounted bars never flash at x=0.
-  useLayoutEffect(applyMotion)
+  const wakeRef = useRef<(() => void) | null>(null)
+  useLayoutEffect(() => {
+    if (applyMotion()) wakeRef.current?.()
+  })
 
-  // The continuous loop. Falls back to a 2Hz step under reduced motion.
+  // The loop runs while the view moves and sleeps while it is parked. New
+  // spans (the commit above) and the structural tick below wake it. Falls back
+  // to a 2Hz step under reduced motion.
   useEffect(() => {
     const reduced = window.matchMedia(
       '(prefers-reduced-motion: reduce)',
@@ -875,11 +886,28 @@ function Timeline({
       const interval = setInterval(applyMotion, 500)
       return () => clearInterval(interval)
     }
-    let raf = requestAnimationFrame(function loop() {
-      applyMotion()
-      raf = requestAnimationFrame(loop)
-    })
-    return () => cancelAnimationFrame(raf)
+    let raf = 0
+    let still = 0
+    const loop = () => {
+      still = applyMotion() ? 0 : still + 1
+      if (still < STILL_FRAMES) {
+        raf = requestAnimationFrame(loop)
+        return
+      }
+      raf = 0
+      // The time asleep is not a step to catch up in one frame.
+      clockRef.current.lastWall = 0
+    }
+    const wake = () => {
+      still = 0
+      if (raf === 0) raf = requestAnimationFrame(loop)
+    }
+    wake()
+    wakeRef.current = wake
+    return () => {
+      wakeRef.current = null
+      cancelAnimationFrame(raf)
+    }
   }, [applyMotion])
 
   // Coarse structural tick: prune, extend ticks, refresh live widths. Reads
@@ -887,10 +915,11 @@ function Timeline({
   // (identical state values bail out of re-rendering).
   useEffect(() => {
     const interval = setInterval(() => {
+      if (applyMotion()) wakeRef.current?.()
       setStructureNow(Math.round(clockRef.current.viewNow))
     }, 250)
     return () => clearInterval(interval)
-  }, [])
+  }, [applyMotion])
 
   const registerLiveBar = useCallback(
     (id: string, left: number, el: HTMLElement | null) => {
