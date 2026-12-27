@@ -1,5 +1,6 @@
 import {
   ChevronRight,
+  CircleAlert,
   Cloud,
   type LucideIcon,
   Server,
@@ -19,6 +20,7 @@ import {
   FormDialogTitle,
 } from '@/components/ui/FormDialog'
 import { Pressable } from '@/components/ui/Pressable'
+import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useMounted } from '@/hooks/use-mounted'
 import { editedElsewhere, engineAt, savedToken } from '@/lib/edit-engine'
 import { bootEngineId } from '@/lib/engine-storage'
@@ -483,55 +485,57 @@ export function AddEngineDialog({
               </>
             )}
             {source === 'address' && alerting ? (
-              <div
-                ref={alertRef}
-                role="alert"
-                data-add-engine-error
-                className="flex scroll-mb-5 flex-col items-start gap-2.5 rounded-lg border border-border bg-muted/50 p-3 text-sm"
-              >
-                <p className="text-ink text-pretty wrap-anywhere">
-                  {error ??
+              <div ref={alertRef} className="scroll-mb-5">
+                <StatusPanel
+                  role="alert"
+                  data-add-engine-error
+                  variant={!error && phase.kind === 'known' ? 'info' : 'alert'}
+                  icon={<CircleAlert size={18} />}
+                  headline={
+                    error ??
                     (phase.kind === 'failed'
                       ? phase.message
                       : phase.kind === 'known'
                         ? knownText(phase.engine, phase.token)
-                        : null)}
-                </p>
-                {error ? null : phase.kind === 'failed' ? (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => void add({ check: false, visit: false })}
-                  >
-                    Add anyway
-                  </Button>
-                ) : phase.kind === 'known' ? (
-                  <div className="flex flex-wrap gap-2">
-                    {phase.token && takesToken(phase.engine) ? (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        onClick={() =>
-                          void takeToken(phase.engine, phase.token ?? '')
-                        }
-                      >
-                        Use this token
-                      </Button>
-                    ) : null}
-                    {phase.engine.id === bootEngineId() ? null : (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => openKnown(phase.engine)}
-                      >
-                        {phase.engine.off ? 'Switch on and open' : 'Open'}
-                      </Button>
-                    )}
-                  </div>
-                ) : null}
+                        : null)
+                  }
+                >
+                  {error ? null : phase.kind === 'failed' ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => void add({ check: false, visit: false })}
+                    >
+                      Add anyway
+                    </Button>
+                  ) : phase.kind === 'known' ? (
+                    <div className="flex flex-wrap gap-2">
+                      {phase.token && takesToken(phase.engine) ? (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={() =>
+                            void takeToken(phase.engine, phase.token ?? '')
+                          }
+                        >
+                          Use this token
+                        </Button>
+                      ) : null}
+                      {phase.engine.id === bootEngineId() ? null : (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => openKnown(phase.engine)}
+                        >
+                          {phase.engine.off ? 'Switch on and open' : 'Open'}
+                        </Button>
+                      )}
+                    </div>
+                  ) : null}
+                </StatusPanel>
               </div>
             ) : null}
           </div>
