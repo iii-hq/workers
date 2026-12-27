@@ -16,6 +16,7 @@ test.each([
   ['edit', { path: 'c.ts' }, 'edit', 'Edit c.ts'],
   ['delete', { path: 'd.ts' }, 'delete', 'Delete d.ts'],
   ['grep', { pattern: 'a.*b' }, 'search', 'Search a.*b'],
+  ['grep', { path: 'src', pattern: 'a.*b' }, 'search', 'Search a.*b'],
   ['mcp', { toolName: 'find', providerIdentifier: 'docs', args: {} }, 'other', 'find (docs)'],
   ['task', { description: 'Look around', prompt: 'Do' }, 'think', 'Sub-agent Look around'],
   ['shell', {}, 'execute', 'Command'],

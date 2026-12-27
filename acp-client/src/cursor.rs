@@ -20,6 +20,8 @@ pub static GROK_BUILD: Own = Own {
     notes: &[
         "Cursor's terms apply to this library (https://cursor.com/terms-of-service). iii doesn't ship it: npm brings it from Cursor's own release.",
         "It runs on your Cursor account. Cursor bills it to your plan there, separately from an xAI or Grok subscription. Your messages and the code it reads go to Cursor.",
-        "It can't ask before each step yet, so it runs only in chats on Full. Each chat that is open with it takes about 250 MB of memory, until it was quiet for a while.",
+        "It can't ask before each step yet, so it runs only in chats on Full, or where iii's settings for agents allow every request.",
+        "It goes by your Cursor settings and the project's: the hooks and MCP servers in them run too.",
+        "Each chat that is open with it takes about 110 to 250 MB of memory, until it was quiet for a while.",
     ],
 };

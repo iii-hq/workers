@@ -137,18 +137,18 @@ With each version the worker keeps who said yes to its page (`agreed`) and to it
 
 The agent runs with the `node` on the agent PATH, which isn't part of what iii installs or looks at.
 
+- **Updates never come by themselves.** `acp-client::registry::installed` says of each agent whether its files were `changed`, and names another version the list has, and installing it goes through the same page. An open conversation takes the new version with its next message, and goes on in its agent session where the agent can open it again. `acp-client::registry::back {id, fingerprint}` returns to the version before in the same way. Files that were changed are nothing to go back to: after an update or a repair the version before them stays the one. While the files of the version in use can't be read at all, nobody can tell whether they are good: an update that would leave one of two versions behind waits then, and says so.
+- **Before each start** the files in the agent's folder are compared with what was installed. Their content is read again when the disk says that something about one of them changed. An agent whose files are damaged or changed doesn't start and says so. That includes one that updated itself: install it again.
+- **`acp-client::registry::remove {id}`** stops the agent, and an install of it that runs, and removes its files. Its own settings and its sign-in stay, and so do its conversations.
+- An entry of your own under the key `reg-<id>` wins over the installed agent.
+
 **An agent of iii's own** is for a maker who has a library for Node instead of a program. It is listed with the others and installed the same way: its page names the library, its one version and all packages that come along, and after the yes npm brings exactly those. What differs:
 
 - iii doesn't ship the library. The program that loads it is iii's own, comes with the worker and is written to `data/acp-agents/.adapters` before each start. It gets the library's folder in a variable, and in another one a folder for its chats, `data/acp-agents/.kept/<id>`, which stays when the library is updated or removed.
 - It has no way to ask before a step yet, so it runs only in a chat on Full, or with `"auto_allow": true`. In any other chat the message fails, says so and starts nothing.
 - The page's `command` is empty, and a note says what starts. Nobody is asked about a signature: there is no program that could have one.
 - The page asks `node` for its version, and has a `refusal` when that is older than the library needs or there is none.
-- It needs no list from the registry, and wins over an agent there with the same id. A new version of the library comes with a new version of iii.
-
-- **Updates never come by themselves.** `acp-client::registry::installed` says of each agent whether its files were `changed`, and names another version the list has, and installing it goes through the same page. An open conversation takes the new version with its next message, and goes on in its agent session where the agent can open it again. `acp-client::registry::back {id, fingerprint}` returns to the version before in the same way. Files that were changed are nothing to go back to: after an update or a repair the version before them stays the one. While the files of the version in use can't be read at all, nobody can tell whether they are good: an update that would leave one of two versions behind waits then, and says so.
-- **Before each start** the files in the agent's folder are compared with what was installed. Their content is read again when the disk says that something about one of them changed. An agent whose files are damaged or changed doesn't start and says so. That includes one that updated itself: install it again.
-- **`acp-client::registry::remove {id}`** stops the agent, and an install of it that runs, and removes its files. Its own settings and its sign-in stay, and so do its conversations.
-- An entry of your own under the key `reg-<id>` wins over the installed agent.
+- It needs no list from the registry, and wins over an agent there with the same id. A new version of the library comes with a new version of iii: the one installed before doesn't start any more then, says so, and is installed again through its page. Nor can you go back to it.
 
 ## Built-in agents
 
@@ -288,7 +288,7 @@ fx 0.0.13 and Kiro follow the chat's mode by the same rules. fx is told by its p
 - **How.** Before the worker starts OpenCode for the chat, it lists OpenCode's agents with their rules in the chat's folder (`opencode agent list`, or `opencode debug agents` for version 2), and gives it the changed ones in `OPENCODE_CONFIG_CONTENT`, for this process alone. Nothing is written to your settings. Then it lists them once more: OpenCode starts only when it shows ours as the last word.
 - **"Always".** A card of OpenCode 1 in such a chat offers only a yes for once: a yes for good would win over what Plan and your own rules refuse. In OpenCode 2 a refusal always wins, so its cards have both; it keeps a yes for good for the project, also one you gave in the terminal.
 - **When it can't,** the message fails and says why: OpenCode listed nothing within 30 s, settings that come after ours, such as your organisation's or a plugin's, allow more, its version is older than 1.15, or it has more agents and skills than one variable can hold (120 KiB, 30,000 characters on Windows). On Full the chat runs without asking.
-- A change of the chat's mode between Full and the others starts OpenCode anew with the next message, in the same conversation. A mode picked in its list doesn't change this.
+- A change of the chat's mode between Full and the others starts OpenCode anew with the next message, in the same conversation. When it changes to one that asks while OpenCode is just starting for a message, that message fails and says so. A mode picked in its list doesn't change this.
 - An `auto_allow` written out, or an `OPENCODE_CONFIG_CONTENT` in the entry's `env`, leaves OpenCode's rules alone. Without approval-gate it keeps its own rules, as above.
 - **What never asks.** In OpenCode 1, a tool you or a plugin add to OpenCode itself (`.opencode/tool/`) asks only if it was written to ask, and its shell tool asks about the commands it finds: `> file` alone, which empties a file, is none.
 - OpenCode is told by its program, `opencode`: behind a wrapper of another name it keeps its own rules.
@@ -539,7 +539,7 @@ Wherever a permission request would show as a card, the worker starts pi with an
 
 - **How.** pi-acp takes no arguments for pi, so the worker gives it a small program to start in pi's place (`PI_ACP_PI_COMMAND`), which starts pi with `--extension`. Both files are in a temporary folder and go with the process. Nothing is written to pi's own settings, and pi in a terminal is left alone. A `PI_ACP_PI_COMMAND` of yours in the entry's `env` is what that program starts.
 - **When it doesn't load,** the message fails and says so, and pi gets nothing to do: it would ask nobody.
-- A change of the chat's mode between Full and the others starts pi anew with the next message, in the same conversation.
+- A change of the chat's mode between Full and the others starts pi anew with the next message, in the same conversation. When it changes to one that asks while pi is just starting for a message, that message fails and says so.
 - **If you saved `~/.pi/agent/extensions/iii-approval.ts`** from an earlier version of this page, delete it: with both, each call asks twice.
 
 **The card.** Its header is "Permission". Its question names the tool, then the input's `command` when it has one, else its `path`, else the whole input as JSON, for example "Allow bash? npm test". Its options are Allow and Deny. Allow runs the call. Deny, dismissing the card, or stopping the turn blocks the call, and pi tells the model the person did not allow it. Calls to pi's own `read`, `grep`, `find`, `ls` and `tool_search` run with no card; a tool that an extension brings under one of these names asks. To check it, send "Run `echo gate-check` with bash." in a pi chat: a card should open.

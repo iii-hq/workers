@@ -13,7 +13,7 @@ The SDK is not part of it and in no `package.json` here: it is loaded from a fol
 | The key, once, after `initialize` | `authenticate` with `methodId: "api-key"` and `_meta: {"api-key": {"apiKey": "…"}}` |
 | That the chat is on Full | `_meta: {"iii": {"mode": "full"}}` in `session/new` and `session/resume` |
 
-It never reads a key from anywhere else, and takes the key out of everything it prints.
+It never reads a key from anywhere else, and takes the key out of each line it prints. A key that Cursor's agent itself says in pieces, over two updates, it wouldn't notice.
 
 ## What it answers
 

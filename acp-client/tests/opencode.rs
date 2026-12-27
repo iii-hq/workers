@@ -217,6 +217,29 @@ async fn a_change_of_the_chats_mode_starts_opencode_anew() {
 
 /// The version known is that of its last start.
 #[tokio::test]
+async fn a_chat_put_on_manual_while_opencode_starts_sends_it_nothing() {
+    let (_dir, s) = opencode(opencode_1(), json!({}), "full").await;
+    // Full when the turn begins, and Manual from then on.
+    let asked = std::sync::atomic::AtomicBool::new(false);
+    s.host.answer_with(GATE, move |_| {
+        let mode = match asked.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            false => "full",
+            true => "manual",
+        };
+        Ok(json!({"settings": {"mode": mode}, "source": "stored"}))
+    });
+    let end = run(&s, "t1").await;
+    assert_eq!(end["status"], "failed");
+    let why = end["reason"].to_string();
+    assert!(why.contains("changed while OpenCode was starting"), "{end}");
+    assert!(!s.methods().contains(&"session/prompt".to_string()));
+    // The next one finds an OpenCode that asks.
+    assert_eq!(run(&s, "t2").await["status"], "completed");
+    let started = started_with(&s);
+    assert!(matches!(started[..], [None, Some(_)]), "{started:?}");
+}
+
+#[tokio::test]
 async fn an_opencode_that_is_another_version_by_now_is_asked_the_other_way() {
     let mut script = opencode_1();
     script["answers"]["initialize"]["result"]["agentInfo"]["version"] = json!("2.6.7");

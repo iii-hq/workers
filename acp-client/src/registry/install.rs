@@ -535,6 +535,7 @@ impl Manager {
 
     pub async fn registry_installed(&self) -> Result<InstalledAgents, String> {
         let all = self.installed.all(self.host().as_ref()).await?;
+        let own = self.options.registry.own;
         let mut agents = Vec::new();
         for (id, versions) in all {
             let of = |version: &Option<Version>| version.as_ref().map(InstalledVersion::of);
@@ -545,7 +546,7 @@ impl Manager {
                 changed: matches!(self.damaged(&id, &versions).await, Ok(Some(_))),
                 agent: key(&id),
                 now: of(&versions.now),
-                before: of(&versions.before),
+                before: of(&versions.before.clone().filter(|v| v.can_start(&id, own))),
                 new: of(&versions.new),
                 npm: (listed.as_ref())
                     .map_or_else(|| newest.is_some_and(|v| v.program.npm.is_some()), npm),
@@ -632,6 +633,7 @@ impl Manager {
     /// Back to this version, the one before, which was started once already.
     pub async fn registry_back(self: &Arc<Self>, req: VersionRequest) -> Result<(), String> {
         persons(&req.session_id)?;
+        let own = self.options.registry.own;
         // Both stay when nobody can tell: nothing is lost with that.
         let damaged = self.damaged_now(&req.id).await.unwrap_or_default();
         self.change_installed(&req.id, |versions| {
@@ -641,6 +643,9 @@ impl Manager {
                 .ok_or("There is no version before.")?;
             if before.fingerprint != req.fingerprint {
                 return Err(ANOTHER.into());
+            }
+            if !before.can_start(&req.id, own) {
+                return Err("This version of iii can't start the version before.".into());
             }
             let old = versions.now.replace(before);
             versions.before = old.filter(|old| Some(&old.folder) != damaged.as_ref());

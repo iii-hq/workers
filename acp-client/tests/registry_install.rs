@@ -37,7 +37,13 @@ const PLATFORMS: [&str; 6] = [
 ];
 
 /// It has the id of the list's agent, and wins over it.
-static OWN: &[Own] = &[Own {
+static OWN: &[Own] = &[MADE_UP];
+/// The same one in a later iii.
+static LATER: &[Own] = &[Own {
+    package: ("made-up", "1.1.0"),
+    ..MADE_UP
+}];
+const MADE_UP: Own = Own {
     id: "made-up",
     name: "Made Up of iii",
     description: "",
@@ -50,7 +56,7 @@ static OWN: &[Own] = &[Own {
     at: "III_MADE_UP",
     keeps: "III_MADE_UP_KEEPS",
     notes: &["It has a bill of its own."],
-}];
+};
 
 /// A publisher that has one version of one agent, a program with no archive.
 struct Publisher {
@@ -1188,8 +1194,12 @@ async fn an_agent_of_iii_s_own_loads_the_library_a_person_said_yes_to() {
     assert!(kept.ends_with("/.kept/made-up"), "{kept}");
 
     // What starts is what this worker brought, whatever lies in its place.
-    let adapter = desk.data.path().join(".adapters/made-up.mjs");
-    std::fs::write(&adapter, "// another\n").unwrap();
+    let adapters = std::fs::read_dir(desk.data.path().join(".adapters"));
+    let adapters: Vec<PathBuf> = adapters.unwrap().map(|e| e.unwrap().path()).collect();
+    let [adapter] = &adapters[..] else {
+        panic!("{adapters:?}");
+    };
+    std::fs::write(adapter, "// another\n").unwrap();
     worker.probe("reg-made-up").await.unwrap();
     let ran = std::fs::read_to_string(desk.npm.path().join("ran")).unwrap();
     assert_eq!(ran, "// iii's own program\n");
@@ -1237,6 +1247,43 @@ async fn a_library_nobody_loads_any_more_is_no_agent() {
     // It can still be taken away.
     remove(&worker).await.unwrap();
     assert!(desk.folders().is_empty());
+}
+
+#[tokio::test]
+async fn a_later_iii_starts_only_the_library_it_was_made_for() {
+    let mut desk = Desk::new();
+    desk.is_iii_s_own("v22.13.0");
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    eventually("it is probed", || async { desk.agent.cwds().len() == 2 }).await;
+    worker.probe("reg-made-up").await.unwrap();
+    let started = desk.agent.cwds().len();
+
+    desk.own = LATER;
+    let worker = desk.restart(worker).await;
+    let row = worker.probe("reg-made-up").await.unwrap();
+    let why = row.detail.unwrap();
+    assert!(
+        why.contains("needs made-up@1.1.0 now, and made-up@1.0.0 is installed"),
+        "{why}"
+    );
+    assert!(why.ends_with("Install it again to go on."), "{why}");
+    assert_eq!(desk.agent.cwds().len(), started);
+    let agents = worker.registry_installed().await.unwrap().agents;
+    assert_eq!(agents[0].listed, some("1.1.0"));
+
+    let lock = desk.npm.path().join("lock");
+    let later = std::fs::read_to_string(&lock).unwrap();
+    std::fs::write(&lock, later.replace("1.0.0", "1.1.0")).unwrap();
+    install(&worker).await;
+    at(&worker, Step::Done).await;
+    see(&worker).await;
+    // The one before is there, but no version to go back to.
+    assert_eq!(versions(&worker).await, [some("1.1.0"), None, None]);
+    let row = worker.probe("reg-made-up").await.unwrap();
+    assert_eq!(row.detail, None);
 }
 
 #[tokio::test]
