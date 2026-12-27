@@ -136,6 +136,8 @@ it('brings the files along as new ones, or changes nothing', async () => {
     data: btoa('plan'),
   } as never)
   await press(named('Retry'))
+  // The bytes are read before anything changes, which takes a moment.
+  await act(async () => vi.waitFor(() => expect(onEdit).toHaveBeenCalled()))
   const [{ attachments }] = onEdit.mock.calls[0]
   expect(attachments).toHaveLength(1)
   expect(attachments[0]).toMatchObject({ name: 'plan.txt' })

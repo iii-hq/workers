@@ -12,12 +12,26 @@ async fn agents_stack(goes_back: bool) -> Stack {
         GO_BACK_FN,
     ];
     let known = ids.len() - usize::from(!goes_back);
-    Stack::new().await.with_registry(&ids[..known]).await
+    let stack = Stack::new().await;
+    // A public function, so that the registry counts as read.
+    let public = crate::clients::FunctionDescriptor {
+        namespace: "harness".into(),
+        function_id: "harness::send".into(),
+        description: None,
+        parameters: None,
+    };
+    let ids = ids[..known].iter().map(|id| id.to_string()).collect();
+    crate::discovery::apply_with_internal(&stack.deps.functions, vec![public], Some(ids)).await;
+    stack
 }
 
 /// A chat an agent's worker runs, with one message answered per `text`.
 async fn answered(texts: &[&str]) -> Stack {
-    let stack = agents_stack(true).await;
+    answered_beside(true, texts).await
+}
+
+async fn answered_beside(goes_back: bool, texts: &[&str]) -> Stack {
+    let stack = agents_stack(goes_back).await;
     foreign_session(&stack);
     let described = json!({ "id": "acp-fake", "name": "Fake", "worker": "fake",
         "state": "ready", "capabilities": { "go_back": true } });
@@ -170,9 +184,7 @@ async fn an_agent_that_can_not_forget_or_let_go_keeps_the_chat_whole() {
 // Prevents: an agent that let go of a chat which can't go back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_older_session_manager_is_noticed_before_anything_changes() {
-    let stack = agents_stack(false).await;
-    foreign_session(&stack);
-    say(&stack, "Hello").await;
+    let stack = answered_beside(false, &["Hello"]).await;
     let refused = back_before(&stack, "Hello").await.unwrap_err();
     assert!(refused.to_string().contains("update it"), "{refused}");
     assert!(stack.calls("acp-fake::harness::release").is_empty());

@@ -98,6 +98,7 @@ describe('chat capabilities (spec §0.2)', () => {
       chatSettings: false,
       sideChats: true,
       stopAndHold: false,
+      goBack: false,
       harnessRetry: false,
       tmuxAccounts: false,
       tmuxCredential: false,
