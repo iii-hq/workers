@@ -69,6 +69,8 @@ pub struct ScenarioFixture {
     /// Functions the probe registers before the harness starts, standing in
     /// for workers the stack does not run.
     pub stand_in_functions: Vec<StandInFunction>,
+    /// Harnesses of other workers, each a stand-in with its own connection.
+    pub stand_in_harnesses: Vec<&'static str>,
     /// Calls the runner makes once the harness is ready, before the send.
     pub setup_calls: Vec<SetupCall>,
 }
@@ -111,6 +113,33 @@ pub enum ScenarioIntervention {
     /// Stop the turn while its controlled function holds its response, then
     /// release the target only after the turn is durably cancelled.
     StopHeldCall,
+    /// Take these steps in order; their answers are the control evidence.
+    OtherHarness { steps: Vec<OtherHarnessStep> },
+}
+
+/// One step of a schedule whose agent runs in a stand-in harness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OtherHarnessStep {
+    /// Call `function_id` and keep its answer as `label`.
+    Call {
+        label: String,
+        function_id: String,
+        payload: serde_json::Value,
+    },
+    /// Run the schedule now and wait until `harness` is given the turn.
+    RunReaches {
+        schedule_id: String,
+        harness: String,
+    },
+    /// End the latest turn of `harness` with `reply`, failed when there is a
+    /// `failure`.
+    TurnEnds {
+        harness: String,
+        reply: String,
+        failure: Option<String>,
+    },
+    /// Wait until the schedule's latest run is over and keep it as `label`.
+    RunEnds { label: String, schedule_id: String },
 }
 
 /// The probe action that observes rather than calls: its payload is
@@ -307,6 +336,23 @@ impl ScenarioFixture {
                         self.expected_turn_statuses == ["cancelled"],
                         "stop-held-call must end with one cancelled turn"
                     );
+                }
+                ScenarioIntervention::OtherHarness { steps } => {
+                    let mut labels = std::collections::BTreeSet::from(["turns"]);
+                    for step in steps {
+                        match step {
+                            OtherHarnessStep::Call { label, .. }
+                            | OtherHarnessStep::RunEnds { label, .. } => anyhow::ensure!(
+                                labels.insert(label),
+                                "other-harness label {label:?} is used twice"
+                            ),
+                            OtherHarnessStep::RunReaches { harness, .. }
+                            | OtherHarnessStep::TurnEnds { harness, .. } => anyhow::ensure!(
+                                self.stand_in_harnesses.contains(&harness.as_str()),
+                                "other-harness step names no stand-in: {harness:?}"
+                            ),
+                        }
+                    }
                 }
             }
         }
