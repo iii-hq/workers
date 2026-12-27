@@ -3937,6 +3937,7 @@ export function useConversations(
   const {
     isWritten,
     keepText: keepUnsentText,
+    keepChips: keepUnsentChips,
     takeAway: takeUnsentAway,
     letGo: letUnsentGo,
     beginSend: beginFirstSend,
@@ -5133,7 +5134,7 @@ export function useConversations(
       // Hydration only put bytes behind chips the server already lists.
       if (change.reason === 'hydrate') return
       // A record that is still being handed over names them, too.
-      keepUnsentText(id, draftTextsRef.current.get(id) ?? conv.draftText ?? '')
+      keepUnsentChips(id)
       void releaseRemovedDraftAttachments(id, previous, next, change.reason)
       if (next.some((a) => a.file && !a.attachmentId)) {
         storeDraftAttachments(id)
@@ -5146,7 +5147,7 @@ export function useConversations(
       patchConversation,
       storeDraftAttachments,
       queueDraftSave,
-      keepUnsentText,
+      keepUnsentChips,
     ],
   )
 
