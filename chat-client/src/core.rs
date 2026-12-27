@@ -15,7 +15,7 @@ use iii_chat_protocol::api::{
 use iii_chat_protocol::chain::{Chain, MachineState, PersonBox, link_hash};
 use iii_chat_protocol::conversation::{Conversation, KEY_DOMAIN, KeyBatch, Kind};
 use iii_chat_protocol::entry::{Author, Body, Content, Entry};
-use iii_chat_protocol::keys::{DataKey, MachineKeys, SealKeys};
+use iii_chat_protocol::keys::{DataKey, Machine, MachineKeys, MachineKind, SealKeys};
 use iii_chat_protocol::{ChatError, Res, Signed, check_id, codes};
 
 use crate::store::{Item, Message, Outgoing, Pin, Store, Talk, Trust, Voucher};
@@ -89,6 +89,9 @@ impl Person {
         }
     }
 }
+
+/// The entry with the ids of the machines the person has seen in their list.
+const KNOWN_MACHINES: &str = "known_machines";
 
 /// A machine of the chat: the person, their chain, its id.
 type Signer = (String, String, String);
@@ -237,6 +240,59 @@ impl Core {
         self.people.get(&self.me).map(Person::chain).ok_or_else(|| {
             ChatError::new("NOT_READY", "The chat is not set up on this machine yet.")
         })
+    }
+
+    /// The person's machines that read the chat now, the recovery code left out.
+    fn machines_in_use(&self) -> Res<Vec<&Machine>> {
+        let person = |m: &&Machine| m.kind == MachineKind::Machine;
+        Ok(self.own()?.actives().filter(person).collect())
+    }
+
+    fn known_machines(&self) -> Res<Option<BTreeSet<String>>> {
+        let known = self.store.get(KNOWN_MACHINES)?;
+        Ok(known.and_then(|known| serde_json::from_str(&known).ok()))
+    }
+
+    fn save_known_machines(&self, known: &BTreeSet<String>) -> Res<()> {
+        let known = serde_json::to_string(known).map_err(crate::store::broken)?;
+        self.store.set(KNOWN_MACHINES, &known)
+    }
+
+    /// The machines that came in since the person looked at them last, and not by this one's hand.
+    pub fn new_machines(&self) -> Res<Vec<Machine>> {
+        let Some(known) = self.known_machines()? else {
+            // The first time, whatever is there was there before.
+            self.know_machines()?;
+            return Ok(Vec::new());
+        };
+        let new = |m: &&Machine| m.id != self.keys.id() && !known.contains(&m.id);
+        Ok(self
+            .machines_in_use()?
+            .into_iter()
+            .filter(new)
+            .cloned()
+            .collect())
+    }
+
+    /// The person has seen every machine of theirs. True when there was one they had not.
+    pub fn know_machines(&self) -> Res<bool> {
+        let now: BTreeSet<String> = self
+            .machines_in_use()?
+            .into_iter()
+            .map(|m| m.id.clone())
+            .collect();
+        let known = self.known_machines()?;
+        if known.as_ref() == Some(&now) {
+            return Ok(false);
+        }
+        self.save_known_machines(&now)?;
+        Ok(known.is_some())
+    }
+
+    pub fn know_machine(&self, id: &str) -> Res<()> {
+        let mut known = self.known_machines()?.unwrap_or_default();
+        known.insert(id.to_owned());
+        self.save_known_machines(&known)
     }
 
     /// Every shared secret of this person, for another machine of theirs.

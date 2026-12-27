@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use iii_chat_protocol::api::Stored;
+use iii_chat_protocol::api::{ReadMark, Stored, ThreadRead};
 use iii_chat_protocol::conversation::{Conversation, Op};
 use iii_chat_protocol::entry::{Content, FileRef};
 use iii_chat_protocol::{ChatError, Res, check_id};
@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS conversations (
   id TEXT PRIMARY KEY, state TEXT, trust TEXT, cursor INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0,
   told INTEGER NOT NULL DEFAULT 1, muted INTEGER NOT NULL DEFAULT 0, gone INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS threads (
+  id TEXT PRIMARY KEY, conversation TEXT NOT NULL, seen INTEGER NOT NULL, told INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS messages (
   n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, conversation TEXT NOT NULL, seq INTEGER NOT NULL,
   person TEXT NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL, thread TEXT, files TEXT NOT NULL,
@@ -174,7 +176,10 @@ pub struct Replies {
     pub count: u64,
     pub last_at: i64,
     pub people: Vec<String>,
+    /// What the person did not read, in a thread that is theirs: they began it, answered in it, or are named there.
     pub unread: u64,
+    /// The last one they read.
+    pub seen: u64,
 }
 
 pub fn broken(error: impl std::fmt::Display) -> ChatError {
@@ -230,11 +235,6 @@ const LISTED: &str = "thread IS NULL AND (NOT deleted OR EXISTS
   (SELECT 1 FROM messages r WHERE r.thread = m.id AND r.conversation = m.conversation AND NOT r.deleted))";
 /// A thread is of the conversation its first message is in: a reply sent elsewhere is not in it.
 const SAME: &str = "conversation = (SELECT conversation FROM messages WHERE id = ?1)";
-/// A reply counts as unread for who is in the thread: its author, who answered, who is named.
-const MY_THREAD: &str =
-    "(m.thread IS NULL OR EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value = ?2)
-  OR EXISTS (SELECT 1 FROM messages t WHERE (t.id = m.thread OR t.thread = m.thread)
-    AND t.conversation = m.conversation AND t.person = ?2))";
 
 impl Store {
     pub fn open(folder: &Path) -> anyhow::Result<Self> {
@@ -305,6 +305,7 @@ impl Store {
             for table in [
                 "meta",
                 "taken",
+                "threads",
                 "conversations",
                 "messages",
                 "reactions",
@@ -338,6 +339,10 @@ impl Store {
             [key, value],
         )
         .map(drop)
+    }
+
+    pub fn unset(&self, key: &str) -> Res<()> {
+        self.run("DELETE FROM meta WHERE key = ?1", [key]).map(drop)
     }
 
     /* people */
@@ -450,40 +455,65 @@ impl Store {
         .map(|n| n > 0)
     }
 
-    /// Who writes has read what is above, here and on the server.
-    pub fn wrote(&self, id: &str, seq: u64) -> Res<()> {
+    /// The same for a thread, whose mark only goes forward.
+    pub fn thread_read_there(&self, read: &ThreadRead) -> Res<bool> {
         self.run(
-            "UPDATE conversations SET seen = max(seen, ?2), told = 1 WHERE id = ?1",
-            params![id, seq],
+            "INSERT INTO threads VALUES (?1, ?2, ?3, 1) ON CONFLICT (id) DO UPDATE SET seen = ?3, told = 1
+             WHERE seen < ?3",
+            params![read.thread, read.conversation, read.seq],
         )
-        .map(drop)
+        .map(|n| n > 0)
     }
 
-    pub fn untold(&self) -> Res<Vec<(String, u64)>> {
+    pub fn thread_read_here(&self, conversation: &str, root: &str, seq: u64) -> Res<bool> {
+        self.run(
+            "INSERT INTO threads VALUES (?1, ?2, ?3, 0) ON CONFLICT (id) DO UPDATE SET seen = ?3, told = 0
+             WHERE seen < ?3",
+            params![root, conversation, seq],
+        )
+        .map(|n| n > 0)
+    }
+
+    /// What the server was not told yet.
+    pub fn untold(&self) -> Res<Vec<ReadMark>> {
         self.rows(
-            "SELECT id, seen FROM conversations WHERE NOT told AND NOT gone",
+            "SELECT id, NULL, seen FROM conversations WHERE NOT told AND NOT gone
+             UNION ALL SELECT t.conversation, t.id, t.seen FROM threads t JOIN conversations c ON c.id = t.conversation
+             WHERE NOT t.told AND NOT c.gone",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| {
+                Ok(ReadMark {
+                    conversation: r.get(0)?,
+                    thread: r.get(1)?,
+                    seq: r.get(2)?,
+                    back: true,
+                })
+            },
         )
     }
 
-    pub fn told(&self, id: &str, seq: u64) -> Res<()> {
-        self.run(
-            "UPDATE conversations SET told = 1 WHERE id = ?1 AND seen = ?2",
-            params![id, seq],
-        )
-        .map(drop)
+    pub fn told(&self, mark: &ReadMark) -> Res<()> {
+        let done = match &mark.thread {
+            None => self.run(
+                "UPDATE conversations SET told = 1 WHERE id = ?1 AND seen = ?2",
+                params![mark.conversation, mark.seq],
+            ),
+            Some(root) => self.run(
+                "UPDATE threads SET told = 1 WHERE id = ?1 AND seen = ?2",
+                params![root, mark.seq],
+            ),
+        };
+        done.map(drop)
     }
 
+    /// Of the main list. Threads are read by themselves: [`Store::replies`].
     pub fn unread(&self, conversation: &str, me: &str) -> Res<Unread> {
-        let sql = format!(
-            "SELECT count(*), coalesce(sum(EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value IN (?2, '*'))), 0)
+        let sql = "SELECT count(*), coalesce(sum(EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value IN (?2, '*'))), 0)
              FROM messages m JOIN conversations c ON c.id = m.conversation
              WHERE m.conversation = ?1 AND m.seq > c.seen AND m.person <> ?2 AND m.change IS NULL
-               AND NOT m.deleted AND {MY_THREAD}"
-        );
+               AND NOT m.deleted AND m.thread IS NULL";
         Ok(self
-            .row(&sql, [conversation, me], |r| {
+            .row(sql, [conversation, me], |r| {
                 Ok(Unread {
                     messages: r.get(0)?,
                     mentions: r.get(1)?,
@@ -651,32 +681,62 @@ impl Store {
         self.rows(&sql, [root], message)
     }
 
-    pub fn replies(&self, root: &str, seen: u64, me: &str) -> Res<Option<Replies>> {
+    pub fn replies(&self, root: &str, me: &str) -> Res<Option<Replies>> {
         let sql = format!(
-            "SELECT person, at, seq > ?2 AND person <> ?3 FROM messages WHERE thread = ?1 AND NOT deleted AND {SAME} ORDER BY seq"
+            "SELECT person, at, seq, EXISTS (SELECT 1 FROM json_each(mentions) WHERE value IN (?2, '*'))
+             FROM messages WHERE thread = ?1 AND NOT deleted AND {SAME} ORDER BY seq"
         );
-        let all = self.rows(&sql, params![root, seen, me], |r| {
+        let all = self.rows(&sql, [root, me], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, i64>(1)?,
-                r.get::<_, bool>(2)?,
+                r.get::<_, u64>(2)?,
+                r.get::<_, bool>(3)?,
             ))
         })?;
-        let Some((_, last_at, _)) = all.last() else {
+        let Some((_, last_at, ..)) = all.last() else {
             return Ok(None);
+        };
+        let began = self.message(root)?.filter(|m| m.person == me);
+        // Who answers has read what is above, on any of their machines.
+        let wrote = all.iter().filter(|(person, ..)| person == me);
+        let own = wrote.map(|(_, _, seq, _)| *seq).next_back();
+        let own = own.or(began.map(|m| m.seq));
+        let mark = self.row("SELECT seen FROM threads WHERE id = ?1", [root], |r| {
+            r.get::<_, u64>(0)
+        })?;
+        let seen = own.unwrap_or(0).max(mark.unwrap_or(0));
+        let new = |(person, _, seq, named): &&(String, i64, u64, bool)| {
+            person != me && *seq > seen && (own.is_some() || *named)
         };
         let mut replies = Replies {
             count: all.len() as u64,
             last_at: *last_at,
-            unread: all.iter().filter(|(_, _, new)| *new).count() as u64,
+            unread: all.iter().filter(new).count() as u64,
             people: Vec::new(),
+            seen,
         };
-        for (person, _, _) in all {
+        for (person, ..) in all {
             if !replies.people.contains(&person) {
                 replies.people.push(person);
             }
         }
         Ok(Some(replies))
+    }
+
+    /// The threads that are this person's, by the message each is about; the last ones answered first.
+    pub fn threads(&self, me: &str, limit: u32) -> Res<Vec<Message>> {
+        let sql = format!(
+            "SELECT {MESSAGE} FROM messages JOIN (
+               SELECT r.thread AS root, max(r.seq) AS last, max(r.at) AS last_at FROM messages r
+               JOIN messages t ON t.id = r.thread AND t.conversation = r.conversation
+               JOIN conversations c ON c.id = r.conversation AND NOT c.gone
+               WHERE NOT r.deleted GROUP BY r.thread
+               HAVING max(t.person = ?1 OR r.person = ?1
+                 OR EXISTS (SELECT 1 FROM json_each(r.mentions) WHERE value IN (?1, '*'))))
+             ON root = id ORDER BY last_at DESC, last DESC LIMIT ?2"
+        );
+        self.rows(&sql, params![me, limit], message)
     }
 
     /// Who has a part in a thread: who began it and who answered.

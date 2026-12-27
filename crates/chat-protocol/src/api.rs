@@ -274,6 +274,9 @@ pub struct FullState {
     /// The key batches of the private conversations this person is in, after `keys_after`.
     pub keys: Vec<StoredKeys>,
     pub reads: BTreeMap<String, u64>,
+    /// How far the person read the threads they opened.
+    #[serde(default)]
+    pub threads: Vec<ThreadRead>,
     pub muted: Vec<String>,
     /// New machines of this person that wait for an answer.
     pub asks: Vec<Signed>,
@@ -328,8 +331,19 @@ pub struct KeysAdd {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadRead {
+    pub conversation: String,
+    /// The message the thread is about.
+    pub thread: String,
+    pub seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ReadMark {
     pub conversation: String,
+    /// One of its threads, which is read by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
     pub seq: u64,
     /// Put the mark back, to make messages unread again.
     #[serde(default)]
@@ -385,6 +399,8 @@ pub enum Event {
     },
     Read {
         conversation: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
         seq: u64,
     },
     Typing {

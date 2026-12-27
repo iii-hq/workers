@@ -15,8 +15,8 @@ use iii_chat_protocol::api::{
     APPEND, ASK_DOMAIN, Append, Appended, Ask, ENTRIES, EntriesAnswer, EntriesGet, Event, FILE_GET,
     FILE_PUT, FileChunk, FileGet, FilePut, KEYS_ADD, KeysAdd, MACHINE_ASK, MACHINE_DISMISS, MUTE,
     MachineAsk, MachineDismiss, MuteSet, PERSON_CREATE, PERSON_EXTEND, PERSON_GET, PersonCreate,
-    PersonExtend, PersonGet, PersonGetAnswer, READ, ReadMark, STATE, StateAnswer, StateGet, Stored,
-    TYPING, Typing,
+    PersonExtend, PersonGet, PersonGetAnswer, READ, STATE, StateAnswer, StateGet, Stored, TYPING,
+    ThreadRead, Typing,
 };
 use iii_chat_protocol::chain::{self, Chain, LinkBody, PersonBox, PersonKey};
 use iii_chat_protocol::conversation::{
@@ -25,7 +25,7 @@ use iii_chat_protocol::conversation::{
 };
 use iii_chat_protocol::entry::{Body, Content, FILE_CHUNK, FileRef, file_context};
 use iii_chat_protocol::keys::{DataKey, Machine, MachineKeys, MachineKind, SealKeys};
-use iii_chat_protocol::{ChatError, Res, Signed, b64, codes, unb64};
+use iii_chat_protocol::{ChatError, Res, Signed, b64, check_id, codes, unb64};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -59,6 +59,8 @@ pub enum Stage {
     Removed,
     /// The server shows other machines for this person than before. The person says whether they started over.
     StartedOver,
+    /// Another machine of the person said that this one is not theirs.
+    Refused,
 }
 
 /// What changed, for whoever shows it.
@@ -80,6 +82,11 @@ pub enum Note {
     Arrived {
         ids: Vec<String>,
     },
+    /// A machine asks to read this person's chat, or reads it from now on without this one having let it in.
+    Machine {
+        name: String,
+        waiting: bool,
+    },
 }
 
 pub struct Session {
@@ -92,7 +99,16 @@ pub struct Session {
     asked_at: std::sync::atomic::AtomicI64,
     notes: UnboundedSender<Note>,
     machine_name: String,
+    /// The recovery code until the person says that they kept it. It is never written down here.
+    recovery: Mutex<Option<String>>,
+    /// The machines the person was told of since the start.
+    announced: Mutex<BTreeSet<String>>,
 }
+
+/// The entry that says that nobody confirmed having kept the recovery code.
+const CODE_NOT_KEPT: &str = "code_not_kept";
+/// When this machine came in.
+const READY: &str = "ready";
 
 /// A request to come in ends after an hour; it is made again before that.
 const ASK_AGAIN_MS: i64 = 50 * 60 * 1000;
@@ -121,7 +137,7 @@ fn new_id() -> String {
 
 impl Session {
     pub fn new(core: Core, machine_name: String, notes: UnboundedSender<Note>) -> Self {
-        let known = core.store.get("ready").ok().flatten().is_some();
+        let known = core.store.get(READY).ok().flatten().is_some();
         Self {
             core: Mutex::new(core),
             remote: RwLock::new(None),
@@ -132,6 +148,8 @@ impl Session {
             asked_at: Default::default(),
             notes,
             machine_name,
+            recovery: Mutex::default(),
+            announced: Mutex::default(),
         }
     }
 
@@ -212,7 +230,13 @@ impl Session {
         let get = PersonGet {
             machine: Some(id.clone()),
         };
-        let answer: PersonGetAnswer = self.ask(PERSON_GET, get).await?;
+        let answer: PersonGetAnswer = match self.ask(PERSON_GET, get).await {
+            Err(error) if error.code == "MACHINE_REFUSED" => {
+                self.set_stage(Stage::Refused);
+                return Ok(Stage::Refused);
+            }
+            answer => answer?,
+        };
         let stage = match &answer.record {
             None => Stage::NewPerson,
             Some(record) => {
@@ -227,7 +251,7 @@ impl Session {
                     Err(error) => return Err(error),
                 };
                 match chain.machine(&id) {
-                    None if core.store.get("ready")?.is_some() => Stage::Removed,
+                    None if core.store.get(READY)?.is_some() => Stage::Removed,
                     None => Stage::NewMachine,
                     Some(state) if state.removed_at.is_some() => Stage::Removed,
                     Some(_) => {
@@ -248,7 +272,10 @@ impl Session {
             Stage::Ready => {
                 let keys = self.core().keys.clone();
                 self.remote()?.prove(&keys).await?;
-                self.core().store.set("ready", "1")?;
+                let core = self.core();
+                if core.store.get(READY)?.is_none() {
+                    core.store.set(READY, &now_ms().to_string())?;
+                }
             }
             _ => {}
         }
@@ -334,8 +361,36 @@ impl Session {
             // The chain known so far was given up on purpose.
             self.core().store.wipe(Some(&me))?;
         }
+        self.keep_code(&code)?;
         self.enter().await?;
         Ok(code)
+    }
+
+    fn keep_code(&self, code: &str) -> Res<()> {
+        self.core().store.set(CODE_NOT_KEPT, "1")?;
+        *self.recovery.lock().unwrap_or_else(|p| p.into_inner()) = Some(code.to_owned());
+        Ok(())
+    }
+
+    /// Whether the person still has to say that they kept the recovery code this machine made, and the code while this
+    /// worker has it.
+    pub fn code_not_kept(&self) -> Res<(bool, Option<String>)> {
+        let open = self.core().store.get(CODE_NOT_KEPT)?.is_some();
+        let code = self.recovery.lock().unwrap_or_else(|p| p.into_inner());
+        Ok((open, code.clone().filter(|_| open)))
+    }
+
+    pub fn code_kept(&self) -> Res<()> {
+        *self.recovery.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        self.core().store.unset(CODE_NOT_KEPT)?;
+        self.note(Note::Status);
+        Ok(())
+    }
+
+    /// When this machine came in: what was said before is no news to it.
+    pub fn since(&self) -> i64 {
+        let since = self.core().store.get(READY).ok().flatten();
+        since.and_then(|at| at.parse().ok()).unwrap_or(0)
     }
 
     /// Lets this new machine in with the recovery code.
@@ -429,7 +484,33 @@ impl Session {
         };
         self.extend(&chain, vec![link], &secrets, &[&machine])
             .await?;
+        self.core().know_machine(&machine.id)?;
         self.sync().await
+    }
+
+    /// The person saw the machines that came in without this one.
+    pub fn machines_seen(&self) -> Res<()> {
+        if self.core().know_machines()? {
+            self.note(Note::Lists);
+        }
+        Ok(())
+    }
+
+    /// Says once which machines ask to come in, or came in without this one.
+    fn tell_of_machines(&self) -> Res<()> {
+        let core = self.core();
+        let mut announced = self.announced.lock().unwrap_or_else(|p| p.into_inner());
+        let asks = core.asks.iter().map(|ask| (&ask.machine, true));
+        let new = core.new_machines()?;
+        for (machine, waiting) in asks.chain(new.iter().map(|m| (m, false))) {
+            if announced.insert(format!("{} {waiting}", machine.id)) {
+                self.note(Note::Machine {
+                    name: machine.name.clone(),
+                    waiting,
+                });
+            }
+        }
+        Ok(())
     }
 
     pub async fn dismiss(&self, machine_id: &str) -> Res<()> {
@@ -523,6 +604,7 @@ impl Session {
         drop(chain);
         self.ask::<Value>(PERSON_EXTEND, PersonExtend { links, boxes })
             .await?;
+        self.keep_code(&code)?;
         self.sync().await?;
         Ok(code)
     }
@@ -552,6 +634,7 @@ impl Session {
             if let Some(full) = state.full {
                 let mut core = self.core();
                 let reads = full.reads.clone();
+                let threads = full.threads.clone();
                 let muted = full.muted.clone();
                 core.take_state(state.version, full)?;
                 let id = core.keys.id();
@@ -570,8 +653,12 @@ impl Session {
                 for (id, seq) in reads {
                     core.store.read_there(&id, seq)?;
                 }
+                for read in &threads {
+                    core.store.thread_read_there(read)?;
+                }
                 let changed = core.retry_waiting()?;
                 drop(core);
+                self.tell_of_machines()?;
                 lists = true;
                 for (conversation, ids) in changed {
                     self.note(Note::Messages { conversation, ids });
@@ -671,9 +758,28 @@ impl Session {
                     _ => Ok(false),
                 }
             }
-            Event::Read { conversation, seq } => {
+            Event::Read {
+                conversation,
+                thread: None,
+                seq,
+            } => {
                 if self.core().store.read_there(&conversation, seq)? {
                     self.note(Note::Lists);
+                }
+                Ok(true)
+            }
+            Event::Read {
+                conversation,
+                thread: Some(thread),
+                seq,
+            } => {
+                let read = ThreadRead {
+                    conversation,
+                    thread,
+                    seq,
+                };
+                if self.core().store.thread_read_there(&read)? {
+                    self.thread_was_read(read.conversation, read.thread);
                 }
                 Ok(true)
             }
@@ -694,18 +800,13 @@ impl Session {
 
     async fn tell_reads(&self) -> Res<()> {
         let untold = self.core().store.untold()?;
-        for (conversation, seq) in untold {
-            let mark = ReadMark {
-                conversation: conversation.clone(),
-                seq,
-                back: true,
-            };
-            match self.ask::<Value>(READ, mark).await {
-                Ok(_) => self.core().store.told(&conversation, seq)?,
+        for mark in untold {
+            match self.ask::<Value>(READ, mark.clone()).await {
+                Ok(_) => self.core().store.told(&mark)?,
                 Err(error) if passing(&error) => return Err(error),
                 Err(error) => {
                     tracing::warn!(%error, "a read mark was refused");
-                    self.core().store.told(&conversation, seq)?;
+                    self.core().store.told(&mark)?;
                 }
             }
         }
@@ -753,6 +854,7 @@ impl Session {
                 Ok(()) => {
                     self.core().store.sent(&out.id)?;
                     self.note_of(out);
+                    self.wrote(out).await?;
                     return Ok(());
                 }
                 // Somebody changed the key, or their machines, in between.
@@ -781,9 +883,28 @@ impl Session {
         self.take(std::slice::from_ref(&stored), true)?;
         self.pull_entries(&body.conversation, done.seq, false)
             .await?;
-        // The server moved the mark: who writes has read what is above.
-        self.core().store.wrote(&body.conversation, done.seq)?;
         self.note(Note::Lists);
+        Ok(())
+    }
+
+    /// Who writes in a conversation has read what is above. Not who answers in a thread, reacts, or lets an agent write.
+    async fn wrote(&self, out: &Outgoing) -> Res<()> {
+        let Item::Content {
+            content:
+                Content::Text {
+                    thread: None,
+                    agent: false,
+                    ..
+                },
+        } = &out.item
+        else {
+            return Ok(());
+        };
+        let cursor = self.core().store.talk(&out.conversation)?.map(|t| t.cursor);
+        if self.mark_read(&out.conversation, cursor.unwrap_or(0))? {
+            // It was sent; the mark goes with the next sync when it can not go now.
+            let _ = self.tell_reads().await;
+        }
         Ok(())
     }
 
@@ -849,7 +970,16 @@ impl Session {
 
     /// Queues a message or a change of one and sends it when it can. Answers its id at once.
     pub fn queue(&self, conversation: &str, item: Item) -> Res<String> {
+        self.queue_as(new_id(), conversation, item)
+    }
+
+    /// The same with an id the caller chose, so that asking twice sends once.
+    pub fn queue_as(&self, id: String, conversation: &str, item: Item) -> Res<String> {
         self.need_ready()?;
+        check_id(&id)?;
+        if self.knows(&id)? {
+            return Ok(id);
+        }
         let known = self.conversation(conversation)?;
         if !known.members.contains(&self.core().me) {
             return Err(ChatError::new(
@@ -864,7 +994,7 @@ impl Session {
             content.check()?;
         }
         let out = Outgoing {
-            id: new_id(),
+            id,
             conversation: conversation.to_owned(),
             item,
             at: now_ms(),
@@ -873,6 +1003,13 @@ impl Session {
         self.core().store.queue(&out)?;
         self.note_of(&out);
         Ok(out.id)
+    }
+
+    /// Whether a message of this person with this id is sent or waits.
+    pub fn knows(&self, id: &str) -> Res<bool> {
+        let core = self.core();
+        let sent = core.store.message(id)?.is_some_and(|m| m.person == core.me);
+        Ok(sent || core.store.outbox()?.iter().any(|out| out.id == id))
     }
 
     /// Takes a message of this person back, with its edits and files.
@@ -1135,6 +1272,37 @@ impl Session {
             self.note(Note::Lists);
         }
         Ok(moved)
+    }
+
+    pub fn mark_thread_read(&self, root: &str) -> Res<bool> {
+        let found = {
+            let core = self.core();
+            let root = core.store.message(root)?;
+            let last = root
+                .as_ref()
+                .map(|m| core.store.thread(&m.id))
+                .transpose()?;
+            root.zip(last.and_then(|replies| replies.last().map(|m| m.seq)))
+        };
+        let Some((root, seq)) = found else {
+            return Ok(false);
+        };
+        let core = self.core();
+        let moved = core
+            .store
+            .thread_read_here(&root.conversation, &root.id, seq)?;
+        drop(core);
+        if moved {
+            self.thread_was_read(root.conversation, root.id);
+        }
+        Ok(moved)
+    }
+
+    fn thread_was_read(&self, conversation: String, root: String) {
+        self.note(Note::Messages {
+            conversation,
+            ids: vec![root],
+        });
     }
 
     pub async fn tell_read_marks(&self) -> Res<()> {

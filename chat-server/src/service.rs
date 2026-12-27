@@ -36,6 +36,8 @@ pub struct Caller {
     pub name: String,
     /// The machine of the chat this connection proved to be; none for a new one.
     pub machine: Option<String>,
+    /// The machine as the team knows it, whatever keys it shows; none for the host's.
+    pub door: Option<String>,
 }
 
 /// Something to tell every connected machine of these people.
@@ -141,10 +143,13 @@ impl Service {
         let mut inner = self.lock();
         let me = &caller.name;
         // What a machine that is not in the chat yet may do. What it brings is signed by one that is.
+        inner.not_refused(me, caller.door.as_deref())?;
         match function_id {
             api::PERSON_GET => return inner.person_get(me, args(payload)?),
             api::PERSON_CREATE => return inner.person_create(me, args(payload)?),
-            api::MACHINE_ASK => return inner.machine_ask(me, args(payload)?, now),
+            api::MACHINE_ASK => {
+                return inner.machine_ask(me, caller.door.as_deref(), args(payload)?, now);
+            }
             api::PERSON_EXTEND => return inner.person_extend(me, args(payload)?),
             _ => {}
         }
@@ -232,7 +237,20 @@ impl Inner {
             }))
     }
 
+    /// Whom the person turned away with "Not mine" does not start over in their name, nor ask once more.
+    fn not_refused(&self, me: &str, machine: Option<&str>) -> Res<()> {
+        let refused = machine.map(|machine| self.store.is_refused(me, machine));
+        if refused.transpose()? == Some(true) {
+            return Err(ChatError::new(
+                "MACHINE_REFUSED",
+                "This machine was turned away from another machine of this person.",
+            ));
+        }
+        Ok(())
+    }
+
     fn person_get(&self, me: &str, get: PersonGet) -> Outcome {
+        self.not_refused(me, get.machine.as_deref())?;
         let record = self.record(me)?;
         let boxes = match (&record, &get.machine) {
             (Some(record), Some(machine)) => {
@@ -368,7 +386,13 @@ impl Inner {
         Ok((answer(Done { ok: true })?, vec![push]))
     }
 
-    fn machine_ask(&mut self, me: &str, request: MachineAsk, now: i64) -> Outcome {
+    fn machine_ask(
+        &mut self,
+        me: &str,
+        door: Option<&str>,
+        request: MachineAsk,
+        now: i64,
+    ) -> Outcome {
         let ask: Ask = request.ask.read()?;
         ask.machine.check()?;
         request.ask.check(ASK_DOMAIN, &ask.machine.sign_key)?;
@@ -401,7 +425,8 @@ impl Inner {
         if !known && waiting.len() >= 10 {
             return Err(ChatError::invalid("too many machines are waiting"));
         }
-        self.store.add_ask(me, &ask.machine.id, now, &request.ask)?;
+        self.store
+            .add_ask(me, &ask.machine.id, door, now, &request.ask)?;
         let push = if known {
             Vec::new()
         } else {
@@ -411,7 +436,11 @@ impl Inner {
     }
 
     fn machine_dismiss(&mut self, me: &str, dismiss: MachineDismiss) -> Outcome {
-        let push = if self.store.drop_ask(me, &dismiss.machine)? {
+        let turned_away = self.store.atomic(|store| {
+            store.refuse(me, &dismiss.machine)?;
+            store.drop_ask(me, &dismiss.machine)
+        })?;
+        let push = if turned_away {
             vec![self.changed(Self::only(me))?]
         } else {
             Vec::new()
@@ -449,6 +478,7 @@ impl Inner {
                     .map(|(_, keys)| keys)
                     .collect(),
                 reads: self.store.reads(me)?,
+                threads: self.store.threads_read(me)?,
                 muted: self.store.mutes(me)?,
                 asks: self.store.asks(me, now - ASK_TTL_MS)?,
                 boxes: self.store.boxes(me, chain, machine)?,
@@ -620,8 +650,7 @@ impl Inner {
             for seq in erased.iter().flat_map(|(gone, _)| gone) {
                 store.erase(&talk.id, *seq)?;
             }
-            // Who writes has read what is above.
-            store.mark_read(me, &talk.id, head, false).map(drop)
+            Ok(())
         })?;
         if erased.is_some() {
             self.store.scrub()?;
@@ -653,13 +682,6 @@ impl Inner {
             to: readers,
             event: Event::Entry { entry: stored },
         });
-        pushes.push(Push {
-            to: Self::only(me),
-            event: Event::Read {
-                conversation: entry.conversation,
-                seq: head,
-            },
-        });
         Ok((answer(appended)?, pushes))
     }
 
@@ -669,6 +691,8 @@ impl Inner {
             self.talks.values().any(|t| {
                 t.conversation.id != entry.conversation
                     && t.conversation.name == name
+                    // Nobody opens a private channel that everybody left: its name is free again.
+                    && !(t.conversation.kind == Kind::Private && t.conversation.members.is_empty())
                     && t.conversation.kind != Kind::Direct
             })
         };
@@ -830,18 +854,16 @@ impl Inner {
         Ok((answer(Done { ok: true })?, vec![push]))
     }
 
-    fn read(&mut self, me: &str, mark: ReadMark) -> Outcome {
-        let head = self.talk(me, &mark.conversation)?.head;
-        let seq = mark.seq.min(head);
-        let moved = self
-            .store
-            .mark_read(me, &mark.conversation, seq, mark.back)?;
-        let pushes = if moved {
+    fn read(&mut self, me: &str, mut mark: ReadMark) -> Outcome {
+        mark.seq = mark.seq.min(self.talk(me, &mark.conversation)?.head);
+        mark.thread.as_deref().map(check_id).transpose()?;
+        let pushes = if self.store.mark_read(me, &mark)? {
             vec![Push {
                 to: Self::only(me),
                 event: Event::Read {
                     conversation: mark.conversation,
-                    seq,
+                    thread: mark.thread,
+                    seq: mark.seq,
                 },
             }]
         } else {

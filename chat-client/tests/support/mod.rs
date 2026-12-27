@@ -28,6 +28,8 @@ pub struct Line {
     pub hub: Arc<Hub>,
     pub name: String,
     pub machine: Mutex<Option<String>>,
+    /// The machine as the team knows it.
+    pub door: String,
     pub heard: Mutex<Vec<Event>>,
 }
 
@@ -37,6 +39,7 @@ impl Remote for Line {
             let caller = Caller {
                 name: self.name.clone(),
                 machine: self.machine.lock().unwrap().clone(),
+                door: Some(self.door.clone()),
             };
             let (answer, pushes) =
                 self.hub
@@ -148,6 +151,7 @@ impl Device {
             hub: hub.clone(),
             name: name.into(),
             machine: Mutex::default(),
+            door: folder.to_string_lossy().into(),
             heard: Mutex::default(),
         });
         let device = Self {

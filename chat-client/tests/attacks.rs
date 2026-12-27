@@ -29,6 +29,7 @@ fn call(hub: &Hub, device: &Device, function: &str, payload: Value) -> Result<Va
     let caller = Caller {
         name: device.name.clone(),
         machine,
+        door: None,
     };
     let done = hub.service.call(&caller, function, payload, now_ms());
     done.map(|(answer, _)| answer).map_err(|e| e.code)

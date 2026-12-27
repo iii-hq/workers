@@ -68,7 +68,7 @@ impl Outside {
 pub struct Status {
     /// `starting`, `no_team` (join one with an invite), `choose_team`, `blocked` (see `error`), `connecting` (never
     /// connected yet), `new_person` (set the chat up), `new_machine` (let it in from another machine, or with the
-    /// recovery code), `started_over`, `removed`, or `ready`.
+    /// recovery code), `refused` (another machine of the person turned it away), `started_over`, `removed`, or `ready`.
     pub stage: String,
     /// The server answers now. Without it, everything here can still be read, and what is written waits.
     pub online: bool,
@@ -82,6 +82,8 @@ pub struct Status {
     /// Shown while this machine waits to be let in: the other machine shows the same.
     pub pairing_code: Option<String>,
     pub max_file_bytes: u64,
+    /// This machine made a recovery code and nobody said that they kept it.
+    pub code_not_kept: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize, schemars::JsonSchema)]
@@ -176,6 +178,7 @@ impl Chat {
                 Stage::Ready => "ready",
                 Stage::Removed => "removed",
                 Stage::StartedOver => "started_over",
+                Stage::Refused => "refused",
             },
             None if !outside.looked => "starting",
             None if outside.error.is_some() => "blocked",
@@ -198,6 +201,9 @@ impl Chat {
             machine: machine_name(),
             pairing_code: open.as_ref().and_then(|o| o.session.pairing_code()),
             max_file_bytes: self.max_file_bytes(),
+            code_not_kept: open
+                .as_ref()
+                .is_some_and(|o| o.session.code_not_kept().is_ok_and(|(open, _)| open)),
         }
     }
 
@@ -343,7 +349,7 @@ impl Chat {
     pub async fn come_back(self: &Arc<Self>) -> Res<()> {
         let open = self.opened().ok_or_else(crate::session::offline)?;
         match open.session.stage() {
-            Stage::Removed => {
+            Stage::Removed | Stage::Refused => {
                 self.close_session();
                 self.open_session(&open.server, true).await?;
                 self.wake();
@@ -524,6 +530,7 @@ async fn tell(
         let (mut status, mut lists) = (false, false);
         let mut messages: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut arrived = Vec::new();
+        let mut machines = Vec::new();
         let mut typing = Vec::new();
         for note in all {
             match note {
@@ -539,6 +546,10 @@ async fn tell(
                     person,
                 } => typing.push((conversation, thread, person)),
                 Note::Arrived { ids } => arrived.extend(ids),
+                Note::Machine { name, waiting } => {
+                    lists = true;
+                    machines.push(ChatEvent::Machine { name, waiting });
+                }
             }
         }
         if status {
@@ -548,8 +559,9 @@ async fn tell(
             let Some(session) = session.upgrade() else {
                 return;
             };
+            let since = session.since().max(now_ms() - NEWS_MS);
             let core = session.core();
-            let mut events = Vec::new();
+            let mut events = machines;
             for (conversation, ids) in messages {
                 if ids.len() > MANY {
                     events.push(ChatEvent::Reload { conversation });
@@ -574,7 +586,7 @@ async fn tell(
                     person: view::person_ref(&core, &person),
                 });
             }
-            let news = view::news(&core, &arrived, now_ms() - NEWS_MS);
+            let news = view::news(&core, &arrived, since);
             events.extend(news.unwrap_or_default());
             events
         };

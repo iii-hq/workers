@@ -63,6 +63,21 @@ impl From<&FileRef> for FileView {
     }
 }
 
+/// A thread this person is in.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadItem {
+    pub conversation: String,
+    /// The conversation, as it is named.
+    pub title: String,
+    /// `open`, `private` or `direct`.
+    pub kind: String,
+    pub muted: bool,
+    /// What it is about. Its `replies` say how many are not read.
+    pub message: MessageView,
+    /// The last answer.
+    pub last: MessageView,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ReactionView {
     pub emoji: String,
@@ -158,6 +173,8 @@ pub struct MachineView {
     /// Not a machine but the recovery code.
     pub recovery: bool,
     pub added_at: i64,
+    /// It came in since the person looked at this list last, and not from this machine.
+    pub new: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -229,6 +246,7 @@ fn happened(core: &Core, change: &Op) -> String {
         Op::Create {
             kind: Kind::Direct, ..
         } => "started this conversation".into(),
+        Op::Create { main: true, .. } => "opened the team's chat".into(),
         Op::Create { name, .. } => format!("created #{name}"),
         Op::Rename { name } => format!("renamed the channel to #{name}"),
         Op::Topic { topic } if topic.is_empty() => "removed the topic".into(),
@@ -250,7 +268,7 @@ fn names_me(core: &Core, mentions: &[String]) -> bool {
 }
 
 /// A message with what waits in the outbox already done to it. None: it is being deleted.
-fn message(core: &Core, m: Message, seen: u64, outbox: &[Outgoing]) -> Res<Option<MessageView>> {
+fn message(core: &Core, m: Message, outbox: &[Outgoing]) -> Res<Option<MessageView>> {
     let me = core.me.as_str();
     let mut reactions: Vec<(String, BTreeSet<String>)> = core
         .store
@@ -297,7 +315,7 @@ fn message(core: &Core, m: Message, seen: u64, outbox: &[Outgoing]) -> Res<Optio
     }
     let replies = match &m.thread {
         Some(_) => None,
-        None => core.store.replies(&m.id, seen, me)?,
+        None => core.store.replies(&m.id, me)?,
     };
     let refs = |names: &[String]| names.iter().map(|n| person_ref(core, n)).collect();
     Ok(Some(MessageView {
@@ -381,10 +399,6 @@ fn pending(core: &Core, out: &Outgoing) -> Option<MessageView> {
     })
 }
 
-fn seen(core: &Core, conversation: &str) -> Res<u64> {
-    Ok(core.store.talk(conversation)?.map_or(0, |t| t.seen))
-}
-
 fn waiting(core: &Core, conversation: &str) -> Res<Vec<Outgoing>> {
     let mut outbox = core.store.outbox()?;
     outbox.retain(|out| out.conversation == conversation);
@@ -397,13 +411,13 @@ pub fn messages(
     conversation: &str,
     ids: &BTreeSet<String>,
 ) -> Res<(Vec<MessageView>, Vec<String>)> {
-    let (seen, outbox) = (seen(core, conversation)?, waiting(core, conversation)?);
+    let outbox = waiting(core, conversation)?;
     let (mut views, mut gone) = (Vec::new(), Vec::new());
     for id in ids {
         let view = match core.store.message(id)? {
             // A place nobody answered is not shown.
-            Some(m) if m.deleted && core.store.replies(id, seen, &core.me)?.is_none() => None,
-            Some(m) => message(core, m, seen, &outbox)?,
+            Some(m) if m.deleted && core.store.replies(id, &core.me)?.is_none() => None,
+            Some(m) => message(core, m, &outbox)?,
             None => outbox
                 .iter()
                 .find(|out| out.id == *id)
@@ -425,10 +439,10 @@ pub fn one(core: &Core, conversation: &str, id: &str) -> Res<Option<MessageView>
 
 /// Messages of the main list as views; at its end, what waits to be sent.
 pub fn page(core: &Core, id: &str, found: Vec<Message>, end: bool) -> Res<Vec<MessageView>> {
-    let (seen, outbox) = (seen(core, id)?, waiting(core, id)?);
+    let outbox = waiting(core, id)?;
     let mut views = found
         .into_iter()
-        .filter_map(|m| message(core, m, seen, &outbox).transpose())
+        .filter_map(|m| message(core, m, &outbox).transpose())
         .collect::<Res<Vec<_>>>()?;
     if end {
         let waits = outbox.iter().filter_map(|out| pending(core, out));
@@ -440,16 +454,53 @@ pub fn page(core: &Core, id: &str, found: Vec<Message>, end: bool) -> Res<Vec<Me
 /// A thread: the message it is about and every reply.
 pub fn thread(core: &Core, root: &Message) -> Res<(Option<MessageView>, Vec<MessageView>)> {
     let id = &root.conversation;
-    let (seen, outbox) = (seen(core, id)?, waiting(core, id)?);
+    let outbox = waiting(core, id)?;
     let mut replies = core
         .store
         .thread(&root.id)?
         .into_iter()
-        .filter_map(|m| message(core, m, seen, &outbox).transpose())
+        .filter_map(|m| message(core, m, &outbox).transpose())
         .collect::<Res<Vec<_>>>()?;
     let waits = outbox.iter().filter_map(|out| pending(core, out));
     replies.extend(waits.filter(|m| m.thread.as_deref() == Some(&root.id)));
-    Ok((message(core, root.clone(), seen, &outbox)?, replies))
+    Ok((message(core, root.clone(), &outbox)?, replies))
+}
+
+/// The threads this person is in, the last ones answered first.
+pub fn threads(core: &Core, limit: u32) -> Res<Vec<ThreadItem>> {
+    let mut threads = Vec::new();
+    for root in core.store.threads(&core.me, limit)? {
+        let Some(talk) = core.store.talk(&root.conversation)?.filter(|t| !t.gone) else {
+            continue;
+        };
+        let Some(c) = talk.conversation.filter(|c| c.members.contains(&core.me)) else {
+            continue;
+        };
+        let last = core.store.thread(&root.id)?.pop();
+        let outbox = waiting(core, &root.conversation)?;
+        let (Some(last), Some(root)) = (last, message(core, root, &outbox)?) else {
+            continue;
+        };
+        if let Some(last) = message(core, last, &outbox)? {
+            threads.push(ThreadItem {
+                conversation: c.id.clone(),
+                title: title(core, &c),
+                kind: kind(&c).into(),
+                muted: talk.muted,
+                message: root,
+                last,
+            });
+        }
+    }
+    Ok(threads)
+}
+
+fn kind(conversation: &Conversation) -> &'static str {
+    match conversation.kind {
+        Kind::Open => "open",
+        Kind::Private => "private",
+        Kind::Direct => "direct",
+    }
 }
 
 pub fn conversation(core: &Core, talk: &Talk) -> Res<Option<ConversationView>> {
@@ -465,12 +516,7 @@ pub fn conversation(core: &Core, talk: &Talk) -> Res<Option<ConversationView>> {
     let last = core.store.last(&c.id)?;
     Ok(Some(ConversationView {
         id: c.id.clone(),
-        kind: match c.kind {
-            Kind::Open => "open",
-            Kind::Private => "private",
-            Kind::Direct => "direct",
-        }
-        .into(),
+        kind: kind(c).into(),
         title: title(core, c),
         topic: c.topic.clone(),
         people: c.members.iter().map(|m| person_ref(core, m)).collect(),
@@ -522,6 +568,7 @@ pub fn conversations(core: &Core) -> Res<Vec<ConversationView>> {
 pub fn machines(core: &Core) -> Res<(Vec<MachineView>, Vec<AskView>)> {
     let chain = core.own()?;
     let this = core.keys.id();
+    let new: BTreeSet<String> = core.new_machines()?.into_iter().map(|m| m.id).collect();
     let machines = chain
         .machines
         .iter()
@@ -532,6 +579,7 @@ pub fn machines(core: &Core) -> Res<(Vec<MachineView>, Vec<AskView>)> {
             this: m.machine.id == this,
             recovery: m.machine.kind == MachineKind::Recovery,
             added_at: m.added_at,
+            new: new.contains(&m.machine.id),
         })
         .collect();
     let asks = core
@@ -567,12 +615,15 @@ pub fn news(core: &Core, ids: &[String], since: i64) -> Res<Vec<ChatEvent>> {
             continue;
         };
         let named = names_me(core, &m.mentions);
-        let in_thread = match &m.thread {
-            Some(root) => core.store.thread_people(root)?.contains(&core.me),
-            None => false,
+        let (in_thread, seen) = match &m.thread {
+            Some(root) => (
+                core.store.thread_people(root)?.contains(&core.me),
+                core.store.replies(root, &core.me)?.map_or(0, |r| r.seen),
+            ),
+            None => (false, talk.seen),
         };
         let wanted = named || !talk.muted && (c.kind == Kind::Direct || in_thread);
-        if talk.gone || m.seq <= talk.seen || !c.members.contains(&core.me) || !wanted {
+        if talk.gone || m.seq <= seen || !c.members.contains(&core.me) || !wanted {
             continue;
         }
         let title = match c.kind {
@@ -591,7 +642,7 @@ pub fn news(core: &Core, ids: &[String], since: i64) -> Res<Vec<ChatEvent>> {
     Ok(events)
 }
 
-/// The people a text names with `@name`, `@Display Name` not included, and `*` for `@channel` or `@everyone`.
+/// The people a text names with `@name`, `@Display Name` not included, and `*` for `@channel`, `@everyone` or `@here`.
 pub fn mentions(core: &Core, text: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut before = ' ';
@@ -603,7 +654,7 @@ pub fn mentions(core: &Core, text: &str) -> Vec<String> {
                 .collect();
             let word = word.trim_end_matches(['.', '-']).to_lowercase();
             let name = match word.as_str() {
-                "channel" | "everyone" | "all" => Some("*".to_owned()),
+                "channel" | "everyone" | "all" | "here" => Some("*".to_owned()),
                 word => core
                     .team
                     .iter()

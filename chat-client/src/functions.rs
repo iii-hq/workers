@@ -23,7 +23,7 @@ use crate::configuration;
 use crate::session::{self, Session};
 use crate::store::Item;
 use crate::view::{
-    self, AskView, ConversationView, FileView, MachineView, MessageView, PersonView,
+    self, AskView, ConversationView, FileView, MachineView, MessageView, PersonView, ThreadItem,
 };
 
 fn coded(error: ChatError) -> Error {
@@ -262,6 +262,27 @@ struct MessageInput {
 struct ThreadView {
     message: Option<MessageView>,
     replies: Vec<MessageView>,
+    /// The `seq` of the last reply this person read; the ones after it are new.
+    seen: u64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ThreadsInput {
+    /// 1 to 100; 50 when left out.
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct Threads {
+    /// The last ones answered first.
+    threads: Vec<ThreadItem>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct PendingCode {
+    /// None when this machine has it no more: a new one can be made.
+    recovery_code: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -277,6 +298,9 @@ struct SendInput {
     /// Ids that `chat-client::file::add` gave for this conversation.
     #[serde(default)]
     files: Vec<String>,
+    /// A new uuid for the message. With it the same call can be made again and the message is sent once.
+    #[serde(default)]
+    id: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -509,6 +533,11 @@ async fn send(chat: Arc<Chat>, input: SendInput) -> Res<Sent> {
     let agent = by_agent();
     let session = chat.session()?;
     let id = conversation(&session, &input.conversation, true).await?;
+    if let Some(known) = &input.id
+        && session.knows(known)?
+    {
+        return sent(&session, &id, known).await;
+    }
     let files = session.uploaded(&id, &input.files)?;
     let thread = match input.thread {
         // An answer to a reply goes to the same thread.
@@ -520,7 +549,11 @@ async fn send(chat: Arc<Chat>, input: SendInput) -> Res<Sent> {
     };
     let mentions = view::mentions(&session.core(), &input.text);
     let content = session::text(&input.text, thread, files, mentions, agent);
-    let message = session.queue(&id, Item::Content { content })?;
+    let item = Item::Content { content };
+    let message = match input.id {
+        Some(own) => session.queue_as(own, &id, item)?,
+        None => session.queue(&id, item)?,
+    };
     for file in &input.files {
         session.core().store.drop_upload(file)?;
     }
@@ -849,7 +882,7 @@ fn machines(chat: &Arc<Chat>) {
         chat,
         "chat-client::machine::dismiss",
         Some("Turn a new machine away"),
-        "Turn away a machine that waits to be let in.",
+        "Turn away a machine that waits to be let in. It can not ask again, nor start over in this person's name.",
         async |chat: Arc<Chat>, input: IdInput| {
             chat.session()?.dismiss(&input.id).await?;
             Ok(DONE)
@@ -862,6 +895,36 @@ fn machines(chat: &Arc<Chat>) {
         "Take a machine of this person out of the chat, for one that was lost or is not used any more. It can not open anything written from then on.",
         async |chat: Arc<Chat>, input: IdInput| {
             chat.session()?.remove_machine(&input.id).await?;
+            Ok(DONE)
+        },
+    );
+    add(
+        chat,
+        "chat-client::machine::seen",
+        None,
+        "Internal: the person looked at the list of their machines, so none of them is new any more.",
+        async |chat: Arc<Chat>, _: Empty| {
+            chat.session()?.machines_seen()?;
+            Ok(DONE)
+        },
+    );
+    add(
+        chat,
+        "chat-client::recovery::pending",
+        None,
+        "Internal: the recovery code this machine made, until the person says that they kept it or this worker restarts.",
+        async |chat: Arc<Chat>, _: Empty| {
+            let (_, recovery_code) = chat.session()?.code_not_kept()?;
+            Ok(PendingCode { recovery_code })
+        },
+    );
+    add(
+        chat,
+        "chat-client::recovery::kept",
+        None,
+        "Internal: the person says that they kept the recovery code. It is not shown again.",
+        async |chat: Arc<Chat>, _: Empty| {
+            chat.session()?.code_kept()?;
             Ok(DONE)
         },
     );
@@ -1128,7 +1191,40 @@ fn messages(chat: &Arc<Chat>) {
             };
             let root = root.ok_or_else(|| missing("such message"))?;
             let (message, replies) = view::thread(&core, &root)?;
-            Ok(ThreadView { message, replies })
+            let seen = core
+                .store
+                .replies(&root.id, &core.me)?
+                .map_or(0, |r| r.seen);
+            Ok(ThreadView {
+                message,
+                replies,
+                seen,
+            })
+        },
+    );
+    add(
+        chat,
+        "chat-client::thread::list",
+        Some("List your threads"),
+        "The threads this person began, answered in or is named in, with the last answer and how many are not read.",
+        async |chat: Arc<Chat>, input: ThreadsInput| {
+            let session = chat.session()?;
+            let limit = input.limit.unwrap_or(50).clamp(1, 100);
+            let threads = view::threads(&session.core(), limit)?;
+            Ok(Threads { threads })
+        },
+    );
+    add(
+        chat,
+        "chat-client::thread::read",
+        Some("Mark a thread as read"),
+        "Mark every reply of a thread as read, on every machine of this person. Reading its conversation does not.",
+        async |chat: Arc<Chat>, input: MessageInput| {
+            let session = chat.session()?;
+            if session.mark_thread_read(&input.message)? {
+                chat::told(&session).await;
+            }
+            Ok(DONE)
         },
     );
     add(

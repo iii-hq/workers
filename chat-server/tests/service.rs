@@ -114,6 +114,7 @@ impl World {
         let caller = Caller {
             name: name.into(),
             machine,
+            door: None,
         };
         self.service
             .call(&caller, call, payload, NOW)
@@ -250,10 +251,7 @@ fn a_direct_message_is_told_and_shown_only_to_its_people() {
         .content(Kind::Direct, Some((1, &key)), &say(secret))
         .unwrap();
     let (_, pushes) = world.append("ana", entry, vec![]).unwrap();
-    assert_eq!(
-        told(&pushes),
-        [("entry", vec!["ana", "bia"]), ("read", vec!["ana"])]
-    );
+    assert_eq!(told(&pushes), [("entry", vec!["ana", "bia"])]);
 
     assert_eq!(world.state("bia").heads[&chat], 2);
     assert!(!world.state("caio").heads.contains_key(&chat));
@@ -656,6 +654,51 @@ fn a_new_machine_asks_is_let_in_and_can_be_removed() {
 }
 
 #[test]
+fn a_machine_turned_away_does_not_come_back_with_other_keys() {
+    let world = World::new();
+    let as_guest = |door: &str, call: &str, payload: Value| {
+        let caller = Caller {
+            name: "ana".into(),
+            machine: None,
+            door: Some(door.into()),
+        };
+        let done = world.service.call(&caller, call, payload, NOW);
+        done.map_err(|e| e.code)
+    };
+    let ask = |keys: &MachineKeys| {
+        let ask = api::Ask {
+            person: "ana".into(),
+            machine: keys.machine("Desktop", MachineKind::Machine),
+            at: NOW,
+        };
+        json!({ "ask": Signed::make(keys, api::ASK_DOMAIN, &ask).unwrap() })
+    };
+    let (guest, other) = (MachineKeys::generate(), MachineKeys::generate());
+    as_guest("cafe", api::MACHINE_ASK, ask(&guest)).unwrap();
+    let dismiss = json!({ "machine": guest.id() });
+    world
+        .call("ana", api::MACHINE_DISMISS, dismiss.clone())
+        .unwrap();
+    for (door, keys) in [("cafe", &guest), ("cafe", &other)] {
+        let again = as_guest(door, api::MACHINE_ASK, ask(keys)).unwrap_err();
+        assert_eq!(again, "MACHINE_REFUSED");
+    }
+    let get = json!({ "machine": guest.id() });
+    assert_eq!(
+        as_guest("elsewhere", api::PERSON_GET, get).unwrap_err(),
+        "MACHINE_REFUSED"
+    );
+    // Only a machine that waits can be turned away: never one that is in, nor another person's.
+    let own = json!({ "machine": world.people["ana"].keys.id() });
+    world.call("ana", api::MACHINE_DISMISS, own).unwrap();
+    assert!(world.call("ana", api::STATE, json!({})).is_ok());
+    as_guest("home", api::MACHINE_ASK, ask(&other)).unwrap();
+    let others = json!({ "machine": other.id() });
+    world.call("bia", api::MACHINE_DISMISS, others).unwrap();
+    assert_eq!(world.state("ana").full.unwrap().asks.len(), 1);
+}
+
+#[test]
 fn starting_over_is_asked_for_and_keeps_the_old_machines_readable() {
     let world = World::new();
     let keys = MachineKeys::generate();
@@ -718,6 +761,10 @@ fn reading_and_muting_are_of_each_person_and_survive_a_restart() {
         world.call("bia", api::READ, mark).unwrap().1.len()
     };
     assert_eq!((mark(99, false), mark(2, false), mark(2, true)), (1, 0, 1));
+    // A thread is read by itself.
+    let thread = id();
+    let mark = json!({ "conversation": chat, "thread": thread, "seq": 3 });
+    assert_eq!(world.call("bia", api::READ, mark).unwrap().1.len(), 1);
     let (_, pushes) = world
         .call(
             "bia",
@@ -755,10 +802,9 @@ fn reading_and_muting_are_of_each_person_and_survive_a_restart() {
     );
     let full = after.full.unwrap();
     assert_eq!((full.reads[chat], full.muted), (2, vec![chat.to_owned()]));
+    let read = &full.threads[0];
+    assert_eq!((&read.thread, read.seq), (&thread, 3));
     assert_eq!(after.heads[chat], 3);
-    assert_eq!(
-        world.state("ana").full.unwrap().reads[chat],
-        3,
-        "who writes has read"
-    );
+    let ana = world.state("ana").full.unwrap();
+    assert!(!ana.reads.contains_key(chat) && ana.threads.is_empty());
 }

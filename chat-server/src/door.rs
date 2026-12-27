@@ -265,6 +265,7 @@ impl Door {
             .map(|seat| Caller {
                 name: seat.name.clone(),
                 machine: seat.machine.clone(),
+                door: seat.member_machine.clone(),
             })
             .ok_or_else(|| ChatError::new(HELLO_FIRST, "Say hello first."))?;
         let service = self.service.clone();

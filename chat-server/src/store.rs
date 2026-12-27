@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use iii_chat_protocol::api::{Stored, StoredKeys};
+use iii_chat_protocol::api::{ReadMark, Stored, StoredKeys, ThreadRead};
 use iii_chat_protocol::chain::PersonBox;
 use iii_chat_protocol::conversation::{Conversation, KeyBatch};
 use iii_chat_protocol::{ChatError, Res, Signed};
@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS boxes (
   sealed TEXT NOT NULL,
   PRIMARY KEY (person, chain, machine, epoch)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS asks (
-  person TEXT NOT NULL, machine TEXT NOT NULL, at INTEGER NOT NULL,
+  person TEXT NOT NULL, machine TEXT NOT NULL, door TEXT, at INTEGER NOT NULL,
   payload TEXT NOT NULL, signature TEXT NOT NULL,
   PRIMARY KEY (person, machine)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS conversations (
@@ -34,9 +34,11 @@ CREATE TABLE IF NOT EXISTS key_batches (
   n INTEGER PRIMARY KEY, conversation TEXT NOT NULL, epoch INTEGER NOT NULL, mark TEXT NOT NULL,
   payload TEXT NOT NULL, signature TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS key_epochs ON key_batches (conversation, epoch);
+CREATE TABLE IF NOT EXISTS refused (
+  person TEXT NOT NULL, machine TEXT NOT NULL, PRIMARY KEY (person, machine)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS reads (
-  person TEXT NOT NULL, conversation TEXT NOT NULL, seq INTEGER NOT NULL,
-  PRIMARY KEY (person, conversation)) WITHOUT ROWID;
+  person TEXT NOT NULL, conversation TEXT NOT NULL, thread TEXT NOT NULL DEFAULT '', seq INTEGER NOT NULL,
+  PRIMARY KEY (person, conversation, thread)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS mutes (
   person TEXT NOT NULL, conversation TEXT NOT NULL,
   PRIMARY KEY (person, conversation)) WITHOUT ROWID;
@@ -176,12 +178,37 @@ impl Store {
         ))
     }
 
-    pub fn add_ask(&self, person: &str, machine: &str, at: i64, ask: &Signed) -> Res<()> {
+    /// `door`: the machine as the team knows it.
+    pub fn add_ask(
+        &self,
+        person: &str,
+        machine: &str,
+        door: Option<&str>,
+        at: i64,
+        ask: &Signed,
+    ) -> Res<()> {
         self.run(
-            "INSERT OR REPLACE INTO asks VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![person, machine, at, ask.payload, ask.signature],
+            "INSERT OR REPLACE INTO asks (person, machine, door, at, payload, signature) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![person, machine, door, at, ask.payload, ask.signature],
         )
         .map(drop)
+    }
+
+    /// The person turned a waiting machine away: neither it nor its place on the team comes back as them.
+    pub fn refuse(&self, person: &str, machine: &str) -> Res<()> {
+        self.run(
+            "INSERT OR IGNORE INTO refused SELECT person, machine FROM asks WHERE person = ?1 AND machine = ?2
+             UNION SELECT person, door FROM asks WHERE person = ?1 AND machine = ?2 AND door IS NOT NULL",
+            [person, machine],
+        )
+        .map(drop)
+    }
+
+    pub fn is_refused(&self, person: &str, machine: &str) -> Res<bool> {
+        self.db
+            .prepare_cached("SELECT 1 FROM refused WHERE person = ?1 AND machine = ?2")
+            .and_then(|mut s| s.exists([person, machine]))
+            .map_err(broken)
     }
 
     pub fn drop_ask(&self, person: &str, machine: &str) -> Res<bool> {
@@ -353,7 +380,7 @@ impl Store {
     pub fn reads(&self, person: &str) -> Res<BTreeMap<String, u64>> {
         Ok(rows!(
             self.db,
-            "SELECT conversation, seq FROM reads WHERE person = ?1",
+            "SELECT conversation, seq FROM reads WHERE person = ?1 AND thread = ''",
             [person],
             |r| Ok((r.get(0)?, r.get(1)?))
         )
@@ -361,12 +388,31 @@ impl Store {
         .collect())
     }
 
-    /// Moves the mark; true when it changed. It goes back only when asked to.
-    pub fn mark_read(&self, person: &str, conversation: &str, seq: u64, back: bool) -> Res<bool> {
+    /// How far a person read the threads they opened, the newest of them.
+    pub fn threads_read(&self, person: &str) -> Res<Vec<ThreadRead>> {
+        Ok(rows!(
+            self.db,
+            "SELECT conversation, thread, seq FROM reads WHERE person = ?1 AND thread <> '' ORDER BY seq DESC LIMIT 5000",
+            [person],
+            |r| {
+                Ok(ThreadRead {
+                    conversation: r.get(0)?,
+                    thread: r.get(1)?,
+                    seq: r.get(2)?,
+                })
+            }
+        ))
+    }
+
+    /// Moves the mark of a conversation, or of one of its threads; true when it changed. It goes back only when asked
+    /// to.
+    pub fn mark_read(&self, person: &str, mark: &ReadMark) -> Res<bool> {
+        let thread = mark.thread.as_deref().unwrap_or_default();
         self.run(
-            "INSERT INTO reads VALUES (?1, ?2, ?3) ON CONFLICT (person, conversation)
-             DO UPDATE SET seq = ?3 WHERE seq < ?3 OR (?4 AND seq <> ?3)",
-            params![person, conversation, seq, back],
+            "INSERT INTO reads (person, conversation, thread, seq) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (person, conversation, thread)
+             DO UPDATE SET seq = ?4 WHERE seq < ?4 OR (?5 AND seq <> ?4)",
+            params![person, mark.conversation, thread, mark.seq, mark.back],
         )
         .map(|n| n > 0)
     }
