@@ -172,7 +172,10 @@ export function mergeBlocked(
   return `GitHub doesn't let it in: a rule of ${base} isn't met, or this account may not merge there.`
 }
 
-/** The open pull request of the same repository `pr` is built on. */
+/**
+ * The open pull request of the same repository `pr` is built on. A fork's
+ * branch is never one that `pr` goes into, even with the same name.
+ */
 export function builtOn(
   pr: PullRequestRow,
   rows: readonly PullRequestRow[],
@@ -182,6 +185,7 @@ export function builtOn(
       other.repo === pr.repo &&
       other.number !== pr.number &&
       (other.state === 'open' || other.state === 'draft') &&
+      !other.isFork &&
       other.headRefName !== null &&
       other.headRefName === pr.merge?.base,
   )?.number

@@ -632,6 +632,22 @@ describe('"Merge when ready" beside the button', () => {
     expect(wrote()).toEqual([])
   })
 
+  it("is not held up by a fork's branch of the same name", async () => {
+    github.below = {
+      ...github.pr,
+      number: 8,
+      title: 'From a fork',
+      url: 'https://github.com/o/r/pull/8',
+      headRefName: 'main',
+      isCrossRepository: true,
+    }
+    await render()
+    expect(section()?.textContent).toContain('From a fork')
+    expect(button('Merge #9')?.getAttribute('aria-disabled')).toBeNull()
+    await press('Merge #9')
+    expect(question()).not.toBeNull()
+  })
+
   it('is about how it stands after the button was refused', async () => {
     await render()
     // A check nobody requires has failed since the list was read.
@@ -711,6 +727,10 @@ describe('dismissed pull requests', () => {
     expect(view.textContent).not.toContain('Nothing gathered yet')
     await press('Show dismissed · 2')
     expect(section()?.textContent).toContain('Fix the till')
+    // One button each, not two that do the same.
+    expect(
+      section()?.querySelectorAll('[aria-label*="o/other#3"]'),
+    ).toHaveLength(1)
     await press('Show o/other#3 again')
     expect(restore).toHaveBeenCalledExactlyOnceWith('o/other#3')
   })

@@ -705,7 +705,7 @@ describe('ChatAside auto-fix rounds', () => {
     await settle()
     expect(ask).toHaveBeenCalledTimes(1)
     expect(ask.mock.calls[0][0]).toContain('https://github.com/o/r/pull/9')
-    expect(ask.mock.calls[0][0]).toContain('a check fails: lint')
+    expect(ask.mock.calls[0][0]).toContain('a check fails: `lint`')
     expect(ask.mock.calls[0][0]).toContain('a new review')
     expect(ask.mock.calls[0][1]).toBe(true)
     expect(ctx.setSessionMetadata).toHaveBeenCalledWith('main', {

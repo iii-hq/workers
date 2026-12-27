@@ -54,12 +54,12 @@ function fenced(lines: readonly string[]): string[] {
 
 type TaskSubject = Pick<
   PullRequestRow,
-  'number' | 'title' | 'url' | 'headRefName' | 'merge'
+  'repo' | 'number' | 'title' | 'url' | 'headRefName' | 'merge'
 >
 
-/** Where the agent works on it: this chat's folder. */
+/** Where the agent works on it: this chat's folder, if it is that repository. */
 function where(pr: TaskSubject): string {
-  return `Its branch is \`${field(pr.headRefName ?? '')}\`, targeting \`${field(pr.merge?.base ?? '')}\`. Work on its branch, switching to it or checking it out first if this folder is not on it.`
+  return `Its branch is \`${field(pr.headRefName ?? '')}\`, targeting \`${field(pr.merge?.base ?? '')}\`, in the repository \`${field(pr.repo)}\`. If this folder is not a checkout of that repository or of a fork of it, change nothing, stop and say so. Otherwise work on its branch, switching to it or checking it out first if this folder is not on it.`
 }
 
 export function resolveConflictsTask(pr: TaskSubject): string {
