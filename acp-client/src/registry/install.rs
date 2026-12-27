@@ -107,6 +107,24 @@ pub struct Progress {
     pub npm: bool,
 }
 
+/// What `status` answers.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Latest {
+    Known(Progress),
+    /// None of this agent since the worker started.
+    Unknown {
+        id: String,
+        step: UnknownStep,
+    },
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnknownStep {
+    Unknown,
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct InstalledAgents {
     pub agents: Vec<InstalledAgent>,
@@ -324,10 +342,14 @@ impl Manager {
     }
 
     /// How the latest install of the agent stands.
-    pub fn registry_status(&self, id: &str) -> Result<Progress, String> {
-        let runs = lock(&self.installs.runs);
-        let run = runs.get(id).ok_or("Nothing was installed lately.")?;
-        Ok(run.now())
+    pub fn registry_status(&self, id: &str) -> Latest {
+        match lock(&self.installs.runs).get(id) {
+            Some(run) => Latest::Known(run.now()),
+            None => Latest::Unknown {
+                id: id.to_string(),
+                step: UnknownStep::Unknown,
+            },
+        }
     }
 
     /// The person's answer for a program nobody signed.

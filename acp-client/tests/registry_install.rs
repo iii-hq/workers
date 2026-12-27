@@ -15,7 +15,7 @@ use acp_client::cache::ProbeStatus;
 use acp_client::config::{Origin, RawConfig};
 use acp_client::manager::{Manager, ManagerOptions};
 use acp_client::registry::fetch::{Fetch, Seen};
-use acp_client::registry::install::{Progress, Step, Yes};
+use acp_client::registry::install::{Latest, Progress, Step, Yes};
 use acp_client::registry::shelf::{Place, ShowRequest, Signer};
 use iii_sdk::protocol::Caller;
 use iii_sdk::{InvocationCtx, scope};
@@ -239,12 +239,20 @@ async fn install(worker: &Arc<Manager>) {
     worker.registry_install(yes).await.unwrap();
 }
 
+/// How the agent's latest install stands.
+fn standing(worker: &Manager) -> Progress {
+    match worker.registry_status("made-up") {
+        Latest::Known(progress) => progress,
+        unknown => panic!("{unknown:?}"),
+    }
+}
+
 async fn at(worker: &Manager, step: Step) -> Progress {
     eventually(&format!("the install is at {step:?}"), || async {
-        worker.registry_status("made-up").unwrap().step == step
+        standing(worker).step == step
     })
     .await;
-    worker.registry_status("made-up").unwrap()
+    standing(worker)
 }
 
 /// The person looks at the version installed last.
@@ -363,7 +371,8 @@ async fn only_the_page_a_person_said_yes_to_is_installed() {
     assert!(refused.contains("Only a person"), "{refused}");
     let chat = json!({"id": "made-up", "session_id": "s1"});
     worker.registry_remove(request(chat)).await.unwrap_err();
-    worker.registry_status("made-up").unwrap_err();
+    let none = json!({"id": "made-up", "step": "unknown"});
+    assert_eq!(json!(worker.registry_status("made-up")), none);
 
     // The publisher sends something else than the list says.
     let mut other = desk.publisher.now.lock().unwrap().1.clone();
@@ -967,11 +976,11 @@ async fn removing_an_agent_ends_its_install() {
         install(&worker).await;
         at(&worker, step).await;
         eventually("some of it is here", || async {
-            worker.registry_status("made-up").unwrap().bytes > 0
+            standing(&worker).bytes > 0
         })
         .await;
         remove(&worker).await.unwrap();
-        let ended = worker.registry_status("made-up").unwrap();
+        let ended = standing(&worker);
         assert_eq!(ended.step, Step::Failed);
         assert_eq!(ended.problem.as_deref(), Some("The install was stopped."));
         assert!(ended.stopped);

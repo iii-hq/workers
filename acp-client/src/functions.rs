@@ -439,10 +439,10 @@ fn register_installs(iii: &IIIClient, manager: &Arc<Manager>) {
         REGISTRY_STATUS,
         RegisterFunction::new_async(move |request: ShowRequest| {
             let m = m.clone();
-            async move { m.registry_status(&request.id).map_err(Error::Handler) }
+            async move { Ok::<_, Error>(m.registry_status(&request.id)) }
         })
         .description(
-            "How the latest install of an agent stands: downloading, checking, unsigned (nobody signed the program: it waits up to 15 minutes for acp-client::registry::answer), starting, done or failed with its problem.",
+            "How the latest install of an agent stands: downloading, checking, unsigned (nobody signed the program: it waits up to 15 minutes for acp-client::registry::answer), starting, done or failed with its problem. {id, step: unknown} when there was none since the worker started.",
         )
         .metadata(internal()),
     );
