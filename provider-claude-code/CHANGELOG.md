@@ -314,6 +314,10 @@
   piece that fails is asked for twice more, and one file mentioned twice in a
   message is fetched once. When the disk is full, the notice in the Chat says so
   and no part of the file stays. An empty file is delivered too.
+- **Old copies of attachments are removed.** They stayed for good, in `/tmp`
+  or in the state folder. A message with attachments now has those of more than
+  7 days removed, and the oldest past 1 GiB in all, never one of the last 24
+  hours. The originals stay in session-manager.
 - **A command alone in a message takes its whole name.** The Enter picked the
   one most like it from Claude Code's list, so these ran and don't any more:
   the short name of a plugin's command (`/greet` for `/demo:greet`) or of one

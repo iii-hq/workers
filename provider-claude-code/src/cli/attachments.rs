@@ -14,6 +14,8 @@ use unicode_normalization::UnicodeNormalization;
 use crate::cli::util::{now_ms, random_hex};
 use crate::cli::worker::{Worker, slug_for};
 
+mod copies;
+
 /// The extension a saved attachment gets, from its type.
 fn extension_for(mime: Option<&str>) -> &'static str {
     match mime.map(|m| m.to_ascii_lowercase()).as_deref() {
@@ -150,20 +152,24 @@ impl Worker {
     /// folder outside the project would make it ask for permission.
     fn scratchpad_dir(&self, id: &str) -> Option<PathBuf> {
         let (cwd, claude) = self.with(id, |s| (s.cwd.clone(), s.claude_session_id.clone()))?;
-        // SAFETY: getuid has no preconditions and cannot fail.
-        let uid = unsafe { libc::getuid() };
         Some(
-            PathBuf::from(format!("/tmp/claude-{uid}"))
+            self.config
+                .claude_tmp()
                 .join(slug_for(&cwd))
                 .join(claude?)
                 .join("scratchpad"),
         )
     }
 
+    /// The scratchpad's folder for the files attached in the Chat.
+    fn chat_attachments_dir(&self, id: &str) -> Option<PathBuf> {
+        Some(self.scratchpad_dir(id)?.join("chat-attachments"))
+    }
+
     /// Where `claude` reads a file attached in the Chat without asking: the
     /// scratchpad, else the worker's state folder.
     fn attachments_dir(&self, id: &str) -> std::io::Result<PathBuf> {
-        if let Some(dir) = self.scratchpad_dir(id).map(|d| d.join("chat-attachments"))
+        if let Some(dir) = self.chat_attachments_dir(id)
             && create_private_dir(&dir).is_ok()
         {
             return Ok(dir);
@@ -294,6 +300,10 @@ impl Worker {
                 }
                 _ => {}
             }
+        }
+        // After a full disk too: it may make the room the file needs.
+        if !(files.is_empty() && missing.is_empty()) {
+            self.sweep_copies();
         }
         if !missing.is_empty() {
             tracing::warn!(

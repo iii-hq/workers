@@ -296,6 +296,10 @@ What the Chat gets:
   message, 8 MiB at a time, straight to the disk, and checked against
   session-manager's size and SHA-256. One that could not be saved is named in
   the prompt and in a notice in the Chat, with the reason when the disk is full.
+  A message with attachments has the old copies removed: those of more than 7
+  days, and the oldest past 1 GiB in all, never one of the last 24 hours. Only
+  the state folder's and those of the conversations the harness follows go:
+  what a deleted conversation left in `/tmp` stays until the system clears it.
 - **Restarts.** The harness keeps its conversations in its folder; background
   sessions keep running while the worker restarts, and an open card is picked
   up again.
