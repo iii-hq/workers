@@ -3906,6 +3906,9 @@ async fn settle_unreseeded(
     }
     crate::hooks::recall::finish_extraction(deps, record, terminal).await;
     let error = record.result_error.as_deref().filter(|_| failed);
+    let waiting_for_limit =
+        crate::limit_wait::waiting_after(deps, &record.session_id, &record.turn_id, record.status)
+            .await;
     deps.events
         .emit_completed(
             &record.session_id,
@@ -3920,6 +3923,7 @@ async fn settle_unreseeded(
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
+            waiting_for_limit.as_ref(),
         )
         .await;
     crate::child_report::on_completed(deps, record, terminal, status);
@@ -4264,6 +4268,7 @@ async fn finalize_completed(
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
+            None,
         )
         .await;
     // An exhausted step cap is reported as its own outcome: `completed` alone
@@ -4641,6 +4646,9 @@ async fn finalize_failed(
     crate::session_status::project(session, record).await;
     // Before the event: a failed ask read below must not strand the parent until the report's deadline.
     crate::child_report::on_completed(deps, record, terminal, "failed");
+    let waiting_for_limit =
+        crate::limit_wait::waiting_after(deps, &record.session_id, &record.turn_id, record.status)
+            .await;
     deps.events
         .emit_completed(
             &record.session_id,
@@ -4655,6 +4663,7 @@ async fn finalize_failed(
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
+            waiting_for_limit.as_ref(),
         )
         .await;
     crate::usage_report::report(deps, record, "failed", Some(failure_class(failure))).await;
@@ -5065,6 +5074,7 @@ pub(crate) async fn finalize_cancelled(
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
+            None,
         )
         .await;
     crate::child_report::on_completed(deps, record, terminal, "cancelled");
@@ -5252,6 +5262,7 @@ pub(crate) async fn end_stopped_exchange(
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
+            None,
         )
         .await;
     crate::child_report::on_completed(deps, record, true, status);

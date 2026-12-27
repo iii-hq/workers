@@ -32,7 +32,7 @@ pub use control::{
     CarryOnRequest, DontWaitRequest, LimitsListRequest, LimitsListResponse, WaitingForLimit,
     carry_on, dont_wait, list,
 };
-pub(crate) use control::{EndNoted, end_noted, setting_changed, stopped, waiting};
+pub(crate) use control::{EndNoted, end_noted, setting_changed, stopped, waiting, waiting_after};
 pub use run::run;
 pub use store::SCOPE;
 pub use turns::recover;

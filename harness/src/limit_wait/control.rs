@@ -74,6 +74,22 @@ pub(crate) async fn waiting(
         }))
 }
 
+/// [`waiting`] for the event of the turn's end. Unreadable, the end is told as the last
+/// one, as without a wait.
+pub(crate) async fn waiting_after(
+    deps: &Deps,
+    session_id: &str,
+    turn_id: &str,
+    status: TurnStatus,
+) -> Option<WaitingForLimit> {
+    waiting(deps, session_id, turn_id, status)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(session_id, %error, "could not read whether a chat waits for its usage limit");
+            None
+        })
+}
+
 /// Whether what a failed turn left behind can be told already.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EndNoted {
@@ -249,10 +265,12 @@ pub(super) async fn leave(
     applies: impl Fn(&mut Wait) -> bool,
 ) -> Result<Option<Wait>, HarnessError> {
     let mut waited = false;
+    let mut after = String::new();
     let wait = store::update(deps, session_id, |wait| {
         let Some(mut wait) = wait.cloned() else {
             return Ok(None);
         };
+        after.clone_from(&wait.shown.turn_id);
         let was = wait.shown.state;
         if applies(&mut wait) {
             decide::end_wait(&mut wait, state);
@@ -262,7 +280,7 @@ pub(super) async fn leave(
     })
     .await?;
     if waited {
-        crate::child_report::tell_held_end(deps, session_id);
+        crate::child_report::tell_held_end(deps, session_id, Some(after));
     }
     Ok(wait)
 }

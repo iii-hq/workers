@@ -1780,6 +1780,8 @@ async fn settle(
     // Nothing continues it: no queued message starts now, and its own
     // message is not held for a retry ([`holds_queue`]).
     let terminal = !holds_queue(&done) && queued.is_empty();
+    let waiting_for_limit =
+        crate::limit_wait::waiting_after(deps, session_id, turn_id, done.status).await;
     deps.events
         .emit_completed(
             session_id,
@@ -1794,6 +1796,7 @@ async fn settle(
             foreign_snapshot(&done).as_ref(),
             open_asks,
             None,
+            waiting_for_limit.as_ref(),
         )
         .await;
     // A sub-agent's end for good notifies its parent (chat-harnesses H32); a

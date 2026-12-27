@@ -62,8 +62,7 @@ pub struct StatusReport {
     /// (`observing == !terminal`). Pollers (e.g. workflow reconcile) must
     /// treat `completed && observing` as still running. Also true while the
     /// session waits for its usage limit (`waiting_for_limit`) and carries on by
-    /// itself: a `failed` turn is not the outcome then. That event says
-    /// `terminal: true` all the same.
+    /// itself: a `failed` turn is not the outcome then.
     ///
     /// Serialized under `observing` and, as a deprecated alias of `observing`
     /// kept for workers built before the rename, under `expects_wake` with the

@@ -166,7 +166,7 @@ async fn try_look(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
     };
     if crate::functions::send::is_read_only(&metadata) {
         let dropped = drop_wait(deps, session_id).await?;
-        crate::child_report::tell_held_end(deps, session_id);
+        crate::child_report::tell_held_end(deps, session_id, Some(wait.shown.turn_id));
         return Ok(dropped);
     }
     let Some(last) = crate::child_report::read_child(deps, session_id, None).await? else {
@@ -191,7 +191,7 @@ async fn try_look(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
         // The harness went down between that turn's end and noting it.
         turns::missed_end(deps, &last).await;
         // Nor could the conversation that started it as a sub-agent be told.
-        crate::child_report::tell_held_end(deps, session_id);
+        crate::child_report::tell_held_end(deps, session_id, None);
         return Ok(Look::Later);
     }
     if status != TurnStatus::Failed {
