@@ -46,6 +46,11 @@
             "description": "The effort (thinking) control.",
             "type": "boolean"
           },
+          "goal": {
+            "default": false,
+            "description": "The `/goal` command: the agent goes on by itself until a model says the goal is met. Only iii's own loop has it. An agent with a `/goal` of its own gets the command as its turn's message.",
+            "type": "boolean"
+          },
           "model": {
             "default": false,
             "description": "The model picker: the harness lists its models in `harness::harnesses::models`. Without it the harness picks its model and the composer shows no model control.",

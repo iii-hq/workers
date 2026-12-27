@@ -933,6 +933,11 @@ pub struct RetryRequest {
     /// again when the retried turn ends (chat-ux W3.6). Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_to_parent: Option<bool>,
+    /// The chat's goal paused because this turn failed: let it go on with the
+    /// retried one. Only for a person's own press on "Try again"; from anybody
+    /// else it does nothing, and the goal stays paused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resume_goal: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -977,6 +982,9 @@ fn retry_gate(record: Option<&TurnRecord>, session_id: &str) -> Result<(), Harne
 /// options and lineage. Its first step resolves the account anew.
 pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, HarnessError> {
     let session_id = req.session_id.as_str();
+    let caller = iii_sdk::current_invocation();
+    let resume_goal = req.resume_goal && crate::functions::send::is_from_a_client(caller.as_ref());
+    let asked_at = deps.cancels.tick(None);
     // Another harness's session: its worker continues the conversation
     // when the harness declares `retry`, else the retry is refused.
     if let Some(turn_id) = crate::functions::ext_turn::retry(deps, session_id).await? {
@@ -1031,6 +1039,9 @@ pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, Harn
         // Entry 0: the turn's own transient resumes number theirs from 1.
         crate::turn_loop::append_resume_nudge(&session, session_id, &started.turn_id, 0, reason)
             .await?;
+    }
+    if resume_goal {
+        crate::goal::after_retry(deps, session_id, &failed.turn_id, asked_at).await;
     }
     Ok(RetryResponse {
         turn_id: started.turn_id,

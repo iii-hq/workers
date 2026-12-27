@@ -15,6 +15,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::function_resolve::{FunctionResolveRequest, FunctionResolveResponse};
 use crate::ids;
+use crate::stack::boxed;
 use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, FunctionResultMessage, FunctionResultRoleTag};
 use crate::types::turn::{CallState, FunctionContractLedgerEntry, TurnStatus};
@@ -28,7 +29,14 @@ fn apply_deferred_contract_updates_after_append(
 }
 
 /// Settle a pending call and resume the parked turn.
-pub async fn resolve(
+pub fn resolve(
+    deps: &Deps,
+    req: FunctionResolveRequest,
+) -> impl Future<Output = Result<FunctionResolveResponse, HarnessError>> + Send {
+    boxed(|| resolve_unboxed(deps, req))
+}
+
+async fn resolve_unboxed(
     deps: &Deps,
     req: FunctionResolveRequest,
 ) -> Result<FunctionResolveResponse, HarnessError> {
@@ -606,6 +614,7 @@ async fn persist_and_maybe_resume(
         return Ok(false);
     }
     crate::turn_loop::advance(deps, record).await?;
+    crate::goal::goes_on(deps, &record.session_id);
     Ok(true)
 }
 

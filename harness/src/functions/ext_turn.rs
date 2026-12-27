@@ -1088,6 +1088,7 @@ pub(super) fn accepted(session_id: String, turn_id: String) -> SendResponse {
         reasoning: None,
         compaction: None,
         cleared: None,
+        goal: None,
     }
 }
 

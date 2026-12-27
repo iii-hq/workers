@@ -1424,6 +1424,7 @@ async fn retry_starts_a_turn_from_the_transcript_with_no_account_yet() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1454,6 +1455,7 @@ async fn retry_starts_a_turn_from_the_transcript_with_no_account_yet() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1480,6 +1482,7 @@ async fn retry_runs_on_the_options_a_plain_send_would_take() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1525,6 +1528,7 @@ async fn a_sub_agents_retry_resolves_from_its_parents_current_turn() {
         RetryRequest {
             session_id: "s_child".into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1553,6 +1557,7 @@ async fn retry_resumes_from_partial_output_with_the_nudge() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1598,6 +1603,7 @@ async fn retry_refuses_a_turn_from_before_a_fresh_session() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await;
@@ -1614,6 +1620,7 @@ async fn retry_refuses_a_turn_that_did_not_fail() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1630,6 +1637,7 @@ async fn retry_refuses_a_turn_that_did_not_fail() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1884,6 +1892,7 @@ async fn retry_adds_the_child_report_again() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1934,6 +1943,7 @@ async fn retry_adds_a_direct_childs_report_again() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: None,
+            resume_goal: false,
         },
     )
     .await
@@ -1961,6 +1971,7 @@ async fn retry_without_parent_is_unchanged() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: Some(true),
+            resume_goal: false,
         },
     )
     .await
@@ -1989,6 +2000,7 @@ async fn report_to_parent_false_skips() {
         RetryRequest {
             session_id: S.into(),
             report_to_parent: Some(false),
+            resume_goal: false,
         },
     )
     .await

@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use crate::accounts_facade::conversations;
 use crate::error::HarnessError;
+use crate::stack::boxed;
 use crate::trace_tags::run_hidden;
 use crate::types::message::AgentMessage;
 use crate::types::turn::{IdemRecord, TurnRecord};
@@ -127,7 +128,7 @@ pub(crate) async fn state_set(
     if is_deletion_scope(scope)
         || matches!(
             scope,
-            crate::ask_store::SCOPE | IDEM_SCOPE | crate::todo::SCOPE
+            crate::ask_store::SCOPE | IDEM_SCOPE | crate::todo::SCOPE | crate::goal::SCOPE
         )
     {
         for _ in 0..8 {
@@ -173,7 +174,7 @@ pub(crate) async fn state_delete(
     if is_deletion_scope(scope)
         || matches!(
             scope,
-            crate::ask_store::SCOPE | IDEM_SCOPE | crate::todo::SCOPE
+            crate::ask_store::SCOPE | IDEM_SCOPE | crate::todo::SCOPE | crate::goal::SCOPE
         )
     {
         return state_set(iii, scope, key, Value::Null, timeout_ms).await;
@@ -233,7 +234,15 @@ pub async fn get_turn_unhydrated(
 /// The frozen prompt texts go to `harness_prompt` by digest and the stored
 /// record carries only the refs ([`dehydrate`]); `record` itself is untouched.
 /// Bodies are written first, so a stored ref always points at a stored body.
-pub async fn put_turn(
+pub fn put_turn(
+    iii: &IIIClient,
+    record: &TurnRecord,
+    timeout_ms: u64,
+) -> impl Future<Output = Result<(), HarnessError>> + Send {
+    boxed(|| put_turn_unboxed(iii, record, timeout_ms))
+}
+
+async fn put_turn_unboxed(
     iii: &IIIClient,
     record: &TurnRecord,
     timeout_ms: u64,
@@ -1010,7 +1019,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 11] = [
+const PRIVATE_SCOPES: [&str; 12] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1028,6 +1037,8 @@ const PRIVATE_SCOPES: [&str; 11] = [
     // The turn loop is its only writer and the list is re-told to the model,
     // so an agent's public state call must not reach it.
     crate::todo::SCOPE,
+    // A goal makes the agent go on by itself: only a person sets one.
+    crate::goal::SCOPE,
 ];
 
 fn is_binding_scope(scope: &str) -> bool {
@@ -1938,6 +1949,7 @@ mod tests {
             crate::autocompact::LOG_SCOPE,
             crate::functions::ext_turn::SCOPE,
             crate::todo::SCOPE,
+            crate::goal::SCOPE,
         ] {
             assert!(
                 is_binding_scope(scope),

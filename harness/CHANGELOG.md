@@ -4,6 +4,15 @@
 
 ### Added
 
+- **`/goal` lets the agent go on until something is reached.** `/goal make the
+  tests pass` starts a turn, and after each one a small model
+  (`writing::check`) says whether the goal is met. While it is not, the next
+  turn starts by itself, for 25 turns at most. The goal pauses, and says why,
+  when the agent makes no progress or a turn fails, and waits for you when the
+  agent asks something, on a card or in its reply; Stop ends
+  it. `/goal` shows it, and `/goal pause`, `resume` and `clear` do what they
+  say. Only a person can set or resume one, only in iii's own loop. The
+  session metadata key `goal` holds a copy for clients.
 - **What a person queued no longer sends itself after a restart.** A message
   sent with `options.hold_on_restart` that still waits in the queue when the
   harness starts again is held (`harness::status` → `queued[].held`): no turn
