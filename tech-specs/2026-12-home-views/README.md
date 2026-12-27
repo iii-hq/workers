@@ -496,7 +496,9 @@ is asked nothing while the chat runs.
   so is the message's refusal; choosing the same harness again is the yes, in the same conversation. One that holds them
   again loses the word at the next `check`, so that the next time is seen too. While its worker is away or starting
   nobody can say: nothing is kept or taken back, and `problem` is `harness_gone`. A call with such a one says that
-  whoever is near the microphone can ask for things, whatever the lines say.
+  whoever is near the microphone can ask for things, whatever the lines say. Where the harness's worker says why it
+  holds nothing now (`limits_detail`: a rule of the person's in Codex, Part 9, H56), `words` and the problem's message
+  have that sentence, so that the way out is in it.
 
 ### Talking
 
