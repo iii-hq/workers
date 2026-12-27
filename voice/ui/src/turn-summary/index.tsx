@@ -50,8 +50,9 @@ export function createVoiceTurnSummary(host: Host, reading: Reading): SessionTur
     const [autoSession, setAutoSession] = useState<string | null>(null)
     const [autoError, setAutoError] = useState<string | null>(null)
     const autoRead = autoSession === sessionId
-    // Somebody asked for something else to be read, here or in another chat.
-    const takenOver = autoRead && now !== null && (now.asked || now.session !== sessionId)
+    // Stop was pressed, or somebody asked for something else to be read, here or in another chat.
+    const stops = useRef(reading.stops)
+    const takenOver = autoRead && (reading.stops !== stops.current || (now !== null && (now.asked || now.session !== sessionId)))
     useEffect(() => { if (takenOver) setAutoSession(null) }, [takenOver])
     const replyRef = useRef(lastReply)
     replyRef.current = lastReply
@@ -107,7 +108,7 @@ export function createVoiceTurnSummary(host: Host, reading: Reading): SessionTur
     // explicit attempt is validated by voice::speak against the current config
     // and installed models; failures remain actionable and the buttons retryable.
 
-    // A different chat must not inherit playback or a pending response.
+    // A voice chat ends with its chat, once no pane shows it any more.
     useEffect(() => reading.enter(sessionId), [sessionId])
 
     // Surface autoplay policy failures and stop automatic retries until the user opts in again.
@@ -123,14 +124,15 @@ export function createVoiceTurnSummary(host: Host, reading: Reading): SessionTur
       void reader.readText({ ...place, session: sessionId, asked: true }, selected)
     }
 
-    const busy = speakState.phase === 'speaking' || speakState.phase === 'loading'
+    // The player above has pause and stop then.
+    const busy = speakState.phase !== 'idle' && speakState.phase !== 'error'
 
     if (!shown) return null
     return (
       <div className="voice-turn-summary">
         <button type="button" className="voice-turn-action" aria-pressed={autoRead}
           title="Read assistant text as it arrives, sentence by sentence, in this browser. Does not send messages or keep the microphone open."
-          onClick={() => { setAutoError(null); setAutoSession(autoRead ? null : sessionId); onStop() }}>
+          onClick={() => { setAutoError(null); setAutoSession(autoRead ? null : sessionId); stops.current = reading.stops; onStop() }}>
           <Volume2 size={16} />
           {autoRead ? 'Voice chat on' : 'Voice chat'}
         </button>
@@ -140,17 +142,17 @@ export function createVoiceTurnSummary(host: Host, reading: Reading): SessionTur
           title={`Read only the selected passage (${selected.length} characters)`}>
           <Volume2 size={16} />Read selection
         </button> : null}
-        <button
+        {busy ? null : <button
           type="button"
           className="voice-turn-action"
-          disabled={!busy && (!hasReply || isStreaming)}
-          title={busy ? 'Stop reading' : 'Read the last reply aloud; uses the current voice configuration'}
-          aria-label={busy ? 'Stop reading aloud' : 'Read aloud'}
-          onClick={busy ? () => { setAutoSession(null); onStop() } : onReadAloud}
+          disabled={!hasReply || isStreaming}
+          title="Read the last reply aloud; uses the current voice configuration"
+          aria-label="Read aloud"
+          onClick={onReadAloud}
         >
           <Volume2 size={16} />
-          <span>{busy ? 'Stop' : 'Read aloud'}</span>
-        </button>
+          <span>Read aloud</span>
+        </button>}
         {autoError ? <span className="voice-turn-error" role="alert">{autoError}</span> : null}
         {autoRead ? <span className="voice-sub">Reading new text as it arrives, in short phrases.</span> : null}
         {speakState.phase === 'error' ? <span className="voice-turn-error">{speakState.message}</span> : null}

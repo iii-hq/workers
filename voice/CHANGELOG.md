@@ -4,6 +4,11 @@
 
 ### Added
 
+- **A player for what is read aloud.** Pause, back to the word that is heard, how
+  loud, how fast (0.75 to 2 times) and stop, above the message box of the chat
+  that is read, and at the bottom of the screen while that chat is out of sight.
+  Speed and volume change what is heard at once, on every voice, without making
+  the sound again, and are kept in your browser. Dictating pauses the reading.
 - **The word you hear lights up.** While a reply, a selection or a voice chat is
   read in the chat, its words light up one after another and the chat goes
   along; a click on a word reads on from there. A long reply is read in clips of

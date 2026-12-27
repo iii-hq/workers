@@ -19,6 +19,8 @@ export interface Speaker {
   getState(): PlaybackState
   playing(): Playing | null
   seek(seconds: number): void
+  /** Goes on after a pause; nothing otherwise. */
+  resume(): void
   subscribe(listener: () => void): () => void
 }
 
@@ -31,6 +33,8 @@ export interface Passage {
   elements(): HTMLElement[]
   /** Where in their text it begins, for a passage somebody selected. */
   shownFrom?: number
+  /** Bring it back onto the page, where the console can. */
+  reveal?(): void
   /** A person asked for it, so the page goes along with it from the start. */
   asked: boolean
 }
@@ -196,15 +200,15 @@ export class Reader {
     return said && this.heard ? { passage: said, text: said.text } : null
   }
 
-  /** The message `id` is drawn by other elements now. */
-  drawnBy(id: string, elements: Passage['elements']): void {
+  /** The message `id` is drawn by other elements now, and can be brought back like this. */
+  drawnBy(id: string, elements: Passage['elements'], reveal?: Passage['reveal']): void {
     const now = elements()
     let moved = false
     for (const said of this.said) {
       if (said.id !== id) continue
       const { drawn } = said
       moved ||= said === this.heard?.passage && (drawn?.length !== now.length || now.some((element, index) => element !== drawn[index]))
-      Object.assign(said, { elements, drawn: now })
+      Object.assign(said, { elements, drawn: now, reveal: reveal ?? said.reveal })
     }
     // While it is paused no word comes that would take the light along.
     if (moved) for (const listener of this.listeners) listener()
@@ -237,6 +241,7 @@ export class Reader {
     const seconds = this.secondsOf(id, at)
     if (seconds !== null) {
       this.speaker.seek(seconds)
+      this.speaker.resume()
       return
     }
     const rest = this.said.slice(from).flatMap((said, index) =>
@@ -270,8 +275,9 @@ export class Reader {
     clearTimeout(this.timer)
     this.timer = undefined
     // The next clip is on its way: the last word stays lit.
-    if (this.going || (this.heard && this.speaker.getState().phase === 'loading')) return
+    const { phase } = this.speaker.getState()
     const now = this.speaker.playing()
+    if (this.going || (this.heard && !now && (phase === 'loading' || phase === 'paused'))) return
     const clip = now?.response.clip
     const words = now && clip ? this.wordsOf(now) : null
     if (!now || !clip || !words) {

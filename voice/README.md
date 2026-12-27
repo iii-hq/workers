@@ -668,6 +668,13 @@ tts:
     model: piper-pt-br-faber-medium
 ```
 
+While something is read, a player stands above the message box of its chat, and at
+the bottom of the screen while that chat is out of sight: pause, a way back to the
+word that is heard, volume, speed (0.75 to 2 times) and stop. The player itself
+changes speed and volume, so they hold for every voice and are heard at once; they
+are kept in this browser. An iPhone and an iPad leave the volume to their own keys. Dictating pauses the reading. What you asked to hear goes
+on when you open another chat.
+
 The chat footer has three independent controls:
 
 - **Read aloud** reads the last final assistant reply, in clips of whole
@@ -686,8 +693,8 @@ The chat footer has three independent controls:
   include text already generated in that current message.
   Duplicate/out-of-order message revisions are ignored. Completion flushes only
   the unread tail, not the full response again. A new turn or cancellation clears
-  the old queue. **Stop** also turns automatic reading off. Switching chats,
-  closing the view, or a playback error disables it; other clients are unaffected.
+  the old queue. **Stop** in the player also turns automatic reading off. Switching
+  chats, closing the view, or a playback error disables it; other clients are unaffected.
 
 Streaming speech still synthesizes on the worker, one short text request
 at a time, with at most one next clip prepared ahead of the current audio. It is not

@@ -15,13 +15,13 @@ import type { Reading } from './reading'
 
 export function readReply(reading: Reading) {
   const { playback, reader } = reading
-  function ReadReply({ sessionId, messageId, text, element }: ReplyActionProps) {
+  function ReadReply({ sessionId, messageId, text, element, reveal }: ReplyActionProps) {
     const { phase } = useSyncExternalStore(playback.subscribe, playback.getState, playback.getState)
     const id = replyId(messageId, text)
     const elements = () => { const now = element(); return now ? [now] : [] }
     const now = reader.getHeard()?.passage ?? reader.now()
     // A voice chat reads it under the entry's own name: its text was not whole yet.
-    const read = now?.session === sessionId && (now.id === id || now.id === messageId) && (phase === 'loading' || phase === 'speaking')
+    const read = now?.session === sessionId && (now.id === id || now.id === messageId) && phase !== 'idle' && phase !== 'error'
     // Taken as the press begins: a finger lets go of the mark before the click comes.
     const mark = useRef<Range | null>(null)
     const [isMarked, setMarked] = useState(false)
@@ -30,7 +30,7 @@ export function readReply(reading: Reading) {
       setMarked(mark.current !== null)
     }
     // A chat that was read again draws the reply elsewhere: the light goes there.
-    useEffect(() => { if (read) reader.drawnBy(id, elements) })
+    useEffect(() => { if (read) reader.drawnBy(id, elements, reveal) })
     return (
       <IconButton
         label={read ? 'Stop reading aloud' : 'Read aloud'}
@@ -45,11 +45,11 @@ export function readReply(reading: Reading) {
         onClick={(event: React.MouseEvent) => {
           // The keyboard and a screen reader press without a pointer.
           if (event.detail === 0) look()
-          if (read) reader.stop()
+          if (read) reading.stop()
           else {
             const drawn = element()
             const start = mark.current && drawn ? startOf(mark.current, drawn) : undefined
-            void reader.readMessage({ id, session: sessionId, elements, asked: true }, text, start)
+            void reader.readMessage({ id, session: sessionId, elements, reveal, asked: true }, text, start)
           }
         }}
       >

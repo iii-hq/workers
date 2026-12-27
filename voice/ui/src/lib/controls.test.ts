@@ -6,6 +6,7 @@ import { startCapture, type CaptureHandle } from './capture'
 import { MicButton, useMicPointer } from './mic'
 import { useBarTail } from './bar-tail'
 import type { DictationStatus } from './dictation'
+import { playerInChat } from '../read/player'
 import { Reading } from '../read/reading'
 import { readReply } from '../read/reply-button'
 import { createVoiceTurnSummary } from '../turn-summary'
@@ -16,7 +17,7 @@ import { subscribeAutoReplies } from './voice-chat'
 // new browser-test dependencies. Browser capture/transport remain simulated.
 const hooks = vi.hoisted(() => ({ cursor: 0, values: [] as any[], effects: [] as Array<() => void>, cleanups: [] as Array<() => void> }))
 const playback = vi.hoisted(() => ({ state: { phase: 'idle' } as any, play: vi.fn(), enqueue: vi.fn(), stop: vi.fn(),
-  getState: () => playback.state, playing: () => null, seek: vi.fn(), subscribe: () => () => {} }))
+  getState: () => playback.state, playing: () => null, seek: vi.fn(), pause: vi.fn(), resume: vi.fn(), setSound: vi.fn(), subscribe: () => () => {} }))
 vi.mock('react', async (original) => {
   const react = await original<typeof import('react')>()
   return { ...react,
@@ -83,6 +84,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   hooks.cursor = 0; hooks.values = []; hooks.effects = []; hooks.cleanups = []
   vi.stubGlobal('window', globalThis)
+  vi.stubGlobal('addEventListener', vi.fn())
   vi.stubGlobal('document', { addEventListener: vi.fn(), removeEventListener: vi.fn() })
   playback.state = { phase: 'idle' }
   playback.play.mockImplementation(async (synthesize) => {
@@ -273,11 +275,28 @@ describe('chat read-aloud controls use current availability on every attempt', (
     await asked('chat')
     toggle().props.onClick(); view()
     expect(toggle().props['aria-pressed']).toBe(true)
+    reading.stop(); view()
+    expect(toggle().props['aria-pressed']).toBe(false)
+    toggle().props.onClick(); view()
+    expect(toggle().props['aria-pressed']).toBe(true)
     await asked('another chat'); view()
     expect(toggle().props['aria-pressed']).toBe(false)
     // And this chat's row says nothing of what is read in the other one.
     playback.state = { phase: 'speaking' }
     expect(all(view()).some((node) => isValidElement<any>(node) && (node.props as any)['aria-label'] === 'Stop reading aloud')).toBe(false)
+  })
+  it('keeps the player while the voice waits for more of an answer, and only then', () => {
+    const reading = new Reading({ call: vi.fn() } as unknown as Host['iii'])
+    const component = playerInChat(reading).render as (props: SessionTurnSummaryProps) => ReactNode
+    const shown = (sessionId: string, isStreaming: boolean) =>
+      render(() => component({ sessionId, isStreaming } as SessionTurnSummaryProps)) !== null
+    expect(shown('chat', true)).toBe(false)
+    reading.reader.grow({ id: 'one', session: 'chat', elements: () => [], asked: false }, 'Hello.', 600)
+    expect(shown('chat', true)).toBe(true)
+    expect(shown('another chat', true)).toBe(false)
+    expect(shown('chat', false)).toBe(false)
+    reading.stop()
+    expect(shown('chat', true)).toBe(false)
   })
   it('can retry after installing a voice without remounting the chat', async () => {
     const call = vi.fn(async () => ({ text: 'Hello.', max_chunk_chars: 600 }))

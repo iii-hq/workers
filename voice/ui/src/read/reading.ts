@@ -7,6 +7,7 @@
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import { speak } from '../lib/client'
 import { BrowserPlayback } from '../lib/playback'
+import { readingSettings, subscribeReading } from '../lib/reading-settings'
 import type { PreparedSpeech } from '../lib/streaming-speech'
 import { Lights } from './light'
 import { Reader } from './reader'
@@ -14,7 +15,7 @@ import { Reader } from './reader'
 export class Reading {
   readonly playback = new BrowserPlayback()
   readonly reader: Reader
-  private readonly lights: Lights
+  readonly lights: Lights
   private readonly detach: () => void
 
   constructor(iii: ExtensionIii) {
@@ -22,14 +23,24 @@ export class Reading {
       prepare: (text, complete) => iii.call<PreparedSpeech>('voice::speech::prepare', { text, complete }),
       speak: (text) => speak(iii, { text, text_format: 'plain', words: true }),
     })
-    this.detach = this.reader.attach()
+    const follow = this.reader.attach()
     this.lights = new Lights(this.reader)
+    const sound = () => {
+      const { speed, volume } = readingSettings()
+      this.playback.setSound(speed, volume)
+    }
+    sound()
+    const settings = subscribeReading(sound)
+    this.detach = () => {
+      follow()
+      settings()
+    }
   }
 
   /** How many rows show each chat: it can be open in two panes. */
   private readonly rows = new Map<string, number>()
 
-  /** A row shows this chat. Its reading stops with the last one: the answer is called when the row goes. */
+  /** A row shows this chat. Its voice chat ends with the last one: the answer is called when the row goes. */
   enter(session: string): () => void {
     this.rows.set(session, (this.rows.get(session) ?? 0) + 1)
     return () => {
@@ -42,9 +53,22 @@ export class Reading {
     }
   }
 
-  /** What is read of this chat stops, and nothing else. */
+  /** How often somebody pressed Stop: a voice chat that began before the last one is over. */
+  stops = 0
+
+  /** Somebody pressed Stop. */
+  stop = (): void => {
+    this.stops += 1
+    this.reader.stop()
+  }
+
+  /**
+   * What a voice chat reads of this chat stops. What somebody asked to hear goes
+   * on, with the player beside it.
+   */
   leave(session: string): void {
-    if (this.reader.now()?.session === session) this.reader.stop()
+    const now = this.reader.now()
+    if (now?.session === session && !now.asked) this.reader.stop()
   }
 
   dispose(): void {

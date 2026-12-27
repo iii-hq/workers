@@ -139,6 +139,7 @@ class FakeSpeaker implements Speaker {
   playing = () => this.now && this.state.phase === 'speaking'
     ? { response: this.now, seconds: this.seconds, duration: Number.NaN, rate: 1, moving: true } : null
   seek = (seconds: number) => { this.sought.push(seconds); this.at(seconds) }
+  resume = () => { if (this.state.phase === 'paused') this.set('speaking') }
   stop = () => { this.queue = []; this.now = null; this.set('idle') }
   enqueue = (make: () => Promise<Playable>) => { this.queue.push(make); if (this.state.phase === 'idle') void this.next() }
   play = async (make: () => Promise<Playable>) => { this.stop(); this.queue.push(make); await this.next() }

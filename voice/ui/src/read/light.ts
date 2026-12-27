@@ -20,6 +20,8 @@ const DOUBLE_CLICK_MS = 280
 const HOVER_HOLD_MS = 1_500
 /** The word stays in the middle of the chat; where it leaves that band, it goes to 40 %. */
 const BAND = { top: 0.2, bottom: 0.8, target: 0.4 }
+/** A reply that is brought back takes a moment to be drawn, and the page to come to rest. */
+const RETURN = { every: 100, tries: 20, settles: 500 }
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
 
 const canLight = () => typeof CSS !== 'undefined' && !!CSS.highlights && typeof Highlight !== 'undefined'
@@ -53,6 +55,10 @@ export class Lights {
   private scrolledAt: number | null = null
   private ownScrollUntil = 0
   private clicked: ReturnType<typeof setTimeout> | undefined
+  private returning: ReturnType<typeof setTimeout> | undefined
+  private word: Range | null = null
+  private away: 'above' | 'below' | null = null
+  private readonly awayListeners = new Set<() => void>()
   private passage: Passage | null = null
   private scroller: HTMLElement | null = null
   private alignment: Alignment | null = null
@@ -60,6 +66,60 @@ export class Lights {
 
   constructor(private readonly reader: Reader) {
     this.off = canLight() ? reader.subscribe(this.paint) : () => {}
+  }
+
+  /** Where the word that is heard is, while it is out of view and there is a way back to it. */
+  getAway = (): 'above' | 'below' | null => this.away
+  subscribeAway = (listener: () => void) => {
+    this.awayListeners.add(listener)
+    return () => { this.awayListeners.delete(listener) }
+  }
+
+  /** The word that is heard, while the page has it: of a row that left, the range falls together where the row was. */
+  private get wordOnPage(): Range | null {
+    return this.word?.startContainer.isConnected && !this.word.collapsed ? this.word : null
+  }
+
+  /** Back to the word, and along with it again. */
+  goBack = () => {
+    this.scrolledAt = null
+    this.hoveredAt = Number.NEGATIVE_INFINITY
+    if (this.wordOnPage) {
+      this.goAlong(this.wordOnPage, true)
+      return
+    }
+    const { passage } = this
+    if (!passage?.reveal) return
+    // The console brings the reply back, not the word, and its scrolling is none of the person's.
+    this.ownScrollUntil = performance.now() + RETURN.every * RETURN.tries + RETURN.settles
+    passage.reveal()
+    this.returnTo(passage, RETURN.tries)
+  }
+
+  private returnTo(passage: Passage, tries: number) {
+    clearTimeout(this.returning)
+    this.returning = setTimeout(() => {
+      if (this.passage !== passage || this.scrolledAt !== null) return
+      // Also while it is paused, when no new word asks for it.
+      this.paint()
+      if (this.wordOnPage) this.returning = setTimeout(this.paint, RETURN.settles)
+      else if (tries > 1) this.returnTo(passage, tries - 1)
+    }, RETURN.every)
+  }
+
+  private measure() {
+    let next: typeof this.away = null
+    if (this.wordOnPage && this.scroller) {
+      const box = this.wordOnPage.getBoundingClientRect()
+      const view = this.scroller.getBoundingClientRect()
+      next = box.bottom < view.top ? 'above' : box.top > view.bottom ? 'below' : null
+    } else if (this.word && this.passage?.reveal) {
+      // Its row left the page: it went the way it was last seen going.
+      next = this.away ?? 'below'
+    }
+    if (next === this.away) return
+    this.away = next
+    for (const listener of this.awayListeners) listener()
   }
 
   private align(text: string, shown: string): Alignment {
@@ -86,8 +146,10 @@ export class Lights {
     if (silent && heard.passage === this.passage && this.lit.length) return
     this.clear()
     if (!heard) {
+      this.word = null
       this.listen(false)
       this.watch(null)
+      this.measure()
       return
     }
     this.listen(true)
@@ -97,7 +159,10 @@ export class Lights {
       this.scrolledAt = heard.passage.asked ? null : Number.NEGATIVE_INFINITY
     }
     const elements = heard.passage.elements()
-    if (!elements.length) return
+    if (!elements.length) {
+      this.measure()
+      return
+    }
     const shown = shownText(elements)
     const from = heard.passage.shownFrom ?? 0
     const place = this.align(heard.text, shown.value.slice(from)).shownAt(heard.word.start, heard.word.end)
@@ -106,15 +171,17 @@ export class Lights {
     this.add('block', -2, blockAround(word))
     this.add('word', -1, word)
     this.watch(elements[0].closest<HTMLElement>('[data-message-list]'))
+    this.word = word
     this.goAlong(word)
+    this.measure()
   }
 
   /** Keep the word in view, unless the person is somewhere else. */
-  private goAlong(word: Range) {
+  private goAlong(word: Range, asked = false) {
     const { scroller } = this
-    if (!scroller || performance.now() - this.hoveredAt < HOVER_HOLD_MS) return
+    if (!scroller || (!asked && performance.now() - this.hoveredAt < HOVER_HOLD_MS)) return
     // While an answer is written the list follows its end by itself.
-    if (!this.passage?.asked && scroller.dataset.tailScroll !== 'paused') return
+    if (!asked && !this.passage?.asked && scroller.dataset.tailScroll !== 'paused') return
     const box = word.getClientRects()[0]
     if (!box) return
     const view = scroller.getBoundingClientRect()
@@ -201,7 +268,10 @@ export class Lights {
   /** Not the turn that `letGoOfTheEnd` makes. */
   private onWheel = (event: WheelEvent) => { if (event.isTrusted) this.onScrolled() }
   /** A jump by one of the console's buttons, or the list that follows a new answer: whoever moved the page meant it. */
-  private onAnyScroll = () => { if (performance.now() > this.ownScrollUntil) this.onScrolled() }
+  private onAnyScroll = () => {
+    if (performance.now() > this.ownScrollUntil) this.onScrolled()
+    this.measure()
+  }
   private onKey = (event: KeyboardEvent) => { if (SCROLL_KEYS.has(event.key)) this.onScrolled() }
   /** A press on the scroll bar is one on the list itself. */
   private onBar = (event: PointerEvent) => { if (event.target === this.scroller) this.onScrolled() }
@@ -223,6 +293,7 @@ export class Lights {
 
   dispose() {
     this.off()
+    clearTimeout(this.returning)
     this.clear()
     if (canLight()) this.listen(false)
     this.watch(null)

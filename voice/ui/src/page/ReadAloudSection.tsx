@@ -22,7 +22,7 @@ export function ReadAloudSection({ host, report }: { host: Host; report: DoctorR
   const { state, play, stop } = useBrowserPlayback()
   const { tts } = report
   const disabled = tts.backend === 'off' || !tts.available
-  const busy = state.phase === 'speaking' || state.phase === 'loading'
+  const busy = state.phase !== 'idle' && state.phase !== 'error'
   const onSpeak = () => {
     const body = selectedText || text.trim()
     if (body) void play(() => speak(host.iii, { text: body, text_format: 'markdown' }))
