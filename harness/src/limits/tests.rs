@@ -420,8 +420,8 @@ async fn a_policy_older_than_the_conversations_does_not_come_back() {
             (at(Some(6), wide), false),
             (at(Some(7), wide), true),
             (at(Some(8), wide), true),
-            // Of a client that counts none.
-            (at(None, wide), true),
+            // Of a client that doesn't know that there are numbers.
+            (at(None, wide), false),
         ] {
             let (fake, mut turn) = limited().await;
             turn.status = status;
@@ -434,7 +434,9 @@ async fn a_policy_older_than_the_conversations_does_not_come_back() {
         }
     }
     // One without a number is replaced by any that asks.
-    assert!(at(Some(1), wide).replaces(&at(None, &[])));
+    for rev in [None, Some(1)] {
+        assert!(at(rev, wide).replaces(&at(None, &[])));
+    }
     // Nor does a number make up for not asking.
     let chats = FunctionPolicy {
         rev: Some(9),

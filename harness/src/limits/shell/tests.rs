@@ -433,6 +433,10 @@ fn a_command_of_many_levels_is_not_followed_to_the_last() {
         ("", "find . -exec ", ""),
         ("", "x | ", ""),
         ("", "sh; ", ""),
+        ("x '", "$", "'"),
+        ("x '", "$(", ")'"),
+        ("x '", "$a ", "'"),
+        ("x '", "`$a[", "'"),
     ];
     let small = std::thread::Builder::new().stack_size(2 << 20);
     let read = move || {
@@ -516,6 +520,97 @@ fn every_function_a_line_names_is_found() {
         ["approval::resolve", "b::c"]
     );
     assert!(named("ls ws://x:1 a:b").is_empty());
+}
+
+// Prevents: iii run by a shell inside another program, which puts the name in.
+#[test]
+fn a_name_that_another_shell_puts_in_may_be_iii() {
+    for command in [
+        "T=iii awk 'BEGIN{system(\"$T compose down\")}'",
+        "awk \"BEGIN{system(\\\"\\$T compose down\\\")}\"",
+        "awk 'BEGIN{system(\"${T} compose down\")}'",
+        "awk 'BEGIN{system(\"$T\" \" compose down\")}'",
+        "awk 'BEGIN{system(\"\\\"$T\\\" compose down\")}'",
+        "awk 'BEGIN{system(\"$T --engine ws://x:1 compose down\")}'",
+        "awk 'BEGIN{system(\"cd /tmp; $T \\\n ps\")}'",
+        "awk 'BEGIN{system(\"~/bin/$T ps|cat\")}'",
+        "awk 'BEGIN{system(\"i$X ps\")}'",
+        "awk -v c='$T ps' 'BEGIN{system(c)}'",
+        "printf 'all:\\n\\t$T compose down\\n' | make -f -",
+        "make -f - <<'E'\nall:\n\t@$(T) compose down\nE",
+        "make -f - <<'E'\nall:\n\t-$(T) compose down\nE",
+        "make -f - <<'E'\nall:\n\t$$T compose down\nE",
+        "python3 -c 'import os; os.system(\"$T call $F --json {}\")'",
+        "python3 -c 'import os; os.system(f\"$T call {f}\")'",
+        "python3 -c 'import os; os.system(\"$(echo i)$(echo ii) compose down\")'",
+        "python3 -c 'import os; os.system(\"`cat name` compose down\")'",
+        "python3 -c 'import os; os.system(\"x=$(echo \\\"$T ps\\\" | sh)\")'",
+        "/usr/bin/script -qc '$T compose down' /dev/null",
+        "/usr/bin/script -qc '\"$T\" compose down' /dev/null",
+        "/usr/bin/script -qc '\"$@\" ps' /dev/null",
+        "zsh_run -qc '$=T ps' /dev/null",
+        "zsh_run -qc '$T[1] ps' /dev/null",
+        "/usr/bin/script --command='$T compose down' /dev/null",
+        "GIT_PAGER='$T compose down' git log",
+        "echo '$T compose down' > f.sh && sh f.sh",
+        "mapfile -C '$T compose' -c 1 <<< down",
+        // A program that this doesn't know may run what it is given.
+        "./run $T compose down",
+        "./run -- $T compose down",
+    ] {
+        assert_eq!(read(command), Reading::Unnamed, "{command}");
+    }
+}
+
+#[test]
+fn what_a_text_opens_for_anything_else_is_not_asked_about() {
+    for command in [
+        "awk '{print $1, $2}' f",
+        "awk '{print $1 \" build\"}' f",
+        "awk '$1 == \"call\" {n++} END {print n}' f",
+        "awk '$NF > start {print $2}' f",
+        "sed 's/$old/$new/; s/x$/ps/' f",
+        "sed -E 's/(v[0-9]+)/\\1 build/' f",
+        "node -e 'console.log(\"\\u2713 build\")'",
+        "python3 - <<'E'\nprint('the `shop` worker is up')\nE",
+        "python3 run.py <<< '$x, $y'",
+        "python3 run.py <<< 'ps $x $y'",
+        "python3 run.py <<< '$x-worker start'",
+        "python3 run.py <<< '$HOME/bin/deploy start'",
+        // What an option is given.
+        "make -C $DIR build",
+        "docker compose -f \"$FILE\" ps",
+        "npm --prefix=\"$DIR\" start",
+        "for p in a b; do pnpm --filter $p build; done",
+        // The next line is another command.
+        "cat > f.sh <<'E'\nkill $PID\nps aux\nE\nsh f.sh",
+        "printf 'kill $PID\\nps aux\\n' > f.sh; sh f.sh",
+        "cat > f.sh <<'E'\nif true; then\n  $X -v\n  ps aux\nfi\nE\nsh f.sh",
+    ] {
+        assert_eq!(read(command), Reading::Elsewhere, "{command}");
+    }
+}
+
+// Prevents: a program that bash itself is told to run, taken for a text.
+#[test]
+fn mapfile_runs_what_it_is_told_to() {
+    for (command, reading) in [
+        ("mapfile -C 'iii ps' -c 1 a < f", Reading::Other),
+        ("readarray -t -C 'iii ps' -c 1 a < f", Reading::Other),
+        ("mapfile -tC'iii ps' -c 1 a < f", Reading::Other),
+        ("mapfile -C 'i?i ps' -c 1 a < f", Reading::Unnamed),
+        (
+            "mapfile -c 1 -C 'iii call home::look' a < f",
+            Reading::Tangled,
+        ),
+        (
+            "mapfile -C 'python3 run.py' -c 1 <<< 'iii ps'",
+            Reading::Other,
+        ),
+        ("mapfile -t a < f", Reading::Elsewhere),
+    ] {
+        assert_eq!(read(command), reading, "{command}");
+    }
 }
 
 /// In a repository under a folder named `iii`.

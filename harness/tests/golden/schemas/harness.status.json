@@ -756,7 +756,7 @@
             "default": "agent_call"
           },
           "rev": {
-            "description": "Which edition of the policy this is, for a sender that changes it while messages sent under an earlier one are still on their way: one that asks and has a lower number does not replace the conversation's. One without a number does, as over one without.",
+            "description": "Which edition of the policy this is, for a sender that changes it while messages sent under an earlier one are still on their way: over a conversation's that asks and has a number, one with a lower number, or with none, changes nothing. It is a small counter of whoever owns the policy, from 1 on, and never a clock: any other sender's would be behind it for good.",
             "format": "uint64",
             "minimum": 0.0,
             "type": [

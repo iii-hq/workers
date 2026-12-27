@@ -15,7 +15,7 @@
   (`limited: true`), so a yes given on approval-gate's card is enough. A pipe, a
   batch, a schedule, a queued message, a bridge or a command of iii's shell is judged
   as the strictest of the calls it names. An older harness refuses what only the new
-  lists reach.
+  lists reach. No agent calls or observes `approval::*`, in any conversation.
 - **Another harness's conversation can be told what it is for, and held to such a
   policy.** `capabilities.instructions`: the turn carries the send's
   `options.system_prompt` as `instructions`. `capabilities.limits`: the turn

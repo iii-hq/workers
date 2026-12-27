@@ -1183,13 +1183,13 @@ Nothing here knows of it.
 |---|---|---|
 | H47 | A harness that declares `capabilities.instructions` gets a send's `options.system_prompt` as the turn's `instructions`, beside its agent's own system prompt; the harness keeps the text (32 KB at most) for the conversation's later turns, whoever sends them, until a send brings another. provider-claude-code puts it after its iii note, acp-client at the end of its note, wherever that goes. | A send from another client, a notification or a queued message must not leave the agent without it. An undeclared one is dropped, as before. |
 | H48 | `FunctionPolicy` gains `ask` and `ask_each`. A call is judged `deny`, `ask_each`, `allow`, `ask`, else refused. `ask_each` **grants nothing by itself**: it says which of the functions `allow` and `ask` reach are asked about at every call. | Two short lists instead of a mode per function. An older harness knows neither and refuses what only they reach. |
-| H49 | A policy that has `ask` (an empty list too) or `ask_each` **stays with its conversation**: from the message that brings it on, for the running turn too, until another policy that asks replaces it. One that carries a number (`rev`) is not replaced by one with a lower number. No agent sends one (`limits_not_yours`). A sub-agent is held to its parent's. | The policy belongs to the conversation, not to the last client that wrote in it. A message sent just before the person tightened it, or a call that began before that and sends its policy with every sentence, would bring the old one back. |
+| H49 | A policy that has `ask` (an empty list too) or `ask_each` **stays with its conversation**: from the message that brings it on, for the running turn too, until another policy that asks replaces it. One that carries a number (`rev`) is not replaced by one with a lower number, or with none. No agent sends one (`limits_not_yours`). A sub-agent is held to its parent's. | The policy belongs to the conversation, not to the last client that wrote in it. A message sent just before the person tightened it, or a call that began before that and sends its policy with every sentence, would bring the old one back. |
 | H51 | A call that asks waits for a permission card in the conversation, in Needs you too, answered on any device. Where nobody can be asked (`harness::function::call`, an observer's call, its conditions) it is refused. The harness's own tools about the turn (`harness::ask`, `todo`, `set-description`, `agent::extend`) ask nothing; `deny` takes them away. **What no agent may ever call is refused before a card**, since the dispatch refuses it whatever the answer. | One card, the one the clients draw. A yes that is worth nothing must not be asked for. |
 | H70 | A call whose payload names other calls is judged as **the strictest of itself and of each of them**: the steps of `fp::pipe` and `fp::batch`, the target of `cron::schedules::create` and `::update`, what `queue::enqueue` and `bridge.invoke` name, what a command of `shell::exec` and `::exec_bg` does with the `iii` command line. The card names them; its "always" covers none of them; a step that can't be read asks. | They run as the worker's own calls, so nobody else asks: a step could write the limits' own record. |
 | H52 | The `pre_call` hooks come first, and are told that the conversation has limits (`limited: true`). What approval-gate denies or holds is its own; a yes the person gave on its card is not asked for again; a call it lets through by a rule of its own is judged here as any. A call these limits held runs no hook again when it is released. | One yes is enough, and the stricter of the two wins. |
 | H53 | A harness that declares `capabilities.limits` gets `limited: true` with each turn of such a conversation, never the lists, and asks `harness::limits::check` about each shell command. | One parser and one policy, in one worker; a change of policy holds from the next command. |
-| H54 | `iii call x::y …`, alone on its line with every special character in quotes, counts as `x::y`. Any other way to write a call is denied, with how to write it; another subcommand, option or engine asks, and so does **a command whose name is known only when it runs** (`$TOOL x`, `… | sh`, or `timeout $T x`, where the variable may bring one), unless `call x::y` follows it in plain sight: that is another way to write a call. **A program that only reads or writes text runs nothing it is given** (H72). A command that does nothing with iii is the agent's own rules' business. | The person's card says what runs. A model writes it right the second time. |
-| H72 | What a text says of iii depends on who gets it. A short list of programs only read or write text (`grep`, `rg`, `echo`, `cat`, `tee`, `jq`, `git commit`, `git log`, `gh pr` and the like): their arguments and here-documents are not read, unless an option of theirs runs something (`git -c`, `rg --pre`, `sort --compress-program`), what they write or keep goes to a program that is not on the list, or a shell runs something inside it (`$(…)`, a backtick, `<(…)`). **Any other program** given a text in which `iii`, whatever is glued before it, is followed by a subcommand, or by a word a shell could make one of, asks: `make -f -`, `python3 -c`, `awk`, `sed`. | Before it, one ordinary command in eight was asked about or refused for a commit message or a search that names `iii call`; and `git -c alias.x='!iii compose down' x` was not. |
+| H54 | `iii call x::y …`, alone on its line with every special character in quotes, counts as `x::y`. Any other way to write a call is denied, with how to write it; another subcommand, option or engine asks, and so does **a command whose name is known only when it runs** (`$TOOL x`, `… | sh`, or `timeout $T x`, where the variable may bring one), also in a text that another program may run (`awk 'BEGIN{system("$T ps")}'`), unless `call x::y` follows it in plain sight: that is another way to write a call. **A program that only reads or writes text runs nothing it is given** (H72). A command that does nothing with iii is the agent's own rules' business. | The person's card says what runs. A model writes it right the second time. |
+| H72 | What a text says of iii depends on who gets it. A short list of programs only read or write text (`grep`, `rg`, `echo`, `cat`, `tee`, `jq`, `git commit`, `git log`, `gh pr` and the like): their arguments and here-documents are not read, unless an option of theirs runs something (`git -c`, `rg --pre`, `sort --compress-program`), what they write or keep goes to a program that is not on the list, or a shell runs something inside it (`$(…)`, a backtick, `<(…)`). **Any other program** given a text in which `iii`, whatever is glued before it, is followed by a subcommand, or by a word a shell could make one of, asks: `make -f -`, `python3 -c`, `awk`, `sed`. So does one in which a name that a shell puts in there (`$T`, `$(…)`, a backtick) is followed by a subcommand, written out; not `$1, $2`, nor what an option is given (`make -C $DIR build`). | Before it, one ordinary command in eight was asked about or refused for a commit message or a search that names `iii call`; and `git -c alias.x='!iii compose down' x` was not. |
 | H55 | In Claude Code a conversation with limits runs in the mode `default`, never `auto`, never with a skip flag, and its PreToolUse gate blocks a command when it cannot run itself (`onFailure: "block"`, Claude Code 2.1.295). It does not start with the hooks off, in a version nobody can tell, or without the engine's address for its shell. | Its auto mode has no card. Without `III_URL` its `iii` follows a `worker-compose.yaml` of the folder. |
 | H56 | In Codex it runs in `workspace-write` (or `read-only`), where a command has no network, so whatever calls iii must ask to leave the sandbox; the request goes to `check`, and `auto_allow` allows nothing. No card has an "always" of Codex's own, whatever it is about; without the engine's address the turn fails. Only the built-in `codex` declares `limits`. | The sandbox holds what a parser cannot read. Codex keeps "commands that start with `bash -c`" and "allow this host" for every conversation. |
 | H57 | Every other ACP agent, and a person's own `codex` entry, declares no `limits`. | Each decides what it asks about; most ask for nothing. |
@@ -1203,7 +1203,7 @@ Nothing here knows of it.
 ```typescript
 // options.functions of harness::send, kept by the conversation when it asks (H48, H49)
 { allow?: string[]; ask?: string[]; ask_each?: string[]; deny?: string[]; expose?;
-  rev?: number }            // whole, from 0: one with a lower number never replaces the conversation's
+  rev?: number }            // whole: one with a lower number, or none, never replaces the conversation's
 
 // <ns>::harness::describe: capabilities gains
 instructions?: boolean      // takes a turn's `instructions`
@@ -1242,9 +1242,12 @@ limited?: true              // the conversation has limits: the harness judges t
   `permission` object, it is an option of the question, by its label.
 - A **bare** id in a list reaches every namespace, `<namespace>/x::y` one.
   "Always here" holds for the one the call named.
-- `rev` compares two policies that ask and both have one. A policy without it
-  replaces any, and any that asks replaces one without it: a client that counts
-  must count with every send, and never start again for the same conversation.
+- `rev` compares two policies that ask. Over one with a number, a lower number or
+  none changes nothing: whoever sends none doesn't know that there is one. Any that
+  asks replaces one without a number. It is **a small counter of whoever owns the
+  policy, never a clock**: the owner counts from 1 on, with every send, and never
+  starts again for the same conversation; a time in it would leave every other
+  sender behind for good.
 - `always` lives in the private scope `harness_limits`. In such a conversation no
   agent writes a `harness_*` or `approval_*` scope with `state::*`, whatever the
   policy allows.
@@ -1291,7 +1294,9 @@ Plainly, since a client may tell the person that a conversation is held:
   a copy of iii or a link to it under another name (made in the same command too:
   `ln -s "$(command -v iii)" k && ./k ps`) whose arguments are not `call x::y`, a program this
   reader does not know that gets the bare word `iii`, or a variable, and runs it
-  (`mytool iii`, `mytool $X`). The agent's own
+  (`mytool iii`, `mytool $X`), one after an option of a program, where it is taken for the
+  option's value (`mytool --fast $X ps`), or one that a program of another language puts in
+  (`"%s ps" % name`). The agent's own
   rules judge those. Tried: with `Bash(*)` allowed in the person's Claude Code
   settings, a script that decodes `iii call …` ran it; without that rule Claude Code
   asked about the script, and the card shows its path, not what it does. In Codex such
@@ -1301,6 +1306,10 @@ Plainly, since a client may tell the person that a conversation is held:
   `iii compose down` is written with no question, and the command that runs it
   (`sh notes.txt`, `git log -1 --format=%B | sh`, which asks as any `… | sh`) does not
   show it. In one command both are seen, and it asks.
+- **approval-gate's own lists**: `never`, `always_ask` and the `rules` judge the call of a
+  function, as before these limits. A command of a shell that names one
+  (`iii call email::send`) is not that call: here the conversation's own lists judge it, and
+  in a conversation without limits nothing does. What must never run is on `deny` too.
 - **What the machine has the listed programs do** (H72): a hook of the repository, a
   pager, an editor or a filter in git's own settings, a configuration of `rg` or `gh`, or
   another program under the name `grep` (`PATH=/tmp/x grep …`). A variable of the same
@@ -1310,13 +1319,13 @@ Plainly, since a client may tell the person that a conversation is held:
   state can't be read three times in a row: it goes on as without them, since nothing at
   hand says that they came. One set up under limits calls nothing then.
 - **What another client of the person's sends.** A policy that asks replaces the
-  conversation's, also a wider one (`rev` holds only against an older one of the same
-  counting), and after `let-through` the gate's mode does not ask in its place.
-- **What asks for nothing**: a command whose name is in a variable, a
+  conversation's, also a wider one (`rev` holds only against one that is older in the same
+  count, or has none), and after `let-through` the gate's mode does not ask in its place.
+- **What asks though it does nothing with iii**, since a reader can't tell: a command whose name is in a variable, a
   substitution or a file (`$EDITOR f`, `bash "$SCRIPT"`, `curl … | sh`); one that runs
   another, with an unquoted variable before it (`timeout $T make`, `ssh $HOST ls`,
   `find $DIR`: in quotes they don't ask); a text that says `iii start` given to a program
-  that is not on the list (`sed -i 's/iii start/iii compose up/' f`, a script on
+  that is not on the list, or one that says `$NAME build` (`sed -i 's/iii start/iii compose up/' f`, a script on
   `python3`'s input that writes documentation, an alias of git's), or written to a file in
   the same command as one (`echo 'iii ps' >> README.md && make`); `pnpm --filter iii start`;
   any command that sets `III_URL`; a line nested more than 64 deep or longer than a million characters. None of
@@ -1358,7 +1367,9 @@ stand-in for `iii` that writes down what it was called with, and that is compare
 what the reader said. On 2026-12-26, 160,067 lines in both shells (seeds 90101 to 90106):
 none was read as another call than the one that ran, and 8 that ran `iii` were read as
 having nothing to do with it: an `awk` that joins `"iii"` and `" call …"` itself (5), and
-`i*ii` and `ii*i` in a text that is run later in the line (3). Both are in the list above. A
+`i*ii` and `ii*i` in a text that is run later in the line (3). Both are in the list above.
+The reviewer's grid (44 ways to have a program run a text, by 29 ways to write iii) found one
+more way, a variable that the shell inside opens, in 20 of 1,276 lines: none since. A
 line nested 100,000 deep, in 19 ways, ends the reading and not the worker.
 
 ### Tried on the real agents, 2026-12-26
