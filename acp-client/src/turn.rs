@@ -476,10 +476,7 @@ impl Turn {
     /// had begun has it, and is asked to go on, as Claude Code is.
     async fn take_up(&mut self) -> Result<(), Failure> {
         let entry_id = match &self.row.last_message {
-            Some(last) if !last.taken => {
-                self.req.said = last.said.clone();
-                last.entry_id.clone()
-            }
+            Some(last) if !last.taken => last.entry_id.clone(),
             last => {
                 if last.is_none() {
                     // Nobody noted whether the agent has the message.
@@ -525,7 +522,6 @@ impl Turn {
         self.row.last_message = Some(LastMessage {
             entry_id: entry_id.unwrap_or_default(),
             taken: true,
-            said: None,
         });
         self.save().await;
     }

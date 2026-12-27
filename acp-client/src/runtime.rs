@@ -117,10 +117,6 @@ pub struct LastMessage {
     /// The agent wrote something after it, or took in another one behind it:
     /// it has the message.
     pub taken: bool,
-    /// What was said aloud before it, which the harness hands over only once:
-    /// kept until the agent has the message.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub said: Option<String>,
 }
 
 impl SessionRow {
@@ -627,7 +623,6 @@ impl Manager {
         }
         let (session_id, turn_id) = (req.session_id.clone(), req.turn_id.clone());
         let message = (!req.retry).then(|| req.user_entry_id.clone());
-        let said = req.said.clone();
         let (conv, replaced) = self.runs.conversation(&session_id, key)?;
         let (events, events_rx) = mpsc::unbounded_channel();
         // The task waits for its row, so the slot is claimed before the
@@ -638,6 +633,10 @@ impl Manager {
             .and_then(|old| lock(&old.turn).take())
             .map(superseded);
         let saves = Saves::default();
+        // Held until this turn's row is in, and from before anybody can see this turn:
+        // the one after it waits for that.
+        let first = saves.clone().try_lock_owned();
+        let first = first.expect("nobody else has the lock yet");
         let old_turn = {
             let mut slot = lock(&conv.turn);
             // The harness starts a turn only once it ended the last one, so a
@@ -699,15 +698,11 @@ impl Manager {
             }
         };
         let saved = async {
-            // Held until this turn's row is in: the one after it waits for that.
-            let over = saves.lock().await;
+            let _first = first;
             // What the old turn noted is in the row first, and nothing after it: a
             // retry goes by that.
             if let Some(old) = &old_turn {
                 old.over().await;
-            }
-            if *over {
-                return Err("another turn took its place".to_string());
             }
             // Read before the turn runs, so its first request knows whether the chat asks.
             let read =
@@ -736,7 +731,6 @@ impl Manager {
                     Some(entry_id) => Some(LastMessage {
                         entry_id,
                         taken: false,
-                        said,
                     })
                     .filter(|last| !last.entry_id.is_empty()),
                     None => row.last_message,

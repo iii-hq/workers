@@ -128,24 +128,6 @@ async fn a_message_that_is_tried_again_is_held_to_the_same() {
     assert_eq!(run(&s, "t3", again(true)).await["status"], "completed");
 }
 
-// Prevents: "do that" tried again without what "that" was: the harness hands over what was
-// said aloud once.
-#[tokio::test]
-async fn what_was_said_aloud_goes_again_with_its_message() {
-    let steps = json!([{"error": limit()}, {"updates": [says("Done")]}, {}]);
-    let s = boot(json!({"prompts": steps}), json!({}), fast_run()).await;
-    keeps_the_message(&s);
-    run(&s, "t1", json!({"said": "Said aloud: fix the header"})).await;
-    assert_eq!(retry(&s, "t2").await["status"], "completed");
-    run(&s, "t3", json!({"user_entry_id": "e_t3_user"})).await;
-
-    let told: Vec<bool> = prompts(&s)
-        .iter()
-        .map(|prompt| prompt.to_string().contains("fix the header"))
-        .collect();
-    assert_eq!(told, [true, true, false]);
-}
-
 // Prevents: a message done twice because the agent had already begun with it.
 #[tokio::test]
 async fn an_agent_that_had_begun_is_asked_to_go_on() {
@@ -381,6 +363,23 @@ async fn a_replaced_turn_leaves_the_row_alone() {
     tokio::time::sleep(Duration::from_millis(400)).await;
     let row = s.host.state_value(SESSION_SCOPE, "s1").unwrap();
     assert_eq!(row["last_message"]["entry_id"], "e_second", "{row}");
+}
+
+// Prevents: a chat that stays claimed by a turn nobody runs any more.
+#[tokio::test]
+async fn a_turn_that_could_not_start_takes_the_replaced_one_off_the_row() {
+    let s = boot(
+        json!({"prompts": [{"then": "stall"}]}),
+        json!({}),
+        fast_run(),
+    )
+    .await;
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    eventually("the first prompt", || async { prompts(&s).len() == 1 }).await;
+    s.host.fail_state("state::set", SESSION_SCOPE, None, 1);
+    s.turn("s1", "t2", json!({})).await.unwrap_err();
+    let row = s.host.state_value(SESSION_SCOPE, "s1").unwrap();
+    assert!(row.get("turn_id").is_none(), "{row}");
 }
 
 // Prevents: a queued message, which comes as soon as the harness has the report, whose
