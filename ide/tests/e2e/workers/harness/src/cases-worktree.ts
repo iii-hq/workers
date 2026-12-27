@@ -10,7 +10,9 @@ function newWorkdir(): string {
 
 function git(cwd: string, ...args: string[]): string {
   const who = ['-c', 'user.name=t', '-c', 'user.email=t@example.com'];
-  return execFileSync('git', [...who, ...args], { cwd, encoding: 'utf8' }).trim();
+  // Not the repository of whoever started this.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+  return execFileSync('git', [...who, ...args], { cwd, env, encoding: 'utf8' }).trim();
 }
 
 function commit(cwd: string, file: string): string {

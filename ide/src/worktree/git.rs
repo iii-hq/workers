@@ -85,6 +85,8 @@ pub async fn git(at: At<'_>, args: &[&str], limit: Duration) -> Result<Output, F
     match tokio::time::timeout(limit, child.wait()).await {
         Err(_) => {
             kill_group(pid);
+            // Where there are no groups, at least git itself.
+            let _ = child.start_kill();
             let _ = child.wait().await;
             Ok(Output {
                 code: None,
@@ -140,8 +142,8 @@ impl Pipe {
         Self { read, task }
     }
 
-    async fn text(self) -> String {
-        let _ = tokio::time::timeout(LAST_WORDS, self.task).await;
+    async fn text(mut self) -> String {
+        let _ = tokio::time::timeout(LAST_WORDS, &mut self.task).await;
         let bytes = self
             .read
             .lock()
@@ -149,6 +151,13 @@ impl Pipe {
             .take()
             .unwrap_or_default();
         String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+/// Nobody reads on: what still comes is dropped, not kept.
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        *self.read.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 
