@@ -355,12 +355,8 @@ have no `result` (a hook refused it before it ran, say): its reason is in
 `result_error` and `failure`. It is final only when `status` there is
 `completed`, `failed` or `cancelled` and `observing` is false: a turn that
 waits on an observer of its own, or one a queued message's turn follows at once, is
-not the last. Otherwise observe again, then read it once more.
-One that failed with `waiting_for_limit` goes on by itself at its `until_ms`.
-A person can end that, and nothing tells you: give the observer you wait with
-a `lifecycle.expires_in_ms` a few minutes past that time, and read once more
-when it expires.
-When a read right after observing is final, that observer stays active with nothing to wait
+not the last. Otherwise observe again, then read it once more. When a read
+right after observing is final, that observer stays active with nothing to wait
 for (it counts toward your 64 and sends an expiry notice later): remove it
 with `harness::unobserve { "id": "<its observer_id>" }`. A session
 another harness runs has no `result` there. A direct call (outside a turn)

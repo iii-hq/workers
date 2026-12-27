@@ -70,6 +70,17 @@ pub(crate) async fn is_next(deps: &Deps, session_id: &str) -> Result<bool, Harne
     Ok(rows.first().is_some_and(|row| row.alone.is_some()))
 }
 
+/// Whether the queue goes on with a turn, not only with bare commands. Unreadable counts
+/// as no: an end told early does less harm than one nobody hears of.
+pub(crate) async fn is_followed(deps: &Deps, session_id: &str) -> bool {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let rows = list_queued(&deps.iii, session_id, timeout).await;
+    let is_command = |row: &QueuedMessage| row.alone.is_some_and(|alone| alone.command);
+    due(rows.unwrap_or_default())
+        .iter()
+        .any(|row| !is_command(row))
+}
+
 /// Whether a message that stands alone waits to go on by itself: what comes now waits
 /// behind it, also when no person sent it.
 pub(crate) fn waits<'a>(

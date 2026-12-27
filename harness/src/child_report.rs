@@ -631,16 +631,18 @@ pub(crate) fn on_foreign_completed(deps: &Deps, record: &ExtTurnRecord, terminal
     tokio::spawn(emit(deps.clone(), event).with_context(Context::current()));
 }
 
-/// The end the parent of `child` was not told while the child waited for its
-/// usage limit ([`gate`]), now that it no longer does. Nothing for a chat no
-/// agent started, or one whose last turn runs. The wait is over only once, so
-/// this tries again until the parent could be told or its report has expired.
-pub(crate) fn tell_held_end(deps: &Deps, child: &str) {
+/// `child` no longer waits for its usage limit, and no turn follows: the failure it
+/// waited after (`over`, that turn) is the end. It is told once more, now as the last
+/// one, to whoever follows the session, and to its parent, which was not told of it at
+/// all ([`gate`]). Without `over`, only to the parent.
+/// Nothing for a chat whose last turn runs. The wait is over only once, so this tries
+/// again until all were told or a parent's report has expired.
+pub(crate) fn tell_held_end(deps: &Deps, child: &str, over: Option<String>) {
     let (deps, child) = (deps.clone(), child.to_string());
     tokio::spawn(async move {
         let expired = tokio::time::Instant::now() + Duration::from_millis(EXPIRY_MS as u64);
         let mut pause = HELD_END_PAUSE;
-        while let Err(error) = held_end(&deps, &child).await {
+        while let Err(error) = held_end(&deps, &child, over.as_deref()).await {
             tracing::warn!(child, %error, "could not tell a child's parent that it no longer waits for its usage limit; trying again");
             if tokio::time::Instant::now() >= expired {
                 return;
@@ -656,14 +658,102 @@ const HELD_END_PAUSE: Duration = Duration::from_secs(1);
 #[cfg(test)]
 const HELD_END_PAUSE: Duration = Duration::from_millis(20);
 
-async fn held_end(deps: &Deps, child: &str) -> Result<(), HarnessError> {
-    let last = read_child(deps, child, None).await?;
-    match last
-        .filter(ChildTurn::ended_for_good)
-        .and_then(|last| last.event())
-    {
-        Some(event) => send(deps, event).await,
-        None => Ok(()),
+async fn held_end(deps: &Deps, child: &str, over: Option<&str>) -> Result<(), HarnessError> {
+    // No turn starts meanwhile, and whoever ended the wait is through.
+    let _guard = deps.locks.guard(child).await;
+    let Some(last) = read_child(deps, child, None).await? else {
+        return Ok(());
+    };
+    // Someone had it wait again since.
+    if !last.ended_for_good() || crate::limit_wait::holds_report(deps, child).await? {
+        return Ok(());
+    }
+    if let Some(event) = last.event() {
+        send(deps, event).await?;
+    }
+    // A try that failed since has told its own end.
+    if over == Some(last.turn_id()) {
+        say_over(deps, &last).await;
+    }
+    Ok(())
+}
+
+/// The turn a session waits after for its usage limit, for a caller that drops the wait
+/// and the turn, and tells the end afterwards ([`say_over`]).
+pub(crate) async fn waited_after(deps: &Deps, session_id: &str) -> Option<ChildTurn> {
+    match crate::limit_wait::holds_report(deps, session_id).await {
+        Ok(true) => read_child(deps, session_id, None).await.ok().flatten(),
+        _ => None,
+    }
+}
+
+/// The failure of the session's `last` turn is its end after all.
+pub(crate) async fn say_over(deps: &Deps, last: &ChildTurn) {
+    let (session_id, status, reason, was_last) = match last {
+        ChildTurn::Iii(turn) => (
+            &turn.session_id,
+            turn.status,
+            &turn.result_error,
+            // Else it observes something too, whose end is told by itself.
+            turn.exchange_finished,
+        ),
+        ChildTurn::Foreign(turn) => (&turn.session_id, turn.status, &turn.reason, true),
+    };
+    if status != TurnStatus::Failed || !was_last {
+        return;
+    }
+    // Agents can't observe a turn's end: they follow the session's status, from
+    // `working` to `error`, and it says `error` since the turn failed.
+    let session = deps.session().await;
+    for (status, reason) in [
+        ("working", Some("no longer waits for its usage limit")),
+        ("error", reason.as_deref()),
+    ] {
+        crate::session_status::write(&session, session_id, status, reason).await;
+    }
+    // As at the turn's own end: an unreadable count is not "none".
+    let asks = crate::ask_store::open_count(deps, session_id).await;
+    let asks = asks.unwrap_or(1);
+    match last {
+        ChildTurn::Iii(turn) => {
+            let error = turn.result_error.as_deref();
+            deps.events
+                .emit_completed(
+                    session_id,
+                    &turn.turn_id,
+                    "failed",
+                    turn.result.as_ref(),
+                    error,
+                    error,
+                    turn.parent.as_ref(),
+                    turn.display_parent_session_id.as_deref(),
+                    true,
+                    turn.context_snapshot.as_ref(),
+                    asks,
+                    turn.account.as_ref(),
+                    None,
+                )
+                .await;
+        }
+        ChildTurn::Foreign(turn) => {
+            deps.events
+                .emit_completed(
+                    session_id,
+                    &turn.turn_id,
+                    "failed",
+                    None,
+                    turn.result_error.as_deref(),
+                    turn.reason.as_deref(),
+                    None,
+                    None,
+                    true,
+                    None,
+                    asks,
+                    None,
+                    None,
+                )
+                .await;
+        }
     }
 }
 

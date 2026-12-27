@@ -251,6 +251,15 @@ async fn a_clear_with_nothing_before_it_ends_the_wait() {
 
     assert_eq!(clears(&stack).await.cleared, Some(true));
 
+    let ends = stack.calls(crate::events::ON_TURN_COMPLETED_FN);
+    let ends: Vec<_> = ends
+        .iter()
+        .map(|end| (&end["turn_id"], &end["terminal"]))
+        .collect();
+    assert_eq!(
+        ends,
+        [(&json!(turn), &json!(false)), (&json!(turn), &json!(true))]
+    );
     assert_eq!(state(&stack).await, None);
     pass(&stack.deps, &mut HashMap::new()).await;
     assert_eq!(stack.calls(TURN).len(), 1);

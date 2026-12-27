@@ -141,6 +141,16 @@ async fn behind_what_waits_for_a_limit_it_waits_along() {
     assert!(queue(&stack).await.is_empty());
 }
 
+/// How often the run was told as over because its wait is. This stand-in hears no
+/// events; the session's status is told with them.
+fn told_over(stack: &Stack) -> usize {
+    let data = stack.data.lock().unwrap();
+    let is_told = |(id, status): &&(String, Value)| {
+        id == "session::set-status" && status["reason"] == "no longer waits for its usage limit"
+    };
+    data.calls.iter().filter(is_told).count()
+}
+
 async fn stands_at_a_limit(stack: &Stack) -> bool {
     let asked = serde_json::from_value(json!({ "session_id": "s" })).unwrap();
     let list = crate::limit_wait::list(&stack.deps, asked).await.unwrap();
@@ -191,19 +201,44 @@ async fn a_queued_one_leaves_no_limit_behind() {
 }
 
 // Prevents: a chat that carries on with an answer from before the fresh session, or
-// offers to, once the limit is back.
+// offers to, once the limit is back, and a run nobody hears the end of.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_fresh_session_ends_the_wait_for_a_limit() {
     use crate::functions::resume::{WhyNot, get};
     let stack = waiting(&[]).await;
     meets_its_limit(&stack).await;
+    assert_eq!(told_over(&stack), 0);
 
     assert_eq!(write(&stack, "/clear", "clear").await.cleared, Some(true));
+    assert_eq!(told_over(&stack), 1);
 
     assert!(!crate::limit_wait::queue::still_waits(&stack.deps, "s").await);
     let asked = serde_json::from_value(json!({ "session_id": "s" })).unwrap();
     let seen = get(&stack.deps, asked).await.unwrap();
     assert_eq!((seen.how, seen.why_not), (None, Some(WhyNot::Nothing)));
+}
+
+// Prevents: a run told as over while the queue goes on with its next message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_cleared_from_the_queue_is_over_only_when_nothing_follows() {
+    for (behind, told) in [(None, 1), (Some(("after", "b")), 0)] {
+        let texts: Vec<_> = [("/clear", "clear")].into_iter().chain(behind).collect();
+        let stack = waiting(&texts).await;
+        meets_its_limit(&stack).await;
+
+        resumed(&stack).await;
+
+        let gone_on = async {
+            while !queue(&stack).await.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        let gone_on = tokio::time::timeout(std::time::Duration::from_secs(5), gone_on);
+        let gone_on = gone_on.await;
+        gone_on.unwrap_or_else(|_| panic!("{behind:?}: the queue goes on"));
+        assert!(!stands_at_a_limit(&stack).await, "{behind:?}");
+        assert_eq!(told_over(&stack), told, "{behind:?}");
+    }
 }
 
 // Prevents: the person's next message read in the old session, ahead of a held `/clear`.

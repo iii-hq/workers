@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
+use crate::child_report::ChildTurn;
 use crate::clients::session::LoadedEntry;
 use crate::context_path::COMPACTION;
 use crate::deps::Deps;
@@ -108,6 +109,15 @@ pub(crate) async fn begin(
     bare: bool,
 ) -> Result<bool, HarnessError> {
     let line_id = line_id(entry_id, bare);
+    // Read before the turn is let go. A message that follows has a turn with an end of its own.
+    let mut waited = match bare && !crate::stands_alone::is_followed(deps, session_id).await {
+        true => crate::child_report::waited_after(deps, session_id).await,
+        false => None,
+    };
+    if let Some(ChildTurn::Iii(turn)) = &mut waited {
+        // Its size is the old session's.
+        turn.context_snapshot = None;
+    }
     let refuse = |reason: &str, message: String| refused(session_id, reason, message);
     let session = deps.session().await;
     let metadata = session.metadata_of(session_id).await?.ok_or_else(|| {
@@ -121,7 +131,7 @@ pub(crate) async fn begin(
     let silent = |entry: &LoadedEntry| entry.message.is_none();
     if since_line(&path).iter().all(silent) {
         // A wait is from before the line then: a crash can have come between the two.
-        forget_wait(deps, session_id).await;
+        forget_wait(deps, session_id, waited).await;
         return Ok(false);
     }
     if drawn {
@@ -144,16 +154,21 @@ pub(crate) async fn begin(
         .append_custom(session_id, COMPACTION, line, &line_id, None)
         .await?;
     // An answer that met a usage limit stands above the line: nothing carries it on.
-    forget_wait(deps, session_id).await;
+    forget_wait(deps, session_id, waited).await;
     if let Err(error) = tell_what_goes_on(deps, session_id, &line_id).await {
         tracing::warn!(session_id, %error, "the fresh session was not told what still runs from before");
     }
     Ok(true)
 }
 
-async fn forget_wait(deps: &Deps, session_id: &str) {
+/// `waited`: the turn it waited after, when none follows. Its failure is the end now.
+async fn forget_wait(deps: &Deps, session_id: &str, waited: Option<ChildTurn>) {
     if let Err(error) = crate::limit_wait::forget(deps, session_id).await {
         tracing::warn!(session_id, %error, "could not drop a cleared chat's wait for its usage limit");
+        return;
+    }
+    if let Some(waited) = &waited {
+        crate::child_report::say_over(deps, waited).await;
     }
 }
 

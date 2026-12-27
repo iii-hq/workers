@@ -202,6 +202,62 @@ async fn whoever_asks_as_the_turn_fails_hears_that_the_chat_goes_on() {
     assert!(!report.unwrap().unwrap().observing, "now it is the end");
 }
 
+// Prevents: a run closed as failed by whoever goes by its events, while the chat
+// carries on, and one that nobody closes when it does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_that_waits_is_over_once_the_wait_is() {
+    let foreign = agent().await;
+    let turn = hit(&foreign).await;
+    let ends = |stack: &Stack| {
+        let ends = stack.calls(crate::events::ON_TURN_COMPLETED_FN);
+        let end = |end: &Value| {
+            let waits = end["waiting_for_limit"].is_object();
+            (end["turn_id"].clone(), end["terminal"].clone(), waits)
+        };
+        ends.iter().map(end).collect::<Vec<_>>()
+    };
+    assert_eq!(ends(&foreign), [(json!(turn), json!(false), true)]);
+
+    let own = Stack::new().await;
+    set_carry_on(&own.deps, true).await;
+    let failed = failed_at_limit("s1", "t1");
+    put_turn(&own, &failed).await;
+    turn_ended(&own.deps, &failed).await;
+    for (stack, turn) in [(foreign, turn), (own, "t1".into())] {
+        let before = ends(&stack).len();
+        let said = stack.calls("session::set-status").len();
+        let session_id = "s1".to_string();
+        dont_wait(&stack.deps, DontWaitRequest { session_id })
+            .await
+            .unwrap();
+        let told = async {
+            while ends(&stack).len() == before {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let told = tokio::time::timeout(Duration::from_secs(10), told).await;
+        told.expect("the end is told once more");
+        assert_eq!(ends(&stack)[before..], [(json!(turn), json!(true), false)]);
+        let statuses = stack.calls("session::set-status");
+        let statuses: Vec<_> = statuses[said..].iter().map(|s| &s["status"]).collect();
+        assert_eq!(statuses, ["working", "error"]);
+    }
+
+    // One that observes something too is not over with its wait.
+    let stack = Stack::new().await;
+    let mut parked = failed_at_limit("s1", "t1");
+    let mut say = async |finished: bool| {
+        parked.exchange_finished = finished;
+        let turn = crate::child_report::ChildTurn::Iii(Box::new(parked.clone()));
+        crate::child_report::say_over(&stack.deps, &turn).await;
+        // Answered only once the event before it has arrived.
+        put_turn(&stack, &parked).await;
+        ends(&stack).len()
+    };
+    assert_eq!(say(false).await, 0);
+    assert_eq!(say(true).await, 1);
+}
+
 // Prevents: a setting that says on and a chat that stays put, a deleted chat that
 // leaves its wait behind, and a wait that nobody hears of after a restart.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

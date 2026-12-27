@@ -52,6 +52,38 @@ async fn a_chat_carries_on_once_when_its_limit_is_back() {
     assert_eq!(stack.calls(TURN).len(), 2);
 }
 
+// Prevents: a run nobody hears the end of, because the harness went down between the
+// line of a fresh session and the end of the wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_left_from_before_a_fresh_session_is_told_as_over() {
+    let stack = agent().await;
+    let failed = hit(&stack).await;
+    came(&stack, "s1", 0).await;
+    let line = crate::fresh::line(AgentMessage::now_ms());
+    let session = stack.deps.session().await;
+    let drawn = session.append_custom("s1", crate::context_path::COMPACTION, line, "line", None);
+    drawn.await.unwrap();
+    let over = || {
+        let ends = stack.calls(crate::events::ON_TURN_COMPLETED_FN);
+        let over = ends.into_iter().filter(|end| end["terminal"] == true);
+        over.map(|end| end["turn_id"].clone()).collect::<Vec<_>>()
+    };
+    assert!(over().is_empty());
+
+    round(&stack).await;
+
+    let told = async {
+        while over().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    let told = tokio::time::timeout(std::time::Duration::from_secs(5), told).await;
+    told.expect("the end is told");
+    assert_eq!(over(), [json!(failed)]);
+    assert_eq!(state(&stack).await, None);
+    assert_eq!(stack.calls(TURN).len(), 1, "nothing started");
+}
+
 // Prevents: a second start after the harness went down between starting the
 // turn, or its end, and noting it; or none at all when it went down before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -363,7 +395,8 @@ async fn a_chat_that_would_go_on_with_another_account_does_not_start() {
 
     stack.data.lock().unwrap().tmux = accounts("work");
     // Picked between the look at the account and the start.
-    let went = start(&stack.deps, "s1").await;
+    let turn_id = stack.record("s1").await.turn_id;
+    let went = start(&stack.deps, "s1", &turn_id).await;
     assert_eq!(went.unwrap(), Look::Settled);
     assert_eq!(state(&stack).await, Some(WaitState::Off));
     assert_eq!(stack.calls(TURN).len(), 1);

@@ -166,7 +166,7 @@ async fn try_look(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
     };
     if crate::functions::send::is_read_only(&metadata) {
         let dropped = drop_wait(deps, session_id).await?;
-        crate::child_report::tell_held_end(deps, session_id);
+        crate::child_report::tell_held_end(deps, session_id, Some(wait.shown.turn_id));
         return Ok(dropped);
     }
     let Some(last) = crate::child_report::read_child(deps, session_id, None).await? else {
@@ -191,7 +191,7 @@ async fn try_look(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
         // The harness went down between that turn's end and noting it.
         let noted = turns::missed_end(deps, &last).await;
         // Nor could the conversation that started it as a sub-agent be told.
-        crate::child_report::tell_held_end(deps, session_id);
+        crate::child_report::tell_held_end(deps, session_id, None);
         return noted.map(|()| Look::Later);
     }
     if status != TurnStatus::Failed {
@@ -210,7 +210,7 @@ async fn try_look(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
     if waits_on_person(deps, session_id).await? || archived(deps, session_id, metadata).await? {
         return Ok(Look::Later);
     }
-    start(deps, session_id).await
+    start(deps, session_id, turn_id).await
 }
 
 /// Why a chat that is due must not start by itself any more, if so. An error
@@ -282,7 +282,7 @@ async fn archived(
 
 /// Run the failed answer again, as `harness::retry` does. Seeding the turn
 /// replaces the failed one, so a harness that goes down here starts it once.
-async fn start(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
+async fn start(deps: &Deps, session_id: &str, turn_id: &str) -> Result<Look, HarnessError> {
     let request = RetryRequest {
         session_id: session_id.to_string(),
         report_to_parent: None,
@@ -298,7 +298,12 @@ async fn start(deps: &Deps, session_id: &str) -> Result<Look, HarnessError> {
         Some("unsupported_by_harness" | account::ACCOUNT_CHANGED) => {
             leave(deps, session_id, WaitState::Off).await
         }
-        Some("nothing_to_retry") => drop_wait(deps, session_id).await,
+        // A fresh session, whose harness went down before it ended the wait.
+        Some("nothing_to_retry") => {
+            let dropped = drop_wait(deps, session_id).await?;
+            crate::child_report::tell_held_end(deps, session_id, Some(turn_id.to_string()));
+            Ok(dropped)
+        }
         _ => Err(error),
     }
 }
