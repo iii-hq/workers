@@ -287,18 +287,29 @@ read.
 When each ticket was started and done is read back from its own activity.
 
 **Going back to an older worker.** It refuses a version 4 file and leaves it
-untouched, so it cannot silently drop what it doesn't know. To go back, stop
-the worker, move `board.json` away and rename `board.v3.json` to `board.json`:
-the board is as it was at the update, without what was written since. Rename it
-rather than copy it: a copy that is there is never replaced, so the next update
-would keep none of what the older worker wrote. An older worker doesn't look at
-`plans.json`; after the next update, the plans of tickets the board no longer
-has go with the first plan written.
-If `dispatch` rules start agents, also set `next_number` in the file you put
-back to what the one you moved away has: a new ticket would otherwise take a key
-whose session the harness already ran. A card that was started since the update
-may find that old session, already over, and stop in Backlog as `unfinished`:
-move it to To do again.
+untouched, so it cannot silently drop what it doesn't know. To go back:
+
+1. Take every `stage` out of the columns in the configuration. An older worker
+   refuses the whole entry over one: until it is out, it opens an empty board in
+   the default `data/kanban` instead of yours, and writes there.
+2. Stop the worker, move `board.json` away and rename `board.v3.json` to
+   `board.json`. Rename it rather than copy it: a copy that is there is never
+   replaced, so the next update would keep none of what the older worker wrote.
+3. If `dispatch` rules start agents, set `next_number` in the file you put back
+   to what the one you moved away has: a new ticket would otherwise take a key
+   whose session the harness already ran, and no agent would start on it.
+4. Start the older worker.
+
+The board is as it was at the update, without what was written since. The
+configuration is not: a number of agents changed since stays. An older worker
+doesn't look at `plans.json`; after the next update, the plans of tickets the
+board no longer has go with the first plan written.
+
+With `dispatch` rules, two kinds of card stop in Backlog as `unfinished`: one
+whose agent was working at the update and has ended since, as soon as the older
+worker starts; and one started since the update, which may find that old session,
+already over, when it is moved to To do, and is stopped at the next five-minute
+pass. Move the card to To do again and an agent starts.
 
 **Backup.** Copy both files. `board.json` alone brings back everything but the
 plans: a ticket then shows no steps and nothing it is doing until its agent
