@@ -497,8 +497,8 @@ triggers:
 ```
 
 A phrase has 3 to 60 characters and at most 8 words, starts and ends with a
-letter or digit, and a skill has at most 20 of them; anything else
-in the list is left out, and the skill still loads. Your own list in the setting
+letter or digit, and a skill has at most 20 of them. Anything else in a file's
+list is left out, and the skill still loads. Your own list in the setting
 `skill_phrases`, by the skill's id, replaces the file's, also for a skill you
 didn't write; `[]` means none:
 
@@ -507,12 +507,17 @@ skill_phrases:
   babysit-pr: [watch, keep an eye on]
 ```
 
+The settings page doesn't save an entry of yours that is no phrase, and says
+which rule it breaks. One that got into the setting in another way doesn't count,
+and `directory::skills::list` names it under `phrases_refused`, as
+`{ phrase, problem }`.
+
 `directory::skills::list` answers `phrases`, and `phrases_by`: `person` when they
 come from the setting, `skill` when from the file. Nothing here reads messages.
 A client finds the phrases while you write and shows them before you send. It
-should start a skill by itself only for phrases you chose: `phrases_by: "person"`,
-or a skill of your own folder (`source.kind: "global"`). A phrase of anybody
-else's skill is an offer.
+should start a skill by itself only for phrases you chose, `phrases_by: "person"`.
+A phrase out of a file is an offer, wherever the file lies: a skill in your own
+folder can be somebody else's too.
 
 ## Kits
 

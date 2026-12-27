@@ -147,6 +147,10 @@ pub(crate) struct SkillEntry {
     /// Who chose the phrases. Left out with them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) phrases_by: Option<PhrasesBy>,
+    /// Entries of the person's own list in `skill_phrases` that don't count,
+    /// and why. Left out when all do.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) phrases_refused: Vec<phrases::Refused>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -600,8 +604,10 @@ fn register_list_skills(
                     row.source = sources.remove(&row.on_disk_id);
                     let in_file = std::mem::take(&mut row.phrases);
                     if input.include_description != Some(false) {
-                        (row.phrases, row.phrases_by) =
-                            phrases::of_skill(&row.id, in_file, &cfg.skill_phrases);
+                        let found = phrases::of_skill(&row.id, in_file, &cfg.skill_phrases);
+                        row.phrases = found.phrases;
+                        row.phrases_by = found.by;
+                        row.phrases_refused = found.refused;
                     }
                 }
                 Ok::<_, Error>(ListSkillsOutput { skills: out })
@@ -1598,6 +1604,7 @@ pub(crate) fn skill_entry_from_fs(
         source: None,
         phrases,
         phrases_by: None,
+        phrases_refused: Vec::new(),
     }
 }
 
@@ -2688,6 +2695,7 @@ First paragraph.
             source: None,
             phrases: vec![],
             phrases_by: None,
+            phrases_refused: Vec::new(),
         }
     }
 
@@ -2929,6 +2937,7 @@ First paragraph.
             source: None,
             phrases: vec![],
             phrases_by: None,
+            phrases_refused: Vec::new(),
         }];
         let body = render_index_markdown(&entries);
         assert!(

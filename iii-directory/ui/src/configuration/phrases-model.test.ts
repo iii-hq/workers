@@ -1,9 +1,24 @@
 import { expect, it } from 'vitest'
-import { phraseRows, phrasesIn, savedPhrases, withPhrases } from './phrases-model'
+import { phraseRows, phrasesIn, problemsIn, savedPhrases, withPhrases } from './phrases-model'
 
 it('reads what is in a field', () => {
   expect(phrasesIn(' babysit,  keep an  eye on,, babysit ')).toEqual(['babysit', 'keep an eye on'])
   expect(phrasesIn(' , ')).toEqual([])
+})
+
+// The same cases as in the worker's `phrases.rs`.
+it('names what is no phrase, and the rule it breaks', () => {
+  expect(problemsIn(['babysit this PR', '見る', 'follow-up'])).toEqual([])
+  expect(problemsIn(['ab', 'c++', '…', 'a b c d e f g h i', 'x'.repeat(61), 'watch'])).toEqual([
+    '“ab” has fewer than 3 characters',
+    '“c++” must start and end with a letter or digit',
+    '“…” must start and end with a letter or digit',
+    '“a b c d e f g h i” has more than 8 words',
+    `“${'x'.repeat(61)}” has more than 60 characters`,
+  ])
+  const many = Array.from({ length: 21 }, (_, n) => `phrase ${n}`)
+  expect(problemsIn(many)).toEqual(['A skill can have 20 phrases at most'])
+  expect(problemsIn(many.slice(1))).toEqual([])
 })
 
 it('keeps the other skills, and drops the setting once nothing is left', () => {

@@ -9,7 +9,15 @@ import {
   Switch,
 } from '@iii-dev/console-ui'
 import { useEffect, useRef, useState } from 'react'
-import { type PhraseRow, phraseRows, phrasesIn, type SkillRow, savedPhrases, withPhrases } from './phrases-model'
+import {
+  type PhraseRow,
+  phraseRows,
+  phrasesIn,
+  problemsIn,
+  type SkillRow,
+  savedPhrases,
+  withPhrases,
+} from './phrases-model'
 
 /**
  * The words in a message that ask for a skill, per skill. A skill's own file
@@ -89,14 +97,19 @@ function PhrasesField({ row, onSave }: { row: PhraseRow; onSave: (phrases: strin
   const written = row.own?.join(', ') ?? ''
   // Commas and spaces stay as they are typed until the field is left.
   const [draft, setDraft] = useState<string | null>(null)
+  const [typing, setTyping] = useState(false)
   useEffect(() => setDraft(null), [written])
   const off = row.own?.length === 0
   // Switched off and on again, the person's phrases are back.
   const last = useRef(row.own)
   if (row.own?.length !== 0) last.current = row.own
+  const wrong = typing ? [] : problemsIn(draft === null ? (row.own ?? []) : phrasesIn(draft))
   const commit = () => {
+    setTyping(false)
     if (draft === null) return
     const phrases = phrasesIn(draft)
+    // It stays in the field, with what is wrong.
+    if (problemsIn(phrases).length > 0) return
     // An empty field: back to what the skill's file says.
     if (phrases.join(', ') !== written) onSave(phrases.length > 0 ? phrases : null)
     setDraft(null)
@@ -119,6 +132,13 @@ function PhrasesField({ row, onSave }: { row: PhraseRow; onSave: (phrases: strin
                 : 'No phrases yet.'}
         </span>
       }
+      meta={
+        wrong.length > 0 ? (
+          <span className="dir-ui-config-error" id={`${id}-error`} role="alert">
+            {draft === null ? 'Left out' : 'Not saved'}: {wrong.join('; ')}.
+          </span>
+        ) : undefined
+      }
       control={
         <span className="dir-ui-config-phrases">
           <Input
@@ -130,8 +150,12 @@ function PhrasesField({ row, onSave }: { row: PhraseRow; onSave: (phrases: strin
             disabled={off}
             placeholder={row.inFile.join(', ') || 'e.g. babysit, keep an eye on'}
             autoComplete="off"
-            aria-describedby={`${id}-description`}
-            onChange={setDraft}
+            aria-describedby={wrong.length > 0 ? `${id}-description ${id}-error` : `${id}-description`}
+            aria-invalid={wrong.length > 0 || undefined}
+            onChange={(text: string) => {
+              setTyping(true)
+              setDraft(text)
+            }}
             onBlur={commit}
             onKeyDown={(event) => {
               if (event.key === 'Enter') event.currentTarget.blur()
@@ -140,7 +164,10 @@ function PhrasesField({ row, onSave }: { row: PhraseRow; onSave: (phrases: strin
           <Switch
             checked={!off}
             aria-label={`Phrases for ${row.title}`}
-            onChange={(event) => onSave(event.currentTarget.checked ? last.current : [])}
+            onChange={(event) => {
+              setDraft(null)
+              onSave(event.currentTarget.checked ? last.current : [])
+            }}
           />
         </span>
       }

@@ -29,19 +29,39 @@ pub enum PhrasesBy {
     Skill,
 }
 
+/// An entry of the person's own list that is no phrase.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Refused {
+    /// As the setting has it.
+    pub phrase: String,
+    /// Which rule it breaks, such as "has fewer than 3 characters".
+    pub problem: String,
+}
+
+/// What counts for one skill.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Phrases {
+    pub phrases: Vec<String>,
+    pub by: Option<PhrasesBy>,
+    /// What the person wrote and doesn't count.
+    pub refused: Vec<Refused>,
+}
+
 /// The phrases of the skill `id` and who chose them. `in_file`: those its own
 /// file lists.
-pub fn of_skill(
-    id: &str,
-    in_file: Vec<String>,
-    chosen: &BTreeMap<String, Vec<String>>,
-) -> (Vec<String>, Option<PhrasesBy>) {
-    let (phrases, by) = match chosen.get(id) {
-        Some(own) => (usable(own.iter().cloned()), PhrasesBy::Person),
-        None => (in_file, PhrasesBy::Skill),
+pub fn of_skill(id: &str, in_file: Vec<String>, chosen: &BTreeMap<String, Vec<String>>) -> Phrases {
+    let (phrases, by, refused) = match chosen.get(id) {
+        Some(own) => {
+            let (phrases, refused) = checked(own.iter().cloned());
+            (phrases, PhrasesBy::Person, refused)
+        }
+        None => (in_file, PhrasesBy::Skill, Vec::new()),
     };
-    let by = (!phrases.is_empty()).then_some(by);
-    (phrases, by)
+    Phrases {
+        by: (!phrases.is_empty()).then_some(by),
+        phrases,
+        refused,
+    }
 }
 
 /// `triggers:` as a skill's file has it. Whatever is no phrase is left out: a
@@ -52,31 +72,58 @@ pub fn in_file<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>
         one @ Value::String(_) => vec![one],
         _ => Vec::new(),
     };
-    Ok(usable(listed.into_iter().filter_map(|value| match value {
+    let phrases = listed.into_iter().filter_map(|value| match value {
         Value::String(phrase) => Some(phrase),
         _ => None,
-    })))
+    });
+    Ok(checked(phrases).0)
 }
 
-/// The phrases of a sensible length, on one line, each once. A client asks a
-/// little more of them, such as whole words.
-fn usable(listed: impl Iterator<Item = String>) -> Vec<String> {
+/// The phrases of a list, on one line and each once, and what in it is none. A
+/// client asks a little more of a phrase, such as whole words.
+fn checked(listed: impl Iterator<Item = String>) -> (Vec<String>, Vec<Refused>) {
     let mut seen = HashSet::new();
-    listed
-        .map(|phrase| phrase.split_whitespace().collect::<Vec<_>>().join(" "))
-        .filter(|phrase| {
-            let chars = phrase.chars().count();
-            // Two signs can be a whole word in Chinese or Japanese.
-            let min = if phrase.is_ascii() { MIN_CHARS } else { 2 };
-            // "c++" or "@me" would light up every bare "c" and "me".
-            let is_words = !phrase.starts_with(|c: char| c.is_ascii_punctuation())
-                && !phrase.ends_with(|c: char| c.is_ascii_punctuation())
-                && phrase.chars().any(char::is_alphanumeric);
-            is_words && (min..=MAX_CHARS).contains(&chars) && phrase.split(' ').count() <= MAX_WORDS
-        })
-        .filter(|phrase| seen.insert(phrase.to_lowercase()))
-        .take(MAX_PHRASES)
-        .collect()
+    let (mut phrases, mut refused) = (Vec::new(), Vec::new());
+    for entry in listed {
+        let phrase = entry.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut refuse = |problem| {
+            refused.push(Refused {
+                phrase: entry.clone(),
+                problem,
+            })
+        };
+        match problem_of(&phrase) {
+            Some(problem) => refuse(problem),
+            None if !seen.insert(phrase.to_lowercase()) => {}
+            None if phrases.len() < MAX_PHRASES => phrases.push(phrase),
+            None => refuse(format!(
+                "is one more than the {MAX_PHRASES} a skill can have"
+            )),
+        }
+    }
+    (phrases, refused)
+}
+
+/// Which rule `phrase` breaks. The settings page has the same rules, in
+/// `ui/src/configuration/phrases-model.ts`.
+fn problem_of(phrase: &str) -> Option<String> {
+    let chars = phrase.chars().count();
+    // Two signs can be a whole word in Chinese or Japanese.
+    let min = if phrase.is_ascii() { MIN_CHARS } else { 2 };
+    // "c++" or "@me" would light up every bare "c" and "me".
+    let is_words = !phrase.starts_with(|c: char| c.is_ascii_punctuation())
+        && !phrase.ends_with(|c: char| c.is_ascii_punctuation())
+        && phrase.chars().any(char::is_alphanumeric);
+    if !is_words {
+        return Some("must start and end with a letter or digit".into());
+    }
+    if chars < min {
+        return Some(format!("has fewer than {min} characters"));
+    }
+    if chars > MAX_CHARS {
+        return Some(format!("has more than {MAX_CHARS} characters"));
+    }
+    (phrase.split(' ').count() > MAX_WORDS).then(|| format!("has more than {MAX_WORDS} words"))
 }
 
 #[cfg(test)]
@@ -115,8 +162,9 @@ mod tests {
     fn too_long_and_too_many_are_left_out() {
         let long = "x".repeat(61);
         let many = (0..30).map(|n| format!("phrase {n}"));
-        let phrases = usable([long].into_iter().chain(many));
+        let (phrases, refused) = checked([long].into_iter().chain(many));
         assert_eq!((phrases.len(), phrases[0].as_str()), (20, "phrase 0"));
+        assert_eq!(refused.len(), 11);
     }
 
     #[test]
@@ -127,9 +175,35 @@ mod tests {
             ("off".to_string(), vec![]),
         ]);
         let of = |id: &str| of_skill(id, file(), &chosen);
-        assert_eq!(of("other"), (file(), Some(PhrasesBy::Skill)));
-        let watch = vec!["watch it".to_string()];
-        assert_eq!(of("mine"), (watch, Some(PhrasesBy::Person)));
-        assert_eq!(of("off"), (vec![], None));
+        let counts = |phrase: &str, by| Phrases {
+            phrases: vec![phrase.to_string()],
+            by: Some(by),
+            refused: vec![],
+        };
+        assert_eq!(of("other"), counts("babysit", PhrasesBy::Skill));
+        assert_eq!(of("mine"), counts("watch it", PhrasesBy::Person));
+        assert_eq!(of("off"), Phrases::default());
+    }
+
+    // Prevents: a phrase the person wrote that never works, and nobody says why.
+    #[test]
+    fn what_the_person_wrote_and_is_no_phrase_is_named() {
+        let own = ["ab", "c++", "見る", "a b c d e f g h i", "watch", "Watch"];
+        let chosen = BTreeMap::from([("mine".to_string(), own.map(String::from).to_vec())]);
+        let mine = of_skill("mine", vec!["babysit".into()], &chosen);
+        assert_eq!(mine.phrases, ["見る", "watch"]);
+        let refused: Vec<_> = mine
+            .refused
+            .iter()
+            .map(|entry| (entry.phrase.as_str(), entry.problem.as_str()))
+            .collect();
+        assert_eq!(
+            refused,
+            [
+                ("ab", "has fewer than 3 characters"),
+                ("c++", "must start and end with a letter or digit"),
+                ("a b c d e f g h i", "has more than 8 words"),
+            ]
+        );
     }
 }

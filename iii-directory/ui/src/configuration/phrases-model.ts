@@ -56,6 +56,33 @@ export function phrasesIn(text: string): string[] {
   return [...new Set(phrases.filter(Boolean))]
 }
 
+const MAX_PHRASES = 20
+/** ASCII only, as in the worker: a script's own signs can be part of a word. */
+const SIGN = /[!-/:-@[-`{-~]/
+
+/** Which rule a phrase breaks. The worker has the same rules, in
+ *  `src/phrases.rs`, and leaves out what breaks one. */
+function problemOf(phrase: string): string | undefined {
+  const chars = [...phrase]
+  // Two signs can be a whole word in Chinese or Japanese.
+  const min = chars.every((char) => char.charCodeAt(0) < 128) ? 3 : 2
+  if (SIGN.test(chars[0]) || SIGN.test(chars[chars.length - 1]) || !/[\p{L}\p{N}]/u.test(phrase))
+    return 'must start and end with a letter or digit'
+  if (chars.length < min) return `has fewer than ${min} characters`
+  if (chars.length > 60) return 'has more than 60 characters'
+  if (phrase.split(' ').length > 8) return 'has more than 8 words'
+}
+
+/** What of a list doesn't count, each with the rule it breaks. */
+export function problemsIn(phrases: readonly string[]): string[] {
+  const wrong = phrases.flatMap((phrase) => {
+    const problem = problemOf(phrase)
+    return problem ? [`“${phrase}” ${problem}`] : []
+  })
+  if (phrases.length - wrong.length > MAX_PHRASES) wrong.push(`A skill can have ${MAX_PHRASES} phrases at most`)
+  return wrong
+}
+
 /** The setting with other phrases for one skill; `null` takes its entry out.
  *  Undefined once nothing is left. */
 export function withPhrases(saved: SavedPhrases, id: string, phrases: string[] | null): SavedPhrases | undefined {

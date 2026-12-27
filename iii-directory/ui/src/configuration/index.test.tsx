@@ -333,6 +333,26 @@ describe('DirectoryConfigForm numeric editing', () => {
     expect(form.input('dir-cfg-skill-phrases-other').disabled).toBe(true)
   })
 
+  // Prevents: a phrase that never works, shown as if it did.
+  it('says which phrase breaks a rule, and saves none of them until it is right', async () => {
+    const form = await mountConfiguration({ skill_phrases: { mine: ['watch'], other: ['c++'] } })
+    expect(container.textContent).toContain('Left out: “c++” must start and end with a letter or digit.')
+    const input = form.input('dir-cfg-skill-phrases-mine')
+    await act(async () => input.focus())
+    await type(input, 'watch, ab')
+    expect(container.textContent).not.toContain('Not saved')
+    await act(async () => input.blur())
+    expect(form.saved).not.toHaveBeenCalled()
+    expect(input.value).toBe('watch, ab')
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    expect(container.textContent).toContain('Not saved: “ab” has fewer than 3 characters.')
+    await act(async () => input.focus())
+    await type(input, 'watch, abc')
+    await act(async () => input.blur())
+    expect(form.saved).toHaveBeenLastCalledWith({ skill_phrases: { mine: ['watch', 'abc'], other: ['c++'] } })
+    expect(input.getAttribute('aria-invalid')).toBeNull()
+  })
+
   // Prevents: a look at "off" costs the person the phrases they wrote.
   it('gives the phrases back when a skill is switched off and on again', async () => {
     const saved = { skill_phrases: { mine: ['watch', 'keep an eye on'] } }
