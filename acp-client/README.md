@@ -118,7 +118,7 @@ Changing `command`, `args` or `env` starts the agent again to learn what it offe
 
 ### Installing one
 
-`acp-client::registry::install {id, fingerprint}` installs the agent as its page showed it, and answers at once; `acp-client::registry::status {id}` follows it, and `acp-client::registry::stop {id, fingerprint}` ends it. `acp-client::registry::installed` lists the installs that run, and those that failed since the worker started until `stop` names them too. When the page would be another one by now, nothing is installed.
+`acp-client::registry::install {id, fingerprint}` installs the agent as its page showed it, and answers at once; `acp-client::registry::status {id}` tells how it stands, and `acp-client::registry::on-changed` is called at each step for whoever observes it, and `acp-client::registry::stop {id, fingerprint}` ends it. `acp-client::registry::installed` lists the installs that run, and those that failed since the worker started until `stop` names them too. When the page would be another one by now, nothing is installed.
 
 1. **Download.** The program comes into a folder of its own, `data/acp-agents/<id>/<version>-<checksum>`. Another checksum, size or last address than the page showed ends the install, and nothing is left. An archive may hold only files, folders and links that stay inside that folder. A download may be up to 1.5 GB, and 4 GB unpacked.
 2. **Who signed it,** on a Mac only. A program that was changed after it was signed is refused. For one nobody signed, the install waits up to 15 minutes at `unsigned` until the person says with `acp-client::registry::answer {id, fingerprint, start}` whether to start it. What is asked about is the program file; other files of an archive are not looked at.

@@ -692,6 +692,37 @@ async fn a_message_to_a_changed_agent_is_seen_in_the_settings_too() {
     assert!(!changed().await);
 }
 
+/// So that nobody has to ask again and again.
+#[tokio::test]
+async fn each_step_of_an_install_is_told() {
+    let mut desk = Desk::new();
+    desk.signer = Some(Arc::new(|_| Box::pin(async { Ok(None) })));
+    let worker = desk.worker().await;
+    install(&worker).await;
+    at(&worker, Step::Unsigned).await;
+    let steps = || {
+        let calls = desk.host.calls().into_iter();
+        let told = calls.filter(|(id, _)| id == "acp-client::registry::on-changed");
+        told.map(|(_, now)| now["step"].clone())
+            .collect::<Vec<Value>>()
+    };
+    eventually("it waits for the person", || async {
+        steps().last() == Some(&json!("unsigned"))
+    })
+    .await;
+    let yes = json!({"id": "made-up", "fingerprint": fingerprint(&worker).await, "start": true});
+    worker.registry_answer(request(yes)).unwrap();
+    at(&worker, Step::Done).await;
+    eventually("it is done", || async {
+        steps().last() == Some(&json!("done"))
+    })
+    .await;
+    // Each once.
+    let mut once = steps();
+    once.dedup();
+    assert_eq!(once, steps());
+}
+
 /// An open chat takes the new version, or the one gone back to, with its next
 /// message, and goes on in its agent session.
 #[tokio::test]

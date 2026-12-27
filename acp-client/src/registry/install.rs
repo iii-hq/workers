@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 use tokio::time::timeout;
 
@@ -22,6 +22,8 @@ use super::shelf::ShowRequest;
 use super::unpack;
 use crate::builtin::iii_cli_env;
 use crate::cache::ProbeStatus;
+use crate::functions::REGISTRY_ON_CHANGED;
+use crate::host::Host;
 use crate::manager::Manager;
 use crate::probe::probe;
 use crate::writer::now_ms;
@@ -73,7 +75,7 @@ pub struct AgentRequest {
     pub session_id: Option<Value>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Step {
     Downloading,
@@ -85,7 +87,7 @@ pub enum Step {
     Failed,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Progress {
     pub id: String,
     pub name: String,
@@ -223,6 +225,22 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Tells whoever observes it each step of an install, not each byte. Of steps
+/// that follow at once only the last.
+async fn tell_steps(host: Arc<dyn Host>, mut progress: watch::Receiver<Progress>) {
+    let mut told = None;
+    loop {
+        let now = progress.borrow_and_update().clone();
+        if told != Some(now.step) {
+            told = Some(now.step);
+            host.emit(REGISTRY_ON_CHANGED, json!(now)).await;
+        }
+        if now.step.is_last() || progress.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
 /// Refuses a call that says it comes from a conversation.
 fn persons(session_id: &Option<Value>) -> Result<(), String> {
     match session_id {
@@ -276,6 +294,7 @@ impl Manager {
             }
             runs.insert(page.id.clone(), run.clone());
         }
+        tokio::spawn(tell_steps(self.host().clone(), run.progress.subscribe()));
         let (manager, started) = (self.clone(), run.now());
         tokio::spawn(async move {
             let ended = manager.install(&run, &page, program).await;

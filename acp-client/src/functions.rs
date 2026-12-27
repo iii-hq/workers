@@ -19,7 +19,7 @@ use crate::permission::AnswerRequest;
 use crate::preview::{PreviewRequest, PreviewResponse};
 use crate::reconcile::{Wanted, WantedSet};
 use crate::registry::install::{
-    AgentRequest, AnswerRequest as StartAnswer, InstallRequest, VersionRequest,
+    AgentRequest, AnswerRequest as StartAnswer, InstallRequest, Progress, VersionRequest,
 };
 use crate::registry::shelf::{ListRequest, ShowRequest};
 use crate::runtime::{AdoptRequest, CancelRequest, ReleaseRequest, SteerRequest, TurnRequest};
@@ -33,6 +33,7 @@ pub const REGISTRY_LIST: &str = "acp-client::registry::list";
 pub const REGISTRY_SHOW: &str = "acp-client::registry::show";
 pub const REGISTRY_INSTALL: &str = "acp-client::registry::install";
 pub const REGISTRY_STATUS: &str = "acp-client::registry::status";
+pub const REGISTRY_ON_CHANGED: &str = "acp-client::registry::on-changed";
 pub const REGISTRY_ANSWER: &str = "acp-client::registry::answer";
 pub const REGISTRY_STOP: &str = "acp-client::registry::stop";
 pub const REGISTRY_INSTALLED: &str = "acp-client::registry::installed";
@@ -444,6 +445,14 @@ fn register_installs(iii: &IIIClient, manager: &Arc<Manager>) {
             "How the latest install of an agent stands: downloading, checking, unsigned (nobody signed the program: it waits up to 15 minutes for acp-client::registry::answer), starting, done or failed with its problem.",
         )
         .metadata(internal()),
+    );
+    iii.register_function(
+        REGISTRY_ON_CHANGED,
+        RegisterFunction::new_async(|_: Progress| async { Ok::<_, Error>(json!({})) })
+            .description(
+                "Called by acp-client, to observe, when an install of an agent comes to its next step: what acp-client::registry::status answers then. Does nothing.",
+            )
+            .metadata(internal()),
     );
     let m = manager.clone();
     iii.register_function(
