@@ -797,7 +797,7 @@ impl StatusFailure {
         let Some(code) = code else {
             let problem = format!(
                 "`failure` was left out: its `code` has to be a string of 1 to \
-                 {MAX_FAILURE_CODE_LEN} characters"
+                 {MAX_FAILURE_CODE_LEN} characters, not only spaces"
             );
             return (None, Some(problem));
         };

@@ -221,10 +221,10 @@ Feature: session::set-status — the coarse lifecycle status
 
     Examples:
       | failure               | problem                                                                              |
-      | { "code": " " }       | "`failure` was left out: its `code` has to be a string of 1 to 128 characters" |
-      | { "code": 7 }         | "`failure` was left out: its `code` has to be a string of 1 to 128 characters" |
-      | { "resets_at_ms": 7 } | "`failure` was left out: its `code` has to be a string of 1 to 128 characters" |
-      | "llm.usage_limit"     | "`failure` was left out: its `code` has to be a string of 1 to 128 characters" |
+      | { "code": " " }       | "`failure` was left out: its `code` has to be a string of 1 to 128 characters, not only spaces" |
+      | { "code": 7 }         | "`failure` was left out: its `code` has to be a string of 1 to 128 characters, not only spaces" |
+      | { "resets_at_ms": 7 } | "`failure` was left out: its `code` has to be a string of 1 to 128 characters, not only spaces" |
+      | "llm.usage_limit"     | "`failure` was left out: its `code` has to be a string of 1 to 128 characters, not only spaces" |
 
   # Prevents: a session left working, or its limit read as any other failure,
   # because only the reset was unusable.
