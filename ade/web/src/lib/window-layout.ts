@@ -225,7 +225,8 @@ export class WindowLayout {
     this.knownShown = this.known
     this.saveOwn()
     // Not from a window that only heard of something, such as a deleted chat.
-    if (this.named || inUse()) this.saveForNextWindow()
+    if (inUse() || load('localStorage')?.windowId === this.windowId)
+      this.saveForNextWindow()
   }
 
   /** Whether the stored layout is this window's. */
