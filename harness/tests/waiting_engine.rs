@@ -461,6 +461,16 @@ async fn iiis_own_chat_is_listed_rung_for_and_stopped() {
     client.list("s").await;
     let looks = is_heard("shell::servers::on-changed");
     until("stops looking for servers", || !looks()).await;
+
+    // Nor for a chat that nobody shows any more. Nobody says so: this one is rung, and
+    // whoever still shows it reads it again.
+    client.settles().await;
+    deps.ears.look_for_servers_for(Duration::from_millis(500));
+    *runs.servers.lock().unwrap() = Vec::new();
+    client.list("s").await;
+    until("looks for servers", &looks).await;
+    client.hears("s", "is it still shown?").await;
+    until("looks no longer", || !looks()).await;
 }
 
 // Prevents: another harness's dev server said to be waited for until somebody happens to
@@ -483,6 +493,10 @@ async fn another_harnesss_commands_ring_and_stop_there() {
     let client = Client::new(&engine).await;
 
     assert_eq!(client.entries("cc").await, ["command:b1 command waiting"]);
+    until("hears sessions", || {
+        sessions.is_observed("session::on-status-changed")
+    })
+    .await;
     until("hears its commands", || {
         other.is_observed("other::background::on-changed")
     })
@@ -535,22 +549,31 @@ async fn another_harnesss_commands_ring_and_stop_there() {
         .await;
     assert!(client.entries("cc").await.is_empty());
 
-    // A sub-agent its agent runs itself: only its session says that it has ended.
+    // A sub-agent its agent runs itself: only its session says that it began, has ended,
+    // and goes on with another task.
     let child = |status: &str| {
         json!({ "session_id": "a", "title": "Look around", "status": status, "created_at": 1,
             "metadata": { "parent_session_id": "cc", "read_only": true } })
     };
     let at = (CHILDREN.to_string(), "a".to_string());
-    rows.lock().unwrap().insert(at.clone(), child("working"));
-    assert_eq!(client.entries("cc").await, ["agent:a subagent waiting"]);
-    until("hears sessions", || {
-        sessions.is_observed("session::on-status-changed")
-    })
-    .await;
     client.settles().await;
-    rows.lock().unwrap().insert(at, child("done"));
-    let done = json!({ "session_id": "a", "status": "done" });
-    emit(&sessions, "session::on-status-changed", done).await;
-    client.hears("cc", "the sub-agent ended").await;
-    assert!(client.entries("cc").await.is_empty());
+    for (status, names) in [("working", 1), ("done", 0), ("working", 1), ("done", 0)] {
+        let session = child(status);
+        rows.lock().unwrap().insert(at.clone(), session.clone());
+        let event = json!({ "session_id": "a", "status": status,
+            "session_metadata": session["metadata"] });
+        emit(&sessions, "session::on-status-changed", event).await;
+        client
+            .hears("cc", &format!("the sub-agent is {status}"))
+            .await;
+        assert_eq!(client.entries("cc").await.len(), names, "{status}");
+    }
+
+    // One that iii's own agent runs isn't asked about here.
+    client.settles().await;
+    let theirs = json!({ "session_id": "b", "status": "done",
+        "session_metadata": { "parent_session_id": "cc" } });
+    emit(&sessions, "session::on-status-changed", theirs).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(client.rang.lock().unwrap().is_empty());
 }

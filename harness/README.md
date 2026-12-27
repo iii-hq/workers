@@ -3070,15 +3070,16 @@ its agent goes on when one ends; a monitor is `running`). One that listens on a 
 `shell::servers::list` is a `server`, with that list's id as `server_id`: `running`,
 unless an observer is on its job's end. A server of the chat whose command has ended
 (started with `&`, say), or that runs in another process group than its command and so doesn't
-end with it, is listed by itself (`server:<id>`).
+end with it (`timeout 1h npm run dev`), is listed by itself (`server:<id>`).
 `title` is the agent's words for the command or the program's name, never the command
 line, which can hold a password. `harness::on-waiting-changed { session_id }` rings
 when the list may have changed; one that comes while you read means read again. For the
 commands the harness observes `shell::on-job-finished` and each harness's
 `background::on-changed`, for the sub-agents another harness's agent runs itself
-`session::on-status-changed`, each once a list has named one of theirs, and
+`session::on-status-changed`, each once a list of such a chat was read, and
 `shell::servers::on-changed` while a client shows a list that changes with the servers
-(`harness::waiting::on-work-changed`). Without a shell worker that can name a chat's
+(`harness::waiting::on-work-changed`). Whether one still does is asked with a ring every ten
+minutes. Without a shell worker that can name a chat's
 commands, `commands` is in `unknown`. `harness::waiting::stop { session_id, id }`
 (internal) ends one item that says `can_stop`, and answers `{ stopped }`. One with
 `ask_first` ends something iii did not start as well: the person is asked, and the
