@@ -194,10 +194,10 @@ ticket, selected by ticket and event name only, and it is the right function
 for keeping a view in sync or for a done-watch on `ticket.moved`. Besides
 `ticket_id` and `events` its args take `parent_id` (the parent and any of its
 children), `release_id` and `project_id` (tickets in that release or project,
-and the change that moves one out of it). Always name the `events` you want:
-`ticket.progress` (a plan or a criterion changed) may come every minute.
-`plan.updated` (a project, release or milestone changed) and `working.updated`
-(who works did) name no ticket.
+and the change that moves one out of it). Three events come only when `events`
+names them: `ticket.progress` (a plan or a criterion changed, as often as every
+minute, always with the ticket's summary), and `plan.updated` (a project, release
+or milestone changed) and `working.updated` (who works did), which name no ticket.
 
 ### How to observe
 

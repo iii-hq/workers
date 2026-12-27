@@ -1347,6 +1347,21 @@ async fn who_works_follows_the_sessions() {
         "one for each change: {:?}",
         taken(&told)
     );
+
+    // What it decided by itself is a write too: it is on that ticket now.
+    let decided = json!({
+        "ticket_id": "KAN-71", "session_id": "demo-attack-endpoint", "recorded_by": "qa",
+        "questions": [{ "header": "Hash", "question": "Which?" }], "answer_text": "SHA-256",
+    });
+    call(&consumer, "kanban::question::record", decided).await;
+    working(&["KAN-71"]).await;
+    for _ in 0..50 {
+        if taken(&told).len() > 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(taken(&told).len(), 3, "{:?}", taken(&told));
     assert!(taken(&elsewhere).is_empty());
 
     for handle in &handles {

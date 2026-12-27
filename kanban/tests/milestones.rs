@@ -10,6 +10,7 @@ use iii_kanban::board::{
 };
 use iii_kanban::config::{KanbanConfig, normalize};
 use iii_kanban::criteria::CriterionInput;
+use iii_kanban::functions::ticket_outcome;
 use iii_kanban::milestones::{
     self, MilestoneFields, MilestoneState, MilestoneView, OTHER_PROJECT, PERSON_ONLY,
 };
@@ -1045,6 +1046,23 @@ fn subtasks_join_only_when_asked_and_all_or_none() {
     .unwrap();
     let updated = env.update("KAN-1", with_subtasks).unwrap();
     assert_eq!(updated.related, [env.get("KAN-2").id.clone()]);
+    // The parent is as it was: the event is the subtask's, and the same again is told to nobody.
+    let told = |env: &Env, result: UpdateResult| -> Vec<String> {
+        let (before, after) = (Some(result.ticket.clone()), Some(result.ticket));
+        let related = &result.related;
+        ticket_outcome(&env.board, &context(), before, after, related)
+            .tickets
+            .iter()
+            .map(|view| view.ticket.key.clone())
+            .collect()
+    };
+    assert_eq!(told(&env, updated), ["KAN-2"]);
+    let again = UpdatePatch {
+        add_subtasks: true,
+        ..UpdatePatch::default()
+    };
+    let again = env.update("KAN-1", again).unwrap();
+    assert!(told(&env, again).is_empty());
     assert_eq!(env.of("KAN-2"), ["Signed payloads"]);
     assert_eq!(env.view("Signed payloads").counts.total, 2);
     assert!(env.of("KAN-4").is_empty());

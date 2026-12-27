@@ -354,10 +354,11 @@ kanban::comment::list {
 one out of it, and `events` is any of
 `ticket.created`, `ticket.updated`, `ticket.moved`, `ticket.deleted`,
 `ticket.restored`, `ticket.progress`, `comment.created`, and `ticket` takes the
-same `full` / `summary` choice. Name the `events`: without them you are notified
-of `ticket.progress` each time a plan or a criterion changes, your own included.
-It carries the ticket and is the right function for keeping
-a board view in sync or for a done-watch.
+same `full` / `summary` choice. It carries the ticket and is the right function
+for keeping a board view in sync or for a done-watch. `ticket.progress` (a plan
+or a criterion changed, your own writes included) comes only when `events` names
+it, and always with the summary, whatever `ticket` asks for: read
+`kanban::ticket::get` for the plan and the criteria themselves.
 
 It selects by **ticket and event name only** — there is no `author` and no
 `exclude_author`. An observer with args
