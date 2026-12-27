@@ -389,16 +389,6 @@ export function loadTerminalLayout(
   }
 }
 
-/** Where a chat's terminals run, for a chat that has no folder of its own. */
-export function savedTerminalFolder(store: Storage | null, key: string): string | null {
-  try {
-    if (!store?.getItem(key)) return null
-  } catch {
-    return null
-  }
-  return Object.values(loadTerminalLayout(store, key, '').panes)[0]?.cwd || null
-}
-
 /** Nothing is kept for a chat whose last terminal is closed. */
 export function saveTerminalLayout(
   store: Storage | null,

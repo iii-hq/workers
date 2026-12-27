@@ -14,13 +14,16 @@ import { TERMINAL_KEYS } from './terminal-keys'
 import {
   loadTerminalLayout,
   reduceTerminalWorkspace,
-  savedTerminalFolder,
   saveTerminalLayout,
   terminalPageKeys,
 } from './terminal-layout'
-import { loadRecoverableTerminalLeases, removeRecoverableTerminalLease } from './terminal-leases'
+import {
+  loadRecoverableTerminalLeases,
+  preferStoredLeases,
+  removeRecoverableTerminalLease,
+} from './terminal-leases'
 import type { TerminalOutputRouter } from './terminal-output-router'
-import { useTerminalFolder, useTerminalPlace } from './terminal-page-state'
+import { useRunningFolder, useTerminalFolder, useTerminalPlace } from './terminal-page-state'
 import type { TerminalConnectionCoordinator } from './terminal-session-state'
 import { mayTakeFocus, terminalOpenedByHand } from './terminal-view'
 import { useChatTerminals } from './use-chat-terminals'
@@ -49,17 +52,20 @@ export function TerminalPage(props: TerminalPageProps) {
 function ChatTerminalPage(props: TerminalPageProps & { owner: string }) {
   const { host, router, conversationId, workingDir, panelContext, owner } = props
   const keys = terminalPageKeys(owner)
-  // One picked earlier, for a chat that could not take it over.
-  const [picked, setPicked] = useState(() => savedTerminalFolder(terminalStore(), keys.layout))
-  const folder = workingDir ?? picked
+  const chat = conversationId ?? null
+  const [picked, setPicked] = useState<string | null>(null)
+  const chosen = workingDir ?? picked
+  // Terminals can run in a chat that has no folder: they come before the question.
+  const running = useRunningFolder({ host, router, chat, needed: chosen === null })
+  const folder = chosen ?? running ?? null
   const { path, error, retry } = useTerminalFolder(host, folder)
   const { place, movable, showHere } = useTerminalPlace({
     host,
     router,
-    chat: conversationId ?? null,
+    chat,
     // On a page every chat shares the last event may be another chat's. An older
     // console doesn't say whose it is.
-    opened: panelContext !== undefined && (panelContext.conversationId ?? conversationId) === conversationId,
+    event: panelContext && (panelContext.conversationId ?? chat) === chat ? panelContext.id : null,
     held: () => new Set(savedLeases(keys.leases).map((lease) => lease.sessionId)),
   })
   // A folder that is gone takes no terminal with it: those that run are shown.
@@ -73,18 +79,18 @@ function ChatTerminalPage(props: TerminalPageProps & { owner: string }) {
         description={root ?? undefined}
         onClose={props.onRequestClose}
       />
-      {place === 'elsewhere' || place === 'none' ? (
+      {place === 'waiting' || place === 'none' || place === 'silent' ? (
         <Waiting
           place={place}
           movable={movable}
           onShowHere={() => {
             // Terminals that can't be moved stay where they are; what is left of
             // them in this browser would only come up as a dead pane.
-            if (place === 'elsewhere' && !movable) forgetTerminals(keys)
+            if (place === 'waiting' && !movable) forgetTerminals(keys)
             showHere()
           }}
         />
-      ) : place === 'asking' ? null : folder === null ? (
+      ) : place === 'asking' || (chosen === null && running === undefined) ? null : folder === null ? (
         <div className="shui-terminal-notice">
           <p>This chat has no folder yet. The terminal opens in the one you pick.</p>
           <DirectoryPicker
@@ -128,17 +134,23 @@ function Waiting({
   movable,
   onShowHere,
 }: {
-  place: 'elsewhere' | 'none'
+  place: 'waiting' | 'none' | 'silent'
   movable: boolean
   onShowHere: () => void
 }) {
   return (
     <div className="shui-terminal-notice">
       <p>
-        {place === 'none' ? 'No terminal is running in this chat.' : "This chat's terminal is open somewhere else."}
+        {place === 'none'
+          ? 'No terminal is running in this chat.'
+          : place === 'silent'
+            ? "The IDE worker doesn't answer."
+            : movable
+              ? "This chat's terminal is running, but not shown in this window."
+              : "This chat's terminal is open in the IDE or on another device."}
       </p>
       <Button variant="secondary" onClick={onShowHere} data-autofocus="">
-        {movable ? 'Show it here' : 'New terminal'}
+        {place === 'silent' ? 'Try again' : movable ? 'Show it here' : 'New terminal'}
       </Button>
     </div>
   )
@@ -179,7 +191,11 @@ function Terminals({
   commands,
 }: TerminalPageProps & { owner: string; root: string }) {
   const keys = terminalPageKeys(owner)
-  const store = useMemo(terminalStore, [])
+  const store = useMemo(() => {
+    const storage = terminalStore()
+    preferStoredLeases(storage, keys.leases)
+    return storage
+  }, [keys.leases])
   // Attached from the first time it is on screen: behind another tab of its pane
   // the terminals keep their place, their scroll and their mark.
   const [shown, setShown] = useState(visible)

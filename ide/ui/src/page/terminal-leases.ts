@@ -237,6 +237,17 @@ export function removeRecoverableTerminalLease(
   }
 }
 
+/**
+ * What this window remembers of its own terminals wins over the storage, which is
+ * right until another window has shown them: from then on its copy is the good
+ * one. Called before a page shows terminals that may have been elsewhere.
+ */
+export function preferStoredLeases(storage: Storage | null, key: string): void {
+  if (!storage || loadTerminalLeases(storage, key).length === 0) return
+  inMemoryTerminalLeases.delete(key)
+  otherWindowsPanes.delete(key)
+}
+
 /** A stored lease that keeps itself up to date while it is reclaimed. */
 export function reclaimableLease(
   storage: Storage | null,

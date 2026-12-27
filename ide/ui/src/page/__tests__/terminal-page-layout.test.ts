@@ -3,7 +3,6 @@ import {
   createTerminalWorkspace,
   loadTerminalLayout,
   reduceTerminalWorkspace,
-  savedTerminalFolder,
   saveTerminalLayout,
   terminalPageKeys,
 } from '../terminal-layout'
@@ -69,14 +68,5 @@ describe('the terminal page of a chat', () => {
     expect(loadTerminalLayout(store, layout, '/repo')).toEqual(createTerminalWorkspace('/repo'))
     expect(loadTerminalLayout(null, layout, '/repo')).toEqual(createTerminalWorkspace('/repo'))
     expect(() => saveTerminalLayout(null, layout, createTerminalWorkspace('/repo'))).not.toThrow()
-  })
-
-  it('remembers where the terminals of a chat without a folder run', () => {
-    const store = memoryStorage()
-    const { layout } = terminalPageKeys('chat-a')
-    expect(savedTerminalFolder(store, layout)).toBeNull()
-    saveTerminalLayout(store, layout, createTerminalWorkspace('/picked'))
-    expect(savedTerminalFolder(store, layout)).toBe('/picked')
-    expect(savedTerminalFolder(null, layout)).toBeNull()
   })
 })

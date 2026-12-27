@@ -8,7 +8,7 @@ vi.mock('react', async (original) => ({
 }))
 vi.mock('@iii-dev/console-ui', () => ({ components: {} }))
 import type { TerminalOutputRouter } from '../terminal-output-router'
-import { useTerminalFolder, useTerminalPlace } from '../terminal-page-state'
+import { useRunningFolder, useTerminalFolder, useTerminalPlace } from '../terminal-page-state'
 
 const settle = () => vi.advanceTimersByTimeAsync(0)
 const router = { outputFunctionId: 'iii::shell-ui::pty-output::console-test' } as TerminalOutputRouter
@@ -20,6 +20,11 @@ const storage = (values: Map<string, string>) => ({
   setItem: (key: string, value: string) => void values.set(key, value),
   removeItem: (key: string) => void values.delete(key),
 })
+const listeners = new Set<(event: StorageEvent) => void>()
+/** A browser tells its windows what another one has written. */
+function tellWindows() {
+  for (const [key, newValue] of browser) for (const listener of [...listeners]) listener({ key, newValue } as StorageEvent)
+}
 /** Whose window the next lines run in. */
 function inWindow(own: Map<string, string>, person: { here?: boolean; pressed?: boolean } = {}) {
   vi.stubGlobal('window', {
@@ -27,6 +32,8 @@ function inWindow(own: Map<string, string>, person: { here?: boolean; pressed?: 
     sessionStorage: storage(own),
     setInterval: (run: () => void, ms: number) => setInterval(run, ms),
     clearInterval: (id: number) => clearInterval(id),
+    addEventListener: (_type: string, listener: (event: StorageEvent) => void) => listeners.add(listener),
+    removeEventListener: (_type: string, listener: (event: StorageEvent) => void) => listeners.delete(listener),
   })
   vi.stubGlobal('document', { hasFocus: () => person.here ?? false, visibilityState: 'visible' })
   vi.stubGlobal('navigator', { userActivation: { isActive: person.pressed ?? false } })
@@ -44,6 +51,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   for (const page of pages) page.unmount()
+  listeners.clear()
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
@@ -68,38 +76,57 @@ const worker = (running: object[] | Error = []) => {
   return { state, call, host: { iii: { call } } as unknown as Host }
 }
 
-async function open({ host }: { host: Host }, options: { opened?: boolean; held?: string[] } = {}) {
-  const { opened = false, held = [] } = options
-  const page = mount(useTerminalPlace, { host, router, chat: 'chat-a', opened, held: () => new Set(held) })
+let events = 0
+async function open({ host }: { host: Host }, options: { event?: number | null; held?: string[] } = {}) {
+  const { event = null, held = [] } = options
+  const page = mount(useTerminalPlace, { host, router, chat: 'chat-a', event, held: () => new Set(held) })
   pages.push(page)
   await vi.advanceTimersByTimeAsync(0)
   return page
 }
+const pressed = { here: true, pressed: true }
 
 describe('which window shows the terminals of a chat', () => {
-  it('is the one that opened them, without asking', async () => {
+  it('is the one that was told to open them, without asking', async () => {
     const at = worker([terminal('attached')])
-    expect((await open(at, { opened: true })).result.place).toBe('here')
+    expect((await open(at, { event: ++events })).result.place).toBe('here')
     expect(at.call).not.toHaveBeenCalled()
   })
 
   it('is not one the shared layout only brought the page to', async () => {
     const at = worker([terminal('attached')])
-    expect((await open(at, { held: ['s'] })).result).toMatchObject({ place: 'elsewhere', movable: true })
+    expect((await open(at, { held: ['s'] })).result).toMatchObject({ place: 'waiting', movable: true })
     // On another device: this browser has no key to it.
-    expect((await open(at)).result).toMatchObject({ place: 'elsewhere', movable: false })
-    expect((await open(worker(new Error('timeout')))).result.place).toBe('none')
+    expect((await open(at)).result).toMatchObject({ place: 'waiting', movable: false })
+    // Hidden until a moment ago, and opened again in the other window.
+    expect((await open(worker([terminal('detached')]), { held: ['s'] })).result).toMatchObject({
+      place: 'waiting',
+      movable: true,
+    })
+    expect((await open(worker())).result.place).toBe('none')
   })
 
-  it('brings back what nobody shows, also beside one in the IDE, and looks at no other chat', async () => {
-    expect((await open(worker([terminal('detached')]))).result.place).toBe('here')
-    const beside = worker([terminal('attached', 'dock'), terminal('detached')])
-    expect((await open(beside, { held: ['s'] })).result.place).toBe('here')
+  it('is the one somebody has just pressed something in, if it takes nothing off a screen', async () => {
+    const places: string[] = []
+    for (const running of [
+      [],
+      [terminal('detached')],
+      [terminal('attached', 'dock'), terminal('detached')],
+      [terminal('attached')],
+      [terminal('detached', 's', 'chat-b')],
+    ]) {
+      browser.clear()
+      inWindow(second, pressed)
+      places.push((await open(worker(running), { held: ['s'] })).result.place)
+    }
+    expect(places).toEqual(['here', 'here', 'here', 'waiting', 'here'])
+    // Pressed a moment ago, but the person is in the other window by now.
     browser.clear()
-    expect((await open(worker([terminal('detached', 's', 'chat-b')]))).result.place).toBe('none')
+    inWindow(second, { here: false, pressed: true })
+    expect((await open(worker([terminal('detached')]))).result.place).toBe('waiting')
   })
 
-  it("sees the other window's shell once it is there, and asks before it takes it", async () => {
+  it('looks again before it opens a terminal on request', async () => {
     const at = worker()
     const page = await open(at, { held: ['s'] })
     expect(page.result.place).toBe('none')
@@ -107,39 +134,37 @@ describe('which window shows the terminals of a chat', () => {
     // "New terminal", pressed before the notice has caught up.
     page.result.showHere()
     await vi.advanceTimersByTimeAsync(0)
-    expect(page.result).toMatchObject({ place: 'elsewhere', movable: true })
-
-    const waiting = await open(worker(), { held: ['s'] })
-    expect(waiting.result.place).toBe('none')
+    expect(page.result).toMatchObject({ place: 'waiting', movable: true })
+    page.result.showHere()
+    expect(page.result.place).toBe('here')
   })
 
-  it('catches up by itself, and takes nothing a reloading window lets go of', async () => {
+  it('keeps the notice true, and connects to nothing by itself', async () => {
     const at = worker()
     const page = await open(at, { held: ['s'] })
-    at.state.running = [terminal('attached')]
-    await vi.advanceTimersByTimeAsync(5_000)
-    expect(page.result.place).toBe('elsewhere')
-    at.state.running = [terminal('detached')]
-    await vi.advanceTimersByTimeAsync(5_000)
-    expect(page.result.place).toBe('elsewhere')
+    for (const running of [[terminal('attached')], [terminal('detached')], []]) {
+      at.state.running = running
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(page.result.place).toBe(running.length > 0 ? 'waiting' : 'none')
+    }
   })
 
-  it('opens a first terminal for somebody who has just chosen the page here', async () => {
-    inWindow(second, { here: true, pressed: true })
-    expect((await open(worker())).result.place).toBe('here')
-    browser.clear()
-    // But takes none from another window.
-    expect((await open(worker([terminal('attached', 'other')]))).result.place).toBe('elsewhere')
-    // Pressed in the other window: this one is not in front.
-    inWindow(second, { here: false, pressed: true })
-    browser.clear()
-    expect((await open(worker())).result.place).toBe('none')
+  it('says that the worker is silent, and takes nothing as long as it is', async () => {
+    const at = worker(new Error('timeout'))
+    const page = await open(at, { held: ['s'] })
+    expect(page.result.place).toBe('silent')
+    page.result.showHere()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(page.result.place).toBe('silent')
+    at.state.running = [terminal('attached')]
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(page.result).toMatchObject({ place: 'waiting', movable: true })
   })
 
   it('stays with a window over a reload, until another one has taken it', async () => {
     const at = worker([terminal('attached')])
     inWindow(first)
-    await open(at, { opened: true })
+    const showing = await open(at, { event: ++events })
     // Reloaded: no cleanup ran.
     expect((await open(at, { held: ['s'] })).result.place).toBe('here')
 
@@ -149,14 +174,43 @@ describe('which window shows the terminals of a chat', () => {
     expect(taking.result.place).toBe('here')
 
     inWindow(first)
-    expect((await open(at, { held: ['s'] })).result.place).toBe('elsewhere')
+    tellWindows()
+    // It lets go at once, and offers the way back.
+    expect(showing.result).toMatchObject({ place: 'waiting', movable: true })
+    expect((await open(at, { held: ['s'] })).result.place).toBe('waiting')
+    showing.result.showHere()
+    expect(showing.result.place).toBe('here')
+  })
+
+  it('is not decided by an event that has opened the page before', async () => {
+    const at = worker([terminal('attached')])
+    const event = ++events
+    const page = await open(at, { event })
+    page.unmount()
+    // A page every chat shares gets its last event again.
+    expect((await open(at, { event, held: ['s'] })).result.place).toBe('waiting')
+    expect((await open(at, { event: ++events, held: ['s'] })).result.place).toBe('here')
   })
 
   it('is forgotten when the page closes', async () => {
-    const page = await open(worker(), { opened: true })
+    const page = await open(worker(), { event: ++events })
     expect([...browser.keys()].some((key) => key.includes('chat-a'))).toBe(true)
     page.unmount()
     expect(browser.size).toBe(0)
+  })
+})
+
+describe('a chat without a folder', () => {
+  it('has the one its terminals run in, and is asked only without any', async () => {
+    const folder = async (running: object[] | Error) => {
+      const page = mount(useRunningFolder, { host: worker(running).host, router, chat: 'chat-a', needed: true })
+      expect(page.result).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(0)
+      return page.result
+    }
+    expect(await folder([terminal('attached')])).toBe('/repo')
+    expect(await folder([terminal('attached', 's', 'chat-b')])).toBeNull()
+    expect(await folder(new Error('timeout'))).toBeNull()
   })
 })
 
