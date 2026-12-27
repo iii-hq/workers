@@ -321,7 +321,7 @@ fn without_addresses(text: &str) -> Cow<'_, str> {
         offset += line.len();
     }
     hide_addresses(&text[paragraph..], paragraph, &mut hidden);
-    hidden.sort_unstable_by_key(|range| range.start);
+    hidden.sort_unstable_by_key(|range| (range.start, range.end));
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
     for range in hidden {
@@ -1484,6 +1484,7 @@ mod tests {
             ("[PR](https://x.y)s", "PRs"),
             ("a ![diagram](/tmp/a.png) b", "a diagram(a.png) b"),
             ("![x](data:image/png;base64,iVBOR/w0KG)", "x()"),
+            ("![](https://x.y/) ![]()", "() ()"),
             ("![a](https://x.y/b.png?z=c/d \"e / f\") g", "a(b.png) g"),
             ("![a](</b c/d e.png>)", "a(d e.png)"),
             ("[the\nplan](https://x.y/1) b", "the\nplan b"),
