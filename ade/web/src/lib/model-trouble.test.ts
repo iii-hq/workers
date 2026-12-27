@@ -213,6 +213,15 @@ describe('a spell of trouble around the model', () => {
     ).toHaveLength(3)
   })
 
+  // Prevents: a row for each try while a provider is busy and down by turns.
+  it('is still one row each when two things go wrong by turns', () => {
+    const signedOut = failure(2, 'router/provider_auth_expired')
+    expect(rows([failure(1), signedOut, failure(3)])).toMatchObject([
+      { id: 'f2', events: 1 },
+      { id: 'f1', events: 2 },
+    ])
+  })
+
   // Prevents: an open row closing when the next failure comes in.
   it('keeps its id while it grows', () => {
     const troubles = createModelTroubles()

@@ -142,6 +142,7 @@ test('a spell of trouble is one row, and the card only while it needs you', asyn
   await needsYou.getByRole('button', { name: /^2 times since/ }).click()
   await expect(needsYou.locator('[data-trouble-event]')).toHaveText([
     /401 the first time/,
+    /401 the second time/,
   ])
   await page.screenshot({ path: testInfo.outputPath('open.png') })
 

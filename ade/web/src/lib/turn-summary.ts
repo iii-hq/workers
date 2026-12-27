@@ -202,7 +202,8 @@ export function turnDurationMs(
     // A `/compact` sent while the turn ran starts nothing: not its start.
     if (m.role === 'user' && m.command) continue
     if (m.role === 'user') {
-      return m.createdAt < failedAt ? null : since(m.createdAt)
+      // At the same moment nobody knows which came first.
+      return m.createdAt <= failedAt ? null : since(m.createdAt)
     }
     if (turn && m.role === 'system') {
       for (const event of m.trouble?.events ?? []) {
