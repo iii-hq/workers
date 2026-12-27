@@ -321,6 +321,37 @@ async fn a_message_after_stopping_a_try_goes_on_with_the_queue() {
     }
 }
 
+// Prevents: what came during the last try sent into the limit, because the harness
+// went down between giving up and holding it, and tells of the turn's end again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_last_try_told_again_still_holds_what_came_during_it() {
+    let stack = agent().await;
+    hit(&stack).await;
+    let turn = carries_on(&stack).await;
+    notified(&stack, "e_fire").await;
+    assert_eq!(rows(&stack).await, [("e_fire".to_string(), None)]);
+    let running = stack.record("s1").await;
+    let mut failed = running.clone();
+    failed.status = TurnStatus::Failed;
+    failed.ended_at = Some(AgentMessage::now_ms());
+    failed.failure = Some(super::super::tests::limit_failure(None));
+    let swapped = swap_record(&stack.deps, Some(&running), Some(&failed)).await;
+    assert!(swapped.unwrap());
+    store::update(&stack.deps, "s1", |wait| {
+        let mut wait = wait.cloned().unwrap();
+        wait.shown.turn_id = turn.clone();
+        wait.shown.trying = None;
+        super::super::decide::end_wait(&mut wait, WaitState::GaveUp);
+        Ok(Some(wait))
+    })
+    .await
+    .unwrap();
+
+    super::super::foreign_turn_ended(&stack.deps, &failed).await;
+    assert_eq!(state(&stack).await, Some(WaitState::GaveUp));
+    assert_eq!(rows(&stack).await, held(&["e_fire"], HeldFor::Stop));
+}
+
 // Prevents: a chat that gave up and then sends what came meanwhile into the
 // limit it gave up on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

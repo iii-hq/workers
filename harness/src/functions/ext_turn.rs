@@ -2844,8 +2844,9 @@ pub async fn status(
     } else {
         None
     };
-    let waiting_for_limit =
-        crate::limit_wait::waiting(deps, &record.session_id, &record.turn_id).await?;
+    let waiting_for_limit = crate::limit_wait::waiting(deps, &record.session_id, &record.turn_id)
+        .await?
+        .filter(|_| record.status == TurnStatus::Failed);
     let goes_on = waiting_for_limit.is_some() || end == crate::limit_wait::EndNoted::NotYet;
     Ok(Some(StatusReport {
         session_id: record.session_id.clone(),

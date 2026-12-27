@@ -391,8 +391,10 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         .then(|| active.unwrap_or_default())
         .filter(|observers| !observers.is_empty());
     let queued = queued.filter(|messages| !messages.is_empty());
-    let waiting_for_limit =
-        crate::limit_wait::waiting(deps, &record.session_id, &record.turn_id).await?;
+    let waiting_for_limit = crate::limit_wait::waiting(deps, &record.session_id, &record.turn_id)
+        .await?
+        // iii's loop notes it a moment before the turn reads `failed`.
+        .filter(|_| record.status == TurnStatus::Failed);
     let observing =
         observing || waiting_for_limit.is_some() || end == crate::limit_wait::EndNoted::NotYet;
     Ok(Some(StatusReport {
