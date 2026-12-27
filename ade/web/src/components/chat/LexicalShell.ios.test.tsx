@@ -75,7 +75,9 @@ describe("Return on an iPad's on-screen keyboard", () => {
   ])('%s', async (_, shiftKey) => {
     const onSubmit = vi.fn()
     await act(async () =>
-      root.render(<LexicalShell onChange={() => {}} onSubmit={onSubmit} />),
+      root.render(
+        <LexicalShell clearToken={0} onChange={() => {}} onSubmit={onSubmit} />,
+      ),
     )
     const editable = container.querySelector(
       '[contenteditable="true"]',
