@@ -336,6 +336,12 @@ impl Covered {
 
     /// Why the event has no words left, when it had some.
     pub(crate) fn hide(&self, ctx: &Ctx, event: &mut Value) -> Option<String> {
+        let mut found = Vec::new();
+        words(event, &mut found);
+        // A machine that starts, a stage that ends: no pipe is opened for what has no words.
+        if found.is_empty() {
+            return None;
+        }
         let mut kept = self.veil.lock().unwrap();
         let old = |(at, _): &(Instant, Veil)| at.elapsed() >= KNOWN;
         if kept.as_ref().is_none_or(old) {
@@ -350,8 +356,6 @@ impl Covered {
             };
             *kept = Some((Instant::now(), Veil::new(&hidden)));
         }
-        let mut found = Vec::new();
-        words(event, &mut found);
         let (_, veil) = kept.as_ref()?;
         let texts = found.iter().map(|w| (w.worker.clone(), w.text.to_string()));
         let told = veil.hide(texts.collect());
