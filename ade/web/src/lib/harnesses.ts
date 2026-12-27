@@ -298,7 +298,8 @@ export function harnessStateLabel(
     case 'install':
       return 'Install'
     default:
-      return 'Soon'
+      // The detail says why: it is being checked, or it can't start.
+      return entry.detail ? 'Not ready' : 'Soon'
   }
 }
 

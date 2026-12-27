@@ -115,6 +115,8 @@ export interface InstalledAgent {
   listed: string | null
   /** Its next version comes from npm. */
   npm: boolean
+  /** Its files were changed, so it doesn't start. False from an older worker. */
+  changed: boolean
 }
 
 /**
@@ -336,6 +338,7 @@ export async function installedAgents(): Promise<{
           before: parseVersion(agent.before),
           next: parseVersion(agent.new),
           listed: str(agent.listed),
+          changed: agent.changed === true,
           npm: agent.npm === true,
         },
       ]

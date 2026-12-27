@@ -235,13 +235,18 @@ function AgentRow({
   const name = (now ?? next ?? before)?.name || id
   const opened = { id, name, npm: agent.npm, now: now?.version ?? null }
   const moves = install && install.step !== 'done'
+  // An update or the version that waits mends it as well.
+  const broken = agent.changed && !moves && !next
+  const again = () => onOpen({ ...opened, view: 'page', again: true })
   const text = moves
     ? W.stands(install, opened.now)
     : next
       ? now
         ? W.waits(next.version, now.version)
         : W.WAITS_FOR_YES
-      : null
+      : broken
+        ? W.CHANGED
+        : null
   return (
     <SettingsRow
       data-registry-agent={id}
@@ -260,7 +265,9 @@ function AgentRow({
         <>
           {text ? (
             <span
-              className={install?.step === 'failed' ? 'text-alert' : undefined}
+              className={
+                broken || install?.step === 'failed' ? 'text-alert' : undefined
+              }
             >
               {text}
             </span>
@@ -304,6 +311,16 @@ function AgentRow({
           >
             Update
           </Button>
+        ) : broken ? (
+          <Button
+            type="button"
+            variant="outline"
+            aria-label={`${W.INSTALL_AGAIN}: ${name}`}
+            disabled={busy}
+            onClick={again}
+          >
+            {W.INSTALL_AGAIN}
+          </Button>
         ) : undefined
       }
       action={
@@ -327,10 +344,8 @@ function AgentRow({
                 Dismiss the failed install
               </DropdownMenuItem>
             ) : null}
-            {now && !next && !listed && !moves ? (
-              <DropdownMenuItem
-                onClick={() => onOpen({ ...opened, view: 'page', again: true })}
-              >
+            {now && !next && !listed && !moves && !broken ? (
+              <DropdownMenuItem onClick={again}>
                 {W.INSTALL_AGAIN}
               </DropdownMenuItem>
             ) : null}

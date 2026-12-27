@@ -590,6 +590,19 @@ describe('an installed agent', () => {
     expect(find('Install 1.3.0 again')).toBeDefined()
   })
 
+  it('says that its files were changed, with the way out beside it', async () => {
+    const now = version('1.3.0')
+    engine.answers.installed = {
+      agents: [agent({ now, changed: true })],
+      installs: [],
+    }
+    await render()
+    expect(text()).toContain('Its files were changed, so it doesn’t start.')
+    await click('Install again: ONE')
+    expect(text()).toContain('Install ONE again')
+    expect(called('show')).toHaveLength(1)
+  })
+
   it('offers no second way beside an update or a version that waits', async () => {
     const now = version('1.2.0')
     for (const more of [{ listed: '1.3.0' }, { new: version('1.3.0') }]) {

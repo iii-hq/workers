@@ -113,6 +113,7 @@ export function stands(install: Install, now: string | null): string {
 }
 /** For files that are damaged, or that the agent changed itself. */
 export const INSTALL_AGAIN = 'Install again'
+export const CHANGED = 'Its files were changed, so it doesn’t start.'
 export function installLabel(version: string, now: string | null): string {
   if (now === version) return `Install ${version} again`
   return `${now ? 'Update to' : 'Install'} ${version}`
