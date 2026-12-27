@@ -30,7 +30,10 @@
   next message, so the agent went on. An agent that somebody stops in its own
   terminal counts when its worker says so (`harness::turn::report` →
   `stopped_by: "person"`); with a worker that does not say it the queue goes on, as
-  before. Words said aloud are given back (`harness::on-message-returned`), not held.
+  before. Words said aloud that can be given back (`options.voice.returnable`) are
+  (`harness::on-message-returned`), not held. What the other harness's own worker
+  queued goes on. An older harness does not know held messages: after going back to
+  one it sends them like any other.
   A client without a Resume needs no change if it sends the person's
   messages with an `idempotency_key`: the next one sends what is held. A parent that
   stopped its sub-agent sends a task again that is still wanted; what a caller wants
