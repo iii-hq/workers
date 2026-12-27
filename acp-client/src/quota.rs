@@ -29,8 +29,8 @@ pub const USAGE_LIMIT_CODE: &str = "llm.usage_limit";
 
 /// The words a turn fails with when its prompt failed with `error`, and what
 /// it reports when that is a usage limit that resets; nothing for any other
-/// error.
-pub fn exceeded(error: &RpcError) -> Option<(String, Option<Failure>)> {
+/// error. `zone`: the agent's own `TZ`, which its times in words are in.
+pub fn exceeded(error: &RpcError, zone: Option<&str>) -> Option<(String, Option<Failure>)> {
     let RpcError::Remote {
         code,
         message,
@@ -47,7 +47,13 @@ pub fn exceeded(error: &RpcError) -> Option<(String, Option<Failure>)> {
     let message = codexs.unwrap_or(message);
     let resets_at_ms = if *code == QUOTA_EXCEEDED || codex {
         let named = text("resetsAt").and_then(times::rfc3339_ms);
-        named.or_else(|| times::codex_ms(message, SystemTime::now()))
+        // The agent doesn't inherit the worker's `TZ`. In another zone its words are
+        // another time than they seem, so they name none.
+        let ours = std::env::var("TZ").ok();
+        named.or_else(|| {
+            let same = zone == ours.as_deref();
+            same.then(|| times::codex_ms(message, SystemTime::now()))?
+        })
     } else {
         qwen_reset(data?)?
     };
@@ -89,6 +95,11 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// An agent in the worker's own time zone.
+    fn exceeded(error: &RpcError) -> Option<(String, Option<Failure>)> {
+        super::exceeded(error, std::env::var("TZ").ok().as_deref())
+    }
 
     fn remote(code: i64, message: &str, data: Option<Value>) -> RpcError {
         RpcError::Remote {
@@ -153,6 +164,9 @@ mod tests {
                 times::codex_ms(words, SystemTime::now())
             );
         }
+        // Its clock isn't the worker's: the words stay, without a time.
+        let elsewhere = super::exceeded(&remote(QUOTA_EXCEEDED, words, None), Some("Mars/Base"));
+        assert_eq!(elsewhere, Some((words.to_string(), None)));
         // No plan, or no credits: nothing resets.
         let later = "You've hit your usage limit. Upgrade to Plus or try again later.";
         let named = json!({"message": later, "codexErrorInfo": CODEX_LIMIT});

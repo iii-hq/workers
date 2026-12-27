@@ -1694,7 +1694,8 @@ impl Turn {
     /// The failure of a prompt the agent answered with `error`; a usage
     /// limit that resets also goes to the harness with its code and that time.
     fn prompt_failed(&mut self, error: RpcError) -> Failure {
-        let Some((words, failure)) = crate::quota::exceeded(&error) else {
+        let zone = self.entry.env.get("TZ").map(String::as_str);
+        let Some((words, failure)) = crate::quota::exceeded(&error, zone) else {
             return error.into();
         };
         self.failure = failure;
