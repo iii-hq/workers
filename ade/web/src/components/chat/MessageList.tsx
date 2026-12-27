@@ -202,6 +202,10 @@ interface MessageListProps {
   workingDirError?: string | null
   defaultWorkingDir?: string | null
   worktreePicker?: WorktreePickerOptions
+  workingDirNoProject?: EmptyStateProps['workingDirNoProject']
+  workingDirPending?: boolean
+  /** The chat has nothing in it yet and is the person's to start. */
+  welcome?: boolean
   /**
    * Render every function-call card (and group) already expanded. Off in the
    * product, where a turn's calls collapse to one line each; on for showcase
@@ -569,6 +573,9 @@ export function MessageList({
   workingDirError,
   defaultWorkingDir,
   worktreePicker,
+  workingDirNoProject,
+  workingDirPending,
+  welcome,
   defaultOpenCalls,
   observersById,
   focusMessageId,
@@ -1691,6 +1698,9 @@ export function MessageList({
             workingDirError,
             defaultWorkingDir,
             worktreePicker,
+            workingDirNoProject,
+            workingDirPending,
+            welcome,
           },
           ownModelList,
         )}
@@ -2656,6 +2666,9 @@ export function resolveEmptyState(
     | 'workingDirError'
     | 'defaultWorkingDir'
     | 'worktreePicker'
+    | 'workingDirNoProject'
+    | 'workingDirPending'
+    | 'welcome'
   >,
   ownModelList = false,
 ): EmptyStateProps {

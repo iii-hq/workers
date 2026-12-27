@@ -64,10 +64,15 @@ function NewConversation({
           bodyRef={bodyRef}
           welcome={welcome}
           sent={!welcome}
+          draft={welcome}
           conversationId="story"
         />
         {welcome ? (
-          <EmptyState variant="ready" />
+          <EmptyState
+            variant="ready"
+            workingDir={workingDir}
+            onWorkingDirChange={setWorkingDir}
+          />
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto px-6 py-8">
             <div className="mx-auto max-w-[760px]">

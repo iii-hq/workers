@@ -41,6 +41,10 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **A new chat asks what to build in the project.** "What should we build in shop?" replaces the
+  logo, the headline and the line under it. The project's name opens the project picker, on a phone
+  too, and "or start without a project" stands under it. The composer starts a little over the
+  middle and keeps its place whatever appears under it.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
