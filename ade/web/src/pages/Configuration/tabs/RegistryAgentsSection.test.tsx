@@ -433,6 +433,17 @@ describe('an install that runs', () => {
     expect(called('stop')).toEqual([])
   })
 
+  it('goes on after an answer that failed or says nothing', async () => {
+    engine.answers.installed = running({})
+    await render()
+    await click('Show the install of ONE')
+    for (const lost of [new Error('No answer.'), null, {}]) {
+      engine.answers.status = lost
+      await settle(800)
+      expect(text()).toContain('Installing ONE')
+    }
+  })
+
   it('goes on beside another one whose answer is lost', async () => {
     const two = { ...INSTALL, id: 'two', name: 'TWO' }
     engine.answers.installed = { agents: [], installs: [INSTALL, two] }

@@ -296,7 +296,7 @@ export async function installAgent(
   )
 }
 
-/** Null when acp-client knows of no install of this agent since it started. */
+/** Null when acp-client knows of no install of this agent: it started anew, or the install was dismissed or removed. */
 export async function installStatus(id: string): Promise<Install | null> {
   const answer = await call('status', { id }, SHORT_TIMEOUT_MS)
   return record(answer).step === 'unknown' ? null : parseInstall(answer)
