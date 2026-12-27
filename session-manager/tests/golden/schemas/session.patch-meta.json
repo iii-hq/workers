@@ -36,7 +36,7 @@
         ]
       },
       "unset": {
-        "description": "Top-level metadata keys to remove. A key named in both `set` and `unset` is refused (`session/invalid_request`), and so is `archived_at` in either: only `session::archive` and `session::unarchive` write it.",
+        "description": "Top-level metadata keys to remove. A key named in both `set` and `unset` is refused (`session/invalid_request`), and so is `archived_at`, `snoozed` or `chat_group` in either: only their own functions write them.",
         "items": {
           "type": "string"
         },

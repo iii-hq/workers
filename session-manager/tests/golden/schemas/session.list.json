@@ -13,13 +13,14 @@
         "type": "string"
       },
       "ListOrder": {
-        "description": "Sort order for `session::list`. `archived_desc`: the session's own `metadata.archived_at`, newest first, then `updated_at` newest first, then id; sessions without it last. `size_desc`: the size of the session's tree (`size.bytes`), largest first, then id; computed even when `include_size` is false. Ties break by id, descending in every order but `created_asc`. A cursor holds its last row's keys as they were: in `size_desc` and `archived_desc`, pages can skip or repeat a session whose size or archive date changed between calls; dedupe by id.",
+        "description": "Sort order for `session::list`. `archived_desc`: the session's own `metadata.archived_at`, newest first, then `updated_at` newest first, then id; sessions without it last. `size_desc`: the size of the session's tree (`size.bytes`), largest first, then id; computed even when `include_size` is false. `snoozed_asc`: the session's own `metadata.snoozed`, the first to wake first, then those without a time, then sessions without it. Ties break by id, descending in every order but `created_asc` and `snoozed_asc`. A cursor holds its last row's keys as they were: in `size_desc` and `archived_desc`, pages can skip or repeat a session whose size or archive date changed between calls; dedupe by id.",
         "enum": [
           "created_asc",
           "created_desc",
           "updated_desc",
           "archived_desc",
-          "size_desc"
+          "size_desc",
+          "snoozed_asc"
         ],
         "type": "string"
       },
@@ -41,6 +42,15 @@
           "error"
         ],
         "type": "string"
+      },
+      "SnoozedFilter": {
+        "description": "Which sessions `session::list` keeps by snooze: `exclude` leaves out every session that is asleep now, `only` keeps only those, `any` (the default) keeps every session. A session is asleep when it or an ancestor (followed as for [`ArchivedFilter`]) has a `metadata.snoozed` whose `until` lies ahead or is absent; one whose time has come is awake.",
+        "enum": [
+          "exclude",
+          "only",
+          "any"
+        ],
+        "type": "string"
       }
     },
     "properties": {
@@ -59,6 +69,13 @@
         "description": "Opaque pagination cursor from a previous response, bound to its order. With `size_desc` or `archived_desc`, pages can skip or repeat a session whose size or archive date changed between calls; dedupe by id.",
         "type": [
           "string",
+          "null"
+        ]
+      },
+      "grouped": {
+        "description": "When true, only sessions in a chat group (`metadata.chat_group`). Omit or set false for every session.",
+        "type": [
+          "boolean",
           "null"
         ]
       },
@@ -137,6 +154,17 @@
           "boolean",
           "null"
         ]
+      },
+      "snoozed": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/SnoozedFilter"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Keep sessions by whether they are asleep now. Default `any`."
       },
       "status": {
         "anyOf": [

@@ -200,6 +200,20 @@ pub enum ArchivedFilter {
     Any,
 }
 
+/// Which sessions `session::list` keeps by snooze: `exclude` leaves out every
+/// session that is asleep now, `only` keeps only those, `any` (the default)
+/// keeps every session. A session is asleep when it or an ancestor (followed
+/// as for [`ArchivedFilter`]) has a `metadata.snoozed` whose `until` lies
+/// ahead or is absent; one whose time has come is awake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SnoozedFilter {
+    Exclude,
+    Only,
+    #[default]
+    Any,
+}
+
 /// The disk space a conversation takes: its session and every session that
 /// has it as an ancestor (sub-agents, side chats), which is what deleting
 /// the conversation's tree frees.

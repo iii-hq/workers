@@ -211,11 +211,16 @@
         "format": "uint64",
         "minimum": 0.0,
         "type": "integer"
+      },
+      "wakes_snoozed": {
+        "description": "Always true: this harness ends the snooze of a conversation that needs the person, so a client may offer `session::snooze`; an earlier one has no such field and wakes nobody.",
+        "type": "boolean"
       }
     },
     "required": [
       "items",
-      "revision"
+      "revision",
+      "wakes_snoozed"
     ],
     "title": "ListResponse",
     "type": "object"

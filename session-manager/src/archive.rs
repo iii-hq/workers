@@ -17,14 +17,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::error::SessionError;
 use crate::store::StoredSize;
 use crate::types::{JsonMap, SessionMeta, SessionSize};
 
 /// The metadata key that marks a root conversation archived. Written only by
 /// `session::archive` and `session::unarchive` (D16): `create`, `ensure`,
 /// `patch-meta` and `set-harness` refuse it, `session::set-meta` keeps the
-/// stored value whatever map it is given, and `session::fork` drops it.
+/// stored value whatever map it is given ([`crate::reserved`]), and
+/// `session::fork` drops it.
 pub const ARCHIVED_AT_KEY: &str = "archived_at";
 
 /// The session's own archive mark: `metadata.archived_at` as epoch ms, when
@@ -39,21 +39,6 @@ pub fn archived_at_in(metadata: &JsonMap) -> Option<i64> {
     value
         .as_i64()
         .or_else(|| value.as_f64().map(|ms| ms as i64))
-}
-
-/// Keep the stored `archived_at` across a write that replaces the whole
-/// metadata map (`session::set-meta`): only `session::archive` and
-/// `session::unarchive` change it, so a client holding an old copy neither
-/// unarchives nor re-archives the conversation by writing it back.
-pub fn keep_archived_at(stored: Option<&JsonMap>, next: &mut JsonMap) {
-    match stored.and_then(|metadata| metadata.get(ARCHIVED_AT_KEY)) {
-        Some(value) => {
-            next.insert(ARCHIVED_AT_KEY.to_string(), value.clone());
-        }
-        None => {
-            next.remove(ARCHIVED_AT_KEY);
-        }
-    }
 }
 
 fn meta_str<'a>(meta: &'a SessionMeta, key: &str) -> Option<&'a str> {
@@ -85,20 +70,6 @@ pub fn is_side_chat(meta: &SessionMeta) -> bool {
 /// `metadata.side_chat_of` (non-empty strings only).
 fn parent_id(meta: &SessionMeta) -> Option<&str> {
     meta_str(meta, "parent_session_id").or_else(|| meta_str(meta, "side_chat_of"))
-}
-
-/// `session/invalid_request` when a write other than `session::archive` /
-/// `session::unarchive` names `archived_at` (D16): `create` / `ensure`
-/// metadata, `patch-meta` `set` / `unset`, `set-harness` `unset`.
-pub fn refuse_archived_at_write<'k>(
-    mut keys: impl Iterator<Item = &'k str>,
-) -> Result<(), SessionError> {
-    if keys.any(|key| key == ARCHIVED_AT_KEY) {
-        return Err(SessionError::InvalidRequest(
-            "archived_at is written by session::archive and session::unarchive".into(),
-        ));
-    }
-    Ok(())
 }
 
 /// Every stored session by id, to walk parents without another store read.
@@ -137,10 +108,15 @@ impl<'a> Forest<'a> {
         out
     }
 
-    /// The ids of every session that counts as archived. Each session is
-    /// walked once: a walk stops at a session already decided and hands its
-    /// answer down the path it took.
+    /// The ids of every session that counts as archived.
     pub fn archived_ids(&self) -> HashSet<&'a str> {
+        self.ids_marked(|session| archived_at(session).is_some())
+    }
+
+    /// The ids of every session that is marked itself or below a marked one.
+    /// Each session is walked once: a walk stops at a session already decided
+    /// and hands its answer down the path it took.
+    pub fn ids_marked(&self, is_marked: impl Fn(&SessionMeta) -> bool) -> HashSet<&'a str> {
         let mut decided: HashMap<&'a str, bool> = HashMap::with_capacity(self.metas.len());
         for meta in self.metas {
             if decided.contains_key(meta.session_id.as_str()) {
@@ -149,11 +125,11 @@ impl<'a> Forest<'a> {
             let mut path: Vec<&'a str> = Vec::new();
             let mut on_path: HashSet<&'a str> = HashSet::new();
             let mut current = Some(meta);
-            let mut archived = false;
+            let mut marked = false;
             while let Some(session) = current {
                 let id = session.session_id.as_str();
                 if let Some(&known) = decided.get(id) {
-                    archived = known;
+                    marked = known;
                     break;
                 }
                 if !on_path.insert(id) {
@@ -161,19 +137,19 @@ impl<'a> Forest<'a> {
                     break;
                 }
                 path.push(id);
-                if archived_at(session).is_some() {
-                    archived = true;
+                if is_marked(session) {
+                    marked = true;
                     break;
                 }
                 current = self.parent(session);
             }
             for id in path {
-                decided.insert(id, archived);
+                decided.insert(id, marked);
             }
         }
         decided
             .into_iter()
-            .filter_map(|(id, archived)| archived.then_some(id))
+            .filter_map(|(id, marked)| marked.then_some(id))
             .collect()
     }
 
