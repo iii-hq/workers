@@ -6,6 +6,7 @@ import {
   saveBroadcastWords,
   setBroadcasting,
   useBroadcasting,
+  useBroadcastUnsaved,
   useBroadcastWords,
 } from '@/lib/broadcast/store'
 import {
@@ -19,6 +20,7 @@ import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 export function PrivacySection() {
   const broadcasting = useBroadcasting()
   const words = useBroadcastWords()
+  const isUnsaved = useBroadcastUnsaved()
   const label = useId()
   return (
     <SettingsSection
@@ -62,6 +64,12 @@ export function PrivacySection() {
           }
         />
       </SettingsList>
+      {isUnsaved ? (
+        <p role="alert" className="text-sm text-alert">
+          This browser didn’t store the last change. It counts in this tab until
+          you reload it, and in no other one.
+        </p>
+      ) : null}
     </SettingsSection>
   )
 }
