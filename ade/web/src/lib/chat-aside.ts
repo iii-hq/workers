@@ -1418,8 +1418,10 @@ export function overByNow(
   const states = new Map(engine.map((row) => [pullRequestKey(row), row.state]))
   const next = rows.map((row) => {
     const state = states.get(pullRequestKey(row))
-    if (isOver(row)) return row
-    return state === 'merged' || (state === 'closed' && row.failedAt)
+    // One that was closed can be reopened and merged; a merge is the end.
+    if (row.state === 'merged') return row
+    return state === 'merged' ||
+      (state === 'closed' && !isOver(row) && row.failedAt)
       ? { ...row, ...OVER, state, failedAt: at }
       : row
   })

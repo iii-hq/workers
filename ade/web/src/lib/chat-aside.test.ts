@@ -461,6 +461,12 @@ describe('pull requests', () => {
       failedAt: 5,
     })
     expect(overByNow(rows, engine('merged'), 6)[0].state).toBe('merged')
+    // Reopened and merged since this one was read as closed.
+    const closed = overByNow([old], engine('closed'), 7)
+    expect(overByNow(closed, engine('merged'), 8)[0]).toMatchObject({
+      state: 'merged',
+      failedAt: 8,
+    })
   })
 
   it('merges the branch PR with mentioned ones, open first, checks on open only', async () => {
