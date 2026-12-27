@@ -11,6 +11,7 @@
  *   ?headbatch=1  start the transcript on a batch, so a page can merge into it
  *   ?uniform=46  one prose row per turn, this many repeats tall (46 is about
  *  800px, well over the estimate) and short every fifth turn
+ *   ?say=text  a transcript of this reply instead (Markdown), once per reply
  *   ?sidebar=300  the real `ConversationSidebar` over this many chats instead
  */
 
@@ -146,9 +147,19 @@ function turn(index: number): Message[] {
 const range = (from: number, count: number) =>
   Array.from({ length: count }, (_, offset) => turn(from + offset)).flat()
 
+const said = params.getAll('say').map(
+  (content, index): Message => ({
+    id: `said-${index}`,
+    role: 'assistant',
+    content,
+    stopReason: 'end',
+    createdAt: 0,
+  }),
+)
+
 const initialMessages = (): Message[] => [
   ...(headBatch ? [call('head-0'), call('head-1')] : []),
-  ...range(0, initialTurns),
+  ...(said.length > 0 ? said : range(0, initialTurns)),
 ]
 
 function App() {

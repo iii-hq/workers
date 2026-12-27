@@ -4,7 +4,7 @@ import {
   inlineMarkdown,
   plainText,
 } from '@/lib/markdown-copy'
-import { cleanHtml } from '@/lib/markdown-html'
+import { alignOf, cleanHtml } from '@/lib/markdown-html'
 
 /*
  * A rendered Markdown table as text to paste elsewhere. Adapted from T3 Code's
@@ -14,11 +14,6 @@ import { cleanHtml } from '@/lib/markdown-html'
 
 const rowsOf = (table: HTMLTableElement): HTMLTableCellElement[][] =>
   [...table.rows].map((row) => [...row.cells])
-
-export function alignOf(cell: HTMLTableCellElement | undefined): string {
-  const align = cell?.style.textAlign || cell?.getAttribute('align') || ''
-  return /^(?:left|center|right)$/.test(align) ? align : ''
-}
 
 const SEPARATORS: Record<string, string> = {
   left: ':---',

@@ -21,7 +21,7 @@ interface Place {
 
 /** Drawn around the content, never part of it; also a footnote's way back. */
 export const CHROME =
-  'svg, [aria-hidden="true"], [role="alert"], .select-none, .sr-only, button:not([data-markdown-href]), a[href^="#user-content-fnref-"]'
+  'svg, [aria-hidden="true"], [role="alert"], .select-none, .sr-only, button:not([data-markdown-href]), a[href^="#user-content-fnref-"], [data-markdown-note-title]'
 
 const EMPHASIS: Record<string, string> = { STRONG: '**', EM: '*', DEL: '~~' }
 
@@ -31,7 +31,16 @@ const PROSE_MARKERS =
   /\\(?=[!-/:-@[-`{-~]|$)|[`[\]]|<(?=[A-Za-z/!?])|&(?=#?[A-Za-z0-9]+;)|\*+|_+|~+/g
 const ESCAPED = /\\([!-/:-@[-`{-~])/g
 /** One tilde strikes text out only when a second one closes it: "~5 min" stays. */
-const TILDE_PAIR = /~\S(?:.*\S)?~/
+const hasTildePair = (text: string): boolean =>
+  text.split('\n').some((line) => {
+    const open = line.search(/~\S/)
+    if (open < 0) return false
+    let close = line.lastIndexOf('~')
+    while (close > open + 1 && /\s/.test(line[close - 1])) {
+      close = line.lastIndexOf('~', close - 1)
+    }
+    return close > open + 1
+  })
 
 export const isElement = (node: Node): node is Element =>
   node.nodeType === Node.ELEMENT_NODE
@@ -46,8 +55,11 @@ export const isLineBreak = (node: Node): boolean =>
 const escapePipes = (text: string, { inCell }: Place) =>
   inCell ? text.replaceAll('|', '\\|') : text
 
-function escapeProse(text: string, inLink = false, around = text): string {
-  const strikes = TILDE_PAIR.test(around)
+function escapeProse(
+  text: string,
+  inLink = false,
+  strikes = () => hasTildePair(text),
+): string {
   return text.replace(PROSE_MARKERS, (match, offset: number) => {
     const before = text[offset - 1]
     const after = text[offset + match.length]
@@ -58,7 +70,7 @@ function escapeProse(text: string, inLink = false, around = text): string {
       pattern.test(before) &&
       pattern.test(after)
     if (match === ']' && !inLink) return match
-    if (match === '~' && !strikes) return match
+    if (match === '~' && !strikes()) return match
     if (/[*_~]/.test(match[0]) && between(/\s/)) return match
     if (match[0] === '_' && between(/[\p{L}\p{N}]/u)) return match
     return match.replace(/[\s\S]/g, '\\$&')
@@ -148,16 +160,19 @@ function linkMarkdown(link: Element, place: Place): string {
   return `[${label}](${escapePipes(destination(href), place)})`
 }
 
-function nodeMarkdown(node: Node, place: Place): string {
+function nodeMarkdown(
+  node: Node,
+  place: Place,
+  strikes: () => boolean,
+): string {
   if (node.nodeName === 'BR' && !place.inCell) {
     // Two spaces make the break; the text after it brings the line's end.
     return node.nextSibling?.nodeValue?.startsWith('\n') ? '  ' : '  \n'
   }
   if (isLineBreak(node)) return '<br>'
   if (node.nodeType === Node.TEXT_NODE) {
-    const around = node.parentNode?.textContent ?? undefined
     return escapePipes(
-      escapeProse(node.nodeValue ?? '', place.inLink, around),
+      escapeProse(node.nodeValue ?? '', place.inLink, strikes),
       place,
     )
   }
@@ -194,11 +209,18 @@ export function inlineMarkdown(
   place: Place = {},
 ): string {
   let out = ''
+  // Asked at the first "~", once for the line: its pair can be in another node.
+  let pair: boolean | undefined
+  const strikes = () => {
+    pair ??= hasTildePair([...nodes].map((node) => node.textContent).join(''))
+    return pair
+  }
   for (const node of nodes) {
-    const next = nodeMarkdown(node, place)
+    const next = nodeMarkdown(node, place, strikes)
     // "!" right before a link would turn it into a picture.
-    if (next.startsWith('[') && /(?:^|[^\\])(?:\\\\)*!$/.test(out)) {
-      out = `${out.slice(0, -1)}\\!`
+    if (next.startsWith('[') && out.endsWith('!')) {
+      const backslashes = /\\*$/.exec(out.slice(-9, -1))?.[0].length ?? 0
+      if (backslashes % 2 === 0) out = `${out.slice(0, -1)}\\!`
     }
     out += next
   }

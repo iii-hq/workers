@@ -27,7 +27,7 @@ beforeEach(() => {
   onAsk.mockReset()
   container = document.createElement('div')
   container.innerHTML =
-    '<div data-message-list><p>text</p></div><nav><button>elsewhere</button></nav>'
+    '<div data-message-list><div data-message-row><p>text</p></div></div><nav><button>elsewhere</button></nav>'
   document.body.appendChild(container)
   root = createRoot(document.createElement('div'))
   act(() =>

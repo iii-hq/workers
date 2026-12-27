@@ -2,14 +2,11 @@ import type { ClipboardEvent } from 'react'
 import {
   CHROME,
   codeFence,
-  escapeHtml,
   inlineMarkdown,
   isElement,
-  isLineBreak,
-  linkAddress,
-  pillText,
 } from '@/lib/markdown-copy'
-import { alignOf, tableToMarkdown } from '@/lib/table-copy'
+import { cleanHtml, codeHtml, TASK } from '@/lib/markdown-html'
+import { tableToMarkdown } from '@/lib/table-copy'
 
 /*
  * The marked part of a chat as Markdown and as clean HTML. After T3 Code's
@@ -21,11 +18,19 @@ import { alignOf, tableToMarkdown } from '@/lib/table-copy'
 const BLOCKS =
   'p, h1, h2, h3, h4, h5, h6, ul, ol, li, blockquote, pre, hr, table, tr, th, td, section, div, figure'
 
-/** Copied whole, however little of it is marked. */
-const ATOMS = '[data-markdown-copy], img, hr'
+/** The blocks that hold words and no other block (an item can hold both). */
+const WORD_BLOCKS = 'p, li, th, td, h1, h2, h3, h4, h5, h6'
 
-/** On a task's item: what its checkbox, taken out of the copy, says. */
-const TASK = 'data-task'
+/** GitHub's notes are drawn as `[data-markdown-note="warning"]` with a title
+    of their own, which stands for the `[!WARNING]` the reply wrote. */
+const NOTE_TITLE = '[data-markdown-note-title]'
+
+/** Copied whole, however little of it is marked. */
+const ATOMS = `[data-markdown-copy], img, hr, ${NOTE_TITLE}`
+
+/** Around the messages in a chat: who, when, and what can be pressed. */
+const AROUND =
+  'button, svg, [aria-hidden="true"], [inert], .select-none, .sr-only, .chat-agent-header, .chat-reply-footer-slot'
 
 const elementOf = (node: Node): Element | null =>
   isElement(node) ? node : node.parentElement
@@ -33,10 +38,20 @@ const elementOf = (node: Node): Element | null =>
 const blockOf = (node: Node) => node.parentElement?.closest(BLOCKS) ?? null
 const cellOf = (node: Node) => node.parentElement?.closest('th, td') ?? null
 
-/** The replies and messages in `part`, without what a worker's page renders. */
-const markdownIn = (part: Element): Element[] =>
-  [...part.querySelectorAll('[data-markdown]')].filter(
-    (markdown) => !markdown.closest('[data-iii-ui]'),
+/** The Markdown of the messages in `list`, without what a worker's page renders
+    and what a Markdown block shows as its finished text: that is in the reply. */
+const markdownIn = (list: Element): Element[] =>
+  [...list.querySelectorAll('[data-markdown]')].filter(
+    (markdown) =>
+      !markdown.closest('[data-iii-ui]') &&
+      !markdown.parentElement?.closest('[data-markdown]'),
+  )
+
+/** The marked part of a text. */
+const wordsOf = (text: Node, range: Range): string =>
+  (text.nodeValue ?? '').slice(
+    text === range.startContainer ? range.startOffset : 0,
+    text === range.endContainer ? range.endOffset : undefined,
   )
 
 /** The marked words and atoms. A mark often runs on to the start of the next
@@ -48,10 +63,7 @@ function markedLeaves(parent: Node, range: Range): Node[] {
       if (node.matches(ATOMS)) return [node]
       return node.matches(CHROME) ? [] : markedLeaves(node, range)
     }
-    const words = (node.nodeValue ?? '').slice(
-      node === range.startContainer ? range.startOffset : 0,
-      node === range.endContainer ? range.endOffset : undefined,
-    )
+    const words = wordsOf(node, range)
     // In code a line's indentation is part of what is marked.
     const counts = words.trim() || (words && node.parentElement?.closest('pre'))
     return counts ? [node] : []
@@ -173,10 +185,22 @@ function listMarkdown(list: Element): string {
     .join(gap)
 }
 
+const quoted = (blocks: string[]): string =>
+  blocks
+    .join('\n')
+    .split('\n')
+    .map((line) => (line ? `> ${line}` : '>'))
+    .join('\n')
+
 function blockMarkdown(block: Element): string[] {
   const source = block.getAttribute('data-markdown-copy')
   if (source !== null) return [source]
   if (block.matches(CHROME)) return []
+  const note = block.getAttribute('data-markdown-note')
+  if (note) {
+    const body = blocksIn(block).join('\n\n')
+    return [quoted([`[!${note.toUpperCase()}]`, body])]
+  }
   switch (block.tagName) {
     case 'P':
       return [paragraph(block.childNodes)]
@@ -184,19 +208,16 @@ function blockMarkdown(block: Element): string[] {
     case 'OL':
       return [listMarkdown(block)]
     case 'BLOCKQUOTE':
-      return [
-        blocksIn(block)
-          .join('\n\n')
-          .split('\n')
-          .map((line) => (line ? `> ${line}` : '>'))
-          .join('\n'),
-      ]
+      return [quoted([blocksIn(block).join('\n\n')])]
     case 'PRE': {
-      const language = block.closest('[data-language]')
+      const card = block.closest('[data-code-block], [data-language]')
       return [
         codeFence(
           (block.textContent ?? '').replace(/\n$/, ''),
-          language?.getAttribute('data-language') ?? '',
+          // The fence's whole first line, where it says more than a language.
+          card?.getAttribute('data-fence') ??
+            card?.getAttribute('data-language') ??
+            '',
         ),
       ]
     }
@@ -234,64 +255,6 @@ function blocksIn(parent: Element): string[] {
   return blocks.filter(Boolean)
 }
 
-const KEPT_TAGS =
-  'p, h1, h2, h3, h4, h5, h6, ul, ol, li, blockquote, strong, em, del, sup, table, thead, tbody, tfoot, tr, th, td'
-
-const codeHtml = (code: string) => `<pre><code>${escapeHtml(code)}</code></pre>`
-
-function nodeHtml(node: Node): string {
-  if (!isElement(node)) {
-    // A table cell shows its line breaks as the tag they were written with.
-    if (isLineBreak(node) && node.parentElement?.closest('th, td'))
-      return '<br>'
-    return escapeHtml(node.nodeValue ?? '')
-  }
-  if (node.hasAttribute('data-markdown-copy')) {
-    const words = pillText(node)
-    return node.tagName === 'FIGURE' ? codeHtml(words) : escapeHtml(words)
-  }
-  if (node.matches(CHROME)) return ''
-  const tag = node.tagName.toLowerCase()
-  switch (tag) {
-    case 'br':
-    case 'hr':
-      return `<${tag}>`
-    case 'pre':
-      return codeHtml(node.textContent ?? '')
-    case 'code':
-      return `<code>${escapeHtml(node.textContent ?? '')}</code>`
-    case 'img': {
-      const src = node.getAttribute('src') ?? ''
-      const alt = escapeHtml(node.getAttribute('alt') ?? '')
-      return /^https?:/i.test(src)
-        ? `<img src="${escapeHtml(src)}" alt="${alt}">`
-        : alt
-    }
-  }
-  const content = cleanHtml(node.childNodes)
-  if (tag === 'a' || tag === 'button') {
-    const href = linkAddress(node)
-    // A file's path or a place on this page leads nowhere elsewhere.
-    return /^(?:https?|mailto):/i.test(href)
-      ? `<a href="${escapeHtml(href)}">${content}</a>`
-      : content
-  }
-  if (!node.matches(KEPT_TAGS)) return content
-  const align =
-    tag === 'th' || tag === 'td' ? alignOf(node as HTMLTableCellElement) : ''
-  const attributes =
-    tag === 'table'
-      ? ' border="1"'
-      : tag === 'li' && node.hasAttribute('value')
-        ? ` value="${node.getAttribute('value')}"`
-        : align && ` style="text-align:${align}"`
-  const task = node.getAttribute(TASK)
-  return `<${tag}${attributes}>${task ? `[${task}] ` : ''}${content}</${tag}>`
-}
-
-const cleanHtml = (nodes: Iterable<Node>): string =>
-  [...nodes].map(nodeHtml).join('')
-
 export interface MarkedMarkdown {
   text: string
   html: string
@@ -312,56 +275,90 @@ function markedPart(
     const text = tight.toString().replace(/\n$/, '')
     return { text, html: codeHtml(text) }
   }
+  const copy = cutOut(markdown, tight)
+  const innermost = [...copy.querySelectorAll(BLOCKS)].at(-1)
+  if (!inOneBlock || !innermost?.matches(WORD_BLOCKS)) {
+    return {
+      text: blocksIn(copy).join('\n\n'),
+      html: cleanHtml(copy.childNodes),
+    }
+  }
+  // Part of one block is its words: no "#", "-" or ">" in front. With nothing
+  // but words in it, or inside one link or one bold, they are left as they are.
   const sameWords = leaves.every(
     (leaf) => !isElement(leaf) && leaf.parentNode === first.parentNode,
   )
-  if (inOneBlock && sameWords) {
-    const text = tight.toString()
-    return { text, html: escapeHtml(text) }
-  }
-  const copy = cutOut(markdown, tight)
-  // Part of one block is its words: no "#", "-" or ">" in front.
-  const block = [...copy.querySelectorAll(BLOCKS)].at(-1)
-  if (inOneBlock && block?.matches('p, li, th, td, h1, h2, h3, h4, h5, h6')) {
-    return {
-      text: paragraph(block.childNodes),
-      html: cleanHtml(block.childNodes),
-    }
-  }
   return {
-    text: blocksIn(copy).join('\n\n'),
-    html: cleanHtml(copy.childNodes),
+    text: sameWords ? tight.toString() : paragraph(innermost.childNodes),
+    html: cleanHtml(innermost.childNodes),
   }
 }
 
+/** Whether the reader can see the words and mark them. */
+function canBeMarked(element: Element): boolean {
+  const { userSelect, webkitUserSelect } = getComputedStyle(element)
+  return (
+    (userSelect || webkitUserSelect) !== 'none' &&
+    element.checkVisibility?.({ visibilityProperty: true }) !== false
+  )
+}
+
+/** Whether `range` has words in it that are in none of `known` and aren't the
+    chat's own. */
+function hasWordsBeside(range: Range, known: readonly Element[] = []): boolean {
+  const inside = (parent: Element): boolean =>
+    [...parent.childNodes].some((node) => {
+      if (!range.intersectsNode(node)) return false
+      if (isElement(node)) {
+        return !node.matches(AROUND) && !known.includes(node) && inside(node)
+      }
+      return wordsOf(node, range).trim() !== '' && canBeMarked(parent)
+    })
+  const common = elementOf(range.commonAncestorContainer)
+  if (!common || common.closest(AROUND)) return false
+  return !known.some((element) => element.contains(common)) && inside(common)
+}
+
+/** What is marked, as one range. Firefox makes several of one mark, around
+    every button and pill in it; with words between them they are several marks. */
+function markedRange(selection: Selection | null): Range | null {
+  if (!selection?.rangeCount || selection.isCollapsed) return null
+  const range = selection.getRangeAt(0).cloneRange()
+  for (let index = 1; index < selection.rangeCount; index++) {
+    const next = selection.getRangeAt(index)
+    const between = document.createRange()
+    between.setStart(range.endContainer, range.endOffset)
+    between.setEnd(next.startContainer, next.startOffset)
+    if (hasWordsBeside(between)) return null
+    range.setEnd(next.endContainer, next.endOffset)
+  }
+  return range
+}
+
 /**
- * What is marked in a chat, or null when it isn't ours to answer: it begins
- * outside a reply's or message's Markdown, or ends in the words of a row that
- * has none (a function call's output).
+ * What is marked in a chat, or null when the browser should copy it: the mark
+ * begins outside a message, or has words in it that are in no message's
+ * Markdown (an opened thought, a call's output). Those would be lost here.
  */
 export function markedMarkdown(
   selection: Selection | null,
 ): MarkedMarkdown | null {
-  if (selection?.rangeCount !== 1 || selection.isCollapsed) return null
-  const range = selection.getRangeAt(0)
-  const list = elementOf(range.startContainer)?.closest('[data-message-list]')
-  if (!list) return null
+  const range = markedRange(selection)
+  const list = range
+    ? elementOf(range.startContainer)
+        ?.closest('[data-message-row]')
+        ?.closest('[data-message-list]')
+    : null
+  if (!range || !list) return null
   const replies = markdownIn(list).filter((reply) =>
     range.intersectsNode(reply),
   )
-  if (!replies[0]?.contains(range.startContainer)) return null
-
-  const endRow = elementOf(range.endContainer)?.closest('[data-message-row]')
-  if (endRow && markdownIn(endRow).length === 0) {
-    const inRow = document.createRange()
-    inRow.setStartBefore(endRow)
-    inRow.setEnd(range.endContainer, range.endOffset)
-    if (inRow.toString().trim()) return null
-  }
-
+  if (hasWordsBeside(range, replies)) return null
   const marked = replies
     .map((reply) => ({ reply, leaves: markedLeaves(reply, range) }))
-    .filter(({ leaves }) => leaves.length > 0)
+    .filter(({ leaves }) =>
+      leaves.some((leaf) => !isElement(leaf) || !leaf.matches(NOTE_TITLE)),
+    )
   if (marked.length === 0) return null
   const parts = marked.map(({ reply, leaves }) =>
     markedPart(reply, range, leaves, marked.length === 1),
@@ -378,7 +375,9 @@ export function copyMarkedMarkdown(event: ClipboardEvent): void {
   const { target } = event
   if (
     target instanceof Element &&
-    target.closest('input, textarea, [contenteditable="true"]')
+    target.closest(
+      'input, textarea, [contenteditable]:not([contenteditable="false"])',
+    )
   ) {
     return
   }

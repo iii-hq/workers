@@ -43,9 +43,9 @@ const render = (children: ReactNode) =>
 
 const reply = (text: string) => (
   <div data-message-row="">
-    <header>Agent</header>
+    <header className="chat-agent-header">Agent</header>
     <Markdown>{text}</Markdown>
-    <footer>12s 14:03</footer>
+    <div className="chat-reply-footer-slot">12s 14:03</div>
   </div>
 )
 
@@ -337,6 +337,27 @@ describe('a marked part of a reply', () => {
     expect(marked()?.text).toBe(source)
   })
 
+  it.each([
+    [
+      'See [the docs](https://example.com/a) now',
+      'the docs',
+      '<a href="https://example.com/a">the docs</a>',
+    ],
+    ['So **very bold** here', 'very bold', '<strong>very bold</strong>'],
+    ['Read `a < b` now', 'a < b', '<code>a &lt; b</code>'],
+    ['Plain a < b words', 'a < b', 'a &lt; b'],
+  ])('gives the look with the words alone: %s', async (source, words, html) => {
+    await render(reply(source))
+    mark(words, words)
+    expect(marked()).toEqual({ text: words, html })
+  })
+
+  it('asks no host for a picture the person has not loaded', async () => {
+    await render(reply('Look ![Sales](https://stranger.example/a.png) here'))
+    markAll(container.querySelector('[data-markdown]'))
+    expect(marked()?.html).toBe('Look Sales here')
+  })
+
   it('gives clean HTML', async () => {
     await render(
       reply(
@@ -386,6 +407,150 @@ describe('a mark over a chat', () => {
     expect(marked()?.text).toBe(`- two\n\nthree\n\n${CODE}\n\nfour **five**`)
   })
 
+  it('begins at a name and ends at a time without them', async () => {
+    await render(reply('one **two**'))
+    mark('Agent', '14:03')
+    expect(marked()?.text).toBe('one **two**')
+  })
+
+  it.each([
+    ['an opened thought', '<p>I should look</p>', null],
+    ['an error', '<p role="alert">It failed</p>', null],
+    [
+      'a folded thought',
+      '<p aria-hidden="true" inert>I should look</p>',
+      'a\n\nb',
+    ],
+    ['a call that is one line', '<button>Ran ls</button>', 'a\n\nb'],
+  ])('loses no words between two replies: %s', async (_what, html, text) => {
+    await render(
+      <>
+        {reply('a')}
+        {/* biome-ignore lint/security/noDangerouslySetInnerHtml: the test's own */}
+        <div data-message-row="" dangerouslySetInnerHTML={{ __html: html }} />
+        {reply('b')}
+      </>,
+    )
+    markAll(container.querySelector('[data-message-row]'))
+    const [end, at] = find('b')
+    const { anchorNode, anchorOffset } = document.getSelection() as Selection
+    document
+      .getSelection()
+      ?.setBaseAndExtent(anchorNode as Node, anchorOffset, end, at + 1)
+    expect(marked()?.text ?? null).toBe(text)
+  })
+
+  it('loses no words after the list either', async () => {
+    await render(reply('one **two**'))
+    const after = document.createElement('p')
+    after.textContent = 'a draft'
+    container.append(after)
+    mark('one', 'draft')
+    expect(marked()).toBeNull()
+    mark('one', '', 'a draft')
+    expect(marked()?.text).toBe('one **two**')
+  })
+
+  it('takes a Markdown block shown as its finished text once', async () => {
+    await render(
+      <div data-message-row="">
+        <div data-markdown="">
+          <p>before</p>
+          <div data-code-block="" data-language="md">
+            <Markdown>{'## Title\n\n```\ncode\n```'}</Markdown>
+          </div>
+          <p>after</p>
+        </div>
+      </div>,
+    )
+    mark('before', 'after')
+    expect(marked()?.text).toBe('before\n\n## Title\n\n```\ncode\n```\n\nafter')
+  })
+
+  // What md/notes draws for `> [!WARNING]`.
+  const note = (
+    <div data-message-row="">
+      <div data-markdown="">
+        <p>before</p>
+        <div role="note" data-markdown-note="warning">
+          <span aria-hidden="true" />
+          <p data-markdown-note-title="">Warning</p>
+          <p>Mind **this**</p>
+          <p>and that</p>
+        </div>
+      </div>
+    </div>
+  )
+
+  it.each([
+    [
+      'before',
+      'that',
+      'before\n\n> [!WARNING]\n> Mind \\*\\*this\\*\\*\n>\n> and that',
+    ],
+    ['Warning', 'Mind', '> [!WARNING]\n> Mind'],
+    ['Mind', 'that', '> [!WARNING]\n> Mind \\*\\*this\\*\\*\n>\n> and that'],
+    ['and', 'that', 'and that'],
+  ])("keeps a note's marker, from %s to %s", async (from, to, text) => {
+    await render(note)
+    mark(from, to)
+    expect(marked()?.text).toBe(text)
+  })
+
+  it("leaves a note's title on its own to the browser", async () => {
+    await render(note)
+    mark('Warning', 'Warning')
+    expect(marked()).toBeNull()
+    mark('Warning', 'that')
+    expect(marked()?.html).toBe(
+      '<blockquote><p><strong>Warning</strong></p><p>Mind **this**</p><p>and that</p></blockquote>',
+    )
+  })
+
+  it("keeps all of a fence's first line where the block says it", async () => {
+    await render(
+      <div data-message-row="">
+        <div data-markdown="">
+          <p>see</p>
+          <div
+            data-code-block=""
+            data-language="ts"
+            data-fence={'ts title="src/a.ts"'}
+          >
+            <pre>a()</pre>
+          </div>
+        </div>
+      </div>,
+    )
+    mark('see', 'a()')
+    expect(marked()?.text).toBe('see\n\n```ts title="src/a.ts"\na()\n```')
+  })
+
+  it('joins the ranges Firefox makes around a pill or a button', async () => {
+    await render(reply('Ask @fn(shell::exec) about **it** now'))
+    const range = (from: string, to: string) => {
+      const made = document.createRange()
+      made.setStart(...find(from))
+      const [end, at] = find(to)
+      made.setEnd(end, at + to.length)
+      return made
+    }
+    const selection = (...ranges: Range[]) =>
+      ({
+        isCollapsed: false,
+        rangeCount: ranges.length,
+        getRangeAt: (index: number) => ranges[index],
+      }) as unknown as Selection
+    expect(
+      markedMarkdown(selection(range('Ask', 'Ask '), range(' about', 'now')))
+        ?.text,
+    ).toBe('Ask @fn(shell::exec) about **it** now')
+    // Two marks made with the Ctrl key, with words between them.
+    expect(
+      markedMarkdown(selection(range('Ask', 'Ask '), range('it', 'now'))),
+    ).toBeNull()
+  })
+
   it('is answered with both flavors', async () => {
     await render(reply('See **this** now'))
     mark('See', 'now')
@@ -397,17 +562,22 @@ describe('a mark over a chat', () => {
     )
   })
 
-  it('leaves fields alone, and a copy somebody answered', async () => {
-    await render(
-      <>
-        {reply('See **this** now')}
-        <textarea aria-label="Answer" />
-      </>,
-    )
+  it.each([
+    ['<textarea></textarea>', false],
+    ['<div contenteditable></div>', false],
+    ['<div contenteditable="plaintext-only"></div>', false],
+    ['<div contenteditable="false"></div>', true],
+  ])('leaves the field %s alone: %s', async (html, answered) => {
+    await render(reply('See **this** now'))
     mark('See', 'now')
-    expect(copy(container.querySelector('textarea') as Element)).toMatchObject({
-      answered: false,
-    })
+    const list = container.querySelector('section') as Element
+    list.insertAdjacentHTML('beforeend', html)
+    expect(copy(list.lastElementChild as Element).answered).toBe(answered)
+  })
+
+  it('leaves a copy alone that somebody answered', async () => {
+    await render(reply('See **this** now'))
+    mark('See', 'now')
     const stop = (event: Event) => event.preventDefault()
     const target = find('See')[0]
     target.addEventListener('copy', stop)
