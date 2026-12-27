@@ -11,6 +11,7 @@
 //! plumbing, not an app API. Deny them to agents like every other
 //! mutating surface.
 
+use std::future::Future;
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -18,13 +19,17 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::configuration::AppState;
 use crate::events::{Emitter, EventEnvelope};
 use crate::runtime::AdapterMode;
-use crate::store::{CommitAppendResult, EntrySummary, SessionStore, StoreError, StoredSize};
+use crate::store::{
+    AppendedUpload, CommitAppendResult, EntrySummary, FinishedUpload, SessionStore, StagedUpload,
+    StoreError, StoredSize,
+};
 use crate::types::{AttachmentMeta, Role, SessionEntry, SessionMeta};
 
 pub const GET_META: &str = "session::store::get-meta";
@@ -48,6 +53,16 @@ pub const GET_ATTACHMENT: &str = "session::store::get-attachment";
 pub const LIST_ATTACHMENTS: &str = "session::store::list-attachments";
 pub const DELETE_ATTACHMENT: &str = "session::store::delete-attachment";
 pub const DELETE_ATTACHMENTS: &str = "session::store::delete-attachments";
+/// The functions from here to [`DELETE_UPLOAD`] were added after the ones
+/// above: to a main without them, a bridge sends attachments whole and
+/// refuses an upload in parts.
+pub const READ_ATTACHMENT: &str = "session::store::read-attachment";
+pub const COPY_ATTACHMENT: &str = "session::store::copy-attachment";
+pub const CREATE_UPLOAD: &str = "session::store::create-upload";
+pub const LIST_UPLOADS: &str = "session::store::list-uploads";
+pub const APPEND_UPLOAD: &str = "session::store::append-upload";
+pub const FINISH_UPLOAD: &str = "session::store::finish-upload";
+pub const DELETE_UPLOAD: &str = "session::store::delete-upload";
 pub const STORED_SIZES: &str = "session::store::stored-sizes";
 /// The most ids one [`STORED_SIZES`] call takes (as `session::sizes`); a
 /// bridge asks for a larger set page by page.
@@ -231,6 +246,163 @@ pub struct DeletedResponse {
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct ReadAttachmentRequest {
+    pub session_id: String,
+    pub attachment_id: String,
+    /// The first byte to read.
+    pub offset: u64,
+    /// How many bytes to read; fewer come at the end of the file.
+    pub length: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct CopyAttachmentRequest {
+    pub session_id: String,
+    pub attachment_id: String,
+    pub to_session: String,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct CopiedResponse {
+    pub copied: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct CreateUploadRequest {
+    pub upload: StagedUpload,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct ListUploadsRequest {
+    /// Every session's when absent.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ListUploadsResponse {
+    pub uploads: Vec<StagedUpload>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct AppendUploadRequest {
+    pub session_id: String,
+    pub upload_id: String,
+    pub offset: u64,
+    /// Standard (padded) base64 of the bytes.
+    pub data: String,
+    /// Milliseconds since epoch.
+    pub now: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct FinishUploadRequest {
+    pub session_id: String,
+    pub upload_id: String,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    /// Milliseconds since epoch.
+    pub now: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct UploadIdRequest {
+    pub session_id: String,
+    pub upload_id: String,
+}
+
+/// [`READ_ATTACHMENT`]'s reply, from `store`.
+pub(crate) async fn read_attachment(
+    store: Arc<dyn SessionStore>,
+    req: ReadAttachmentRequest,
+) -> Result<Option<StoredAttachment>, Error> {
+    let found = store
+        .read_attachment(&req.session_id, &req.attachment_id, req.offset, req.length)
+        .await
+        .map_err(storage_err)?;
+    Ok(found.map(|(meta, bytes)| StoredAttachment {
+        meta,
+        data: BASE64.encode(bytes),
+    }))
+}
+
+/// [`COPY_ATTACHMENT`]'s reply, from `store`.
+pub(crate) async fn copy_attachment(
+    store: Arc<dyn SessionStore>,
+    req: CopyAttachmentRequest,
+) -> Result<CopiedResponse, Error> {
+    let copied = store
+        .copy_attachment(&req.session_id, &req.attachment_id, &req.to_session)
+        .await
+        .map_err(storage_err)?;
+    Ok(CopiedResponse { copied })
+}
+
+/// [`CREATE_UPLOAD`]'s reply, from `store`.
+pub(crate) async fn create_upload(
+    store: Arc<dyn SessionStore>,
+    req: CreateUploadRequest,
+) -> Result<OkResponse, Error> {
+    let ok = store
+        .create_upload(&req.upload)
+        .await
+        .map_err(storage_err)?;
+    Ok(OkResponse { ok })
+}
+
+/// [`LIST_UPLOADS`]'s reply, from `store`.
+pub(crate) async fn list_uploads(
+    store: Arc<dyn SessionStore>,
+    req: ListUploadsRequest,
+) -> Result<ListUploadsResponse, Error> {
+    let uploads = store
+        .list_uploads(req.session_id.as_deref())
+        .await
+        .map_err(storage_err)?;
+    Ok(ListUploadsResponse { uploads })
+}
+
+/// [`APPEND_UPLOAD`]'s reply, from `store`.
+pub(crate) async fn append_upload(
+    store: Arc<dyn SessionStore>,
+    req: AppendUploadRequest,
+) -> Result<Option<AppendedUpload>, Error> {
+    let bytes = decode_base64(&req.data)?;
+    store
+        .append_upload(&req.session_id, &req.upload_id, req.offset, bytes, req.now)
+        .await
+        .map_err(storage_err)
+}
+
+/// [`FINISH_UPLOAD`]'s reply, from `store`.
+pub(crate) async fn finish_upload(
+    store: Arc<dyn SessionStore>,
+    req: FinishUploadRequest,
+) -> Result<FinishedUpload, Error> {
+    store
+        .finish_upload(
+            &req.session_id,
+            &req.upload_id,
+            req.sha256.as_deref(),
+            req.now,
+        )
+        .await
+        .map_err(storage_err)
+}
+
+/// [`DELETE_UPLOAD`]'s reply, from `store`.
+pub(crate) async fn delete_upload(
+    store: Arc<dyn SessionStore>,
+    req: UploadIdRequest,
+) -> Result<DeletedResponse, Error> {
+    let deleted = store
+        .delete_upload(&req.session_id, &req.upload_id)
+        .await
+        .map_err(storage_err)?;
+    Ok(DeletedResponse { deleted })
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct StoredSizesRequest {
     /// At most 500 ids (`session/invalid_request` otherwise).
     pub session_ids: Vec<String>,
@@ -291,6 +463,31 @@ async fn fs_emitter(state: &AppState) -> Result<Arc<Emitter>, Error> {
         return Err(Error::Handler(BRIDGE_MODE_REJECT.to_string()));
     }
     Ok(rt.local_emitter.clone())
+}
+
+/// Register one function that answers from the live store (see [`fs_store`]).
+fn register<Req, Resp, F, Fut>(
+    iii: &Arc<IIIClient>,
+    state: &AppState,
+    id: &str,
+    description: &str,
+    answer: F,
+) where
+    Req: DeserializeOwned + JsonSchema + Send + 'static,
+    Resp: Serialize + JsonSchema + Send + 'static,
+    F: Fn(Arc<dyn SessionStore>, Req) -> Fut + Send + Sync + Clone + 'static,
+    Fut: Future<Output = Result<Resp, Error>> + Send + 'static,
+{
+    let state = state.clone();
+    iii.register_function(
+        id,
+        RegisterFunction::new_async(move |req: Req| {
+            let (state, answer) = (state.clone(), answer.clone());
+            async move { answer(fs_store(&state).await?, req).await }
+        })
+        .description(description)
+        .metadata(json!({ "internal": true, "trace_hidden": true })),
+    );
 }
 
 /// Register the raw store surface plus the `publish-events` ingest. Both read
@@ -638,6 +835,56 @@ pub fn register_store_protocol(iii: &Arc<IIIClient>, state: AppState) {
         .metadata(json!({ "internal": true, "trace_hidden": true })),
     );
 
+    register(
+        iii,
+        &state,
+        READ_ATTACHMENT,
+        "Internal store protocol: read a piece of one attachment (metadata + base64 bytes; null when unknown).",
+        read_attachment,
+    );
+    register(
+        iii,
+        &state,
+        COPY_ATTACHMENT,
+        "Internal store protocol: give another session its own copy of an attachment (copied: false when unknown).",
+        copy_attachment,
+    );
+    register(
+        iii,
+        &state,
+        CREATE_UPLOAD,
+        "Internal store protocol: open an upload in parts.",
+        create_upload,
+    );
+    register(
+        iii,
+        &state,
+        LIST_UPLOADS,
+        "Internal store protocol: list the uploads in parts of a session, or of every session.",
+        list_uploads,
+    );
+    register(
+        iii,
+        &state,
+        APPEND_UPLOAD,
+        "Internal store protocol: add base64 bytes to an upload (null when it is not open).",
+        append_upload,
+    );
+    register(
+        iii,
+        &state,
+        FINISH_UPLOAD,
+        "Internal store protocol: make a complete upload an attachment.",
+        finish_upload,
+    );
+    register(
+        iii,
+        &state,
+        DELETE_UPLOAD,
+        "Internal store protocol: remove an open upload (deleted: false when unknown).",
+        delete_upload,
+    );
+
     let st = state.clone();
     iii.register_function(
         STORED_SIZES,
@@ -686,7 +933,7 @@ pub fn register_store_protocol(iii: &Arc<IIIClient>, state: AppState) {
         .metadata(json!({ "internal": true, "trace_hidden": true })),
     );
 
-    tracing::info!("session::store::* protocol registered (20 functions)");
+    tracing::info!("session::store::* protocol registered (27 functions)");
 }
 
 #[cfg(test)]

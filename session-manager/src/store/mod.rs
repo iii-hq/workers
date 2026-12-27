@@ -5,7 +5,8 @@
 //! - [`FsStore`] (default) — one append-only JSONL file per session
 //!   under `data_dir` (`<encoded_session_id>.jsonl`), replayed
 //!   last-wins on first access, plus one blob + metadata file per
-//!   attachment under `data_dir/attachments/<encoded_session_id>/`.
+//!   attachment under `data_dir/attachments/<encoded_session_id>/`, where
+//!   the uploads in parts are staged too (`uploads`).
 //! - [`BridgeStore`] — defers every raw operation to a **main**
 //!   session-manager on another iii instance via its internal
 //!   `session::store::*` protocol (see `functions::store_protocol`).
@@ -18,6 +19,7 @@ mod bridge;
 #[cfg(test)]
 pub(crate) mod counting;
 mod fs;
+mod uploads;
 
 pub use bridge::{BridgeStore, request_scope};
 pub use fs::{DEFAULT_INDEX_CACHE_BYTES, FsStore, decode_session_id, encode_session_id};
@@ -90,9 +92,58 @@ pub struct CommitAppendResult {
 pub struct StoredSize {
     /// The session log's length as stored, superseded records included.
     pub transcript_bytes: u64,
-    /// The size of every file in the session's attachment folder (data and
-    /// sidecar).
+    /// The size of every file in the session's attachment folder (data,
+    /// sidecars and what the open uploads hold so far).
     pub attachment_bytes: u64,
+}
+
+/// An upload in parts (`session::upload-*`) as the store keeps it.
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct StagedUpload {
+    pub upload_id: String,
+    pub session_id: String,
+    /// The id the attachment gets when the upload is finished.
+    pub attachment_id: String,
+    pub name: String,
+    pub mime: String,
+    /// The whole file's size, as declared at the start.
+    pub size: u64,
+    /// Bytes held so far.
+    pub received: u64,
+    /// When the last byte arrived (the start, before any), in milliseconds
+    /// since epoch.
+    pub touched_at: i64,
+    /// The attachment exists; kept for a while so that a finish sent again
+    /// is answered again.
+    pub finished: bool,
+}
+
+/// What [`SessionStore::append_upload`] made of a chunk.
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct AppendedUpload {
+    /// The bytes are held: written now, or already there and the same.
+    /// `false`: they start somewhere else than where the upload stands.
+    pub accepted: bool,
+    pub upload: StagedUpload,
+}
+
+/// How [`SessionStore::finish_upload`] ended.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum FinishedUpload {
+    /// The attachment exists, from this call or from an earlier one.
+    Done { attachment: AttachmentMeta },
+    /// Bytes are missing; nothing changed.
+    Incomplete { upload: StagedUpload },
+    /// The bytes have this SHA-256, not the one asked for; an upload that
+    /// was not finished yet is gone.
+    Mismatch { sha256: String },
+    /// No such upload, or its attachment was deleted since.
+    Unknown,
 }
 
 /// Storage-level failure; the service maps it to `session/storage`.
@@ -120,6 +171,33 @@ pub(crate) fn pick_entries(entries: &[SessionEntry], entry_ids: &[String]) -> Ve
         .iter()
         .filter_map(|id| by_id.get(id.as_str()).map(|e| (*e).clone()))
         .collect()
+}
+
+/// `bytes[offset..offset + length]`, cut at the end.
+fn piece_of(mut bytes: Vec<u8>, offset: u64, length: u64) -> Vec<u8> {
+    let within = |at: u64| usize::try_from(at).map_or(bytes.len(), |at| at.min(bytes.len()));
+    let (start, end) = (within(offset), within(offset.saturating_add(length)));
+    bytes.truncate(end);
+    bytes.drain(..start);
+    bytes
+}
+
+/// [`SessionStore::copy_attachment`] for a store that cannot do better.
+async fn copy_in_memory<S: SessionStore + ?Sized>(
+    store: &S,
+    session_id: &str,
+    attachment_id: &str,
+    to_session: &str,
+) -> Result<bool, StoreError> {
+    let Some((meta, bytes)) = store.get_attachment(session_id, attachment_id).await? else {
+        return Ok(false);
+    };
+    let copy = AttachmentMeta {
+        session_id: to_session.to_string(),
+        ..meta
+    };
+    store.put_attachment(&copy, &bytes).await?;
+    Ok(true)
 }
 
 /// Persistence interface for sessions.
@@ -198,6 +276,30 @@ pub trait SessionStore: Send + Sync {
         session_id: &str,
         attachment_id: &str,
     ) -> Result<Option<(AttachmentMeta, Vec<u8>)>, StoreError>;
+    /// One attachment's metadata and its bytes `[offset, offset + length)`,
+    /// cut at the end of the file; `None` when unknown. The default loads
+    /// the whole file.
+    async fn read_attachment(
+        &self,
+        session_id: &str,
+        attachment_id: &str,
+        offset: u64,
+        length: u64,
+    ) -> Result<Option<(AttachmentMeta, Vec<u8>)>, StoreError> {
+        let found = self.get_attachment(session_id, attachment_id).await?;
+        Ok(found.map(|(meta, bytes)| (meta, piece_of(bytes, offset, length))))
+    }
+    /// Give `to_session` its own copy of an attachment, under the same id;
+    /// `false` when `session_id` does not hold it. The default goes through
+    /// memory.
+    async fn copy_attachment(
+        &self,
+        session_id: &str,
+        attachment_id: &str,
+        to_session: &str,
+    ) -> Result<bool, StoreError> {
+        copy_in_memory(self, session_id, attachment_id, to_session).await
+    }
     /// Metadata of every attachment of a session (no bytes), unordered.
     async fn list_attachments(&self, session_id: &str) -> Result<Vec<AttachmentMeta>, StoreError>;
     /// Remove one attachment; `true` when it existed.
@@ -206,8 +308,57 @@ pub trait SessionStore: Send + Sync {
         session_id: &str,
         attachment_id: &str,
     ) -> Result<bool, StoreError>;
-    /// Remove every attachment of the session.
+    /// Remove every attachment of the session, and every upload.
     async fn delete_attachments(&self, session_id: &str) -> Result<(), StoreError>;
+
+    // Uploads in parts. The defaults are a store that stages none.
+
+    /// Open an upload; `false` when this store cannot stage one (a main
+    /// instance from before them).
+    async fn create_upload(&self, _upload: &StagedUpload) -> Result<bool, StoreError> {
+        Ok(false)
+    }
+    /// The uploads of `session_id`, or of every session, unordered and with
+    /// the finished ones the store still remembers.
+    async fn list_uploads(
+        &self,
+        _session_id: Option<&str>,
+    ) -> Result<Vec<StagedUpload>, StoreError> {
+        Ok(Vec::new())
+    }
+    /// Write `bytes` at `offset`, which is where the upload stands or, for
+    /// bytes sent again, before it. `None` when there is no such open
+    /// upload.
+    async fn append_upload(
+        &self,
+        _session_id: &str,
+        _upload_id: &str,
+        _offset: u64,
+        _bytes: Vec<u8>,
+        _now: i64,
+    ) -> Result<Option<AppendedUpload>, StoreError> {
+        Ok(None)
+    }
+    /// Make a complete upload an attachment, checking its bytes against
+    /// `sha256` (hex) when given.
+    async fn finish_upload(
+        &self,
+        _session_id: &str,
+        _upload_id: &str,
+        _sha256: Option<&str>,
+        _now: i64,
+    ) -> Result<FinishedUpload, StoreError> {
+        Ok(FinishedUpload::Unknown)
+    }
+    /// Remove an open upload and its bytes; `true` when there was one.
+    async fn delete_upload(&self, _session_id: &str, _upload_id: &str) -> Result<bool, StoreError> {
+        Ok(false)
+    }
+    /// Remove every upload no byte reached since `before`, and forget the
+    /// ones finished before it; the number of open ones removed.
+    async fn delete_idle_uploads(&self, _before: i64) -> Result<usize, StoreError> {
+        Ok(0)
+    }
 
     /// What each session takes on disk, read from the file system (never by
     /// replaying a log). Every asked id is answered; one the store holds

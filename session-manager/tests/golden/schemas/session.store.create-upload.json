@@ -1,0 +1,85 @@
+{
+  "function_id": "session::store::create-upload",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "StagedUpload": {
+        "description": "An upload in parts (`session::upload-*`) as the store keeps it.",
+        "properties": {
+          "attachment_id": {
+            "description": "The id the attachment gets when the upload is finished.",
+            "type": "string"
+          },
+          "finished": {
+            "description": "The attachment exists; kept for a while so that a finish sent again is answered again.",
+            "type": "boolean"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "received": {
+            "description": "Bytes held so far.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "size": {
+            "description": "The whole file's size, as declared at the start.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "touched_at": {
+            "description": "When the last byte arrived (the start, before any), in milliseconds since epoch.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "upload_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "attachment_id",
+          "finished",
+          "mime",
+          "name",
+          "received",
+          "session_id",
+          "size",
+          "touched_at",
+          "upload_id"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "upload": {
+        "$ref": "#/definitions/StagedUpload"
+      }
+    },
+    "required": [
+      "upload"
+    ],
+    "title": "CreateUploadRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "ok": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "ok"
+    ],
+    "title": "OkResponse",
+    "type": "object"
+  }
+}

@@ -1,0 +1,122 @@
+{
+  "function_id": "session::store::append-upload",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "data": {
+        "description": "Standard (padded) base64 of the bytes.",
+        "type": "string"
+      },
+      "now": {
+        "description": "Milliseconds since epoch.",
+        "format": "int64",
+        "type": "integer"
+      },
+      "offset": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "upload_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "data",
+      "now",
+      "offset",
+      "session_id",
+      "upload_id"
+    ],
+    "title": "AppendUploadRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "anyOf": [
+      {
+        "$ref": "#/definitions/AppendedUpload"
+      },
+      {
+        "type": "null"
+      }
+    ],
+    "definitions": {
+      "AppendedUpload": {
+        "description": "What [`SessionStore::append_upload`] made of a chunk.",
+        "properties": {
+          "accepted": {
+            "description": "The bytes are held: written now, or already there and the same. `false`: they start somewhere else than where the upload stands.",
+            "type": "boolean"
+          },
+          "upload": {
+            "$ref": "#/definitions/StagedUpload"
+          }
+        },
+        "required": [
+          "accepted",
+          "upload"
+        ],
+        "type": "object"
+      },
+      "StagedUpload": {
+        "description": "An upload in parts (`session::upload-*`) as the store keeps it.",
+        "properties": {
+          "attachment_id": {
+            "description": "The id the attachment gets when the upload is finished.",
+            "type": "string"
+          },
+          "finished": {
+            "description": "The attachment exists; kept for a while so that a finish sent again is answered again.",
+            "type": "boolean"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "received": {
+            "description": "Bytes held so far.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "size": {
+            "description": "The whole file's size, as declared at the start.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "touched_at": {
+            "description": "When the last byte arrived (the start, before any), in milliseconds since epoch.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "upload_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "attachment_id",
+          "finished",
+          "mime",
+          "name",
+          "received",
+          "session_id",
+          "size",
+          "touched_at",
+          "upload_id"
+        ],
+        "type": "object"
+      }
+    },
+    "title": "Nullable_AppendedUpload"
+  }
+}

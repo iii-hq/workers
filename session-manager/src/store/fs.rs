@@ -22,8 +22,10 @@
 //! `<data_dir>/attachments/<encoded_session_id>/`:
 //! `<attachment_id>.bin` (the bytes) and `<attachment_id>.json` (the
 //! `AttachmentMeta`), both written atomically (tmp + rename), metadata
-//! last so a listed attachment always has its bytes. Deleting a session
-//! removes the folder. An index from attachment id to the sessions holding
+//! last so a listed attachment always has its bytes. A `.bin` is never
+//! written in place, so a fork's copy is a hard link to it where the file
+//! system has them. Uploads in parts are staged in the same folder (see
+//! `uploads`). Deleting a session removes the folder. An index from attachment id to the sessions holding
 //! it (`attachment_owners`, for lookup by id alone) is built by one walk of
 //! `attachments/` on first use and kept by every put and delete.
 //!
@@ -46,7 +48,11 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use super::{CommitAppendResult, EntrySummary, SessionStore, StoreError, StoredSize};
+use super::uploads::Uploads;
+use super::{
+    AppendedUpload, CommitAppendResult, EntrySummary, FinishedUpload, SessionStore, StagedUpload,
+    StoreError, StoredSize,
+};
 use crate::types::{AttachmentMeta, SessionEntry, SessionMeta};
 
 /// One JSONL line.
@@ -720,6 +726,7 @@ pub struct FsStore {
     /// under the same id), sorted. `None` until the first lookup walks the
     /// attachment folders; afterwards put/delete keep it current.
     attachment_index: Mutex<Option<HashMap<String, Vec<String>>>>,
+    uploads: std::sync::Arc<Uploads>,
     #[cfg(test)]
     after_replay: Option<ReplayHook>,
     #[cfg(test)]
@@ -737,6 +744,7 @@ impl FsStore {
         std::fs::create_dir_all(&dir)
             .map_err(|e| StoreError(format!("create data_dir {}: {e}", dir.display())))?;
         Ok(Self {
+            uploads: std::sync::Arc::new(Uploads::new(dir.join("attachments"))),
             dir,
             cache: Mutex::new(Cache::new(DEFAULT_INDEX_CACHE_BYTES)),
             meta_index: Default::default(),
@@ -1400,6 +1408,34 @@ impl FsStore {
             f(index);
         }
     }
+
+    /// `session_id` holds `attachment_id` from now on.
+    fn index_attachment(&self, session_id: &str, attachment_id: &str) {
+        self.update_attachment_index(|index| {
+            let owners = index.entry(attachment_id.to_string()).or_default();
+            if let Err(at) = owners.binary_search_by(|owner| owner.as_str().cmp(session_id)) {
+                owners.insert(at, session_id.to_string());
+            }
+        });
+    }
+
+    async fn on_uploads<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Uploads) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, StoreError> {
+        let uploads = self.uploads.clone();
+        blocking("uploads", move || f(&uploads)).await
+    }
+}
+
+/// Run file work that may take long (a large file) off the async threads.
+async fn blocking<T: Send + 'static>(
+    what: &str,
+    f: impl FnOnce() -> Result<T, StoreError> + Send + 'static,
+) -> Result<T, StoreError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| StoreError(format!("{what}: {e}")))?
 }
 
 #[async_trait]
@@ -1683,12 +1719,7 @@ impl SessionStore for FsStore {
         let json = serde_json::to_vec(meta)
             .map_err(|e| StoreError(format!("serialize attachment meta: {e}")))?;
         write_atomically(&meta_path, &json)?;
-        self.update_attachment_index(|index| {
-            let owners = index.entry(meta.attachment_id.clone()).or_default();
-            if let Err(at) = owners.binary_search(&meta.session_id) {
-                owners.insert(at, meta.session_id.clone());
-            }
-        });
+        self.index_attachment(&meta.session_id, &meta.attachment_id);
         Ok(())
     }
 
@@ -1711,6 +1742,68 @@ impl SessionStore for FsStore {
             Err(e) => return Err(StoreError(format!("read {}: {e}", bin_path.display()))),
         };
         Ok(Some((meta, bytes)))
+    }
+
+    async fn read_attachment(
+        &self,
+        session_id: &str,
+        attachment_id: &str,
+        offset: u64,
+        length: u64,
+    ) -> Result<Option<(AttachmentMeta, Vec<u8>)>, StoreError> {
+        let (meta_path, bin_path) = self.attachment_paths(session_id, attachment_id);
+        blocking("read attachment", move || {
+            let Some(meta) = read_attachment_meta(&meta_path)? else {
+                return Ok(None);
+            };
+            let length = length.min(meta.size.saturating_sub(offset));
+            let mut bytes = Vec::with_capacity(usize::try_from(length).unwrap_or_default());
+            if length > 0 {
+                std::fs::File::open(&bin_path)
+                    .and_then(|mut file| {
+                        file.seek(SeekFrom::Start(offset))?;
+                        file.take(length).read_to_end(&mut bytes)
+                    })
+                    .map_err(|e| StoreError(format!("read {}: {e}", bin_path.display())))?;
+            }
+            Ok(Some((meta, bytes)))
+        })
+        .await
+    }
+
+    /// A hard link to the same bytes, else (another file system, or one
+    /// without links) a copy made by the file system.
+    async fn copy_attachment(
+        &self,
+        session_id: &str,
+        attachment_id: &str,
+        to_session: &str,
+    ) -> Result<bool, StoreError> {
+        let (from_meta, from_bin) = self.attachment_paths(session_id, attachment_id);
+        let (to_meta, to_bin) = self.attachment_paths(to_session, attachment_id);
+        let dir = self.attachments_dir(to_session);
+        let to = to_session.to_string();
+        let copied = blocking("copy attachment", move || {
+            let Some(meta) = read_attachment_meta(&from_meta)? else {
+                return Ok(false);
+            };
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| StoreError(format!("create {}: {e}", dir.display())))?;
+            link_or_copy(&from_bin, &to_bin)?;
+            let copy = AttachmentMeta {
+                session_id: to,
+                ..meta
+            };
+            let json = serde_json::to_vec(&copy)
+                .map_err(|e| StoreError(format!("serialize attachment meta: {e}")))?;
+            write_atomically(&to_meta, &json)?;
+            Ok(true)
+        })
+        .await?;
+        if copied {
+            self.index_attachment(to_session, attachment_id);
+        }
+        Ok(copied)
     }
 
     async fn list_attachments(&self, session_id: &str) -> Result<Vec<AttachmentMeta>, StoreError> {
@@ -1768,6 +1861,9 @@ impl SessionStore for FsStore {
     }
 
     async fn delete_attachments(&self, session_id: &str) -> Result<(), StoreError> {
+        let session = session_id.to_string();
+        self.on_uploads(move |uploads| uploads.forget_session(&session))
+            .await?;
         let dir = self.attachments_dir(session_id);
         match std::fs::remove_dir_all(&dir) {
             Ok(()) => {}
@@ -1781,6 +1877,64 @@ impl SessionStore for FsStore {
             });
         });
         Ok(())
+    }
+
+    async fn create_upload(&self, upload: &StagedUpload) -> Result<bool, StoreError> {
+        let upload = upload.clone();
+        self.on_uploads(move |uploads| uploads.create(&upload))
+            .await?;
+        Ok(true)
+    }
+
+    async fn list_uploads(
+        &self,
+        session_id: Option<&str>,
+    ) -> Result<Vec<StagedUpload>, StoreError> {
+        let session = session_id.map(str::to_string);
+        self.on_uploads(move |uploads| uploads.list(session.as_deref()))
+            .await
+    }
+
+    async fn append_upload(
+        &self,
+        session_id: &str,
+        upload_id: &str,
+        offset: u64,
+        bytes: Vec<u8>,
+        now: i64,
+    ) -> Result<Option<AppendedUpload>, StoreError> {
+        let (session, id) = (session_id.to_string(), upload_id.to_string());
+        self.on_uploads(move |uploads| uploads.append(&session, &id, offset, &bytes, now))
+            .await
+    }
+
+    async fn finish_upload(
+        &self,
+        session_id: &str,
+        upload_id: &str,
+        sha256: Option<&str>,
+        now: i64,
+    ) -> Result<FinishedUpload, StoreError> {
+        let (session, id) = (session_id.to_string(), upload_id.to_string());
+        let sha256 = sha256.map(str::to_string);
+        let end = self
+            .on_uploads(move |uploads| uploads.finish(&session, &id, sha256.as_deref(), now))
+            .await?;
+        if let FinishedUpload::Done { attachment } = &end {
+            self.index_attachment(session_id, &attachment.attachment_id);
+        }
+        Ok(end)
+    }
+
+    async fn delete_upload(&self, session_id: &str, upload_id: &str) -> Result<bool, StoreError> {
+        let (session, id) = (session_id.to_string(), upload_id.to_string());
+        self.on_uploads(move |uploads| uploads.delete(&session, &id))
+            .await
+    }
+
+    async fn delete_idle_uploads(&self, before: i64) -> Result<usize, StoreError> {
+        self.on_uploads(move |uploads| uploads.delete_idle(before))
+            .await
     }
 
     async fn attachment_owners(&self, attachment_id: &str) -> Result<Vec<String>, StoreError> {
@@ -1846,14 +2000,39 @@ fn folder_bytes(dir: &Path) -> Result<u64, StoreError> {
     Ok(total)
 }
 
-/// Write `bytes` to `path` via a sibling temp file + rename, so a reader
-/// never observes a half-written attachment.
-fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
-    // `<name>.<ext>.tmp`, not `with_extension`: the `.bin` and `.json` of
-    // one attachment must never collapse onto the same temp file.
+/// `<name>.<ext>.tmp`, not `with_extension`: the `.bin` and `.json` of one
+/// attachment must never collapse onto the same temp file.
+fn temp_path(path: &Path) -> PathBuf {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
+    PathBuf::from(tmp)
+}
+
+/// Give `to` the bytes of `from`. An attachment id's bytes never change, so
+/// a file already there is the same one (and copying onto a link to `from`
+/// would empty it).
+fn link_or_copy(from: &Path, to: &Path) -> Result<(), StoreError> {
+    match std::fs::hard_link(from, to) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
+        Err(e) => {
+            tracing::debug!(from = %from.display(), error = %e, "no hard link; copying the file");
+        }
+    }
+    copy_file(from, to)
+}
+
+fn copy_file(from: &Path, to: &Path) -> Result<(), StoreError> {
+    let tmp = temp_path(to);
+    std::fs::copy(from, &tmp)
+        .and_then(|_| std::fs::rename(&tmp, to))
+        .map_err(|e| StoreError(format!("copy {} -> {}: {e}", from.display(), to.display())))
+}
+
+/// Write `bytes` to `path` via a sibling temp file + rename, so a reader
+/// never observes a half-written attachment.
+pub(super) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    let tmp = temp_path(path);
     std::fs::write(&tmp, bytes).map_err(|e| StoreError(format!("write {}: {e}", tmp.display())))?;
     std::fs::rename(&tmp, path).map_err(|e| {
         StoreError(format!(
@@ -1865,7 +2044,7 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
 }
 
 /// Parse one attachment metadata file; `None` when it does not exist.
-fn read_attachment_meta(path: &Path) -> Result<Option<AttachmentMeta>, StoreError> {
+pub(super) fn read_attachment_meta(path: &Path) -> Result<Option<AttachmentMeta>, StoreError> {
     let raw = match std::fs::read(path) {
         Ok(r) => r,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -3258,6 +3437,71 @@ mod tests {
             store.get_meta("s_1").await.unwrap().unwrap().title,
             "recovered"
         );
+    }
+
+    /// A copy shares the bytes on disk and nothing else: either side's
+    /// removal leaves the other whole, and copying again changes nothing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_copied_attachment_shares_its_bytes_and_outlives_the_original() {
+        use std::os::unix::fs::MetadataExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        let meta = attachment("s_1", "a_1", "clip.bin", b"bytes");
+        store.put_attachment(&meta, b"bytes").await.unwrap();
+
+        assert!(store.copy_attachment("s_1", "a_1", "s_2").await.unwrap());
+        assert!(store.copy_attachment("s_1", "a_1", "s_2").await.unwrap());
+        assert!(!store.copy_attachment("s_1", "a_9", "s_2").await.unwrap());
+
+        let bin = |session: &str| store.attachment_paths(session, "a_1").1;
+        assert_eq!(
+            std::fs::metadata(bin("s_1")).unwrap().ino(),
+            std::fs::metadata(bin("s_2")).unwrap().ino()
+        );
+        assert_eq!(
+            store.attachment_owners("a_1").await.unwrap(),
+            ["s_1", "s_2"]
+        );
+
+        store.delete_attachments("s_1").await.unwrap();
+        let (copy, bytes) = store.get_attachment("s_2", "a_1").await.unwrap().unwrap();
+        assert_eq!((copy.session_id.as_str(), &*bytes), ("s_2", &b"bytes"[..]));
+        assert_eq!(copy.name, "clip.bin");
+
+        // Where there are no links, a file of its own.
+        let third = dir.path().join("third.bin");
+        copy_file(&bin("s_2"), &third).unwrap();
+        assert_eq!(std::fs::read(&third).unwrap(), b"bytes");
+        assert_eq!(std::fs::metadata(&third).unwrap().nlink(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_piece_of_an_attachment_ends_with_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        let meta = attachment("s_1", "a_1", "n.txt", b"0123456789");
+        store.put_attachment(&meta, b"0123456789").await.unwrap();
+        for (offset, length, piece) in [
+            (0, 4, "0123"),
+            (8, 4, "89"),
+            (0, u64::MAX, "0123456789"),
+            (10, 4, ""),
+            (u64::MAX, u64::MAX, ""),
+            (3, 0, ""),
+        ] {
+            let (_, bytes) = store
+                .read_attachment("s_1", "a_1", offset, length)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(bytes, piece.as_bytes(), "{offset} {length}");
+            // What a store that only reads whole files answers.
+            let whole = b"0123456789".to_vec();
+            assert_eq!(super::super::piece_of(whole, offset, length), bytes);
+        }
+        let unknown = store.read_attachment("s_1", "a_2", 0, 4).await.unwrap();
+        assert!(unknown.is_none());
     }
 
     fn attachment(session_id: &str, id: &str, name: &str, bytes: &[u8]) -> AttachmentMeta {

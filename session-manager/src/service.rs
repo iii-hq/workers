@@ -38,7 +38,9 @@ use crate::functions::delete_attachment::{DeleteAttachmentRequest, DeleteAttachm
 use crate::functions::ensure::{EnsureRequest, EnsureResponse};
 use crate::functions::fork::{ForkRequest, ForkResponse};
 use crate::functions::get::{GetRequest, GetResponse};
-use crate::functions::get_attachment::{GetAttachmentRequest, GetAttachmentResponse};
+use crate::functions::get_attachment::{
+    GetAttachmentRequest, GetAttachmentResponse, MAX_LENGTH, MAX_WHOLE_BYTES,
+};
 use crate::functions::get_message::{GetMessageRequest, GetMessageResponse};
 use crate::functions::list::{ListOrder, ListRequest, ListResponse, ListTotals, ListedSession};
 use crate::functions::list_attachments::{ListAttachmentsRequest, ListAttachmentsResponse};
@@ -59,6 +61,7 @@ use crate::functions::set_meta::{SetMetaRequest, SetMetaResponse};
 use crate::functions::set_status::{SetStatusRequest, SetStatusResponse};
 use crate::functions::sizes::{SizesRequest, SizesResponse};
 use crate::functions::update_message::{UpdateMessageRequest, UpdateMessageResponse};
+use crate::names;
 use crate::pagination::{self, BlockKind};
 use crate::search::{self as text_search, SearchDoc, SearchDocBuilder, Tier};
 use crate::store::{EntrySummary, SessionStore};
@@ -67,6 +70,10 @@ use crate::types::{
     SessionEntry, SessionKind, SessionMeta, SessionSize, SessionStatus, metadata_matches,
     validate_harness_id,
 };
+
+mod uploads;
+
+pub use uploads::{UPLOAD_CHUNK_BYTES, UPLOAD_IDLE_MS};
 
 /// Id generation, injected for deterministic tests.
 pub trait IdGen: Send + Sync {
@@ -77,9 +84,13 @@ pub trait IdGen: Send + Sync {
     fn attachment_id(&self) -> String {
         format!("a_{}", Uuid::new_v4().simple())
     }
+    /// Upload ids (`u_<uuid>`), defaulted like the attachment ids.
+    fn upload_id(&self) -> String {
+        format!("u_{}", Uuid::new_v4().simple())
+    }
 }
 
-/// Production ids: `s_<uuid>` / `e_<uuid>` / `a_<uuid>`.
+/// Production ids: `s_<uuid>` / `e_<uuid>` / `a_<uuid>` / `u_<uuid>`.
 pub struct UuidIds;
 
 impl IdGen for UuidIds {
@@ -231,6 +242,14 @@ impl Drop for SearchDocInvalidation<'_> {
 
 type ServiceResult<T> = Result<(T, Vec<EmittableEvent>), SessionError>;
 
+/// `mime` trimmed; the type of unknown bytes when empty.
+fn attachment_mime(mime: &str) -> String {
+    match mime.trim() {
+        "" => "application/octet-stream".to_string(),
+        mime => mime.to_string(),
+    }
+}
+
 /// Wrap a config value in a fresh, standalone [`ConfigCell`] (not shared with
 /// the configuration-change handler). Used by the non-production constructors.
 fn new_config_cell(cfg: &WorkerConfig) -> ConfigCell {
@@ -249,6 +268,9 @@ pub struct SessionService {
     /// lifetime (tens of bytes per touched session) — never removed, so
     /// two waiters can never end up serialized on different locks.
     locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Held while an upload is counted and opened. Taken after the
+    /// session's lock, never before.
+    upload_starts: tokio::sync::Mutex<()>,
     /// `session::search`'s per-session text, keyed by session id and
     /// stamped with the `(updated_at, message_count)` it was built from: a
     /// search re-reads only the sessions that changed since the last one.
@@ -294,6 +316,7 @@ impl SessionService {
             clock,
             config,
             locks: Mutex::new(HashMap::new()),
+            upload_starts: tokio::sync::Mutex::new(()),
             search_docs: Mutex::new(SearchCache::default()),
             search_generations: Mutex::new(HashMap::new()),
         }
@@ -1102,7 +1125,8 @@ impl SessionService {
             }
             let Some(meta) = stored.iter().find(|m| m.attachment_id == id) else {
                 return Err(SessionError::InvalidRequest(format!(
-                    "unknown attachment {id}; upload it with session::put-attachment first"
+                    "unknown attachment {id}; upload it with session::put-attachment or \
+                     session::upload-start first"
                 )));
             };
             out.push(meta.clone());
@@ -1992,19 +2016,14 @@ impl SessionService {
         &self,
         req: PutAttachmentRequest,
     ) -> Result<PutAttachmentResponse, SessionError> {
-        let name = req.name.trim();
-        if name.is_empty() {
-            return Err(SessionError::InvalidRequest(
-                "attachment name must not be empty".into(),
-            ));
-        }
         let bytes = BASE64.decode(&req.data).map_err(|e| {
             SessionError::InvalidRequest(format!("attachment data is not valid base64: {e}"))
         })?;
         let max_bytes = self.config.read().await.max_attachment_bytes;
         if bytes.len() as u64 > max_bytes {
             return Err(SessionError::AttachmentTooLarge(format!(
-                "attachment {name} is {} bytes; the limit is {max_bytes} bytes",
+                "attachment {} is {} bytes; the limit is {max_bytes} bytes",
+                req.name.trim(),
                 bytes.len()
             )));
         }
@@ -2012,16 +2031,11 @@ impl SessionService {
         let _guard = self.lock_session(&req.session_id).await;
         self.meta_or_not_found(&req.session_id).await?;
 
-        let mime = req.mime.trim();
         let meta = AttachmentMeta {
             attachment_id: self.ids.attachment_id(),
             session_id: req.session_id.clone(),
-            name: name.to_string(),
-            mime: if mime.is_empty() {
-                "application/octet-stream".to_string()
-            } else {
-                mime.to_string()
-            },
+            name: self.free_name(&req.session_id, &req.name).await?,
+            mime: attachment_mime(&req.mime),
             size: bytes.len() as u64,
             sha256: format!("{:x}", Sha256::digest(&bytes)),
             created_at: self.clock.now_ms(),
@@ -2033,30 +2047,86 @@ impl SessionService {
         })
     }
 
+    /// `name`, or its first numbered form that no attachment and no open
+    /// upload of the session has. The caller holds the session's lock.
+    async fn free_name(&self, session_id: &str, name: &str) -> Result<String, SessionError> {
+        if name.trim().is_empty() {
+            return Err(SessionError::InvalidRequest(
+                "attachment name must not be empty".into(),
+            ));
+        }
+        // The uploads first: one finished in between is then in both lists.
+        let uploads = self.store.list_uploads(Some(session_id)).await?;
+        let attachments = self.store.list_attachments(session_id).await?;
+        let open = uploads.iter().filter(|upload| !upload.finished);
+        Ok(names::unique_name(
+            name,
+            open.map(|upload| upload.name.as_str())
+                .chain(attachments.iter().map(|meta| meta.name.as_str())),
+        ))
+    }
+
     /// `None` when the session or attachment is unknown (mirrors
-    /// `get_message`). A metadata-only read never loads the bytes.
+    /// `get_message`). A metadata-only read never loads the bytes, and a
+    /// ranged one loads only its piece.
     pub async fn get_attachment(
         &self,
         req: GetAttachmentRequest,
     ) -> Result<Option<GetAttachmentResponse>, SessionError> {
-        if !req.include_data.unwrap_or(true) {
-            let metas = self.store.list_attachments(&req.session_id).await?;
-            return Ok(metas
-                .into_iter()
-                .find(|m| m.attachment_id == req.attachment_id)
-                .map(|attachment| GetAttachmentResponse {
-                    attachment,
-                    data: None,
-                }));
-        }
-        Ok(self
-            .store
-            .get_attachment(&req.session_id, &req.attachment_id)
-            .await?
-            .map(|(attachment, bytes)| GetAttachmentResponse {
+        let include_data = req.include_data.unwrap_or(true);
+        if include_data && (req.offset.is_some() || req.length.is_some()) {
+            let offset = req.offset.unwrap_or(0);
+            let length = req.length.unwrap_or(MAX_LENGTH);
+            if length > MAX_LENGTH {
+                return Err(SessionError::InvalidRequest(format!(
+                    "length is {length}; one read answers at most {MAX_LENGTH} bytes"
+                )));
+            }
+            let piece = self
+                .store
+                .read_attachment(&req.session_id, &req.attachment_id, offset, length)
+                .await?;
+            // A file is read as many of these in a row: what the ones before
+            // took goes back.
+            crate::memory::release_free_memory();
+            return Ok(piece.map(|(attachment, bytes)| GetAttachmentResponse {
                 attachment,
                 data: Some(BASE64.encode(bytes)),
-            }))
+                offset: Some(offset),
+            }));
+        }
+
+        let metas = self.store.list_attachments(&req.session_id).await?;
+        let Some(attachment) = metas
+            .into_iter()
+            .find(|m| m.attachment_id == req.attachment_id)
+        else {
+            return Ok(None);
+        };
+        if !include_data {
+            return Ok(Some(GetAttachmentResponse {
+                attachment,
+                data: None,
+                offset: None,
+            }));
+        }
+        if attachment.size > MAX_WHOLE_BYTES {
+            return Err(SessionError::AttachmentTooLarge(format!(
+                "attachment {} is {} bytes, more than one message carries whole \
+                 ({MAX_WHOLE_BYTES}); read it in pieces with offset and length (at most \
+                 {MAX_LENGTH} bytes each)",
+                attachment.attachment_id, attachment.size
+            )));
+        }
+        let found = self
+            .store
+            .get_attachment(&req.session_id, &req.attachment_id)
+            .await?;
+        Ok(found.map(|(attachment, bytes)| GetAttachmentResponse {
+            attachment,
+            data: Some(BASE64.encode(bytes)),
+            offset: None,
+        }))
     }
 
     /// Remove one attachment nothing in the transcript points at. A `file`
@@ -2168,16 +2238,19 @@ impl SessionService {
             .find(|m| m.attachment_id == attachment_id))
     }
 
-    /// One attachment's metadata and bytes by id alone; `None` when unknown.
-    pub async fn find_attachment(
+    /// The bytes `[offset, offset + length)` of an attachment
+    /// [`Self::find_attachment_meta`] found; `None` when it is gone since.
+    pub async fn attachment_bytes(
         &self,
-        attachment_id: &str,
-        session_hint: Option<&str>,
-    ) -> Result<Option<(AttachmentMeta, Vec<u8>)>, SessionError> {
-        let Some(owner) = self.attachment_owner(attachment_id, session_hint).await? else {
-            return Ok(None);
-        };
-        Ok(self.store.get_attachment(&owner, attachment_id).await?)
+        meta: &AttachmentMeta,
+        offset: u64,
+        length: u64,
+    ) -> Result<Option<Vec<u8>>, SessionError> {
+        let found = self
+            .store
+            .read_attachment(&meta.session_id, &meta.attachment_id, offset, length)
+            .await?;
+        Ok(found.map(|(_, bytes)| bytes))
     }
 
     /// A session's attachments, newest first; empty for an unknown session
@@ -2259,23 +2332,17 @@ impl SessionService {
         // session — a fork that dropped them would render dead chips. Only
         // referenced attachments travel; unreferenced uploads stay behind.
         for attachment_id in attachment_ids {
-            let Some((meta, bytes)) = self
+            let copied = self
                 .store
-                .get_attachment(&req.session_id, &attachment_id)
-                .await?
-            else {
+                .copy_attachment(&req.session_id, &attachment_id, &new_session_id)
+                .await?;
+            if !copied {
                 tracing::warn!(
                     session_id = %req.session_id,
                     attachment_id = %attachment_id,
                     "fork: message references an attachment the store does not have; skipping"
                 );
-                continue;
-            };
-            let copy = AttachmentMeta {
-                session_id: new_session_id.clone(),
-                ..meta
-            };
-            self.store.put_attachment(&copy, &bytes).await?;
+            }
         }
 
         let new_leaf = id_map
