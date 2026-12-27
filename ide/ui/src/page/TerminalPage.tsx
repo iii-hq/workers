@@ -12,6 +12,7 @@ import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { workspaceValidate } from './coder'
 import { paneStateKey } from './pane-scope'
 import { TerminalWorkspace } from './TerminalWorkspace'
+import { TERMINAL_KEYS } from './terminal-keys'
 import {
   loadTerminalLayout,
   reduceTerminalWorkspace,
@@ -21,12 +22,6 @@ import {
 import type { TerminalOutputRouter } from './terminal-output-router'
 import type { TerminalConnectionCoordinator } from './terminal-session-state'
 import { useChatTerminals } from './use-chat-terminals'
-
-/** ⌘J like VS Code and the IDE page's own terminal; ⌃J is a browser's elsewhere. */
-export const TERMINAL_SHORTCUT = {
-  mac: ['Mod+J', 'Ctrl+`'],
-  other: ['Ctrl+`'],
-} as const
 
 /** Below this, side-by-side splits stack, as on a narrow IDE page. */
 const STACK_BELOW_PX = 520
@@ -159,7 +154,7 @@ function Terminals({
           title: 'Hide the terminal',
           detail: 'Its programs keep running',
           keywords: ['close', 'toggle'],
-          shortcut: TERMINAL_SHORTCUT,
+          shortcut: TERMINAL_KEYS.toggle,
           firesWhileTyping: true,
           run: () => closeRef.current?.(),
         },

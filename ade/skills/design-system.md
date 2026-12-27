@@ -423,6 +423,7 @@ with its own values as fallbacks. Section titles sit one weight step above row l
 | `CodeHighlight` / `JsonHighlight` | Static highlighted block, `wrap` | Read-only snippets |
 | `TerminalCommandLine` | Prompt + `command`, optional `copy`, `chips` | Keep it in `--font-code` |
 | `TerminalStream` / `AnsiText` | Streamed `text`, `tone` out/err, `ansi`, `clampLines` | Clamp long output |
+| `SharedTerminal` | A PTY's terminal: `ref` handle (`write`, `onData`, `focus`, `reset`), `onResize`, `pageShortcuts` | Read it from `components`; an older console has none |
 
 ### Activity and identity
 

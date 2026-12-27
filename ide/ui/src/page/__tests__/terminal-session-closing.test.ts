@@ -25,6 +25,8 @@ vi.mock('react', () => ({
   useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) => snapshot(),
 }))
 
+vi.mock('@iii-dev/console-ui', () => ({ components: {} }))
+
 import {
   loadRecoverableTerminalLeases,
   loadTerminalLeases,

@@ -29,7 +29,8 @@ import { ShellExplorerPage } from './src/page'
 import { createBranchPicker } from './src/page/BranchPicker'
 import { registerShellPalette } from './src/page/palette'
 import { ShellTurnSummary } from './src/page/ShellTurnSummary'
-import { TERMINAL_SHORTCUT, TerminalPage } from './src/page/TerminalPage'
+import { TerminalPage } from './src/page/TerminalPage'
+import { TERMINAL_KEYS } from './src/page/terminal-keys'
 import { createTerminalOutputRouter } from './src/page/terminal-output-router'
 
 export default function setup(host: Host) {
@@ -54,7 +55,7 @@ export default function setup(host: Host) {
     id: 'ide-terminal',
     belongsTo: 'chat',
     title: 'Terminal',
-    chatButton: { icon: <SquareTerminal />, shortcut: TERMINAL_SHORTCUT },
+    chatButton: { icon: <SquareTerminal />, shortcut: TERMINAL_KEYS.toggle },
     render: (props: PageRenderProps) => <TerminalPage host={host} router={terminalRouter} {...props} />,
   })
 

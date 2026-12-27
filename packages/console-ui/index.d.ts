@@ -2046,6 +2046,47 @@ export interface TabsContentProps extends React.HTMLAttributes<HTMLDivElement> {
 }
 export declare const TabsContent: React.ComponentType<TabsContentProps>
 
+export interface SharedTerminalHandle {
+  /** Output for the screen. Kept until a backend has loaded. */
+  write(data: Uint8Array | string): void
+  /** The PTY grid the terminal draws, never more than fits. */
+  resize(cols: number, rows: number): void
+  focus(): void
+  /** Clears the screen and scrollback, for a replay that starts over. */
+  reset(): void
+  scrollToBottom(): void
+  /** Whether the viewport sits at the newest output (true before a backend). */
+  isAtBottom(): boolean
+  /** Ends the terminal for good; unmounting does the same. */
+  dispose(): void
+  /** Bytes for the PTY (typed input and the terminal's own query answers);
+      returns the unsubscribe function. */
+  onData(listener: (data: Uint8Array) => void): () => void
+  /** The viewport may have moved: the user scrolled, or `scrollToBottom` ran.
+      Returns the unsubscribe function. */
+  onScroll(listener: () => void): () => void
+}
+export interface SharedTerminalProps {
+  ref?: React.Ref<SharedTerminalHandle>
+  /** The grid that fits, once it has settled. */
+  onResize?: (cols: number, rows: number) => void
+  /** The engine did not start; the terminal falls back to xterm on its own, so
+      this is a note, not a reason to hide it. */
+  onError?: (error: unknown) => void
+  /** The page's own shortcuts that work from inside the terminal, such as the
+      one that hides it. The terminal leaves these keys to the page; every
+      other key goes to the program. */
+  pageShortcuts?: readonly PageShortcut[]
+  fontSize?: number
+  className?: string
+}
+/** The console's full terminal on the Ghostty engine, with an xterm fallback:
+    a real PTY terminal driven through its ref handle. Where neither can start
+    it throws while rendering, for an error boundary. It carries the engine, so
+    it is published lazily — reach it through `components.SharedTerminal`
+    (undefined on an older console) rather than a static named import. */
+export declare const SharedTerminal: React.ComponentType<SharedTerminalProps>
+
 export interface TerminalCommandLineProps {
   /** The command, verbatim — also the hover title and the copy payload. */
   command: string

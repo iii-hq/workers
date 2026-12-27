@@ -5,6 +5,9 @@ vi.mock('@iii-workers/terminal-font', () => ({
   useTerminalFontSize: () => [13, () => undefined],
 }))
 
+// This console publishes no shared terminal, so the pane keeps its own xterm.
+vi.mock('@iii-dev/console-ui', () => ({ components: {} }))
+
 // The ide/xterm.js module asset, as far as the mount effect uses it.
 const built: Array<{ focused: boolean }> = []
 const disposable = () => ({ dispose: () => undefined })

@@ -240,7 +240,7 @@ chrome, `List`/`ListItem`, cards, `Panel`, `Chip`/`Badge`, `IconButton`, the
 empty states, `Eyebrow`, `SearchField`, `Toolbar`/`StatusBar`,
 `MetaRow`/`ActionLine`, `Kbd`/`KeyCombo`, `LiveRegion`, Markdown/JSON/code
 renderers, the terminal atoms (`AnsiText`, `TerminalStream`,
-`TerminalCommandLine`), `CodeEditor`, `FileDiff`, `ImageViewer`,
+`TerminalCommandLine`), the full terminal (`SharedTerminal`), `CodeEditor`, `FileDiff`, `ImageViewer`,
 `ModelPicker`, `DirectoryPicker`, and the settings primitives
 (`SettingsSection`/`SettingsList`/`SettingsRow`/`SettingsField`,
 `RawValueInput`, `SettingsDeck`). `<Tooltip label="…">` is the one-line
