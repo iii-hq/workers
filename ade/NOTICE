@@ -34,6 +34,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+web/src/lib/markdown-notes.ts is adapted from T3 Code too (commit
+12069eefd707f78eafc27812027c994eea0613cf,
+packages/shared/src/markdownGithubAlerts.ts), Copyright (c) 2026 T3 Tools Inc.,
+under the same MIT License.
+
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at
 https://cdn.agentclientprotocol.com/registry/v1/latest on 23 December 2026),
