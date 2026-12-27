@@ -1,7 +1,9 @@
 import { RequestError } from '@agentclientprotocol/sdk'
 
+/** ACP's code for "sign in first". */
+export const SIGN_IN = -32000
 /** ACP's codes, with a whole sentence as the message: the worker shows it as it is. */
-export const signInNeeded = (sentence: string) => new RequestError(-32000, sentence)
+export const signInNeeded = (sentence: string) => new RequestError(SIGN_IN, sentence)
 export const refused = (sentence: string) => new RequestError(-32602, sentence)
 export const failed = (sentence: string) => new RequestError(-32603, sentence)
 const notFound = (sentence: string) => new RequestError(-32002, sentence)

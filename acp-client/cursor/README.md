@@ -22,7 +22,7 @@ It never reads a key from anywhere else, and takes the key out of each line it p
 
 **Models and options.** Cursor's own list for the account, asked once in a process, as ACP's `configOptions`: the model, then each parameter of that model under Cursor's id and name. The effort has the category `thought_level`, fast is `speed` with `off` and `on`, any other is `model_config`. Every parameter goes with every message. Fast is off until it is picked; the others start at Cursor's usual choice for the model, else at the first value. A chat starts on `auto` where the account has it, else on `auto-smart`, else on the first model. Nothing is kept for a resume: the options come back at their start values.
 
-A new chat waits up to 4 s for the list. A later one comes as `config_option_update`. When Cursor can't tell the list, there are no `configOptions` and the chat runs on `auto`.
+A new chat waits up to 4 s for the list. A later one comes as `config_option_update`. When Cursor can't tell the list, there are no `configOptions` and the chat runs on `auto`. When it refuses the key, `session/new` and `session/resume` answer `-32000`.
 
 **A probe** lists the models and options like any other session, but loads none of Cursor's settings, so no hook and no MCP server of the person starts. It is kept in a temporary folder that goes with the process, and refuses `session/prompt` and `session/resume`.
 

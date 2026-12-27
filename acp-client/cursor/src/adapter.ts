@@ -16,7 +16,7 @@ import type {
   SetSessionConfigOptionRequest,
   SetSessionConfigOptionResponse,
 } from '@agentclientprotocol/sdk'
-import { fromCursor, refused, signInNeeded, unknownSession } from './errors.ts'
+import { fromCursor, refused, SIGN_IN, signInNeeded, unknownSession } from './errors.ts'
 import { findLibrary, loadLibrary, SDK_VERSION, stateFolder } from './library.ts'
 import { messageOf } from './message.ts'
 import { type Model, readModels, Selection } from './models.ts'
@@ -59,7 +59,7 @@ export class Adapter {
   private key: string | undefined
   private readonly sessions = new Map<string, Session>()
   private readonly stores = new Map<string, Store>()
-  /** The account's models, asked once; none when Cursor doesn't say. */
+  /** The account's models, asked once; none when Cursor doesn't say, an error when it refuses the key. */
   private models: Promise<Model[]> | undefined
   /** Where probes are kept, until the process ends. */
   private probes: string | undefined
@@ -118,7 +118,8 @@ export class Adapter {
 
   /** Tells a session its options once a slow list is there, after the answer that opened it. */
   private async tellLate(list: Promise<Model[]>, session: Session): Promise<void> {
-    const models = await list
+    // Refused this late: the first message says so.
+    const models = await list.catch(() => [])
     await setImmediate()
     const sessionId = session.agent.agentId
     if (!models.length || this.sessions.get(sessionId) !== session) return
@@ -222,12 +223,17 @@ function optionsOf(
   }
 }
 
-/** The account's models; an empty list when Cursor can't tell, and the chat runs on what Cursor picks. */
+/**
+ * The account's models; an empty list when Cursor can't tell, and the chat runs
+ * on what Cursor picks. A key Cursor refuses is told: no message would run either.
+ */
 async function listModels(cursor: Sdk['Cursor'], apiKey: string): Promise<Model[]> {
   try {
     return readModels(await cursor.models.list({ apiKey }))
   } catch (error) {
-    console.error('models:', fromCursor(error).message)
+    const told = fromCursor(error)
+    if (told.code === SIGN_IN) throw told
+    console.error('models:', told.message)
     return []
   }
 }

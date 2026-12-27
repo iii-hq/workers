@@ -198,6 +198,33 @@ test.each([
   expect(running.updates()).toEqual([])
 })
 
+test.each([
+  ['by its class', "new errors.AuthenticationError('Invalid API key')"],
+  ['by its status', "new errors.NetworkError('Invalid API key', { status: 401 })"],
+])('a key Cursor refuses for the list asks for a sign-in, new or resumed: %s', async (_, refusal) => {
+  const place = new Place(`export const models = ({ errors }) => { throw ${refusal} }`)
+  const running = place.start()
+  await running.signIn()
+  const error = { code: -32000, message: 'Invalid API key' }
+  expect((await running.open()).error).toEqual(error)
+  expect((await running.resume('agent-1')).error).toEqual(error)
+  expect((await running.open({ _meta: { iii: { probe: true } } })).error).toEqual(error)
+  expect(place.calls().map(({ call }) => call)).toEqual(['models'])
+})
+
+test('a key refused after the wait leaves the chat open', async () => {
+  const place = new Place(`
+    export const models = ({ errors }) => new Promise((_, no) =>
+      setTimeout(() => { console.log('refused'); no(new errors.AuthenticationError('Invalid API key')) }, 4300))
+    export const turn = () => {}`)
+  const running = place.start()
+  await running.signIn()
+  expect((await running.open()).result).toEqual({ sessionId: 'agent-1' })
+  await running.until(() => running.stderr.includes('refused'))
+  expect((await running.prompt('agent-1')).result).toEqual({ stopReason: 'end_turn' })
+  expect(running.updates()).toEqual([])
+}, 10_000)
+
 test('a slow list holds a new chat up for 4 s, and is told once it is there', async () => {
   const place = new Place(`
     export const models = () => new Promise((done) => setTimeout(done, 4600, ${JSON.stringify(LIST)}))
