@@ -306,6 +306,12 @@ const SOURCE_HARNESS: Partial<Record<ConversationSource, string>> = {
   codex: 'acp-codex',
 }
 
+/** An agent's name by the id its harness has here, which may be the source's own. */
+export const agentNames: Record<string, string | undefined> = {
+  ...conversationSources,
+  'acp-codex': conversationSources.codex,
+}
+
 /** The harness that can continue a source's sessions, when it is ready and its worker has adopt. */
 export function continueHarness(
   source: ConversationSource,
