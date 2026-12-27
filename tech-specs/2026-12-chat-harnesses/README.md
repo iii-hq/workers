@@ -1359,7 +1359,10 @@ Plainly, since a client may tell the person that a conversation is held:
   a Claude Code before 2.1.295 whose gate cannot start, which goes on by its own rules.
 - **MCP servers** of Claude Code and Codex, and any other ACP agent.
 - **A function that runs others which its payload does not name** (H70 reads the ones
-  that do): `code-runner::*` and `sandbox-code-runner::*` (a program with an SDK),
+  that do): `code-runner::*` (a program with an SDK; its bridge refuses it
+  `harness::limits::*`, `approval::let-through` and the answer to a card, as it does
+  `voice::talk::*` and `home::chat::*`, but not what another worker calls for it later),
+  `sandbox-code-runner::*` (a program on a connection of its own, which nothing stands before),
   `tmux::*` (keys typed into a shell), `workflow::start` (agents of its own),
   `cron::schedules::run` and `::resume` (a saved target), `queue::publish`,
   `iii::durable::publish` and the redrives (whoever listens),
@@ -1370,8 +1373,9 @@ Plainly, since a client may tell the person that a conversation is held:
   likes. A third party's worker that calls what it is told is one of these too.
 - **What a bridge calls** on another engine always asks: this policy speaks of this
   engine's functions.
-- **Those who are not agents**: another worker or an operator can call
-  `harness::function::resolve`, and the terminal can open a conversation's Claude
+- **Those who are not agents**: another worker or an operator can answer a card
+  (`harness::ask::answer`, as the apps do), though not run the call past it with
+  `harness::function::resolve`; and the terminal can open a conversation's Claude
   Code session after it was deleted here. What the person types in that terminal is
   the person's.
 - A process outside Codex's sandbox that the person allowed and Codex later types
