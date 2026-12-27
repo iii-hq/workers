@@ -532,7 +532,7 @@ everything and production stays yours. The page and the hand-off say so
 ## Your account on a team's server
 
 A team can keep its board or its chat on one iii that runs on a computer of iii cloud. With the
-[`identity`](../identity) worker there and here, and this worker on both, nobody needs an invite: each member
+[`identity`](https://github.com/iii-hq/workers/tree/main/identity) worker there and here, and this worker on both, nobody needs an invite: each member
 is known by their iii cloud account.
 
 1. On the computer, set `provider: iii-cloud` in the settings of `identity`, and
