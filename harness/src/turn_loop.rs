@@ -21,7 +21,7 @@ use crate::error::HarnessError;
 use crate::ids;
 use crate::policy::{self, CallKind, CompiledPolicy};
 pub use crate::queue::TURN_QUEUE;
-use crate::subagent::day_count::{self, Spawned};
+use crate::subagent::day_count::{self, Admitted};
 use crate::types::content::ContentBlock;
 use crate::types::event::ErrorKind;
 use crate::types::message::{AgentMessage, AssistantMessage, ErrorDetails, empty_assistant};
@@ -3148,28 +3148,31 @@ async fn finish_step(
                 // Not held: no person approved it (a sub-agent in another
                 // harness needs that where approval-gate runs,
                 // `delegation::admit`).
-                let (mut data, child) =
-                    match Box::pin(day_count::spawn(deps, &record, &call.id, &eff_args, false))
-                        .await
-                    {
-                        Ok(Spawned::Child(child)) => {
-                            (crate::subagent::spawned_result(&child), Some(child))
-                        }
-                        // Past `max_children_per_day`: held like a hook's hold.
-                        Ok(Spawned::Held(holder)) => {
-                            let info = call::PendingInfo {
-                                held_by: Some(holder.into()),
-                                held_arguments: Some(eff_args),
-                                reconciled: reconciled.as_ref().map(|r| r.changes.clone()),
-                                ..Default::default()
-                            };
-                            checkpoint_pending(&mut record, &call.id, call, &info);
-                            crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
-                                .await?;
-                            continue;
-                        }
-                        Err(data) => (data, None),
-                    };
+                let admitted =
+                    Box::pin(day_count::admit(deps, &record, &call.id, &eff_args, false)).await;
+                let started = match admitted {
+                    Ok(Admitted::Goes(goes)) => {
+                        Box::pin(day_count::start(deps, &record, &call.id, &eff_args, goes)).await
+                    }
+                    // Past `max_children_per_day`: held like a hook's hold.
+                    Ok(Admitted::Held(held)) => {
+                        let info = call::PendingInfo {
+                            held_by: Some(held.by.into()),
+                            held_arguments: Some(eff_args),
+                            reconciled: reconciled.as_ref().map(|r| r.changes.clone()),
+                            ..Default::default()
+                        };
+                        checkpoint_pending(&mut record, &call.id, call, &info);
+                        crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                        Box::pin(day_count::ask(deps, held)).await;
+                        continue;
+                    }
+                    Err(data) => Err(data),
+                };
+                let (mut data, child) = match started {
+                    Ok(child) => (crate::subagent::spawned_result(&child), Some(child)),
+                    Err(data) => (data, None),
+                };
                 let mut spawn_annotations = pre_ann;
                 crate::reconcile::settle_result(
                     deps,

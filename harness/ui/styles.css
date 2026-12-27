@@ -1042,6 +1042,15 @@
   line-height: 1.5;
   color: var(--color-ink-faint);
 }
+/* The task of a sub-agent that has not started. */
+[data-iii-ui="harness"] .harness-ui-ask-task {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 /* The "Choose one." line with the Skip toggle at its end. */
 [data-iii-ui="harness"] .harness-ui-ask-row {
   display: flex;

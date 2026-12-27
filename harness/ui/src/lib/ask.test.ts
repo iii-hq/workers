@@ -17,11 +17,13 @@ import {
   sendLanded,
   settlementsOf,
   SKIPPED_ANSWER,
+  spawnTask,
   splitQuestion,
   detailLines,
   type TurnPosition,
   turnPositionOf,
   watchAskSession,
+  watchHeldSpawn,
 } from './ask'
 
 /**
@@ -746,8 +748,8 @@ describe('durable asks', () => {
   // Prevents: a spawn held at the day's limit with no card in its chat, or
   // with another call's.
   it('finds the card a held spawn waits on by its call', async () => {
-    const held = (callId: string, deliverTo = 'harness::spawn') => ({
-      session_id: 's1',
+    const held = (callId: string, deliverTo = 'harness::spawn', sessionId = 's1') => ({
+      session_id: sessionId,
       question_id: `sp_t1_${callId}`,
       turn_id: 't1',
       deliver_to: deliverTo,
@@ -765,12 +767,44 @@ describe('durable asks', () => {
     const call = vi
       .fn()
       .mockResolvedValueOnce({ entries: [held('c1'), held('c2', 'claude-code')], cursor: 'next' })
-      .mockResolvedValueOnce({ entries: [held('c2')] })
-    const view = await readHeldSpawn({ call }, 'c2')
+      .mockResolvedValueOnce({ entries: [held('c2', undefined, 'another chat'), held('c2')] })
+    const view = await readHeldSpawn({ call }, { callId: 'c2', sessionId: 's1' })
     expect(view).toMatchObject({ questionId: 'sp_t1_c2', sessionId: 's1', turnId: 't1' })
     expect(view?.questions[0]).toMatchObject({ freeText: false, options: [{ label: 'Only this one' }, {}] })
     expect(mayDismiss(view!)).toBe(false)
-    expect(await readHeldSpawn({ call: vi.fn().mockResolvedValue({ entries: [] }) }, 'c2')).toBeNull()
+    expect(await readHeldSpawn({ call: vi.fn().mockResolvedValue({ entries: [] }) }, { callId: 'c2' })).toBeNull()
+  })
+
+  // Prevents: a chat that waits with no card because one look for it failed.
+  it('finds the card on the next look after one that failed, and looks no more', async () => {
+    const card = {
+      session_id: 's1',
+      question_id: 'sp_t1_c1',
+      turn_id: 't1',
+      deliver_to: 'harness::spawn',
+      permission: { tool_use_id: 'c1' },
+      questions: [{ header: 'Sub-agents', question: 'Start more?', options: [{ label: 'Only this one' }] }],
+    }
+    const { iii, fire } = fakeIii()
+    const call = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce({ entries: [card] })
+    const onFound = vi.fn()
+    const watch = watchHeldSpawn({ ...iii, call }, { callId: 'c1', sessionId: 's1' }, 'x', onFound)
+    await vi.waitFor(() => expect(onFound).toHaveBeenLastCalledWith('failed'))
+    watch.read()
+    await vi.waitFor(() => expect(onFound).toHaveBeenLastCalledWith(expect.objectContaining({ questionId: 'sp_t1_c1' })))
+    fire('harness::on-ask', {})
+    expect(call).toHaveBeenCalledTimes(2)
+    watch.stop()
+  })
+
+  it("reads a spawn's task as text", () => {
+    expect(spawnTask({ task: 'Fix the test' })).toBe('Fix the test')
+    const blocks = [{ type: 'text', text: 'Fix' }, { type: 'image' }, { type: 'text', text: 'this' }]
+    expect(spawnTask({ task: { role: 'custom', content: blocks } })).toBe('Fix\nthis')
+    expect(spawnTask({})).toBeNull()
   })
 
   it('hears durable settles in another tab and ignores other sessions', () => {

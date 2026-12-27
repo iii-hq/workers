@@ -214,8 +214,8 @@ pub async fn answer(deps: &Deps, entry: &Entry) -> Option<Answer> {
 pub fn settle(deps: &Deps, entry: &Entry, answer: Answer) {
     let refusal = "The person said no to this. Do not try it another way; go on without it, or \
                    say what you would need.";
-    let refusal =
-        (!matches!(answer.kind.as_str(), "allow_once" | "allow_always")).then_some(refusal);
+    let refusal = (!matches!(answer.kind.as_str(), "allow_once" | "allow_always"))
+        .then_some((crate::deferred::DENIED, refusal));
     let (session_id, turn_id) = (&entry.session_id, &entry.turn_id);
     crate::deferred::decide(deps, session_id, turn_id, &answer.call_id, refusal, true);
 }

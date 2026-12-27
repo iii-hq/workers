@@ -5,10 +5,10 @@
 //! has no count of its own. A place is taken before the chat is made, in one
 //! compare-and-set, and given back when the start fails.
 //!
-//! At the limit the call is held ([`Spawned::Held`]) and the person gets one
-//! card ([`open_card`]), in the chat whose agent asked. Whatever else the tree
-//! wants to start meanwhile waits behind it, without a card, and follows its
-//! answer. The yes makes room for starts and nothing else: the guards and
+//! At the limit the call is held ([`Admitted::Held`]) and the person gets one
+//! card ([`ask`]), in the chat whose agent asked. Whatever else the tree wants
+//! to start meanwhile waits behind it, without a card, and follows its answer.
+//! The yes makes room for starts and nothing else: the guards and
 //! approval-gate judge each spawn as before, and before this.
 
 use std::collections::BTreeSet;
@@ -49,11 +49,35 @@ const NO: &str = "Don't start it";
 const REFUSED: &str = "The person said no to starting more sub-agents in this chat. Work with the \
     sub-agents you have, and do not try to start another one unless the person asks for it.";
 
-/// What became of a spawn from a turn.
-pub enum Spawned {
-    Child(ChildIds),
-    /// It waits for the person; the holder to keep on its checkpoint.
-    Held(&'static str),
+/// What the day's count says to a spawn from a turn.
+pub enum Admitted {
+    /// For [`start`].
+    Goes(Goes),
+    /// It waits for the person: once its hold is stored, [`ask`].
+    Held(Held),
+}
+
+/// A spawn that may start.
+pub struct Goes {
+    /// It has a place, given back when it does not start.
+    counted: Option<Call>,
+    released_by_gate: bool,
+}
+
+/// A spawn that waits.
+pub struct Held {
+    /// The holder to keep on its checkpoint.
+    pub by: &'static str,
+    /// `None` behind another call's card.
+    card: Option<Card>,
+}
+
+/// What a card says besides the call it is about.
+struct Card {
+    call: Call,
+    /// [`Count::told`].
+    told: Option<usize>,
+    limit: usize,
 }
 
 /// Whether a held call waits here.
@@ -104,6 +128,15 @@ struct Start {
     call: String,
 }
 
+impl Start {
+    fn of(call: &Call, now: i64) -> Self {
+        Self {
+            at_ms: now,
+            call: call.key(),
+        }
+    }
+}
+
 /// What a tree started in the last 24 hours, and what waits to start.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Count {
@@ -120,6 +153,10 @@ struct Count {
     /// Behind that card, in order. Empty while nobody is asked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     waiting: Vec<Call>,
+    /// The person said no to these. Kept for 24 hours: a harness that dies
+    /// before a call has its refusal finds it here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    refused: Vec<Start>,
     /// The row could not be read then, so what came before is unknown: every
     /// start asks until the person says yes to more, or 24 hours went by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -133,11 +170,14 @@ enum Place {
     Asks,
     /// Another call's card is open.
     Waits,
+    /// The person said no to it.
+    Refused,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Said {
-    More,
+    /// Up to so many, as the card said.
+    More(usize),
     OnlyThis,
     No,
 }
@@ -171,6 +211,7 @@ impl Count {
         let since = now - WINDOW_MS;
         count.started.retain(|start| start.at_ms > since);
         count.before_yes.retain(|start| start.at_ms > since);
+        count.refused.retain(|no| no.at_ms > since);
         count.unknown_since = count.unknown_since.filter(|at| *at > since);
         count
     }
@@ -193,10 +234,7 @@ impl Count {
     }
 
     fn put(&mut self, call: &Call, now: i64) {
-        self.started.push(Start {
-            at_ms: now,
-            call: call.key(),
-        });
+        self.started.push(Start::of(call, now));
     }
 
     /// A place for `call`, or its turn to ask or to wait. The same call again
@@ -204,6 +242,9 @@ impl Count {
     fn take(&mut self, call: &Call, limit: usize, now: i64) -> Place {
         if self.has_place(&call.key()) {
             return Place::Taken;
+        }
+        if self.refused.iter().any(|no| no.call == call.key()) {
+            return Place::Refused;
         }
         match &self.asking {
             Some(asking) if asking.key() == call.key() => return Place::Asks,
@@ -245,8 +286,12 @@ impl Count {
         }
         let was_asked = self.asking.as_ref().is_some_and(|a| a.key() == call.key());
         match said {
-            Said::More => {
-                self.before_yes.append(&mut self.started);
+            Said::More(offered) => {
+                // Room for as many as the card said, or for what the limit
+                // has left when it was raised meanwhile.
+                let stay = limit.saturating_sub(offered);
+                let before = self.started.len().saturating_sub(stay);
+                self.before_yes.extend(self.started.drain(..before));
                 self.unknown_since = None;
                 // Another card is open only beside one asked while the count
                 // could not be read: the yes is for both.
@@ -265,6 +310,8 @@ impl Count {
                 if was_asked {
                     next.end.append(&mut self.waiting);
                 }
+                self.refused
+                    .extend(next.end.iter().map(|call| Start::of(call, now)));
             }
         }
         if was_asked {
@@ -425,38 +472,39 @@ async fn new_chat(
     {
         return None;
     }
-    let AgentMessage::User(task) =
-        crate::functions::send::normalize_message(req.task.clone()).ok()?
-    else {
-        return None;
-    };
+    let mut task = crate::functions::send::normalize_message(req.task.clone()).ok()?;
     let named = req
         .display
         .map(|display| display.name.trim().to_string())
         .filter(|name| !name.is_empty())
-        .or_else(|| named_by_task(&ContentBlock::join_text(&task.content)).map(|d| d.name));
+        .or_else(|| named_by_task(&ContentBlock::join_text(task.content_mut())).map(|d| d.name));
     let name = named.unwrap_or_else(|| "a sub-agent".into());
     Some(name.chars().take(super::DISPLAY_NAME_CHARS).collect())
 }
 
-/// [`spawn_from_turn`] within the day's count: at the limit the call waits
-/// for the person.
-pub async fn spawn(
+/// Whether a spawn may start, or waits for the person at the limit. Nothing is
+/// started or asked yet: the caller stores first what becomes of the call.
+pub async fn admit(
     deps: &Deps,
     parent: &TurnRecord,
     call_id: &str,
     arguments: &Value,
     released_by_gate: bool,
-) -> Result<Spawned, ResultData> {
+) -> Result<Admitted, ResultData> {
+    let goes = |counted| {
+        Ok(Admitted::Goes(Goes {
+            counted,
+            released_by_gate,
+        }))
+    };
+    let refused = || Err(is_error(crate::deferred::DENIED, REFUSED.into()));
     let cfg = deps.cfg().await;
     let name = match limit(&cfg) {
         Some(_) => new_chat(deps, &cfg, parent, arguments, released_by_gate).await,
         None => None,
     };
     let (Some(limit), Some(name)) = (limit(&cfg), name) else {
-        return spawn_from_turn(deps, parent, call_id, arguments, released_by_gate)
-            .await
-            .map(Spawned::Child);
+        return goes(None);
     };
     let call = Call {
         session_id: parent.session_id.clone(),
@@ -476,46 +524,89 @@ pub async fn spawn(
         tracing::warn!(session_id = %call.session_id, %error, "could not count the sub-agents started; the person is asked");
         (Place::Asks, None)
     });
-    let held = Spawned::Held(if released_by_gate {
+    let by = if released_by_gate {
         HOLDER_APPROVED
     } else {
         HOLDER
-    });
+    };
     match place {
-        Place::Taken => {}
-        Place::Waits => return Ok(held),
-        Place::Asks => match open_card(deps, &call, told, limit).await {
-            Ok(card) if card.is_open() => return Ok(held),
+        Place::Taken => goes(Some(call)),
+        Place::Refused => refused(),
+        Place::Waits => Ok(Admitted::Held(Held { by, card: None })),
+        Place::Asks => {
             // Answered already, and a restart came before the count took it in.
-            Ok(card) => {
+            let card = crate::ask_store::find(deps, &call.session_id, &call.question_id()).await;
+            if let Ok(Some(card)) = card
+                && !card.is_open()
+            {
                 let said = said(&card);
                 if let Err(error) = settle(deps, &call, said).await {
                     tracing::warn!(session_id = %call.session_id, %error, "an answer about sub-agents is not in the count");
                 }
-                if said == Said::No {
-                    return Err(is_error("denied_by_person", REFUSED.into()));
-                }
+                return match said {
+                    Said::No => refused(),
+                    Said::More(_) | Said::OnlyThis => goes(Some(call)),
+                };
             }
-            Err(error) => {
-                leave(deps, &call.session_id, &call.turn_id, [call_id]).await;
-                return Err(is_error(
-                    "harness/spawn_not_asked",
-                    format!(
-                        "The person has to allow more sub-agents today, and could not be asked: \
-                         {error}"
-                    ),
-                ));
-            }
-        },
+            let card = Some(Card { call, told, limit });
+            Ok(Admitted::Held(Held { by, card }))
+        }
     }
-    let started = match crate::delegation::stopping(deps, parent) {
+}
+
+/// [`spawn_from_turn`] of a call [`admit`] let go.
+pub async fn start(
+    deps: &Deps,
+    parent: &TurnRecord,
+    call_id: &str,
+    arguments: &Value,
+    goes: Goes,
+) -> Result<ChildIds, ResultData> {
+    let Goes {
+        counted,
+        released_by_gate,
+    } = goes;
+    let stopping = match &counted {
+        Some(_) => crate::delegation::stopping(deps, parent),
+        None => Ok(()),
+    };
+    let started = match stopping {
         Ok(()) => spawn_from_turn(deps, parent, call_id, arguments, released_by_gate).await,
         Err(error) => Err(is_error(error.code(), error.to_string())),
     };
-    if !matches!(&started, Ok(child) if !child.reused) {
+    if let Some(call) = counted
+        && !matches!(&started, Ok(child) if !child.reused)
+    {
         give_back(deps, &call).await;
     }
-    started.map(Spawned::Child)
+    started
+}
+
+/// Ask the person about a call that waits, unless another card is open. Only
+/// once its hold is stored: an answer has to find it.
+pub async fn ask(deps: &Deps, held: Held) {
+    let Some(card) = held.card else {
+        return;
+    };
+    let call = &card.call;
+    match open_card(deps, &card).await {
+        Ok(entry) if entry.is_open() => {}
+        // Answered since: run again, it follows the answer.
+        Ok(_) => decide(deps, call, None),
+        Err(error) => {
+            leave(deps, &call.session_id, &call.turn_id, [&*call.call_id]).await;
+            let message = format!(
+                "The person has to allow more sub-agents today, and could not be asked: {error}"
+            );
+            decide(deps, call, Some(("harness/spawn_not_asked", &message)));
+        }
+    }
+}
+
+/// What becomes of the call could not be stored: it has no place, and holds
+/// up no other. The caller holds the session's lock.
+pub async fn forget(deps: &Deps, record: &TurnRecord, call_id: &str) {
+    leave(deps, &record.session_id, &record.turn_id, [call_id]).await;
 }
 
 async fn give_back(deps: &Deps, call: &Call) {
@@ -533,13 +624,13 @@ fn sub_agents(n: usize) -> String {
     format!("{n} sub-agent{}", if n == 1 { "" } else { "s" })
 }
 
-/// The card of `call` in its chat, or the one it has already.
-async fn open_card(
-    deps: &Deps,
-    call: &Call,
-    told: Option<usize>,
-    limit: usize,
-) -> Result<Entry, HarnessError> {
+/// The card of a call in its chat, or the one it has already.
+async fn open_card(deps: &Deps, card: &Card) -> Result<Entry, HarnessError> {
+    let &Card {
+        ref call,
+        told,
+        limit,
+    } = card;
     let (question, plain) = match told {
         Some(n) => (
             format!(
@@ -586,6 +677,8 @@ async fn open_card(
         "choices": choices.iter().map(|(id, label, kind, _)| {
             json!({ "id": id, "label": label, "kind": kind })
         }).collect::<Vec<_>>(),
+        // What "more" allows, whatever the limit is once it is answered.
+        "more": limit,
         "always": "none",
         "request_id": call.call_id,
         "tool_use_id": call.call_id,
@@ -635,7 +728,10 @@ async fn open_card(
 fn said(card: &Entry) -> Said {
     let kind = card.permission_choice().and_then(|c| c["kind"].as_str());
     match kind {
-        Some("allow_always") => Said::More,
+        Some("allow_always") => {
+            let offered = card.card.permission.as_ref().and_then(|p| p.get("more"));
+            Said::More(offered.and_then(Value::as_u64).unwrap_or(0) as usize)
+        }
         Some("allow_once") => Said::OnlyThis,
         _ => Said::No,
     }
@@ -694,8 +790,9 @@ fn call_of(card: &Entry) -> Option<Call> {
     })
 }
 
-/// Run a call that waited here again, or end it with `refusal`.
-fn decide(deps: &Deps, call: &Call, refusal: Option<&str>) {
+/// Run a call that waited here again, or end it with `refusal`, as
+/// [`crate::deferred::decide`] has it.
+fn decide(deps: &Deps, call: &Call, refusal: Option<(&str, &str)>) {
     let (session, turn) = (&call.session_id, &call.turn_id);
     crate::deferred::decide(deps, session, turn, &call.call_id, refusal, false);
 }
@@ -705,17 +802,20 @@ async fn follow(deps: &Deps, next: Next, limit: usize) {
         decide(deps, &call, None);
     }
     for call in next.end {
-        decide(deps, &call, Some(REFUSED));
+        decide(deps, &call, Some((crate::deferred::DENIED, REFUSED)));
     }
     if let Some(call) = next.moot {
         withdraw(deps, &call.session_id, call.question_id()).await;
     }
-    if let Some((call, told)) = next.ask
-        && let Err(error) = open_card(deps, &call, told, limit).await
-    {
+    let Some((call, told)) = next.ask else {
+        return;
+    };
+    let card = Card { call, told, limit };
+    if let Err(error) = open_card(deps, &card).await {
+        let call = &card.call;
         // Run again, it asks, or tells its agent that nobody could be asked.
         tracing::warn!(session_id = %call.session_id, %error, "could not ask about the next sub-agent");
-        decide(deps, &call, None);
+        decide(deps, call, None);
     }
 }
 

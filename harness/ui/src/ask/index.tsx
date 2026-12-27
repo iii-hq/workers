@@ -20,7 +20,6 @@ import {
   type AskEntry,
   mayDismiss,
   readAskEntry,
-  readHeldSpawn,
   recommendedSelection,
   structuredAnswers,
   type AskOutcome,
@@ -33,9 +32,12 @@ import {
   sendLanded,
   type SendPhase,
   settlementsOf,
+  type SpawnCall,
+  spawnTask,
   splitQuestion,
   turnPositionOf,
   watchAskSession,
+  watchHeldSpawn,
 } from '../lib/ask'
 
 const ASK_ID = 'harness::ask'
@@ -750,40 +752,55 @@ export function createAskRenderer(host: Host): FunctionCallRenderer {
   }
 }
 
-/** The card a spawn past the day's limit waits on, in the row of its call. */
-function HeldSpawn({ host, callId }: { host: Host; callId: string }) {
-  const [view, setView] = useState<AskView | null>(null)
+/**
+ * A spawn that runs: the card it waits on past the day's limit, else its task.
+ * The console asks this renderer before its own view, so both are drawn here.
+ */
+function RunningSpawn({ host, call, task }: { host: Host; call: SpawnCall; task: string | null }) {
+  const { callId, sessionId } = call
+  const [found, setFound] = useState<AskView | 'failed' | null>(null)
+  const reread = useRef(() => {})
   useEffect(() => {
-    let live = true
-    const read = () => {
-      readHeldSpawn(host.iii, callId).then(
-        (next) => {
-          if (live && next) setView(next)
-        },
-        () => undefined,
-      )
+    const scope = Math.random().toString(36).slice(2, 10)
+    const watch = watchHeldSpawn(host.iii, { callId, sessionId }, scope, setFound)
+    reread.current = watch.read
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') watch.read()
     }
-    const handler = `iii::harness-ui::held-spawn::${Math.random().toString(36).slice(2, 10)}`
-    const offs = [
-      host.iii.on(handler, read),
-      host.iii.observe({ function_id: 'harness::on-ask' }, `${handler}::${host.iii.browserId}`),
-    ]
-    read()
+    document.addEventListener('visibilitychange', onVisibility)
     return () => {
-      live = false
-      for (const off of offs.reverse()) off()
+      document.removeEventListener('visibilitychange', onVisibility)
+      watch.stop()
     }
-  }, [host, callId])
-  return view ? <AskCard key={`${view.sessionId}/${view.questionId}`} host={host} view={view} /> : null
+  }, [host, callId, sessionId])
+  if (found && found !== 'failed') {
+    return <AskCard key={`${found.sessionId}/${found.questionId}`} host={host} view={found} />
+  }
+  return (
+    <div className="harness-ui-ask">
+      {task ? <p className="harness-ui-ask-task">{task}</p> : null}
+      <div className="harness-ui-ask-foot">
+        <span className="harness-ui-ask-note" role="status">
+          {found === 'failed' ? 'Could not check whether this waits for you.' : 'This sub-agent has not started yet.'}
+        </span>
+        {found === 'failed' ? (
+          <Button type="button" variant="secondary" size="sm" onClick={() => reread.current()}>
+            Retry
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  )
 }
 
 /** Claims a spawn only while it runs: its result is the console's to draw. */
 export function createHeldSpawnRenderer(host: Host): FunctionCallRenderer {
   const render = (message: FunctionCallMessage) => {
-    // The console hands over the call's id beside the published fields.
-    const { functionCallId: callId } = message as FunctionCallMessage & { functionCallId?: string }
+    // The console hands over the call's ids beside the published fields.
+    const { functionCallId: callId, sessionId } = message as FunctionCallMessage & Partial<Record<string, string>>
     const writing = typeof message.input === 'object' && message.input !== null && '_streaming' in message.input
-    return message.running && !writing && callId ? <HeldSpawn host={host} callId={callId} /> : null
+    if (!message.running || writing || !callId) return null
+    return <RunningSpawn host={host} call={{ callId, sessionId }} task={spawnTask(message.input)} />
   }
   return {
     id: 'harness/page.js#held-spawn',

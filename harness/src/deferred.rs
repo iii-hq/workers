@@ -15,7 +15,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::function_resolve::{FunctionResolveRequest, FunctionResolveResponse};
 use crate::ids;
-use crate::subagent::day_count::{self, Spawned};
+use crate::subagent::day_count::{self, Admitted};
 use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, FunctionResultMessage, FunctionResultRoleTag};
 use crate::types::turn::{CallState, FunctionContractLedgerEntry, TurnStatus};
@@ -48,14 +48,18 @@ pub(crate) async fn waits(
     }))
 }
 
-/// Let a held call run, or end it with the person's no (`refusal`). In a task
-/// of its own: a command may take minutes. `by_card`: as in the request.
+/// The error of a held call the person said no to.
+pub(crate) const DENIED: &str = "denied_by_person";
+
+/// Let a held call run, or end it with `refusal`, an error and what the agent
+/// reads. In a task of its own: a command may take minutes. `by_card`: as in
+/// the request.
 pub(crate) fn decide(
     deps: &Deps,
     session_id: &str,
     turn_id: &str,
     call_id: &str,
-    refusal: Option<&str>,
+    refusal: Option<(&str, &str)>,
     by_card: bool,
 ) {
     let mut request = FunctionResolveRequest {
@@ -66,11 +70,11 @@ pub(crate) fn decide(
         by_card,
         ..FunctionResolveRequest::default()
     };
-    if let Some(message) = refusal {
+    if let Some((error, message)) = refusal {
         request.action = Some("deliver".into());
         request.content = Some(vec![ContentBlock::text(message)]);
         request.is_error = Some(true);
-        request.details = Some(json!({ "error": "denied_by_person", "message": message }));
+        request.details = Some(json!({ "error": error, "message": message }));
     }
     let deps = deps.clone();
     tokio::spawn(async move {
@@ -348,45 +352,57 @@ pub async fn resolve(
             // approved for another namespace takes the generic path, which
             // refuses it (`observe::invoke`).
             if function_id == crate::functions::SPAWN_ID && namespace == implicit {
-                // Dispatched + persist BEFORE the spawn (mirrors the non-spawn
-                // path below): a crash or redelivered resolve between a
-                // successful spawn and the Done persist would otherwise still
-                // see Pending and seed a SECOND child for the same call.
-                if let Some(cp) = record.calls.get_mut(&req.function_call_id) {
-                    cp.state = CallState::Dispatched;
-                }
-                crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
-
                 // Released by the approval gate's hold: the person approved
                 // it. A hold of another hook is no approval of theirs.
                 let released_by_gate = day_count::approved_in_gate(&held_by);
-                let (mut data, child) = match Box::pin(day_count::spawn(
+                let call_id = &req.function_call_id;
+                let admitted = Box::pin(day_count::admit(
                     deps,
                     &record,
-                    &req.function_call_id,
+                    call_id,
                     &arguments,
                     released_by_gate,
                 ))
-                .await
-                {
-                    Ok(Spawned::Child(child)) => {
-                        (crate::subagent::spawned_result(&child), Some(child))
-                    }
-                    Ok(Spawned::Held(holder)) => {
-                        if let Some(cp) = record.calls.get_mut(&req.function_call_id) {
-                            cp.state = CallState::Pending;
-                            cp.held_by = Some(holder.into());
-                            cp.held_arguments = Some(arguments);
+                .await;
+                // What becomes of the call is persisted BEFORE it happens.
+                // Held: an answer to its card has to find the hold.
+                // Dispatched (as the non-spawn path below): a crash or
+                // redelivered resolve between a successful spawn and the Done
+                // persist would otherwise still see Pending and seed a SECOND
+                // child for the same call.
+                if let (Ok(admitted), Some(cp)) = (&admitted, record.calls.get_mut(call_id)) {
+                    match admitted {
+                        Admitted::Goes(_) => cp.state = CallState::Dispatched,
+                        Admitted::Held(held) => {
+                            cp.held_by = Some(held.by.into());
+                            cp.held_arguments = Some(arguments.clone());
                             cp.pending_at = Some(AgentMessage::now_ms());
+                            record.status = TurnStatus::AwaitingFunctions;
+                            record.updated_at = AgentMessage::now_ms();
                         }
-                        record.status = TurnStatus::AwaitingFunctions;
-                        record.updated_at = AgentMessage::now_ms();
-                        crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
+                    }
+                    let stored =
+                        crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await;
+                    if let Err(error) = stored {
+                        day_count::forget(deps, &record, call_id).await;
+                        return Err(error);
+                    }
+                }
+                let started = match admitted {
+                    Ok(Admitted::Goes(goes)) => {
+                        Box::pin(day_count::start(deps, &record, call_id, &arguments, goes)).await
+                    }
+                    Ok(Admitted::Held(held)) => {
+                        day_count::ask(deps, held).await;
                         return Ok(FunctionResolveResponse {
                             resolved: true,
                             turn_resumed: false,
                         });
                     }
+                    Err(data) => Err(data),
+                };
+                let (mut data, child) = match started {
+                    Ok(child) => (crate::subagent::spawned_result(&child), Some(child)),
                     Err(data) => (data, None),
                 };
                 let mut origin = serde_json::Map::new();

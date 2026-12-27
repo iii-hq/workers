@@ -69,13 +69,36 @@ fn a_yes_makes_room_once_and_the_next_card_tells_them_all() {
     for n in 0..3 {
         count.take(&call(n), 2, 0);
     }
-    let next = count.answer(&call(2), Said::More, 2, 0, goes_on);
+    let next = count.answer(&call(2), Said::More(2), 2, 0, goes_on);
     assert_eq!(next.go, [call(2)]);
     assert_eq!(count.take(&call(3), 2, 0), Place::Taken);
-    let again = count.answer(&call(2), Said::More, 2, 0, goes_on);
+    let again = count.answer(&call(2), Said::More(2), 2, 0, goes_on);
     assert_eq!(again.go, [call(2)]);
     assert_eq!(count.take(&call(4), 2, 0), Place::Asks);
     assert_eq!(count.told(), Some(4));
+}
+
+// Prevents: "Start up to 2 more" that starts 60, because the limit was raised
+// while the card was open.
+#[test]
+fn a_yes_allows_what_the_card_said_whatever_the_limit_is_by_then() {
+    let started_after = |limit: usize| {
+        let mut count = Count::default();
+        for n in 0..5 {
+            count.take(&call(n), 4, 0);
+        }
+        count.answer(&call(4), Said::More(4), limit, 0, goes_on);
+        let more = (5..200).take_while(|n| count.take(&call(*n), limit, 0) == Place::Taken);
+        1 + more.count()
+    };
+    assert_eq!(started_after(4), 4);
+    assert_eq!(started_after(6), 4, "two by the new limit, two by the yes");
+    assert_eq!(
+        started_after(60),
+        56,
+        "the new limit has room without a yes"
+    );
+    assert_eq!(started_after(2), 2, "never more than the limit");
 }
 
 /// The chat [`MAIN`] in a turn, on an engine with this limit.
@@ -99,14 +122,16 @@ async fn chat(limit: u32) -> (Fake, TurnRecord) {
 
 /// A spawn as the turn loop runs it: a held one is kept on the turn.
 async fn start(fake: &Fake, turn: &mut TurnRecord, call_id: &str, args: Value) -> Option<ChildIds> {
-    match spawn(&fake.deps, turn, call_id, &args, false).await {
-        Ok(Spawned::Child(child)) => Some(child),
-        Ok(Spawned::Held(holder)) => {
-            hold(fake, turn, call_id, holder, args).await;
-            None
+    let started = match admit(&fake.deps, turn, call_id, &args, false).await {
+        Ok(Admitted::Goes(goes)) => super::start(&fake.deps, turn, call_id, &args, goes).await,
+        Ok(Admitted::Held(held)) => {
+            hold(fake, turn, call_id, held.by, args).await;
+            ask(&fake.deps, held).await;
+            return None;
         }
-        Err(data) => panic!("{}", ContentBlock::join_text(&data.content)),
-    }
+        Err(data) => Err(data),
+    };
+    Some(started.unwrap_or_else(|data| panic!("{}", ContentBlock::join_text(&data.content))))
 }
 
 async fn hold(fake: &Fake, turn: &mut TurnRecord, call_id: &str, holder: &str, args: Value) {
@@ -205,7 +230,10 @@ async fn the_tree_counts_new_chats_at_its_top_and_then_asks_in_the_chat_that_wan
     assert!(same.reused);
     // This engine makes no session by a given id.
     let fails = json!({ "task": "Fails", "session_id": "s_unknown" });
-    let failed = spawn(&fake.deps, &top, "fc_3", &fails, false).await;
+    let Ok(Admitted::Goes(goes)) = admit(&fake.deps, &top, "fc_3", &fails, false).await else {
+        panic!("there is room");
+    };
+    let failed = super::start(&fake.deps, &top, "fc_3", &fails, goes).await;
     assert!(failed.is_err());
 
     let mut below = turn_of(&fake, &child).await;
@@ -292,8 +320,16 @@ async fn eight_at_once_at_the_last_place_are_one_start_and_one_card() {
         let (deps, turn) = (fake.deps.clone(), turn.clone());
         all.spawn(async move {
             let id = format!("fc_{n}");
-            let spawned = spawn(&deps, &turn, &id, &task(), false).await;
-            matches!(spawned, Ok(Spawned::Child(_)))
+            match admit(&deps, &turn, &id, &task(), false).await {
+                Ok(Admitted::Goes(goes)) => {
+                    super::start(&deps, &turn, &id, &task(), goes).await.is_ok()
+                }
+                Ok(Admitted::Held(held)) => {
+                    ask(&deps, held).await;
+                    false
+                }
+                Err(data) => panic!("{data:?}"),
+            }
         });
     }
     let started = all.join_all().await.into_iter().filter(|s| *s).count();
@@ -333,6 +369,50 @@ async fn a_restart_keeps_the_count_and_takes_up_what_an_answer_left() {
     let second = next_card(&fake, &first).await;
     assert!(second.question_id.contains("fc_3"));
     assert_eq!(children(&fake), 2);
+}
+
+// Prevents: a call the person said no to that asks again, or starts, because
+// the harness died before the call had its refusal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_no_holds_for_all_that_waited_when_the_harness_dies_after_it() {
+    let (fake, mut top) = chat(1).await;
+    start(&fake, &mut top, "fc_1", task()).await.unwrap();
+    for id in ["fc_2", "fc_3"] {
+        assert!(start(&fake, &mut top, id, task()).await.is_none());
+    }
+    let asked = Call {
+        session_id: MAIN.into(),
+        turn_id: top.turn_id.clone(),
+        call_id: "fc_2".into(),
+        name: String::new(),
+    };
+    change(&fake.deps, MAIN, |count, now| {
+        count.answer(&asked, Said::No, 1, now, goes_on);
+        // Meanwhile the starts of yesterday are over: there would be room.
+        count.started.clear();
+    })
+    .await
+    .unwrap();
+    heal(&fake.deps, std::slice::from_ref(&top)).await;
+    settled(&fake, MAIN, &["fc_2", "fc_3"]).await;
+    assert_eq!((children(&fake), cards(&fake).await.len()), (1, 1));
+    assert_eq!(told(&fake, MAIN, "Work with the sub-agents you have"), 2);
+}
+
+// Prevents: a task given as a message of its own kind, which starts a chat as
+// any other, that nobody counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_of_any_role_that_starts_a_chat_counts() {
+    let (fake, mut top) = chat(1).await;
+    let custom = json!({ "task": { "role": "custom", "custom_type": "note", "timestamp": 1,
+        "content": [{ "type": "text", "text": "Review the login form" }] } });
+    assert!(
+        start(&fake, &mut top, "fc_1", custom.clone())
+            .await
+            .is_some()
+    );
+    assert!(start(&fake, &mut top, "fc_2", custom).await.is_none());
+    assert_eq!((children(&fake), open(&fake).await.len()), (1, 1));
 }
 
 // Prevents: a start on a count nobody knows.
@@ -413,12 +493,12 @@ async fn a_call_the_gate_released_stays_allowed_while_it_waits_here() {
     let (fake, mut top) = chat(1).await;
     start(&fake, &mut top, "fc_1", task()).await.unwrap();
     for (n, released) in [("fc_2", true), ("fc_3", false)] {
-        let spawned = spawn(&fake.deps, &top, n, &task(), released).await;
-        let Ok(Spawned::Held(holder)) = spawned else {
+        let admitted = admit(&fake.deps, &top, n, &task(), released).await;
+        let Ok(Admitted::Held(held)) = admitted else {
             panic!("{n} is not held");
         };
-        assert!(holds(holder));
-        assert_eq!(approved_in_gate(holder), released);
+        assert!(holds(held.by));
+        assert_eq!(approved_in_gate(held.by), released);
     }
 }
 

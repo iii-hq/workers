@@ -12,7 +12,7 @@
   the tree wait behind that card and follow its answer. `max_depth` and
   `max_children` stay as they are. A setting other than the default keeps an
   older harness from booting on the `harness` entry: set it back before a
-  rollback.
+  rollback, and answer the open cards, which an older harness cannot finish.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which
