@@ -199,13 +199,18 @@ pub async fn run(deps: Arc<Deps>) {
 /// paces the requests, `now_ms` is the time of day.
 pub async fn step(deps: &Deps, now: Instant, now_ms: i64) {
     // A watch knows how far it had read, so its look goes before a new one.
-    let mut wanted = observed(deps, &*deps.cfg().await);
+    let cfg = deps.cfg().await;
+    let mut wanted = observed(deps, &cfg);
     let followed = watches::wanted(deps).await;
     let only_followed = followed.keys().filter(|place| !wanted.contains_key(place));
     deps.messages.poll.lock().await.only_followed = only_followed.cloned().collect();
     wanted.extend(followed);
     for message in step_for(deps, wanted, now).await {
-        arrived(deps, &message).await;
+        // Read as the person for one chat, which was let to: nobody else hears.
+        let ws = cfg.workspace(Some(&message.workspace));
+        if !message.use_user_token || ws.is_ok_and(|ws| ws.observers_read_as_person()) {
+            arrived(deps, &message).await;
+        }
         watches::offer(deps, &message, now_ms).await;
     }
     watches::settle(deps, now_ms).await;

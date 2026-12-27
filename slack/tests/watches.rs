@@ -396,6 +396,26 @@ async fn a_running_watch_is_read_by_whom_the_last_call_says_or_goes_on_as_it_was
     let why = refused.unwrap_err().to_string();
     assert!(why.contains("\"nope\"; configured: default"), "{why}");
 
+    // Whoever else observes the channel was not let read as the person.
+    let others: Shared<Vec<Value>> = Arc::default();
+    let heard = others.clone();
+    t.chat.register_function(
+        "chat::others",
+        RegisterFunction::new(move |event: Value| {
+            heard.lock().unwrap().push(event);
+            Ok::<_, Error>(json!(null))
+        }),
+    );
+    let observer = t.chat.observe(
+        Source::function("slack::on-message").filters(json!({ "input.channel": { "$eq": "C1" } })),
+        "chat::others",
+    );
+    observer.ready().await.expect("the observer is active");
+    engine::until("the worker knows it", || {
+        !deps.iii.observers("slack::on-message").is_empty()
+    })
+    .await;
+
     let mut as_person = channel();
     as_person["use_user_token"] = json!(true);
     let changed = t.call("slack::message::watch", as_person).await.unwrap();
@@ -413,6 +433,12 @@ async fn a_running_watch_is_read_by_whom_the_last_call_says_or_goes_on_as_it_was
     t.write(2, "U2");
     t.pass(&deps, 30).await;
     assert_eq!(t.heard()[1..], [["U2"]], "still read as the person");
+    assert!(others.lock().unwrap().is_empty(), "for this chat only");
+    observer.dispose().await.expect("the observer goes");
+    engine::until("the worker knows it is gone", || {
+        deps.iii.observers("slack::on-message").is_empty()
+    })
+    .await;
 
     *t.bot_is_in.lock().unwrap() = true;
     let back = t.call("slack::message::watch", channel()).await.unwrap();
