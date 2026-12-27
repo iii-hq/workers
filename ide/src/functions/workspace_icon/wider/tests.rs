@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 
 use tempfile::{TempDir, tempdir};
 
-use super::super::{Icon, IconCache, MAX_ICON_BYTES, WorkspaceIconRequest, find_icon, handle_icon};
+use super::super::{
+    Icon, IconCache, MAX_ICON_BYTES, Project, Slow, WorkspaceIconRequest, find_icon, handle_icon,
+};
 use super::{files, svg_shape, words};
 use crate::config::ShellConfig;
 
