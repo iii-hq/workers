@@ -4,6 +4,8 @@
 
 ### Changed
 
+- **The palette's search finds chats, not their sub-agents.** They repeat their chat's words, and
+  many of them pushed the chat itself out of the list. They open from their chat, as before.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
