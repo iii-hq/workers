@@ -26,7 +26,8 @@ pub enum RunStatus {
     Ok,
     Failed,
     /// The harness refused it: whoever made the schedule may not make that
-    /// call any more. Nothing was called.
+    /// call any more. Or no saved schedule may call a function here
+    /// ([`SavedTargets`](crate::targets::SavedTargets)). Nothing was called.
     Blocked,
     /// The worker, or the engine, stopped before the answer. The target may
     /// have done its work or not; it is not called again for this fire.

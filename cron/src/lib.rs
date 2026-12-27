@@ -16,6 +16,7 @@ pub mod reader;
 pub mod records;
 pub mod scheduler;
 pub mod schedules;
+pub mod targets;
 pub mod titles;
 pub mod ui;
 pub mod zone;

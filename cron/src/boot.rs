@@ -11,12 +11,13 @@ use iii_sdk::IIIClient;
 use iii_sdk::runtime::FunctionRef;
 
 use crate::bus::EngineBus;
-use crate::keeper::Keeper;
+use crate::keeper::{Keeper, Patience};
 use crate::manage;
 use crate::native_ui;
 use crate::on_tick::{self, OnTickCaller};
 use crate::scheduler::Scheduler;
 use crate::schedules::{self, Schedules};
+use crate::targets::SavedTargets;
 
 /// A running worker: the scheduler its observers retain jobs in, and
 /// `cron::on-tick`.
@@ -66,8 +67,14 @@ pub async fn refused(iii: &IIIClient) -> iii_sdk::Error {
 /// and its native app, and starts to look for State. Nothing waits for it:
 /// `cron::on-tick` is served at once.
 pub fn start(iii: Arc<IIIClient>) -> BootHandle {
+    start_with(iii, SavedTargets::default())
+}
+
+/// The same, with what saved schedules may start.
+pub fn start_with(iii: Arc<IIIClient>, targets: SavedTargets) -> BootHandle {
     let scheduler = Arc::new(Scheduler::new(Arc::new(OnTickCaller::new(iii.clone()))));
-    let keeper = Keeper::start(Arc::new(EngineBus::new(iii.clone())));
+    let bus = Arc::new(EngineBus::new(iii.clone()));
+    let keeper = Keeper::start(bus, Patience::default(), targets);
     let changed = keeper.clone();
     let on_tick = on_tick::register(
         &iii,

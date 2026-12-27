@@ -37,6 +37,7 @@ use crate::fire::{Firing, HARNESS_RELEASE_FN, Outcome, chat_of, target_is_there}
 use crate::log::{Asker, Gap, Log, MAX_PER_DAY_ONE_BY_ONE, Run, RunNews, RunStatus, Skip};
 use crate::records::{Records, SCHEDULES, Unavailable, runs_of};
 use crate::schedules::Store;
+use crate::targets::SavedTargets;
 
 pub const ON_RUN_FN: &str = "cron::on-run";
 pub const ON_SCHEDULE_CHANGED_FN: &str = "cron::on-schedule-changed";
@@ -583,6 +584,8 @@ pub struct Keeper {
     lost: Notify,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     patience: Patience,
+    /// What the schedules may start here.
+    targets: SavedTargets,
 }
 
 type Outcomes<T> = Result<T, Refusal>;
@@ -623,11 +626,7 @@ pub struct Written {
 
 impl Keeper {
     /// Starts to look for State, and to keep what it has. Returns at once.
-    pub fn start(bus: Arc<dyn Bus>) -> Arc<Self> {
-        Self::start_with(bus, Patience::default())
-    }
-
-    pub fn start_with(bus: Arc<dyn Bus>, patience: Patience) -> Arc<Self> {
+    pub fn start(bus: Arc<dyn Bus>, patience: Patience, targets: SavedTargets) -> Arc<Self> {
         let keeper = Arc::new(Self {
             records: Records::new(bus.clone()),
             bus,
@@ -642,6 +641,7 @@ impl Keeper {
             lost: Notify::new(),
             tasks: Mutex::default(),
             patience,
+            targets,
         });
         let watch = tokio::spawn(keeper.clone().watch());
         lock(&keeper.tasks).push(watch);
@@ -1390,7 +1390,10 @@ impl Keeper {
         } = started;
         self.ran(entry, &run);
         let started = tokio::time::Instant::now();
-        let outcome = {
+        // Also of one that was saved before the limit, or by another worker.
+        let outcome = if let Err(refusal) = self.targets.check(&definition.target) {
+            Outcome::Blocked(refusal.message)
+        } else {
             let authority = match &cause {
                 Cause::ByHand(Some(own)) => Some(own),
                 _ => definition.authority.as_ref(),
@@ -1455,6 +1458,7 @@ impl Keeper {
         let chosen = id.is_some();
         let now = Utc::now();
         let draft = Definition::draft(id.unwrap_or_else(new_id), wanted, created_by, now)?;
+        self.targets.check(&draft.target)?;
         if self.store() != Store::Ready {
             return Err(self.unavailable());
         }
@@ -1754,7 +1758,12 @@ impl Keeper {
         let sent = wanted.authority.clone().flatten();
         self.edit(id, "updated", sent.as_ref(), |stored, log| {
             same_revision(stored, revision)?;
-            stored.changed(wanted.clone(), log.fired, Utc::now())
+            let next = stored.changed(wanted.clone(), log.fired, Utc::now())?;
+            // One that has another target since before can still be renamed.
+            if wanted.target.is_some() || (next.enabled && !stored.enabled) {
+                self.targets.check(&next.target)?;
+            }
+            Ok(next)
         })
         .await
     }
@@ -1772,6 +1781,7 @@ impl Keeper {
     pub async fn resume(self: &Arc<Self>, id: &str, revision: Option<u64>) -> Outcomes<Written> {
         self.edit(id, "resumed", None, |stored, log| {
             same_revision(stored, revision)?;
+            self.targets.check(&stored.target)?;
             let on = Wanted {
                 enabled: Some(true),
                 ..Wanted::default()
@@ -1919,6 +1929,7 @@ impl Keeper {
         if self.store() != Store::Ready {
             return Err(self.unavailable());
         }
+        self.targets.check(&entry.definition().target)?;
         let cause = Cause::ByHand(authority);
         let (told, answer) = tokio::sync::oneshot::channel();
         let keeper = self.clone();
