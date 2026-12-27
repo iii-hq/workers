@@ -217,6 +217,10 @@ suite, and the `memory` ones when memory changed) spend LLM tokens. They run
 when the label `e2e` is put on a pull request, never on a push, and gate
 nothing. Remove the label and add it back to run them on a newer commit.
 
+[`auto-fix-eval.yml`](../../.github/workflows/auto-fix-eval.yml) asks a real
+model with the ADE's messages for Auto-fix and Fix, every Monday and on demand,
+never on a pull request. Its result is in the run's summary.
+
 Add a dedicated workflow when integration with the full harness stack is
 release-blocking and too slow for the per-PR matrix.
 
