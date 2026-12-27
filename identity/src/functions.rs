@@ -161,6 +161,10 @@ async fn whose(ctx: &Ctx, token: &str) -> Result<Person, Error> {
     if token.starts_with(TOKEN_PREFIX) {
         return team.by_token(token).ok_or_else(nobody);
     }
+    // An invite is not one of the provider's tokens to look at.
+    if token.starts_with(CODE_PREFIX) {
+        return Err(nobody());
+    }
     let provider = ctx.config().provider;
     let (Some(url), false, false) = (&team.url, provider.is_empty(), token.is_empty()) else {
         return Err(nobody());
@@ -871,16 +875,6 @@ pub fn register_all(ctx: &Arc<Ctx>) {
         door,
     );
 }
-
-/// The codes a worker tells apart, for the README and the tests.
-pub const CODES: [&str; 6] = [
-    REFUSED,
-    NOT_JOINED,
-    SIGN_IN_REQUIRED,
-    UNAVAILABLE,
-    NOT_ALLOWED,
-    INVITE_REFUSED,
-];
 
 #[cfg(test)]
 mod tests {

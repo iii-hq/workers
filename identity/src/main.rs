@@ -8,6 +8,11 @@ use iii_identity::functions::{self, Ctx};
 use iii_identity::{config, configuration};
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
+use tracing::Level;
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -34,10 +39,21 @@ fn main() -> Result<()> {
         .block_on(run())
 }
 
+/// Logs what `RUST_LOG` asks for, `info` without it, but for the WebSocket
+/// library's `trace`: whole messages, with the tokens in them.
+fn init_logs() {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let no_messages =
+        filter_fn(|m| *m.level() != Level::TRACE || !m.target().starts_with("tungstenite"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .finish()
+        .with(no_messages)
+        .init();
+}
+
 async fn run() -> Result<()> {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    init_logs();
     let cli = Cli::parse();
     let seed = match &cli.config {
         Some(path) => {
