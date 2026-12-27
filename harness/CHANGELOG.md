@@ -25,7 +25,9 @@
   search or a note says of iii. A worker that takes no turn may say why
   (`{ accepted: false, reason }`), and the person reads it. New,
   internal: `harness::limits::check`, `::always`, `::get`, `::forget`. Such a
-  conversation doesn't switch harness.
+  conversation doesn't switch harness. One that doesn't declare `limits` gets no
+  message under such a policy (`limits_not_held`), unless the policy says that the
+  person knows: `unheld: true`.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that

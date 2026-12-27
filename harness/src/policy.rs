@@ -358,6 +358,9 @@ pub fn subset_policy(
             child.allow = parent.allow.clone();
             child.ask = parent.ask.clone().or(child.ask);
         }
+        // The person said it of this conversation's harness, not of the one that
+        // an agent picks.
+        child.unheld = false;
         let mut child = Some(child);
         keep_within(&mut child, Some(parent));
         return child;
@@ -2207,6 +2210,12 @@ mod tests {
             &["shell::exec"],
             &["approval::*"],
         );
+        // That nothing holds the parent was said of the parent's harness.
+        let known = FunctionPolicy {
+            unheld: true,
+            ..parent.clone()
+        };
+        assert!(!subset_policy(Some(&known), Some(&known)).unwrap().unheld);
         let child = subset_policy(Some(&parent), Some(&policy(&["*"], &["home::undo"]))).unwrap();
         assert_eq!(verdict(&child, "default", "home::look"), Verdict::Run);
         assert_eq!(

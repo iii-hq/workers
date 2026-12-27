@@ -124,6 +124,179 @@ async fn an_older_harness_gets_no_instructions_and_a_text_that_does_not_fit_is_r
     assert!(last_turn(&stack).get("instructions").is_none());
 }
 
+/// Its worker is replaced by one that declares `capabilities`; `None`: it goes
+/// away.
+async fn replaced(stack: Stack, capabilities: Option<Value>) -> Stack {
+    let ids: &[&str] = match capabilities {
+        Some(capabilities) => {
+            let mut data = stack.data.lock().unwrap();
+            data.describe.get_mut("acp-fake").unwrap()["capabilities"] = capabilities;
+            &["acp-fake::harness::describe", TURN, "acp-fake::newer"]
+        }
+        None => &["home::look"],
+    };
+    stack.with_registry(ids).await
+}
+
+async fn refused(stack: &Stack, text: &str, options: Value) -> Value {
+    let sent = request(json!({ "session_id": "s1", "message": text, "options": options }));
+    match handle(&stack.deps, sent).await.unwrap_err() {
+        HarnessError::Rejected(wire) => serde_json::from_str(&wire).unwrap(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn known_unheld() -> Value {
+    let mut limits = limits();
+    limits["unheld"] = json!(true);
+    json!({ "functions": limits })
+}
+
+// Prevents: a message that has to wait for the person's yes running where
+// nothing makes it wait, and nobody being told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_harness_that_holds_nobody_gets_no_message_under_limits() {
+    let stack = harness(json!({ "retry": true })).await;
+    let error = refused(&stack, "hello", json!({ "functions": limits() })).await;
+    assert_eq!(error["code"], "limits_not_held");
+    assert_eq!(error["harness"], "acp-fake");
+    assert!(error["to_send_all_the_same"].is_string());
+    let message = error["message"].as_str().unwrap();
+    assert!(message.starts_with("Fake can't hold"), "{message}");
+    assert!(message.ends_with(" iii can."), "{message}");
+    assert!(stack.calls("session::ensure").is_empty());
+    assert!(stack.appended("s1").is_empty());
+    let each = json!({ "functions": { "allow": ["*"], "ask_each": ["shell::exec"] } });
+    assert_eq!(
+        refused(&stack, "hello", each).await["code"],
+        "limits_not_held"
+    );
+    assert!(stack.calls(TURN).is_empty());
+
+    // What asks nobody is as it was.
+    let plain = json!({ "functions": { "allow": ["*"], "deny": ["shell::*"] } });
+    say(&stack, "hello", plain).await;
+    end(&stack).await;
+    assert_eq!(stack.calls(TURN).len(), 1);
+}
+
+// Prevents: a client that does not know the word taking it from a conversation
+// whose person was told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whoever_knows_that_nothing_holds_it_sends_and_it_stays_known() {
+    let stack = harness(json!({ "steer": true, "retry": true })).await;
+    say(&stack, "hello", known_unheld()).await;
+    assert_eq!(last_turn(&stack)["limited"], true);
+    say(&stack, "steered", chats()).await;
+    stack.data.lock().unwrap().steer = json!({ "accepted": false });
+    assert_eq!(say(&stack, "queued", chats()).await.queued, Some(true));
+    end(&stack).await;
+    end(&stack).await;
+    say(&stack, "from Chats", chats()).await;
+    end(&stack).await;
+    let fired = AgentMessage::user_text("[notification] it fired");
+    inject(&stack.deps, "s1", fired, Some("e_1"), None)
+        .await
+        .unwrap();
+    assert_eq!(stack.calls(TURN).len(), 4);
+    let kept = stack.record("s1").await.limits.unwrap();
+    assert!(kept.unheld);
+    // Whoever sets the limits again without it does not know.
+    let again = json!({ "functions": limits() });
+    assert_eq!(refused(&stack, "x", again).await["code"], "limits_not_held");
+}
+
+// Prevents: an older worker put back in the middle of a conversation, that
+// goes on as if it still asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_harness_that_stops_holding_them_gets_nothing_more_until_the_person_knows() {
+    let held = json!({ "limits": true, "steer": true, "retry": true });
+    let stack = harness(held.clone()).await;
+    say(&stack, "hello", json!({ "functions": limits() })).await;
+    stack.data.lock().unwrap().steer = json!({ "accepted": false });
+    say(&stack, "queued", chats()).await;
+    let stack = replaced(stack, Some(json!({ "steer": true, "retry": true }))).await;
+    let steers = stack.calls("acp-fake::harness::steer").len();
+    // While a turn runs, whatever the message brings.
+    for options in [chats(), json!({ "functions": limits() })] {
+        let error = refused(&stack, "joins it", options).await;
+        assert_eq!(error["code"], "limits_not_held");
+    }
+    assert_eq!(stack.calls("acp-fake::harness::steer").len(), steers);
+    // The one that waited is not handed over, and is not lost.
+    end(&stack).await;
+    assert_eq!(stack.calls(TURN).len(), 1);
+    let record = stack.record("s1").await;
+    assert_eq!(record.status, TurnStatus::Failed);
+    assert_eq!(record.failure.as_ref().unwrap().code, "limits_not_held");
+    assert!(holds_queue(&record));
+    let error = retry(&stack.deps, "s1").await.unwrap_err();
+    assert_eq!(error.rejected_code().as_deref(), Some("limits_not_held"));
+    let fired = AgentMessage::user_text("[notification] it fired");
+    inject(&stack.deps, "s1", fired, None, None).await.unwrap();
+    assert_eq!(stack.calls(TURN).len(), 1);
+
+    // The person knows now: what waited goes first.
+    say(&stack, "go on", known_unheld()).await;
+    let texts = |stack: &Stack| -> Vec<Value> {
+        let turns = stack.calls(TURN).into_iter();
+        turns
+            .map(|turn| turn["message"]["content"][0]["text"].clone())
+            .collect()
+    };
+    assert_eq!(texts(&stack), ["hello", "queued"]);
+    end(&stack).await;
+    end(&stack).await;
+    end(&stack).await;
+    assert_eq!(
+        texts(&stack),
+        ["hello", "queued", "[notification] it fired", "go on"]
+    );
+}
+
+// Prevents: a worker that is away for a moment said to hold nobody.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_harness_that_is_away_is_not_one_that_holds_nobody() {
+    let stack = harness(json!({ "limits": true, "retry": true })).await;
+    say(&stack, "hello", json!({ "functions": limits() })).await;
+    say(&stack, "queued", chats()).await;
+    let stack = replaced(stack, None).await;
+    end(&stack).await;
+    assert_eq!(stack.calls(TURN).len(), 1);
+    let record = stack.record("s1").await;
+    let reason = record.reason.unwrap();
+    assert!(
+        reason.starts_with("Fake did not start the turn"),
+        "{reason}"
+    );
+    let error = refused(&stack, "there?", chats()).await;
+    assert_eq!(error["code"], "harness_unavailable");
+}
+
+// Prevents: what the agent already did in its terminal missing from the Chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_its_own_worker_tells_of_is_taken() {
+    let stack = harness(json!({ "limits": true })).await;
+    say(&stack, "hello", json!({ "functions": limits() })).await;
+    end(&stack).await;
+    let stack = replaced(stack, Some(json!({}))).await;
+    let caller = iii_sdk::InvocationCtx {
+        function_id: "harness::send".into(),
+        invocation_id: "i".into(),
+        caller: Some(iii_sdk::Caller {
+            worker_name: Some("fake".into()),
+            ..Default::default()
+        }),
+        activation: None,
+        observe_depth: 0,
+        metadata: None,
+        traceparent: None,
+        baggage: None,
+    };
+    iii_sdk::scope(caller, say(&stack, "typed in the terminal", chats())).await;
+    assert_eq!(stack.calls(TURN).len(), 2);
+}
+
 // Prevents: a conversation that opened with limits losing them to the policy
 // every client sends, or to a turn nobody sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
