@@ -40,7 +40,9 @@ It exits 1 when a case fails or nothing ran.
 **The skill under test** has to be the installed one. The run stops when the ADE's `iii/base/claude-code/babysit` is
 not this checkout's. Copy `SKILL.md` to `iii/base/claude-code/babysit/` in the ADE's skills folder, or pass
 `--installed-skill` to grade what is there. For the cases with mail, copy `email/skills/SKILL.md` to `email/` there, a
-version with "Watching for one thing"; without it they are skipped. The run doesn't compare that one.
+version with "Watching for one thing"; without it they are skipped. The run doesn't compare that one. Those cases need an
+engine without an `email` worker, and there `iii-directory` hides that skill, so they are skipped too: set
+`filter_unregistered: false` in its configuration for the run (default `true`).
 
 **Approvals.** A session may call `parcels::*`, `web::page::*`, in a case with mail the stand-in, observing and
 searching without being asked. It can also reach for a shell or for `compose::add`, because a rule against waiting
