@@ -13,7 +13,7 @@ use crate::cli::bg::{self, Started};
 use crate::cli::config::{Config, NS, PROVIDER};
 use crate::cli::folder::{Start, attach_command, start_step};
 use crate::cli::pane::{self, Pane};
-use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Left, Turn, Want};
+use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Left, Sess, Turn, Want};
 use crate::cli::util::{now_ms, sleep_ms};
 use crate::cli::worker::Worker;
 
@@ -1347,6 +1347,17 @@ impl Worker {
     // -----------------------------------------------------------------------
     // Turns
 
+    /// What was said aloud ([`keep_said`]), for the hook of a prompt that is no
+    /// notification: once.
+    pub(crate) fn take_said(self: &Arc<Self>, id: &str, prompt: &str) -> Option<String> {
+        if !crate::cli::background::notifications(prompt).is_empty() {
+            return None;
+        }
+        let said = self.with(id, |s| s.said.take()).flatten()?;
+        self.save_state();
+        Some(said)
+    }
+
     /// `<ns>::harness::turn`.
     pub async fn on_turn(self: &Arc<Self>, payload: Value) -> Value {
         let session_id = payload["session_id"]
@@ -1428,7 +1439,8 @@ impl Worker {
                 }
             };
         let limits = self.take_limits(&session_id, &payload);
-        if created || moved || delegated || limits {
+        let said = self.with(&session_id, |s| keep_said(s, &payload)) == Some(true);
+        if created || moved || delegated || limits || said {
             self.save_state();
         }
         let entry_id = payload["user_entry_id"].as_str().unwrap_or_default();
@@ -3771,6 +3783,21 @@ pub(crate) fn end_report(id: &str, turn: &Turn, status: &str, extra: Value) -> V
         payload["undelivered"] = json!(true);
     }
     payload
+}
+
+/// Keeps a turn's `said`, or a steer's, for the hook of the next prompt: typed
+/// with the message, Claude Code would show its model the whole as text that
+/// the person pasted. Whether there was any.
+pub(crate) fn keep_said(s: &mut Sess, payload: &Value) -> bool {
+    let Some(said) = payload["said"].as_str().filter(|said| !said.is_empty()) else {
+        return false;
+    };
+    let kept = s.said.get_or_insert_default();
+    if !kept.is_empty() {
+        kept.push('\n');
+    }
+    kept.push_str(said);
+    true
 }
 
 /// What a turn types (or answers a card with), and whether that is the

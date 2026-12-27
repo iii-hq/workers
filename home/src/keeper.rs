@@ -23,6 +23,7 @@ use tokio::time::Instant;
 
 use crate::bus::{Bus, Event};
 use crate::change::{Answer, Changed, Record, Skipped};
+use crate::deeds;
 use crate::functions::ON_CHANGED_FN;
 use crate::kinds::Kinds;
 use crate::model::{Board, By, DeviceName, Item, VERSION, View, Who};
@@ -214,6 +215,10 @@ impl Stored {
         let rev = broken["board"]["rev"].as_u64();
         let records = records.into_iter().map(serde_json::from_value::<Record>);
         let records = records.filter_map(Result::ok).flat_map(Record::each);
+        let mut records: Vec<_> = records.collect();
+        // Of every one there is: the board may name the last of them no more.
+        let highest = records.iter().map(|record| record.changed.rev).max();
+        let newest = records.iter().map(|record| record.n).max();
         // A record that the board did not name yet is of no change. Without the
         // names its revision tells, and without that nobody can.
         let named = |record: &Record| match changes.last() {
@@ -223,7 +228,7 @@ impl Stored {
             }
             None => rev.is_none_or(|rev| record.changed.rev <= rev),
         };
-        let mut records: Vec<_> = records.filter(named).collect();
+        records.retain(named);
         records.sort_by_key(|record| Reverse(record.n));
 
         let views = broken["board"]["views"].as_array();
@@ -245,9 +250,9 @@ impl Stored {
         // begin at the time and go up by one, so the time is above that too.
         let rev = rev
             .unwrap_or_default()
-            .max(last.map_or(0, |last| last.changed.rev))
+            .max(highest.unwrap_or_default())
             .max(now_ms());
-        let next = last.map_or(0, |last| last.n.saturating_add(1));
+        let next = newest.map_or(0, |newest| newest.saturating_add(1));
         Self {
             board: Board {
                 rev: rev.saturating_add(1),
@@ -315,6 +320,8 @@ pub struct Asked {
     pub by: By,
     /// Whose a temporary view is when the op does not say.
     pub device: Option<String>,
+    /// For the sentence of what it did.
+    pub titles: Titles,
 }
 
 /// What a commit says besides the ops.
@@ -323,6 +330,9 @@ struct Meant {
     by: By,
     note: Option<String>,
     undo_of: Option<String>,
+    /// What an undo did. Any other change is told by its ops.
+    did: Option<String>,
+    titles: Titles,
     quiet: bool,
     brought: Option<DeviceName>,
     asked: Option<String>,
@@ -337,6 +347,8 @@ impl Meant {
             by,
             note: None,
             undo_of: None,
+            did: None,
+            titles: Titles::default(),
             quiet: true,
             brought: None,
             asked: None,
@@ -755,7 +767,7 @@ impl Keeper {
         let skipped = reduced.skipped.into_iter().map(Skipped::from);
         let mut skipped: Vec<_> = skipped.chain(meant.left).collect();
         skipped.sort_by_key(|skipped| skipped.index);
-        let record = Record {
+        let mut record = Record {
             n: stored.next,
             changed: Changed {
                 rev: board.rev,
@@ -763,7 +775,9 @@ impl Keeper {
                 change_id: meant.id,
                 by: meant.by,
                 note: meant.note,
+                did: None,
                 undo: meant.undo_of.is_some(),
+                undo_of: meant.undo_of.clone(),
                 ops: reduced.ops,
                 views: changed.cloned().collect(),
                 removed: gone.map(|view| view.id.clone()).collect(),
@@ -774,6 +788,16 @@ impl Keeper {
             back: reduced.undo,
             beside: Vec::new(),
         };
+        let did = meant.did.unwrap_or_else(|| {
+            let telling = Telling {
+                board: &board,
+                changes: &[&record],
+                titles: &meant.titles,
+                to: &record.changed.by,
+            };
+            deeds::of(&telling, &record)
+        });
+        record.changed.did = Some(did);
         let kept = self.keep(held, &record).await;
         if !kept.map_err(|error| unavailable(Unavailable::nothing_done(error.why)))? {
             return Ok(None);
@@ -928,13 +952,17 @@ impl Keeper {
                 Refusal::new(refused.why.code, message)
             })?;
             if reduced.ops.is_empty() {
-                return Ok(Answer::nothing(&stored.board, id, reduced.skipped));
+                let mut answer = Answer::nothing(&stored.board, id, reduced.skipped);
+                answer.change.did = Some(deeds::NOTHING.to_string());
+                return Ok(answer);
             }
             let meant = Meant {
                 id: id.clone(),
                 by: asked.by.clone(),
                 note: note.clone(),
                 undo_of: None,
+                did: None,
+                titles: asked.titles.clone(),
                 quiet: false,
                 brought: None,
                 asked: Some(asked.sent.clone()),
@@ -1028,15 +1056,22 @@ impl Keeper {
                     ..Refused { index, why }.into()
                 }
             });
+            let left: Vec<_> = left.collect();
+            let whole = left.is_empty() && reduced.skipped.is_empty();
+            let did = changes
+                .first()
+                .and_then(|record| record.changed.did.as_deref());
             let meant = Meant {
                 id: new_change_id(),
                 by: by.clone(),
                 note: None,
                 undo_of: Some(id),
+                did: Some(deeds::undid(did, whole)),
+                titles: titles.clone(),
                 quiet: false,
                 brought: None,
                 asked: None,
-                left: left.collect(),
+                left,
             };
             let done = self.commit(&mut held, stored, reduced, now, meant).await?;
             if let Some(record) = done {

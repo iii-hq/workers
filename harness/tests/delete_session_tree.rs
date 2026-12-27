@@ -21,7 +21,8 @@ mod support;
 use support::host;
 
 /// Scopes the harness claims, so that only `harness::state::*` serves them.
-const RESERVED: [&str; 4] = [
+const RESERVED: [&str; 5] = [
+    harness::said::SCOPE,
     harness::limits::SCOPE,
     harness::todo::SCOPE,
     harness::functions::ext_turn::SCOPE,
