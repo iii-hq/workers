@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{FunctionSpec, handler_err, spec};
-use crate::caller;
+use crate::person::Asking;
 use crate::profiles::{DEFAULT_ID, MAX_PROFILES, Profile};
 use crate::session::{Sessions, now_ms};
 
@@ -26,8 +26,8 @@ pub const RENAME_DESC: &str = "Give a browser profile another name; its tabs and
      name. For people, not agents.";
 pub const SET_AGENTS_ID: &str = "browser::profiles::set-agents";
 pub const SET_AGENTS_DESC: &str = "Say whether agents may use a browser profile. When not, an agent can neither open a tab \
-     in it nor act in or read its tabs, and recordings of its tabs end. A call without a \
-     conversation is taken for a person's, whoever makes it. For people, not agents.";
+     in it nor act in or read its tabs, and recordings of its tabs end. Workers \
+     that call for others count as agents there. For people, not agents.";
 pub const REMOVE_ID: &str = "browser::profiles::remove";
 pub const REMOVE_DESC: &str = "Remove a browser profile and all it holds. Without confirm it only names the open tabs \
      that would close. With confirm: true it closes them, then deletes the profile's sign-ins \
@@ -137,14 +137,6 @@ fn info(sessions: &Sessions, profile: Profile) -> ProfileInfo {
     }
 }
 
-/// Refuse an agent what is a person's to decide.
-pub(super) fn people_only(what: &str) -> Result<(), Error> {
-    if caller::is_agent() {
-        return Err(handler_err(format!("{what} is for a person, not an agent")));
-    }
-    Ok(())
-}
-
 /// The profile a person named, by id or by name.
 pub(super) fn named(sessions: &Sessions, wanted: &str) -> Result<Profile, Error> {
     sessions
@@ -154,28 +146,58 @@ pub(super) fn named(sessions: &Sessions, wanted: &str) -> Result<Profile, Error>
         .ok_or_else(|| handler_err(format!("there is no browser profile {wanted:?}")))
 }
 
-/// The profile a caller may clear: any for a person, for an agent one it may
-/// use. The default one when nobody named another.
-pub(super) fn to_clear(sessions: &Sessions, wanted: Option<&str>) -> Result<Profile, Error> {
-    let name = wanted.unwrap_or(DEFAULT_ID);
-    if !caller::is_agent() {
-        return named(sessions, name);
-    }
-    match sessions.profiles.find(name).map_err(handler_err)? {
-        Some(profile) if profile.agents => Ok(profile),
-        _ if wanted.is_none() => Err(handler_err(
-            "agents may not use the default browser profile, nor clear it",
-        )),
-        // The same for one that is closed to agents: it is not named to them.
-        _ => Err(handler_err(format!(
-            "there is no browser profile {name:?} for agents"
-        ))),
-    }
+/// The profile a new tab goes to, for whoever asks: an answer that is the same
+/// for everybody needs nobody's name.
+pub(super) async fn to_open(
+    sessions: &Sessions,
+    by: &Asking,
+    wanted: Option<&str>,
+    incognito: bool,
+) -> Result<Option<String>, Error> {
+    let for_others = sessions.profile_to_open(wanted, incognito, true);
+    let for_people = sessions.profile_to_open(wanted, incognito, false);
+    let persons = match (&for_others, &for_people) {
+        (Err(_), Ok(_)) => !by.is_for_others(&sessions.iii).await,
+        _ => by.says_it_is_not(),
+    };
+    let answer = if persons { for_people } else { for_others };
+    answer.map_err(handler_err)
 }
 
-fn list(sessions: &Sessions) -> ListOutput {
+/// The profile a caller may clear: any for a person; one that is closed to
+/// agents is refused to them and to whoever calls for others. The default one
+/// when nobody named another.
+pub(super) async fn to_clear(
+    sessions: &Sessions,
+    by: &Asking,
+    wanted: Option<&str>,
+) -> Result<Profile, Error> {
+    let name = wanted.unwrap_or(DEFAULT_ID);
+    let found = sessions.profiles.find(name).map_err(handler_err)?;
+    let persons = if let Some(profile) = found {
+        if profile.agents || !by.is_for_others(&sessions.iii).await {
+            return Ok(profile);
+        }
+        false
+    } else {
+        by.says_it_is_not()
+    };
+    if wanted.is_none() {
+        return Err(handler_err(
+            "agents may not use the default browser profile, nor clear it",
+        ));
+    }
+    // The same for one that is closed to agents: it is not named to them.
+    Err(handler_err(format!(
+        "there is no browser profile {name:?}{}",
+        if persons { "" } else { " for agents" }
+    )))
+}
+
+async fn list(sessions: &Sessions, by: Asking) -> ListOutput {
     let (mut profiles, error) = sessions.profiles.all();
-    if caller::is_agent() {
+    let any_closed = profiles.iter().any(|profile| !profile.agents);
+    if any_closed && by.is_for_others(&sessions.iii).await {
         profiles.retain(|profile| profile.agents);
     }
     ListOutput {
@@ -185,8 +207,16 @@ fn list(sessions: &Sessions) -> ListOutput {
     }
 }
 
-fn create(sessions: &Sessions, req: CreateInput) -> Result<ProfileOutput, Error> {
-    people_only("making a browser profile")?;
+/// Refuse what is a person's to decide to an agent, and to a worker that calls
+/// for others.
+async fn people_only(sessions: &Sessions, by: &Asking, what: &str) -> Result<(), Error> {
+    by.refuse_for_others(&sessions.iii, what)
+        .await
+        .map_err(handler_err)
+}
+
+async fn create(sessions: &Sessions, by: Asking, req: CreateInput) -> Result<ProfileOutput, Error> {
+    people_only(sessions, &by, "making a browser profile").await?;
     let made = sessions
         .profiles
         .create(&req.name, req.agents.unwrap_or(true), now_ms())
@@ -196,8 +226,8 @@ fn create(sessions: &Sessions, req: CreateInput) -> Result<ProfileOutput, Error>
     })
 }
 
-async fn rename(sessions: &Sessions, req: RenameInput) -> Result<ProfileOutput, Error> {
-    people_only("renaming a browser profile")?;
+async fn rename(sessions: &Sessions, by: Asking, req: RenameInput) -> Result<ProfileOutput, Error> {
+    people_only(sessions, &by, "renaming a browser profile").await?;
     let profile = named(sessions, &req.profile)?;
     let renamed = sessions
         .profiles
@@ -210,8 +240,17 @@ async fn rename(sessions: &Sessions, req: RenameInput) -> Result<ProfileOutput, 
     })
 }
 
-async fn set_agents(sessions: &Sessions, req: SetAgentsInput) -> Result<SetAgentsOutput, Error> {
-    people_only("saying which browser profiles agents may use")?;
+async fn set_agents(
+    sessions: &Sessions,
+    by: Asking,
+    req: SetAgentsInput,
+) -> Result<SetAgentsOutput, Error> {
+    people_only(
+        sessions,
+        &by,
+        "saying which browser profiles agents may use",
+    )
+    .await?;
     let profile = named(sessions, &req.profile)?;
     let (changed, recordings_stopped) = sessions
         .set_agents(&profile.id, req.agents)
@@ -223,8 +262,12 @@ async fn set_agents(sessions: &Sessions, req: SetAgentsInput) -> Result<SetAgent
     })
 }
 
-async fn remove(sessions: &Arc<Sessions>, req: RemoveInput) -> Result<RemoveOutput, Error> {
-    people_only("removing a browser profile")?;
+async fn remove(
+    sessions: &Arc<Sessions>,
+    by: Asking,
+    req: RemoveInput,
+) -> Result<RemoveOutput, Error> {
+    people_only(sessions, &by, "removing a browser profile").await?;
     let profile = named(sessions, &req.profile)?;
     if profile.is_default() {
         return Err(handler_err(
@@ -270,7 +313,7 @@ pub(super) fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         LIST_ID,
         RegisterFunction::new_async(move |_req: ListInput| {
             let sx = sx.clone();
-            async move { Ok::<_, Error>(list(&sx)) }
+            async move { Ok::<_, Error>(list(&sx, Asking::now()).await) }
         })
         .description(LIST_DESC)
         .metadata(json!({ "title": "List browser profiles" }))
@@ -281,7 +324,7 @@ pub(super) fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         CREATE_ID,
         RegisterFunction::new_async(move |req: CreateInput| {
             let sx = sx.clone();
-            async move { create(&sx, req) }
+            async move { create(&sx, Asking::now(), req).await }
         })
         .description(CREATE_DESC)
         .metadata(json!({ "title": "Make a browser profile" }))
@@ -292,7 +335,7 @@ pub(super) fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RENAME_ID,
         RegisterFunction::new_async(move |req: RenameInput| {
             let sx = sx.clone();
-            async move { rename(&sx, req).await }
+            async move { rename(&sx, Asking::now(), req).await }
         })
         .description(RENAME_DESC)
         .metadata(json!({ "title": "Rename a browser profile" }))
@@ -303,7 +346,7 @@ pub(super) fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         SET_AGENTS_ID,
         RegisterFunction::new_async(move |req: SetAgentsInput| {
             let sx = sx.clone();
-            async move { set_agents(&sx, req).await }
+            async move { set_agents(&sx, Asking::now(), req).await }
         })
         .description(SET_AGENTS_DESC)
         .metadata(json!({ "title": "Open a profile to agents" }))
@@ -314,7 +357,7 @@ pub(super) fn register(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         REMOVE_ID,
         RegisterFunction::new_async(move |req: RemoveInput| {
             let sx = sx.clone();
-            async move { remove(&sx, req).await }
+            async move { remove(&sx, Asking::now(), req).await }
         })
         .description(REMOVE_DESC)
         .metadata(json!({ "title": "Remove a browser profile" }))

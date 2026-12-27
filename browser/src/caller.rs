@@ -1,6 +1,6 @@
 //! Who made a call: an agent, or somebody else. The harness names the
 //! conversation a call is made for, on the call or in the baggage of the
-//! turn. A call that names none is taken for a person's, whoever makes it.
+//! turn. Who is behind a call that names none: `person.rs`.
 
 /// Where a call the harness makes for a session by itself names it, as for an
 /// agent's observer (`harness/src/clients/engine.rs`).

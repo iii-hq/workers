@@ -19,6 +19,7 @@ pub mod native_ui;
 pub mod obscura;
 pub mod own_group;
 pub mod pdf_render;
+pub mod person;
 pub mod profile;
 pub mod profiles;
 pub mod scrapling;

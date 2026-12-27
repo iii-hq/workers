@@ -4,156 +4,25 @@
 //! (`support/required.rs`); without a Chromium it fails.
 #![cfg(unix)]
 
-use std::net::TcpListener;
-use std::path::Path;
-use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use browser::events::Emitter;
-use browser::session::Sessions;
 use browser::{events, functions};
-use iii_sdk::{CallRequest, IIIClient, InitOptions, RegisterFunction, Source, register_worker};
+use iii_sdk::{RegisterFunction, Source};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
 #[path = "support/private_home.rs"]
 mod private_home;
+#[path = "support/profile_engine.rs"]
+mod profile_engine;
 #[path = "support/profile_world.rs"]
 mod profile_world;
 #[path = "support/required.rs"]
 mod required;
 
-use profile_world::{Scratch, serve_site};
-
-/// An engine of this test's own.
-struct Engine {
-    process: Child,
-    url: String,
-}
-
-impl Drop for Engine {
-    fn drop(&mut self) {
-        let _ = self.process.kill();
-        let _ = self.process.wait();
-    }
-}
-
-async fn engine(dir: &Path) -> Option<Engine> {
-    let iii = required::required(which::which("iii").ok(), "`iii` on PATH")?;
-    let port = TcpListener::bind("127.0.0.1:0")
-        .and_then(|free| free.local_addr())
-        .expect("a free port")
-        .port();
-    let config = dir.join("engine.yaml");
-    std::fs::write(
-        &config,
-        format!(
-            "workers:\n  - name: iii-worker-manager\n    config:\n      host: 127.0.0.1\n      port: {port}\n"
-        ),
-    )
-    .expect("write the engine's config");
-    let process = Command::new(iii)
-        .args(["--config", config.to_str()?, "--no-update-check"])
-        .current_dir(dir)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("start the engine");
-    sleep(Duration::from_millis(1_000)).await;
-    Some(Engine {
-        process,
-        url: format!("ws://127.0.0.1:{port}"),
-    })
-}
-
-/// A client under its own name: the engine holds one connection per name.
-fn connect(url: &str, name: &str) -> IIIClient {
-    register_worker(
-        url,
-        InitOptions {
-            metadata: Some(iii_sdk::runtime::WorkerMetadata {
-                name: name.to_string(),
-                ..iii_sdk::runtime::WorkerMetadata::default()
-            }),
-            ..InitOptions::default()
-        },
-    )
-}
-
-/// A worker on an engine of its own, and somebody who calls it.
-struct World {
-    _engine: Engine,
-    _scratch: Scratch,
-    worker: Arc<IIIClient>,
-    sessions: Arc<Sessions>,
-    caller: IIIClient,
-}
-
-impl World {
-    async fn start() -> Option<Self> {
-        let scratch = Scratch::new();
-        let engine = engine(&scratch.0).await?;
-        let worker = Arc::new(connect(&engine.url, "browser"));
-        events::register_event_functions(&worker);
-        let emitter = Arc::new(Emitter::for_iii(worker.clone()));
-        let sessions = Sessions::new(scratch.config().into_shared(), emitter, worker.clone());
-        events::keep_from_agents(&worker, &sessions);
-        functions::register_all(&worker, &sessions);
-        let world = Self {
-            caller: connect(&engine.url, "caller"),
-            _engine: engine,
-            _scratch: scratch,
-            worker,
-            sessions,
-        };
-        // Until the worker's functions are there.
-        timeout(Duration::from_secs(30), async {
-            while world
-                .ask(false, "browser::profiles::list", json!({}))
-                .await
-                .is_err()
-            {
-                sleep(Duration::from_millis(200)).await;
-            }
-        })
-        .await
-        .expect("the worker registered nothing");
-        Some(world)
-    }
-
-    /// Call as an agent or as a person does.
-    async fn ask(&self, agent: bool, function_id: &str, payload: Value) -> Result<Value, String> {
-        ask(&self.caller, agent, function_id, payload).await
-    }
-
-    async fn end(self) {
-        self.sessions.stop_all().await;
-        self.caller.shutdown_async().await;
-        self.worker.shutdown_async().await;
-    }
-}
-
-async fn ask(
-    caller: &IIIClient,
-    agent: bool,
-    function_id: &str,
-    payload: Value,
-) -> Result<Value, String> {
-    let request = CallRequest::new(function_id, payload);
-    let call = async {
-        if agent {
-            let stamp = json!({ "__harness_session": "s-1" });
-            caller.call(request.metadata(stamp)).await
-        } else {
-            caller.call(request).await
-        }
-    };
-    timeout(Duration::from_secs(60), call)
-        .await
-        .expect("an answer in time")
-        .map_err(|e| e.to_string())
-}
+use profile_engine::{World, ask};
+use profile_world::serve_site;
 
 /// The same calls a person and an agent make, over a real engine.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -371,8 +240,9 @@ async fn a_run_under_way_does_no_more_in_a_profile_closed_to_agents() {
         eprintln!("skipping: `iii` not available");
         return;
     };
-    let judge = world.caller.clone();
-    world.caller.register_function(
+    let somebody = world.join("somebody");
+    let judge = somebody.clone();
+    somebody.register_function(
         "judge::evaluate",
         RegisterFunction::new_async(move |request: Value| {
             let judge = judge.clone();
@@ -419,5 +289,6 @@ async fn a_run_under_way_does_no_more_in_a_profile_closed_to_agents() {
     assert!(refused.contains("agents may not use"), "{refused}");
     let title = evaluate("document.title").await.expect("read the title");
     assert_eq!(title["value"], "untouched", "the button was pressed");
+    somebody.shutdown_async().await;
     world.end().await;
 }

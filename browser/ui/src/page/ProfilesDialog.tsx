@@ -185,8 +185,8 @@ export function ProfilesDialog({ iii, open, onOpenChange, list, onChanged }: Pro
           ) : null}
         </div>
         <p className="br-ui-profiles-note">
-          Agents can't open tabs in a profile they may not use, act in its tabs or read them. A call
-          without a conversation is taken for a person's, whoever makes it. So whatever can run{' '}
+          Agents, and workers that call for others, can't open tabs in a profile that agents may not
+          use, act in its tabs or read them. A name is no proof of a person, so whatever can run{' '}
           <code>iii call</code> on the computer that runs iii, an agent with a shell too, can use every
           profile.
         </p>

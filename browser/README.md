@@ -218,9 +218,12 @@ stopped, since any of them may be an agent's, and `browser::run` ends before its
 next step; another call under way still finishes. Agents can't make, rename or
 remove a profile, nor change who may use it, and clear only one they may use.
 
-A call without a conversation is taken for a person's, whoever makes it. So
-whatever can run `iii call` here, an agent with a shell too, can use every
-profile.
+What is for people, and a profile that is closed to agents, is refused to workers
+that call for others too, as `iii-cloud` does: `code-runner`, `queue`,
+`mcp-server` and the like, calls through an observer, and calls without a name.
+Any other call without a conversation is taken for a person's, whoever makes it:
+a name is no proof of a person. So whatever can run `iii call` here, an agent with
+a shell too, can use every profile.
 
 ## Install
 
