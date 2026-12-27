@@ -2097,9 +2097,9 @@ in a waiting chat as any other message.
 the failed turn of a chat that carries on by itself: when it starts next, and
 whether the provider named that time or it is a `step`. It answers `observing`
 as true beside it, so whoever polls a run and goes on while that holds follows it
-to its end. Without the field, the failure is the end. A failed turn that says
-neither really is over: while the harness still decides, the answer waits, or
-says `observing: true`. `harness::on-turn-completed` says `terminal: true` for
+to its end. Without the field, the failure is the end: while the harness still
+decides about a turn that failed at a limit, the answer waits, or says
+`observing: true`. `harness::on-turn-completed` says `terminal: true` for
 that failed turn all the same: who follows a run by its events and wants to
 outlast a limit asks `harness::status` then.
 
