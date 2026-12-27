@@ -705,6 +705,39 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         |d, r| async move { crate::side_chat::summarize(&d, r).await },
     );
 
+    // A conversation's limits (chat-harnesses Part 9).
+    {
+        use crate::limits::check;
+        register_internal(
+            iii,
+            deps,
+            check::CHECK_ID,
+            check::CHECK_DESC,
+            |d, r| async move { check::check(&d, r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            check::GET_ID,
+            check::GET_DESC,
+            |d, r| async move { check::get(&d, r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            check::FORGET_ID,
+            check::FORGET_DESC,
+            |d, r| async move { check::forget_all(&d, r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            check::ALWAYS_ID,
+            check::ALWAYS_DESC,
+            |d, r| async move { check::allow_always(&d, r).await },
+        );
+    }
+
     // The side chat of another harness's conversation (chat-harnesses Part 8).
     {
         use crate::side_chat::consult::{self, source, talk};
