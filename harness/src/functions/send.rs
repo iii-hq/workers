@@ -340,7 +340,7 @@ pub struct SendResponse {
     /// Set when the message was the `/goal` command: the chat's goal as it
     /// stands now, `ended` when this message cleared it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub goal: Option<crate::goal::GoalView>,
+    pub goal: Option<Box<crate::goal::GoalView>>,
 }
 
 /// What a `/compact` send started.
@@ -398,20 +398,11 @@ pub(crate) async fn send_and_settle(
     req: SendRequest,
 ) -> Result<(SendResponse, Option<tokio::task::JoinHandle<()>>), HarnessError> {
     let sent_at = AgentMessage::now_ms();
-    let caller = iii_sdk::current_invocation();
-    let person = is_person(caller.as_ref(), &req);
-    let is_goal = goal_of(&req).is_some();
-    let typed = if is_goal {
-        types_goal(caller.as_ref(), &req)
-    } else {
-        person
-    };
-    // Before anything is awaited: a stop pressed after it comes later, however
-    // long the send takes to start its turn.
-    let written_at = typed.then(|| deps.cancels.tick(None));
-    // A goal answers no card.
-    let answer = person_text(person && !is_goal, &req);
-    let writes = person && !is_goal && !is_clear(&req);
+    let Sender {
+        written_at,
+        answer,
+        writes,
+    } = Sender::of(deps, &req);
     // Boxed: a send's future is deep, and this one wraps it.
     let response = Box::pin(handle_with_delivery_lock(
         deps,
@@ -496,6 +487,34 @@ fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
         && req.session_id.is_some()
         && req.idempotency_key.is_some()
         && command_of(req).is_none()
+}
+
+/// What a send is as a person's, told before anything is awaited.
+struct Sender {
+    /// When they wrote it: a stop pressed after it comes later, however long the
+    /// send takes to start its turn. `None`: no person did.
+    written_at: Option<i64>,
+    /// The text that may answer a card. A goal answers none.
+    answer: Option<String>,
+    /// It is a message, no command: a goal that waits for one goes on.
+    writes: bool,
+}
+
+impl Sender {
+    fn of(deps: &Deps, req: &SendRequest) -> Self {
+        let caller = iii_sdk::current_invocation();
+        let person = is_person(caller.as_ref(), req);
+        let is_goal = goal_of(req).is_some();
+        let typed = match is_goal {
+            true => types_goal(caller.as_ref(), req),
+            false => person,
+        };
+        Self {
+            written_at: typed.then(|| deps.cancels.tick(None)),
+            answer: person_text(person && !is_goal, req),
+            writes: person && !is_goal && !is_clear(req),
+        }
+    }
 }
 
 /// An observer's activation, a call an agent made, or an [`AUTOMATED_SENDERS`]
@@ -650,16 +669,8 @@ async fn handle_with_delivery_lock(
             )
             .await;
         }
-        if goal_of(&req).is_some() && !has_own_goal(deps, &target).await {
-            let message = format!(
-                "{} has no /goal. Only a chat in iii can have one.",
-                target.name
-            );
-            return Err(crate::goal::refused(
-                req.session_id.as_deref(),
-                "not_supported",
-                message,
-            ));
+        if goal_of(&req).is_some() {
+            check_own_goal(deps, req.session_id.as_deref(), &target).await?;
         }
         if !target.compact && compact_command(&req.message).is_some() {
             return Err(HarnessError::rejected(
@@ -702,7 +713,7 @@ async fn handle_with_delivery_lock(
     }
     // An answer to a card is never a command, whatever it starts with.
     if !allow_reserved_idempotency_key && let Some(command) = goal_of(&req) {
-        return Box::pin(crate::goal::handle(deps, req, command, stored, written_at)).await;
+        return crate::goal::handle(deps, req, command, stored, written_at).await;
     }
     let out = start_with_delivery_lock(
         deps,
@@ -811,6 +822,25 @@ pub(crate) fn put_words(message: &mut MessageInput, words: String) {
 /// The `/goal` command a send is. Words said aloud are none.
 fn goal_of(req: &SendRequest) -> Option<crate::goal::Command> {
     goal_command(&req.message).filter(|_| !spoken(req))
+}
+
+/// Refuses a `/goal` for another harness's agent that has none. Boxed: this is
+/// asked deep in a send, and nearly every send is none.
+fn check_own_goal<'a>(
+    deps: &'a Deps,
+    session_id: Option<&'a str>,
+    target: &'a super::harnesses::ForeignTarget,
+) -> BoxFuture<'a, Result<(), HarnessError>> {
+    Box::pin(async move {
+        if has_own_goal(deps, target).await {
+            return Ok(());
+        }
+        let message = format!(
+            "{} has no /goal. Only a chat in iii can have one.",
+            target.name
+        );
+        Err(crate::goal::refused(session_id, "not_supported", message))
+    })
 }
 
 /// Whether another harness's agent takes `/goal` itself, and so gets it as its

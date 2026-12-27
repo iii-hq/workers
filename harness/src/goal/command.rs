@@ -1,5 +1,6 @@
 //! `/goal` in a chat: who may, and what each word does.
 
+use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -16,8 +17,19 @@ use crate::types::message::AgentMessage;
 
 /// Carry out a `/goal` in a chat of iii's own loop. `stored`: the chat, none
 /// when this message starts it. `asked_at`: when a person typed it in a client
-/// of theirs, none for everybody else.
-pub(crate) async fn handle(
+/// of theirs, none for everybody else. Boxed here and not by the send, whose
+/// stack it would be built on first.
+pub(crate) fn handle(
+    deps: &Deps,
+    req: SendRequest,
+    command: Command,
+    stored: Option<StoredSession>,
+    asked_at: Option<i64>,
+) -> BoxFuture<'_, Result<SendResponse, HarnessError>> {
+    Box::pin(carry_out(deps, req, command, stored, asked_at))
+}
+
+async fn carry_out(
     deps: &Deps,
     req: SendRequest,
     command: Command,
@@ -134,7 +146,7 @@ fn answer(session_id: &str, turn_id: String, goal: Option<&Goal>) -> SendRespons
         reasoning: None,
         compaction: None,
         cleared: None,
-        goal: goal.map(Goal::view),
+        goal: goal.map(|goal| Box::new(goal.view())),
     }
 }
 
