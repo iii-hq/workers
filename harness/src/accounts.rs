@@ -541,6 +541,15 @@ async fn side_chat_account(
     parent: &str,
     metadata: &Map<String, Value>,
 ) -> Result<Resolved, HarnessError> {
+    if crate::side_chat::consult::record(deps, session_id)
+        .await?
+        .is_some()
+    {
+        // It runs on the account of the conversation's next message, read
+        // again for each reply; one in progress keeps the one it began on.
+        let parent = session.metadata_of(parent).await?.unwrap_or_default();
+        return Ok(resolve_session(deps, &parent).await);
+    }
     let Some(mut lock) = crate::side_chat::load_lock(deps, session_id).await? else {
         // Unlocked (its conversation had no turn), it runs as a conversation.
         return Ok(resolve_session(deps, metadata).await);

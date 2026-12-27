@@ -86,6 +86,12 @@ pub struct Deps {
     pub accounts_facade: crate::accounts_facade::Hub,
     /// What this process knows about the chats' goals; see [`crate::goal`].
     pub goals: crate::goal::Goals,
+    /// Which sessions are side chats that consult another harness's
+    /// conversation, as read so far; see [`crate::side_chat::consult`].
+    pub consults: crate::side_chat::consult::Consults,
+    /// The spoken messages whose person stopped speaking; see
+    /// [`crate::side_chat::consult::talk`].
+    pub settled: crate::side_chat::consult::talk::Settled,
 }
 
 impl Deps {
@@ -132,6 +138,8 @@ impl Deps {
             needs_you: crate::needs_you::NeedsYou::default(),
             accounts_facade: crate::accounts_facade::Hub::default(),
             goals: crate::goal::Goals::default(),
+            consults: crate::side_chat::consult::Consults::default(),
+            settled: crate::side_chat::consult::talk::Settled::default(),
         }
     }
 

@@ -43,6 +43,19 @@
         ],
         "type": "object"
       },
+      "ConsultOptions": {
+        "description": "How a send may set up the consulting model.",
+        "properties": {
+          "agreed": {
+            "description": "The provider (its id) the person agreed to have consult the conversation. Needed once in a side chat when that provider is not the conversation's own.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "ExposeMode": {
         "description": "How allowed functions reach the model (harness.md § Exposure modes).",
         "enum": [
@@ -140,6 +153,17 @@
               }
             ],
             "description": "Reserved for the workflow worker: join this session tree to a run's shared budget ledger, created by its first join with these limits. Any other caller is refused. Fixed by the first send that names one (a session whose turn finished without one may join); a later send omits it and inherits it."
+          },
+          "consult": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ConsultOptions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only in a side chat of another harness's conversation: the person's yes to the provider whose model consults that conversation."
           },
           "continuation_entry_id": {
             "description": "Explicit continuation of a user entry on this session's active path. Resolved and bounded by Harness; never inferred from message text.",
@@ -341,6 +365,10 @@
           },
           "returnable": {
             "description": "Give the message back when something waits for the person's tap: it is refused (`waits_for_person`) when something already does, and leaves the queue (`harness::on-message-returned`) when something begins to before the agent read it. For words said aloud: a \"yes\" must not reach the agent after the person tapped No.",
+            "type": "boolean"
+          },
+          "settles": {
+            "description": "The person may still be speaking: until `harness::side-chat::settle` names this message, its turn only reads, asks the person nothing, and `harness::side-chat::take-back` can take it back. Needs an `idempotency_key`; a side chat of another harness's conversation only.",
             "type": "boolean"
           }
         },

@@ -52,6 +52,12 @@ pub struct SpokenMessage {
     /// agent after the person tapped No.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub returnable: bool,
+    /// The person may still be speaking: until `harness::side-chat::settle`
+    /// names this message, its turn only reads, asks the person nothing, and
+    /// `harness::side-chat::take-back` can take it back. Needs an
+    /// `idempotency_key`; a side chat of another harness's conversation only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settles: bool,
 }
 
 /// Mark a turn's options as answering words said aloud. `entry_id` is the
@@ -63,6 +69,9 @@ pub fn mark(options: &mut TurnOptions, voice: &SpokenMessage, entry_id: Option<&
     }
     if let Some(heard) = &voice.heard {
         mark["heard"] = json!(tail(heard));
+    }
+    if voice.settles {
+        mark["settles"] = json!(true);
     }
     set(options, mark);
 }

@@ -661,3 +661,66 @@ def test_sandbox_libkrun_rust_steps_build_init_first() -> None:
     assert "cargo test --locked --lib fails_closed" in rust
     assert rust.index("BUILD_TARGET=x86_64-unknown-linux-gnu scripts/build-init.sh") < rust.index(
         "--features embed-init,embed-libkrunfw -- -D warnings")
+
+
+# What a draft pull request runs: every other job waits for it to be ready.
+LIGHT_JOBS = {
+    ("ci.yml", "scripts-tests"),
+    ("ci.yml", "terminology"),
+    ("ci.yml", "discover"),
+    ("ci.yml", "pr-checks"),
+    ("ci.yml", "provider-contract-gate"),
+    ("harness-template.yml", "validate"),
+    ("link-check.yml", "iii-dev-links"),
+    ("publish-kits.yml", "changed"),
+    ("publish-kits.yml", "kit"),
+    ("rust-security-audit.yml", "audit"),
+}
+
+
+def test_a_draft_pull_request_runs_only_the_light_jobs() -> None:
+    bucket = next(s for s in workflow("ci.yml")["jobs"]["discover"]["steps"] if s.get("id") == "bucket")
+    assert bucket["env"]["DRAFT"] == "${{ github.event.pull_request.draft }}"
+    assert "args+=(--draft)" in bucket["run"]
+
+    light = set()
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        value = workflow(path.name)
+        if not isinstance(value["on"], dict) or "pull_request" not in value["on"]:
+            continue
+        types = (value["on"]["pull_request"] or {}).get("types", [])
+        if types in (["closed"], ["labeled"]):
+            continue
+        gated: set[str] = set()
+        for name, job in value["jobs"].items():
+            condition = job.get("if", "")
+            needs = job.get("needs", [])
+            needs = {needs} if isinstance(needs, str) else set(needs)
+            # ci.yml's heavy jobs run on what `discover --draft` leaves empty.
+            selected = path.name == "ci.yml" and re.search(
+                r"needs\.discover\.outputs\.(?!changed_workers|source_changed|any)", condition
+            )
+            other_event = re.search(r"github\.event_name == '(push|schedule)'", condition)
+            # `always()` runs a job although the ones it needs were skipped.
+            waits = needs & gated and "always()" not in condition
+            if "!github.event.pull_request.draft" in condition or selected or other_event or waits:
+                gated.add(name)
+            else:
+                light.add((path.name, name))
+        if gated:
+            # Without this type, marking the pull request ready would start nothing.
+            assert "ready_for_review" in types, path.name
+    assert light == LIGHT_JOBS
+
+
+def test_the_live_model_suites_run_on_the_label_alone() -> None:
+    e2e = workflow("harness-e2e.yml")
+    assert e2e["on"] == {"pull_request": {"types": ["labeled"]}}
+    # Another label must not cancel a running suite, nor a fork start one.
+    assert "github.event.label.name" in e2e["concurrency"]["group"]
+    condition = e2e["jobs"]["discover"]["if"]
+    assert "github.event.label.name == 'e2e'" in condition
+    assert "head.repo.full_name == github.repository" in condition
+    for name in ("harness-e2e", "memory-e2e"):
+        assert e2e["jobs"][name]["needs"] == "discover"
+    assert "verify-stack" not in (WORKFLOWS / "ci.yml").read_text()

@@ -186,6 +186,18 @@ pub async fn register_router(iii: IIIClient) -> Result<RouterRefs, Error> {
         .metadata(internal_meta()),
     );
     iii.register_function(
+        surface::TALK_ID,
+        RegisterFunction::new_async(crate::talk::make_talk(iii.clone()))
+            .description(surface::TALK_DESC)
+            .metadata(internal_meta()),
+    );
+    iii.register_function(
+        surface::TALK_OPTIONS_ID,
+        RegisterFunction::new_async(crate::talk::make_talk_options(iii.clone()))
+            .description(surface::TALK_OPTIONS_DESC)
+            .metadata(internal_meta()),
+    );
+    iii.register_function(
         surface::SPEAK_ID,
         RegisterFunction::new_async(crate::speech::make_speak(
             iii.clone(),
