@@ -73,6 +73,14 @@ test('next and previous go through hits in rows of any height', async ({
   await page.keyboard.press('Shift+Enter')
   await atRest(page)
   await expectShown(page, 'reply-22')
+  // The browser's own keys for it, from anywhere in the bar.
+  await page.keyboard.press('ControlOrMeta+g')
+  await atRest(page)
+  await expectShown(page, 'reply-24')
+  await page.getByRole('button', { name: 'Previous result' }).focus()
+  await page.keyboard.press('ControlOrMeta+Shift+g')
+  await atRest(page)
+  await expectShown(page, 'reply-22')
 })
 
 test('Escape goes back to the line that was read, and leaves no mark', async ({
