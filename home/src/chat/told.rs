@@ -105,6 +105,7 @@ mod tests {
                 "\"op\": \"add_view\"",
                 "\"op\": \"remove_view\"",
                 "An answer is a temporary view",
+                "instead of making a second",
                 "Never remove a view",
             ] {
                 assert!(text.contains(part), "{harness}: {part}\n{text}");

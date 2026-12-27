@@ -419,11 +419,14 @@ is asked nothing while the chat runs.
 
 - **H42 The choice is this worker's**, one record in its private State (`home_chat`), written as the board is. `who` is a
   harness, and a model with its provider and effort or the harness's own choice; for iii, the model new chats start with
-  on the day the conversation began, which it keeps: another default is for the next one.
+  on the day the conversation began, which it keeps: another default is for the next one. Only when that model has left
+  the engine's list and today's default is in it does the conversation go on with today's: the person chose that one too,
+  and every message would fail until another chat began.
   `may` is the four lines (H50), `talk` how a call hangs up and its voice. Only the person's apps change it (H21); what
   reads it is for anybody, and says nothing that `session::get` doesn't. What does not answer in 3 seconds (the harness,
   the gate) is left out of a Chat, and stops nobody from writing. With `check`, `problem` says why the next message would
-  fail and the way out: `who`, `sign_in` or `install`. Nothing else is ever chosen by itself.
+  fail and the way out: `who`, `sign_in` or `install`. A model that has left the list is one (`model_gone`), chosen or
+  not. Nothing else is ever chosen by itself.
 - **H43 The app sends what it is handed.** `send` is all that a `harness::send` takes besides the message, its key and
   `options.metadata`, whole with every message; the app's own policy isn't sent. `metadata.home` marks the conversation.
   Its policy has the Chat's `rev` in it, so a message or a call that began before the person changed a line doesn't bring
@@ -447,8 +450,9 @@ is asked nothing while the chat runs.
 - **H46 One text for every harness**, `send.options.system_prompt`, under 6 KB, made of this worker's own skill, so the two
   never differ: who it is, to look first, one `apply` for one intention, a temporary view for an answer. iii gets the
   contracts of the five functions, the others `iii call` commands of one line, with the chat's `session_id` in them (it
-  finds what is the chat's own to undo). What it may do is not in the text: it can change, the text is told once, and a
-  refusal explains itself.
+  finds what is the chat's own to undo). It is told to bring a view that is there up to date and not to make a second, as
+  "Make a view for what I'm working on" stays among the ideas. What it may do is not in the text: it can change, the text
+  is told once, and a refusal explains itself.
 - **H69 It knows what is going on.** `home::look` ends with "Now": the chats that wait for the person, the longest first,
   and the ones that work, with title, harness, id and since when; 8, and the number of the others. "The longest first"
   is this worker's order, by the time each has waited. From
