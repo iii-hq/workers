@@ -2084,7 +2084,8 @@ account by then, picked for the chat, its project or as the default.
 The clock on the wall counts, at least once a minute, so a time that passed
 while the computer slept or the harness was down is noticed. Several chats due
 at once start three seconds apart, the one that has waited longest first. A
-failed `/compact` makes no wait and changes none.
+failed `/compact` makes no wait and changes none; one that can't be read counts
+in a waiting chat as any other message.
 
 `harness::status` carries `waiting_for_limit: { until_ms, provider_named }` on
 the failed turn of a chat that carries on by itself: when it starts next, and
