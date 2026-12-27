@@ -364,11 +364,16 @@ export function ChatHeader({
         // Not modal: the second click of a double click must reach the title.
         modal={false}
         onOpenChange={(open, details) => {
-          // The title's own click opens and closes it.
+          // The title's own click opens and closes it: pressing the title is
+          // no press outside, and the focus it takes doesn't close it either.
+          const { event, reason } = details
+          const onTitle = (target: unknown) =>
+            target instanceof Node && titleRef.current?.contains(target)
           if (
             !open &&
-            details.event.target instanceof Node &&
-            titleRef.current?.contains(details.event.target)
+            ((reason === 'outside-press' && onTitle(event.target)) ||
+              (reason === 'focus-out' &&
+                onTitle((event as FocusEvent).relatedTarget)))
           ) {
             details.cancel()
             return
