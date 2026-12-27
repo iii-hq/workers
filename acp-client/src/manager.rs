@@ -629,7 +629,9 @@ impl Manager {
         let Some(agents) = &self.options.registry.folder else {
             return;
         };
-        let read = self.installed.entries(self.host.as_ref(), agents);
+        let read = self
+            .installed
+            .entries(self.host.as_ref(), agents, self.options.registry.own);
         let read = tokio::time::timeout(Duration::from_secs(5), read).await;
         let entries = match read.unwrap_or_else(|_| Err("no answer in time".into())) {
             Ok(entries) => entries,

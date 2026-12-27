@@ -100,6 +100,7 @@ impl Desk {
         let registry = Place {
             fetch: Some(self.fake.clone()),
             folder: Some(self.folder.path().to_path_buf()),
+            own: &[],
             signer: None,
             fresh: None,
             retry: None,

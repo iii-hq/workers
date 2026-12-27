@@ -21,8 +21,9 @@ const SHA512: usize = 64;
 pub(super) struct Brings {
     /// Where the package itself comes from.
     pub(super) address: String,
-    /// The program that is started, from the folder of the install on.
-    pub(super) command: String,
+    /// The program that is started, from the folder of the install on. None
+    /// for a library.
+    pub(super) command: Option<String>,
     /// The folder of each package npm downloads for this computer, the
     /// package's own among them.
     pub(super) comes: Vec<String>,
@@ -94,7 +95,14 @@ pub(super) fn read(lock: &str, package: &Package, here: &Computer) -> Result<Bri
     let own = lock.packages.get(&folder);
     let own = own.filter(|own| own.version.as_ref() == Some(&package.version));
     let own = own.ok_or("npm found another version than the list names.")?;
-    let program = program(own, &package.name).ok_or("Its package doesn't say what to start.")?;
+    let command = match package.library {
+        true => None,
+        false => {
+            let program = program(own, &package.name);
+            let program = program.ok_or("Its package doesn't say what to start.")?;
+            Some(format!("{folder}/{program}"))
+        }
+    };
     let comes = comes(&lock.packages, here);
     if !comes.contains(folder.as_str()) {
         return Err("It has no version for this computer.".into());
@@ -102,7 +110,7 @@ pub(super) fn read(lock: &str, package: &Package, here: &Computer) -> Result<Bri
     let is = |at: &&str, what: fn(&Entry) -> bool| lock.packages.get(*at).is_some_and(what);
     Ok(Brings {
         address: own.resolved.clone().unwrap_or_default(),
-        command: format!("{folder}/{program}"),
+        command,
         scripts: (comes.iter())
             .filter(|at| is(at, |entry| entry.has_install_script))
             .count(),
@@ -263,6 +271,7 @@ mod tests {
             name: "@made/agent".into(),
             version: "1.2.3".into(),
             launch: Default::default(),
+            library: false,
         }
     }
 
@@ -321,7 +330,7 @@ mod tests {
         .unwrap();
         let expected = Brings {
             address: "https://registry.npmjs.org/@made/agent/-/agent-1.2.3.tgz".into(),
-            command: "node_modules/@made/agent/index.js".into(),
+            command: Some("node_modules/@made/agent/index.js".into()),
             comes: vec![
                 "node_modules/@made/agent".into(),
                 "node_modules/@made/agent/node_modules/dep".into(),
@@ -366,7 +375,10 @@ mod tests {
             .to_string()
         };
         let brings = read(&lock(&own), &package(), &linux()).unwrap();
-        assert_eq!(brings.command, "node_modules/@made/agent/dist/a.js");
+        assert_eq!(
+            brings.command.as_deref(),
+            Some("node_modules/@made/agent/dist/a.js")
+        );
         let came: Vec<&str> = brings.comes.iter().map(|at| &at[FOLDER.len()..]).collect();
         assert_eq!(came, ["@made/agent", "dep", "not-arm", "peer"]);
         assert_eq!(brings.scripts, 0);
@@ -431,6 +443,23 @@ mod tests {
         let outside = lock(json!({})).replace("node_modules/@made/agent/node_modules/dep", "../x");
         let refused = read(&outside, &package(), &linux()).unwrap_err();
         assert!(refused.contains("folder"), "{refused}");
+    }
+
+    #[test]
+    fn a_library_has_nothing_to_start() {
+        let agent = package();
+        let text = lock(json!({})).replace("\"bin\"", "\"none\"");
+        let refused = read(&text, &agent, &linux()).unwrap_err();
+        assert!(refused.contains("what to start"), "{refused}");
+        let library = Package {
+            library: true,
+            ..agent
+        };
+        // Nor is a program it does have.
+        for text in [text, lock(json!({}))] {
+            let brings = read(&text, &library, &linux()).unwrap();
+            assert_eq!((brings.command, brings.comes.len()), (None, 2));
+        }
     }
 
     #[test]

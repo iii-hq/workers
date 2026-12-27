@@ -15,12 +15,12 @@ use tokio::sync::{oneshot, watch};
 use tokio::time::timeout;
 
 use super::bring::{Arrived, Unfinished, bring};
-use super::page::{Page, Program};
+use super::page::{Page, Program, Way};
 pub use super::record::Yes;
 use super::record::{Version, Versions, folder_of, key};
 use super::seal::{Look, Seal};
 use super::shelf::ShowRequest;
-use super::unpack;
+use super::{Agent, Platform, unpack};
 use crate::builtin::iii_cli_env;
 use crate::cache::ProbeStatus;
 use crate::functions::REGISTRY_ON_CHANGED;
@@ -413,15 +413,14 @@ impl Manager {
         };
 
         run.change(|p| p.step = Step::Checking);
-        let command = program.command.first().ok_or("It names no program.")?;
-        let signed = match &place.signer {
+        // A library has none.
+        let command = program.command.first();
+        let command = command.map(|command| new.files().join(command));
+        let signed = match place.signer.as_ref().zip(command) {
             // Nobody signs a script, as nearly every program from npm is one.
             // Its page says so.
-            Some(signer) if program.npm.is_none() || !is_script(&new.files().join(command)) => {
-                match run
-                    .unless_stopped(signer(new.files().join(command)))
-                    .await?
-                {
+            Some((signer, command)) if program.npm.is_none() || !is_script(&command) => {
+                match run.unless_stopped(signer(command)).await? {
                     Some(name) => Some(name),
                     None => run
                         .unless_stopped(self.second_yes(run))
@@ -511,7 +510,8 @@ impl Manager {
     /// Starts the program once, as every agent is probed. One that has to be
     /// signed in to first did start.
     async fn starts(&self, id: &str, version: &Version) -> Result<(), String> {
-        let entry = version.entry(id, &self.agents());
+        let entry = version.entry(id, &self.agents(), self.options.registry.own);
+        let entry = entry.ok_or("It names no program.")?;
         let (engine_url, path) = (self.iii_url(), self.agent_path_for(&entry));
         let tried = probe(
             &entry,
@@ -539,16 +539,18 @@ impl Manager {
         for (id, versions) in all {
             let of = |version: &Option<Version>| version.as_ref().map(InstalledVersion::of);
             let newest = versions.new.as_ref().or(versions.now.as_ref());
-            let listed = self.shelf.version(&id);
+            let listed = self.known(&id);
+            let npm = |agent: &Agent| matches!(agent.way(Platform::here()), Ok(Way::Npm(_)));
             agents.push(InstalledAgent {
                 changed: matches!(self.damaged(&id, &versions).await, Ok(Some(_))),
                 agent: key(&id),
                 now: of(&versions.now),
                 before: of(&versions.before),
                 new: of(&versions.new),
-                listed: listed.filter(|v| newest.is_none_or(|newest| newest.version != *v)),
-                npm: (self.shelf.npm(&id))
-                    .unwrap_or_else(|| newest.is_some_and(|v| v.program.npm.is_some())),
+                npm: (listed.as_ref())
+                    .map_or_else(|| newest.is_some_and(|v| v.program.npm.is_some()), npm),
+                listed: (listed.map(|listed| listed.version))
+                    .filter(|v| newest.is_none_or(|newest| newest.version != *v)),
                 id,
             });
         }

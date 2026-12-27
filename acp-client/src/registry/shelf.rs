@@ -13,6 +13,7 @@ use tokio::time::timeout;
 
 use super::fetch::Fetch;
 use super::npm::{Locked, Npm};
+use super::own::{self, Own};
 use super::page::{Asked, Page, Way, page};
 use super::record::PREFIX;
 use super::{Agent, MAX_LIST, Package, Platform, Registry};
@@ -38,6 +39,8 @@ const MAX_ROWS: usize = 200;
 pub struct Place {
     pub fetch: Option<Arc<dyn Fetch>>,
     pub folder: Option<PathBuf>,
+    /// iii's own agents, offered beside those of the list.
+    pub own: &'static [Own],
     /// Tells who signed a program, where the computer's system knows that.
     pub signer: Option<Signer>,
     /// How long a list counts as fresh; `None` is an hour.
@@ -173,25 +176,46 @@ impl Manager {
     /// that agent.
     pub async fn registry_show(&self, req: ShowRequest) -> Result<Page, String> {
         let place = &self.options.registry;
-        let (held, _) = self.shelf.list(place).await?;
-        let agent = held.registry.agent(&req.id);
-        let agent = agent.ok_or("The registry has no such agent, or not any more.")?;
+        let agent = match own::find(place.own, &req.id) {
+            // It needs no list.
+            Some(own) => own.agent(),
+            None => {
+                let (held, _) = self.shelf.list(place).await?;
+                let agent = held.registry.agent(&req.id).cloned();
+                agent.ok_or("The registry has no such agent, or not any more.")?
+            }
+        };
         let here = Platform::here();
         let asked = match (agent.way(here), &place.fetch) {
             (Ok(Way::Download(download)), Some(fetch)) => {
                 Some(Asked::Publisher(fetch.look(&download.address).await))
             }
-            (Ok(Way::Npm(package)), _) => Some(Asked::Npm(self.locked(&agent.id, package).await)),
+            (Ok(Way::Npm(package)), _) => Some(Asked::Npm(self.brings(&agent, package).await)),
             _ => None,
         };
         let folder = place.folder.as_deref().unwrap_or(Path::new(""));
-        Ok(page(agent, here, asked.as_ref(), folder, computer()))
+        Ok(page(&agent, here, asked.as_ref(), folder, computer()))
     }
 
     /// The npm of this computer.
     pub(super) fn npm(&self) -> Result<Npm, String> {
         let npm = Npm::find(self.agent_path().as_deref());
         npm.ok_or("It comes from npm, and there is no npm on this computer.".into())
+    }
+
+    async fn brings(&self, agent: &Agent, package: &Package) -> Result<Arc<Locked>, String> {
+        if let Some(own) = agent.own {
+            own.fits(self.agent_path().as_deref()).await?;
+        }
+        self.locked(&agent.id, package).await
+    }
+
+    /// The agent, when it is iii's own or the list was read before.
+    pub(super) fn known(&self, id: &str) -> Option<Agent> {
+        match own::find(self.options.registry.own, id) {
+            Some(own) => Some(own.agent()),
+            None => self.shelf.held()?.registry.agent(id).cloned(),
+        }
     }
 
     /// What `package` brings: as npm wrote it down lately, or asks npm.
@@ -268,7 +292,7 @@ impl Shelf {
             return Err("The registry sent an empty list.".into());
         }
         let held = Held {
-            registry: Arc::new(registry),
+            registry: Arc::new(registry.with(place.own)),
             read_at_ms: now_ms(),
         };
         self.hold(held.clone());
@@ -276,13 +300,6 @@ impl Shelf {
             tracing::warn!(%error, "could not keep the list of ACP agents");
         }
         Ok(held)
-    }
-
-    /// Whether an agent of the list comes from npm here, when it was read.
-    pub(super) fn npm(&self, id: &str) -> Option<bool> {
-        let held = self.held()?;
-        let way = held.registry.agent(id)?.way(Platform::here());
-        Some(matches!(way, Ok(Way::Npm(_))))
     }
 
     /// What npm wrote down for `package`, when that is not long ago. A list
@@ -305,12 +322,6 @@ impl Shelf {
 
     fn all_locked(&self) -> MutexGuard<'_, HashMap<String, (i64, Arc<Locked>)>> {
         self.locked.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// The version of an agent in the list, when that was read before.
-    pub(super) fn version(&self, id: &str) -> Option<String> {
-        let held = self.held()?;
-        Some(held.registry.agent(id)?.version.clone())
     }
 
     fn held(&self) -> Option<Held> {
@@ -341,7 +352,7 @@ async fn read(place: &Place) -> Option<Held> {
     let kept: Kept = serde_json::from_slice(&read.await.ok()?.ok()?).ok()?;
     let registry = Registry::read(kept.list.as_bytes()).ok()?;
     Some(Held {
-        registry: Arc::new(registry),
+        registry: Arc::new(registry.with(place.own)),
         read_at_ms: kept.read_at_ms,
     })
 }
