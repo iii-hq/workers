@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import type { ChatWatch } from '@/hooks/use-watches'
 import { NO_ANSWER, NOT_YET } from '@/lib/chat-aside'
 import {
   type ChatCapabilities,
@@ -109,6 +110,7 @@ vi.mock('@/lib/iii-client', () => ({
 vi.mock('@/lib/panel-context', () => ({ requestPanelOpen: vi.fn() }))
 
 import { ChatContextPanel } from './ChatContextPanel'
+import { watchOf } from './PullRequestEye'
 
 const ask = vi.fn()
 const restore = vi.fn()
@@ -773,6 +775,21 @@ describe('watching', () => {
       ['github::pr::unwatch', 'harness::observers::dispose'],
     )
     expect(button(EYE)).toBeUndefined()
+  })
+
+  it('has none once nothing listens for this chat any more', () => {
+    const pr = {
+      repo: 'o/r',
+      number: 9,
+      url: 'https://github.com/o/r/pull/9',
+    }
+    const watch = {
+      prefix: 'github::pr',
+      state: { live: true, thing: 'O/r#9' },
+      observers: [{ id: 'gone' }, { id: 'o1' }],
+    } as unknown as ChatWatch
+    expect(watchOf(pr, [watch], new Set(['o1']))).toBe(watch)
+    expect(watchOf(pr, [watch], new Set())).toBeUndefined()
   })
 
   it('has none on another one', async () => {

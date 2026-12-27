@@ -1534,7 +1534,11 @@ export function ChatContextPanel({
           {prRows.shown.map((pr) => {
             const stateRead = !unknownState.has(pullRequestKey(pr))
             const next = buttonOf(pr)
-            const watch = watchOf(pr, watches.byRow.values())
+            const watch = watchOf(
+              pr,
+              watches.byRow.values(),
+              observerListing.live,
+            )
             const needsAgent = next?.kind === 'fix' || next?.kind === 'resolve'
             return (
               <Row

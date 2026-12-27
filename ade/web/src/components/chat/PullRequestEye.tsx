@@ -6,15 +6,20 @@ import { IconButton } from '@/components/ui/IconButton'
 import type { ChatWatch } from '@/hooks/use-watches'
 import { type PullRequestRef, pullRequestKey } from '@/lib/chat-aside'
 
-/** The watch this chat keeps on `pr`, while it runs. */
+/**
+ * The watch this chat keeps on `pr`, while it runs and one of its observers is
+ * among the `live` ones: without that the chat is told nothing.
+ */
 export function watchOf(
   pr: PullRequestRef,
   watches: Iterable<ChatWatch>,
+  live: ReadonlySet<string>,
 ): ChatWatch | undefined {
   const key = pullRequestKey(pr).toLowerCase()
   return [...watches].find(
-    ({ prefix, state }) =>
+    ({ prefix, state, observers }) =>
       state.live &&
+      observers.some(({ id }) => live.has(id)) &&
       prefix === 'github::pr' &&
       state.thing?.toLowerCase() === key,
   )
