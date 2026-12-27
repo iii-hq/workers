@@ -155,7 +155,10 @@ describe('pulse of one project', () => {
     expect(host.prop('ring-webhooks', 'text')).toBe('55')
     await host.select('ring-webhooks', 'sp')
     expect(host.find('ring-webhooks').props).toMatchObject({ text: '7', unit: '/12', detail: 'Signed payloads' })
-    expect(host.prop('ms-sp', 'selected')).toBe(true)
+    // Not `selected`: its fill is the grey of the blocks still to do, which would be lost in it.
+    expect(host.prop('ms-sp', 'selected')).toBeUndefined()
+    expect(host.prop('ms-sp', 'tone')).toBe('accent')
+    expect(host.findAll({ type: 'Text' }).map((n) => n.props?.a11yLabel)).toContain('Signed payloads, picked')
     await press(host, 'ms-sp')
     expect(host.prop('ring-webhooks', 'text')).toBe('55')
     const items = host.prop('blocks-sp', 'items') as { id: string; state: string; ask?: boolean; live?: boolean }[]

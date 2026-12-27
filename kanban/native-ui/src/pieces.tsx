@@ -328,6 +328,7 @@ export function MilestoneCard(props: {
   const m = () => props.milestone
   const words = createMemo(() => milestoneSaid(m(), when()))
   const squares = () => props.roomy && !props.brief
+  const picked = () => (props.selected ? ', picked' : '')
   let dots: NodeRef | undefined
   return (
     <Card
@@ -335,15 +336,21 @@ export function MilestoneCard(props: {
       gap={10}
       weight={props.weight}
       width={props.width}
-      selected={props.selected}
-      a11yLabel={props.brief ? milestoneWords(m(), when()) : undefined}
+      // By its border: the fill of a selected card is the grey of the blocks still to do.
+      tone={props.selected ? 'accent' : undefined}
+      a11yLabel={props.brief ? `${milestoneWords(m(), when())}${picked()}` : undefined}
       onPress={props.onPress}
       onLongPress={() => void milestoneMenu(m().id)}
     >
       <Row gap={10}>
         <Pin n={m().n} hue={props.hue} />
         <Row gap={10} weight={1}>
-          <Text role="strong" weight={yields(m().name, room() >= 1240 ? 30 : 16)} maxLines={1}>
+          <Text
+            role="strong"
+            weight={yields(m().name, room() >= 1240 ? 30 : 16)}
+            maxLines={1}
+            a11yLabel={props.selected ? `${m().name}${picked()}` : undefined}
+          >
             {m().name}
           </Text>
           <Text role="small" tone="muted" maxLines={1} visible={squares()}>
