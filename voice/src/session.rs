@@ -17,6 +17,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use iii_sdk::IIIClient;
@@ -762,6 +763,9 @@ pub struct Sessions {
     engine: Arc<Engine>,
     emitter: Arc<Emitter>,
     cfg: ConfigCell,
+    /// How often dictation was found switched on: a switch-off that waits for the
+    /// last words is not about a dictation of after that.
+    times_on: AtomicU64,
 }
 
 impl Sessions {
@@ -777,7 +781,17 @@ impl Sessions {
             engine,
             emitter,
             cfg,
+            times_on: AtomicU64::new(0),
         }
+    }
+
+    /// Dictation is switched on.
+    pub fn is_on(&self) {
+        self.times_on.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn times_on(&self) -> u64 {
+        self.times_on.load(Ordering::Relaxed)
     }
 
     pub async fn config(&self) -> Arc<WorkerConfig> {
@@ -1232,10 +1246,10 @@ impl Sessions {
     }
 
     /// Close everything on worker shutdown so subscribers see the end.
-    pub async fn stop_all(&self) {
+    pub async fn stop_all(&self, reason: &str) {
         let ids: Vec<String> = self.inner.lock().await.keys().cloned().collect();
         for id in ids {
-            let _ = self.stop(&id, false, "shutdown").await;
+            let _ = self.stop(&id, false, reason).await;
         }
     }
 

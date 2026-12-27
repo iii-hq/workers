@@ -4,6 +4,12 @@
 
 ### Added
 
+- **One switch each for dictation, reading aloud and voice chat.** On Voice → Setup,
+  and as `parts` in the configuration. What is off is gone from every screen: no mic,
+  no key, no button under a reply. Its functions refuse to start, what runs of it
+  ends with what was said so far, and no model is loaded for it. `voice::doctor` says
+  what is on, and `voice::speak` takes `voice_chat` for an answer in a voice chat. Choosing **Off** under Who listens or
+  Who reads aloud takes the mic or the buttons away too.
 - **Set how you like to be read to.** On Voice → Read aloud, per person and kept in
   the browser: speed, volume, your own voice, language, reading new answers by
   themselves, and whether code, tables and web addresses are read.
@@ -20,8 +26,7 @@
   it.
 - **Read aloud under every reply, and from any place in it.** A button beside Copy
   reads that reply, or from the text on that you marked in it. It needs an ADE that
-  has a place for it, and shows while reading in the chat is on and there is a
-  voice.
+  has a place for it, and shows while reading aloud is on and there is a voice.
 - **`voice::speak` says when each word is said.** With `words: true` the answer
   has `words`, `{text, start, end}` in seconds, from the voices of the router
   that know it. Reading in the chat asks for it.

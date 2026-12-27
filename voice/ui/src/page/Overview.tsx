@@ -57,7 +57,8 @@ export function Overview({
   models: ModelsListResponse | null
   sessions: readonly DictationListEntry[]
   progress: ProgressById
-  onDictate: () => void
+  /** Null while dictation is switched off. */
+  onDictate: (() => void) | null
   onConfigure: () => void
   onNotice: (notice: Notice) => void
   onChanged: () => void
@@ -337,7 +338,7 @@ export function Overview({
         </Facts>
       </SectionCard>
 
-      <SectionCard
+      {onDictate ? <SectionCard
         title="Dictation sessions"
         description="Live recognizer sessions on the worker, from any browser."
         actions={sessions.length > 0 ? <StatusBadge tone="busy">{sessions.length} running</StatusBadge> : null}
@@ -380,7 +381,7 @@ export function Overview({
             </ShadcnTableBody>
           </ShadcnTable>
         )}
-      </SectionCard>
+      </SectionCard> : null}
     </>
   )
 }

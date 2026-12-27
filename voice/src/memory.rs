@@ -124,13 +124,17 @@ impl<L, F> Kept<L, F> {
     }
 }
 
-/// Free the models as their time comes, whatever the setting is by then.
+/// Free the models as their time comes, whatever the setting is by then: at once
+/// while nothing that listens is switched on.
 pub async fn watch<W: Future<Output = ()>>(cfg: ConfigCell, unload: impl Fn(Duration) -> W) {
     let mut tick = tokio::time::interval(LOOK_EVERY);
     loop {
         tick.tick().await;
-        let minutes = cfg.read().await.unload_after_minutes;
-        if minutes > 0 {
+        let cfg = cfg.read().await.clone();
+        let minutes = cfg.unload_after_minutes;
+        if !cfg.parts.listens() {
+            unload(Duration::ZERO).await;
+        } else if minutes > 0 {
             unload(Duration::from_secs(minutes * 60)).await;
         }
     }
@@ -267,6 +271,12 @@ mod tests {
         let one = leaves_after(after(1), nobody).await;
         assert!((60..=71).contains(&one), "{one}");
         assert_eq!(leaves_after(after(0), nobody).await, 3_600, "0 keeps them");
+        let mut off = after(0);
+        off.parts.dictation = false;
+        assert_eq!(leaves_after(off.clone(), nobody).await, 3_600);
+        off.parts.voice_chat = false;
+        let off = leaves_after(off, nobody).await;
+        assert!(off <= 11, "{off}: nothing that listens is on");
     }
 
     #[tokio::test(start_paused = true)]

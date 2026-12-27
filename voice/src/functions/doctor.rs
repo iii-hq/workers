@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::AppState;
-use crate::config::{SttBackend, TtsBackend, WorkerConfig};
+use crate::config::{PartsConfig, SttBackend, TtsBackend, WorkerConfig};
 use crate::engine::FinalState;
 use crate::models;
 use crate::problem::Service;
@@ -125,6 +125,8 @@ pub struct Response {
     pub setup_completed: bool,
     /// The clean-up pass over finished dictations.
     pub cleanup: CleanupReport,
+    /// What Voice does here at all. A screen shows nothing of a part that is off.
+    pub parts: PartsConfig,
     /// Whether the Read aloud / Voice chat controls show above the composer.
     pub chat_controls: bool,
     /// The fn key as the dictation key (macOS, Input Monitoring).
@@ -319,6 +321,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
         tts,
         setup_completed: cfg.setup_completed,
         cleanup,
+        parts: cfg.parts.clone(),
         chat_controls: cfg.tts.chat_controls,
         fn_key: crate::hotkey::status(),
         sessions: state.sessions.count().await,

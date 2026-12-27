@@ -23,7 +23,8 @@ use voice::config::WorkerConfig;
 use voice::engine::Engine;
 use voice::events::{Emitter, EventDeliverer};
 use voice::functions::{
-    self, AppState, catalog, choices, dictation, setup, speak, speech_summarize, transcribe, voices,
+    self, AppState, call, catalog, choices, dictation, setup, speak, speech_summarize, talk,
+    transcribe, voices,
 };
 use voice::problem::{Problem, Service, Side, WayOut};
 use voice::session::{Output, Sessions};
@@ -1355,6 +1356,144 @@ async fn a_step_spends_nothing_at_a_service() {
         World::new(json!({ "stt": { "backend": "local" }, "tts": { "backend": "router" } })).await;
     let said = three_calls(&world, Some("fp")).await;
     assert_eq!(said.map(|answer| refused(&answer)), [true, false, false]);
+}
+
+#[tokio::test]
+async fn what_is_switched_off_does_not_start_and_nothing_else_stops() {
+    let sent = |value: Value| serde_json::to_string(&value).unwrap();
+    let spoken = sent(json!({ "session_id": "s_1", "output_function_id": "app::heard" }));
+    let started = sent(json!({ "output_function_id": "app::heard" }));
+    let text = sent(json!({ "text": "Two runs passed." }));
+    for (off, codes) in [
+        (
+            "dictation",
+            [Some("dictation_switched_off"), None, None, None],
+        ),
+        (
+            "read_aloud",
+            [None, Some("read_aloud_switched_off"), None, None],
+        ),
+        (
+            "voice_chat",
+            [
+                None,
+                None,
+                Some("voice_chat_switched_off"),
+                Some("voice_chat_switched_off"),
+            ],
+        ),
+    ] {
+        let world = World::new(json!({
+            "stt": { "backend": "off" }, "tts": { "backend": "off" }, "parts": { off: false }
+        }))
+        .await;
+        let state = &Arc::new(world.state.clone());
+        let refusals = [
+            dictation::start(state, serde_json::from_str(&started).unwrap())
+                .await
+                .err(),
+            speak::handle(state, serde_json::from_str(&text).unwrap())
+                .await
+                .err(),
+            call::start(state, serde_json::from_str(&spoken).unwrap())
+                .await
+                .err(),
+            talk::start(state, serde_json::from_str(&spoken).unwrap())
+                .await
+                .err(),
+        ];
+        for (refusal, code) in refusals.iter().zip(codes) {
+            let problem = refusal.as_deref().and_then(Problem::of);
+            let switched = problem.filter(|it| it.code.ends_with("_switched_off"));
+            assert_eq!(switched.map(|it| it.code).as_deref(), code, "{off}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_answer_in_a_voice_chat_is_read_by_the_switch_of_voice_chat() {
+    for (off, of_a_chat, code) in [
+        ("read_aloud", true, None),
+        ("voice_chat", true, Some("voice_chat_switched_off")),
+        ("voice_chat", false, None),
+    ] {
+        let settings = json!({ "tts": { "backend": "off" }, "parts": { off: false } });
+        let world = World::new(settings).await;
+        let text = json!({ "text": "Two runs passed.", "voice_chat": of_a_chat });
+        let text = serde_json::from_value(text).unwrap();
+        let refusal = speak::handle(&world.state, text).await.err();
+        let problem = refusal.as_deref().and_then(Problem::of);
+        let switched = problem.filter(|it| it.code.ends_with("_switched_off"));
+        assert_eq!(switched.map(|it| it.code).as_deref(), code, "{off}");
+    }
+}
+
+#[tokio::test]
+async fn a_running_dictation_ends_with_its_switch_and_not_with_another() {
+    let world = World::said_yes().await;
+    let start = json!({ "output_function_id": "app::words", "language": "pt-BR" });
+    let start = serde_json::from_value(start).unwrap();
+    dictation::start(&world.state, start).await.unwrap();
+    let running = async || world.state.sessions.count().await;
+    for (off, left) in [("read_aloud", 1), ("voice_chat", 1), ("dictation", 0)] {
+        let mut settings = world.state.cfg.read().await.to_json();
+        settings["parts"] = json!({ off: false });
+        let settings = WorkerConfig::from_json(&settings).unwrap();
+        *world.state.cfg.write().await = Arc::new(settings);
+        world.state.end_what_is_off(Duration::ZERO).await;
+        assert_eq!(running().await, left, "{off}");
+    }
+}
+
+/// Somebody turns the switch of dictation.
+async fn dictation_is(world: &World, on: bool) {
+    let mut settings = world.state.cfg.read().await.to_json();
+    settings["parts"] = json!({ "dictation": on });
+    let settings = WorkerConfig::from_json(&settings).unwrap();
+    *world.state.cfg.write().await = Arc::new(settings);
+}
+
+#[tokio::test]
+async fn a_dictation_that_was_starting_while_it_was_switched_off_is_refused() {
+    let world = World::said_yes().await;
+    let (began, mut starts) = tokio::sync::mpsc::unbounded_channel();
+    *world.heard.1.lock().unwrap() = Some(began);
+    let start = json!({ "output_function_id": "app::words", "language": "pt-BR" });
+    let start = serde_json::from_value(start).unwrap();
+    let switched = async {
+        let (_, goes_on) = starts.recv().await.unwrap();
+        dictation_is(&world, false).await;
+        drop(goes_on);
+    };
+    let (refused, ()) = tokio::join!(dictation::start(&world.state, start), switched);
+    let problem = refused.err().as_deref().and_then(Problem::of);
+    assert_eq!(problem.unwrap().code, "dictation_switched_off");
+    assert_eq!(world.state.sessions.count().await, 0);
+}
+
+#[tokio::test]
+async fn an_older_switch_off_does_not_end_a_newer_dictation() {
+    let world = World::said_yes().await;
+    let end = |after: u64| {
+        let state = world.state.clone();
+        let after = Duration::from_millis(after);
+        tokio::spawn(async move { state.end_what_is_off(after).await })
+    };
+    dictation_is(&world, false).await;
+    let older = end(200);
+    // It has looked, and waits.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    dictation_is(&world, true).await;
+    end(0).await.unwrap();
+    let start = json!({ "output_function_id": "app::words", "language": "pt-BR" });
+    let start = serde_json::from_value(start).unwrap();
+    dictation::start(&world.state, start).await.unwrap();
+    dictation_is(&world, false).await;
+    let newer = end(600);
+    older.await.unwrap();
+    assert_eq!(world.state.sessions.count().await, 1);
+    newer.await.unwrap();
+    assert_eq!(world.state.sessions.count().await, 0);
 }
 
 #[tokio::test]

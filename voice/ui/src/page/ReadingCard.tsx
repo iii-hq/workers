@@ -22,7 +22,8 @@ function languageOptions(chosen: string) {
   return [{ value: '', label: 'By itself', description: 'The voice reads what it finds.' }, ...named.sort((a, b) => a.label.localeCompare(b.label))]
 }
 
-export function ReadingCard({ host, onSetup }: { host: Host; onSetup: () => void }) {
+/** `voiceChat`: that part is switched on. */
+export function ReadingCard({ host, voiceChat, onSetup }: { host: Host; voiceChat: boolean; onSetup: () => void }) {
   const settings = useReadingSettings()
   const { choices } = useChoices(host)
   const reading = choices?.reading ?? null
@@ -54,9 +55,9 @@ export function ReadingCard({ host, onSetup }: { host: Host; onSetup: () => void
           <OptionSelect aria-label="Reading language" value={settings.language} onChange={(language) => changeReading({ language })}
             options={languageOptions(settings.language)} />
         </Fact>
-        <Fact label="Read new answers by themselves" hint="In the chat you have open, while the answer is written. Stop in the player ends it for that chat.">
+        {voiceChat ? <Fact label="Read new answers by themselves" hint="In the chat you have open, while the answer is written. Stop in the player ends it for that chat.">
           <Switch aria-label="Read new answers by themselves" checked={settings.auto} onChange={(event) => changeReading({ auto: event.target.checked })} />
-        </Fact>
+        </Fact> : null}
         <Fact label="Read code" hint="Blocks of code, line by line.">
           <Switch aria-label="Read code" checked={settings.code} onChange={(event) => changeReading({ code: event.target.checked })} />
         </Fact>

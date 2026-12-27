@@ -376,11 +376,11 @@ impl Talks {
         Ok(talk)
     }
 
-    /// End every talk: the worker is stopping.
-    pub async fn stop_all(&self) {
+    /// End every talk: the worker is stopping, or voice chat was switched off.
+    pub async fn stop_all(&self, reason: TalkOver) {
         let mut ends = JoinSet::new();
         for talk in self.open_talks() {
-            ends.spawn(async move { talk.end(TalkOver::Shutdown).await });
+            ends.spawn(async move { talk.end(reason).await });
         }
         while ends.join_next().await.is_some() {}
     }

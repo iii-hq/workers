@@ -7,7 +7,7 @@ use base64::Engine as _;
 
 use super::{AppState, agreed_to};
 use crate::config::{TtsBackend, WorkerConfig};
-use crate::problem::Side;
+use crate::problem::{Part, Problem, Side};
 use crate::tts::Spoken;
 use crate::{language_choice, router};
 
@@ -59,6 +59,10 @@ pub struct Request {
     /// `voice::dictation::start`; absent, nothing is refused.
     #[serde(default)]
     pub agreed: Option<Vec<String>>,
+    /// The text is an answer in a voice chat: then the switch of voice chat
+    /// (`parts` of the configuration) counts, and not the one of reading aloud.
+    #[serde(default)]
+    pub voice_chat: bool,
 }
 
 /// The slowest and fastest speaking rates a caller may ask for.
@@ -80,6 +84,14 @@ pub type Response = Spoken;
 
 pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> {
     let cfg = state.cfg.read().await.clone();
+    let (is_on, part) = if req.voice_chat {
+        (cfg.parts.voice_chat, Part::VoiceChat)
+    } else {
+        (cfg.parts.read_aloud, Part::ReadAloud)
+    };
+    if !is_on {
+        return Err(Problem::switched_off(part).into());
+    }
     state.refuse_paid_step(ID, &cfg, Side::Reading).await?;
     check_speed(req.speed)?;
     let agreed = req.agreed.clone().into();

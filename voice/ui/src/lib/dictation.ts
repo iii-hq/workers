@@ -143,6 +143,8 @@ export class DictationController {
   /** Whether the last dictation to end was thrown away, by any path (bar, key, held mic). */
   private lastDiscard = false
   private said: Said | null = null
+  /** What the worker wrote of a dictation that it ended because dictation was switched off, until somebody takes it. */
+  private left = ''
   private generation = 0
   private seq = 0
   private inflight = 0
@@ -291,6 +293,7 @@ export class DictationController {
     if (this.starting || this.stopping || this.sessionId) return this.startPromise ?? Promise.resolve()
     this.starting = true
     this.said = null
+    this.left = ''
     const generation = ++this.generation
     this.seq = 0
     this.queue = []
@@ -320,6 +323,7 @@ export class DictationController {
         const next = reduceTranscriptEvent(this.state, event)
         if (next === this.state) return
         if (event.kind === 'closed' || event.kind === 'error') this.releaseSession()
+        if (event.kind === 'closed' && event.reason === 'switched_off' && !this.stopping) this.left = next.committed.join(' ')
         // Final/closed events may arrive before the Stop response. Keep every
         // surface out of listening until that one shared shutdown has settled.
         this.set(this.stopping && event.kind !== 'error' ? { ...next, status: 'stopping' } : next)
@@ -390,6 +394,13 @@ export class DictationController {
   }
 
   stop = (): Promise<string> => this.finish(false)
+
+  /** What was said until dictation was switched off, once: the worker can end it before this page does. */
+  lastWords = async (): Promise<string> => {
+    const text = this.listening ? await this.stop() : this.left
+    this.left = ''
+    return text
+  }
 
   private finish(discard: boolean): Promise<string> {
     if (this.stopPromise) {

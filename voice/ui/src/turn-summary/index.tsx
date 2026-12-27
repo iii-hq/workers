@@ -20,7 +20,7 @@ import { fetchSpokenReply, selectedChatText, subscribeAutoReplies, type SpokenRe
 import { replyId } from '../read/reader'
 import type { Reading } from '../read/reading'
 import { entryElements, isChatSeen, selectionPlace } from '../read/shown'
-import { canRead } from '../read/while-readable'
+import { maySpeak } from '../lib/while-on'
 
 const IDLE: PlaybackState = { phase: 'idle' }
 /** A chat goes behind another one in its pane without a word to this row. */
@@ -35,13 +35,15 @@ export function createVoiceTurnSummary(host: Host, reading: Reading): SessionTur
     // report the flag; they always showed the row.
     const [controls, setControls] = useState(false)
     const [voice, setVoice] = useState(false)
+    // The row stays when one of them is switched: the other one's reading goes on.
+    const { voice_chat: voiceChat, read_aloud: readAloud } = useSyncExternalStore(reading.subscribeParts, reading.getParts, reading.getParts)
     useEffect(() => {
       let cancelled = false
       doctor(host.iii)
         .then((res) => {
           if (cancelled) return
           setControls(res.chat_controls ?? true)
-          setVoice(canRead({ ...res, chat_controls: true }))
+          setVoice(maySpeak(res) && res.tts.available)
         })
         .catch(() => {
           if (!cancelled) setControls(false)
@@ -61,7 +63,7 @@ export function createVoiceTurnSummary(host: Host, reading: Reading): SessionTur
     const pressed = press?.session === sessionId ? press.to : null
     const setPressed = (to: 'on' | 'off' | null) => setPress(to && { session: sessionId, to })
     const [autoError, setAutoError] = useState<string | null>(null)
-    const byItself = useReadingSettings().auto && voice
+    const byItself = useReadingSettings().auto && voice && voiceChat
     const shown = controls || byItself
     const [seen, setSeen] = useState(false)
     useEffect(() => {
@@ -73,7 +75,7 @@ export function createVoiceTurnSummary(host: Host, reading: Reading): SessionTur
     }, [byItself, sessionId])
     // Something else is read. What was switched on by hand is over then; the setting waits for its end.
     const taken = reading.taken(sessionId)
-    const wanted = shown && !taken && (pressed ? pressed === 'on' : byItself && seen)
+    const wanted = shown && voiceChat && !taken && (pressed ? pressed === 'on' : byItself && seen)
     useEffect(() => { if (taken && pressed === 'on') setPressed(null) }, [taken, pressed])
     const stops = useRef(reading.stopsOf(sessionId))
     const stopped = reading.stopsOf(sessionId) !== stops.current
@@ -204,19 +206,19 @@ export function createVoiceTurnSummary(host: Host, reading: Reading): SessionTur
     if (!shown) return null
     return (
       <div className="voice-turn-summary">
-        <button type="button" className="voice-turn-action" aria-pressed={on}
+        {voiceChat ? <button type="button" className="voice-turn-action" aria-pressed={on}
           title="Read assistant text as it arrives, sentence by sentence, in this browser. Does not send messages or keep the microphone open."
           onClick={() => { setAutoError(null); setPressed(on ? 'off' : 'on'); stops.current = reading.stopsOf(sessionId); onStop() }}>
           <Volume2 size={16} />
           {on ? 'Voice chat on' : 'Voice chat'}
-        </button>
-        {selected && !busy ? <button type="button" className="voice-turn-action"
+        </button> : null}
+        {readAloud && selected && !busy ? <button type="button" className="voice-turn-action"
           onMouseDown={(event) => event.preventDefault()}
           onClick={onReadSelection}
           title={`Read only the selected passage (${selected.length} characters)`}>
           <Volume2 size={16} />Read selection
         </button> : null}
-        {busy ? null : <button
+        {busy || !readAloud ? null : <button
           type="button"
           className="voice-turn-action"
           disabled={!hasReply || isStreaming}

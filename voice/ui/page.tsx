@@ -12,31 +12,72 @@
 import type { Host } from '@iii-dev/console-ui'
 import { AsSaidBar, createVoiceAsSaid } from './src/as-said'
 import { createVoiceSessionChip } from './src/chip'
-import { createVoiceComposerAction } from './src/composer'
+import { createVoiceComposerAction, NO_MIC } from './src/composer'
 import { createVoiceConfigForm } from './src/configuration'
 import { installDictationKeys } from './src/keys'
 import { AsSaid } from './src/lib/as-said'
 import { createDictationController } from './src/lib/dictation'
 import { DictationNotice, MicHelp } from './src/lib/mic-help'
 import type { ComposerCapableChat, ReplyCapableChat } from './src/lib/types'
+import { canDictate, canRead, dictationWasOff, maySpeak, rememberDictation, type Standing, whileOn } from './src/lib/while-on'
 import { createVoiceLiveSummary } from './src/live'
 import { VoicePage } from './src/page'
 import { PlayerElsewhere, playerInChat } from './src/read/player'
 import { Reading } from './src/read/reading'
 import { readReply } from './src/read/reply-button'
-import { whileReadable } from './src/read/while-readable'
 import { createVoiceTurnSummary } from './src/turn-summary'
 
 export default function setup(host: Host) {
   const controller = createDictationController(host)
-  // Hold fn or right Option anywhere, chat or IDE, and the text lands where you type.
   const asSaid = new AsSaid()
-  const keys = installDictationKeys(host, controller, asSaid)
   const reading = new Reading(host.iii)
   const chat = host.chat as (Host['chat'] & ComposerCapableChat & ReplyCapableChat) | undefined
-  const withdrawReading = whileReadable(host, [
-    ...(chat?.registerReplyAction ? [() => chat.registerReplyAction!(readReply(reading))] : []),
-  ], reading.forgetWhoReads)
+  const inComposer = typeof chat?.registerComposerAction === 'function'
+  let dictates = false
+  const dictation = () => {
+    dictates = true
+    // Hold fn or right Option anywhere, chat or IDE, and the text lands where you type.
+    const keys = installDictationKeys(host, controller, asSaid)
+    const offs = [
+      inComposer
+        ? chat?.registerComposerAction?.(createVoiceComposerAction(host, controller, keys))
+        : chat?.registerSessionChip(createVoiceSessionChip(host, controller)),
+      chat?.registerTurnSummary?.(createVoiceLiveSummary(controller, inComposer)),
+      chat?.registerTurnSummary?.(createVoiceAsSaid(asSaid)),
+    ]
+    return (leaving: boolean) => {
+      dictates = false
+      for (const off of offs) off?.()
+      const end = async () => {
+        // Switched off in the middle of a sentence: what was said still arrives where it was said for.
+        const text = leaving ? '' : await controller.lastWords()
+        if (text) keys.finish(text)
+        keys.dispose()
+      }
+      if (leaving) void controller.cancel()
+      void end()
+    }
+  }
+  const withdraw = whileOn(host, [
+    { when: canDictate, put: dictation },
+    ...(chat?.registerComposerAction ? [{ when: (now: Standing) => !canDictate(now), meanwhile: dictationWasOff(), put: () => chat.registerComposerAction!(NO_MIC) }] : []),
+    ...(chat?.registerReplyAction ? [{ when: canRead, put: () => chat.registerReplyAction!(readReply(reading)) }] : []),
+    ...(chat?.registerTurnSummary ? [
+      { when: maySpeak, put: () => {
+        const off = chat.registerTurnSummary!(playerInChat(reading))
+        return () => {
+          reading.stop()
+          off()
+        }
+      } },
+      // The row asks what it shows when it comes; the switches it follows by itself.
+      { when: (now: Standing) => maySpeak(now) && `${now.chat_controls} ${now.tts.available}`,
+        put: () => chat.registerTurnSummary!(createVoiceTurnSummary(host, reading)) },
+    ] : []),
+  ], reading.forgetWhoReads, (now) => {
+    rememberDictation(canDictate(now))
+    reading.setParts({ read_aloud: now.parts?.read_aloud !== false, voice_chat: now.parts?.voice_chat !== false })
+  })
 
   host.pages.register({
     id: 'voice',
@@ -56,6 +97,7 @@ export default function setup(host: Host) {
       id: 'dictate',
       title: 'Start dictation',
       detail: 'Open voice and start listening',
+      enabled: () => dictates,
       run: () => host.panels?.open({ pageId: 'voice', context: { action: 'dictate' } }),
     },
     {
@@ -65,13 +107,6 @@ export default function setup(host: Host) {
     },
   ])
 
-  const inComposer = typeof chat?.registerComposerAction === 'function'
-  if (inComposer) chat?.registerComposerAction?.(createVoiceComposerAction(host, controller, keys))
-  else chat?.registerSessionChip(createVoiceSessionChip(host, controller))
-  chat?.registerTurnSummary?.(createVoiceLiveSummary(controller, inComposer))
-  chat?.registerTurnSummary?.(createVoiceAsSaid(asSaid))
-  chat?.registerTurnSummary?.(playerInChat(reading))
-  chat?.registerTurnSummary?.(createVoiceTurnSummary(host, reading))
   // The microphone would hear the voice. An answer that is only now read waits too; what somebody asks for while
   // they dictate does not.
   const offDictation = [
@@ -93,10 +128,9 @@ export default function setup(host: Host) {
   })
 
   return () => {
-    withdrawReading()
+    withdraw()
     for (const off of offDictation) off()
     reading.dispose()
-    keys.dispose()
     asSaid.end()
     void controller.cancel()
   }

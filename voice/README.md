@@ -43,7 +43,9 @@ Three surfaces, one worker:
    one dictation, and the switch under your choice on **Setup** turns it off.
 3. **Read aloud.** The voice page reads any text; with `tts.chat_controls`
    on, every chat also gets `Read aloud`, `Read selection` and `Voice chat`
-   controls above the composer (off by default). While a reply is read, the
+   controls above the composer (off by default). A button under each finished reply
+   is there as soon as there is a voice; it begins at the text that is marked in the
+   reply, else at the start. While a reply is read, the
    word you hear lights up in it and the chat goes along, until you scroll
    away; click a word to read on from there. The light follows the times the
    voice gives (ElevenLabs does), else it is guessed from the length of the
@@ -51,6 +53,23 @@ Three surfaces, one worker:
 4. **A voice page.** The `voice` page shows the engine state, downloads the
    model, transcribes a WAV file with per-segment timestamps, and runs a
    dictation test.
+
+Each of dictation, reading aloud and voice chat has one switch, on **Setup**
+under **What Voice does** ([`parts`](#configuration)). Off means gone: no mic and no
+key that listens, no button under a reply, nothing in the palette, a refusal from
+the function that would start it, and no model in memory once neither dictation nor
+voice chat is on. A call or a talk that runs ends, and a dictation closes with what was
+said so far. Who listens and who reads stays chosen for when it is on again. The
+switches are about the microphone and the loudspeaker: `voice::transcribe` still writes
+down a file, with its model in memory for as long as that takes. A worker from before
+the switches refuses a configuration with `parts`, so turn everything on again before
+you go back to one.
+
+An app of your own, on a phone or a desktop, follows the same switches: ask
+`voice::doctor` for `parts` (`dictation`, `read_aloud`, `voice_chat`; a worker without
+them does everything), leave out what is `false`, and ask again on `voice::on-choice`,
+which also comes when a switch was turned. When it reads an answer in a voice chat, it
+sends `voice_chat: true` to `voice::speak`, and the switch of voice chat counts.
 
 Agents get the same through `voice::*` functions and by observing
 `voice::on-transcript`.
@@ -1080,6 +1099,7 @@ endpointing change reloads the recognizer on next use.
 | `tts.summary.enabled`, `model`, `instructions` | `false`, empty, empty | [A summary](#a-summary-before-a-message-is-read) before a message is read: the chat model (`provider::model`) and a prompt of your own (8,000 characters at most, without `${`). |
 | `tts.summary.min_chars`, `timeout_ms` | `200`, `30000` | A message that is shorter to read stays as it is; past the time it is read as it was written. |
 | `tts.max_speak_chars` | `4000` | Longest text one `voice::speak` call reads. |
+| `parts.dictation`, `parts.read_aloud`, `parts.voice_chat` | `true` | What Voice does here at all. With one off, `voice::dictation::start`, `voice::speak`, or `voice::call::start` and `voice::talk::start` answer `dictation_switched_off`, `read_aloud_switched_off` or `voice_chat_switched_off`; `parts` of `voice::doctor` tells a screen what to leave out. |
 | `tts.chat_controls` | `false` | Show `Read aloud`, `Read selection` and `Voice chat` above the chat composer. The voice page reads aloud either way. |
 | `tts.openai.base_url`, `api_key`, `model`, `voice` | OpenAI defaults | The remote speech endpoint. |
 | `tts.router.model`, `voice`, `voice_name`, `format` | empty, empty, empty, `mp3` | Router model, voice id or name, what a screen calls that voice, and container for `voice::speak`. A call's `language` and `speed` go to the router with the text. |

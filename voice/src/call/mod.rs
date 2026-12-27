@@ -44,7 +44,7 @@ pub enum CallState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum EndReason {
-    /// `voice::call::stop`.
+    /// `voice::call::stop`, or somebody switched voice chat off.
     Stopped,
     /// Nobody spoke and the agent had nothing to do. A waiting approval
     /// counts as silence.

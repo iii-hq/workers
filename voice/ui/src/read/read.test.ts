@@ -161,10 +161,11 @@ function rig(words?: (text: string) => unknown) {
   const speaker = new FakeSpeaker()
   const prepare = vi.fn(async (text: string) => ({ text, max_chunk_chars: 600 }))
   const speak = vi.fn(async (text: string): Promise<Playable> => ({ audio_base64: 'x', duration_secs: 10, words: words?.(text) }))
-  const reader = new Reader(speaker, { prepare, speak })
+  const asked: boolean[] = []
+  const reader = new Reader(speaker, { prepare, speak: (text, wanted) => { asked.push(wanted); return speak(text) } })
   const off = reader.attach()
   const heard = () => { const now: Heard | null = reader.getHeard(); return now && now.text.slice(now.word.start, now.word.end) }
-  return { speaker, prepare, speak, reader, heard, off }
+  return { speaker, prepare, speak, asked, reader, heard, off }
 }
 /** One word a second. */
 const timed = (text: string) => text.split(/\s+/).map((word, index) => ({ text: word, start: index, end: index + 1 }))
@@ -286,6 +287,16 @@ describe('the reader', () => {
     expect(speaker.queue).toHaveLength(1)
     await speaker.next()
     expect(speak).toHaveBeenLastCalledWith('Two.')
+  })
+  it('tells the voice whether somebody asked, or a voice chat goes on', async () => {
+    const { reader, asked } = rig(timed)
+    await reader.readMessage(passage(), 'One.')
+    reader.stop()
+    reader.grow({ ...passage('a'), asked: false }, 'Two. Three.', 600)
+    reader.next('Two.')
+    reader.next('Not in it.')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(asked).toEqual([true, false])
   })
   it('keeps what is still written behind all that a click reads again', async () => {
     const { speaker, reader, speak } = rig(timed)

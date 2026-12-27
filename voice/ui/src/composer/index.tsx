@@ -34,6 +34,15 @@ const KEY_REPEAT_MS = 700
 /** The keys whose release ends a held chord. */
 const CHORD_KEYS = new Set(['d', 'D', 'Shift', 'Control', 'Alt', 'Meta'])
 
+const ACTION_ID = 'voice-dictate'
+
+/**
+ * Dictation is switched off: the console's own mic, which offers to install
+ * Voice, stays away as well. An action without a command is one that nobody
+ * can start, so the message box has no mic.
+ */
+export const NO_MIC: ComposerActionRegistration = { id: ACTION_ID, render: () => null }
+
 export function createVoiceComposerAction(
   host: Host,
   controller: DictationController,
@@ -125,7 +134,7 @@ export function createVoiceComposerAction(
   }
 
   return {
-    id: 'voice-dictate',
+    id: ACTION_ID,
     render: VoiceComposerAction,
     command: {
       title: 'Dictate',

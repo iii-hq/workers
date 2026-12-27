@@ -88,7 +88,8 @@ export class Reader {
     private readonly speaker: Speaker,
     private readonly voice: {
       prepare(text: string, complete: boolean): Promise<PreparedSpeech>
-      speak(text: string): Promise<Playable>
+      /** `asked`: somebody wants to hear it; else it is an answer in a voice chat. */
+      speak(text: string, asked: boolean): Promise<Playable>
     },
   ) {}
 
@@ -182,7 +183,7 @@ export class Reader {
     const said = this.said.find((one) => one.id === this.growing)
     const start = said ? said.text.indexOf(chunk, said.queued) : -1
     if (!said || start === -1) {
-      this.add([() => this.voice.speak(chunk)])
+      this.add([() => this.voice.speak(chunk, said?.asked ?? false)])
       return
     }
     said.queued = start + chunk.length
@@ -193,7 +194,7 @@ export class Reader {
 
   private clip(said: Said, piece: { start: number; text: string }): () => Promise<Playable> {
     const clip: Clip = { message: said.id, ...piece }
-    return async () => ({ ...(await this.voice.speak(piece.text)), clip })
+    return async () => ({ ...(await this.voice.speak(piece.text, said.asked)), clip })
   }
 
   /** The message `id`, while it is read. */

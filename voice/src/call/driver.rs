@@ -582,11 +582,11 @@ impl Calls {
         .to_string())
     }
 
-    /// End every call: the worker is stopping.
-    pub async fn stop_all(&self) {
+    /// End every call: the worker is stopping, or voice chat was switched off.
+    pub async fn stop_all(&self, reason: EndReason) {
         let mut ends = JoinSet::new();
         for call in self.open_calls() {
-            ends.spawn(async move { call.end(EndReason::Shutdown).await });
+            ends.spawn(async move { call.end(reason).await });
         }
         while ends.join_next().await.is_some() {}
     }

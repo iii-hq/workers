@@ -13,6 +13,9 @@ import type { PreparedSpeech } from '../lib/streaming-speech'
 import { Lights } from './light'
 import { Reader } from './reader'
 
+/** The two switches that anything is read by. */
+export interface Parts { read_aloud: boolean; voice_chat: boolean }
+
 export class Reading {
   readonly playback = new BrowserPlayback()
   readonly reader: Reader
@@ -25,7 +28,7 @@ export class Reading {
   constructor(private readonly iii: ExtensionIii) {
     this.reader = new Reader(this.playback, {
       prepare: (text, complete) => this.prepare(text, complete),
-      speak: async (text) => speak(iii, { text, text_format: 'plain', words: true, ...readBy(readingSettings(), await this.whoReads()) }),
+      speak: async (text, asked) => speak(iii, { text, text_format: 'plain', words: true, ...(asked ? {} : { voice_chat: true }), ...readBy(readingSettings(), await this.whoReads()) }),
     })
     const follow = this.reader.attach()
     this.lights = new Lights(this.reader)
@@ -79,6 +82,24 @@ export class Reading {
 
   /** Somebody else may read aloud now. */
   forgetWhoReads = (): void => { this.reads = null }
+
+  private parts: Parts = { read_aloud: true, voice_chat: true }
+  private readonly partsListeners = new Set<() => void>()
+  /** Which of the two are switched on. */
+  getParts = (): Parts => this.parts
+  subscribeParts = (listener: () => void) => {
+    this.partsListeners.add(listener)
+    return () => { this.partsListeners.delete(listener) }
+  }
+
+  /** What is read by the yes of a part that is off stops; what the other one reads goes on. */
+  setParts({ read_aloud, voice_chat }: Parts): void {
+    if (read_aloud === this.parts.read_aloud && voice_chat === this.parts.voice_chat) return
+    this.parts = { read_aloud, voice_chat }
+    const now = this.reader.now()
+    if (now && !(now.asked ? read_aloud : voice_chat)) this.reader.stop()
+    for (const listener of this.partsListeners) listener()
+  }
 
   /** How often somebody pressed Stop while a chat was read: its voice chat that began before the last one is over. */
   private readonly stops = new Map<string, number>()

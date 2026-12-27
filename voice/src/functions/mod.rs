@@ -28,15 +28,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::agreed::{self, Agreed};
+use crate::call::EndReason;
 use crate::call::driver::Calls;
 use crate::config::WorkerConfig;
 use crate::configuration::ConfigCell;
 use crate::engine::Engine;
 use crate::events::Emitter;
-use crate::problem::Side;
+use crate::problem::{Part, Problem, Side};
 use crate::refusal::Checked;
 use crate::session::Sessions;
 use crate::steps::Steps;
+use crate::talk::TalkOver;
 use crate::talk::driver::Talks;
 use crate::tts::Speaker;
 
@@ -68,7 +70,51 @@ pub struct AppState {
     pub steps: Steps,
 }
 
+/// How long the screens have to bring a dictation to its end once dictation is
+/// switched off, so what was said arrives where it was said for.
+pub const LAST_WORDS: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl AppState {
+    /// End what runs of a part that is switched off. Nothing said is lost: a
+    /// call keeps its talk so far, a dictation closes as by its own stop.
+    pub async fn end_what_is_off(&self, last_words: std::time::Duration) {
+        if !self.cfg.read().await.parts.voice_chat {
+            tokio::join!(
+                self.calls.stop_all(EndReason::Stopped),
+                self.talks.stop_all(TalkOver::Stopped)
+            );
+        }
+        if self.cfg.read().await.parts.dictation {
+            self.sessions.is_on();
+        } else {
+            let times_on = self.sessions.times_on();
+            tokio::time::sleep(last_words).await;
+            // It may be on again; and when it is off once more since, that one
+            // has its own time for the last words.
+            let is_off = !self.cfg.read().await.parts.dictation;
+            if is_off && times_on == self.sessions.times_on() {
+                self.sessions.stop_all("switched_off").await;
+            }
+        }
+        if !self.cfg.read().await.parts.listens() {
+            self.engine.unload_idle(std::time::Duration::ZERO).await;
+        }
+    }
+
+    /// The refusal of `part` when it is off by now. For whoever has just made
+    /// something of it known to [`Self::end_what_is_off`]: that one may have
+    /// looked while it was still getting ready.
+    async fn off_by_now(&self, part: Part) -> Option<String> {
+        let cfg = self.cfg.read().await.clone();
+        let parts = &cfg.parts;
+        let is_on = match part {
+            Part::Dictation => parts.dictation,
+            Part::ReadAloud => parts.read_aloud,
+            Part::VoiceChat => parts.voice_chat,
+        };
+        (!is_on).then(|| Problem::switched_off(part).into())
+    }
+
     /// An error when the call being answered is a step and `cfg` gives this
     /// side to a service or to another server: the sound or the text would
     /// leave, and be paid, with the yes to the pipe. `cfg` is what the call

@@ -109,6 +109,8 @@ export type SpeakRequest = {
   language?: string
   /** Ask when each word is spoken; a voice that can't say answers without. */
   words?: boolean
+  /** An answer in a voice chat: the switch of that counts, not the one of reading aloud. */
+  voice_chat?: boolean
 }
 
 /** Every backend returns audio to the caller; speech_id identifies the synthesis result.
@@ -182,7 +184,7 @@ export interface DoctorResponse {
   /** The fn key as the dictation key (macOS; needs Input Monitoring). Absent on older workers. */
   fn_key?: { available: boolean; problem?: string }
   stt: {
-    backend: 'local' | 'whisper_cpp' | 'openai' | 'router'
+    backend: 'local' | 'whisper_cpp' | 'openai' | 'router' | 'off'
     model: string
     installed: boolean
     loaded: boolean
@@ -217,6 +219,8 @@ export interface DoctorResponse {
     model: string
     problem?: string
   }
+  /** What Voice does here at all; absent (everything) on workers from before the switches. */
+  parts?: { dictation: boolean; read_aloud: boolean; voice_chat: boolean }
   /** Whether Read aloud / Voice chat show above the composer; absent (shown) on workers before 0.2. */
   chat_controls?: boolean
   sessions: number
