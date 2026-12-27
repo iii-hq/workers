@@ -5,7 +5,7 @@
  */
 
 export interface Criterion {
-  /** Markdown, on one line. */
+  /** Markdown, on one line; the definitions of its links, if it has any, are under it. */
   text: string
   met: boolean
 }
@@ -18,6 +18,10 @@ export interface DoneMeans {
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})/
 const BOX = /^\s*(?:[-*+]|\d{1,9}[.)])\s+\[([ xX])\]\s+(.*)$/
+/** An item of any list: what is under it starts where its words do. */
+const ITEM = /^(\s*(?:[-*+]|\d{1,9}[.)])\s+)\S/
+/** `[docs]: https://…`, which a link says as `[the docs][docs]` or `[docs]`. */
+const DEFINITION = /^ {0,3}\[([^\]\n]+)\]:\s*\S/
 const NAMED = /\b(?:done|acceptance|criteria)\b/i
 const BLANK = /^\s*$/
 
@@ -29,6 +33,13 @@ function titleOf(line: string): string | null {
   if (/^#{1,6}\s/.test(text)) return text.replace(/^#+/, '')
   if (/^\*\*[^*]+\*\*:?$/.test(text)) return text
   return text.length <= 60 && /^[^#*>`|-][^|]*:$/.test(text) ? text : null
+}
+
+/** How far in `text` ends, in columns: a tab goes to the next fourth one. */
+function columns(text: string): number {
+  let at = 0
+  for (const c of text) at += c === '\t' ? 4 - (at % 4) : 1
+  return at
 }
 
 interface Block {
@@ -47,6 +58,8 @@ function blocksOf(lines: readonly string[]): Block[] {
   let open: Block | null = null
   // The last line with words, and whether it is a title.
   let before = -1
+  // Where the words of the list item above start (0 = no list): four columns past it is code, not an item.
+  let inside = 0
   lines.forEach((line, i) => {
     const mark = FENCE.exec(line)?.[1]
     if (fence) {
@@ -56,7 +69,12 @@ function blocksOf(lines: readonly string[]): Block[] {
       return
     }
     if (BLANK.test(line)) return
-    const box = BOX.exec(line)
+    const indent = columns(/^\s*/.exec(line)?.[0] ?? '')
+    const code = indent >= inside + 4
+    const box = code ? null : BOX.exec(line)
+    const item = code ? null : ITEM.exec(line)
+    if (item) inside = columns(item[1])
+    else if (indent < 2) inside = 0
     if (box) {
       if (!open) {
         const title = before >= 0 ? titleOf(lines[before]) : null
@@ -97,6 +115,20 @@ export function doneMeans(description: string): DoneMeans | null {
   while (end < lines.length && BLANK.test(lines[end])) end += 1
   // A title over nothing else goes with its list.
   if (block.title >= 0 && (block.named || end === lines.length || titleOf(lines[end]) !== null)) start = block.title
-  const rest = [...lines.slice(0, start), ...lines.slice(end)].join('\n').trim()
-  return { criteria: block.criteria.filter((c) => c.text), rest }
+  const left = [...lines.slice(0, start), ...lines.slice(end)]
+  // Each criterion is drawn by itself: a link that says where it goes at the end of the description takes that along.
+  const defined = lines.flatMap((line) => {
+    const name = DEFINITION.exec(line)?.[1].toLowerCase()
+    return name === undefined ? [] : [{ name: `[${name}]`, line }]
+  })
+  const criteria = block.criteria
+    .filter((c) => c.text)
+    .map((c) => {
+      const words = c.text.toLowerCase()
+      const own = defined.filter((d) => words.includes(d.name)).map((d) => d.line.trim())
+      return own.length ? { ...c, text: `${c.text}\n\n${own.join('\n')}` } : c
+    })
+  // Definitions alone are nothing to read.
+  const rest = left.every((line) => BLANK.test(line) || DEFINITION.test(line)) ? '' : left.join('\n').trim()
+  return { criteria, rest }
 }

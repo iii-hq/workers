@@ -286,6 +286,23 @@ export class FakeKanban {
     return result
   }
 
+  /** What someone else does, its events still on their way: the result delivers them, when the test wants. */
+  later(work: () => unknown): () => Promise<void> {
+    const { host } = this
+    const calls: string[] = []
+    const post = (_fn: string, args: Payload) => {
+      calls.push(JSON.stringify(args))
+      return Promise.resolve([])
+    }
+    this.host = { emitObserved: post } as never
+    work()
+    this.host = host
+    return async () => {
+      for (const args of calls) await host?.emitObserved('kanban::on-change', JSON.parse(args))
+      await host?.settle()
+    }
+  }
+
   /** The events of the writes so far, delivered and drawn. */
   async told(): Promise<void> {
     await Promise.all(this.sending.splice(0))

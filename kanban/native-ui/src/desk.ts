@@ -58,7 +58,7 @@ import {
   unsure,
   wrote,
 } from './state'
-import { answer, askerOf, isMine, writerOf } from './waiting'
+import { answer, askerOf, type Given, givenAs, writerOf } from './waiting'
 
 /** One row per linked ticket, whichever side of the link it is on. */
 function mergeLinks(mentions: readonly Summary[], mentionedBy: readonly Summary[]): TicketLink[] {
@@ -67,9 +67,6 @@ function mergeLinks(mentions: readonly Summary[], mentionedBy: readonly Summary[
   for (const t of mentionedBy) rows.set(t.id, { ticket: t, relation: rows.has(t.id) ? 'both ways' : 'mentions this' })
   return [...rows.values()]
 }
-
-/** Unsent comments by ticket: another ticket, or a page on top, keeps what was typed. */
-const drafts = new Map<string, string>()
 
 /** A comment sent and never answered for: it may be on the ticket, or land on it later. */
 interface Doubt {
@@ -82,8 +79,22 @@ interface Doubt {
   since: number
 }
 const ARRIVED = 'Your comment arrived'
-/** By ticket, as the drafts are: the ticket opened again still finds out. */
-const doubts = new Map<string, Doubt>()
+
+/**
+ * What is being written on each ticket. It is the ticket's, not the page's: another ticket, or a page on top, keeps
+ * what was typed, and the ticket opened again while its comment is on the way shows it going, so one goes at a time.
+ */
+const fields = new Map<string, ReturnType<typeof newField>>()
+function newField() {
+  const [draft, setDraft] = createSignal('')
+  const [sending, setSending] = createSignal(false)
+  return { draft, setDraft, sending, setSending, doubt: null as Doubt | null }
+}
+function fieldOf(key: string) {
+  const field = fields.get(key) ?? newField()
+  fields.set(key, field)
+  return field
+}
 
 /** A question of the ticket: to answer, or over since the person has it on screen. */
 export interface Question {
@@ -102,10 +113,9 @@ const cites = ({ event, activity }: ChangeEvent) =>
   event !== 'ticket.moved' &&
   (!activity?.changes.length || activity.changes.some((c) => c.field === 'title' || c.field === 'description'))
 
-/** What the person answered here, and how that ended the question; `said` null: the agent was let decide. */
-interface Answered {
+/** What the person answered here, and how that ended the question. */
+interface Answered extends Given {
   outcome: Outcome
-  said: string | null
 }
 
 export type Desk = ReturnType<typeof createDesk>
@@ -116,8 +126,8 @@ export function createDesk(key: string) {
   const [allLinks, setLinks] = createSignal<TicketLink[]>([])
   const [parentRead, setParentRead] = createSignal<Ticket | null>(null)
   const [replyTo, setReplyTo] = createSignal<{ id: string; who: string } | null>(null)
-  const [draft, setDraftSignal] = createSignal(drafts.get(key) ?? '')
-  const [sending, setSending] = createSignal(false)
+  const field = fieldOf(key)
+  const { draft, setDraft, sending, setSending } = field
   const [busy, setBusy] = createSignal(0)
   const [allSubtasks, setAllSubtasks] = createSignal(false)
   /** Long comments shown whole, and changes listed one by one. */
@@ -136,12 +146,6 @@ export function createDesk(key: string) {
     for (const timer of timers.values()) clearTimeout(timer)
   })
 
-  const setDraft = (value: string) => {
-    setDraftSignal(value)
-    if (value) drafts.set(key, value)
-    else drafts.delete(key)
-  }
-
   // ── Reading ───────────────────────────────────────────────────────────────
 
   /** Shows `next` unless it is another ticket's or older than what is shown (an event can land first). */
@@ -155,12 +159,28 @@ export function createDesk(key: string) {
     setError(null)
   }
 
+  /** What is heard while a ticket is read, with whether it was late: the worker may have answered before it. */
+  let meanwhile: [event: ChangeEvent, late: boolean][] = []
+  let reading = 0
+  /** A ticket as the worker has it, and what it did since. */
+  const fetch = async (id: string): Promise<Ticket> => {
+    const from = meanwhile.length
+    reading += 1
+    try {
+      const read = await kanban.ticket(id)
+      return meanwhile.slice(from).reduce((t, [event, late]) => follow(t, event, around(), late).ticket, read)
+    } finally {
+      reading -= 1
+      if (!reading) meanwhile = []
+    }
+  }
+
   let asked = 0
   /** Reads the ticket; a `quiet` read keeps what is shown when it fails. */
   const read = async (quiet = false) => {
     const ask = ++asked
     try {
-      const next = await kanban.ticket(ticket()?.id ?? key)
+      const next = await fetch(ticket()?.id ?? key)
       if (ask === asked && !gone) show(next)
     } catch (err) {
       if (ask === asked && !gone && (!quiet || !ticket())) setError(readable(err))
@@ -185,7 +205,7 @@ export function createDesk(key: string) {
     const ask = ++parentAsked
     if (!id || complete()) return setParentRead(null)
     try {
-      const parent = await kanban.ticket(id)
+      const parent = await fetch(id)
       if (ask === parentAsked) setParentRead(parent)
     } catch {
       // The strip says whose subtask it is without it.
@@ -232,21 +252,22 @@ export function createDesk(key: string) {
   })
 
   onCleanup(
-    onChange((event) => {
+    onChange((event, late) => {
       const own = ticket()
       const s = event.ticket
       if (!s) return soon('self', () => read(true))
+      if (reading) meanwhile.push([event, late])
       // Not read yet: the read on its way may have been answered before this.
       if (!own) {
         if (s.key.toLowerCase() === key.toLowerCase()) soon('self', () => read(true))
         return
       }
-      const { ticket: next, missing } = follow(own, event, around())
+      const { ticket: next, missing } = follow(own, event, around(), late)
       if (next !== own) setTicket(next)
       if (missing) soon('self', () => read(true))
       const parent = parentRead()
-      if (parent) setParentRead(follow(parent, event, around()).ticket)
-      if (allLinks().some((l) => l.ticket.id === s.id))
+      if (parent) setParentRead(follow(parent, event, around(), late).ticket)
+      if (!late && allLinks().some((l) => l.ticket.id === s.id))
         setLinks(allLinks().map((l) => (l.ticket.id === s.id ? { ...l, ticket: s } : l)))
       if (cites(event)) soon('links', readLinks, 500)
     }),
@@ -331,19 +352,21 @@ export function createDesk(key: string) {
       const mine = answered().get(c.id)
       if (reply?.answer && !met().has(c.id)) continue
       // An answer nobody knew about, that arrived in the end.
-      const landed = !!reply?.answer && isMine(ask, reply.answer)
+      const landed = reply?.answer && givenAs(ask, reply.answer)
       const ended = mine
-        ? endOf(mine.outcome, 'You', mine.said)
+        ? endOf(mine.outcome, 'You', mine.answers && mine.said)
         : reply?.answer
           ? endWords(reply.answer, landed ? 'You' : who.name(reply.author))
           : null
-      const words = (picks().get(c.id) ?? []).map((p) => p.other.trim()).filter(Boolean)
+      // Words that are in the answer it got are not left over.
+      const used = ((mine ?? landed)?.answers ?? []).map((a) => a.other)
+      const words = (picks().get(c.id) ?? []).map((p) => p.other.trim()).filter((w) => w && !used.includes(w))
       out.push({
         ask,
         who: asker(ask.author),
         ended,
         unheard: (mine?.outcome ?? reply?.answer?.outcome) === 'not_delivered',
-        kept: mine || landed || ended === null ? '' : words.join('\n\n'),
+        kept: ended === null ? '' : words.join('\n\n'),
       })
     }
     return out
@@ -368,12 +391,13 @@ export function createDesk(key: string) {
   const say = async (ask: OpenAsk, answers: AskAnswer[] | null, said: string) => {
     const t = ticket()
     if (!t) return
-    const outcome = await answer(ask, t.key, answers, said, () => !gone && ticket()?.id === ask.ticket_id)
+    const end = await answer(ask, t.key, answers, said, () => !gone && ticket()?.id === ask.ticket_id)
     // Refused, or nobody knows: it may be over already, and no event said so here.
-    if (!outcome) return soon('self', () => read(true))
+    if (!end) return soon('self', () => read(true))
     batch(() => {
-      setAnswered(new Map(answered()).set(ask.id, { outcome, said: answers && said }))
-      dropPicks(ask.id)
+      setAnswered(new Map(answered()).set(ask.id, { outcome: end.outcome, ...end.given }))
+      // The one that arrived can be one before this: what was written since is still the person's.
+      if (end.given.answers === answers) dropPicks(ask.id)
     })
   }
   /** What was typed for a question that ended meanwhile goes to the comment, after what is there. */
@@ -411,9 +435,13 @@ export function createDesk(key: string) {
       setBusy((b) => b - 1)
     }
   }
-  const patch = (changes: JsonObject) => {
+  const patch = async (changes: JsonObject): Promise<boolean> => {
     const t = ticket()
-    return t ? save(() => kanban.update(t.id, changes)) : Promise.resolve(false)
+    if (!t) return false
+    // It can go while the person is choosing.
+    if (!t.deleted_at) return save(() => kanban.update(t.id, changes))
+    toast(`Nothing changed: ${t.key} was deleted`)
+    return false
   }
 
   /** Writes on other tickets (subtasks), one after the other, until one fails. */
@@ -421,7 +449,11 @@ export function createDesk(key: string) {
     if (!online()) return toast(OFFLINE, 'error')
     setBusy((b) => b + 1)
     try {
-      for (const child of children) if (!(await work(child))) break
+      for (const { id } of children) {
+        // One that went, or is another ticket's by now, is left as it is.
+        const child = ticket()?.children.find((c) => c.id === id)
+        if (child && !(await work(child))) break
+      }
     } catch (err) {
       toast(readable(err), 'error')
     } finally {
@@ -653,15 +685,15 @@ export function createDesk(key: string) {
 
   /** The comment that was sent is on the ticket: it leaves the field, and what was typed meanwhile stays. */
   const settled = () => {
-    const sent = doubts.get(key)
+    const sent = field.doubt
     if (!sent) return
-    doubts.delete(key)
+    field.doubt = null
     if (replyTo()?.id === sent.parent) setReplyTo(null)
     if (draft().startsWith(sent.sent)) setDraft(draft().slice(sent.sent.length).trimStart())
   }
   /** Whether `t` has the comment nobody knew about. The same words by somebody else in between would pass for it. */
   const heard = (t: Ticket): boolean => {
-    const d = doubts.get(key)
+    const d = field.doubt
     const mine = (c: Comment) =>
       c.author === 'user' &&
       c.body === d?.body &&
@@ -686,35 +718,34 @@ export function createDesk(key: string) {
     if (!t || !body || sending()) return
     if (!online()) return toast(OFFLINE, 'error')
     const parent = replyTo()?.id ?? null
-    const earlier = doubts.get(key)
+    const earlier = field.doubt
     setSending(true)
     try {
       // The one before may have landed since: it isn't sent twice.
       if (earlier) {
-        const now = await kanban.ticket(t.id)
+        const now = await fetch(t.id)
         const landed = heard(now)
         show(now)
         if (landed) return toast(ARRIVED, 'success')
       }
-      doubts.set(key, {
+      field.doubt = {
         sent,
         body,
         parent,
         before: new Set(t.comments.map((c) => c.id)),
         since: Date.parse(t.updated_at),
-      })
+      }
       const next = await kanban.comment(t.id, body, parent)
       settled()
       wrote(next)
       show(next)
     } catch (err) {
       if (!unsure(err)) {
-        if (earlier) doubts.set(key, earlier)
-        else doubts.delete(key)
+        field.doubt = earlier
         return toast(`Couldn't send the comment: ${readable(err)}`, 'error')
       }
       // The engine didn't say whether it arrived: the conversation does, now or when it lands.
-      const next = await kanban.ticket(t.id).catch(() => null)
+      const next = await fetch(t.id).catch(() => null)
       const landed = heard(next ?? ticket() ?? t)
       if (next) show(next)
       if (!landed) toast("It isn't known whether your comment arrived. What you wrote is still here.", 'error')

@@ -47,7 +47,7 @@ import { setOpened, sides, toggleSide } from '../choices'
 import { createOpenRows, forYou, names, rowBase, rowContext } from '../derived'
 import { createDesk, type Desk } from '../desk'
 import { createFeeder } from '../feed'
-import { pillIcon, plural, projectHue, statusLabel } from '../format'
+import { last, pillIcon, plural, projectHue, statusLabel } from '../format'
 import type { Item } from '../items'
 import { createRowCache, type TicketRow } from '../rows'
 import { doneWarning } from '../rules'
@@ -80,13 +80,23 @@ export function TicketPage(props: { params: JsonObject }) {
   const isIn = (rows: readonly Summary[]) => rows.findIndex((t) => t.key === key())
   const [queue, setQueue] = createSignal<Queue>(isIn(forYou()) >= 0 ? 'waits' : 'open')
   const rows = () => (queue() === 'waits' ? forYou() : openRows())
-  /** Where it is in the queue; one that left it (it was answered) keeps its place for the next. */
-  const place = createMemo<{ at: number; here: boolean }>(
+  /**
+   * Where it is in the queue. One that left it (it was answered) keeps its place, between the ones it was between:
+   * those can go too.
+   */
+  const place = createMemo<{ at: number; here: boolean; was: string[] }>(
     (before) => {
-      const at = isIn(rows())
-      return at >= 0 ? { at, here: true } : { at: before.at, here: false }
+      const keys = rows().map((t) => t.key)
+      const at = keys.indexOf(key())
+      if (at >= 0) return { at, here: true, was: keys }
+      const { was } = before
+      const there = new Map(keys.map((k, i) => [k, i]))
+      const own = was.indexOf(key())
+      const next = was.slice(own + 1).find((k) => there.has(k))
+      const previous = last(was.slice(0, Math.max(0, own)).filter((k) => there.has(k)))
+      return { at: there.get(next ?? '') ?? (there.get(previous ?? '') ?? -1) + 1, here: false, was }
     },
-    { at: 0, here: false },
+    { at: 0, here: false, was: [] },
   )
   const nextOf = () => rows()[place().here ? place().at + 1 : place().at]
   const previousOf = () => rows()[place().at - 1]

@@ -516,6 +516,52 @@ describe('the question on its ticket', () => {
     }
   })
 
+  it('another answer after nobody knew, and the first had arrived: the first is said, and the other words stay', async () => {
+    for (const page of ['ticket', 'board'] as const) {
+      const { fake, question } = asked()
+      let tries = 0
+      fake.overrides['question::answer'] = () => {
+        if (++tries === 1) throw unanswered()
+        fake.deaf = true
+        fake.settleAsk(question, 'answered', 'Overlap: 30 days', 'user')
+        throw new HostError('invocation_failed', 'question/conflict: already answered by kanban')
+      }
+      const { host } = await start({ fake })
+      if (page === 'board') {
+        for (const i of [1, 0]) {
+          await touch(host, i)
+          await host.settle()
+        }
+        expect(host.toasts.at(-1)).toEqual({ text: 'KAN-1: 30 days', kind: 'success' })
+        continue
+      }
+      await openCard(host, 'in_progress', 't1')
+      await host.press('option-0-1')
+      await host.settle()
+      await host.press('own-0')
+      await host.type('own-words-0', 'Two weeks')
+      await host.press('send-words')
+      await host.settle()
+      expect(host.prop('ended', 'text')).toBe('You answered: 30 days')
+      expect(host.prop('kept', 'text')).toBe('You wrote: Two weeks')
+      expect(JSON.stringify(host.toasts)).not.toContain('somewhere else')
+    }
+  })
+
+  it('an answer that was refused is not taken for the one somebody else gave later', async () => {
+    const { fake, question } = asked()
+    fake.overrides['question::answer'] = () => {
+      throw new HostError('invocation_failed', 'the board is locked')
+    }
+    const { host } = await start({ fake })
+    await openCard(host, 'in_progress', 't1')
+    await host.press('option-0-1')
+    await host.settle()
+    fake.settleAsk(question, 'answered', 'Overlap: 30 days', 'tech-lead')
+    await fake.told()
+    expect(host.prop('ended', 'text')).toBe('Tech Lead answered: 30 days')
+  })
+
   it('it was answered with something else meanwhile: that is what is said', async () => {
     const { fake, question } = asked()
     fake.overrides['question::answer'] = () => {

@@ -28,7 +28,7 @@ import {
   TextField,
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
-import { chooseProject, findTicket, newTicket, openTicket, tell } from '../actions'
+import { chooseProject, findTicket, newTicket, openTicket, stopFinding, tell } from '../actions'
 import { restoreChoices, setView, type View, view } from '../choices'
 import { names, shownRows } from '../derived'
 import { activeCount, withoutScope } from '../filters'
@@ -368,11 +368,16 @@ function Search(props: { testTag: string; width?: number; padding?: [number, num
     clearTimeout(timer)
     if (q !== filters().q) setFilters({ ...filters(), q })
   }
-  // The filters were cleared, or changed on their own page.
+  // The filters were cleared, or changed on their own page: what was typed and not looked for yet goes with them.
   createEffect(
     on(
-      () => filters().q,
-      (q) => q !== text() && timer === undefined && setText(q),
+      filters,
+      ({ q }, before) => {
+        if (q === text() || (timer !== undefined && q === before?.q && narrowed())) return
+        clearTimeout(timer)
+        timer = undefined
+        setText(q)
+      },
       { defer: true },
     ),
   )
@@ -409,6 +414,7 @@ function Search(props: { testTag: string; width?: number; padding?: [number, num
           return void openTicket(named.key)
         }
         say(text())
+        stopFinding()
         // The board on screen may hold only its first rows: the worker knows them all.
         if (prefix && n) void findTicket(`${prefix}-${n}`.toUpperCase(), found)
       }}

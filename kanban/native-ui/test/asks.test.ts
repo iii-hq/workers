@@ -6,7 +6,18 @@
 import { describe, expect, it } from 'vitest'
 import { conversation, type Who } from '../src/activity'
 import type { Ask, ChangeEvent, OpenAsk, Outcome, Ticket } from '../src/api'
-import { answersOf, applyAsk, endWords, headline, isOwn, lead, plainAnswer, quickAnswers, refusal } from '../src/asks'
+import {
+  answersOf,
+  applyAsk,
+  endWords,
+  headline,
+  isOwn,
+  lead,
+  plainAnswer,
+  quickAnswers,
+  refusal,
+  wholeAnswer,
+} from '../src/asks'
 import { doneMeans } from '../src/checklist'
 import { type Around, follow } from '../src/follow'
 import { at, COLUMNS, card, comment, entry, said, ticket } from './pure'
@@ -196,6 +207,19 @@ describe('the conversation', () => {
       'Nobody answered in time, so it went on by itself',
     ])
     expect(closed('dismissed', '', 'user')[1]).toEqual(['You', 'You let it decide'])
+    // Words with lines keep them here; on one line, where there is one.
+    const long = 'First step: this\n\n- one\n- two\n\n```\n  code\n```'
+    expect(closed('answered', `Overlap: ${long}`, 'user')[1]).toEqual(['You', long])
+    expect(endWords({ text: 'Overlap: a\n\nb', outcome: 'answered' }, 'You')).toBe('You answered: Overlap: a; b')
+  })
+
+  it('several answers are a paragraph each', () => {
+    const [first] = ask().items
+    const items = ['One', 'Two', 'Three'].map((header) => ({ ...first, header }))
+    expect(wholeAnswer('One: a\nTwo: b\nOne: again\nThree: (skipped)', items)).toBe(
+      'One: a\n\nTwo: b\nOne: again\n\nThree: (skipped)',
+    )
+    expect(wholeAnswer('Said in the Chat\nin two lines', [])).toBe('Said in the Chat\nin two lines')
   })
 
   it('nothing said, a bad date, an activity nobody knows: still rows', () => {
@@ -332,6 +356,41 @@ describe('done means', () => {
   it('nothing where there is none: words, a plain list, a list in code, boxes without words', () => {
     for (const text of ['', 'Words', '- one\n- two', '```\n- [ ] not this\n```', '- [ ]\n- [x]   ', 'a [ ] b'])
       expect(doneMeans(text)).toBeNull()
+  })
+
+  it('a list shown as code is none, and one under another list is', () => {
+    for (const text of [
+      'Example:\n\n    - [ ] not this',
+      '\t- [ ] not this',
+      '- one\n\n      - [ ] not this',
+      'Words\n\n    - [ ] a\n    - [ ] b\n\nMore',
+    ])
+      expect(doneMeans(text)).toBeNull()
+    const both = 'Example:\n\n    - [ ] not this\n\n## Done\n\n- [ ] This'
+    expect(doneMeans(both)).toEqual({
+      criteria: [{ text: 'This', met: false }],
+      rest: 'Example:\n\n    - [ ] not this',
+    })
+    const texts = (text: string) => doneMeans(text)?.criteria.map((c) => c.text)
+    expect(texts('- Parent\n    - [ ] a\n      - [x] b')).toEqual(['a', 'b'])
+    expect(texts('1. Parent\n\n   - [ ] a\n\n   - [ ] b')).toEqual(['a', 'b'])
+    expect(texts('- [ ] a\n    - [ ] b\n\t- [ ] c')).toEqual(['a', 'b', 'c'])
+  })
+
+  it('a link that says where it goes under the list still goes there', () => {
+    const text =
+      '- [ ] Check [docs][D]\n- [x] Read [the plan]\n- [ ] Nothing\n\n[d]: https://a.example\n[the plan]: /plan "Plan"'
+    expect(doneMeans(text)).toEqual({
+      criteria: [
+        { text: 'Check [docs][D]\n\n[d]: https://a.example', met: false },
+        { text: 'Read [the plan]\n\n[the plan]: /plan "Plan"', met: true },
+        { text: 'Nothing', met: false },
+      ],
+      rest: '',
+    })
+    expect(doneMeans(`Before [docs][d].\n\n${text}`)?.rest).toBe(
+      'Before [docs][d].\n\n[d]: https://a.example\n[the plan]: /plan "Plan"',
+    )
   })
 
   it('a hostile description takes no time', () => {

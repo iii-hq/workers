@@ -59,6 +59,12 @@ export function movedAt(ticket: Summary): number {
   return at
 }
 
+/**
+ * Whether the app has heard of the ticket since: the worker tells of a write after letting the next one in, so two
+ * events can come in the other order. Every write has its own `updated_at`, later than all before it.
+ */
+export const isLate = (memo: Memo, s: Summary): boolean => (memo.versions.get(s.id) ?? 0) > time(s.updated_at)
+
 export const partial = (lane: Lane) => lane.rows.length < lane.total
 
 /**

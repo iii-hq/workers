@@ -400,9 +400,10 @@ export function ticketOf(v: unknown): Ticket | null {
   }
 }
 
+/** `user` is the person, on a ticket and as who wrote on it: a profile of that name can't be told apart from them. */
 export function agentsOf(v: unknown): Agent[] {
   return each(obj(v)?.agents, (raw) =>
-    typeof raw.id === 'string' && raw.id
+    typeof raw.id === 'string' && raw.id && raw.id !== 'user'
       ? { id: raw.id, name: str(raw.name) || raw.id, color: strOrNull(raw.color) }
       : null,
   )

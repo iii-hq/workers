@@ -286,6 +286,80 @@ describe('counts and order that the review caught drifting', () => {
   })
 })
 
+describe('events that come in the other order', () => {
+  // The worker tells of a write after letting the next one in.
+  it('the subtask that was done stays done, on its parent’s page and in what is tied to it', async () => {
+    const { host, fake } = await start()
+    await openCard(host, 'in_review', 't4')
+    expect(itemOf(host, '@l:t1')).toMatchObject({ rowKey: 'KAN-1', stage: 'In progress' })
+    const back1 = fake.later(() => fake.answer('kanban::ticket::move', { id: 'KAN-1', status: 'todo' }))
+    const done1 = fake.later(() => fake.answer('kanban::ticket::move', { id: 'KAN-1', status: 'done' }))
+    await done1()
+    await back1()
+    expect(itemOf(host, '@l:t1')).toMatchObject({ stage: 'Done' })
+    await host.back()
+    await host.tick(500)
+
+    await openCard(host, 'done', 't1')
+    expect(itemOf(host, '@sub')).toMatchObject({ count: '1 of 2' })
+    const started = fake.later(() => fake.answer('kanban::ticket::move', { id: 'KAN-2', status: 'in_progress' }))
+    const done = fake.later(() => fake.answer('kanban::ticket::move', { id: 'KAN-2', status: 'done' }))
+    await done()
+    await started()
+    expect(itemOf(host, '@sub')).toMatchObject({ count: '2 of 2' })
+    expect(itemOf(host, '@s:t2')).toMatchObject({ rowNote: 'Done' })
+  })
+
+  it('a question that is known stays, and one that an old event brings is still heard', async () => {
+    const { host, fake } = await start()
+    const renamed = fake.later(() =>
+      fake.answer('kanban::ticket::update', { id: 'KAN-1', title: 'Search v2, renamed' }),
+    )
+    fake.ask('KAN-1', { header: 'Overlap', question: 'How long?', options: ['7 days', '30 days'] })
+    await fake.told()
+    const before = cards(host, 'in_progress')[0]
+    expect(before).toMatchObject({ kind: 1, line: 'How long?' })
+    await renamed()
+    expect(cards(host, 'in_progress')[0]).toEqual(before)
+    // The ticket's next write is heard before the question it follows.
+    const asking = fake.later(() => fake.ask('KAN-2', { header: 'Go', question: 'Go on?', options: ['Yes', 'No'] }))
+    const next = fake.later(() => fake.answer('kanban::ticket::update', { id: 'KAN-2', title: 'Renamed' }))
+    await next()
+    await asking()
+    expect(cards(host, 'todo')[0]).toMatchObject({ title: 'Renamed', line: 'Go on?' })
+    expect(callsOf(host, 'question::list')).toHaveLength(1)
+  })
+
+  it('what a subtask did while the ticket, or its parent, was being read isn’t lost', async () => {
+    const fake = sample()
+    // Past the first rows of a column: the parent is read to know how far it is.
+    for (let i = 0; i < 60; i++) fake.add({ title: `Done ${i}`, status: 'done' })
+    const { host } = await start({ fake })
+    fake.hold('ticket::get')
+    const copy = (id: string) => JSON.parse(JSON.stringify(fake.answer('kanban::ticket::get', { id })))
+    await openCard(host, 'todo', 't2')
+    fake.waiting('ticket::get')[0].resolve(copy('t2'))
+    await host.settle()
+    const parent = fake.waiting('ticket::get')[1]
+    expect(parent.payload).toEqual({ id: 't1' })
+    const before = copy('t1')
+    await fake.elsewhere('ticket::create', { title: 'One more', status: 'done', parent: 't1' })
+    parent.resolve(before)
+    await host.settle()
+    expect(host.findAll({ type: 'Text', text: '2 of 3' })).toHaveLength(1)
+    await host.back()
+    await host.tick(500)
+
+    await openCard(host, 'in_progress', 't1')
+    const own = fake.waiting('ticket::get')[2]
+    const old = copy('t1')
+    await fake.elsewhere('ticket::move', { id: 'KAN-2', status: 'done' })
+    own.resolve(old)
+    await host.settle()
+    expect(itemOf(host, '@sub')).toMatchObject({ count: '3 of 3' })
+  })
+})
+
 describe('the open ticket follows kanban::on-change', () => {
   it('takes what each event carries: nothing is read again', async () => {
     const { host, fake } = await start()

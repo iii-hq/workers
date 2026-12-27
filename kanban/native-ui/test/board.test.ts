@@ -79,6 +79,21 @@ describe('the header', () => {
     expect(host.find('nothing').props).toMatchObject({ title: 'Nothing in Project 13 yet' })
   })
 
+  it('an archived project on screen takes no other project’s place in the menu without saying so', async () => {
+    const fake = sample()
+    fake.projects.length = 0
+    for (let i = 0; i < 11; i++)
+      fake.projects.push({ id: `x${i}`, name: `Project ${i}`, color: null, lead: null, archived_at: i ? null : T() })
+    const { host } = await start({ fake, storage: { filters: { projects: ['x0'] } } })
+    expect(host.prop('project', 'text')).toBe('Project 0')
+    await host.press('project-menu')
+    await host.settle()
+    const labels = (host.menus.at(-1) as unknown as { actions: { label: string }[] }).actions.map((a) => a.label)
+    // Ten others, of which the menu holds nine.
+    expect(labels).toHaveLength(12)
+    expect(labels.at(-1)).toBe('More projects…')
+  })
+
   it('Board and List are kept, and the rest is behind the menu', async () => {
     const started = await start()
     const { host, answers } = started
@@ -148,6 +163,39 @@ describe('the header', () => {
     const asked = callsOf(host, 'ticket::lookup').length
     await enter('ticket 12')
     expect(callsOf(host, 'ticket::lookup')).toHaveLength(asked)
+  })
+
+  it('Clear takes what was typed and not looked for yet', async () => {
+    // With a word looked for already, and with another filter alone.
+    for (const q of ['index', '']) {
+      const { host } = await start({ storage: { filters: { q, priorities: ['urgent'] } } })
+      if (!host.findAll('search').length) await host.press('search-toggle')
+      expect(host.prop('search', 'value')).toBe(q)
+      await host.type('search', 'search')
+      await host.press('clear-narrowed')
+      expect(host.prop('search', 'value')).toBe('')
+      await host.tick(400)
+      expect(host.findAll('narrowed')).toHaveLength(0)
+      expect(keysOf(host, 'backlog')).toEqual(['KAN-5'])
+    }
+  })
+
+  it('words after a number: what the number finds is no longer wanted', async () => {
+    const fake = sample()
+    fake.add({ title: 'Gone', status: 'todo', deleted_at: T() })
+    fake.hold('ticket::lookup')
+    const { host } = await start({ fake })
+    await host.press('search-toggle')
+    await host.type('search', '6')
+    await host.submit('search')
+    await host.type('search', 'index')
+    await host.submit('search')
+    const [held] = fake.waiting('ticket::lookup')
+    held.resolve(fake.answer('kanban::ticket::lookup', held.payload))
+    await host.settle()
+    expect(topCard(host)?.name).not.toBe('ticket')
+    expect(host.prop('search', 'value')).toBe('index')
+    expect(keysOf(host, 'in_review')).toEqual(['KAN-4'])
   })
 
   it('only the last Enter opens a ticket: what an earlier one finds is dropped', async () => {

@@ -93,6 +93,21 @@ describe('a big board', () => {
     expect(sent(host, from).reduce((a, b) => a + b, 0)).toBe(1)
   })
 
+  it('Lists that end in the same step share its rows', async () => {
+    const fake = new FakeKanban()
+    const columns = ['todo', 'in_progress', 'in_review', 'done']
+    for (const status of columns) for (let i = 0; i < 201; i++) fake.add({ title: `${status} ${i}`, status })
+    const { host } = await start({
+      fake,
+      env: { windowClass: 'wide', width: 1320 },
+      storage: { filters: { priorities: ['medium'] } },
+    })
+    await host.tick(50)
+    // The first rows of each, then what they share.
+    expect(sent(host, 0).filter((n) => n > 0)).toEqual([400, 200, 200, 4])
+    expect(columns.map((c) => cards(host, c).length)).toEqual(columns.map(() => 201))
+  })
+
   it('all of them at once go in steps of a few hundred', async () => {
     const { host } = await start({
       fake: world(),

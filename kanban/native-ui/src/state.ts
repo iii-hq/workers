@@ -30,6 +30,7 @@ import {
   applyWrite,
   findRow,
   isComplete,
+  isLate,
   type Lane,
   newMemo,
   partial,
@@ -229,6 +230,8 @@ export async function load(quiet = false): Promise<LoadResult> {
       setLoadError(null)
       setLoaded(true)
     })
+    // Something came to need every card while the first rows were being read.
+    if (!all && wantAll()) readAll()
     void readVisit()
     return 'applied'
   } catch (err) {
@@ -298,15 +301,18 @@ export async function loadAgents(): Promise<void> {
 
 // ── Live ────────────────────────────────────────────────────────────────────
 
-const listeners = new Set<(event: ChangeEvent) => void>()
+/** `late`: the event's card is older than what the app knows of that ticket (board.ts `isLate`); what else it says holds. */
+type Listener = (event: ChangeEvent, late: boolean) => void
+const listeners = new Set<Listener>()
 
 /** The ticket screens hear every event the board applies. */
-export function onChange(listener: (event: ChangeEvent) => void): () => void {
+export function onChange(listener: Listener): () => void {
   listeners.add(listener)
   return () => listeners.delete(listener)
 }
 
 function onEvent(event: ChangeEvent): void {
+  const late = !!event.ticket && isLate(memo, event.ticket)
   if (event.event === CONFIG_EVENT) void load(true)
   else if (event.ticket) {
     const s = event.ticket
@@ -323,7 +329,7 @@ function onEvent(event: ChangeEvent): void {
   }
   for (const listener of [...listeners]) {
     try {
-      listener(event)
+      listener(event, late)
     } catch (err) {
       iii.reportError(err)
     }

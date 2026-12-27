@@ -5,7 +5,7 @@
  */
 
 import type { Activity, Ask, Change, Column, Comment, Ticket } from './api'
-import { closedBy, endWords, lead, plainAnswer, UNHEARD } from './asks'
+import { closedBy, endWords, lead, UNHEARD, wholeAnswer } from './asks'
 import { last, statusLabel } from './format'
 
 /** One row of the conversation. `kind` picks the template: 0 changes, 1 a comment (or a reply). */
@@ -192,8 +192,9 @@ const questionText = (ask: Ask) =>
 function commentText(c: Comment, comments: readonly Comment[], who: Who): string {
   if (c.question) return questionText(c.question)
   if (!c.answer) return c.body
-  const said = plainAnswer(c.answer.text)
-  if (closedBy(comments, c)?.recorded_by) return `Chose without asking: ${said}`
+  const question = closedBy(comments, c)
+  const said = wholeAnswer(c.answer.text, question?.question?.items ?? [])
+  if (question?.recorded_by) return `Chose without asking: ${said}`
   if (c.answer.outcome === 'not_delivered') return [said, `*${UNHEARD}.*`].filter(Boolean).join('\n\n')
   return c.answer.outcome === 'answered' ? said : endWords(c.answer, who.name(c.author))
 }
