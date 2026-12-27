@@ -247,7 +247,8 @@ function ForYou() {
   const rest = () => needs().slice(1, all() ? undefined : 1 + REST)
   const hidden = () => needs().length - 1 - rest().length
   /** Rows of three: with one card more they don't get narrower. */
-  const rows = () => Array.from({ length: Math.ceil(rest().length / REST) }, (_, i) => rest().slice(i * REST, (i + 1) * REST))
+  const rows = () =>
+    Array.from({ length: Math.ceil(rest().length / REST) }, (_, i) => rest().slice(i * REST, (i + 1) * REST))
   const first = () => (
     <Show when={needs()[0]} keyed>
       {(n: Need) => <NeedCard need={n} />}
@@ -264,7 +265,15 @@ function ForYou() {
             <Show when={needs().length > 1}>
               <Row gap={8} padding={[6, 2]}>
                 <Row gap={4}>
-                  <For each={[...new Set(needs().slice(1).map((n) => hueIn(n.project_id)))].slice(0, 4)}>
+                  <For
+                    each={[
+                      ...new Set(
+                        needs()
+                          .slice(1)
+                          .map((n) => hueIn(n.project_id)),
+                      ),
+                    ].slice(0, 4)}
+                  >
                     {(hue) => <Square hue={hue} />}
                   </For>
                 </Row>
@@ -314,7 +323,9 @@ function ForYou() {
                   <Row gap={8} align="stretch" weight={all() ? undefined : 1}>
                     <For each={row}>{(n) => <WaitCard need={n} hue={hueIn(n.project_id)} weight={1} />}</For>
                     <Show when={all() || rows().length > 1}>
-                      <For each={Array.from({ length: REST - row.length }, (_, i) => i)}>{() => <Column weight={1} />}</For>
+                      <For each={Array.from({ length: REST - row.length }, (_, i) => i)}>
+                        {() => <Column weight={1} />}
+                      </For>
                     </Show>
                   </Row>
                 )}

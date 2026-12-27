@@ -159,7 +159,12 @@ const NO_COUNTS: Counts = { done: 0, review: 0, doing: 0, todo: 0, total: 0 }
 function countsOf(v: unknown): Counts {
   const raw = obj(v)
   if (!raw) return NO_COUNTS
-  const parts = { done: countOf(raw.done), review: countOf(raw.review), doing: countOf(raw.doing), todo: countOf(raw.todo) }
+  const parts = {
+    done: countOf(raw.done),
+    review: countOf(raw.review),
+    doing: countOf(raw.doing),
+    todo: countOf(raw.todo),
+  }
   return { ...parts, total: parts.done + parts.review + parts.doing + parts.todo }
 }
 
@@ -262,26 +267,27 @@ function needOf(v: unknown): Need | null {
   const at = num(raw.at)
   const q = obj(raw.question)
   const id = str(q?.comment_id)
-  const ask = q && id && {
-    id,
-    ticket_id: ticket.id,
-    author: str(raw.who),
-    session_id: '',
-    asked_at: at,
-    why: str(q.context),
-    items: [
-      {
-        header: str(q.header),
-        question: str(q.text) || str(raw.title),
-        multi: q.multi_select === true,
-        free: q.free_text !== false,
-        options: arr(q.options)
-          .map(obj)
-          .filter((o): o is Raw => !!str(o?.label))
-          .map((o) => ({ label: str(o.label), description: str(o.detail), recommended: o.advised === true })),
-      },
-    ],
-  }
+  const ask = q &&
+    id && {
+      id,
+      ticket_id: ticket.id,
+      author: str(raw.who),
+      session_id: '',
+      asked_at: at,
+      why: str(q.context),
+      items: [
+        {
+          header: str(q.header),
+          question: str(q.text) || str(raw.title),
+          multi: q.multi_select === true,
+          free: q.free_text !== false,
+          options: arr(q.options)
+            .map(obj)
+            .filter((o): o is Raw => !!str(o?.label))
+            .map((o) => ({ label: str(o.label), description: str(o.detail), recommended: o.advised === true })),
+        },
+      ],
+    }
   return {
     kind: raw.kind as Need['kind'],
     ticket,
@@ -321,7 +327,14 @@ function recentOf(v: unknown): Recent | null {
   const m = obj(raw?.milestone)
   const milestone = m && strOrNull(m.id) ? { id: str(m.id), name: str(m.name) } : null
   if (!raw || (!ticket && !milestone)) return null
-  return { at: num(raw.at), kind: str(raw.kind), who: str(raw.who), ticket, milestone, project_id: strOrNull(raw.project_id) }
+  return {
+    at: num(raw.at),
+    kind: str(raw.kind),
+    who: str(raw.who),
+    ticket,
+    milestone,
+    project_id: strOrNull(raw.project_id),
+  }
 }
 
 function burnOf(v: unknown): Burn | null {

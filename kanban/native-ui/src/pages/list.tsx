@@ -30,7 +30,17 @@ import {
   Text,
   untrack,
 } from '@iii-dev/native-ui'
-import { addLabel, assign, moveMany, openTicket, removeMany, setPriority, tell, ticketMenu } from '../actions'
+import {
+  addLabel,
+  assign,
+  moveMany,
+  openTicket,
+  removeMany,
+  type Still,
+  setPriority,
+  tell,
+  ticketMenu,
+} from '../actions'
 import type { Summary } from '../api'
 import { look, opened, setLook, view } from '../choices'
 import { names, personOf, rowBase, rowContext, scene, shownRows } from '../derived'
@@ -222,9 +232,10 @@ export function ListView() {
     return row
   }
 
-  // What a filter hides, or is deleted, is no longer chosen: it doesn't come back chosen either.
+  // What a filter hides, or is deleted, is no longer chosen: it doesn't come back chosen either. Looked at once what is
+  // being done is done: a card on its way to a column out of the list comes back when it isn't let in.
   createEffect(() => {
-    if (!complete() || readingAll()) return
+    if (doing() || !complete() || readingAll()) return
     const here = new Set(listed().map((t) => t.id))
     const ids = [...untrack(chosen)]
     const kept = ids.filter((id) => here.has(id))
@@ -571,15 +582,20 @@ function Mark(props: {
 
 /** Under the list, while something is chosen. */
 export function ListBar() {
-  const run = (words: string, work: (rows: readonly Summary[]) => Promise<Summary[] | null>) => () =>
+  const run = (words: string, work: (rows: readonly Summary[], still: Still) => ReturnType<typeof assign>) => () =>
     void tell(async () => {
       const rows = chosenRows()
       if (!rows.length || doing()) return
       setDoing(words)
       try {
-        const stay = await work(rows)
-        // The ones that didn't take it stay chosen, to try again; after Back, all of them.
-        if (stay) stay.length ? setChosen(new Set(stay.map((t) => t.id))) : clearChosen()
+        // Only what is still chosen, and in the list, when its turn comes.
+        const changed = await work(rows, (id) => chosenRows().find((t) => t.id === id))
+        if (!changed) return
+        // The ones that didn't take it stay chosen, to try again, and so does what was chosen since. After Back, all
+        // of them.
+        const left = [...chosen()].filter((id) => !changed.has(id))
+        if (left.length) setChosen(new Set(left))
+        else clearChosen()
       } finally {
         setDoing(null)
       }

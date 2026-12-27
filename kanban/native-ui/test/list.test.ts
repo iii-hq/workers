@@ -234,6 +234,52 @@ describe('the list on a wide screen', () => {
     ])
   })
 
+  it('what went while the person was choosing, or while the ones before were written, is left alone', async () => {
+    const { host, fake } = await open({ env: WIDE })
+    for (const id of ['t2', 't4', 't5']) await check(host, id)
+    await host.press('bar-assign')
+    await fake.elsewhere('ticket::delete', { id: 't2' })
+    fake.overrides['ticket::update'] = (p) => {
+      delete fake.overrides['ticket::update']
+      fake.answer('kanban::ticket::delete', { id: 't5' })
+      return fake.answer('kanban::ticket::update', p)
+    }
+    await host.itemPress(onTop(host, 'pick-list'), 'tech-lead')
+    await host.settle()
+    expect(callsOf(host, 'ticket::update').map((p) => p.id)).toEqual(['t4'])
+    expect(host.toasts.at(-1)).toEqual({ text: 'KAN-4 with Tech Lead', kind: 'success' })
+    expect([fake.get('KAN-2')?.assignee, fake.get('KAN-5')?.assignee]).toEqual(['frontend-engineer', null])
+
+    // None is left: it says so, and writes nothing.
+    await check(host, 't4')
+    await host.press('bar-assign')
+    await fake.elsewhere('ticket::delete', { id: 't4' })
+    await host.itemPress(onTop(host, 'pick-list'), 'backend-engineer')
+    await host.settle()
+    expect(callsOf(host, 'ticket::update')).toHaveLength(1)
+    expect(host.toasts.at(-1)?.text).toBe('Nothing changed: KAN-4 is no longer here')
+  })
+
+  it('after it, only what is still there and was chosen is: not one that went, and what was chosen meanwhile is', async () => {
+    const { host, fake } = await open({ env: WIDE })
+    await check(host, 't4')
+    fake.hold('ticket::update')
+    await host.press('bar-assign')
+    await host.itemPress(onTop(host, 'pick-list'), 'tech-lead')
+    await host.settle()
+    await check(host, 't2')
+    await fake.elsewhere('ticket::move', { id: 'KAN-4', status: 'done' })
+    fake.waiting('ticket::update')[0].reject(new Error('KAN-4 is locked'))
+    await host.settle()
+    expect(host.prop('chosen-count', 'text')).toBe('1 chosen')
+    await fake.elsewhere('ticket::move', { id: 'KAN-4', status: 'in_review' })
+    expect(
+      rows(host)
+        .filter((r) => r.chosen)
+        .map((r) => r.ticketKey),
+    ).toEqual(['KAN-2'])
+  })
+
   it('deletes several only after the confirmation', async () => {
     const { host, answers } = await open({ env: WIDE })
     await check(host, 't4')
@@ -251,6 +297,19 @@ describe('the list on a wide screen', () => {
 })
 
 describe('the list when things are not as usual', () => {
+  it('opened while the first rows are on their way, it still gets every ticket', async () => {
+    const fake = new FakeKanban()
+    for (let i = 0; i < 70; i++) fake.add({ title: `Ticket ${i}`, status: 'todo' })
+    fake.hold('board::get')
+    const { host } = await start({ fake })
+    await host.select('views', 2)
+    fake.release('board::get')
+    await host.settle()
+    await host.tick(50)
+    expect(listed(host).filter((k) => k.startsWith('KAN-'))).toHaveLength(70)
+    expect(callsOf(host, 'board::get').map((p) => p.limit)).toEqual([50, undefined])
+  })
+
   it('everything done: it says so, and shows every ticket by a touch', async () => {
     const fake = new FakeKanban()
     fake.add({ title: 'One', status: 'done' })

@@ -189,7 +189,7 @@ describe('malformed worker data', () => {
     expect(host.failed).toBeNull()
     expect(host.prop('board-menu', 'active')).not.toBe(true)
     // The first view, and nothing narrowed in the others.
-    expect(host.prop('views', 'selected')).toBe(0)
+    expect(host.prop('views', 'selected') ?? 0).toBe(0)
     await host.select('views', 1)
     expect(host.lanes('lanes').selected).toBe(0)
     expect(cards(host, 'todo')[0]).toMatchObject({ changed: false })

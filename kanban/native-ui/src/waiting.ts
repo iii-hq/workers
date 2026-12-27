@@ -79,13 +79,13 @@ function soon(): void {
   }, 300)
 }
 
-function hear(event: ChangeEvent): void {
+function hear(event: ChangeEvent, late: boolean): void {
   const { ticket, comment } = event
   if (!ticket) return
   if (comment?.answer && comment.parent_id) closed.add(comment.parent_id)
   const fresh = comment && !closed.has(comment.id) ? openAsk(comment, ticket.id) : null
   if (fresh) came.set(fresh.id, fresh)
-  const next = applyAsk(asks(), event, closed)
+  const next = applyAsk(asks(), event, closed, late)
   if (next) setAsks(next)
   else soon()
 }
@@ -145,13 +145,22 @@ export const writerOf = (id: string): string => (PERSON.includes(id) ? 'You' : n
 /** What to do about an answer that only the ticket has. */
 export const WRITE_TO_IT = 'Your answer is on the ticket. Write to the agent in the conversation.'
 
-/** What was answered here to each question, whether or not it arrived; null: let the agent decide. */
-const given = new Map<string, AskAnswer[] | null>()
+/** An answer given here (`answers` null: let the agent decide), and the words for it. */
+export interface Given {
+  answers: AskAnswer[] | null
+  said: string
+}
+/** What was answered here to each question and may have arrived: the answers to one that was tried again can differ. */
+const given = new Map<string, Given[]>()
 
-/** Whether a question's answer is the one given on this device, on whichever try it arrived. */
-export function isMine(ask: OpenAsk, got: { text: string; outcome: Outcome }): boolean {
-  const mine = given.get(ask.id)
-  return mine !== undefined && isOwn(got, ask.items, mine)
+/** The answer given on this device that is the one a question got, on whichever try it arrived. */
+export const givenAs = (ask: OpenAsk, got: { text: string; outcome: Outcome }): Given | undefined =>
+  last((given.get(ask.id) ?? []).filter((g) => isOwn(got, ask.items, g.answers)))
+
+/** How an answer from here ended a question; `given` is the one that arrived: this one, or one tried before it. */
+export interface Ended {
+  outcome: Outcome
+  given: Given
 }
 
 /**
@@ -165,7 +174,7 @@ export async function answer(
   answers: AskAnswer[] | null,
   words: string,
   onScreen: () => boolean = () => false,
-): Promise<Outcome | null> {
+): Promise<Ended | null> {
   const tell: typeof toast = (text, kind) => {
     if (!onScreen()) toast(text, kind)
   }
@@ -178,19 +187,20 @@ export async function answer(
     toast(OFFLINE, 'error')
     return null
   }
-  given.set(ask.id, answers)
+  const mine: Given = { answers, said: words }
+  given.set(ask.id, [...(given.get(ask.id) ?? []), mine])
   batch(() => {
     setSending(put(sending(), ask.id, words))
     setRefused(put(refused(), ask.id, null))
   })
-  const done = (outcome: Outcome) => {
+  const done = (outcome: Outcome, given = mine): Ended => {
     batch(() => {
       close(ask.id)
-      setSaid(put(said(), ask.id, words))
+      setSaid(put(said(), ask.id, given.said))
     })
     if (outcome === 'not_delivered') tell(`${key}: ${UNHEARD}. ${WRITE_TO_IT}`)
-    else tell(`${key}: ${words}`, 'success')
-    return outcome
+    else tell(`${key}: ${given.said}`, 'success')
+    return { outcome, given }
   }
   try {
     return done(await kanban.answer(ask, answers))
@@ -198,12 +208,19 @@ export async function answer(
     const why = refusal(readable(err))
     const over = why !== readable(err)
     const unknown = unsure(err)
-    // The engine didn't say whether it arrived, or the question is over: the ticket has how it ended.
+    // Nobody said whether it arrived, or the question is over: the ticket has how it ended.
     const read = unknown || over ? await kanban.ticket(ask.ticket_id).catch(() => null) : null
     const reply = read?.comments.find((c) => c.parent_id === ask.id && c.answer)
+    const arrived = reply?.answer && givenAs(ask, reply.answer)
+    // Refused, it is not one that can still arrive.
+    if (!unknown)
+      given.set(
+        ask.id,
+        (given.get(ask.id) ?? []).filter((g) => g !== mine || g === arrived),
+      )
     if (reply?.answer) {
       // What was answered here: it had arrived, on this try or on one before it.
-      if (isMine(ask, reply.answer)) return done(reply.answer.outcome)
+      if (arrived) return done(reply.answer.outcome, arrived)
       batch(() => close(ask.id))
       if (over) tell(`${key}: ${why}`, 'error')
       else tell(`${key}: ${endWords(reply.answer, writerOf(reply.author))}`)

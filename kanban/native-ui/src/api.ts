@@ -385,9 +385,10 @@ export function ticketOf(v: unknown): Ticket | null {
   }
 }
 
+/** `user` is the person, on a ticket and as who wrote on it: a profile of that name can't be told apart from them. */
 export function agentsOf(v: unknown): Agent[] {
   return each(obj(v)?.agents, (raw) =>
-    typeof raw.id === 'string' && raw.id
+    typeof raw.id === 'string' && raw.id && raw.id !== 'user'
       ? { id: raw.id, name: str(raw.name) || raw.id, color: strOrNull(raw.color) }
       : null,
   )
@@ -560,6 +561,9 @@ function call(fn: string, payload: JsonObject = {}): Promise<unknown> {
   })
 }
 
+/** An answer that doesn't say what became of what was asked for: it may have been done. */
+export class Unsaid extends Error {}
+
 /** A write's ticket, or a failure in words when the worker answered something else. */
 async function written(fn: string, payload: JsonObject): Promise<Ticket> {
   const ticket = ticketOf(await call(fn, { ...payload, actor: 'user' }))
@@ -654,7 +658,10 @@ export const kanban = {
     } while (cursor && byId.size < MOST_ASKS)
     return [...byId.values()]
   },
-  /** Answers a question; `answers` null = the agent decides. Resolves with how the harness closed it. */
+  /**
+   * Answers a question; `answers` null = the agent decides. Resolves with how the harness closed it, and rejects with
+   * `Unsaid` when what came back doesn't say.
+   */
   answer: async (ask: Pick<OpenAsk, 'id' | 'ticket_id'>, answers: AskAnswer[] | null): Promise<Outcome> => {
     const raw = obj(
       await call('question::answer', {
@@ -665,7 +672,8 @@ export const kanban = {
       }),
     )
     const outcome = str(raw?.outcome)
-    return OUTCOMES.includes(outcome) ? (outcome as Outcome) : answers ? 'answered' : 'dismissed'
+    if (!OUTCOMES.includes(outcome)) throw new Unsaid("The kanban worker didn't say how the question ended")
+    return outcome as Outcome
   },
   projects: () => call('project::list', { include_archived: true }).then((v) => projectsOf(obj(v)?.projects)),
   releases: () => call('release::list').then((v) => releasesOf(obj(v)?.releases)),

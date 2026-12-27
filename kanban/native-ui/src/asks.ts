@@ -98,9 +98,10 @@ export function refusal(message: string): string {
 /**
  * The open questions after an event: its comment asks or closes one, and a
  * ticket that says it has none has none. `null` when the ticket has more than
- * the app knows of: they have to be read.
+ * the app knows of: they have to be read. A `late` event (state.ts
+ * `onChange`) still asks or closes, but how many the ticket had then is old.
  */
-export function applyAsk(asks: Asks, event: ChangeEvent, closed: ReadonlySet<string>): Asks | null {
+export function applyAsk(asks: Asks, event: ChangeEvent, closed: ReadonlySet<string>, late = false): Asks | null {
   const t = event.ticket
   if (!t) return asks
   let next: Map<string, OpenAsk> | undefined
@@ -112,6 +113,7 @@ export function applyAsk(asks: Asks, event: ChangeEvent, closed: ReadonlySet<str
   if (comment?.answer && comment.parent_id && asks.has(comment.parent_id)) change().delete(comment.parent_id)
   const asked = comment && !closed.has(comment.id) ? openAsk(comment, t.id) : null
   if (asked && !asks.has(asked.id)) change().set(asked.id, asked)
+  if (late) return next ?? asks
   const mine = [...(next ?? asks).values()].filter((a) => a.ticket_id === t.id)
   if (t.deleted_at || !t.open_questions) for (const a of mine) change().delete(a.id)
   else if (mine.length < t.open_questions) return null
@@ -146,6 +148,30 @@ export function plainAnswer(text: string): string {
   if (lines.length !== 1) return lines.join('; ')
   const at = lines[0].indexOf(': ')
   return at > 0 && at <= 40 ? lines[0].slice(at + 2) : lines[0]
+}
+
+/**
+ * The same answer where the conversation shows it: the words as they were written, with their lines, each question's
+ * a paragraph of its own.
+ */
+export function wholeAnswer(text: string, items: readonly AskItem[]): string {
+  const all = text.trim()
+  if (items.length < 2) {
+    const start = items.length ? `${items[0].header}: ` : ''
+    if (start && all.startsWith(start)) return all.slice(start.length).trim()
+    return all.includes('\n') ? all : plainAnswer(all)
+  }
+  const out: string[] = []
+  let next = 0
+  for (const line of all.split('\n')) {
+    // The worker writes one answer after the other, in the order of the questions.
+    if (next < items.length && line.startsWith(`${items[next].header}: `)) {
+      next += 1
+      if (out.length) out.push('')
+    }
+    out.push(line)
+  }
+  return out.join('\n')
 }
 
 /** The question a reply closed, or null. */

@@ -35,13 +35,15 @@ function progressOf(children: readonly Brief[], around: Around): Ticket['progres
   return { done: live.filter((c) => c.status === around.done).length, total: live.length }
 }
 
-/** The ticket after `event`, and whether something in between is missing. Another ticket's event may touch it too. */
-export function follow(t: Ticket, event: ChangeEvent, around: Around): Followed {
+/**
+ * The ticket after `event`, and whether something in between is missing. Another ticket's event may touch it too,
+ * unless it is `late` (state.ts `onChange`): its card is older than the one this ticket already followed.
+ */
+export function follow(t: Ticket, event: ChangeEvent, around: Around, late = false): Followed {
   const s = event.ticket
   if (!s) return { ticket: t, missing: false }
   if (s.id === t.id) return itself(t, s, event, around)
-  const next = family(t, s, around)
-  return { ticket: next, missing: false }
+  return { ticket: late ? t : family(t, s, around), missing: false }
 }
 
 function family(t: Ticket, s: Summary, around: Around): Ticket {

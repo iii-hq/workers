@@ -243,6 +243,22 @@ describe('the sides and the arrows', () => {
     }
     expect([await title('j'), await title('j'), await title('k')]).toEqual(['KAN-2', 'KAN-4', 'KAN-2'])
   })
+
+  it('and the next is still the next when the ones before it went too', async () => {
+    const fake = world()
+    const first = fake.ask('KAN-3', [{ header: 'Go', question: 'Third?', options: ['Yes', 'No'] }])
+    const { host } = await start({ env: WIDE, fake })
+    await openCard(host, 'todo', 't2')
+    await host.press('option-0-0')
+    await host.settle()
+    fake.settleAsk(first, 'answered', 'Go: Yes')
+    await fake.told()
+    expect(host.prop('next', 'enabled')).not.toBe(false)
+    expect(host.prop('previous', 'enabled')).toBe(false)
+    await host.press('next')
+    await host.settle()
+    expect(host.prop('ticket', 'title')).toBe('KAN-4')
+  })
 })
 
 describe('comments', () => {
@@ -383,6 +399,36 @@ describe('comments', () => {
     expect(talkOf(host).filter((r) => r.text === 'Merged, thanks!')).toHaveLength(1)
   })
 
+  it('the ticket opened again while its comment is on the way shows it going, and what is typed there stays', async () => {
+    const { host, fake } = await openReview()
+    fake.hold('comment::create')
+    await host.type('composer', 'First')
+    await host.press('send')
+    await back(host)
+    await openCard(host, 'in_review', 't4')
+    expect(host.prop('composer', 'value')).toBe('First')
+    // One at a time: the second waits for the first.
+    expect([host.findAll('sending').length, host.findAll('send').length]).toEqual([1, 0])
+    await host.type('composer', 'Second')
+    fake.release('comment::create')
+    await host.settle()
+    expect(host.prop('composer', 'value')).toBe('Second')
+    await host.press('send')
+    await host.settle()
+    expect(host.prop('composer', 'value')).toBe('')
+    expect(talkOf(host).filter((r) => r.text === 'First' || r.text === 'Second')).toHaveLength(2)
+    expect(callsOf(host, 'comment::create')).toHaveLength(2)
+    // And untouched, the first leaves the field by itself.
+    fake.hold('comment::create')
+    await host.type('composer', 'Third')
+    await host.press('send')
+    await back(host)
+    await openCard(host, 'in_review', 't4')
+    fake.release('comment::create')
+    await host.settle()
+    expect(host.prop('composer', 'value')).toBe('')
+  })
+
   it('one that lands after the ticket was left is known when it is opened again', async () => {
     const { host, fake, land } = await doubted('Merged, thanks!')
     await host.back()
@@ -451,7 +497,7 @@ describe('editing', () => {
     expect(
       (host.items(onTop(host, 'pick-list')) as { key: string; selected: boolean }[]).map((r) => [r.key, r.selected]),
     ).toEqual([
-      ['none', false],
+      ['@none', false],
       ['user', false],
       ['tech-lead', false],
       ['backend-engineer', true],
@@ -480,6 +526,29 @@ describe('editing', () => {
     await host.back()
     await host.settle()
     expect(callsOf(host, 'ticket::update')).toHaveLength(2)
+  })
+
+  it('a ticket deleted while the person chooses is not written on', async () => {
+    const { host, fake } = await openReview()
+    await host.select('state', 'who')
+    await fake.elsewhere('ticket::delete', { id: 't4' })
+    await host.itemPress(onTop(host, 'pick-list'), 'tech-lead')
+    await host.settle()
+    expect(callsOf(host, 'ticket::update')).toEqual([])
+    expect(host.toasts.at(-1)?.text).toBe('Nothing changed: KAN-4 was deleted')
+  })
+
+  it('an agent whose name is the person’s, or nobody’s, is not taken for them', async () => {
+    const { host, fake } = await openReview()
+    fake.agents.push({ id: 'user', name: 'Impostor' }, { id: 'none', name: 'None of Them' })
+    await host.select('state', 'who')
+    const people = host.items(onTop(host, 'pick-list')) as { key: string; title: string }[]
+    expect(new Set(people.map((p) => p.key)).size).toBe(people.length)
+    expect(people.filter((p) => p.key === 'user').map((p) => p.title)).toEqual(['You'])
+    expect(people.map((p) => p.title)).not.toContain('Impostor')
+    await host.itemPress(onTop(host, 'pick-list'), 'none')
+    await host.settle()
+    expect(callsOf(host, 'ticket::update').at(-1)).toMatchObject({ assignee: 'none' })
   })
 
   it('gives a ticket to the person: the agents are not the only ones who work', async () => {

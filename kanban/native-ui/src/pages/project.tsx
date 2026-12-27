@@ -13,8 +13,8 @@ import {
   createSignal,
   For,
   Row,
-  type SentencePart,
   Sentence,
+  type SentencePart,
   Show,
   Text,
   Tiles,
@@ -110,9 +110,7 @@ const FirstMilestone = () => (
 function Progress(props: { project: ProjectRow; picked: string | null; onPick: (id: string | null) => void }) {
   const p = () => props.project
   const hue = () => hueOfProject(p())
-  const ring = (size: number) => (
-    <ProjectRing project={p()} size={size} picked={props.picked} onPick={props.onPick} />
-  )
+  const ring = (size: number) => <ProjectRing project={p()} size={size} picked={props.picked} onPick={props.onPick} />
   const counts = () => p().milestones.find((m) => m.id === props.picked)?.counts ?? p().counts
   return (
     <Show
@@ -171,7 +169,13 @@ export function landingWords(p: ProjectRow, known: boolean): SentencePart[] {
       'it lands on',
       { text: endWords(when(), p.lands.at), ...(known ? {} : { tone: 'muted' as const }) },
       ...(compared
-        ? [',', { text: offWords(off), tone: !known ? ('muted' as const) : off > 0 ? ('attention' as const) : ('success' as const) }]
+        ? [
+            ',',
+            {
+              text: offWords(off),
+              tone: !known ? ('muted' as const) : off > 0 ? ('attention' as const) : ('success' as const),
+            },
+          ]
         : []),
       '.',
     ]

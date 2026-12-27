@@ -5,10 +5,10 @@
  * `iii`.
  */
 
-import type { Block, Hue, IconName, Part as RingPart, RingArc, Tone } from '@iii-dev/native-ui'
+import type { Block, Hue, IconName, RingArc, Part as RingPart, Tone } from '@iii-dev/native-ui'
 import { type Calendar, calendar, type Day, dateOf, dayOf, isFirst, monthOf, nearOf } from './days'
 import { plural, projectHue } from './format'
-import type { Burn, Counts, Milestone, Need, Overview, Part, ProjectRow, Recent } from './overview'
+import type { Burn, Counts, Milestone, Need, Overview, ProjectRow, Recent } from './overview'
 import { PARTS } from './overview'
 
 /** How something goes: its words, their tone and their mark, so that the colour never says it alone. */
@@ -105,7 +105,7 @@ export function arcsOf(milestones: readonly Milestone[], when: When): RingArc[] 
 export const MOST_BLOCKS = 64
 
 export const blocksOf = (m: Milestone): Block[] | null =>
-  m.tickets && m.tickets.length && m.tickets.length <= MOST_BLOCKS
+  m.tickets?.length && m.tickets.length <= MOST_BLOCKS
     ? m.tickets.map((t) => ({
         id: t.id,
         state: t.stage,

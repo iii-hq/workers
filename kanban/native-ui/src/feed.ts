@@ -64,17 +64,17 @@ export function moves(now: readonly string[], next: readonly string[]): [at: num
 
 /** `feed(source, keys, rowAt)`: the source gets a row per key, each made when its step comes. */
 export function createFeeder(): (source: Source, keys: readonly string[], rowAt: (i: number) => TicketRow) => void {
-  /** What each source still misses: makes at most so many rows, and says how many it made; -1 = it has them all. */
-  const waiting = new Map<Source, (most: number) => number>()
+  /** What each source still misses: makes at most so many rows, and says how many it made and if it has them all. */
+  const waiting = new Map<Source, (most: number) => [made: number, all: boolean]>()
   /** The next step is on its way. */
   let turning = false
 
   const turn = () => {
     let room = CHUNK
     for (const [source, go] of waiting) {
-      const made = go(room)
-      if (made < 0) waiting.delete(source)
-      else room -= made
+      const [made, all] = go(room)
+      if (all) waiting.delete(source)
+      room -= made
       if (room <= 0) break
     }
     turning = waiting.size > 0
@@ -99,7 +99,7 @@ export function createFeeder(): (source: Source, keys: readonly string[], rowAt:
 
     // Then what each says, and the ones still missing.
     let i = 0
-    const go = (most: number): number => {
+    const go = (most: number): [made: number, all: boolean] => {
       const shown = items()
       let made = 0
       while (i < keys.length && made < most) {
@@ -115,9 +115,9 @@ export function createFeeder(): (source: Source, keys: readonly string[], rowAt:
         if (run.length) source.splice(at, Math.min(run.length, Math.max(0, shown.length - at)), ...run)
         else i += 1
       }
-      return i < keys.length ? made : -1
+      return [made, i >= keys.length]
     }
-    if (go(ops ? FIRST : 0) < 0) return
+    if (go(ops ? FIRST : 0)[1]) return
     waiting.set(source, go)
     if (turning) return
     turning = true

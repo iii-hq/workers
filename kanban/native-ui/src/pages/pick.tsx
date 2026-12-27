@@ -132,7 +132,7 @@ export function PickPage(props: { params: JsonObject }) {
     switch (kind) {
       case 'agent':
         return [
-          choice({ key: 'none', title: 'Nobody yet', icon: 'circle-dashed', value: '', selected: current === null }),
+          choice({ key: '@none', title: 'Nobody yet', icon: 'circle-dashed', value: '', selected: current === null }),
           choice({ key: 'user', title: 'You', icon: 'user-round', value: 'user', selected: current === 'user' }),
           ...agents().map((a) =>
             choice({

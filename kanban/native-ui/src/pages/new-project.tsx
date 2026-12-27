@@ -1,6 +1,17 @@
 /** A new project, a modal card: its name and its colour. Create leaves through `nav.pop({id})`. */
 
-import { Blocks, Button, Column, createSignal, type Hue, Page, Scroll, Text, TextField, usePage } from '@iii-dev/native-ui'
+import {
+  Blocks,
+  Button,
+  Column,
+  createSignal,
+  type Hue,
+  Page,
+  Scroll,
+  Text,
+  TextField,
+  usePage,
+} from '@iii-dev/native-ui'
 import { kanban } from '../api'
 import { load, online, readable, toast } from '../state'
 

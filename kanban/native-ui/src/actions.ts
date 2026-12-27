@@ -38,6 +38,10 @@ export async function tell(work: () => unknown): Promise<void> {
 
 /** The number looked up last: another one, or a ticket opened meanwhile, and what is found is no longer wanted. */
 let finding = 0
+/** Something else was asked for: what is still being looked up is no longer wanted. */
+export const stopFinding = (): void => {
+  finding++
+}
 /** The host counts the seconds of a touch, not of a page on its way: a second touch must not open it twice. */
 let opening = false
 export async function openTicket(key: string): Promise<void> {
@@ -96,7 +100,7 @@ export async function chooseProject(anchor: NodeRef | null): Promise<void> {
   const current = projectOf(now)
   const first = live.slice(0, PROJECTS_SHOWN)
   if (current && !first.includes(current)) first.unshift(current)
-  const more = live.length > first.length
+  const more = live.some((p) => !first.includes(p))
   const choice = await iii.ui.actionMenu(anchor, {
     title: 'Project',
     actions: [
@@ -179,7 +183,10 @@ export async function ticketMenu(
 
 async function moveTo(row: Summary): Promise<void> {
   const column = await chooseColumn(`Move ${row.key} to`, row.status)
-  if (column && column !== row.status) await moveTicket(row.id, column)
+  if (!column) return
+  const now = live(row.id)
+  if (!now) allGone([row])
+  else if (column !== now.status) await moveTicket(row.id, column)
 }
 
 async function chooseColumn(title: string, current: string | null): Promise<string | null> {
@@ -203,54 +210,70 @@ export function answerCard(item: TicketRow, i: number): void {
 // ── Many tickets ────────────────────────────────────────────────────────────
 
 /**
+ * A ticket as it is now, or nothing when it is no longer to be changed: one can go while the person is choosing what
+ * to do, or while the ones before it are written. Asked right before each write.
+ */
+export type Still = (id: string) => Summary | undefined
+
+const what = (rows: readonly Summary[]) => (rows.length === 1 ? rows[0].key : plural(rows.length, 'ticket'))
+
+const allGone = (rows: readonly Summary[]) =>
+  toast(`Nothing changed: ${what(rows)} ${rows.length === 1 ? 'is' : 'are'} no longer here`)
+
+/**
  * One write after the other; what fails is told once, with the first reason, and the rest goes on. Resolves with the
- * tickets that didn't take it.
+ * ids of the tickets that took it.
  */
 async function each(
   rows: readonly Summary[],
-  done: string,
+  still: Still,
+  done: (rows: readonly Summary[]) => string,
   work: (row: Summary) => Promise<Ticket>,
-): Promise<Summary[]> {
-  if (!online()) {
-    toast(OFFLINE, 'error')
-    return [...rows]
-  }
-  const failed: Summary[] = []
+): Promise<ReadonlySet<string>> {
+  const took: Summary[] = []
+  let failed = 0
   let why = ''
-  for (const row of rows) {
-    try {
-      wrote(await work(row))
-    } catch (err) {
-      why ||= `${row.key}: ${readable(err)}`
-      failed.push(row)
+  if (online()) {
+    for (const { id } of rows) {
+      const row = still(id)
+      if (!row) continue
+      try {
+        wrote(await work(row))
+        took.push(row)
+      } catch (err) {
+        why ||= `${row.key}: ${readable(err)}`
+        failed += 1
+      }
     }
-  }
-  if (failed.length)
-    toast(
-      rows.length > 1 ? `${failed.length} of ${rows.length} didn't change. ${why}` : `Couldn't save ${why}`,
-      'error',
-    )
-  else toast(done, 'success')
-  return failed
+    const tried = took.length + failed
+    if (failed) toast(tried > 1 ? `${failed} of ${tried} didn't change. ${why}` : `Couldn't save ${why}`, 'error')
+    else if (tried) toast(done(took), 'success')
+    else allGone(rows)
+  } else toast(OFFLINE, 'error')
+  return new Set(took.map((row) => row.id))
 }
-
-const what = (rows: readonly Summary[]) => (rows.length === 1 ? rows[0].key : plural(rows.length, 'ticket'))
 
 /** The value all of `rows` have, or null. */
 const shared = <T>(rows: readonly Summary[], of: (t: Summary) => T): T | null =>
   rows.length && rows.every((r) => of(r) === of(rows[0])) ? of(rows[0]) : null
 
-/** Each of these resolves with the tickets that stay as they were (none = all of them changed), or null after Back. */
-export async function assign(rows: readonly Summary[]): Promise<Summary[] | null> {
+/** Each of these resolves with the ids of the tickets that are as it was asked now, or null after Back. */
+type Many = (rows: readonly Summary[], still?: Still) => Promise<ReadonlySet<string> | null>
+
+export const assign: Many = async (rows, still = live) => {
   const current = shared(rows, (t) => t.assignee ?? '')
   const picked = await pickAgent(current || null)
   if (picked === undefined || (picked ?? '') === current) return null
-  return each(rows, picked ? `${what(rows)} with ${nameOf(picked)}` : `${what(rows)} with nobody`, (row) =>
-    kanban.update(row.id, { assignee: picked }),
+  const who = picked ? nameOf(picked) : 'nobody'
+  return each(
+    rows,
+    still,
+    (took) => `${what(took)} with ${who}`,
+    (row) => kanban.update(row.id, { assignee: picked }),
   )
 }
 
-export async function setPriority(rows: readonly Summary[]): Promise<Summary[] | null> {
+export const setPriority: Many = async (rows, still = live) => {
   const priorities = meta()?.priorities ?? []
   const current = shared(rows, (t) => t.priority)
   const choice = await iii.ui.actionMenu(null, {
@@ -259,37 +282,59 @@ export async function setPriority(rows: readonly Summary[]): Promise<Summary[] |
   })
   const priority = priorities[choice]
   if (!priority || priority === current) return null
-  return each(rows, `${what(rows)}: ${priority} priority`, (row) => kanban.update(row.id, { priority }))
+  return each(
+    rows,
+    still,
+    (took) => `${what(took)}: ${priority} priority`,
+    (row) => kanban.update(row.id, { priority }),
+  )
 }
 
-export async function addLabel(rows: readonly Summary[]): Promise<Summary[] | null> {
+export const addLabel: Many = async (rows, still = live) => {
   const picked = await pick({ kind: 'label' })
   const label = picked?.value
   if (!label) return null
-  return each(rows, `${what(rows)} labelled ${label}`, (row) => kanban.update(row.id, { add_labels: [label] }))
+  return each(
+    rows,
+    still,
+    (took) => `${what(took)} labelled ${label}`,
+    (row) => kanban.update(row.id, { add_labels: [label] }),
+  )
 }
 
-export async function moveMany(rows: readonly Summary[]): Promise<Summary[] | null> {
+export const moveMany: Many = async (rows, still = live) => {
   const to = await chooseColumn(
     `Move ${what(rows)} to`,
     shared(rows, (t) => t.status),
   )
   if (!to) return null
   const label = meta()?.columns.find((c) => c.id === to)?.label ?? to
-  const moving = rows.filter((r) => r.status !== to)
-  const failed: Summary[] = []
-  // Through each card's own queue: it says by itself why one didn't move.
-  for (const row of moving) if (!(await moveTicket(row.id, to, undefined, row.status))) failed.push(row)
-  if (!failed.length) toast(`${what(rows)} in ${label}`, 'success')
-  return failed
+  const there: Summary[] = []
+  let tried = 0
+  for (const { id } of rows) {
+    const row = still(id)
+    if (!row) continue
+    tried += 1
+    // Through each card's own queue: it says by itself why one didn't move.
+    if (row.status === to || (await moveTicket(id, to, undefined, row.status))) there.push(row)
+  }
+  if (!tried) allGone(rows)
+  else if (there.length === tried) toast(`${what(there)} in ${label}`, 'success')
+  return new Set(there.map((row) => row.id))
 }
 
-export async function removeMany(rows: readonly Summary[]): Promise<Summary[] | null> {
+export const removeMany: Many = async (rows, still = live) => {
   const ok = await iii.ui.confirm({
     title: `Delete ${what(rows)}?`,
     message: 'Off the board, but kept in the board file with the comments: each can be restored from its own page.',
     confirm: 'Delete',
     destructive: true,
   })
-  return ok ? each(rows, `Deleted ${what(rows)}`, (row) => kanban.remove(row.id)) : null
+  if (!ok) return null
+  return each(
+    rows,
+    still,
+    (took) => `Deleted ${what(took)}`,
+    (row) => kanban.remove(row.id),
+  )
 }

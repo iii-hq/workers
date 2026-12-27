@@ -152,8 +152,14 @@ export function endTrial(): void {
 /** Shows what the project would be with `agents` at once; with the number it has, the trial is over. */
 export function tryAgents(project: string, agents: number, now: number): void {
   if (agents < 1 || agents > 99) return
-  if (agents === now) return endTrial()
-  if (!online()) return toast(OFFLINE, 'error')
+  if (agents === now) {
+    endTrial()
+    return
+  }
+  if (!online()) {
+    toast(OFFLINE, 'error')
+    return
+  }
   const before = trialOf(project)
   const mine = ++tried
   setTrial({
