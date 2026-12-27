@@ -36,6 +36,8 @@ const github = vi.hoisted(() => ({
   watched: null as number | null,
   unwatch: null as string | null,
   dispose: null as string | null,
+  /** Nor does it say how the watch stands. */
+  status: null as string | null,
   calls: [] as string[],
 }))
 
@@ -57,7 +59,8 @@ vi.mock('@/lib/iii-client', () => ({
       if (fn === 'github::item') return github.item
       if (fn === 'github::pr::watch-status' || fn === 'github::pr::unwatch') {
         const ends = fn === 'github::pr::unwatch'
-        if (ends && github.unwatch) throw new Error(github.unwatch)
+        const refused = ends ? github.unwatch : github.status
+        if (refused) throw new Error(refused)
         return {
           watch_id: 'w1',
           repo: 'O/r',
@@ -260,6 +263,7 @@ beforeEach(() => {
     watched: null,
     unwatch: null,
     dispose: null,
+    status: null,
     calls: [],
   })
 })
@@ -785,6 +789,17 @@ describe('watching', () => {
     expect(section()?.textContent).toContain('no network')
     expect(section()?.textContent).toContain('Still watching')
     expect(section()?.textContent).not.toContain('Pull request not changed')
+    expect(button(EYE)).toBeDefined()
+  })
+
+  it('says that nobody knows when the worker never answers', async () => {
+    github.watched = 9
+    await render()
+    github.unwatch = 'no network'
+    github.status = 'no network'
+    await press(EYE)
+    expect(section()?.textContent).toContain('Not sure it stopped')
+    expect(section()?.textContent).not.toContain('Still watching')
     expect(button(EYE)).toBeDefined()
   })
 

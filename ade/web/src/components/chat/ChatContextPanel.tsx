@@ -85,7 +85,12 @@ import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
-import { type ChatWatch, useWatches, WATCH_IS_OFF } from '@/hooks/use-watches'
+import {
+  type ChatWatch,
+  useWatches,
+  WATCH_IS_OFF,
+  WATCH_UNSURE,
+} from '@/hooks/use-watches'
 import {
   type AutoFixSeen,
   autoFixBaseline,
@@ -1090,8 +1095,12 @@ export function ChatContextPanel({
     setPrNotice(null)
     await watches.turnOff(watch).catch((error: unknown) => {
       const text = errText(error)
-      const isOff = text.startsWith(WATCH_IS_OFF)
-      notice(pr, text, isOff ? 'No longer watching' : 'Still watching')
+      const headline = text.startsWith(WATCH_IS_OFF)
+        ? 'No longer watching'
+        : text.startsWith(WATCH_UNSURE)
+          ? 'Not sure it stopped'
+          : 'Still watching'
+      notice(pr, text, headline)
     })
   }
   const [openObserverId, setOpenObserverId] = useState<string | null>(null)

@@ -77,10 +77,12 @@ async function stopWatch(watch: WatchTarget): Promise<WatchState | null> {
     })
   if (gone || (state && !state.live)) return state
   throw new Error(
-    `${state ? 'Still watching, and this chat is still told' : 'Could not confirm that it stopped'}${reason}`,
+    `${state ? 'Still watching, and this chat is still told' : WATCH_UNSURE}${reason}`,
   )
 }
 
+/** How the error starts when nobody knows whether the watch ended. */
+export const WATCH_UNSURE = 'Could not confirm that it stopped'
 /** How the error starts when only the observer could not be removed. */
 export const WATCH_IS_OFF = 'The watch is off'
 
