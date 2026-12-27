@@ -37,9 +37,10 @@ export interface SendInOrder {
   startsFresh: boolean
   /**
    * Starts that one with `clear` as soon as the harness has every message sent
-   * before this one, or waits for the message that does.
+   * before this one, or waits for the message that does. `clear` answers false
+   * when it started none after all: the chat waits for its next message again.
    */
-  start: (clear: () => Promise<void>) => Promise<void>
+  start: (clear: () => Promise<unknown>) => Promise<void>
   /** The harness has the message: what is sent after it may go out. */
   arrived: () => void
 }
@@ -101,8 +102,8 @@ export async function sendInOrder(
         }
         try {
           await earlier
-          await clear()
-          end?.(true)
+          const started = await clear()
+          end?.(started !== false)
         } catch (error) {
           end?.(Promise.reject(error))
           throw error

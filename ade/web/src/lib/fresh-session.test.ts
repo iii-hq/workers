@@ -9,7 +9,7 @@ import {
 afterEach(resetFreshSessionsForTests)
 
 /** Sends a message that goes out as soon as it may; answers what it was told. */
-async function send(clear: () => Promise<void>, chat = 'c', out = () => {}) {
+async function send(clear: () => Promise<unknown>, chat = 'c', out = () => {}) {
   let fresh = false
   await sendInOrder(chat, true, async (order) => {
     fresh = order.startsFresh
@@ -88,6 +88,28 @@ it('starts a second one after the message that started the first', async () => {
   first.answer()
   await Promise.all(sends)
   expect(went).toEqual(['/clear', 'M1', '/clear', 'M2'])
+})
+
+// Prevents: a message in the old session without a word, because it joined a
+// `/clear` that a Stop held back.
+it('is not joined when it started none after all', async () => {
+  const went: string[] = []
+  const first = later()
+  armFreshSession('c')
+  const held = send(async () => {
+    await first.promise
+    return false
+  }, 'c')
+  const next = send(
+    async () => void went.push('/clear'),
+    'c',
+    () => went.push('M2'),
+  )
+  await soon()
+  first.answer()
+  await Promise.all([held, next])
+  expect(went).toEqual(['/clear', 'M2'])
+  expect(freshSessionState('c')).toBeNull()
 })
 
 // Prevents: messages that wait for each other for ever, or go to the old

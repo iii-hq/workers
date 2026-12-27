@@ -127,20 +127,14 @@ describe('summarizeForHandoff', () => {
 describe('handoffMessage', () => {
   const from = { title: 'Fix the login bug', sessionId: 'sess-1' }
 
+  // Prevents, too: the new agent sent to read what /clear put away.
   it('names the earlier chat and how to read it, then asks to carry on', () => {
     expect(handoffMessage('  S  ', from)).toBe(
       [
         'Continuing from an earlier chat "Fix the login bug". Here is a summary of it:',
         'S',
-        'If you need more than this summary, read that chat with session::messages {"session_id":"sess-1"}. Carry on from where it left off.',
+        'If you need more than this summary, read that chat with session::messages {"session_id":"sess-1","include_custom":true,"custom_types":["compaction"]}. Where a compaction entry there has `cleared: true`, nothing above the last such entry is part of this work. Carry on from where it left off.',
       ].join('\n\n'),
-    )
-  })
-
-  // Prevents: the new agent sent to read what /clear put away.
-  it('leaves out what stands above a fresh session', () => {
-    expect(handoffMessage('S', { ...from, cleared: true })).toContain(
-      '{"session_id":"sess-1"}, but only from its last compaction entry with `cleared: true` on',
     )
   })
 
