@@ -236,6 +236,14 @@ impl<'a> ScenarioRunner<'a> {
             }
         };
         stack.set_teardown_budget(teardown_budget);
+        if self.fixture.shell
+            && let Err(error) = stack.spawn_shell(self.bins)
+        {
+            let error = RunError::setup(RunPhase::Boot, "start the shell", error);
+            let early_exit = stack.early_exit();
+            let processes = stack.teardown().await;
+            return Err(self.fail_before_services(error, processes, early_exit));
+        }
 
         let services = match RunServices::start(&stack.ws_url, script).await {
             Ok(services) => services,
