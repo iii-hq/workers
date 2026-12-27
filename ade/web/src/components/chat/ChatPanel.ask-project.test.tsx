@@ -64,6 +64,7 @@ import { CONSOLE_CONFIG_QUERY_KEY } from '@/hooks/lib/console-config-writer'
 import { seedChatProjectsForTests } from '@/hooks/use-chat-projects'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { requestChatDialog, requestProjectChat } from '@/lib/chat-requests'
+import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import { saveNewChatMode } from '@/lib/new-chat-mode'
 import { loadNewChatNoProject, saveNewChatNoProject } from '@/lib/storage'
 import { ChatPanel } from './ChatPanel'
@@ -418,9 +419,9 @@ const openChat = async (extra: object, others: object = {}) => {
 }
 
 it('starts one in the project of the chat that is open, without asking', async () => {
-  await openChat({ workingDir: '/w/api/src' })
+  await openChat({ workingDir: '/w/api' })
   await act(async () => requestChatDialog('new-chat-here'))
-  expect(setWorkingDir).toHaveBeenCalledWith('draft', '/w/api/src')
+  expect(setWorkingDir).toHaveBeenCalledWith('draft', '/w/api')
   expect(list()).toBeNull()
 })
 
@@ -475,3 +476,65 @@ it.each([
     )
   },
 )
+
+/** As typed on this machine: the user agent decides which chord counts. */
+const pressChord = (key: string) =>
+  act(async () => {
+    const mac = shortcutPlatform() === 'mac'
+    const at = document.activeElement ?? document.body
+    at.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key,
+        code: `Key${key}`,
+        bubbles: true,
+        cancelable: true,
+        ...(mac
+          ? { ctrlKey: true, metaKey: key === 'O', shiftKey: key === 'N' }
+          : { altKey: true, shiftKey: true }),
+      }),
+    )
+  })
+
+it('starts one from the keys over the open question, which is not answered', async () => {
+  const chooseNoProject = vi.fn()
+  await mount(true, { chooseNoProject })
+  await click('[data-new]')
+  expect(list()).not.toBeNull()
+  await pressChord('N')
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+  expect(chooseNoProject).toHaveBeenCalledWith('draft')
+  expect(setWorkingDir).not.toHaveBeenCalled()
+})
+
+it('means the chat New chat was pressed in while its question is open', async () => {
+  await openChat({ workingDir: '/w/api' })
+  const ctx = mocks.useConversationsCtx()
+  await click('[data-new]')
+  // The pane shows the new chat now, with the folder used last filled in.
+  const unsent = {
+    ...ctx.conversations[1],
+    workingDir: '/w/web',
+    workingDirPrefilled: true,
+  }
+  mocks.useConversationsCtx.mockReturnValue({
+    ...ctx,
+    conversations: [ctx.conversations[0], unsent],
+    activeId: 'draft',
+    active: unsent,
+  })
+  await rerender()
+  await pressChord('O')
+  expect(setWorkingDir).toHaveBeenLastCalledWith('draft', '/w/api')
+})
+
+it('does nothing on the keys behind another dialog', async () => {
+  const chooseNoProject = vi.fn()
+  await mount(true, { chooseNoProject })
+  const over = document.body.appendChild(document.createElement('div'))
+  over.setAttribute('role', 'dialog')
+  const field = over.appendChild(document.createElement('input'))
+  field.focus()
+  await pressChord('N')
+  expect(chooseNoProject).not.toHaveBeenCalled()
+  expect(document.activeElement).toBe(field)
+})

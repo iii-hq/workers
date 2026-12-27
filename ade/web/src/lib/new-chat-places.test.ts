@@ -128,16 +128,19 @@ describe('the place beside a chat', () => {
   ) => placeBeside(chat, hasProjects ? [web, api] : [], recent, hasProjects)
 
   it('is its project, in the folder it works in', () => {
-    expect(beside({ workingDir: '/w/web/src' })).toEqual({
+    expect(beside({ workingDir: '/w/web/src' }, ['/w/web/src/'])).toEqual({
       name: 'web',
       folder: '/w/web/src',
     })
   })
 
   it("is the project's folder used last when the chat works outside of it", () => {
-    const worktree = { workingDir: '/trees/web-1', projectId: 'web' }
-    expect(beside(worktree)?.folder).toBe('/w/web')
-    expect(beside(worktree, ['/w/web-docs'])?.folder).toBe('/w/web-docs')
+    // Also inside of the repository, where nobody picked it.
+    for (const workingDir of ['/trees/web-1', '/w/web/.worktrees/x']) {
+      const worktree = { workingDir, projectId: 'web' }
+      expect(beside(worktree)?.folder).toBe('/w/web')
+      expect(beside(worktree, ['/w/web-docs'])?.folder).toBe('/w/web-docs')
+    }
   })
 
   it('is none without a chat, or for one in no project', () => {
@@ -148,10 +151,12 @@ describe('the place beside a chat', () => {
   })
 
   it('is its folder on a harness without projects', () => {
-    expect(beside({ workingDir: '/w/notes/' }, [], false)).toEqual({
+    const notes = { workingDir: '/w/notes/' }
+    expect(beside(notes, ['/w/notes'], false)).toEqual({
       name: 'notes',
       folder: '/w/notes/',
     })
+    expect(beside(notes, [], false)).toBeNull()
   })
 })
 

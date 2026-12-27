@@ -11,7 +11,6 @@ import {
   useRef,
   useState,
 } from 'react'
-import { flushSync } from 'react-dom'
 import { ConnectionNotice } from '@/components/ConnectionNotice'
 import { ChatPanel } from '@/components/chat/ChatPanel'
 import { DecisionSideChat } from '@/components/chat/decision/DecisionSideChat'
@@ -75,13 +74,14 @@ import {
   useWorkspaceTabs,
 } from '@/hooks/use-workspace-tabs'
 import { chatPaneKey } from '@/lib/chat-pane-selection'
-import { type ChatDialog, requestChatDialog } from '@/lib/chat-requests'
+import { requestChatDialog } from '@/lib/chat-requests'
 import { armCompletionBell } from '@/lib/completion-bell'
 import {
   ConversationsProvider,
   type InjectableUiRuntime,
   useConversationsCtx,
 } from '@/lib/conversations-context'
+import { newChatKeys } from '@/lib/new-chat-keys'
 import { registerPageCommands } from '@/lib/page-commands'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { PaneActionsProvider } from '@/lib/pane-actions'
@@ -584,14 +584,6 @@ export function App({
     ],
   )
 
-  // Without a question. An open palette goes first and gives the focus back
-  // before the chat asks for the caret.
-  const startChat = (dialog: ChatDialog) => {
-    flushSync(palette.close)
-    openWorkspaceScreen(CHAT_SCREEN)
-    requestChatDialog(dialog)
-  }
-
   /* Every global shortcut the console has, dispatched from the registry.
  Which keys reach here while the caret is in a field, and which stand
  down, is the registry's call — not this component's. */
@@ -604,8 +596,11 @@ export function App({
       openWorkspaceScreen(CHAT_SCREEN)
       requestChatDialog('new-chat')
     },
-    'chat.newLocal': () => startChat('new-chat-here'),
-    'chat.newWithoutProject': () => startChat('new-chat-without-project'),
+    ...newChatKeys({
+      closePalette: palette.close,
+      openChat: () => openWorkspaceScreen(CHAT_SCREEN),
+      covered: view === 'configuration',
+    }),
     'project.add': () => requestPaletteOpen({ page: 'add-project' }),
     'page.chat': () => openWorkspaceScreen(CHAT_SCREEN),
     'page.workers': () => openWorkspaceScreen('workers'),

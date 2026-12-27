@@ -68,7 +68,7 @@ import {
   unsentChat,
 } from '@/lib/new-chat-draft'
 import { useNewChatMode } from '@/lib/new-chat-mode'
-import { placeBeside } from '@/lib/new-chat-places'
+import { placeBeside, placeWasChosen } from '@/lib/new-chat-places'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import {
   getRemovalPreview,
@@ -76,6 +76,7 @@ import {
 } from '@/lib/sessions/removal-preview'
 import { saveNewChatNoProject } from '@/lib/storage'
 import { cn } from '@/lib/utils'
+import type { Conversation } from '@/types/chat'
 import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
 import { ChatView } from './ChatView'
 import { ClaudeAccountsDialogHost } from './ClaudeAccountsDialog'
@@ -470,6 +471,13 @@ export function ChatPanel({
     setNewChatStart(start)
     setNewChatOpen(true)
   }, [])
+  // While a new chat still asks for its project, "this project" is that of
+  // the chat it was opened from.
+  const [cameFrom, setCameFrom] = useState<Conversation | null>(null)
+  const undecided =
+    displayedConversation != null &&
+    unsentChat(conversations, displayedConversation.id) !== undefined &&
+    !placeWasChosen(displayedConversation)
   const openNewChat = useCallback(() => {
     if (newChatMode === 'dialog') {
       // Already open: somebody may be writing in it.
@@ -477,15 +485,24 @@ export function ChatPanel({
       if (!askProjectRef.current?.askForDialog()) openNewChatDialog(null)
       return
     }
+    if (!undecided) setCameFrom(displayedConversation)
     const id = createNew()
     showInPane(id)
     setNarrowView('chat')
     askProjectRef.current?.ask(id)
-  }, [newChatMode, newChatOpen, createNew, showInPane, openNewChatDialog])
+  }, [
+    newChatMode,
+    newChatOpen,
+    createNew,
+    showInPane,
+    openNewChatDialog,
+    undecided,
+    displayedConversation,
+  ])
 
   // In the project of the chat this pane shows; without one, New chat asks.
   const beside = placeBeside(
-    displayedConversation,
+    undecided && cameFrom ? cameFrom : displayedConversation,
     chatProjects.projects,
     recentFolderPaths(),
     chatProjects.available,
@@ -880,7 +897,9 @@ export function ChatPanel({
               <IconButton
                 label="New chat"
                 tooltipSide={panelSide === 'left' ? 'right' : 'left'}
-                onClick={openNewChat}
+                onClick={(event) =>
+                  event.shiftKey ? openNewChatBeside() : openNewChat()
+                }
                 size="sm"
               >
                 <SquarePen aria-hidden />

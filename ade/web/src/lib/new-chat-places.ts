@@ -154,16 +154,21 @@ export function placeBeside(
   hasProjects: boolean,
 ): PlaceBeside | null {
   if (!chat || chat.noProject) return null
+  // Only a folder somebody picked is saved. One the harness moved the chat to
+  // (a git worktree) is that chat's own, wherever it lies.
+  const saved = (path: string) => (folder: string) =>
+    normalizeFolder(folder) === normalizeFolder(path)
   const dir = chat.workingDir
   if (!hasProjects) {
-    if (!dir) return null
+    if (!dir || !recentFolders.some(saved(dir))) return null
     return { name: dir.split('/').filter(Boolean).at(-1) ?? dir, folder: dir }
   }
   const project = projectOfChat(chat, projects)
   if (!project) return null
-  // A folder that isn't the project's own (a worktree) belongs to that chat.
   const folder =
-    dir && projectOf(dir, projects)?.id === project.id
+    dir &&
+    projectOf(dir, projects)?.id === project.id &&
+    [...project.folders, ...recentFolders].some(saved(dir))
       ? dir
       : projectStartFolder(project, projects, recentFolders)
   return folder === undefined ? null : { name: project.name, folder }

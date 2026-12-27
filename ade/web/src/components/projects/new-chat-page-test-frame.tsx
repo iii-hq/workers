@@ -4,6 +4,7 @@ import { CommandPalette } from '@/components/CommandPalette'
 import { Pressable } from '@/components/ui/Pressable'
 import { useKeybindings } from '@/hooks/use-keybindings'
 import { usePaletteWindow } from '@/hooks/use-palette-window'
+import { newChatKeys } from '@/lib/new-chat-keys'
 import { useNewChatQuestion } from '@/lib/palette/new-chat-page'
 import { newChatPage } from './new-chat-page'
 
@@ -12,8 +13,11 @@ const nothing = () => {}
 
 export function PaletteFrame() {
   const question = useNewChatQuestion()
-  const { open, setOpen, page, setPage, toggle } = usePaletteWindow()
-  useKeybindings({ 'palette.toggle': toggle })
+  const { open, setOpen, page, setPage, toggle, close } = usePaletteWindow()
+  useKeybindings({
+    'palette.toggle': toggle,
+    ...newChatKeys({ closePalette: close, openChat: nothing, covered: false }),
+  })
   const exit = () => {
     if (!page?.onBack?.()) setPage(null)
   }

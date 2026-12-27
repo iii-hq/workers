@@ -28,6 +28,7 @@ import {
   X,
 } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { flushSync } from 'react-dom'
 import { CommandPalette } from '@/components/CommandPalette'
 import { ModelLibraryHost } from '@/components/chat/ModelLibraryHost'
 import { formatProviderLabel } from '@/components/chat/model-picker-presentation'
@@ -471,9 +472,10 @@ export function PaletteHost({
               keywords: [...(keybinding('chat.newLocal').keywords ?? [])],
               shortcut: bindingsFor('chat.newLocal', platform)[0],
               icon: SquarePen,
+              // By its folder: the pane that opens may show another chat.
               run: () => {
                 openScreen('chat')
-                requestChatDialog('new-chat-here')
+                requestProjectChat({ folder: beside.folder })
               },
             } satisfies PaletteEntry,
           ]
@@ -486,6 +488,8 @@ export function PaletteHost({
         shortcut: bindingsFor('chat.newWithoutProject', platform)[0],
         icon: SquarePen,
         run: () => {
+          // The palette gives the focus back before the chat asks for it.
+          flushSync(() => {})
           openScreen('chat')
           requestChatDialog('new-chat-without-project')
         },
