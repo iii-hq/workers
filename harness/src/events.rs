@@ -171,7 +171,8 @@ pub struct MessageQueuedEvent {
 }
 
 /// `harness::on-message-returned`: words said aloud left the queue unread:
-/// something began to wait for the person's tap before the agent got to them.
+/// something began to wait for the person's tap before the agent got to them, or
+/// another harness's turn was stopped.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct MessageReturnedEvent {
     pub session_id: String,
