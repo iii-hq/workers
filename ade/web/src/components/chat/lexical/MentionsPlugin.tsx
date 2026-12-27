@@ -194,6 +194,9 @@ export function MentionsPlugin({
   }, [isOpen])
 
   const options = useMemo(() => {
+    // The search has ended, but the typeahead stays until the next key: with
+    // nothing to pick, Enter sends the sentence.
+    if (query === null) return []
     const entries = scoped
       ? buildScopedMenu(scoped, providerResults)
       : (() => {
@@ -202,7 +205,7 @@ export function MentionsPlugin({
             page,
           )
           return buildGlobalMenu({
-            query: query ?? '',
+            query,
             providers: providers.providers,
             catalog: visible,
             catalogRemaining: remaining,
@@ -212,15 +215,7 @@ export function MentionsPlugin({
           })
         })()
     return entries.map((entry) => new MentionOption(entry))
-  }, [
-    scoped,
-    providerResults,
-    query,
-    ranked,
-    fits,
-    page,
-    providers.providers,
-  ])
+  }, [scoped, providerResults, query, ranked, fits, page, providers.providers])
 
   const sectioned = useMemo(
     () => showsSectionHeaders(options.map((o) => o.entry)),

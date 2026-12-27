@@ -243,6 +243,21 @@ describe('worker mentions in the composer', () => {
     expect(onSubmit).toHaveBeenCalledTimes(1)
   })
 
+  it('offers nothing when the answer comes back empty after the last key', async () => {
+    let answer!: (found: never[]) => void
+    runtime.search.mockImplementation(
+      () => new Promise<never[]>((resolve) => (answer = resolve)),
+    )
+    const { editor, editable, onSubmit } = await renderComposer('@zoltan')
+    await type(editor, ' can you look')
+    await act(async () => answer([]))
+    await wait(250)
+    expect(menuText()).toBe('')
+    await press(editable, 'Enter')
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(markdown(editor)).toBe('@zoltan can you look')
+  })
+
   it.each([
     [' login', true],
     [' the tests', false],
