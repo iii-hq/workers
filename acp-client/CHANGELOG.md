@@ -45,6 +45,13 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   Full, an `auto_allow` written out and an `OPENCODE_CONFIG_CONTENT` in the
   entry's `env` leave its rules alone. The options view has a new
   `rules_follow`.
+- **pi asks before its tools run, with nothing to set up.** pi has no approval
+  mode, and the README had an extension to save by hand. The worker now starts
+  pi with one of its own wherever a permission request would show as a card:
+  by default in a chat on Manual or Auto, and with `"auto_allow"` `false` or
+  `"edits"` in every chat. A chat nobody watches, such as a delegated one,
+  waits at the first card. If you saved `iii-approval.ts`, delete it, or each
+  call asks twice.
 - **The chat's permission mode sets Kiro's Autopilot and the mode of fx
   0.0.13 too,** by the same rules. Where Kiro has Autopilot, on its version 3
   engine, it is off on Manual and Auto, so Kiro

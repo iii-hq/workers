@@ -19,7 +19,7 @@ use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::{AgentEntry, AutoAllow};
 use crate::descriptors::EFFORT;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
-use crate::habits::{self, Habits, Modes};
+use crate::habits::{self, AsksBy, Habits, Modes};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::launch::TurnEnd;
 use crate::manager::Manager;
@@ -31,6 +31,7 @@ use crate::options::{self, AgentOption, ChatMode, ChatRecord, ModeRule, OptionVa
 use crate::permission::{
     self, ASK_OPEN_FN, ASK_OPEN_TIMEOUT_MS, ASK_WITHDRAW_FN, AnswerRequest, Card, single_line,
 };
+use crate::pi;
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::report::{self, Context, Delivery, ErrorKind, Report, TurnOutcome};
 use crate::rpc::{Inbound, RpcClient, RpcError};
@@ -395,13 +396,7 @@ impl Turn {
         }
         let parked = lock(&conv.live).take();
         *slot = parked.and_then(|parked| parked.take(conv));
-        let asks = match Habits::asks_by_rules(&self.entry) {
-            true => {
-                let chat = self.manager.deciding_mode(&self.req.session_id).await;
-                self.asks_by_rules(chat)
-            }
-            false => false,
-        };
+        let asks = self.asks_from_start().await;
         self.reuse(slot, &cwd, asks).await;
         let started = slot.is_none();
         let live = match slot {
@@ -556,7 +551,7 @@ impl Turn {
                 && left.fingerprint == self.entry.fingerprint()
                 && left.builtin == self.entry.builtin
                 && left.cwd == cwd
-                && left.asks_by_rules == asks
+                && left.asks_from_start == asks
                 // Another account is another agent process (harness-hub
                 // W8, D466); how the account was chosen changes nothing.
                 && left.placed.home == self.placed.home
@@ -608,39 +603,47 @@ impl Turn {
         if let Some((variable, folder)) = &self.placed.home {
             env.insert(variable.to_string(), folder.clone());
         }
-        if asks {
-            let version = self.manager.agent_version(&self.entry.key);
-            let spec = SpawnSpec {
-                command: &self.entry.command,
-                args: &[],
-                env: &env,
-                engine_url: None,
-                iii_env: &[],
-                session: None,
-                path: agent_path.as_deref(),
-                cwd: Path::new(cwd),
-                also: &[],
-            };
-            let (settings, listed) = tokio::select! {
-                settings = opencode::settings(&spec, version.as_deref()) => settings,
-                Some(event) = next_stop(events) => {
-                    self.note(&event);
-                    return match event {
-                        TurnEvent::Remove(why) => Err(Failure::Other(why)),
-                        _ => Ok(None),
-                    };
+        let mut pi_asks = None;
+        match Habits::asks_by(&self.entry).filter(|_| asks) {
+            Some(AsksBy::Rules) => {
+                let version = self.manager.agent_version(&self.entry.key);
+                let spec = SpawnSpec {
+                    command: &self.entry.command,
+                    args: &[],
+                    env: &env,
+                    engine_url: None,
+                    iii_env: &[],
+                    session: None,
+                    path: agent_path.as_deref(),
+                    cwd: Path::new(cwd),
+                    also: &[],
+                };
+                let (settings, listed) = tokio::select! {
+                    settings = opencode::settings(&spec, version.as_deref()) => settings,
+                    Some(event) = next_stop(events) => {
+                        self.note(&event);
+                        return match event {
+                            TurnEvent::Remove(why) => Err(Failure::Other(why)),
+                            _ => Ok(None),
+                        };
+                    }
+                };
+                if !listed {
+                    self.option_notices.push(format!(
+                        "{} did not say what its own settings allow, so in this chat it asks before everything, also before what they refuse.",
+                        self.entry.name
+                    ));
                 }
-            };
-            if !listed {
-                self.option_notices.push(format!(
-                    "{} did not say what its own settings allow, so in this chat it asks before everything, also before what they refuse.",
-                    self.entry.name
-                ));
+                env.insert(opencode::SETTINGS.to_string(), settings);
             }
-            env.insert(opencode::SETTINGS.to_string(), settings);
+            Some(AsksBy::Extension) => {
+                let asks = pi::Asks::prepare(&mut env);
+                pi_asks = Some(asks.map_err(|error| self.asks_nobody(&error.to_string()))?);
+            }
+            None => {}
         }
-        if self.row.asks_by_rules != asks {
-            self.row.asks_by_rules = asks;
+        if self.row.asks_from_start != asks {
+            self.row.asks_from_start = asks;
             self.save().await;
         }
         let (process, inbound, opened, folder) = loop {
@@ -674,7 +677,16 @@ impl Turn {
                 SpawnError::Failed(error) => Failure::Other(error),
             })?;
             let opened = tokio::select! {
-                opened = self.open(&process, &mut inbound, cwd, offer) => opened,
+                opened = async {
+                    let limit = self.timings().rpc;
+                    let opened = self.open(&process, &mut inbound, cwd, offer).await?;
+                    match &pi_asks {
+                        Some(asks) if !asks.loaded(limit).await => {
+                            Err(self.asks_nobody("it did not load the extension that asks"))
+                        }
+                        _ => Ok(opened),
+                    }
+                } => opened,
                 Some(event) = next_stop(events) => {
                     self.note(&event);
                     process.stop(self.timings().stop_grace).await;
@@ -734,7 +746,8 @@ impl Turn {
                     cwd: cwd.to_string(),
                     placed: self.placed.clone(),
                     in_use_due: Arc::new(std::sync::atomic::AtomicBool::new(true)),
-                    asks_by_rules: asks,
+                    asks_from_start: asks,
+                    pi_asks,
                     folder,
                     note_in_system,
                     note_owed,
@@ -2501,33 +2514,55 @@ impl Turn {
         self.writer.apply(writes).await;
     }
 
-    /// Whether the agent's process is to have rules that ask: in a chat on
-    /// anything but Full, where the settings leave that to the chat.
-    fn asks_by_rules(&self, chat: Option<ChatMode>) -> bool {
-        let setting = self.manager.auto_allow();
-        options::setting_mode(chat, setting, self.row.asks_by_rules)
-            .is_some_and(|chat| chat != ChatMode::Full)
+    /// Whether the agent's process is to start with what makes it ask.
+    async fn asks_from_start(&self) -> bool {
+        let (session_id, key) = (&self.req.session_id, &self.entry.key);
+        match Habits::asks_by(&self.entry) {
+            None => false,
+            // In a chat on anything but Full, where the settings leave the
+            // agent's own rules to the chat.
+            Some(AsksBy::Rules) => {
+                let chat = self.manager.deciding_mode(session_id).await;
+                let setting = self.manager.auto_allow();
+                options::setting_mode(chat, setting, self.row.asks_from_start)
+                    .is_some_and(|chat| chat != ChatMode::Full)
+            }
+            // Wherever a request isn't allowed by itself: it has no rules of
+            // its own that a setting could leave alone.
+            Some(AsksBy::Extension) => {
+                self.manager.level_now(session_id, key).await != AutoAllow::All
+            }
+        }
+    }
+
+    /// Why an agent that should ask did not start.
+    fn asks_nobody(&self, why: &str) -> Failure {
+        Failure::Other(format!(
+            "{} can't ask before its tools run, so this chat did not start it: {why}. Update it, or put the chat on Full to run it without asking.",
+            self.entry.name
+        ))
     }
 
     /// True when the chat's permission mode changed since this turn began, and
-    /// would now give the agent another mode or other rules. Also once the
+    /// would now give the agent another mode or another start. Also once the
     /// turn is told to stop, which it reads no event of meanwhile.
     async fn mode_waits(&self) -> bool {
-        let by_rules = Habits::asks_by_rules(&self.entry);
-        if self.mode_rule.is_none() && !by_rules {
-            return false;
-        }
-        let now = tokio::select! {
-            biased;
-            () = self.events.stopped() => return true,
-            chat = self.manager.deciding_mode(&self.req.session_id) => chat,
+        let waits = async {
+            if self.asks_from_start().await != self.row.asks_from_start {
+                return true;
+            }
+            let Some(rule) = &self.mode_rule else {
+                return false;
+            };
+            let now = self.manager.deciding_mode(&self.req.session_id).await;
+            let setting = self.manager.auto_allow();
+            rule.moved(options::setting_mode(now, setting, self.row.mode_by_chat))
         };
-        if by_rules && self.asks_by_rules(now) != self.row.asks_by_rules {
-            return true;
+        tokio::select! {
+            biased;
+            () = self.events.stopped() => true,
+            waits = waits => waits,
         }
-        let setting = self.manager.auto_allow();
-        let now = options::setting_mode(now, setting, self.row.mode_by_chat);
-        self.mode_rule.as_ref().is_some_and(|rule| rule.moved(now))
     }
 
     fn wait(&mut self, rpc: &RpcClient, id: Value, params: Value) {

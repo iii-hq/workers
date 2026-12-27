@@ -23,6 +23,7 @@ pub mod names;
 mod opencode;
 pub mod options;
 pub mod permission;
+mod pi;
 pub mod preview;
 pub mod probe;
 pub mod process;

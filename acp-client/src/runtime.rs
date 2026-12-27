@@ -112,10 +112,10 @@ pub struct SessionRow {
     /// `start_mode` when that no longer does.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mode_by_chat: bool,
-    /// The agent's last process started with rules that ask, as the chat's
+    /// The agent's last process started with what makes it ask, as the chat's
     /// permission mode wanted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub asks_by_rules: bool,
+    pub asks_from_start: bool,
     /// The `CODEX_HOME` the agent session was opened under (harness-hub
     /// W8, D468): an agent that keeps its sessions there finds it nowhere else.
     /// Absent: the agent's own (`~/.codex`), as every row before.
@@ -140,7 +140,7 @@ impl SessionRow {
             note_in_system: false,
             start_mode: None,
             mode_by_chat: false,
-            asks_by_rules: false,
+            asks_from_start: false,
             home: None,
             ..self
         }
@@ -471,8 +471,10 @@ pub(crate) struct Live {
     pub(crate) placed: crate::account::Placed,
     /// `metadata.account_in_use` is still to be written for it.
     pub(crate) in_use_due: Arc<std::sync::atomic::AtomicBool>,
-    /// It started with rules that ask.
-    pub(crate) asks_by_rules: bool,
+    /// It started with what makes it ask.
+    pub(crate) asks_from_start: bool,
+    /// The files pi asks with, there as long as it runs.
+    pub(crate) pi_asks: Option<crate::pi::Asks>,
     /// The folder `cwd` led to when the process started. What the level
     /// `edits` allows is in it, wherever `cwd` leads later.
     pub(crate) folder: Option<ChatFolder>,

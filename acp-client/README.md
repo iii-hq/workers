@@ -163,7 +163,7 @@ The agent CLIs the worker knows:
 | `stakpak` | Stakpak | `stakpak acp` | ACP registry |
 | `vibe` | Mistral Vibe | `vibe-acp` | ACP registry |
 
-The `pi` built-in also needs the `pi` CLI on the agent PATH, and pi runs its tools without asking: see [pi](#pi). A signed-out `omp` still shows as `ready`, and omp asks before only some of what it does: see [omp](#omp).
+The `pi` built-in also needs the `pi` CLI on the agent PATH, and pi by itself runs its tools without asking: see [pi](#pi). A signed-out `omp` still shows as `ready`, and omp asks before only some of what it does: see [omp](#omp).
 
 ## Conversations
 
@@ -220,7 +220,7 @@ A mode picked in the agent's own list wins in that chat, also on Full: from then
 - These win over it, each leaving Codex's mode alone: a mode picked in its Mode list, a `mode` in the agent's entry, and an `auto_allow` written out (`true`, `"edits"` or `false`). Writing `auto_allow` out later puts a session whose mode the chat had set back into its start mode, once. An `auto_allow` that is mistyped or can't be read again doesn't count as written out: the chat's mode then sets Codex's, whatever was set before.
 - Without approval-gate Codex keeps its own mode. But a chat whose permission mode had set it counts as Manual from then on, so that a gate that restarts never leaves it asking nobody. When approval-gate is there and fails or gives no answer within 2 s, the chat counts as Manual for that turn.
 - When Codex does not take the mode, the turn fails and says so.
-- Codex is told by its modes: any agent that offers both `workspace-write` and `agent`, so an entry of your own that runs its adapter too. Another agent keeps its own mode, and one whose mode does not ask runs its commands with no card, on Manual too, but for the three below.
+- Codex is told by its modes: any agent that offers both `workspace-write` and `agent`, so an entry of your own that runs its adapter too. Another agent keeps its own mode, and one whose mode does not ask runs its commands with no card, on Manual too, but for the four below.
 
 fx 0.0.13 and Kiro follow the chat's mode by the same rules. fx is told by its program, `fx`, so in an entry of your own too. Behind a wrapper of another name it isn't recognised, and keeps the mode it starts in, whatever the chat's is. Kiro is told by its program, `kiro-cli`, and its Autopilot also by itself (below):
 
@@ -245,6 +245,8 @@ fx 0.0.13 and Kiro follow the chat's mode by the same rules. fx is told by its p
 - A change of the chat's mode between Full and the others starts OpenCode anew with the next message, in the same conversation. A mode picked in its list doesn't change this.
 - An `auto_allow` written out, or an `OPENCODE_CONFIG_CONTENT` in the entry's `env`, leaves OpenCode's rules alone. Without approval-gate it keeps its own rules, as above.
 - OpenCode is told by its program, `opencode`: behind a wrapper of another name it keeps its own rules.
+
+**pi** has neither a mode nor rules, so in a chat that asks it starts with an extension of the worker's: see [Approving pi's tools](#approving-pis-tools).
 
 `acp-<key>::harness::describe` says so for a new chat as `capabilities.mode_follows: true`, so that the harness can tell which agents go by a chat's permission mode. It is left out for every other agent, before the first probe, with an `auto_allow` written out, and where the entry's own `mode` is the one the chat would set. An agent that starts stricter than any chat asks for, such as Codex in `read-only` or in a permission profile of your own, keeps that mode and has it left out too: that it's missing doesn't mean that an agent asks less. It doesn't look at approval-gate: without it, no agent follows.
 
@@ -280,7 +282,7 @@ The agent's own permission rules are then the only check: the same as an agent's
 
 A card here is what `"auto_allow": false` does: a card during a turn; between turns, when no card can open, the request is answered `cancelled`, with a notice line. A mode picked in a chat still makes that chat ask for every request, and a failed re-read of the entry still turns the setting to `false`.
 
-**Warning:** this is not a sandbox. The kind and the paths are what the agent says about its own tool call, the same a card would show, and the worker cannot check that the tool does only that. It checks when the agent asks and the change comes after: a folder or a link swapped in between is not seen. The agent's own permission rules and its sandbox stay the real limit. Reads outside the chat's folder are allowed with no card. Inside the folder only `.git`, a repository's own folder and a file with a second name are kept back: an agent may change, with no card, a file that runs later, such as a script, a build file or an editor task, and its own settings file in the project. An agent whose requests carry no kind or no path gets a card for each change, so for it `"edits"` works as `false`. pi's requests, which only the extension in [pi](#pi) makes, have the kind `other` and no path.
+**Warning:** this is not a sandbox. The kind and the paths are what the agent says about its own tool call, the same a card would show, and the worker cannot check that the tool does only that. It checks when the agent asks and the change comes after: a folder or a link swapped in between is not seen. The agent's own permission rules and its sandbox stay the real limit. Reads outside the chat's folder are allowed with no card. Inside the folder only `.git`, a repository's own folder and a file with a second name are kept back: an agent may change, with no card, a file that runs later, such as a script, a build file or an editor task, and its own settings file in the project. An agent whose requests carry no kind or no path gets a card for each change, so for it `"edits"` works as `false`. pi's requests, which an extension makes (see [pi](#pi)), have the kind `other` and no path.
 
 **Only what the agent asks about.** The worker decides on the requests an agent sends, and an agent set to ask for nothing sends none: it then runs the same at `"edits"` as at `true`. With `auto_allow` written out, OpenCode asks only for what its own settings mark `ask` (its `permission` key, such as `{"edit": "ask", "bash": "ask"}`), and Codex asks in its modes `read-only` and `workspace-write`, not in its default one, where it reviews its own tool calls. Set that in the agent's settings, or as the entry's `mode`: a mode picked in a chat makes that chat ask for everything. Seen with OpenCode 2.4 and Codex's adapter 2.13 on ACP version 1: a file change comes with the kind `edit` and the file in `locations` (OpenCode adds a diff), a command with the kind `execute`.
 
@@ -305,7 +307,7 @@ A person can pick an agent's mode and its other options for one chat. The ADE ca
 | `acp-<agent>::harness::options::reset` | `{session_id, model?}` | the view, back to the settings |
 | `acp-<agent>::harness::options::on-changed` | `{session_id, ...view}` | nothing: the worker calls it when the agent changed an option itself, another window did, or the settings' `auto_allow` changed, for the ADE to observe |
 
-The view is `{rev, options: [{id, name, description?, type: "select" \| "boolean", permission, value, values?: [{value, name, description?}], model_option?: {id, value}}], chosen, asks, auto_allow, auto_allow_level, mode_follows, rules_follow}`. `rules_follow` is true where the chat's permission mode decides with which rules the agent starts, as for OpenCode. `model_option` is the same option in the model's `option_descriptors`, where it has another id or type there (`{"id": "fastMode", "value": true}`), so a client that shows both lists it once. `options` lists the agent's options of the last probe or session, but the model and the effort. That can be another chat's, in another model: with `model`, the one picked for the next message, `options` are that model's, as its `option_descriptors` have them, `set` takes any of them, and the view names the `model`. `on-changed` has the last list, so a client that asks for a model reads the view again. An option is each select of two values or more, and each switch. An agent on ACP version 1 that lists only the older `modes` has them as the option `mode`. When each of those `modes` is also a value of the agent's effort option, as pi-acp's thinking levels are, they are no mode: the chat gets no option `mode`, and the entry's `mode` sets nothing. In a cache the worker stored and reads at its start, the `modes` beside an effort option are no mode either when each is named as a thinking level (`off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`): a model change may have left the effort option with other values since. A chat that picked one of them as its mode in acp-client 0.2.5 or earlier keeps working and the pick is set nowhere, but it still counts as a picked mode: `asks` stays true, with no option listed, until the chat's options are reset (**Use the settings' default** in the composer's options control, or `options::reset`). An option of category `mode` or `collaboration_mode` is a permission option. For Kiro only its Autopilot is one. `value` is the chat's, else the default: the entry's `mode` for the mode, else what the agent's last new session started with. `chosen` says the chat has options of its own, `asks` that a mode was picked in it. `auto_allow_level` is the settings' value: `true`, `"edits"`, `"chat"` or `false`. `auto_allow` is a boolean: true when that level allows any request with no card, so `true` for `"edits"` too, and for `"chat"` when the chat was on Full as the view was made. An ADE older than the level reads only the boolean, and shows `"edits"` as allowing every request. `mode_follows` is true when the chat's permission mode sets the agent's mode (see [Permission requests](#permission-requests)); the mode's `value` is then the one it sets. `rev` grows with each write, so a window drops a view older than the one it shows. `set` refuses an option or a value the agent does not offer.
+The view is `{rev, options: [{id, name, description?, type: "select" \| "boolean", permission, value, values?: [{value, name, description?}], model_option?: {id, value}}], chosen, asks, auto_allow, auto_allow_level, mode_follows, rules_follow}`. `rules_follow` is true where the chat's permission mode decides with which rules the agent starts, as for OpenCode, or whether it starts with an extension that asks, as for pi. `model_option` is the same option in the model's `option_descriptors`, where it has another id or type there (`{"id": "fastMode", "value": true}`), so a client that shows both lists it once. `options` lists the agent's options of the last probe or session, but the model and the effort. That can be another chat's, in another model: with `model`, the one picked for the next message, `options` are that model's, as its `option_descriptors` have them, `set` takes any of them, and the view names the `model`. `on-changed` has the last list, so a client that asks for a model reads the view again. An option is each select of two values or more, and each switch. An agent on ACP version 1 that lists only the older `modes` has them as the option `mode`. When each of those `modes` is also a value of the agent's effort option, as pi-acp's thinking levels are, they are no mode: the chat gets no option `mode`, and the entry's `mode` sets nothing. In a cache the worker stored and reads at its start, the `modes` beside an effort option are no mode either when each is named as a thinking level (`off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`): a model change may have left the effort option with other values since. A chat that picked one of them as its mode in acp-client 0.2.5 or earlier keeps working and the pick is set nowhere, but it still counts as a picked mode: `asks` stays true, with no option listed, until the chat's options are reset (**Use the settings' default** in the composer's options control, or `options::reset`). An option of category `mode` or `collaboration_mode` is a permission option. For Kiro only its Autopilot is one. `value` is the chat's, else the default: the entry's `mode` for the mode, else what the agent's last new session started with. `chosen` says the chat has options of its own, `asks` that a mode was picked in it. `auto_allow_level` is the settings' value: `true`, `"edits"`, `"chat"` or `false`. `auto_allow` is a boolean: true when that level allows any request with no card, so `true` for `"edits"` too, and for `"chat"` when the chat was on Full as the view was made. An ADE older than the level reads only the boolean, and shows `"edits"` as allowing every request. `mode_follows` is true when the chat's permission mode sets the agent's mode (see [Permission requests](#permission-requests)); the mode's `value` is then the one it sets. `rev` grows with each write, so a window drops a view older than the one it shows. `set` refuses an option or a value the agent does not offer.
 
 - **The record.** A chat's options live in state scope `acp_client_options` under its session id, and in memory. The worker claims that scope (`state::claim-namespace`), so the public `state::*` functions can neither read nor change it. A record of another agent is ignored, so a chat moved to another harness starts from the settings. `set` and `reset` are refused while the chat runs in another harness (`session::get`), so a late one changes nothing there. `release` empties the record, with a higher `rev`, and calls `on-changed` of the agent it belongs to, so a chat that comes back starts from the settings too; a chat with no record gets none.
 - **The turn.** A change reaches the agent with the next message; a turn already running keeps its mode. A message sent into a running turn (`steer`) while a change waits is refused, so the harness keeps it for the next turn; a reset counts as a change, and so does a new permission mode of the chat that would give the agent another mode. A turn sets each option where it differs from the session's, the mode last, so no other option undoes it; after a reset, it sets the default the view shows. A permission option a person picked that the agent no longer offers fails the turn ("Pick a mode in the composer."), and so does one the agent reports with another value after the set, or no longer lists. A thinking level picked as the mode in acp-client 0.2.5 or earlier is the exception: it is skipped (see above). An agent whose answer lists nothing back (version 1's `session/set_mode`) is taken at its word, unless it reports another value meanwhile: it is then asked once more. A value the agent picked itself that it no longer offers gives way to the entry's `mode`, and any other such option is skipped. What the agent reports while the turn sets the options, or while a process the turn started opens the session, is not taken as its own change. A session that resumes without listing its options gets them from the agent's last list.
@@ -440,7 +442,7 @@ A message sent while omp works waits for the turn to end. Run live with omp 19.8
 
 The `pi` [built-in](#built-in-agents) runs pi, the pi coding agent, through `pi-acp`, a community ACP adapter that speaks ACP version 1.
 
-**Warning:** pi runs its tools, shell commands and file writes and edits included, without asking: it has no approval mode. So no permission card opens for pi's own tools, whatever `auto_allow` says. To be asked, add the extension below.
+**Warning:** pi has no approval mode: by itself it runs its tools, shell commands and file writes and edits included, without asking. In a chat on Manual or Auto the worker starts it with an extension that asks; on Full it runs them with no card (see [Approving pi's tools](#approving-pis-tools)).
 
 **What it needs.** `pi` and its adapter `pi-acp`, both on the agent PATH:
 
@@ -462,65 +464,21 @@ iii call acp-client::agents::probe --json '{"agent":"pi"}'
 
 ### Approving pi's tools
 
-pi asks only when one of its extensions opens a dialog, and pi-acp sends that dialog as a permission request. The extension below asks before each tool call that can change something.
+Wherever a permission request would show as a card, the worker starts pi with an extension of its own ([asks.ts](src/pi/asks.ts)) that asks before each tool call that can change something: by default in a chat that is not on Full, and with `"auto_allow"` `false` or `"edits"` in every chat (see [Configuration](#configuration)). In a chat on Full, and with `"auto_allow": true`, pi starts without it and runs its tools without asking.
 
-It works by default in a chat that is not on Full, and everywhere with the top-level `"auto_allow"` set to `false` or `"edits"` (see [Configuration](#configuration)); that is not a key of the `agents.pi` entry. With `auto_allow` `true` the worker answers the extension's question Allow by itself: every call runs and no card shows. With `"edits"` a card shows for every call, as with `false`: the extension's request has the kind `other`.
+- **How.** pi-acp takes no arguments for pi, so the worker gives it a small program to start in pi's place (`PI_ACP_PI_COMMAND`), which starts pi with `--extension`. Both files are in a temporary folder and go with the process. Nothing is written to pi's own settings, and pi in a terminal is left alone. A `PI_ACP_PI_COMMAND` of yours in the entry's `env` is what that program starts.
+- **When it doesn't load,** the message fails and says so, and pi gets nothing to do: it would ask nobody.
+- A change of the chat's mode between Full and the others starts pi anew with the next message, in the same conversation.
+- **If you saved `~/.pi/agent/extensions/iii-approval.ts`** from an earlier version of this page, delete it: with both, each call asks twice.
 
-1. Save the file below as `~/.pi/agent/extensions/iii-approval.ts`. pi loads the files in that folder when it starts. A project's own `.pi/extensions` folder loads only in a trusted project, and pi under pi-acp cannot ask about trust, so use this global folder.
-2. Leave the top-level `"auto_allow"` out, or set it to `"chat"`, `"edits"` or `false`.
-3. A chat loads the extension when its agent process starts. A chat whose pi process was already running when you saved the file still runs its tools without asking, until that process stops (after `idle_timeout_s` without activity, or when the worker restarts). To have it at once, restart the acp-client worker. Then check that a card opens before you rely on it, with the message at the end of **The card** below.
-
-```ts
-// Asks the person in an iii chat before pi runs a tool that can change something.
-
-// pi's tools that only read. Every other tool (built-in, extension or MCP) asks.
-const READ_ONLY = new Set(["read", "grep", "find", "ls", "tool_search"]);
-// Keeps the question short enough to read on a card.
-const MAX_SHOWN = 900;
-
-export default function (pi: any) {
-  // acp-client sets III_SESSION_ID for a chat's agent process; pi in a terminal is left alone.
-  if (!process.env.III_SESSION_ID) return;
-
-  pi.on("tool_call", async (event: any, ctx: any) => {
-    if (READ_ONLY.has(event.toolName)) return;
-    const input = (event.input ?? {}) as Record<string, unknown>;
-    const target =
-      typeof input.command === "string" ? input.command
-      : typeof input.path === "string" ? input.path
-      : JSON.stringify(input);
-    const chars = Array.from(target);
-    const shown =
-      chars.length > MAX_SHOWN
-        ? `${chars.slice(0, MAX_SHOWN).join("")} … (${chars.length - MAX_SHOWN} more characters not shown)`
-        : target;
-    // Print and JSON modes have no dialog: nobody can say yes, so the call is refused.
-    if (!ctx.hasUI) {
-      return { block: true, reason: `${event.toolName} needs approval in the iii chat, and no one can answer here.` };
-    }
-    // pi-acp makes "Allow" an allow_once option and "Deny" a reject_once option.
-    const choice = await ctx.ui.select(`Allow ${event.toolName}? ${shown}`, ["Allow", "Deny"], {
-      signal: ctx.signal,
-    });
-    if (choice !== "Allow") {
-      return {
-        block: true,
-        reason: `The person did not allow this ${event.toolName} call. Do not retry it unless the person asks.`,
-      };
-    }
-  });
-}
-```
-
-**The card.** Its header is "Permission". Its question names the tool, then the input's `command` when it has one, else its `path`, else the whole input as JSON, for example "Allow bash? npm test". Its options are Allow and Deny. Allow runs the call. Deny, dismissing the card, or stopping the turn blocks the call, and pi tells the model the person did not allow it. Calls to `read`, `grep`, `find`, `ls` and `tool_search` run with no card. To check it, send "Run `echo gate-check` with bash." in a pi chat: a card should open.
+**The card.** Its header is "Permission". Its question names the tool, then the input's `command` when it has one, else its `path`, else the whole input as JSON, for example "Allow bash? npm test". Its options are Allow and Deny. Allow runs the call. Deny, dismissing the card, or stopping the turn blocks the call, and pi tells the model the person did not allow it. Calls to pi's own `read`, `grep`, `find`, `ls` and `tool_search` run with no card; a tool that an extension brings under one of these names asks. To check it, send "Run `echo gate-check` with bash." in a pi chat: a card should open.
 
 Limits:
 
-- `auto_allow` is worker-wide: with it `false`, every other agent shows a card for each request, on Full too; with `"edits"`, it shows them for everything but reads and file changes in the chat's folder.
+- With `"edits"` a card shows for every call, as with `false`: the extension's request has the kind `other`.
 - For `write` and `edit` the card shows the file, not the change. A command longer than 900 characters is cut, and the question says how many characters are not shown.
 - The extension asks for every call. It does not remember an answer.
 - Between turns no card can open: a call pi makes then is answered cancelled, so it is blocked.
-- A `pi -p` run started from the shell of any iii chat agent has `III_SESSION_ID` but no dialog, so the extension blocks its calls.
 
 ### Tips
 

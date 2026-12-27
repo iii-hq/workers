@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::builtin::names_package;
 use crate::cache::{AgentCache, OptionKind};
 use crate::config::AgentEntry;
 use crate::opencode;
@@ -31,9 +32,18 @@ pub(crate) struct Habits {
     /// conversation goes on in a new process.
     pub(crate) ends_with_a_stop: bool,
     /// It has no mode that asks. In a chat that asks, its process starts with
-    /// rules that do.
-    rules_at_start: bool,
+    /// something that does.
+    asks_at_start: Option<AsksBy>,
     pub(crate) modes: Modes,
+}
+
+/// What makes an agent without such a mode ask, from its start on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum AsksBy {
+    /// Its own rules, turned to `ask` ([`crate::opencode`]).
+    Rules,
+    /// An extension of ours, as it has no rules ([`crate::pi`]).
+    Extension,
 }
 
 /// Which of an agent's modes a chat's permission mode gives it.
@@ -79,7 +89,7 @@ const NONE: Habits = Habits {
     names_missing_model: false,
     drops_early_cancel: false,
     ends_with_a_stop: false,
-    rules_at_start: false,
+    asks_at_start: None,
     modes: CODEX,
 };
 
@@ -118,7 +128,12 @@ const KIRO: Habits = Habits {
 
 /// Its `mode` is one of its agents, such as Build and Plan.
 const OPENCODE: Habits = Habits {
-    rules_at_start: true,
+    asks_at_start: Some(AsksBy::Rules),
+    ..NONE
+};
+
+const PI: Habits = Habits {
+    asks_at_start: Some(AsksBy::Extension),
     ..NONE
 };
 
@@ -128,6 +143,10 @@ impl Habits {
     pub(crate) fn of(entry: &AgentEntry) -> &'static Habits {
         let program = Path::new(&entry.command).file_name();
         let program = program.and_then(|name| name.to_str()).unwrap_or_default();
+        // `npx`, or Node itself, runs the adapter named in its arguments.
+        if entry.args.iter().any(|arg| names_package(arg, "pi-acp")) {
+            return &PI;
+        }
         // On Windows a program from npm is a `.cmd`.
         let bare = [".exe", ".cmd"]
             .iter()
@@ -137,6 +156,7 @@ impl Habits {
             "fx" => &FX,
             "kiro-cli" => &KIRO,
             "opencode" => &OPENCODE,
+            "pi-acp" => &PI,
             _ => &NONE,
         }
     }
@@ -145,11 +165,11 @@ impl Habits {
         self.writes.contains(&kind)
     }
 
-    /// Whether a chat's permission mode decides with which rules the agent of
-    /// `entry` starts. Settings the entry gives it the same way are the
-    /// person's word.
-    pub(crate) fn asks_by_rules(entry: &AgentEntry) -> bool {
-        Habits::of(entry).rules_at_start && !entry.env.contains_key(opencode::SETTINGS)
+    /// What the agent of `entry` starts with in a chat that asks. Settings the
+    /// entry gives it the same way are the person's word.
+    pub(crate) fn asks_by(entry: &AgentEntry) -> Option<AsksBy> {
+        let by = Habits::of(entry).asks_at_start;
+        by.filter(|by| *by != AsksBy::Rules || !entry.env.contains_key(opencode::SETTINGS))
     }
 
     /// The agent's own sentence about a model it can't use.
@@ -366,6 +386,19 @@ mod tests {
         for other in ["opencode-next", "fx-agent", "/opt/fx/run"] {
             assert_eq!(habits(other), &NONE);
         }
+    }
+
+    #[test]
+    fn pi_is_told_by_its_adapter_whatever_runs_it() {
+        let runs = |command: &str, args: &[&str]| {
+            let entry = serde_json::json!({"command": command, "args": args});
+            let raw = serde_json::json!({"agents": {"k": entry}});
+            let settings = crate::config::parse(&crate::config::RawConfig::from_value(&raw));
+            Habits::of(&settings.agents["k"])
+        };
+        assert_eq!(runs("/opt/bin/pi-acp", &[]), &PI);
+        assert_eq!(runs("npx", &["-y", crate::builtin::PI_ACP]), &PI);
+        assert_eq!(runs("npx", &["-y", "other-acp"]), &NONE);
     }
 
     #[test]

@@ -9,6 +9,8 @@
 //!
 //! - `stderr`: lines written to stderr at start.
 //! - `exit_on_start`: exit with this code right after `stderr`.
+//! - `extension` (default true): it writes the file `$III_PI_ASKS.loaded`, as
+//!   pi does through the extension it is started with.
 //! - `prints`: `{"<arguments>": "<text>"}`: started with those arguments, joined
 //!   by a space, it writes the text to stdout and exits; `null` never ends.
 //! - `answers`: `{"<method>": {"result": ..} | {"error": ..} | {"hang": true}
@@ -197,6 +199,11 @@ fn main() {
     }
     if let Some(code) = script["exit_on_start"].as_i64() {
         std::process::exit(code as i32);
+    }
+    if let Ok(asks) = std::env::var("III_PI_ASKS")
+        && script["extension"] != json!(false)
+    {
+        std::fs::write(format!("{asks}.loaded"), "").expect("the extension's folder is there");
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match script["prints"].get(args.join(" ")) {
