@@ -777,6 +777,7 @@ async fn generate_step(
                 record.parent.as_ref(),
                 record.display_parent_session_id.as_deref(),
                 record.message_preview.as_deref(),
+                None,
                 record.depth,
                 record.account.as_ref(),
             )
@@ -1130,11 +1131,9 @@ async fn generate_step(
     let todo_notice = if todo_notice_wanted(&anchor, &entries, &window)
         || (partial_path && todo_notice_open(&anchor, &entries, &window))
     {
-        match boxed(|| crate::todo::get(
-            &deps.iii,
-            &record.session_id,
-            cfg.session_timeout_ms,
-        ))
+        match boxed(|| {
+            crate::todo::get(&deps.iii, &record.session_id, cfg.session_timeout_ms)
+        })
         .await
         {
             Ok(list) => match list.as_ref().and_then(crate::todo::notice_text) {
@@ -2669,7 +2668,7 @@ async fn finish_step(
             } else if consult.is_some() {
                 true
             } else {
-                policy.allows_in(&namespace, &call.function_id)
+                policy.offers_in(&namespace, &call.function_id)
             };
             if !permitted {
                 let functions = deps.functions().await;
@@ -3057,7 +3056,7 @@ async fn finish_step(
                 filesystem_boundary,
             );
             let (eff_args, pre_ann) = match boxed(|| {
-                crate::side_chat::consult::judge::pre_call(
+                crate::limits::pre_call(
                     deps,
                     &record,
                     payload.step,
@@ -4592,8 +4591,7 @@ async fn finalize_failed_unboxed(
     failure: FailureInfo<'_>,
 ) -> Result<TurnStepResult, HarnessError> {
     crate::held_queue::hold_at_end(deps, record).await;
-    crate::side_chat::consult::judge::withdraw_cards(deps, &record.session_id, &record.turn_id)
-        .await;
+    crate::limits::withdraw_cards(deps, record).await;
     let mut drained_message = drain_queued_best_effort(deps, session, record, Some(failure)).await;
     record.queue_next = !drained_message && alone::follows(deps, record).await;
     drained_message |= record.queue_next;
@@ -5039,8 +5037,7 @@ async fn finalize_cancelled_unboxed(
     record: &mut TurnRecord,
     reason: &str,
 ) -> Result<TurnStepResult, HarnessError> {
-    crate::side_chat::consult::judge::withdraw_cards(deps, &record.session_id, &record.turn_id)
-        .await;
+    crate::limits::withdraw_cards(deps, record).await;
     let cfg = deps.cfg().await;
     // What waits from a client that shows held messages is held. Deliver any
     // other parked rows to the transcript but do NOT reseed for what
@@ -6387,11 +6384,16 @@ fn policy_list_preview(entries: &[impl AsRef<str>], budget: usize) -> (String, u
 /// there). A narrowed agent is never otherwise shown its allow-list, so it
 /// dutifully follows that doctrine into a denied `engine::functions::list` on
 /// its very first step; telling it the exact surface makes discovery moot.
+/// A turn whose policy asks the person is told what waits for them
+/// ([`asking_aid`]).
 fn policy_aid(policy: Option<&FunctionPolicy>) -> Option<String> {
     let denied_all = "Function dispatch is entirely disabled this turn — do not call any function.";
     let Some(p) = policy else {
         return Some(denied_all.to_string());
     };
+    if p.asks() && !p.reach().is_empty() {
+        return Some(asking_aid(p));
+    }
     if p.allow.iter().any(|g| g == "*") {
         return None;
     }
@@ -6450,6 +6452,29 @@ fn policy_aid(policy: Option<&FunctionPolicy>) -> Option<String> {
          above — is denied. Do not probe: if the task genuinely needs an unlisted function or an \
          unknown contract, report that blocker and finish.{observe}"
     ))
+}
+
+/// The dispatch-policy aid of a turn whose policy asks the person.
+fn asking_aid(p: &FunctionPolicy) -> String {
+    const EACH_LIST: usize = POLICY_LIST_BYTES / 4;
+    let list = |globs: &[String]| match policy_list_preview(globs, EACH_LIST) {
+        (_, 0) if globs.is_empty() => "none".to_string(),
+        (shown, 0) => shown,
+        (shown, omitted) => format!("{shown} ({omitted} more)"),
+    };
+    format!(
+        "In this conversation the person decides what you may call. These run by themselves: \
+         {}. These wait for the person's yes on a permission card, which appears by itself when \
+         you call them: {}. Among all of them, these ask at every call: {}. These are denied, \
+         whatever the other lists say: {}. A function no list names is denied too. Call what the \
+         task needs without asking for permission in words first: the card does that, and the \
+         call's result comes once it is answered. After a no or a denial, do not look for another \
+         way to the same thing: go on without it, or say what you would need.",
+        list(&p.allow),
+        list(p.asked()),
+        list(&p.ask_each),
+        list(&p.deny),
+    )
 }
 
 struct Assembled {
@@ -6855,7 +6880,7 @@ fn parallel_request_notice(
         .and_then(|m| m.get(PARALLEL_REQUEST_KEY))
         .and_then(Value::as_bool)
         == Some(true);
-    if step != 0 || !asked || record.depth + 1 > max_depth || !policy.allows("harness::spawn") {
+    if step != 0 || !asked || record.depth + 1 > max_depth || !policy.offers("harness::spawn") {
         return None;
     }
     let prefix = ids::notice_entry_prefix(&record.turn_id, 0);
@@ -6972,7 +6997,7 @@ pub(crate) fn unlisted_preloaded(
         .flatten()
         .filter(|(id, digest)| {
             digest.is_some()
-                && policy.allows(id)
+                && policy.offers(id)
                 && crate::agents::effective_contract(id, policy, snapshot).is_none()
         })
         .map(|(id, _)| id.clone())
@@ -6995,7 +7020,7 @@ pub(crate) fn preloaded_stale_notice(
     let (mut changed, mut removed, mut available, mut denied) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (id, digest) in frozen {
-        if !policy.allows(id) {
+        if !policy.offers(id) {
             if digest.is_some() {
                 denied.push(id.as_str());
             }
@@ -7078,7 +7103,7 @@ fn concrete_allowed_tools(
     let (own, mut other): (Vec<_>, Vec<_>) = descriptors
         .iter()
         .filter(|d| {
-            policy.allows_in(&d.namespace, &d.function_id) && !hidden.contains(&d.function_id)
+            policy.offers_in(&d.namespace, &d.function_id) && !hidden.contains(&d.function_id)
         })
         .partition(|d| {
             d.namespace == crate::clients::engine::resolve_namespace(&d.function_id, None)
@@ -7129,7 +7154,7 @@ fn description_tool(
     policy: &CompiledPolicy,
     agent_writes: bool,
 ) -> Option<crate::types::model::AgentFunction> {
-    (agent_writes && policy.allows(crate::description::SET_DESCRIPTION_ID))
+    (agent_writes && policy.offers(crate::description::SET_DESCRIPTION_ID))
         .then(crate::description::tool)
 }
 
@@ -8041,6 +8066,7 @@ mod tests {
                 allow: vec!["db::x".into(), "directory::skills::get".into()],
                 deny: vec![],
                 expose: Default::default(),
+                ..Default::default()
             }));
         let descriptors = vec![
             crate::clients::FunctionDescriptor {
@@ -8119,6 +8145,7 @@ mod tests {
                 allow: vec!["*".into()],
                 deny: vec!["sandbox::fs::rm".into()],
                 expose: crate::types::turn::ExposeMode::Native,
+                ..Default::default()
             }));
         let descriptors = ["sandbox-libkrun::fs::rm", "sandbox-libkrun::fs::ls"].map(|id| {
             crate::clients::FunctionDescriptor {
@@ -8144,6 +8171,7 @@ mod tests {
                 allow: vec!["*".into()],
                 deny: vec![],
                 expose: crate::types::turn::ExposeMode::Native,
+                ..Default::default()
             }));
         let descriptors = vec![
             crate::clients::FunctionDescriptor {
@@ -8180,6 +8208,7 @@ mod tests {
                 allow: vec!["*shell::exec".into()],
                 deny: vec![],
                 expose: ExposeMode::Native,
+                ..Default::default()
             }));
         let d = |ns: &str, id: &str| crate::clients::FunctionDescriptor {
             function_id: id.into(),
@@ -8245,6 +8274,7 @@ mod tests {
                 allow: vec!["*b::exec".into()],
                 deny: vec![],
                 expose: ExposeMode::Native,
+                ..Default::default()
             }));
         let d = |ns: &str, id: &str| crate::clients::FunctionDescriptor {
             function_id: id.into(),
@@ -8284,6 +8314,7 @@ mod tests {
                 allow: vec!["*b::exec".into(), reserved.clone()],
                 deny: vec![],
                 expose: ExposeMode::Native,
+                ..Default::default()
             }));
         let d = |ns: &str, id: &str| crate::clients::FunctionDescriptor {
             function_id: id.into(),
@@ -8321,6 +8352,7 @@ mod tests {
                 allow: vec!["*shell::exec".into(), "only::there".into()],
                 deny: vec![],
                 expose: ExposeMode::AgentCall,
+                ..Default::default()
             }));
         let d = |ns: &str, id: &str, description: &str| crate::clients::FunctionDescriptor {
             function_id: id.into(),
@@ -8816,6 +8848,7 @@ mod tests {
                 allow: vec!["harness::observe".into(), "harness::unobserve".into()],
                 deny: vec![],
                 expose: crate::types::turn::ExposeMode::Native,
+                ..Default::default()
             }));
         let public_catalog = crate::discovery::snapshot_of(vec![]);
         let (tools, _) =
@@ -9667,6 +9700,41 @@ mod tests {
             )
         );
         assert!(aid.len() < super::POLICY_LIST_BYTES + 1024);
+    }
+
+    #[test]
+    fn a_policy_that_asks_tells_the_agent_what_waits_for_the_person() {
+        use serde_json::json;
+        let policy: crate::types::turn::FunctionPolicy = serde_json::from_value(json!({
+            "allow": ["home::look"], "ask": ["*"], "ask_each": ["shell::exec"],
+            "deny": ["approval::*"] }))
+        .unwrap();
+        let aid = super::policy_aid(Some(&policy)).unwrap();
+        for said in [
+            "run by themselves: home::look.",
+            "when you call them: *.",
+            "ask at every call: shell::exec.",
+            "whatever the other lists say: approval::*.",
+        ] {
+            assert!(aid.contains(said), "{said}: {aid}");
+        }
+        assert!(!aid.contains("allows ONLY"), "{aid}");
+        let nothing: crate::types::turn::FunctionPolicy =
+            serde_json::from_value(json!({ "ask": [], "ask_each": ["*"] })).unwrap();
+        assert!(
+            super::policy_aid(Some(&nothing))
+                .unwrap()
+                .contains("entirely disabled")
+        );
+        let long: crate::types::turn::FunctionPolicy = serde_json::from_value(json!({
+            "ask": (0..2_000).map(|n| format!("worker::function-{n}")).collect::<Vec<_>>() }))
+        .unwrap();
+        let aid = super::policy_aid(Some(&long)).unwrap();
+        assert!(
+            aid.contains(" more)") && aid.len() < super::POLICY_LIST_BYTES,
+            "{}",
+            aid.len()
+        );
     }
 
     #[test]
