@@ -271,10 +271,32 @@ describe('servers a chat leaves behind', () => {
     await click('Request removal')
     await click('Stop and delete')
     await act(async () => answer())
+    // No tick for something that isn't going to happen.
+    expect(dialog()?.textContent).not.toContain('still run')
+    expect(dialog()?.querySelector('input')).toBeNull()
     await act(async () => deletion.resolve())
     expect(stopped()).toEqual([])
     expect(host.textContent).toContain('1 server still runs')
     expect(host.textContent).toContain('which was deleted')
+  })
+
+  it('asks about them after all when the chat was not deleted', async () => {
+    let answer = () => {}
+    mocks.call.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ servers, supported: true, read_at_ms: 1 })
+        }),
+    )
+    const deletion = deferred()
+    mocks.remove.mockReturnValueOnce(deletion.promise)
+    await click('Request removal')
+    await click('Stop and delete')
+    await act(async () => answer())
+    await act(async () => deletion.reject(new Error('no')))
+    expect(dialog()?.textContent).toContain('1 server still runs: vite on 5173')
+    expect(dialog()?.querySelector('input')?.checked).toBe(true)
+    expect(stopped()).toEqual([])
   })
 
   it('names what a stop ends besides the servers of the chat', async () => {

@@ -621,8 +621,9 @@ export function ChatPanel({
     const afterDelete = atDelete(target)
     try {
       await remove(target.id, { signal: wait.signal })
-      afterDelete()
+      afterDelete(true)
     } catch (error) {
+      afterDelete(false)
       if (!wait.signal.aborted) {
         throw new Error(`The deletion wasn't confirmed: ${errText(error)}`)
       }

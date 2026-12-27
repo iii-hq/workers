@@ -112,9 +112,12 @@ export function useLeftServers(conversations: readonly Conversation[]): {
   lookBeforeDelete: (chatId: string | undefined) => void
   /**
    * At the click on Delete: what to do once the chat is gone. Only what the
-   * question had by then, with its tick, is stopped.
+   * question had by then, with its tick, is stopped. The question stays as it
+   * is meanwhile, and gets what was found since when the chat isn't deleted.
    */
-  atDelete: (chat: Pick<Conversation, 'id' | 'title'>) => () => void
+  atDelete: (
+    chat: Pick<Conversation, 'id' | 'title'>,
+  ) => (deleted: boolean) => void
   /** The part of that question about them. */
   ofDeleted: ReactNode
   notice: ReactNode
@@ -124,9 +127,11 @@ export function useLeftServers(conversations: readonly Conversation[]): {
   const [stopToo, setStopToo] = useState(true)
   const latest = useRef({ conversations, asked, stopToo })
   latest.current = { conversations, asked, stopToo }
-  const looking = useRef<{ chat?: string; found: Promise<RunningServer[]> }>({
-    found: Promise.resolve([]),
-  })
+  const looking = useRef<{
+    chat?: string
+    found: Promise<RunningServer[]>
+    deleting?: boolean
+  }>({ found: Promise.resolve([]) })
 
   /** One notice for each chat; one without servers goes. */
   const say = useCallback((entry: Left) => {
@@ -157,20 +162,30 @@ export function useLeftServers(conversations: readonly Conversation[]): {
     const found = serversOf(chatId, latest.current.conversations)
     looking.current = { chat: chatId, found }
     void found.then((servers) => {
-      if (looking.current.chat === chatId) setAsked(servers)
+      const { chat, deleting } = looking.current
+      if (chat === chatId && !deleting) setAsked(servers)
     })
   }, [])
 
   const atDelete = useCallback(
     ({ id: chatId, title: chat }: Pick<Conversation, 'id' | 'title'>) => {
       const { asked: servers, stopToo: stop } = latest.current
-      const { found } = looking.current
+      const look = looking.current
+      look.deleting = true
       const tell = (rest: Pick<Left, 'servers' | 'error'>) =>
         say({ chatId, chat, gone: 'deleted', ...rest })
-      return () => {
+      return (deleted: boolean) => {
+        if (!deleted) {
+          look.deleting = false
+          void look.found.then((found) => {
+            if (looking.current === look && look.chat && !look.deleting)
+              setAsked(found)
+          })
+          return
+        }
         // Confirmed before they were read, so nobody was asked about them.
         if (servers.length === 0)
-          void found.then((late) => tell({ servers: late }))
+          void look.found.then((late) => tell({ servers: late }))
         // The tick may have been taken away while the chat was deleted.
         else if (stop && latest.current.stopToo && servers.some(canStopHere))
           void stopAll(servers.filter(canStopHere)).then(tell)
