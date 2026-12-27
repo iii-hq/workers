@@ -1287,13 +1287,20 @@ export function metadataForWrite(c: Conversation): Record<string, unknown> {
 
 /** The body of a write that replaces everything stored (a session-manager
  * without `session::patch-meta`). A stored folder this chat doesn't show goes
- * along, unless the write is about the folder. */
-function metadataForReplace(
-  c: Conversation,
+ * along, unless the write is about the folder. This console may not have heard
+ * of it yet, so the server is asked first; `latest` is read after that. */
+async function metadataForReplace(
+  id: string,
+  latest: () => Conversation | undefined,
   keys?: ReadonlySet<string>,
-): Record<string, unknown> {
+): Promise<Record<string, unknown>> {
+  const asks = !keys?.has('fs_scope') && !latest()?.workingDir
+  const stored = asks ? await getSession(id).catch(() => null) : null
+  const c = latest()
+  if (!c) return {}
   const full = metadataForWrite(c)
-  const scope = storedScope(c.sessionMetadata)
+  const scope =
+    storedScope(stored?.metadata ?? undefined) ?? storedScope(c.sessionMetadata)
   return scope && !keys?.has('fs_scope') ? { fs_scope: scope, ...full } : full
 }
 
@@ -4080,7 +4087,11 @@ export function useConversations(
             : setSessionMeta({
                 session_id: id,
                 ...(title ? { title } : {}),
-                metadata: metadataForReplace(conv, entry?.keys),
+                metadata: await metadataForReplace(
+                  id,
+                  () => conversationsRef.current.find((c) => c.id === id),
+                  entry?.keys,
+                ),
               })
           await Promise.resolve(written).catch((err) => {
             if (import.meta.env.DEV)
@@ -4206,10 +4217,11 @@ export function useConversations(
               ...(patch.unset.length ? { unset: patch.unset } : {}),
             })
           } else {
-            const latest = conversationsRef.current.find((c) => c.id === id)
             await setSessionMeta({
               ...head,
-              metadata: latest ? metadataForReplace(latest) : {},
+              metadata: await metadataForReplace(id, () =>
+                conversationsRef.current.find((c) => c.id === id),
+              ),
             })
           }
         }

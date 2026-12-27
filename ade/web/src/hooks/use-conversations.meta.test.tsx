@@ -426,6 +426,24 @@ describe('the folder the harness made for a chat without a project', () => {
     expect(lastMetadata()).not.toHaveProperty('fs_scope')
   })
 
+  it('outlives a write that replaces everything before this console heard of it', async () => {
+    setChatCapabilitiesForTests({ patchMeta: false })
+    vi.mocked(getSession).mockResolvedValue({
+      ...meta,
+      metadata: { ...meta.metadata, fs_scope: own },
+    })
+    await act(async () => api.rename(id, 'Regex for logs'))
+    await vi.waitFor(() => expect(setSessionMeta).toHaveBeenCalledTimes(1))
+    expect(lastMetadata()).toMatchObject({ fs_scope: own })
+
+    // Cleared by the person: that write is about the folder and asks nobody.
+    vi.mocked(getSession).mockClear()
+    await act(async () => api.setWorkingDir(id, null))
+    await vi.waitFor(() => expect(setSessionMeta).toHaveBeenCalledTimes(2))
+    expect(lastMetadata()).not.toHaveProperty('fs_scope')
+    expect(getSession).not.toHaveBeenCalled()
+  })
+
   it('is not where the next new chat starts, whatever another is called', async () => {
     await act(async () => made(10))
     await act(async () => api.setWorkingDir(id, own.root))
