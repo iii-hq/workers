@@ -134,16 +134,20 @@ pub fn last_permission_mode(transcript: &Path) -> std::io::Result<Option<String>
         if reader.read_until(b'\n', &mut line)? == 0 {
             return Ok(last);
         }
-        // Lines are JSON: a cheap look first, a parse only for the few.
-        if !line.windows(16).any(|w| w == b"\"permissionMode\"") {
-            continue;
-        }
-        if let Ok(entry) = serde_json::from_slice::<Value>(&line)
-            && let Some(mode) = entry["permissionMode"].as_str()
-        {
-            last = Some(mode.to_string());
+        if let Some(mode) = permission_mode_in(&line) {
+            last = Some(mode);
         }
     }
+}
+
+/// The permission mode a line of a transcript names.
+pub fn permission_mode_in(line: &[u8]) -> Option<String> {
+    // Lines are JSON: a cheap look first, a parse only for the few.
+    if !line.windows(16).any(|w| w == b"\"permissionMode\"") {
+        return None;
+    }
+    let entry: Value = serde_json::from_slice(line).ok()?;
+    entry["permissionMode"].as_str().map(str::to_string)
 }
 
 impl crate::cli::worker::Worker {

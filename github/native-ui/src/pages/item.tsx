@@ -2,12 +2,13 @@
 
 import { type Accessor, IconButton, type JsonObject, type NodeRef, Page, Show } from '@iii-dev/native-ui'
 import { menu, whole } from '../actions'
-import { type Item, num, type Ref, text, urlOf } from '../model/api'
+import { type Item, num, type Ref, text } from '../model/api'
 import { InFront, useSeen } from '../seen'
 import { itemSlot, type Reading, useSlot } from '../store'
-import { KeptBack, LateLine, Read } from '../ui'
+import { KeptBack, LateLine } from '../ui'
 import { IssueFooter, IssueView, issueMenu } from './issue'
 import { PullFooter, PullView, pullMenu, type Tab } from './pull'
+import { ReadItem } from './shared'
 
 const TABS: readonly string[] = ['about', 'artifacts', 'checks', 'files', 'talk']
 export const refOf = (params: JsonObject): Ref => ({ repo: text(params.repo), number: num(params.number) })
@@ -55,7 +56,7 @@ export function ItemPage(props: { params: JsonObject }) {
         }
       >
         <LateLine of={item} />
-        <Read of={item} on={urlOf(at)}>
+        <ReadItem of={item} at={at}>
           {(i: Accessor<Item>) => (
             <>
               <KeptBack problems={i().problems} />
@@ -64,7 +65,7 @@ export function ItemPage(props: { params: JsonObject }) {
               </Show>
             </>
           )}
-        </Read>
+        </ReadItem>
       </Page>
     </InFront.Provider>
   )

@@ -3,8 +3,8 @@
 //! `session::messages-tail` hands out activity runs with their heavy parts
 //! left out; this is how a reader gets them back, either a whole span
 //! ("show all" on one group) or a handful of specific entries (calls a
-//! renderer must draw even while collapsed). Full content, always; nothing
-//! is ever elided here.
+//! renderer must draw even while collapsed). Full content, unless the reader
+//! asks for the briefs of long results (`brief_results`).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -31,11 +31,14 @@ pub struct MessagesRangeRequest {
     /// Default true. When false, `image` blocks that carry an
     /// `attachment_id` come back with `data: ""` (as `session::messages`).
     pub include_image_data: Option<bool>,
+    /// Functions whose long results may come as a `brief` (see the item's
+    /// field) instead of whole. Omitted: every result as it is.
+    pub brief_results: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct MessagesRangeResponse {
-    /// Oldest first; never `elided`.
+    /// Oldest first; `elided` only where `brief_results` asked for it.
     pub messages: Vec<TailItem>,
     /// Present when more entries of the selection remain.
     #[serde(skip_serializing_if = "Option::is_none")]

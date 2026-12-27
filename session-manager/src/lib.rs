@@ -39,6 +39,7 @@
 //!   functions after an adapter swap so observers stay real-time.
 
 pub mod archive;
+pub mod brief;
 pub mod config;
 pub mod configuration;
 pub mod error;
