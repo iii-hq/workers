@@ -1,32 +1,39 @@
 /**
- * Server-persisted workspace tabs (see `lib/workspace-tabs.ts` for the
- * model). Tabs live in the ADE worker's layout store
- * (`<data_dir>/workspace.json`, read and written through
- * `ade::workspace::get` / `set` — `lib/workspace-layout.ts`), so the
- * layout follows the engine. The ADE worker calls `ade::workspace::on-changed`
- * after every write and the query re-reads on the ring, so a tab created in
- * another browser (or opened by an agent or an injected page through
- * `ade::workspace::open`) shows up here at once, without a reload. The
- * ADE worker also rings each new observer once when it is accepted, which
- * catches this tab up after its first read and after each reconnect. The strip polls only
- * until that first ring proves the observer active, and returning to the tab
- * re-reads a stale copy.
+ * The workspace tabs of this window (see `lib/workspace-tabs.ts` for the
+ * model). Each browser tab of the console has its own, kept in the browser
+ * (`lib/window-layout.ts`); a tab created, closed or resized in one window
+ * never changes another.
+ *
+ * The ADE worker stores the layout of the window used last
+ * (`<data_dir>/workspace.json`, `ade::workspace::get` / `set`,
+ * `lib/workspace-layout.ts`). That window alone observes
+ * `ade::workspace::on-changed` and re-reads on the ring, so what an agent or an
+ * injected page opens through `ade::workspace::open` shows up there at once.
+ * The ADE worker also rings each new observer once when it is accepted, which
+ * catches the window up after each reconnect. Every other window asks nothing
+ * until it is used.
  *
  * Every mutation applies OPTIMISTICALLY to the `['workspaceLayout']` cache
  * first (the strip must react to a close/create/rename in the same frame as
- * the click), then writes through the serialized read-modify-write funnel;
- * the next read reconciles with whatever the server actually stored.
+ * the click), then writes through the serialized read-modify-write funnel.
  *
- * When the ADE worker's store is unreachable (an older worker without
- * the functions, engine down), tabs degrade to localStorage so the strip
+ * When the ADE worker keeps no layout (an older worker without the functions)
+ * and this browser has none either, tabs degrade to localStorage so the strip
  * keeps working offline.
  */
 
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import type { ConfigTransform } from '@/hooks/lib/serialized-config-writer'
 import {
   WORKSPACE_LAYOUT_QUERY_KEY,
+  windowLayout,
   workspaceLayoutWriter,
 } from '@/hooks/lib/workspace-layout-writer'
 import {
@@ -42,6 +49,7 @@ import {
 } from '@/lib/pane-tabs'
 import { moveItem } from '@/lib/reorder'
 import { canCreateTab, DEFAULT_TAB_LIMIT } from '@/lib/tab-limit'
+import { withOpenFollowed } from '@/lib/window-layout'
 import type { WorkspaceLayoutValue } from '@/lib/workspace-layout'
 import {
   adjacentTabId,
@@ -341,17 +349,72 @@ export function useWorkspaceTabs({
 }: UseWorkspaceTabsOptions = {}): UseWorkspaceTabsReturn {
   const qc = useQueryClient()
   const writer = workspaceLayoutWriter(qc)
+  const layout = windowLayout(qc)
+  const named = useSyncExternalStore(
+    layout.subscribe,
+    layout.isNamed,
+    layout.isNamed,
+  )
 
-  // Re-read on the ring below (and when the tab regains focus), never on a
-  // timer: every layout write rings, so a missing server copy simply waits
-  // for the first one.
+  // The window's own copy is there from the first draw. It is read again only
+  // on the ring below, never on a timer or on focus.
   const { data, isFetched } = useQuery<WorkspaceLayoutValue | null>({
     queryKey: WORKSPACE_LAYOUT_QUERY_KEY,
     queryFn: () => writer.readForQuery(),
-    staleTime: 3_000,
-    refetchOnWindowFocus: true,
+    initialData: () => layout.initial(),
+    staleTime: Number.POSITIVE_INFINITY,
+    refetchOnWindowFocus: false,
     retry: 1,
   })
+  useEffect(() => {
+    if (data) layout.keep(data)
+  }, [data, layout])
+
+  // Using this window (opening it, coming back to it, pressing or typing in
+  // it) makes the stored layout this one's: agents open things here from then
+  // on. It is an empty change, queued with the others.
+  const hasLayout = data !== null && data !== undefined
+  useEffect(() => {
+    if (!hasLayout) return
+    let queued = false
+    let failures = 0
+    let retry: number | undefined
+    const use = () => {
+      if (queued || !layout.canBeNamed()) return
+      queued = true
+      window.clearTimeout(retry)
+      writer.enqueue((value) => value)
+      void writer.whenIdle().then(() => {
+        queued = false
+        if (!layout.canBeNamed()) {
+          failures = 0
+          return
+        }
+        // The engine is not there yet: ask again while the window is in use.
+        retry = window.setTimeout(
+          comeBack,
+          Math.min(RING_RETRY_MAX_MS, 1_000 * 2 ** failures++),
+        )
+      })
+    }
+    const comeBack = () => {
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) return
+      layout.retryStore()
+      use()
+    }
+    comeBack()
+    window.addEventListener('focus', comeBack)
+    window.addEventListener('pointerdown', use, true)
+    window.addEventListener('keydown', use, true)
+    document.addEventListener('visibilitychange', comeBack)
+    return () => {
+      window.clearTimeout(retry)
+      window.removeEventListener('focus', comeBack)
+      window.removeEventListener('pointerdown', use, true)
+      window.removeEventListener('keydown', use, true)
+      document.removeEventListener('visibilitychange', comeBack)
+    }
+  }, [hasLayout, layout, writer])
   // The drafts the layout keeps for its columns, for a chat column that has to bring one back.
   useEffect(() => {
     publishChatDraftSeeds(parseChatDrafts(data ?? {}))
@@ -369,12 +432,14 @@ export function useWorkspaceTabs({
     return () => registerChatDraftRetirer(null)
   }, [])
 
-  // Rung after every layout write, this tab's own included: an injected page
-  // (learn-iii) opens a screen over the bus, not through `persist`. Invalidate,
+  // Rung after every write to the stored layout, this window's own included: an
+  // injected page (learn-iii) opens a screen over the bus, not through
+  // `persist`. Observed only while that layout is this window's. Invalidate,
   // never set the pushed state. A read issued while local writes are pending
   // keeps the optimistic value (`readForQuery`), so the ring re-reads once the
   // queue has settled; writes queued after the ring rebase on the server copy.
   useEffect(() => {
+    if (!named) return
     let cancelled = false
     let retry: number | undefined
     let offHandler: (() => void) | undefined
@@ -400,8 +465,7 @@ export function useWorkspaceTabs({
         offHandler?.()
         offObserver = undefined
         offHandler = undefined
-        // The client bootstrap can fail and later succeed (the layout query
-        // retries on its own); keep trying, re-reading on focus meanwhile.
+        // The client bootstrap can fail and later succeed; keep trying.
         if (cancelled) return
         retry = window.setTimeout(
           () => void bind(attempt + 1),
@@ -416,8 +480,8 @@ export function useWorkspaceTabs({
       offObserver?.()
       offHandler?.()
     }
-  }, [qc, writer])
-  const available = data !== null && data !== undefined
+  }, [named, qc, writer])
+  const available = hasLayout
   const layoutSource = workspaceLayoutSource(isFetched, available)
 
   const [local, setLocal] = useState<LocalState>(loadLocal)
@@ -449,14 +513,16 @@ export function useWorkspaceTabs({
   const pointer = available
     ? resolvePointer(localChoice, serverActivation)
     : (localChoice?.tabId ?? local.activeTabId)
-  // Following an agent's activation becomes this browser's own choice, so a
-  // later click elsewhere cannot bounce it back.
+  // Following an agent's activation becomes this window's own choice, and is
+  // noted in the stored layout, so no other window shows it again.
   useEffect(() => {
     if (!available) return
     if (!isUnfollowedFunctionActivation(localChoice, serverActivation)) return
-    if (serverActivation) choose(serverActivation.tabId, serverActivation.at)
-  }, [available, localChoice, serverActivation, choose])
-  // No pointer (or one at a tab another browser closed) lands on the
+    if (!serverActivation) return
+    choose(serverActivation.tabId, serverActivation.at)
+    writer.enqueue(withOpenFollowed)
+  }, [available, localChoice, serverActivation, choose, writer])
+  // No pointer (or one at a tab that is gone) lands on the
   // chat+traces tab, falling back to the first tab.
   const activeTab = resolveActiveTab(tabs, pointer)
   const activeTabId = activeTab.id
@@ -546,7 +612,7 @@ export function useWorkspaceTabs({
   const createTab = useCallback(
     (opts: { columns: 1 | 2; screens?: TabScreen[] }) => {
       // Refused at the limit — and refused again inside the transform, so a
-      // write that lands on a strip another browser just filled stays a
+      // write that lands on a strip an agent just filled stays a
       // no-op instead of opening tab limit+1.
       if (!canCreate) return
       const screens = (opts.screens ?? []).slice(0, opts.columns)

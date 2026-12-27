@@ -13,6 +13,13 @@ import {
   useWorkspaceTabs,
 } from './use-workspace-tabs'
 
+vi.mock('@/lib/iii-client', () => ({
+  getIiiClient: vi.fn(async () => ({
+    browserId: 'browser-1',
+    on: () => () => {},
+    observe: () => () => {},
+  })),
+}))
 vi.mock('@/lib/workspace-layout', async (original) => ({
   ...(await original<typeof import('@/lib/workspace-layout')>()),
   fetchWorkspaceLayout: vi.fn(),
@@ -38,6 +45,9 @@ async function settle() {
 beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.clearAllMocks()
+  localStorage.clear()
+  sessionStorage.clear()
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   server = {
     tabs: [{ id: 'tab-home', columns: 2, screens: ['chat', 'ext:learn-iii'] }],
     activeTabId: 'tab-home',

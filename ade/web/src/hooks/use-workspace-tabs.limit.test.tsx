@@ -70,6 +70,9 @@ async function settle(ms = 20) {
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.clearAllMocks()
+  localStorage.clear()
+  sessionStorage.clear()
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)

@@ -80,6 +80,9 @@ async function ring() {
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.clearAllMocks()
+  localStorage.clear()
+  sessionStorage.clear()
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   handlers = new Map()
   observers = []
   server = home(['chat'])
@@ -106,20 +109,21 @@ afterEach(async () => {
 describe('workspace layout ring', () => {
   it('re-reads a ring that lands while a local write waits for its ack', async () => {
     let ack!: () => void
+    await mount()
+    await settle()
+    expect(api.tabs[0].screens).toEqual(['chat'])
+    vi.mocked(setWorkspaceLayout).mockClear()
     vi.mocked(setWorkspaceLayout).mockImplementation(async (value) => {
       server = structuredClone(value)
       await new Promise<void>((done) => {
         ack = done
       })
     })
-    await mount()
-    await settle()
-    expect(api.tabs[0].screens).toEqual(['chat'])
 
     await act(async () => api.renameTab('tab-home', 'Main'))
     await vi.waitFor(() => expect(setWorkspaceLayout).toHaveBeenCalled())
     // An agent opens traces after our write was stored, before its ack.
-    server = home(['chat', 'traces'], 'Main')
+    server = { ...home(['chat', 'traces'], 'Main'), windowId: 'browser-1' }
     await ring()
     await act(async () => ack())
     await settle(50)
@@ -145,20 +149,38 @@ describe('workspace layout ring', () => {
     vi.useFakeTimers()
     await mount()
     await settle()
-    expect(fetchWorkspaceLayout).toHaveBeenCalledTimes(1)
+    const reads = vi.mocked(fetchWorkspaceLayout).mock.calls.length
 
-    // No server copy yet and no ring: nothing re-reads on a timer.
     await settle(15_000)
-    expect(fetchWorkspaceLayout).toHaveBeenCalledTimes(1)
+    expect(fetchWorkspaceLayout).toHaveBeenCalledTimes(reads)
 
     // The ADE worker rings each observer once when it is accepted: a catch-up read.
-    server = home(['chat', 'traces'])
+    server = { ...home(['chat', 'traces']), windowId: 'browser-1' }
     await ring()
     await settle()
-    expect(fetchWorkspaceLayout).toHaveBeenCalledTimes(2)
+    expect(fetchWorkspaceLayout).toHaveBeenCalledTimes(reads + 1)
     expect(api.tabs[0].screens).toEqual(['chat', 'traces'])
 
     await settle(15_000)
-    expect(fetchWorkspaceLayout).toHaveBeenCalledTimes(2)
+    expect(fetchWorkspaceLayout).toHaveBeenCalledTimes(reads + 1)
+  })
+
+  it('stops listening once another window is used, and starts again when this one is', async () => {
+    await mount()
+    await settle()
+    expect(handlers.has(RING_FN)).toBe(true)
+
+    server = { ...home(['chat', 'traces']), windowId: 'browser-2' }
+    await ring()
+    await settle()
+    expect(api.tabs[0].screens).toEqual(['chat'])
+    expect(handlers.has(RING_FN)).toBe(false)
+
+    await act(async () => {
+      window.dispatchEvent(new Event('pointerdown'))
+    })
+    await settle()
+    expect(server.windowId).toBe('browser-1')
+    expect(handlers.has(RING_FN)).toBe(true)
   })
 })
