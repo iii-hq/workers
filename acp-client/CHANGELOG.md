@@ -36,6 +36,15 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   counts as Manual. Other agents
   keep their own mode. The options view has a new `mode_follows`, and
   `harness::describe` a capability of that name for new chats.
+- **OpenCode asks in a chat on Manual or Auto.** It allowed nearly everything
+  unless its own settings said otherwise. With no `auto_allow` in the entry,
+  such a chat now starts it with rules that ask before a file change, a
+  command, a web address and any other tool that does more than look. What
+  your settings refuse stays refused, and nothing is written to them. A chat
+  nobody watches, such as a delegated one, waits at the first card. A chat on
+  Full, an `auto_allow` written out and an `OPENCODE_CONFIG_CONTENT` in the
+  entry's `env` leave its rules alone. The options view has a new
+  `rules_follow`.
 - **The chat's permission mode sets Kiro's Autopilot and the mode of fx
   0.0.13 too,** by the same rules. Where Kiro has Autopilot, on its version 3
   engine, it is off on Manual and Auto, so Kiro

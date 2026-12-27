@@ -63,6 +63,7 @@ const codex: AgentOptionsView = {
   asks: false,
   autoAllow: 'chat',
   modeFollows: true,
+  rulesFollow: false,
 }
 
 function withValue(
@@ -238,6 +239,11 @@ describe('AgentOptionsMenu', () => {
     )
     expect(first({ ...codex, modeFollows: false }, 'manual')).toBe(
       'What this agent asks about is up to its own mode.',
+    )
+    // OpenCode's modes say nothing about what it asks: its rules do.
+    const opencode = { ...codex, modeFollows: false, rulesFollow: true }
+    expect(first(opencode, 'manual')).toBe(
+      'On Manual and Auto, this agent asks before it changes a file or runs a command.',
     )
     // An option picked beside it, such as Plan: both count.
     expect(agentOptionsNotes({ ...codex, asks: true }, false, 'full')).toEqual([
@@ -438,6 +444,10 @@ describe('the composer', () => {
       })
       expect(mode(await composer({ agentOptions }))).toBeNull()
     }
+    // OpenCode's Plan picked: the permission mode still decides its rules.
+    const rules = { modeFollows: false, rulesFollow: true, asks: true }
+    const picked = handle({ ...codex, ...rules, chosen: true })
+    expect(mode(await composer({ agentOptions: picked }))).toBeTruthy()
     // Plan picked beside the mode: the permission mode still sets that.
     const plan = handle({ ...codex, asks: true, chosen: true })
     expect(mode(await composer({ agentOptions: plan }))).toBeTruthy()

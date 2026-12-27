@@ -91,7 +91,11 @@ export function agentOptionsNotes(
 ): string[] {
   const notes = [requestsNote(view, permissionMode)]
   // Also beside a picked option such as Plan, which shows every request.
-  if (permissionMode !== null && view.modeFollows)
+  if (permissionMode !== null && view.rulesFollow)
+    notes.unshift(
+      'On Manual and Auto, this agent asks before it changes a file or runs a command.',
+    )
+  else if (permissionMode !== null && view.modeFollows)
     notes.unshift('The permission mode sets this mode too, until you pick one.')
   else if (permissionMode !== null && requestsRule(view) === null)
     notes.unshift('What this agent asks about is up to its own mode.')

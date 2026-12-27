@@ -1326,6 +1326,7 @@ export function Composer({
     showPermissionMode &&
     (!agentOptions ||
       agentOptions.view.modeFollows ||
+      agentOptions.view.rulesFollow ||
       requestsRule(agentOptions.view) === null)
   const cycleEffort = useCallback(() => {
     if (!takesEffort || optionsDisabled || modelLocked || lockedModel) return

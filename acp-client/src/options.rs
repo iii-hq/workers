@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::cache::AgentCache;
 use crate::config::{AgentEntry, AutoAllow, HARNESS_PREFIX};
-use crate::habits::Modes;
+use crate::habits::{Habits, Modes};
 use crate::host::{
     Host, NOT_DURABLE, private_get, private_restore, private_restore_once, private_set,
 };
@@ -281,6 +281,8 @@ fn view(
         "rev": record.rev,
         "options": options,
         "mode_follows": follows,
+        "rules_follow": Habits::asks_by_rules(entry)
+            && setting_mode(chat, setting, row.is_some_and(|row| row.asks_by_rules)).is_some(),
         "chosen": !record.values.is_empty() || !record.picks.is_empty(),
         "asks": !record.picks.is_empty(),
         // A boolean, which an older ADE reads: true for a level that allows
@@ -331,8 +333,9 @@ async fn chat_mode(host: &dyn Host, session_id: &str) -> Option<ChatMode> {
     }
 }
 
-/// Whether a new chat's permission mode sets the agent's: what the view says
-/// as `mode_follows`, before there is a session or a pick.
+/// Whether a new chat's permission mode sets the agent's, or the rules it
+/// starts with: what the view says as `mode_follows` and `rules_follow`, before
+/// there is a session or a pick.
 pub(crate) fn follows_new_chats(
     entry: &AgentEntry,
     cache: Option<&AgentCache>,
@@ -341,6 +344,9 @@ pub(crate) fn follows_new_chats(
     let Some(cache) = cache.filter(|_| setting.chat_sets_mode()) else {
         return false;
     };
+    if Habits::asks_by_rules(entry) {
+        return true;
+    }
     let modes = Modes::of(entry, [cache]);
     let ruled = modes.id(cache);
     if entry.mode.is_some() && ruled == cache.mode_id() {

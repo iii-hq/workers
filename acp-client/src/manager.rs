@@ -706,6 +706,12 @@ impl Manager {
         Ok((entry, inner.caches.get(key).cloned()))
     }
 
+    /// The version the agent gave when it last ran.
+    pub(crate) fn agent_version(&self, key: &str) -> Option<String> {
+        let inner = self.lock();
+        inner.caches.get(key)?.agent_info.as_ref()?.version.clone()
+    }
+
     /// From the cache alone: never starts a process.
     pub async fn describe(&self, key: &str) -> Result<Value, String> {
         let (entry, cache) = self.snapshot(key)?;

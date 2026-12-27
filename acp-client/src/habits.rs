@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::cache::{AgentCache, OptionKind};
 use crate::config::AgentEntry;
+use crate::opencode;
 use crate::options::{AgentOption, ChatMode, Kind, OptionValue};
 use crate::rpc::{Inbound, RpcError};
 
@@ -29,6 +30,9 @@ pub(crate) struct Habits {
     /// After a stop its next answer can belong to the message before, so the
     /// conversation goes on in a new process.
     pub(crate) ends_with_a_stop: bool,
+    /// It has no mode that asks. In a chat that asks, its process starts with
+    /// rules that do.
+    rules_at_start: bool,
     pub(crate) modes: Modes,
 }
 
@@ -75,6 +79,7 @@ const NONE: Habits = Habits {
     names_missing_model: false,
     drops_early_cancel: false,
     ends_with_a_stop: false,
+    rules_at_start: false,
     modes: CODEX,
 };
 
@@ -111,6 +116,12 @@ const KIRO: Habits = Habits {
     ..NONE
 };
 
+/// Its `mode` is one of its agents, such as Build and Plan.
+const OPENCODE: Habits = Habits {
+    rules_at_start: true,
+    ..NONE
+};
+
 impl Habits {
     /// Told by the program, so an entry of the person's that runs the same
     /// one counts too, under any key.
@@ -125,12 +136,20 @@ impl Habits {
             "agy" => &ANTIGRAVITY,
             "fx" => &FX,
             "kiro-cli" => &KIRO,
+            "opencode" => &OPENCODE,
             _ => &NONE,
         }
     }
 
     pub(crate) fn writes(&self, kind: OptionKind) -> bool {
         self.writes.contains(&kind)
+    }
+
+    /// Whether a chat's permission mode decides with which rules the agent of
+    /// `entry` starts. Settings the entry gives it the same way are the
+    /// person's word.
+    pub(crate) fn asks_by_rules(entry: &AgentEntry) -> bool {
+        Habits::of(entry).rules_at_start && !entry.env.contains_key(opencode::SETTINGS)
     }
 
     /// The agent's own sentence about a model it can't use.
@@ -343,7 +362,8 @@ mod tests {
         assert_eq!(habits("/opt/kiro/bin/kiro-cli"), &KIRO);
         assert_eq!(habits("agy.exe"), &ANTIGRAVITY);
         assert_eq!(habits("fx.cmd"), &FX);
-        for other in ["opencode", "fx-agent", "/opt/fx/run"] {
+        assert_eq!(habits("/opt/bin/opencode"), &OPENCODE);
+        for other in ["opencode-next", "fx-agent", "/opt/fx/run"] {
             assert_eq!(habits(other), &NONE);
         }
     }

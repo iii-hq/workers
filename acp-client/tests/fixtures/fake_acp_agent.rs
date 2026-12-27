@@ -9,6 +9,8 @@
 //!
 //! - `stderr`: lines written to stderr at start.
 //! - `exit_on_start`: exit with this code right after `stderr`.
+//! - `prints`: `{"<arguments>": "<text>"}`: started with those arguments, joined
+//!   by a space, it writes the text to stdout and exits; `null` never ends.
 //! - `answers`: `{"<method>": {"result": ..} | {"error": ..} | {"hang": true}
 //!   | {"exit": <code>}}` replaces the default answer of that request; `hang`
 //!   never answers, `exit` exits with that code without answering. A list of
@@ -195,6 +197,17 @@ fn main() {
     }
     if let Some(code) = script["exit_on_start"].as_i64() {
         std::process::exit(code as i32);
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match script["prints"].get(args.join(" ")) {
+        Some(Value::String(text)) => {
+            println!("{text}");
+            return;
+        }
+        Some(_) => loop {
+            std::thread::park();
+        },
+        None => {}
     }
     let agent = Arc::new(Agent {
         script,

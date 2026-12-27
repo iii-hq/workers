@@ -26,7 +26,8 @@ use crate::manager::Manager;
 use crate::media::{self, Pictures};
 use crate::model_options::{self, Picks};
 use crate::names;
-use crate::options::{self, AgentOption, ChatRecord, ModeRule, OptionValue};
+use crate::opencode;
+use crate::options::{self, AgentOption, ChatMode, ChatRecord, ModeRule, OptionValue};
 use crate::permission::{
     self, ASK_OPEN_FN, ASK_OPEN_TIMEOUT_MS, ASK_WITHDRAW_FN, AnswerRequest, Card, single_line,
 };
@@ -394,14 +395,21 @@ impl Turn {
         }
         let parked = lock(&conv.live).take();
         *slot = parked.and_then(|parked| parked.take(conv));
-        self.reuse(slot, &cwd).await;
+        let asks = match Habits::asks_by_rules(&self.entry) {
+            true => {
+                let chat = self.manager.deciding_mode(&self.req.session_id).await;
+                self.asks_by_rules(chat)
+            }
+            false => false,
+        };
+        self.reuse(slot, &cwd, asks).await;
         let started = slot.is_none();
         let live = match slot {
             Some(kept) => {
                 self.sign_ins = kept.sign_ins;
                 kept
             }
-            None => match self.start(&cwd, events).await? {
+            None => match self.start(&cwd, asks, events).await? {
                 Some(started) => slot.insert(started),
                 None => return Ok(StopReason::Aborted),
             },
@@ -540,7 +548,7 @@ impl Turn {
 
     /// Keeps the process the last turn left in `slot` when it can serve
     /// this one; else it is stopped.
-    async fn reuse(&self, slot: &mut Option<Live>, cwd: &str) {
+    async fn reuse(&self, slot: &mut Option<Live>, cwd: &str, asks: bool) {
         let level = (self.manager).allows_alone(&self.req.session_id, &self.entry.key);
         let fits = slot.as_ref().is_some_and(|left| {
             // Two agents can share a launch, hence a fingerprint.
@@ -548,6 +556,7 @@ impl Turn {
                 && left.fingerprint == self.entry.fingerprint()
                 && left.builtin == self.entry.builtin
                 && left.cwd == cwd
+                && left.asks_by_rules == asks
                 // Another account is another agent process (harness-hub
                 // W8, D466); how the account was chosen changes nothing.
                 && left.placed.home == self.placed.home
@@ -585,6 +594,7 @@ impl Turn {
     async fn start(
         &mut self,
         cwd: &str,
+        asks: bool,
         events: &mut UnboundedReceiver<TurnEvent>,
     ) -> Result<Option<Live>, Failure> {
         let engine_url = self.manager.iii_url();
@@ -597,6 +607,41 @@ impl Turn {
         let mut env = self.entry.env.clone();
         if let Some((variable, folder)) = &self.placed.home {
             env.insert(variable.to_string(), folder.clone());
+        }
+        if asks {
+            let version = self.manager.agent_version(&self.entry.key);
+            let spec = SpawnSpec {
+                command: &self.entry.command,
+                args: &[],
+                env: &env,
+                engine_url: None,
+                iii_env: &[],
+                session: None,
+                path: agent_path.as_deref(),
+                cwd: Path::new(cwd),
+                also: &[],
+            };
+            let (settings, listed) = tokio::select! {
+                settings = opencode::settings(&spec, version.as_deref()) => settings,
+                Some(event) = next_stop(events) => {
+                    self.note(&event);
+                    return match event {
+                        TurnEvent::Remove(why) => Err(Failure::Other(why)),
+                        _ => Ok(None),
+                    };
+                }
+            };
+            if !listed {
+                self.option_notices.push(format!(
+                    "{} did not say what its own settings allow, so in this chat it asks before everything, also before what they refuse.",
+                    self.entry.name
+                ));
+            }
+            env.insert(opencode::SETTINGS.to_string(), settings);
+        }
+        if self.row.asks_by_rules != asks {
+            self.row.asks_by_rules = asks;
+            self.save().await;
         }
         let (process, inbound, opened, folder) = loop {
             let entry = &self.entry;
@@ -689,6 +734,7 @@ impl Turn {
                     cwd: cwd.to_string(),
                     placed: self.placed.clone(),
                     in_use_due: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                    asks_by_rules: asks,
                     folder,
                     note_in_system,
                     note_owed,
@@ -2455,20 +2501,33 @@ impl Turn {
         self.writer.apply(writes).await;
     }
 
+    /// Whether the agent's process is to have rules that ask: in a chat on
+    /// anything but Full, where the settings leave that to the chat.
+    fn asks_by_rules(&self, chat: Option<ChatMode>) -> bool {
+        let setting = self.manager.auto_allow();
+        options::setting_mode(chat, setting, self.row.asks_by_rules)
+            .is_some_and(|chat| chat != ChatMode::Full)
+    }
+
     /// True when the chat's permission mode changed since this turn began, and
-    /// would now give the agent another mode. Also once the turn is told to
-    /// stop, which it reads no event of meanwhile.
+    /// would now give the agent another mode or other rules. Also once the
+    /// turn is told to stop, which it reads no event of meanwhile.
     async fn mode_waits(&self) -> bool {
-        let Some(rule) = &self.mode_rule else {
+        let by_rules = Habits::asks_by_rules(&self.entry);
+        if self.mode_rule.is_none() && !by_rules {
             return false;
-        };
+        }
         let now = tokio::select! {
             biased;
             () = self.events.stopped() => return true,
             chat = self.manager.deciding_mode(&self.req.session_id) => chat,
         };
+        if by_rules && self.asks_by_rules(now) != self.row.asks_by_rules {
+            return true;
+        }
         let setting = self.manager.auto_allow();
-        rule.moved(options::setting_mode(now, setting, self.row.mode_by_chat))
+        let now = options::setting_mode(now, setting, self.row.mode_by_chat);
+        self.mode_rule.as_ref().is_some_and(|rule| rule.moved(now))
     }
 
     fn wait(&mut self, rpc: &RpcClient, id: Value, params: Value) {

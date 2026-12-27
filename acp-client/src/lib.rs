@@ -20,6 +20,7 @@ pub mod media;
 mod model_lists;
 pub mod model_options;
 pub mod names;
+mod opencode;
 pub mod options;
 pub mod permission;
 pub mod preview;
