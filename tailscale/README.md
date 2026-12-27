@@ -175,7 +175,7 @@ egress:
       expect_addresses: []            # addresses egress::verify must see
 ```
 
-`egress::verify` fetches `check_url` through the route and reports the public address the page saw. That address must be one of `expect_addresses` or, when the list is empty, a public endpoint the tailnet shows for the exit node. `verify` also fetches the page without the route: when both answers are the same address, the exit node cannot be told apart from this machine, and `ok` is false. If the page cannot be fetched without the route, that comparison is left out and `direct_note` says why.
+`egress::verify` fetches `check_url` through the route and reports the public address the page saw. That address must be one of `expect_addresses` or, when the list is empty, a public endpoint the tailnet shows for the exit node. `verify` also fetches the page without the route: when both answers are the same address, the exit node cannot be told apart from this machine, and `ok` is false. If the page cannot be fetched without the route, `direct_note` says why, and only an address in `expect_addresses` still passes.
 
 `egress::use` sends a route through another of its exit nodes for a while. `egress::on-changed` is called with the route's state on every change; observe it to react when a route goes down.
 
