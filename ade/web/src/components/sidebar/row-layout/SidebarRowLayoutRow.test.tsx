@@ -12,6 +12,7 @@ import {
 } from 'vitest'
 import {
   DEFAULT_SIDEBAR_ROW_LAYOUT,
+  moveSidebarRowToken,
   resolveSidebarRowLayout,
   type SidebarRowLine,
 } from '@/lib/sidebar-row-layout'
@@ -19,6 +20,7 @@ import {
   readSidebarRowLayout,
   SIDEBAR_ROW_LAYOUT_KEY,
   saveSidebarRowLayout,
+  takeAgentRows,
 } from '@/lib/sidebar-row-layout-store'
 import { SidebarRowLayoutRow } from './SidebarRowLayoutRow'
 
@@ -171,9 +173,41 @@ describe('the settings row', () => {
     // It is gone, and whoever pressed it with a key goes on from beside it.
     expect(document.activeElement).toBe(button('Customize'))
   })
+
+  it.each([
+    ['Undo', undefined],
+    ['Keep', 'issues'],
+  ])('answers an agent’s arrangement here, too: %s', async (label, item) => {
+    act(() =>
+      takeAgentRows(
+        label,
+        moveSidebarRowToken(DEFAULT_SIDEBAR_ROW_LAYOUT, 'issues', 'hidden', 0),
+      ),
+    )
+    expect(said()).toContain('Chat rows arranged by an agent')
+    act(() => button(label)?.click())
+    expect(said()).not.toContain('arranged by an agent')
+    expect(readSidebarRowLayout().hidden[0]?.id).toBe(item)
+    expect(document.activeElement).toBe(button('Customize'))
+  })
 })
 
 describe('the editor', () => {
+  it('starts from an agent’s arrangement, and makes it the person’s', async () => {
+    act(() =>
+      takeAgentRows(
+        'change',
+        moveSidebarRowToken(DEFAULT_SIDEBAR_ROW_LAYOUT, 'issues', 'hidden', 0),
+      ),
+    )
+    await openEditor()
+    expect(shown('hidden')).toEqual(['issues'])
+    await press('ArrowDown', chip('title'))
+    expect(saved('hidden')).toEqual(['issues'])
+    expect(saved('bottom')).toContain('title')
+    expect(said()).not.toContain('arranged by an agent')
+  })
+
   it('shows every line, without the items iii has no data for', async () => {
     await openEditor()
     expect(shown('top')).toEqual([

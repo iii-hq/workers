@@ -591,7 +591,10 @@ async fn end_to_end_http_ws_proxy_and_configuration_rebind() {
     // 7. A theme an agent sets, up to the window that shows it.
     themes(client).await;
 
-    // 8. Injectable UI.
+    // 8. The chat rows an agent arranges, the same way.
+    chat_rows(client).await;
+
+    // 9. Injectable UI.
     ui_assets(client, &rebound_base).await;
 
     harness.client.shutdown_async().await;
@@ -663,6 +666,98 @@ async fn themes(client: &IIIClient) {
         call(client, "delete", json!({ "id": said["id"] })).await,
         json!({ "ok": true })
     );
+    observer.dispose().await.expect("dispose failed");
+}
+
+/// `ade::chat-rows::*` against the engine: a window observes the doorbell, reads
+/// what an agent changes in its chat and says what its rows have now; the
+/// agent's call gives that back in the form it takes.
+async fn chat_rows(client: &IIIClient) {
+    async fn call(client: &IIIClient, name: &str, payload: Value) -> Result<Value, Error> {
+        // As the harness calls it for a chat.
+        let request = CallRequest::new(format!("ade::chat-rows::{name}"), payload)
+            .metadata(json!({ "__harness_session": "chat-1" }))
+            .timeout(Duration::from_secs(10));
+        client.call(request).await
+    }
+    let mut rung = output_target(client, "integration::chat-rows-rung");
+    let observer = client.observe(
+        Source::function("ade::chat-rows::on-changed").capture([Capture::Output]),
+        "integration::chat-rows-rung",
+    );
+    active(&observer, "the ade::chat-rows::on-changed observer").await;
+    assert_eq!(next_event(&mut rung, "the first ring").await, json!({}));
+
+    let arrangement = json!({
+        "items": [
+            { "item": "pull_request", "line": "top", "at": 0 },
+            { "item": "spacer", "line": "top", "at": 1 },
+            { "item": "status", "line": "top", "at": 2 },
+            { "item": "title", "line": "middle", "at": 0 },
+        ],
+        "same_height": true,
+        "title_wraps": false,
+    });
+    // Asked for with a name, then with what came back.
+    let mut asks = json!({
+        "items": [{ "item": "pull_request", "line": "top", "before": "status" }],
+        "same_height": true,
+    });
+    for changed in [true, false] {
+        let window = async {
+            loop {
+                next_event(&mut rung, "the ring of a change").await;
+                let read = call(client, "read", json!({})).await.expect("read failed");
+                let Some(change) = read.get("change") else {
+                    continue;
+                };
+                assert_eq!(change["session_id"], "chat-1");
+                assert_eq!(change["items"], asks["items"]);
+                assert_eq!(change["same_height"], true);
+                assert_eq!(change["reset"], false);
+                // The themes have no part in it.
+                let theirs = |name: &str, payload: Value| {
+                    client.call(CallRequest::new(format!("ade::themes::{name}"), payload))
+                };
+                let themes = theirs("read", json!({})).await.expect("read failed");
+                assert_eq!(themes.get("change"), None);
+                let look = json!({ "change": change["id"], "adjusted": [], "visible": true });
+                let ok = theirs("shown", look).await.expect("shown failed");
+                assert_eq!(ok, json!({ "ok": false }));
+                let shown = json!({ "change": change["id"], "arrangement": arrangement,
+                    "changed": changed, "compact": false });
+                let ok = call(client, "shown", shown).await.expect("shown failed");
+                assert_eq!(ok, json!({ "ok": true }));
+                return;
+            }
+        };
+        let (said, ()) = tokio::join!(call(client, "arrange", asks.clone()), window);
+        let said = said.expect("ade::chat-rows::arrange failed");
+        assert_eq!(said["shown"], true, "{said:#}");
+        assert_eq!(said["changed"], changed, "{said:#}");
+        assert_eq!(said["arrangement"], arrangement);
+        asks = said["arrangement"].clone();
+    }
+
+    let wrong = json!({ "items": [{ "item": "status", "line": "hidden" }] });
+    match call(client, "arrange", wrong).await {
+        Err(Error::Remote { code, message, .. }) => {
+            assert_eq!(code, "CHAT_ROWS_INVALID");
+            assert!(message.contains("`status`"), "{message}");
+        }
+        other => panic!("a hidden status was taken: {other:?}"),
+    }
+
+    // With the theme before, the fourth change in a minute; the next look is one
+    // too many. It names no chat, so it waits for no window.
+    let fourth = CallRequest::new("ade::chat-rows::arrange", json!({ "reset": true }));
+    let said = client.call(fourth).await.expect("the fourth change failed");
+    assert_eq!(said["shown"], false, "{said:#}");
+    let fifth = CallRequest::new("ade::themes::set", json!({ "id": "iii" }));
+    match client.call(fifth).await {
+        Err(Error::Remote { code, .. }) => assert_eq!(code, "THEMES_TOO_MANY"),
+        other => panic!("a fifth change in a minute was taken: {other:?}"),
+    }
     observer.dispose().await.expect("dispose failed");
 }
 

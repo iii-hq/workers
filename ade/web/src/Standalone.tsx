@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { AgentLookNotice } from '@/components/AgentLookNotice'
+import { ArrangedChatRows } from '@/components/ArrangedChatRows'
 import { ExtOverlays } from '@/components/ExtOverlays'
 import { InstalledThemes } from '@/components/InstalledThemes'
 import { Sheet } from '@/components/ui/Sheet'
@@ -91,6 +92,7 @@ export function Standalone({
         <ExtOverlays />
         <AgentLookNotice />
         <InstalledThemes />
+        <ArrangedChatRows />
         {settingsOpen ? (
           <ConfigurationOverlay
             theme={theme}

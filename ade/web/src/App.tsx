@@ -12,6 +12,7 @@ import {
   useState,
 } from 'react'
 import { AgentLookNotice } from '@/components/AgentLookNotice'
+import { ArrangedChatRows } from '@/components/ArrangedChatRows'
 import { ConnectionNotice } from '@/components/ConnectionNotice'
 import { ChatPanel } from '@/components/chat/ChatPanel'
 import { DecisionSideChat } from '@/components/chat/decision/DecisionSideChat'
@@ -678,6 +679,7 @@ export function App({
         />
         <AgentLookNotice hasBar />
         <InstalledThemes />
+        <ArrangedChatRows />
         <ExtOverlays />
         <EngineDisconnectOverlay />
         <EngineHost />

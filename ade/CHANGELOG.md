@@ -52,6 +52,10 @@
 - **Arrange the chat rows yourself.** Settings › Appearance › Chat rows › Customize puts each item, such
   as the project, the time or the harness, on the line you want, or hides it, with sample chats that
   show the result. Kept per browser; "Compact" rows stay on one line.
+- **Ask an agent to arrange the chat rows.** "Show the pull request at the top of each chat": the rows
+  change in the browsers that have that chat open, with Undo and Keep, also in Settings, Appearance.
+  Undo is back at what you had, also after several changes and a reload. An agent can't hide the title
+  or the status (`ade::chat-rows::arrange`).
 - **A chat with something unsent in its composer says so in the list,** with a pen and a light
   yellow tint. The open chat isn't marked. The X on its row empties the composer, files too, with
   five seconds to undo.

@@ -24,8 +24,8 @@
 //!    here (not just in the SPA) means stale/cached bundles can't pollute
 //!    `engine::functions::list` either.
 //! 3. A `registerfunction` for one of the functions this worker hosts
-//!    (`ade::ui::*`, `ade::workspace::on-changed`,
-//!    `ade::compose::on-changed`) is dropped (see
+//!    (`ade::ui::*` and the `on-changed` of `ade::workspace`, `ade::themes`,
+//!    `ade::chat-rows` and `ade::compose`) is dropped (see
 //!    [`is_provider_registration`]). A function has one host per namespace
 //!    and pages share this worker's: a page that registered
 //!    `ade::ui::asset` first would receive every worker's UI asset
@@ -483,6 +483,7 @@ fn secret_change(text: &str) -> Option<serde_json::Value> {
 const PROVIDER_FUNCTIONS: &[&str] = &[
     crate::ui_assets::ASSET_FN,
     crate::ui_assets::ON_ASSETS_CHANGED_FN,
+    crate::functions::chat_rows::ON_CHANGED_FN,
     crate::functions::themes::ON_CHANGED_FN,
     crate::functions::workspace::ON_CHANGED_FN,
     crate::compose::ON_CHANGED_FN,
@@ -772,6 +773,7 @@ mod tests {
             "ade::ui::on-assets-changed",
             "ade::ui::anything-else",
             "ade::workspace::on-changed",
+            "ade::chat-rows::on-changed",
             "ade::compose::on-changed",
         ] {
             let wire = format!(r#"{{"type":"registerfunction","id":"{id}"}}"#);

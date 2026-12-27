@@ -3,9 +3,11 @@
  * 72387102edd). Copyright (c) 2026 T3 Tools Inc., MIT: see ade/NOTICE.
  *
  * Changed for iii: its own settings row, dialog and buttons. The editor loads
- * when the dialog opens: Settings comes with the console's first download.
+ * when the dialog opens: Settings comes with the console's first download. An
+ * agent's arrangement can be undone or kept here.
  */
-import { lazy, Suspense, useRef } from 'react'
+import { lazy, type RefObject, Suspense, useRef } from 'react'
+import { AgentRows } from '@/components/AgentLookNotice'
 import { Button } from '@/components/shadcn/button'
 import {
   Dialog,
@@ -25,6 +27,7 @@ import {
 } from '@/lib/sidebar-row-layout'
 import {
   saveSidebarRowLayout,
+  useAgentRows,
   useSidebarRowLayout,
 } from '@/lib/sidebar-row-layout-store'
 
@@ -65,8 +68,31 @@ export function SidebarRowLayoutRow({
   /** The row's anchor, for settings search. */
   id?: string
 }) {
-  const isDefault = isDefaultSidebarRowLayout(useSidebarRowLayout())
   const customizeRef = useRef<HTMLButtonElement>(null)
+  const { rows } = useAgentRows()
+  return (
+    <>
+      {rows ? (
+        <li className="flex py-4 text-ink">
+          <AgentRows
+            className="flex-1"
+            onAnswered={() => customizeRef.current?.focus()}
+          />
+        </li>
+      ) : null}
+      <CustomizeRow id={id} customizeRef={customizeRef} />
+    </>
+  )
+}
+
+function CustomizeRow({
+  id,
+  customizeRef,
+}: {
+  id?: string
+  customizeRef: RefObject<HTMLButtonElement | null>
+}) {
+  const isDefault = isDefaultSidebarRowLayout(useSidebarRowLayout())
   const doneRef = useRef<HTMLButtonElement>(null)
   const sensorRef = useRef<SidebarPointerSensor | null>(null)
   return (

@@ -1,15 +1,24 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   DEFAULT_APPEARANCE,
   readAppearance,
   writeAppearance,
 } from '@/lib/appearance-prefs'
 import { bootEngineId } from '@/lib/engine-storage'
+import {
+  DEFAULT_SIDEBAR_ROW_LAYOUT,
+  moveSidebarRowToken,
+} from '@/lib/sidebar-row-layout'
+import {
+  readSidebarRowLayout,
+  takeAgentRows,
+  undoAgentRows,
+} from '@/lib/sidebar-row-layout-store'
 import { takeOver } from '@/lib/theme/library'
-import { AgentLookNotice } from './AgentLookNotice'
+import { AgentLookInBar, AgentLookNotice } from './AgentLookNotice'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true
@@ -34,6 +43,7 @@ afterEach(() => {
   act(() => {
     root.unmount()
     writeAppearance(DEFAULT_APPEARANCE)
+    undoAgentRows()
   })
   host.remove()
   localStorage.clear()
@@ -83,4 +93,106 @@ it("names one of iii's own", () => {
   expect(host.textContent).toContain('Iris')
   act(() => void writeAppearance({ agentLook: { id: 'iii' } }))
   expect(host.textContent).toContain(': iii')
+})
+
+describe('with the chat rows', () => {
+  const look = (id: string, change: string) =>
+    act(() => void writeAppearance({ agentLook: { id }, agentChange: change }))
+  const rows = (change: string, item = 'issues') =>
+    act(() =>
+      takeAgentRows(
+        change,
+        moveSidebarRowToken(readSidebarRowLayout(), item, 'hidden', 0),
+      ),
+    )
+  const lines = () =>
+    [...host.querySelectorAll('section')].map((line) =>
+      line.getAttribute('aria-label'),
+    )
+  const LOOK = 'Look changed by an agent'
+  const ROWS = 'Chat rows arranged by an agent'
+  const button = (line: string, label: string) => {
+    const found = [
+      ...host.querySelectorAll(`section[aria-label="${line}"] button`),
+    ].find((one) => one.textContent === label)
+    if (!(found instanceof HTMLElement)) throw new Error(`${line}: no ${label}`)
+    return found
+  }
+  const nextFrame = () =>
+    act(() => new Promise<void>((done) => requestAnimationFrame(() => done())))
+  /** As with the keyboard or the mouse: the button has the focus. */
+  const answer = async (line: string, label: string) => {
+    const pressed = button(line, label)
+    pressed.focus()
+    await act(async () => pressed.click())
+    await nextFrame()
+  }
+
+  it('names both, and each answer is only for its own', async () => {
+    look('iris', 'look-1')
+    rows('rows-1')
+    expect(lines()).toEqual([LOOK, ROWS])
+    const said = [...host.querySelectorAll('[role="status"]')]
+    expect(said.map(({ textContent }) => textContent)).toEqual([
+      `${LOOK}: Iris`,
+      ROWS,
+    ])
+    await answer(ROWS, 'Undo')
+    expect(lines()).toEqual([LOOK])
+    expect(readSidebarRowLayout()).toEqual(DEFAULT_SIDEBAR_ROW_LAYOUT)
+    expect(readAppearance().agentLook?.id).toBe('iris')
+    // The button is gone with its line; the focus goes to the one left.
+    expect(document.activeElement).toBe(button(LOOK, 'Undo'))
+
+    rows('rows-2')
+    await answer(LOOK, 'Keep')
+    expect(lines()).toEqual([ROWS])
+    expect(readAppearance()).toMatchObject({ darkTheme: 'iris' })
+    await answer(ROWS, 'Keep')
+    expect(host.textContent).toBe('')
+    expect(readSidebarRowLayout().hidden).toHaveLength(1)
+  })
+
+  it('has only the newer in the menu bar, then the other', async () => {
+    act(() => root.render(<AgentLookInBar />))
+    expect(host.innerHTML).toBe('')
+    look('iris', 'look-1')
+    rows('rows-1')
+    expect(lines()).toEqual([ROWS])
+    look('grove', 'look-2')
+    expect(lines()).toEqual([LOOK])
+    rows('rows-2', 'agents')
+    expect(lines()).toEqual([ROWS])
+    await answer(ROWS, 'Undo')
+    expect(lines()).toEqual([LOOK])
+    expect(document.activeElement).toBe(button(LOOK, 'Undo'))
+    rows('rows-3')
+    look('ember', 'look-3')
+    await answer(LOOK, 'Undo')
+    expect(lines()).toEqual([ROWS])
+    await answer(ROWS, 'Keep')
+    expect(host.innerHTML).toBe('')
+  })
+
+  it('leaves the focus where the person put it meanwhile', async () => {
+    look('iris', 'look-1')
+    rows('rows-1')
+    const composer = document.createElement('input')
+    document.body.append(composer)
+    await act(async () => {
+      button(ROWS, 'Undo').click()
+      composer.focus()
+    })
+    await nextFrame()
+    expect(document.activeElement).toBe(composer)
+    composer.remove()
+  })
+
+  it('says a second change again', () => {
+    rows('rows-1')
+    const said = () => host.querySelectorAll('[role="status"]')[1].firstChild
+    const before = said()
+    rows('rows-2', 'agents')
+    expect(said()).not.toBe(before)
+  })
 })
