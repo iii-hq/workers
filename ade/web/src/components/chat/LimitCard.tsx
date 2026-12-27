@@ -8,6 +8,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/shadcn/dropdown-menu'
 import { ChatMenuContent, ChatMenuItem } from '@/components/ui/ChatMenu'
+import { StatusPanel } from '@/components/ui/StatusPanel'
 import {
   type ClaudeAccounts,
   type GlobalResult,
@@ -218,97 +219,94 @@ export function LimitCard({
       data-limit-card={model.kind}
       data-limit-reset={model.reset || undefined}
       aria-labelledby={`limit-card-${model.key}`}
-      className="mb-2 flex flex-col gap-3 rounded-lg border border-border bg-popover px-4 py-3.5"
+      className="mb-2"
     >
-      <div className="flex items-start gap-2.5">
-        {/* The colour is on the glyph alone, like the turn-failure card. */}
-        <Clock aria-hidden className="mt-0.5 size-4 shrink-0 text-alert" />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <h3
-            id={`limit-card-${model.key}`}
-            className="text-sm font-medium text-ink"
+      <StatusPanel
+        quiet
+        variant="alert"
+        icon={<Clock size={18} />}
+        headline={<h3 id={`limit-card-${model.key}`}>{title}</h3>}
+        detail={line ? <p>{line}</p> : null}
+        action={
+          <Button
+            variant="quiet"
+            size="icon-sm"
+            aria-label={HIDE_LIMIT}
+            title={HIDE_LIMIT}
+            data-limit-dismiss=""
+            onClick={onDismiss}
           >
-            {title}
-          </h3>
-          {line ? <p className="text-body text-ink-faint">{line}</p> : null}
-        </div>
-        <Button
-          variant="quiet"
-          size="icon-sm"
-          aria-label={HIDE_LIMIT}
-          title={HIDE_LIMIT}
-          data-limit-dismiss=""
-          onClick={onDismiss}
-        >
-          <X aria-hidden className="size-4" />
-        </Button>
-      </div>
-
-      {locked ? null : (
-        <div className="flex flex-wrap items-center gap-2 pl-6.5">
-          {primary}
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              disabled={busy}
-              data-limit-other=""
-              render={<Button variant="secondary" />}
-            >
-              {OTHER}
-              <ChevronDown aria-hidden />
-            </DropdownMenuTrigger>
-            <ChatMenuContent align="start" sideOffset={6} className="min-w-64">
-              {others.map((a) => (
-                <ChatMenuItem
-                  key={a.id}
-                  data-limit-account={a.id}
-                  disabled={!usable(a)}
-                  onClick={() => continueTo(a.id)}
-                >
-                  <AccountDot color={a.color} />
-                  <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate text-ink">{a.name}</span>
-                    <span className="truncate text-xs text-ink-faint">
-                      {accountUse(a)}
+            <X aria-hidden className="size-4" />
+          </Button>
+        }
+        className="bg-popover px-4 py-3.5"
+      >
+        {locked ? null : (
+          <div className="flex flex-wrap items-center gap-2">
+            {primary}
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                disabled={busy}
+                data-limit-other=""
+                render={<Button variant="secondary" />}
+              >
+                {OTHER}
+                <ChevronDown aria-hidden />
+              </DropdownMenuTrigger>
+              <ChatMenuContent align="start" sideOffset={6} className="min-w-64">
+                {others.map((a) => (
+                  <ChatMenuItem
+                    key={a.id}
+                    data-limit-account={a.id}
+                    disabled={!usable(a)}
+                    onClick={() => continueTo(a.id)}
+                  >
+                    <AccountDot color={a.color} />
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate text-ink">{a.name}</span>
+                      <span className="truncate text-xs text-ink-faint">
+                        {accountUse(a)}
+                      </span>
                     </span>
-                  </span>
+                  </ChatMenuItem>
+                ))}
+                {others.length > 0 ? (
+                  <DropdownMenuSeparator className="my-1.5" />
+                ) : null}
+                <ChatMenuItem onClick={onOpenAccounts}>
+                  {SCREEN_TITLE}
                 </ChatMenuItem>
-              ))}
-              {others.length > 0 ? (
-                <DropdownMenuSeparator className="my-1.5" />
-              ) : null}
-              <ChatMenuItem onClick={onOpenAccounts}>
-                {SCREEN_TITLE}
-              </ChatMenuItem>
-            </ChatMenuContent>
-          </DropdownMenu>
-          {followsGlobal && best && !model.reset && model.kind !== 'unknown' ? (
-            <Button
-              variant="secondary"
-              data-limit-make-global={best.id}
-              disabled={busy || pending?.account === best.id}
-              onClick={() => switchGlobal(best.id)}
-            >
-              {makeGlobal(best.name)}
-            </Button>
-          ) : null}
-        </div>
-      )}
+              </ChatMenuContent>
+            </DropdownMenu>
+            {followsGlobal && best && !model.reset && model.kind !== 'unknown' ? (
+              <Button
+                variant="secondary"
+                data-limit-make-global={best.id}
+                disabled={busy || pending?.account === best.id}
+                onClick={() => switchGlobal(best.id)}
+              >
+                {makeGlobal(best.name)}
+              </Button>
+            ) : null}
+          </div>
+        )}
 
-      {waitingWords && !locked ? (
-        <div
-          role="status"
-          className="flex flex-col gap-1 pl-6.5 text-xs text-ink"
-        >
-          <p data-limit-waiting="">{waitingWords.text}</p>
-          <WaitingLines lines={waitingWords.lines} />
-        </div>
-      ) : null}
-      {error ? (
-        <p role="alert" className="pl-6.5 text-xs text-alert">
-          {error}
-        </p>
-      ) : null}
-      {hint ? <p className="pl-6.5 text-xs text-ink-faint">{hint}</p> : null}
+        {waitingWords && !locked ? (
+          <div
+            role="status"
+            className="flex flex-col gap-1 text-xs text-ink"
+          >
+            <p data-limit-waiting="">{waitingWords.text}</p>
+            <WaitingLines lines={waitingWords.lines} />
+          </div>
+        ) : null}
+        {error ? (
+          <p role="alert" className="text-xs text-alert">
+            {error}
+          </p>
+        ) : null}
+        {hint ? <p className="text-xs text-ink-faint">{hint}</p> : null}
+      </StatusPanel>
     </section>
   )
 }

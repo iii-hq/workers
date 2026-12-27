@@ -252,59 +252,51 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
       aria-labelledby={titleId}
     >
       <Card className="@container gap-0 py-0">
-        <div className="flex flex-col gap-3 p-4 sm:p-3.5">
-          <header className="flex min-w-0 items-start gap-2.5">
-            {/* The status colour is on the glyph alone: a tinted tile, the
-                chip and the panel below all shouting at once made a limit
-                read like an outage. */}
-            <Icon
-              aria-hidden
-              className={cn(
-                'mt-0.5 size-4 shrink-0',
-                calm
-                  ? 'text-ink-faint'
-                  : severity === 'warn'
-                    ? 'text-warn'
-                    : 'text-alert',
-              )}
-            />
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <h3
-                id={titleId}
-                className="min-w-0 text-balance font-inter text-base font-medium text-ink sm:text-sm"
-              >
-                {presentation.title}
-              </h3>
-              {details?.provider || details?.model ? (
-                <div className="flex min-w-0 items-center gap-1.5 font-mono text-xs text-ink-faint">
-                  {details.provider ? (
-                    <span className="shrink-0">{details.provider}</span>
-                  ) : null}
-                  {details.provider && details.model ? (
-                    <span aria-hidden>/</span>
-                  ) : null}
-                  {details.model ? (
-                    <span className="min-w-0 truncate">{details.model}</span>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-            {calm ? null : (
-              <Chip tone={OWNER_CHIP[presentation.owner]} className="shrink-0">
+        <StatusPanel
+          quiet
+          variant={calm ? 'info' : severity}
+          icon={
+            <Icon size={18} className={calm ? 'text-ink-faint' : undefined} />
+          }
+          headline={
+            <h3 id={titleId} className="text-balance text-base sm:text-sm">
+              {presentation.title}
+            </h3>
+          }
+          detail={
+            details?.provider || details?.model ? (
+              <div className="flex min-w-0 items-center gap-1.5 font-mono text-xs">
+                {details.provider ? (
+                  <span className="shrink-0">{details.provider}</span>
+                ) : null}
+                {details.provider && details.model ? (
+                  <span aria-hidden>/</span>
+                ) : null}
+                {details.model ? (
+                  <span className="min-w-0 truncate">{details.model}</span>
+                ) : null}
+              </div>
+            ) : null
+          }
+          action={
+            calm ? null : (
+              <Chip tone={OWNER_CHIP[presentation.owner]}>
                 {presentation.ownerLabel}
               </Chip>
-            )}
-          </header>
-
+            )
+          }
+          // The card around it, with the technical details, draws the edge.
+          className="bg-transparent p-4 ring-0 sm:p-3.5"
+        >
           <p
             data-failure-ownership
-            className="text-pretty wrap-break-word pl-6.5 font-inter text-base text-ink-faint sm:text-sm"
+            className="text-pretty wrap-break-word font-inter text-base text-ink-faint sm:text-sm"
           >
             {calm ?? presentation.ownership}
           </p>
 
           {facts.length > 0 ? (
-            <ul className="flex flex-col gap-1.5 pl-6.5 font-inter text-sm text-ink-faint sm:text-body">
+            <ul className="flex flex-col gap-1.5 font-inter text-sm text-ink-faint sm:text-body">
               {facts.map(({ key, Icon: FactIcon, text }) => (
                 <li
                   key={key}
@@ -327,7 +319,7 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
               note={presentation.providerNote}
             />
           )}
-        </div>
+        </StatusPanel>
 
         {rows.length > 0 ? <FailureDetails rows={rows} /> : null}
       </Card>
@@ -341,7 +333,7 @@ function FailureSteps({ actions, note }: { actions: string[]; note?: string }) {
   return (
     <section
       data-message-next-actions
-      className="flex flex-col gap-1 pl-6.5 font-inter text-base text-pretty text-ink sm:text-sm"
+      className="flex flex-col gap-1 font-inter text-base text-pretty text-ink sm:text-sm"
     >
       {actions.map((action) => (
         <p key={action} data-step>
