@@ -131,7 +131,7 @@ export function canGoNow(
   harness: 'iii' | 'steers' | 'waits',
 ): boolean {
   if (!row) return false
-  if (running && harness !== 'iii') return harness === 'steers'
+  if (running && harness !== 'iii') return harness === 'steers' && !row.aloud
   return !!row.held || !!row.afterTurn
 }
 

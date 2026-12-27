@@ -76,8 +76,9 @@ pub async fn handle(
     };
     drop(claimed);
     let sent = release_one(deps, &row, foreign, asked_at).await?;
-    if !foreign && matches!(sent, Sent::Joined | Sent::Started) {
-        // As any message the person sends: it answers a question that was open.
+    if !foreign && row.voice.is_none() && matches!(sent, Sent::Joined | Sent::Started) {
+        // As any message the person writes: it answers a question that was open. Words said
+        // aloud never do.
         crate::ask_store::note_message(deps, session_id, sent_at, &text_of(&row)).await;
     }
     Ok(SendQueuedResponse { sent })
@@ -180,11 +181,12 @@ async fn into_running(
             }
         }
     }
-    // It waits for the end of the turn, and keeps nothing else from joining that.
+    // It waits for the end of the turn, and keeps nothing else from joining that. Words said
+    // aloud wait as they did: they are given back when something else is to be waited for.
     let next = QueuedMessage {
         held: false,
         held_for: row.held_for.filter(|by| *by != HeldFor::Unconfirmed),
-        after_turn: row.alone.is_none(),
+        after_turn: row.alone.is_none() && row.voice.is_none(),
         written_at: Some(asked_at),
         ..row.clone()
     };

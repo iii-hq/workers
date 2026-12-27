@@ -181,3 +181,31 @@ async fn sent_again_it_is_any_other_message() {
     assert!(!row.held);
     assert_eq!(row.held_for, None);
 }
+
+// Prevents: words said aloud typed into the turn as if they were written, or kept for later:
+// a "yes, go ahead" is about its moment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn words_said_aloud_are_never_handed_over_as_typed_ones() {
+    let stack = running().await;
+    stack.data.lock().unwrap().steer = json!({ "accepted": false });
+    let aloud = request(
+        json!({ "session_id": "s1", "message": "Yes, go ahead", "idempotency_key": "said",
+        "options": { "voice": { "returnable": true } } }),
+    );
+    crate::functions::send::handle_call(&stack.deps, aloud)
+        .await
+        .unwrap();
+    stack.data.lock().unwrap().steer = Value::Null;
+    let before = stack.calls(STEER).len();
+
+    assert_eq!(send_now(&stack, "said").await, Sent::Next);
+
+    assert_eq!(stack.calls(STEER).len(), before);
+    let rows = queued(&stack).await;
+    let said = rows
+        .iter()
+        .find(|row| row.entry_id == "e_idem_said")
+        .unwrap();
+    assert!(said.voice.is_some());
+    assert!(!said.after_turn && !said.held);
+}

@@ -604,6 +604,7 @@ async function realListQueued(
     held: row.held,
     canHold: row.hold_on_restart,
     afterTurn: row.after_turn,
+    aloud: row.voice ? true : undefined,
     unconfirmed: row.held && row.held_for === 'unconfirmed',
     plain:
       row.message.content?.length === 1 &&

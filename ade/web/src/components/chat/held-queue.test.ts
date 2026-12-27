@@ -104,6 +104,7 @@ it.each([
   ['one that joins, in iii', {}, true, 'iii', false],
   ['one another harness turned away', {}, true, 'steers', true],
   ['one no turn there can take', { held: true }, true, 'waits', false],
+  ['words said aloud there', { aloud: true }, true, 'steers', false],
   ['one about to start by itself', {}, false, 'steers', false],
 ] as const)('offers Send now for %s: %o', (_name, more, running, harness, expected) => {
   expect(canGoNow({ ...server('a'), ...more }, running, harness)).toBe(expected)

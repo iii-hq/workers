@@ -307,6 +307,7 @@ impl Data {
             "state::claim-namespace" => Ok(json!({"claimed":true})),
             crate::events::ON_ASK_SETTLED_FN
             | crate::events::ON_TURN_STARTED_FN
+            | crate::events::ON_MESSAGE_RETURNED_FN
             | crate::events::ON_TURN_COMPLETED_FN
             | crate::child_report::SOURCE_ID => Ok(json!({})),
             "tmux::accounts::list" if self.tmux.is_null() => Err("function_not_found".into()),
@@ -415,6 +416,7 @@ impl Stack {
                     // reach this mock.
                     let settled = request["id"] == crate::events::ON_ASK_SETTLED_FN
                         || request["id"] == crate::events::ON_TURN_STARTED_FN
+                        || request["id"] == crate::events::ON_MESSAGE_RETURNED_FN
                         || request["id"] == crate::events::ON_TURN_COMPLETED_FN
                         || request["id"] == crate::child_report::SOURCE_ID;
                     let gate = approval_gate

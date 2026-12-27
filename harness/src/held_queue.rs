@@ -15,6 +15,9 @@
 //! At a usage limit the whole queue waits along with its session
 //! ([`crate::limit_wait`]) and goes on with it.
 //!
+//! Words said aloud that can be given back are, and never held: a "yes, go ahead" was
+//! about that moment, and must not go out with what the person writes later.
+//!
 //! Two things release the others: [`resume`] (`harness::resume_queued`, a client's
 //! Resume button; `harness::send_queued` does it for one), and the person's next message. An agent's message, a
 //! notification or the answer to a card leaves them held, also an answer that a
@@ -38,6 +41,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::ext_turn;
 use crate::functions::send::{Opening, TurnLineage, seed_new};
+use crate::side_chat::voice;
 use crate::state::{QueuedMessage, list_all_queued, list_queued, swap_queued};
 use crate::types::message::AgentMessage;
 use crate::types::turn::{TurnRecord, TurnStatus};
@@ -368,7 +372,8 @@ fn is_held_for(row: &QueuedMessage, reason: HeldFor) -> bool {
         }
 }
 
-/// The one place that holds messages.
+/// The one place that holds messages. Answers those it held; words said aloud are given
+/// back instead.
 pub(crate) async fn hold(
     deps: &Deps,
     rows: Vec<QueuedMessage>,
@@ -381,6 +386,16 @@ pub(crate) async fn hold(
         if is_held_for(&row, reason) {
             held.push(row);
             continue;
+        }
+        if voice::returnable(row.voice.as_ref()) {
+            match Box::pin(voice::give_back_one(deps, &row)).await {
+                Ok(true) => continue,
+                // Rather held than started by the end of the turn.
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(session_id = %row.session_id, %error, "could not give words back");
+                }
+            }
         }
         let next = QueuedMessage {
             held: true,
