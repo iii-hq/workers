@@ -4,6 +4,7 @@ import {
   observerActivityRows,
 } from '@/components/observer-activity/grouping'
 import { createModelTroubles } from '@/lib/model-trouble'
+import { clearTurnStartsForTests, noteTurnStart } from '@/lib/turn-starts'
 import type {
   AssistantMessage,
   FunctionCallMessage,
@@ -646,6 +647,33 @@ describe('several stretches', () => {
       '[Worked for 7s]',
       'second',
     ])
+  })
+
+  it('counts from the message that was sent into a turn that ran again', () => {
+    const [t, begun] = ['t_again', 0]
+    noteTurnStart(t, begun)
+    const messages = [
+      call(`e_${t}_0_assistant:0`),
+      ask('also', 10),
+      call(`e_${t}_1_assistant:0`),
+      say(`e_${t}_2_assistant:0`, 30),
+    ]
+    expect(drawn(messages)).toEqual([
+      '[Worked for 30s]',
+      'also',
+      '[Continued for 20s]',
+      messages[3].id,
+    ])
+    clearTurnStartsForTests()
+  })
+
+  it('looks for a picture once, however many brackets open', () => {
+    const open = step('open', 3, `${'!['.repeat(50_000)} and no end`)
+    const chat = [ask('ask'), call('c1'), open, call('c2'), say('answer', 9)]
+    const before = performance.now()
+    // It is by far the longest reply, so it stays.
+    expect(drawn(chat)).toEqual(['ask', '[Worked for 9s]', 'open', 'answer'])
+    expect(performance.now() - before).toBeLessThan(500)
   })
 
   it('splits a turn at a message sent into it, with the whole time on top', () => {

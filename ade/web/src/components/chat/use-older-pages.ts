@@ -64,9 +64,14 @@ export function useQuestionAbove({
   firstId: string | undefined
   load: () => void
 }): boolean {
-  // The line the chat opened on; undefined until it has.
-  const [wanted, setWanted] = useState<string | null>()
-  if (wanted === undefined && opened) setWanted(line)
+  // What the chat began with when it opened. Its line can come later, when the
+  // turn that was at work then has ended.
+  const [began, setBegan] = useState<string>()
+  if (began === undefined && opened && firstId !== undefined) setBegan(firstId)
+  const [wanted, setWanted] = useState<string | null>(null)
+  if (wanted === null && line !== null && opened && firstId === began) {
+    setWanted(line)
+  }
   const [asked, setAsked] = useState(0)
   const looks =
     line !== null && line === wanted && asked < MOST_PAGES_FOR_A_QUESTION

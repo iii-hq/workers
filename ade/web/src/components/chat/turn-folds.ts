@@ -36,7 +36,11 @@ const QUESTION_IDS: ReadonlySet<string> = new Set([
   'ade::working-directory::propose',
 ])
 
-const IMAGE_RE = /!\[[^\]]*\]/
+/** `![…]` anywhere. Not a pattern: that one reads the rest again at every `![`. */
+const hasImage = (text: string) => {
+  const at = text.indexOf('![')
+  return at !== -1 && text.includes(']', at + 2)
+}
 const LINK_RE = /\]\(\s*<?([^)\s>]+)/g
 /** As `parseStorageLink` reads it. */
 const STORAGE_RE = /^iii:\/\/storage\//i
@@ -188,7 +192,7 @@ function holdsMore({
   pictures,
   stopReason,
 }: AssistantMessage): boolean {
-  if (pictures?.length || IMAGE_RE.test(content)) return true
+  if (pictures?.length || hasImage(content)) return true
   if (QUESTION_RE.test(content.trim())) return true
   const links = Array.from(content.matchAll(LINK_RE), ([, href]) => href)
   if (links.some((href) => STORAGE_RE.test(href))) return true
@@ -413,7 +417,7 @@ function foldsOf(
       partIndex === 0 || partIndex === turn.length - 1
         ? over
         : part.rows.flatMap(messagesOf).filter(isAgents).at(-1)
-    const time = timeBetween(part.opener, partEnd)
+    const time = timeBetween(part.opener, partEnd, partIndex > 0)
     // Not "You stopped": another chat or a limit can do it as well.
     const did = partIndex > 0 ? 'Continued' : stopped ? 'Stopped' : 'Worked'
     const soFar = did === 'Worked' && !wasClosed ? ' so far' : ''
@@ -432,8 +436,15 @@ function foldsOf(
 function timeBetween(
   opener: Message | null,
   end: Message | null | undefined,
+  /** After a message sent into the turn: when the turn itself began, maybe for
+   *  a second time, says nothing about it. */
+  isLater: boolean,
 ): string | null {
   if (!end) return null
+  if (isLater && opener) {
+    const took = end.createdAt - opener.createdAt
+    return took > 0 ? formatTurnDuration(took) : null
+  }
   // It measures from a message of the person: a notice began this one as well.
   const start: Message[] = opener
     ? [
