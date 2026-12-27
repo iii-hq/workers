@@ -724,6 +724,54 @@ async fn a_board_broken_under_a_worker_is_the_one_it_has_again() {
 }
 
 #[tokio::test]
+async fn an_old_board_that_is_broken_does_not_bring_its_revision_back() {
+    let (store, worker, mut raw) = stored_home().await;
+    let before = worker.board().await.rev;
+    raw["board"]["rev"] = json!(7);
+    raw["board"]["views"] = json!(3);
+    store.put("home_board/board", raw);
+    for n in ["00/000", "01/001", "02/002"] {
+        store.put(&format!("home_changes_{n}"), json!(null));
+    }
+    worker.keeper.refresh().await.unwrap();
+    assert_eq!(worker.board().await.rev, before + 1);
+}
+
+/// Of two workers one wrote last, and the other finds the board broken.
+#[tokio::test]
+async fn a_worker_that_is_behind_makes_the_board_again_above_what_devices_have() {
+    let breaks: [(&str, Breaks); 2] = [
+        ("a view", |raw| raw["board"]["views"][0]["items"] = json!(3)),
+        ("all of it", |raw| *raw = json!("Home")),
+    ];
+    for (what, breaks) in breaks {
+        let (store, one, _) = stored_home().await;
+        let behind = Worker::on(&store);
+        behind.keeper.refresh().await.unwrap();
+        behind.wire.told();
+        one.apply(add("folders"), "").await.unwrap();
+        let last = one.apply(add("agents"), "").await.unwrap().rev;
+        let mut raw = store.records()["home_board/board"].clone();
+        breaks(&mut raw);
+        store.put("home_board/board", raw);
+
+        behind.keeper.refresh().await.unwrap();
+        let board = behind.board().await;
+        assert_eq!(board.rev, last + 1, "{what}");
+        let told = behind.wire.changes();
+        assert_eq!(told.len(), 1, "{what}");
+        assert_eq!((told[0].prev_rev, told[0].rev), (last, last + 1), "{what}");
+        assert_eq!(told[0].views, board.views, "{what}");
+        // Its id is no change's, so no device takes it for one of its own.
+        let id = told[0].change_id.as_str();
+        let refused = behind.apply(add("engine"), id).await;
+        assert_eq!(code(refused), refusal::BAD_OP, "{what}: {id}");
+        behind.apply(add("engine"), "").await.unwrap();
+        assert_eq!(behind.wire.told(), [last + 2], "{what}");
+    }
+}
+
+#[tokio::test]
 async fn numbers_that_make_no_sense_stop_nothing() {
     let (store, _, mut raw) = stored_home().await;
     for kept in raw["changes"].as_array_mut().unwrap() {

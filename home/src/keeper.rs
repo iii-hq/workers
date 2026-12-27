@@ -38,6 +38,9 @@ use crate::words::{self, ago};
 
 /// Characters in a change's id.
 const MAX_CHANGE_ID: usize = 64;
+/// How an id begins that Home gives where there is no change. Nobody's change
+/// has such a one, as a device takes an event of its change's id for its own.
+const NO_CHANGE: &str = "home:";
 /// Characters in a change's note.
 const MAX_NOTE: usize = 200;
 /// Bytes of the board, as JSON.
@@ -582,7 +585,7 @@ impl Keeper {
         // there may be none for long, so the board goes in its place.
         if missed || held.told < rev {
             let last = stored.changes.last().filter(|last| last.rev == rev);
-            let id = last.map_or_else(|| format!("home-{rev}"), |last| last.id.clone());
+            let id = last.map_or_else(|| format!("{NO_CHANGE}{rev}"), |last| last.id.clone());
             self.tell(Changed::whole(&stored.board, id, now_ms()));
         }
         held.told = rev;
@@ -619,15 +622,21 @@ impl Keeper {
     }
 
     /// Puts a board that can be read where `broken` is, which is kept beside it:
-    /// `ours`, when this worker knows what there was.
+    /// `ours`, when this worker knows what there was. Its revision is above any
+    /// that a device has.
     async fn mend(
         &self,
         broken: &Value,
         ours: Option<Stored>,
     ) -> Result<(Value, Stored), Unavailable> {
+        let seen = Stored::of_changes(broken, self.records.changes().await?);
         let stored = match ours {
-            Some(ours) => ours,
-            None => Stored::of_changes(broken, self.records.changes().await?),
+            // Another worker may have written since: devices have its revision.
+            Some(mut ours) => {
+                ours.board.rev = seen.board.rev.max(ours.board.rev.saturating_add(1));
+                ours
+            }
+            None => seen,
         };
         self.records.set_aside(broken).await?;
         let raw = json!(stored);
@@ -875,6 +884,11 @@ impl Keeper {
             Some(id) => exactly(id, "change_id", MAX_CHANGE_ID)?,
             None => new_change_id(),
         };
+        if id.starts_with(NO_CHANGE) {
+            return Err(bad_op(format!(
+                "a change_id does not begin with \"{NO_CHANGE}\". Give the change another, or leave it out"
+            )));
+        }
         let note = asked.note.map(|note| words::line(&note, MAX_NOTE));
         let note = note.filter(|note| !note.is_empty());
 

@@ -58,12 +58,13 @@ By     { kind: "person"|"agent"|"worker", device?: {id, name}, session_id?, harn
 names its index. A device sends `strict: false`: an op whose widget or view is gone is skipped and reported, unknown
 kinds and sizes are kept, and the rest is done.
 
-`change_id` (up to 64 characters) makes a call safe to send again: a repeat gets the first answer, for the 200 changes
-that are kept. The same id with other ops, or from another chat or device, is `HOME_BAD_OP`: the first answer would hide
-that nothing was done. The ops are compared as they were sent, before a name in them is looked up: the device a repeat
-names may have left. The worker makes an id when the call has none. **A device sends the `id` of every view and widget
-that it adds**: a call sent again after those 200 is then skipped as one whose ids are taken. What was removed since, or
-moved to another view, is not taken there any more, and is added again.
+`change_id` (a line of up to 64 characters that doesn't begin with `home:`: those are for events that are no change's,
+H16) makes a call safe to send again: a repeat gets the first answer, for the 200 changes that are kept. The same id
+with other ops, or from another chat or device, is `HOME_BAD_OP`: the first answer would hide that nothing was done. The
+ops are compared as they were sent, before a name in them is looked up: the device a repeat names may have left. The
+worker makes an id when the call has none. **A device sends the `id` of every view and widget that it adds**: a call
+sent again after those 200 is then skipped as one whose ids are taken. What was removed since, or moved to another view,
+is not taken there any more, and is added again.
 
 ### Ops
 
@@ -133,7 +134,8 @@ sorts by it; any other asks `home::get`. The answer of a change follows the same
   changes, each once the one before is out. An observer hears them so with `max_in_flight: 1`: the engine gives any other
   up to 64 at once. One whose record can't be read holds the ones after it for a minute, and is then left out: the gap
   makes devices ask. When it is the last, and when Home was made again (H39), the event is the board there is: every view
-  in `views`, no `ops`, `by.kind` `worker`.
+  in `views`, no `ops`, `by.kind` `worker`. The `change_id` of a Home made again is `home:` and the `rev`: no caller can
+  give a change that one, or a device would take the event for the answer to its own.
   `home::on-show` is of the moment: what the engine isn't there for is not told later.
 
 ## 4. Keeping it
@@ -167,9 +169,10 @@ by hand (H13 is for those).
   anything is written. A stored board that can't be read all the same (not one of a newer worker: that is left alone) is
   copied to the key `unreadable` of `home_board`, logged, and made again: by a worker that has it in memory, of that;
   else each view as the newest record that changed it left it, and one no record has as the broken board has it. Its
-  `rev` is one more than any seen, so that devices ask for it. Not the newest record with a whole board, as a record has
-  only the views it changed. A record that no board named is left out: the names of the changes tell, or the board's `rev`
-  when only that can be read. With neither, a change that was refused last may come back.
+  `rev` is above any seen, in memory, in the broken board and in the records, so that devices ask for it. Not the newest
+  record with a whole board, as a record has only the views it changed. A record that no board named is left out: the
+  names of the changes tell, or the board's `rev` when only that can be read. With neither, a change that was refused
+  last may come back.
 - **H18 Undo.** Without an id: the last change of whoever asks (H32) that is not an undo, not undone, and not the
   worker's own housekeeping (an import, a temporary view whose time came). An undo is a change like any other, so
   undoing it does the change again. A second undo of the same change answers the first. A temporary view comes back with
