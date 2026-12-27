@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- **One terminal for every page, on Ghostty's engine.** Worker pages can draw a terminal with
+  `components.SharedTerminal` from `@iii-dev/console-ui` instead of bringing an xterm of their own.
+  It runs libghostty as WebAssembly, follows the app's theme, and falls back to xterm in a browser
+  where the engine can't start. A link in it opens on a click only, and only as http or https; a
+  program in it can't read or write the clipboard. The engine loads with the first terminal that is
+  shown. The IDE is the first page that uses it.
+
 ### Changed
 
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the

@@ -62,6 +62,7 @@ import {
   createTerminalConnectionCoordinator,
   type TerminalConnectionCoordinator,
 } from './terminal-session-state'
+import { terminalOpenedByHand } from './terminal-view'
 
 export interface TerminalWorkspaceProps {
   state: TerminalWorkspaceState
@@ -237,6 +238,7 @@ const TerminalPaneSlot = memo(function TerminalPaneSlot({
   }, [context, paneId, session])
 
   const split = (direction: 'horizontal' | 'vertical') => {
+    terminalOpenedByHand()
     context.dispatch({
       type: 'pane-split',
       paneId,
@@ -696,8 +698,13 @@ export const TerminalWorkspace = forwardRef<
   // panel is hidden, so showing it hands the keyboard to the focused pane.
   const focusedPaneIdRef = useRef(state.focusedPaneId)
   focusedPaneIdRef.current = state.focusedPaneId
+  const shownBefore = useRef(false)
   useEffect(() => {
-    if (hidden) return
+    // On screen from the start, each terminal decides for itself as it loads
+    // (`mayTakeFocus`): after a reload nobody has asked for the keyboard.
+    const first = !shownBefore.current
+    shownBefore.current = true
+    if (hidden || first) return
     const frame = window.requestAnimationFrame(() => {
       const paneId = focusedPaneIdRef.current
       if (paneId) sessionsRef.current.get(paneId)?.focus()
@@ -717,6 +724,7 @@ export const TerminalWorkspace = forwardRef<
   }
 
   const createTab = () => {
+    terminalOpenedByHand()
     dispatch({
       type: 'tab-created',
       tabId: createId('tab'),

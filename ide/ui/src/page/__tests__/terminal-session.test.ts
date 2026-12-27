@@ -9,6 +9,8 @@ vi.mock('react', () => ({
   useState: () => [],
 }))
 
+vi.mock('@iii-dev/console-ui', () => ({ components: {} }))
+
 import {
   closeTerminalConnection,
   connectTerminalSession,

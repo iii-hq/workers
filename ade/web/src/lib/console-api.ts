@@ -12,6 +12,7 @@
 
 import tokenNames from '@iii-dev/console-ui/token-names'
 import sharedUiClasses from '@iii-dev/console-ui/ui-classes'
+import { lazy } from 'react'
 import { DirectoryPicker } from '@/components/chat/DirectoryPicker'
 import { ModelPicker } from '@/components/chat/ModelPicker'
 import { SecretKeyField } from '@/components/secrets/SecretKeyField'
@@ -222,6 +223,14 @@ import { WorkerConfigurationDialog } from '@/pages/Workers/components/WorkerConf
 import { WorkerConfigurationPanel } from '@/pages/Workers/components/WorkerConfigurationPanel'
 import type { ConsoleApi, ExtensionIii } from '@/types/injectable-ui'
 
+/* It carries the terminal engine, so it comes with the first terminal that is
+   shown; a static import would put the engine into every first visit. */
+const SharedTerminal = lazy(() =>
+  import('@/components/ui/terminal').then((module) => ({
+    default: module.SharedTerminal,
+  })),
+)
+
 /**
  * The curated library. Radix-composed components ship with their parts —
  * a `Dialog` without `DialogContent` would be unusable. Exported for the
@@ -398,6 +407,7 @@ export const components: ConsoleApi['components'] = {
   TabsList,
   TabsTrigger,
   TabsContent,
+  SharedTerminal,
   TerminalCommandLine,
   TerminalStream,
   Toggle,

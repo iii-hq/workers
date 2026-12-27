@@ -1,6 +1,5 @@
 import type { Host } from '@iii-dev/console-ui'
 import { useTerminalFontSize } from '@iii-workers/terminal-font'
-import type { Terminal } from '@xterm/xterm'
 import {
   useCallback,
   useEffect,
@@ -36,6 +35,12 @@ import {
   type TerminalOutputRouter,
 } from './terminal-output-router'
 import { takeTerminalStartupCommand } from './terminal-startup'
+import {
+  createSharedView,
+  mayTakeFocus,
+  sharedTerminalComponent,
+  type TerminalView,
+} from './terminal-view'
 import {
   createTerminalConnectionCoordinator,
   createTerminalSessionState,
@@ -305,7 +310,10 @@ export function useTerminalSession(
   const [atBottom, setAtBottom] = useState(true)
   const [restartToken, setRestartToken] = useState(0)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const terminalRef = useRef<Terminal | null>(null)
+  const viewRef = useRef<TerminalView | null>(null)
+  // The console's shared terminal could not be drawn here: the pane uses its
+  // own xterm from then on.
+  const [sharedFailed, setSharedFailed] = useState(false)
   const fitRef = useRef<(() => void) | null>(null)
   // The size every terminal in the console shares, agent pages included. Held
   // in a ref for the mount effect below: changing the type must not rebuild a
@@ -320,11 +328,11 @@ export function useTerminalSession(
   const preMountOutputRef = useRef<Uint8Array[]>([])
   const queuedInputRef = useRef<Uint8Array[]>([])
   const queuedInputBytesRef = useRef(0)
-  // What this pane's xterm shows: a session, through a sequence, in that
+  // What this pane's terminal shows: a session, through a sequence, in that
   // terminal instance. A reattach while the instance lives resumes after it
   // instead of clearing the screen and replaying everything the backend kept.
   const shownRef = useRef<{
-    terminal: Terminal
+    view: TerminalView
     sessionId: string
     sequence: number
   } | null>(null)
@@ -362,20 +370,12 @@ export function useTerminalSession(
   }, [leaseStore, paneId, storageKey])
 
   const appendOutput = useCallback((data: Uint8Array) => {
-    const terminal = terminalRef.current
-    if (!terminal) {
+    const view = viewRef.current
+    if (!view) {
       preMountOutputRef.current.push(data)
       return
     }
-    const viewport = terminal.buffer.active.viewportY
-    const following = viewport >= terminal.buffer.active.baseY
-    terminal.write(data, () => {
-      if (following) {
-        terminal.scrollToBottom()
-      } else {
-        terminal.scrollToLine(viewport)
-      }
-    })
+    view.write(data)
   }, [])
 
   const applyFrame = useCallback(
@@ -543,6 +543,47 @@ export function useTerminalSession(
     // The import can take a while: focus the user has since put elsewhere
     // (the editor, the chat composer) stays there.
     const focusedBefore = document.activeElement
+
+    // A console that has the shared terminal draws this pane with it, and no
+    // xterm is loaded. Leases, replay and input below are the same for both.
+    const Shared = sharedFailed ? null : sharedTerminalComponent()
+    if (Shared) {
+      setLoadError(null)
+      // It measures itself and reports through `onResize`.
+      fitRef.current = null
+      const shared = createSharedView({
+        Shared,
+        container,
+        fontSize: fontSizeRef.current,
+        onInput: sendInput,
+        onResize: (cols, rows) => {
+          // Not from a sliver: see `fitTerminal` below.
+          if (terminalPaneMeasurable(container)) sendResize(cols, rows)
+        },
+        onAtBottom: setAtBottom,
+        onReady: (view) => {
+          viewRef.current = view
+          view.setFontSize(fontSizeRef.current)
+          for (const chunk of preMountOutputRef.current) view.write(chunk)
+          preMountOutputRef.current = []
+          if (mayTakeFocus(container, focusedBefore)) view.focus()
+        },
+        onFailed: () => {
+          if (cancelled) return
+          // What the shared terminal already took is gone with it: the backend
+          // replays it onto the xterm.
+          const tookOutput = viewRef.current !== null
+          setSharedFailed(true)
+          if (tookOutput) setRestartToken((token) => token + 1)
+        },
+      })
+      return () => {
+        cancelled = true
+        shared.dispose()
+        viewRef.current = null
+      }
+    }
+
     // A module still registering 404s at first: retry, backing off. A
     // console without importModule never loads it, so that fails once.
     const load = (attempt: number): Promise<XtermModule> =>
@@ -598,7 +639,6 @@ export function useTerminalSession(
         terminal.loadAddon(fitAddon)
         container.appendChild(terminalHost)
         terminal.open(terminalHost)
-        terminalRef.current = terminal
 
         const input = terminal.onData((data) =>
           sendInput(new TextEncoder().encode(data)),
@@ -640,6 +680,27 @@ export function useTerminalSession(
           })
         }
         fitRef.current = fitTerminal
+        const view: TerminalView = {
+          write: (data) => {
+            const viewport = terminal.buffer.active.viewportY
+            const following = viewport >= terminal.buffer.active.baseY
+            terminal.write(data, () => {
+              if (following) {
+                terminal.scrollToBottom()
+              } else {
+                terminal.scrollToLine(viewport)
+              }
+            })
+          },
+          reset: () => terminal.reset(),
+          focus: () => terminal.focus(),
+          scrollToBottom: () => terminal.scrollToBottom(),
+          setFontSize: (size) => {
+            terminal.options.fontSize = size
+            fitTerminal()
+          },
+        }
+        viewRef.current = view
         const observer = new ResizeObserver(scheduleFit)
         observer.observe(container)
         const themeObserver = new MutationObserver(() => {
@@ -650,10 +711,7 @@ export function useTerminalSession(
         })
         const frame = window.requestAnimationFrame(() => {
           fitTerminal()
-          const focused = document.activeElement
-          if (!focused || focused === document.body || focused === focusedBefore) {
-            terminal.focus()
-          }
+          if (mayTakeFocus(container, focusedBefore)) terminal.focus()
         })
 
         terminalCleanupRef.current = () => {
@@ -666,7 +724,7 @@ export function useTerminalSession(
           binary.dispose()
           input.dispose()
           terminal.dispose()
-          if (terminalRef.current === terminal) terminalRef.current = null
+          if (viewRef.current === view) viewRef.current = null
           if (fitRef.current === fitTerminal) fitRef.current = null
         }
       },
@@ -678,17 +736,14 @@ export function useTerminalSession(
       terminalCleanupRef.current?.()
       terminalCleanupRef.current = null
     }
-  }, [container, host, sendInput, sendResize, visible])
+  }, [container, host, sendInput, sendResize, sharedFailed, visible])
 
   // New type means new cell metrics: the pane refits, and the PTY learns the
   // new geometry through the onResize path the session already forwards. A
   // pane too small to fit (a hidden one) keeps its size until the
   // ResizeObserver refits it.
   useEffect(() => {
-    const terminal = terminalRef.current
-    if (!terminal) return
-    terminal.options.fontSize = fontSize
-    fitRef.current?.()
+    viewRef.current?.setFontSize(fontSize)
   }, [fontSize])
 
   useEffect(() => {
@@ -713,7 +768,7 @@ export function useTerminalSession(
       lease &&
       shown &&
       shown.sessionId === lease.sessionId &&
-      shown.terminal === terminalRef.current
+      shown.view === viewRef.current
         ? shown.sequence
         : 0
     preMountOutputRef.current = []
@@ -724,7 +779,7 @@ export function useTerminalSession(
     if (resumeAfter === 0) {
       exitNotifiedRef.current = false
       dispatch({ type: 'connecting', cwd: root })
-      terminalRef.current?.reset()
+      viewRef.current?.reset()
     }
 
     const connectionPromise = connectTerminalSession({
@@ -805,7 +860,7 @@ export function useTerminalSession(
             // no longer continues the screen: it starts over from that.
             if (resumeAfter > 0) {
               exitNotifiedRef.current = false
-              terminalRef.current?.reset()
+              viewRef.current?.reset()
             }
             dispatch({ type: 'replay-truncated' })
             appendOutput(new TextEncoder().encode(REPLAY_TRUNCATION_NOTICE))
@@ -911,9 +966,9 @@ export function useTerminalSession(
       queuedInputRef.current = []
       queuedInputBytesRef.current = 0
       if (!active) return
-      if (terminalRef.current) {
+      if (viewRef.current) {
         shownRef.current = {
-          terminal: terminalRef.current,
+          view: viewRef.current,
           sessionId: active.sessionId,
           sequence: active.lastSequence,
         }
@@ -1130,7 +1185,7 @@ export function useTerminalSession(
     void close()
       .then(() => {
         connectionCoordinator.closing = false
-        terminalRef.current?.reset()
+        viewRef.current?.reset()
         preMountOutputRef.current = []
         setRestartToken((token) => token + 1)
       })
@@ -1160,15 +1215,15 @@ export function useTerminalSession(
   const startFresh = useCallback(() => {
     forget()
     connectionCoordinator.closing = false
-    terminalRef.current?.reset()
+    viewRef.current?.reset()
     preMountOutputRef.current = []
     setRestartToken((token) => token + 1)
   }, [connectionCoordinator, forget])
 
-  const focus = useCallback(() => terminalRef.current?.focus(), [])
+  const focus = useCallback(() => viewRef.current?.focus(), [])
   const jumpToLatest = useCallback(() => {
-    terminalRef.current?.scrollToBottom()
-    terminalRef.current?.focus()
+    viewRef.current?.scrollToBottom()
+    viewRef.current?.focus()
     setAtBottom(true)
   }, [])
 

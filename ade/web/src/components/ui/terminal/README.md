@@ -1,0 +1,47 @@
+# Shared terminal
+
+One terminal for the places iii shows one, on the Ghostty VT engine
+(libghostty). The IDE uses it; tmux, the agent terminals and the sign-in window
+follow, one at a time.
+
+- `SharedTerminal.tsx` is the component: it starts the engine, keeps output that
+  arrives before it, follows the app's theme, and falls back to xterm.
+- `backend.ts` is what the component drives; the engine's surface and
+  `xterm-fallback.ts` both implement it.
+- `src/` is T3 Code's adapter, kept close to the original so that its fixes can
+  be merged in. [PROVENANCE.md](PROVENANCE.md) says from which commit and what
+  differs. `vendor/` holds the engine and the symbols font, [NOTICE](NOTICE)
+  their licences; `ade/web/notice.ts` puts both into `/NOTICE.txt`.
+
+Worker pages get it as `components.SharedTerminal` from `@iii-dev/console-ui`. It
+is undefined on a console from before it, so a page keeps its own terminal for
+that case (`ide/ui/src/page/terminal-view.ts`).
+
+## When it loads
+
+`ade/web/src/lib/console-api.ts` registers it with `lazy()`: the code comes with
+the first terminal that is shown, the WebAssembly with its mount. Never import it
+statically from a module that is always loaded.
+
+## When the engine breaks
+
+An error while output is written or the screen is cleared ends the terminal: the
+component throws while rendering, and the page's error boundary takes over (the
+IDE replays the shell on its own xterm). An error while drawing isn't noticed: the
+picture stands still until the next write runs into it.
+
+## Whose key it is
+
+The console's shortcuts with ⌘ and Ctrl+/ (`console-keys.ts`) and the page's
+(`pageShortcuts`) leave the terminal. It keeps copy, select all and paging through
+the scrollback. The rest goes to the program.
+
+## What a program in the terminal cannot do
+
+Stricter than T3, and to be kept when `src/` is brought up to date:
+
+- **Links** open only on the user's click and only as http or https
+  (`openableLink` in `SharedTerminal.tsx`). T3 also opens files.
+- **The clipboard** is never read. T3's `surface.ts` calls
+  `navigator.clipboard.readText` on the paste shortcut; that block is taken out.
+  Paste is the browser's own paste event. OSC 52 neither reads nor writes.

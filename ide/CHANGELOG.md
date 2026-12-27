@@ -207,6 +207,11 @@
 
 ### Changed
 
+- **The terminal runs on the console's shared terminal,** which draws with Ghostty's engine. Shells,
+  panes, replay and keys work as before. On a console from before the shared terminal, or where it
+  can't be drawn, the page keeps its own xterm.
+- **A terminal takes the keyboard only when you open it.** One that came back with a reload or with
+  its chat took it too, and what was meant for the message box went into a shell.
 - **A `C211` from `coder::*` names where the protected paths are listed.**
   The text a missing path and a protected path share now ends with
   "Protected-path globs are in coder::info non_accessible_globs; if this path
