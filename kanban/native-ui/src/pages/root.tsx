@@ -257,10 +257,16 @@ export function RootPage() {
             />
           </Match>
           <Match when={!boardRows().length && !readingAll()}>
-            <Nothing title="No ticket yet" words="Write the first one here, or ask an agent to put its work on the board." />
+            <Nothing
+              title="No ticket yet"
+              words="Write the first one here, or ask an agent to put its work on the board."
+            />
           </Match>
           <Match when={!shownRows().length && !readingAll() && !narrowed()}>
-            <Nothing title={`Nothing in ${projectName()} yet`} words="A ticket belongs to a project from its own page, or from the start." />
+            <Nothing
+              title={`Nothing in ${projectName()} yet`}
+              words="A ticket belongs to a project from its own page, or from the start."
+            />
           </Match>
           <Match when={!shownRows().length && !readingAll()}>
             <EmptyState
@@ -319,7 +325,14 @@ function ProjectButton() {
       >
         {projectName()}
       </Text>
-      <IconButton testTag="project-menu" icon="chevrons-up-down" label="Choose a project" size={28} tone="muted" onPress={choose} />
+      <IconButton
+        testTag="project-menu"
+        icon="chevrons-up-down"
+        label="Choose a project"
+        size={28}
+        tone="muted"
+        onPress={choose}
+      />
     </Row>
   )
 }
@@ -360,7 +373,9 @@ function Search(props: { testTag: string; width?: number; padding?: [number, num
         timer = undefined
         say(text())
         const number = text().trim().replace(/^#/, '')
-        const named = boardRows().find((t) => t.key.toLowerCase() === number.toLowerCase() || String(keyNumber(t.key)) === number)
+        const named = boardRows().find(
+          (t) => t.key.toLowerCase() === number.toLowerCase() || String(keyNumber(t.key)) === number,
+        )
         if (named) void openTicket(named.key)
       }}
       placeholder="A word or a number"
@@ -401,7 +416,14 @@ function Nothing(props: { title: string; words: string }) {
       title={props.title}
       description={props.words}
       actions={
-        <Button testTag="first-ticket" small kind="primary" icon="plus" enabled={online()} onPress={() => void newTicket()}>
+        <Button
+          testTag="first-ticket"
+          small
+          kind="primary"
+          icon="plus"
+          enabled={online()}
+          onPress={() => void newTicket()}
+        >
           New ticket
         </Button>
       }

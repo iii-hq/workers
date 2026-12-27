@@ -309,9 +309,7 @@ function Tags(props: { desk: Desk; ticket: Ticket }) {
   return (
     <Row gap={6} wrap testTag="tags">
       <For each={props.ticket.labels}>
-        {(label) => (
-          <Chip text={label} enabled={d().editable()} onPress={() => void d().labelMenu(label)} />
-        )}
+        {(label) => <Chip text={label} enabled={d().editable()} onPress={() => void d().labelMenu(label)} />}
       </For>
       <For each={props.ticket.pills}>{(pill) => <Chip icon={pillIcon(pill.icon)} text={pill.text} />}</For>
       <Chip testTag="add-label" icon="plus" text="Label" enabled={d().editable()} onPress={() => void d().addLabel()} />
@@ -469,11 +467,20 @@ function Head(props: { desk: Desk; ticket: Ticket; aside: boolean }) {
     />
   )
   const Questions = () => (
-    <For each={d().questions().map((q) => q.ask.id)}>
+    <For
+      each={d()
+        .questions()
+        .map((q) => q.ask.id)}
+    >
       {(id) => {
-        const question = () => d().questions().find((q) => q.ask.id === id)
+        const question = () =>
+          d()
+            .questions()
+            .find((q) => q.ask.id === id)
         return (
-          <Show when={question()}>{(q: () => ReturnType<Desk['questions']>[number]) => <QuestionCard question={q()} desk={d()} />}</Show>
+          <Show when={question()}>
+            {(q: () => ReturnType<Desk['questions']>[number]) => <QuestionCard question={q()} desk={d()} />}
+          </Show>
         )
       }}
     </For>
@@ -484,7 +491,14 @@ function Head(props: { desk: Desk; ticket: Ticket; aside: boolean }) {
         {(p: () => Brief) => (
           <Row gap={6}>
             <Icon name="corner-down-right" size={14} tone="muted" />
-            <Text testTag="parent" role="small" tone="secondary" maxLines={1} weight={1} onPress={() => openIt(p().key)}>
+            <Text
+              testTag="parent"
+              role="small"
+              tone="secondary"
+              maxLines={1}
+              weight={1}
+              onPress={() => openIt(p().key)}
+            >
               {`Part of ${p().key}, ${p().title}${p().deleted_at ? ' (deleted)' : ''}`}
             </Text>
             <Text role="small" tone="muted" visible={!!d().parentProgress()}>

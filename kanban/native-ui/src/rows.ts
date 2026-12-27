@@ -9,9 +9,9 @@ import type { OpenAsk, Summary } from './api'
 import { headline, quickAnswers } from './asks'
 import { movedAt } from './board'
 import { isChangedSinceVisit, type MatchContext } from './filters'
-import { faceHue } from './look'
 import { cut, pillIcon, priorityLabel, priorityRank, projectHue } from './format'
-import { type Block, blockOf, isOpen, squareOf, type Stage } from './stages'
+import { faceHue } from './look'
+import { type Block, blockOf, isOpen, type Stage, squareOf } from './stages'
 
 export interface TicketRow {
   /** The ticket's id: the List key, and what a drop names. */
@@ -191,7 +191,9 @@ export function ticketRow(t: Summary, ctx: RowContext): TicketRow {
     waits,
     under: waits
       ? question
-      : [ctx.titled ? '' : column, who || 'Nobody yet', ctx.oneProject ? '' : (project?.name ?? '')].filter(Boolean).join(', '),
+      : [ctx.titled ? '' : column, who || 'Nobody yet', ctx.oneProject ? '' : (project?.name ?? '')]
+          .filter(Boolean)
+          .join(', '),
     at: ask?.asked_at || (Number.isNaN(at) ? null : at),
     hasAt: !!ask,
     priority: rank < 0 ? '' : `${priorityLabel(t.priority)} priority`,

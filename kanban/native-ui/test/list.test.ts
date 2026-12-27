@@ -287,7 +287,11 @@ describe('the list when things are not as usual', () => {
   it('3 000 tickets: all of them, read in pages, and choosing all is one step within the deadline', async () => {
     const fake = new FakeKanban()
     for (let i = 0; i < 3000; i++)
-      fake.add({ title: `Ticket number ${i}`, status: i % 3 ? 'todo' : 'in_progress', assignee: i % 2 ? 'tech-lead' : null })
+      fake.add({
+        title: `Ticket number ${i}`,
+        status: i % 3 ? 'todo' : 'in_progress',
+        assignee: i % 2 ? 'tech-lead' : null,
+      })
     const { host } = await open({ fake, env: WIDE })
     await host.tick(50)
     expect(host.failed).toBeNull()

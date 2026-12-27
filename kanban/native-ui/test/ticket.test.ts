@@ -125,7 +125,10 @@ describe('the head', () => {
     await fake.elsewhere('ticket::update', { id: 'KAN-4', priority: 'high', actor: 'tech-lead' })
     await fake.elsewhere('ticket::update', { id: 'KAN-4', labels: ['x'], actor: 'tech-lead' })
     await fake.elsewhere('ticket::move', { id: 'KAN-4', status: 'done', actor: 'tech-lead' })
-    const run = () => talkOf(host).filter((r) => r.isRun || r.key.startsWith('a:')).slice(1)
+    const run = () =>
+      talkOf(host)
+        .filter((r) => r.isRun || r.key.startsWith('a:'))
+        .slice(1)
     expect(run()).toHaveLength(1)
     expect(run()[0]).toMatchObject({
       isRun: true,
@@ -148,7 +151,8 @@ describe('the head', () => {
 })
 
 describe('done means', () => {
-  const LIST = 'Sign what we send.\n\n- [x] The signature travels in a header\n- [ ] A receiver can check it, see KAN-1\n'
+  const LIST =
+    'Sign what we send.\n\n- [x] The signature travels in a header\n- [ ] A receiver can check it, see KAN-1\n'
 
   it('is read from the checklist of the description, whose other words stay', async () => {
     const fake = sample()
@@ -186,7 +190,8 @@ describe('the sides and the arrows', () => {
   it('wide: what waits on one side and what it belongs to on the other, both closable, and the choice is kept', async () => {
     const { host } = await start({ env: WIDE, fake: world() })
     await openCard(host, 'todo', 't2')
-    const others = () => (host.items('others-list') as { ticketKey: string; selected: boolean }[]).map((r) => r.ticketKey)
+    const others = () =>
+      (host.items('others-list') as { ticketKey: string; selected: boolean }[]).map((r) => r.ticketKey)
     expect(host.findAll('about')).toHaveLength(1)
     expect(others()).toEqual(['KAN-2', 'KAN-4'])
     await host.select('queue', 1)
@@ -487,7 +492,9 @@ describe('long Markdown, drawn a piece at a time', () => {
     const link = '[KAN-1](#kanban-ticket/KAN-1 "Search v2 · In progress")'
     expect(String(parts[0].text)).toContain(`${link} starts it.`)
     expect(String(parts.at(-1)?.text)).toContain(`And ${link} ends it.`)
-    await host.itemEmit('conversation', String(parts.at(-1)?.key), { type: 'Markdown' }, 'link', ['#kanban-ticket/KAN-1'])
+    await host.itemEmit('conversation', String(parts.at(-1)?.key), { type: 'Markdown' }, 'link', [
+      '#kanban-ticket/KAN-1',
+    ])
     await host.settle()
     expect(topCard(host)).toMatchObject({ name: 'ticket', params: { key: 'KAN-1' } })
   })

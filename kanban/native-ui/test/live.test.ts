@@ -55,7 +55,12 @@ describe('the board follows kanban::on-change', () => {
     // A card the app never read leaves Done for To do: drawn there, out of Done's count.
     await fake.elsewhere('ticket::move', { id: 'KAN-60', status: 'todo', index: 0 })
     expect(keysOf(host, 'todo')).toEqual(['KAN-60', 'KAN-2'])
-    expect([countOf(host, 'todo'), countOf(host, 'in_progress'), countOf(host, 'in_review'), countOf(host, 'done')]).toEqual(['2', '1', '1', '61'])
+    expect([
+      countOf(host, 'todo'),
+      countOf(host, 'in_progress'),
+      countOf(host, 'in_review'),
+      countOf(host, 'done'),
+    ]).toEqual(['2', '1', '1', '61'])
     // The next page still lines up.
     await host.press('more:done')
     await host.settle()
@@ -159,7 +164,12 @@ describe('this app’s own writes keep a partial lane’s count', () => {
     answers.menus.push('To do')
     await host.select(onTop(host, 'state'), 'status')
     await host.settle()
-    expect([countOf(host, 'todo'), countOf(host, 'in_progress'), countOf(host, 'in_review'), countOf(host, 'done')]).toEqual(['2', '1', '1', '60'])
+    expect([
+      countOf(host, 'todo'),
+      countOf(host, 'in_progress'),
+      countOf(host, 'in_review'),
+      countOf(host, 'done'),
+    ]).toEqual(['2', '1', '1', '60'])
     expect(keysOf(host, 'todo')).toEqual(['KAN-2', 'KAN-60'])
   })
 

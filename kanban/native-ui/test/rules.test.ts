@@ -200,7 +200,13 @@ describe('reading worker data entry by entry', () => {
         event: 'ticket.moved',
         at: at(5),
         ticket: { id: 'a', key: 'KAN-1', status: 'done' },
-        activity: { id: 'e5', seq: 5, type: 'ticket.moved', at: at(5), changes: [{ field: 'status', from: 'todo', to: 'done' }] },
+        activity: {
+          id: 'e5',
+          seq: 5,
+          type: 'ticket.moved',
+          at: at(5),
+          changes: [{ field: 'status', from: 'todo', to: 'done' }],
+        },
       })?.from,
     ).toBe('todo')
     // An older activity entry is not this write's.
@@ -209,7 +215,13 @@ describe('reading worker data entry by entry', () => {
         event: 'ticket.moved',
         at: at(6),
         ticket: { id: 'a', key: 'KAN-1', status: 'done' },
-        activity: { id: 'e5', seq: 5, type: 'ticket.moved', at: at(5), changes: [{ field: 'status', from: 'todo', to: 'done' }] },
+        activity: {
+          id: 'e5',
+          seq: 5,
+          type: 'ticket.moved',
+          at: at(5),
+          changes: [{ field: 'status', from: 'todo', to: 'done' }],
+        },
       })?.from,
     ).toBeNull()
   })
@@ -274,7 +286,13 @@ describe('words', () => {
       'a and b',
       'a, b and c',
     ])
-    expect(['blue', 'amber', 'green', '#123456', null].map(projectHue)).toEqual(['blue', 'none', 'none', 'none', 'none'])
+    expect(['blue', 'amber', 'green', '#123456', null].map(projectHue)).toEqual([
+      'blue',
+      'none',
+      'none',
+      'none',
+      'none',
+    ])
   })
   it('the Done warning, subtask defaults and the pick rules follow the console', () => {
     const cols = [

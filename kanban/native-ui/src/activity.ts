@@ -194,7 +194,9 @@ function commentText(c: Comment, comments: readonly Comment[], who: Who): string
   if (!c.answer) return c.body
   const said = plainAnswer(c.answer.text)
   if (closedBy(comments, c)?.recorded_by) return `Chose without asking: ${said}`
-  return c.answer.outcome === 'answered' || c.answer.outcome === 'not_delivered' ? said : endWords(c.answer, who.name(c.author))
+  return c.answer.outcome === 'answered' || c.answer.outcome === 'not_delivered'
+    ? said
+    : endWords(c.answer, who.name(c.author))
 }
 
 /**
@@ -244,7 +246,8 @@ export function conversation(
     const at = time(c.created_at)
     const question = c.question ? c : closedBy(ticket.comments, c)
     // The one who asked speaks too where nobody answered: it took the question back, or went on by itself.
-    const alone = !!question?.recorded_by || c.answer?.outcome === 'withdrawn' || c.answer?.outcome === 'expired_default'
+    const alone =
+      !!question?.recorded_by || c.answer?.outcome === 'withdrawn' || c.answer?.outcome === 'expired_default'
     const name = question && (c.question || alone) ? who.asker(question.author) : who.name(c.author)
     const you = name === 'You'
     return {

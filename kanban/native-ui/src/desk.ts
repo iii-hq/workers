@@ -18,7 +18,16 @@ import {
 } from '@iii-dev/native-ui'
 import { tell } from './actions'
 import type { Who } from './activity'
-import { type AskAnswer, type Brief, type ChangeEvent, kanban, type OpenAsk, openAsk, type Summary, type Ticket } from './api'
+import {
+  type AskAnswer,
+  type Brief,
+  type ChangeEvent,
+  kanban,
+  type OpenAsk,
+  openAsk,
+  type Summary,
+  type Ticket,
+} from './api'
 import { answersOf, EMPTY_PICK, endWords, type Pick } from './asks'
 import { allRows, subtaskStats, type WriteKind } from './board'
 import { scene } from './derived'
@@ -73,7 +82,7 @@ const PERSON: readonly string[] = ['user', 'chat', 'message', 'kanban']
 /** An event that may change what cites what. */
 const cites = ({ event, activity }: ChangeEvent) =>
   event !== 'ticket.moved' &&
-  (!activity || !activity.changes.length || activity.changes.some((c) => c.field === 'title' || c.field === 'description'))
+  (!activity?.changes.length || activity.changes.some((c) => c.field === 'title' || c.field === 'description'))
 
 export type Desk = ReturnType<typeof createDesk>
 
@@ -297,8 +306,7 @@ export function createDesk(key: string) {
       const reply = t.comments.find((r) => r.parent_id === c.id && r.answer)
       const mine = answered().get(c.id)
       if (reply?.answer && !met().has(c.id)) continue
-      const ended =
-        mine !== undefined ? mine : reply?.answer ? endWords(reply.answer, who.name(reply.author)) : null
+      const ended = mine !== undefined ? mine : reply?.answer ? endWords(reply.answer, who.name(reply.author)) : null
       out.push({ ask, who: asker(ask.author), ended })
     }
     return out

@@ -11,7 +11,11 @@ import { doneMeans } from '../src/checklist'
 import { type Around, follow } from '../src/follow'
 import { at, COLUMNS, card, comment, entry, said, ticket } from './pure'
 
-const around: Around = { done: 'done', canceled: 'canceled', card: (id) => (id === 'p' ? card('p', 'todo', 1) : undefined) }
+const around: Around = {
+  done: 'done',
+  canceled: 'canceled',
+  card: (id) => (id === 'p' ? card('p', 'todo', 1) : undefined),
+}
 
 /** An event carries the card alone, never the ticket's words. */
 function event(name: string, t: Ticket, fields: Partial<ChangeEvent> = {}): ChangeEvent {
@@ -46,11 +50,19 @@ describe('an open ticket follows what it hears', () => {
 
   it('takes the next activity with its comment, its fields and its description', () => {
     const c = comment('c2', { created_at: at(2) })
-    let now = follow(start, event('comment.created', { ...start, updated_at: at(2) }, { activity: said(2, c), comment: c }), around)
+    let now = follow(
+      start,
+      event('comment.created', { ...start, updated_at: at(2) }, { activity: said(2, c), comment: c }),
+      around,
+    )
     expect(now.missing).toBe(false)
     expect([now.ticket.comments.map((x) => x.id), now.ticket.activity_total]).toEqual([['c2'], 2])
     const change = entry(3, 'ticket.updated', [{ field: 'description', from: '', to: 'New words' }])
-    now = follow(now.ticket, event('ticket.updated', { ...start, title: 'New', updated_at: at(3) }, { activity: change }), around)
+    now = follow(
+      now.ticket,
+      event('ticket.updated', { ...start, title: 'New', updated_at: at(3) }, { activity: change }),
+      around,
+    )
     expect(now).toMatchObject({ missing: false, ticket: { title: 'New', description: 'New words', activity_total: 3 } })
     // The comments stay: an event's card carries none.
     expect(now.ticket.comments).toHaveLength(1)
@@ -63,7 +75,9 @@ describe('an open ticket follows what it hears', () => {
       ticket: { status: 'done' },
     })
     expect(follow(start, event('ticket.moved', later), around).missing).toBe(true)
-    expect(follow(start, event('comment.created', later, { activity: said(2, comment('c2')) }), around).missing).toBe(true)
+    expect(follow(start, event('comment.created', later, { activity: said(2, comment('c2')) }), around).missing).toBe(
+      true,
+    )
     const long = entry(2, 'ticket.updated', [{ field: 'description', from: null, to: null }])
     expect(follow(start, event('ticket.updated', later, { activity: long }), around).missing).toBe(true)
   })
@@ -75,11 +89,16 @@ describe('an open ticket follows what it hears', () => {
     const twice = follow(once, e, around)
     expect(twice.missing).toBe(false)
     expect(twice.ticket.comments).toHaveLength(1)
-    expect(follow(once, event('ticket.moved', { ...start, status: 'done', updated_at: at(1) }), around).ticket).toBe(once)
+    expect(follow(once, event('ticket.moved', { ...start, status: 'done', updated_at: at(1) }), around).ticket).toBe(
+      once,
+    )
   })
 
   it('its subtasks and its parent change with their own events', () => {
-    const child = (id: string, status: string, fields = {}) => ({ ...ticket(), ...card(id, status, 1, { parent_id: 't1', ...fields }) })
+    const child = (id: string, status: string, fields = {}) => ({
+      ...ticket(),
+      ...card(id, status, 1, { parent_id: 't1', ...fields }),
+    })
     let t = follow(start, event('ticket.created', child('t3', 'todo')), around).ticket
     t = follow(t, event('ticket.created', child('t2', 'done')), around).ticket
     expect([t.children.map((c) => c.key), t.progress]).toEqual([['KAN-2', 'KAN-3'], { done: 1, total: 2 }])
@@ -97,9 +116,13 @@ describe('an open ticket follows what it hears', () => {
     const to = (parent: string) =>
       follow(
         start,
-        event('ticket.updated', { ...start, parent_id: parent, updated_at: at(2) }, {
-          activity: entry(2, 'ticket.updated', [{ field: 'parent', from: null, to: 'KAN-9' }]),
-        }),
+        event(
+          'ticket.updated',
+          { ...start, parent_id: parent, updated_at: at(2) },
+          {
+            activity: entry(2, 'ticket.updated', [{ field: 'parent', from: null, to: 'KAN-9' }]),
+          },
+        ),
         around,
       )
     expect(to('p')).toMatchObject({ missing: false, ticket: { parent: { id: 'p' } } })
@@ -142,7 +165,11 @@ describe('the conversation', () => {
       ['c:c2', false, 'c2'],
       ['r:e5', false, '2 changes. Tech Lead added the label b, assigned this to Tech Lead'],
     ])
-    expect(talk(t, ['e5']).slice(4).map((r) => r.text)).toEqual([
+    expect(
+      talk(t, ['e5'])
+        .slice(4)
+        .map((r) => r.text),
+    ).toEqual([
       '2 changes',
       'Tech Lead added 2 subtasks, KAN-2 to KAN-3',
       'Tech Lead added the label b, assigned this to Tech Lead',
@@ -152,7 +179,10 @@ describe('the conversation', () => {
 
   it('a question is said plainly, and how it ended by who ended it', () => {
     const closed = (outcome: string, text: string, author: string) => {
-      const q = comment('q', { question: ask(undefined, 'How long do both keys work? Longer is safer.'), body: '⛔ Needs you' })
+      const q = comment('q', {
+        question: ask(undefined, 'How long do both keys work? Longer is safer.'),
+        body: '⛔ Needs you',
+      })
       const a = comment('a', { parent_id: 'q', author, answer: { text, outcome: outcome as never } })
       return talk(ticket({ comments: [q, a] })).map((r) => [r.who, r.text])
     }
@@ -215,7 +245,9 @@ describe('questions', () => {
       { header: 'Three', skipped: true },
     ])
     // One choice, or words: never both.
-    expect(answersOf(items.slice(0, 1), [{ options: ['7 days'], other: 'mine' }])).toEqual([{ header: 'One', other: 'mine' }])
+    expect(answersOf(items.slice(0, 1), [{ options: ['7 days'], other: 'mine' }])).toEqual([
+      { header: 'One', other: 'mine' },
+    ])
   })
 
   it('opens and closes with the events, and says when it needs to read', () => {
@@ -225,15 +257,23 @@ describe('questions', () => {
     expect([...(asks ?? [])].map(([id]) => id)).toEqual(['q1'])
     // Its answer closes it; heard again after that, it stays closed.
     const a = comment('a1', { parent_id: 'q1', answer: { text: 'x', outcome: 'answered' } })
-    const none = applyAsk(asks ?? new Map(), event('comment.created', { ...t, open_questions: 0 }, { comment: a }), new Set())
+    const none = applyAsk(
+      asks ?? new Map(),
+      event('comment.created', { ...t, open_questions: 0 }, { comment: a }),
+      new Set(),
+    )
     expect(none?.size).toBe(0)
-    expect(applyAsk(new Map(), event('comment.created', { ...t, open_questions: 0 }, { comment: q }), new Set(['q1']))?.size).toBe(0)
+    expect(
+      applyAsk(new Map(), event('comment.created', { ...t, open_questions: 0 }, { comment: q }), new Set(['q1']))?.size,
+    ).toBe(0)
     // A ticket with more than the app knows of.
     expect(applyAsk(new Map(), event('ticket.updated', t), new Set())).toBeNull()
     // Nothing about questions: the same map, so nothing is drawn again.
     const same = new Map([['q9', openAsk('q9', 'other')]])
     expect(applyAsk(same, event('ticket.updated', { ...t, open_questions: 0 }), new Set())).toBe(same)
-    expect(applyAsk(new Map([['q1', openAsk('q1')]]), event('ticket.deleted', { ...t, deleted_at: at(3) }), new Set())?.size).toBe(0)
+    expect(
+      applyAsk(new Map([['q1', openAsk('q1')]]), event('ticket.deleted', { ...t, deleted_at: at(3) }), new Set())?.size,
+    ).toBe(0)
   })
 
   it('refusals and endings are words for a person', () => {

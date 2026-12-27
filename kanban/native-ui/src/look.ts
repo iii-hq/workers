@@ -103,10 +103,7 @@ export function ordered(rows: readonly Summary[], by: Order, scene: Scene): Summ
     return byPlace(rows, (t) => (rank.get(t.priority) ?? most) * columns + at(t))
   }
   const { waits } = scene
-  const calm = byPlace(
-    waits.size ? rows.filter((t) => !waits.has(t.id)) : rows,
-    at,
-  )
+  const calm = byPlace(waits.size ? rows.filter((t) => !waits.has(t.id)) : rows, at)
   if (!waits.size) return calm
   return [
     ...byNumber(
@@ -150,7 +147,9 @@ export interface Names {
 /** What a filter's words hold at most, so that one long name can't fill the sentence. */
 const MOST = 40
 const some = (words: string[], none: string) =>
-  words.length > 2 ? `${cut(words[0], MOST)} and ${words.length - 1} more` : listed(words.map((w) => cut(w || none, MOST)))
+  words.length > 2
+    ? `${cut(words[0], MOST)} and ${words.length - 1} more`
+    : listed(words.map((w) => cut(w || none, MOST)))
 
 export function showWords(show: string, columns: readonly Column[]): string {
   if (show === 'all') return 'every ticket'
@@ -183,7 +182,12 @@ export function otherWords(f: Filters, names: Names): { id: string; before: stri
     out.push({
       id: 'releases',
       before: none ? 'in' : 'in release',
-      text: none ? 'no release' : some(f.releases.map((id) => (id ? names.release(id) : 'none')), ''),
+      text: none
+        ? 'no release'
+        : some(
+            f.releases.map((id) => (id ? names.release(id) : 'none')),
+            '',
+          ),
     })
   }
   if (f.updated !== 'any')
@@ -267,16 +271,15 @@ export function nowParts(rows: readonly Summary[], show: string, scene: Scene, h
   }
   const place = columnOrder(scene)
   const columns = scene.columns
-    .filter(
-      (c) =>
-        (counts.get(c.id) ?? 0) > 0 && (every || isOpen(scene.stages.get(c.id)) || show === inColumn(c.id)),
-    )
+    .filter((c) => (counts.get(c.id) ?? 0) > 0 && (every || isOpen(scene.stages.get(c.id)) || show === inColumn(c.id)))
     .sort((a, b) => (place.get(a.id) ?? 0) - (place.get(b.id) ?? 0))
     .map((c): Part => {
       const stage = scene.stages.get(c.id) ?? 'doing'
       const own = stage === 'doing' && hue !== 'none'
       // The backlog is behind what is to do next.
-      const behind = stage === 'todo' && scene.columns.some((x, i) => i > scene.columns.indexOf(c) && scene.stages.get(x.id) === 'todo')
+      const behind =
+        stage === 'todo' &&
+        scene.columns.some((x, i) => i > scene.columns.indexOf(c) && scene.stages.get(x.id) === 'todo')
       return {
         id: inColumn(c.id),
         label: c.label,
@@ -301,10 +304,7 @@ export function faceHue(name: string, color: string | null | undefined): Hue {
   return FACES[sum % FACES.length]
 }
 
-export function whoParts(
-  rows: readonly Summary[],
-  person: (id: string) => { name: string; hue: Hue },
-): Part[] {
+export function whoParts(rows: readonly Summary[], person: (id: string) => { name: string; hue: Hue }): Part[] {
   const counts = new Map<string, number>()
   for (const t of rows) counts.set(t.assignee ?? '', (counts.get(t.assignee ?? '') ?? 0) + 1)
   return [...counts]
@@ -323,7 +323,13 @@ const WEEK = 7 * 24 * 60 * 60 * 1000
 /** What moved in the last seven days, and what didn't. */
 export function movedParts(rows: readonly Summary[], now: number): Part[] {
   const week = rows.filter((t) => movedAt(t) >= now - WEEK).length
-  const part = (id: string, label: string, value: number, tone: string): Part => ({ id, label, value, hue: 'none', tone })
+  const part = (id: string, label: string, value: number, tone: string): Part => ({
+    id,
+    label,
+    value,
+    hue: 'none',
+    tone,
+  })
   return [
     part('week', 'In the last 7 days', week, 'secondary'),
     part('older', 'Before that', rows.length - week, 'dim'),

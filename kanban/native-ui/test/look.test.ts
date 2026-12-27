@@ -64,14 +64,23 @@ describe('the stages of a board', () => {
       done: 'done',
     })
     // Nothing stands aside where there is one column to do.
-    expect(asideOf({ columns: [{ id: 'a', label: 'A' }, { id: 'done', label: 'Done' }], done: 'done', canceled: null })).toEqual([])
+    expect(
+      asideOf({
+        columns: [
+          { id: 'a', label: 'A' },
+          { id: 'done', label: 'Done' },
+        ],
+        done: 'done',
+        canceled: null,
+      }),
+    ).toEqual([])
     expect(stages([], 'done', null)).toEqual({})
   })
 
   it('the configuration’s own word wins, unless it is not one', () => {
-    expect(stages([{ id: 'a', stage: 'doing' }, { id: 'b', stage: 'todo' }, { id: 'c', stage: 'soon' }, { id: 'done' }])).toEqual(
-      { a: 'doing', b: 'todo', c: 'review', done: 'done' },
-    )
+    expect(
+      stages([{ id: 'a', stage: 'doing' }, { id: 'b', stage: 'todo' }, { id: 'c', stage: 'soon' }, { id: 'done' }]),
+    ).toEqual({ a: 'doing', b: 'todo', c: 'review', done: 'done' })
   })
 
   it('a block never says it in colour alone: each stage has its own shape', () => {
@@ -148,7 +157,14 @@ describe('the list’s way of looking', () => {
     expect(say({ assignees: ['user', 'fe', 'be'] })).toContain('with me and 2 more')
     // The filters that have no place of their own are said too: nothing hides tickets in silence.
     expect(
-      say({ priorities: ['high'], labels: ['api', 'ux'], labelMode: 'any', releases: ['r1'], updated: 'week', q: 'sign' }),
+      say({
+        priorities: ['high'],
+        labels: ['api', 'ux'],
+        labelMode: 'any',
+        releases: ['r1'],
+        updated: 'week',
+        q: 'sign',
+      }),
     ).toBe(
       'Show open tickets of every project, with anyone, with priority High, labelled any of api and ux, in release Phase 2, that moved in the last 7 days, saying “sign”, by what needs me.',
     )
@@ -178,7 +194,9 @@ describe('the list’s way of looking', () => {
   })
 
   it('who has how many: the busiest first, the person by “You”, nobody last', () => {
-    const with_ = [null, 'fe', 'be', 'be', 'user', null, null].map((assignee, i) => card(`x${i}`, 'todo', i, { assignee }))
+    const with_ = [null, 'fe', 'be', 'be', 'user', null, null].map((assignee, i) =>
+      card(`x${i}`, 'todo', i, { assignee }),
+    )
     const parts = whoParts(with_, (id) => ({ name: names.person(id), hue: 'teal' }))
     expect(parts.map((p) => [p.label, p.value])).toEqual([
       ['Backend Engineer', 2],
@@ -275,9 +293,9 @@ describe('a ticket as a row', () => {
       now: 'In progress',
     })
     // A subtask says whose it is before what an agent put on it.
-    expect(ticketRow(card('t2', 'todo', 1, { parent_id: 'p', pills: [{ icon: 'tag', text: 'x' }] }), context()).line).toBe(
-      'Part of KAN-9',
-    )
+    expect(
+      ticketRow(card('t2', 'todo', 1, { parent_id: 'p', pills: [{ icon: 'tag', text: 'x' }] }), context()).line,
+    ).toBe('Part of KAN-9')
   })
 
   it('one that waits is the question, with its short answers; the advice is the filled one', () => {
@@ -299,11 +317,17 @@ describe('a ticket as a row', () => {
     })
     // On its way: that button turns, the others wait.
     expect(
-      ticketRow(t, context({ asks: new Map([['t1', [ask(['7 days', '30 days'])]]]), sending: new Map([['q1', '7 days']]) })),
+      ticketRow(
+        t,
+        context({ asks: new Map([['t1', [ask(['7 days', '30 days'])]]]), sending: new Map([['q1', '7 days']]) }),
+      ),
     ).toMatchObject({ l0: true, l1: false, free: false })
     // Too many, too long, or words: the ticket asks it.
     for (const options of [['a', 'b', 'c', 'd'], ['A very long answer that fits no button', 'b'], []])
-      expect(ticketRow(t, context({ asks: new Map([['t1', [ask(options)]]]) }))).toMatchObject({ opens: true, hasA0: false })
+      expect(ticketRow(t, context({ asks: new Map([['t1', [ask(options)]]]) }))).toMatchObject({
+        opens: true,
+        hasA0: false,
+      })
     // The words of the question didn't come: it still says that it waits.
     expect(ticketRow(t, context())).toMatchObject({ kind: 1, line: WAITS, opens: true })
   })
@@ -323,12 +347,13 @@ describe('a ticket as a row', () => {
 })
 
 describe('the sentence of a ticket', () => {
-  const say = (fields: Parameters<typeof ticket>[0], still = false) => stateSentence(ticket(fields), COLUMNS, names, still)
+  const say = (fields: Parameters<typeof ticket>[0], still = false) =>
+    stateSentence(ticket(fields), COLUMNS, names, still)
 
   it('says its state, whose it is, and only where it belongs', () => {
-    expect(read(say({ status: 'in_review', assignee: 'be', priority: 'high', project_id: 'p1', release_id: 'r1' }))).toBe(
-      'In review with Backend Engineer, high priority, of Webhooks v2, in release Phase 2.',
-    )
+    expect(
+      read(say({ status: 'in_review', assignee: 'be', priority: 'high', project_id: 'p1', release_id: 'r1' })),
+    ).toBe('In review with Backend Engineer, high priority, of Webhooks v2, in release Phase 2.')
     expect(read(say({ status: 'todo', priority: '' }))).toBe('To do with nobody yet, no priority.')
     expect(read(say({ status: 'todo', assignee: 'user', project_id: 'gone' }))).toBe(
       'To do with you, medium priority, of a project that is gone.',

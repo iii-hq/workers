@@ -66,7 +66,8 @@ export function moves(now: readonly string[], next: readonly string[]): [at: num
 export function createFeeder(): (source: Source, keys: readonly string[], rowAt: (i: number) => TicketRow) => void {
   /** What each source still misses: makes at most so many rows, and says how many it made; -1 = it has them all. */
   const waiting = new Map<Source, (most: number) => number>()
-  let timer: ReturnType<typeof setTimeout> | undefined
+  /** The next step is on its way. */
+  let turning = false
 
   const turn = () => {
     let room = CHUNK
@@ -76,7 +77,8 @@ export function createFeeder(): (source: Source, keys: readonly string[], rowAt:
       else room -= made
       if (room <= 0) break
     }
-    timer = waiting.size ? setTimeout(turn, FEED_PAUSE) : undefined
+    turning = waiting.size > 0
+    if (turning) setTimeout(turn, FEED_PAUSE)
   }
 
   return (source, keys, rowAt) => {
@@ -117,6 +119,8 @@ export function createFeeder(): (source: Source, keys: readonly string[], rowAt:
     }
     if (go(ops ? FIRST : 0) < 0) return
     waiting.set(source, go)
-    timer ??= setTimeout(turn, FEED_PAUSE)
+    if (turning) return
+    turning = true
+    setTimeout(turn, FEED_PAUSE)
   }
 }

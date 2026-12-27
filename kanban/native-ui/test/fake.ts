@@ -689,7 +689,11 @@ export function sample(): FakeKanban {
     body: 'Pushed the fix; ready for review.',
     author: 'backend-engineer',
   }) as Payload
-  f.answer('kanban::comment::create', { ticket_id: review.id, body: 'Looks good, **merging**.', parent_id: said.comment.id })
+  f.answer('kanban::comment::create', {
+    ticket_id: review.id,
+    body: 'Looks good, **merging**.',
+    parent_id: said.comment.id,
+  })
   return f
 }
 

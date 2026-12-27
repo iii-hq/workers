@@ -83,7 +83,10 @@ export function settle(): void {
   const held = new Set(boardRows().map((t) => t.id))
   const lost = [...asks().values()].filter((a) => !held.has(a.ticket_id))
   if (!lost.length) return
-  if (!complete()) return needWhole('asks', true)
+  if (!complete()) {
+    needWhole('asks', true)
+    return
+  }
   const next = new Map(asks())
   for (const a of lost) next.delete(a.id)
   setAsks(next)
@@ -101,7 +104,10 @@ export function byTicket(all: Asks): Map<string, OpenAsk[]> {
 }
 
 /** Ticket id → when what waits there was asked last; a ticket whose question the app couldn't read is there too, at 0. */
-export function waitsOf(rows: readonly Summary[], asksOf: ReadonlyMap<string, readonly OpenAsk[]>): Map<string, number> {
+export function waitsOf(
+  rows: readonly Summary[],
+  asksOf: ReadonlyMap<string, readonly OpenAsk[]>,
+): Map<string, number> {
   const out = new Map<string, number>()
   for (const t of rows) {
     const newest = last(asksOf.get(t.id) ?? [])
@@ -153,4 +159,3 @@ export async function answer(ask: OpenAsk, key: string, answers: AskAnswer[] | n
     setSending(put(sending(), ask.id, null))
   }
 }
-

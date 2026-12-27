@@ -22,7 +22,12 @@ describe('the moves between two orders', () => {
   it('one that went, came, or changed place is one or two rows, not the ones between', () => {
     const now = abc(1000)
     expect(moves(now, now)).toEqual([])
-    expect(moves(now, now.filter((k) => k !== 'k500'))).toEqual([[500, true]])
+    expect(
+      moves(
+        now,
+        now.filter((k) => k !== 'k500'),
+      ),
+    ).toEqual([[500, true]])
     expect(moves(now, ['new', ...now])).toEqual([[0, false]])
     // From far down to the top, and back.
     const top = ['k900', ...now.filter((k) => k !== 'k900')]

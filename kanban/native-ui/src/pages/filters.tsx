@@ -102,7 +102,11 @@ export function FiltersPage() {
     const ids = new Set([...agents().map((a) => a.id), ...rows().flatMap((r) => (r.assignee ? [r.assignee] : []))])
     return options('assignees', [
       { value: '', label: 'Nobody yet' },
-      ...[...ids].map((id) => ({ value: id, label: nameOf(id), hue: faceHue(nameOf(id), agents().find((a) => a.id === id)?.color) })),
+      ...[...ids].map((id) => ({
+        value: id,
+        label: nameOf(id),
+        hue: faceHue(nameOf(id), agents().find((a) => a.id === id)?.color),
+      })),
     ])
   })
   const priorityOptions = createMemo(() =>

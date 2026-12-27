@@ -57,7 +57,13 @@ export function QuestionCard(props: { question: Question; desk: Desk }) {
           <Text role="small" tone="secondary" maxLines={1} weight={1}>
             {`${props.question.who} asks`}
           </Text>
-          <Timestamp at={ask().asked_at || null} style="relative" role="small" tone="muted" visible={ask().asked_at > 0} />
+          <Timestamp
+            at={ask().asked_at || null}
+            style="relative"
+            role="small"
+            tone="muted"
+            visible={ask().asked_at > 0}
+          />
         </Row>
         <For each={ask().items}>
           {(item, i) => (

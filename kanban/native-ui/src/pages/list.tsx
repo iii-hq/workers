@@ -32,12 +32,11 @@ import {
 import { addLabel, assign, moveMany, openTicket, removeMany, setPriority, tell, ticketMenu } from '../actions'
 import type { Summary } from '../api'
 import { look, opened, setLook, view } from '../choices'
-import { names, passing, personOf, rowBase, rowContext, scene, shownRows } from '../derived'
+import { names, personOf, rowBase, rowContext, scene, shownRows } from '../derived'
 import { createFeeder } from '../feed'
-import { type Filters, matches, type UpdatedWindow, withoutScope } from '../filters'
+import { type Filters, matches, type UpdatedWindow } from '../filters'
 import { plural, projectHue } from '../format'
 import {
-  coerceLook,
   inColumn,
   isShown,
   movedParts,
@@ -270,7 +269,9 @@ export function ListView() {
         icon={show() === 'waits' ? 'hand' : 'circle-check'}
         title={show() === 'open' ? 'Everything is done' : show() === 'waits' ? 'Nothing waits for you' : 'Nothing here'}
         description={
-          show() === 'all' ? undefined : `${plural(shownRows().length, 'ticket')} ${shownRows().length === 1 ? 'is' : 'are'} not in this list.`
+          show() === 'all'
+            ? undefined
+            : `${plural(shownRows().length, 'ticket')} ${shownRows().length === 1 ? 'is' : 'are'} not in this list.`
         }
         actions={
           <Button testTag="show-all" small onPress={() => setLook({ show: show() === 'waits' ? 'open' : 'all' })}>
@@ -343,7 +344,13 @@ function NarrowRow(props: RowProps) {
       onLongPress={props.onMenu}
       leading={
         <Row gap={10}>
-          <Checkbox text="" a11yLabel={r.ticketKey} checked={r.chosen} visible={r.picking} onChange={((item: TicketRow) => toggle(item.key)) as never} />
+          <Checkbox
+            text=""
+            a11yLabel={r.ticketKey}
+            checked={r.chosen}
+            visible={r.picking}
+            onChange={((item: TicketRow) => toggle(item.key)) as never}
+          />
           <Face row={r} size={32} />
         </Row>
       }
@@ -390,7 +397,12 @@ function WideRow(props: RowProps) {
       leading={
         <Row gap={12}>
           <Row width={BOX}>
-            <Checkbox text="" a11yLabel={r.ticketKey} checked={r.chosen} onChange={((item: TicketRow) => toggle(item.key)) as never} />
+            <Checkbox
+              text=""
+              a11yLabel={r.ticketKey}
+              checked={r.chosen}
+              onChange={((item: TicketRow) => toggle(item.key)) as never}
+            />
           </Row>
           <Swatch block={r.block} label={r.stage} />
           <Text role="idSmall" tone="muted" maxLines={1} width={KEY} text={r.ticketKey} />
@@ -563,7 +575,15 @@ export function ListBar() {
   const Act = (props: { tag: string; icon: string; label: string; onPress: () => void }) => (
     <Show
       when={wide()}
-      fallback={<IconButton testTag={props.tag} icon={props.icon} label={props.label} enabled={free()} onPress={props.onPress} />}
+      fallback={
+        <IconButton
+          testTag={props.tag}
+          icon={props.icon}
+          label={props.label}
+          enabled={free()}
+          onPress={props.onPress}
+        />
+      }
     >
       <Button testTag={props.tag} small icon={props.icon} enabled={free()} onPress={props.onPress}>
         {props.label}

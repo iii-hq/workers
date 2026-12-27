@@ -261,7 +261,11 @@ describe('the question on its ticket', () => {
     expect(host.findAll('question')).toHaveLength(0)
     // Its place says how it went, and the conversation has both.
     expect(host.findAll({ type: 'Text', text: 'You answered: 30 days' })).toHaveLength(1)
-    expect(talkOf(host).filter((r) => r.kind === 1).map((r) => [r.who, r.isReply])).toEqual([
+    expect(
+      talkOf(host)
+        .filter((r) => r.kind === 1)
+        .map((r) => [r.who, r.isReply]),
+    ).toEqual([
       ['Tech Lead', false],
       ['You', true],
     ])

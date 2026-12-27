@@ -13,7 +13,6 @@ import {
   descriptionOf,
   FakeKanban,
   fromMenu,
-  goTo,
   itemOf,
   keysOf,
   openCard,

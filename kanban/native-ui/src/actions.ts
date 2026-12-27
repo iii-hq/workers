@@ -105,7 +105,10 @@ export async function chooseProject(anchor: NodeRef | null): Promise<void> {
 const live = (id: string) => allRows(lanes()).find((r) => r.id === id)
 
 /** The long press on a card or a row (or a lift released without moving). `extra` goes first. */
-export async function ticketMenu(item: TicketRow, extra?: { label: string; icon: string; run: () => void }): Promise<void> {
+export async function ticketMenu(
+  item: TicketRow,
+  extra?: { label: string; icon: string; run: () => void },
+): Promise<void> {
   const m = meta()
   if (!m) return
   const items: { label: string; icon: string; run: (row: Summary) => unknown }[] = [
@@ -156,8 +159,8 @@ export function answerCard(item: TicketRow, i: number): void {
   const ask = asks().get(item.ask ?? '')
   const option = ask && quickAnswers(ask)?.[i]
   // The question went between the drawing and the touch.
-  if (!ask || !option) return toast('That question is over')
-  void answer(ask, item.ticketKey, [{ header: ask.items[0].header, choice: option.label }], option.label)
+  if (!ask || !option) toast('That question is over')
+  else void answer(ask, item.ticketKey, [{ header: ask.items[0].header, choice: option.label }], option.label)
 }
 
 // ── Many tickets ────────────────────────────────────────────────────────────
@@ -166,7 +169,11 @@ export function answerCard(item: TicketRow, i: number): void {
  * One write after the other; what fails is told once, with the first reason, and the rest goes on. Resolves with the
  * tickets that didn't take it.
  */
-async function each(rows: readonly Summary[], done: string, work: (row: Summary) => Promise<Ticket>): Promise<Summary[]> {
+async function each(
+  rows: readonly Summary[],
+  done: string,
+  work: (row: Summary) => Promise<Ticket>,
+): Promise<Summary[]> {
   if (!online()) {
     toast(OFFLINE, 'error')
     return [...rows]
@@ -182,7 +189,10 @@ async function each(rows: readonly Summary[], done: string, work: (row: Summary)
     }
   }
   if (failed.length)
-    toast(rows.length > 1 ? `${failed.length} of ${rows.length} didn't change. ${why}` : `Couldn't save ${why}`, 'error')
+    toast(
+      rows.length > 1 ? `${failed.length} of ${rows.length} didn't change. ${why}` : `Couldn't save ${why}`,
+      'error',
+    )
   else toast(done, 'success')
   return failed
 }
@@ -190,7 +200,7 @@ async function each(rows: readonly Summary[], done: string, work: (row: Summary)
 const what = (rows: readonly Summary[]) => (rows.length === 1 ? rows[0].key : plural(rows.length, 'ticket'))
 
 /** The value all of `rows` have, or null. */
-const shared = <T,>(rows: readonly Summary[], of: (t: Summary) => T): T | null =>
+const shared = <T>(rows: readonly Summary[], of: (t: Summary) => T): T | null =>
   rows.length && rows.every((r) => of(r) === of(rows[0])) ? of(rows[0]) : null
 
 /** Each of these resolves with the tickets that stay as they were (none = all of them changed), or null after Back. */
@@ -223,7 +233,10 @@ export async function addLabel(rows: readonly Summary[]): Promise<Summary[] | nu
 }
 
 export async function moveMany(rows: readonly Summary[]): Promise<Summary[] | null> {
-  const to = await chooseColumn(`Move ${what(rows)} to`, shared(rows, (t) => t.status))
+  const to = await chooseColumn(
+    `Move ${what(rows)} to`,
+    shared(rows, (t) => t.status),
+  )
   if (!to) return null
   const label = meta()?.columns.find((c) => c.id === to)?.label ?? to
   const moving = rows.filter((r) => r.status !== to)

@@ -4,7 +4,7 @@
  * the optimistic splice with its revert, one card's writes in order.
  */
 import { describe, expect, it } from 'vitest'
-import { callsOf, cards, countOf, FakeKanban, keysOf, onTop, sample, start, topCard } from './fake'
+import { callsOf, cards, countOf, FakeKanban, keysOf, onTop, type Started, sample, start, topCard } from './fake'
 
 /** Five cards in To do (KAN-1 … KAN-5), labelled so a filter can show only some, and two in Doing. */
 function board(): FakeKanban {
@@ -113,6 +113,30 @@ describe('drag and drop', () => {
     expect(callsOf(host, 'ticket::move').map((p) => p.status)).toEqual(['in_progress', 'done'])
     expect(fake.get('KAN-1')?.status).toBe('done')
     expect(keysOf(host, 'done')).toEqual(['KAN-1'])
+  })
+
+  it('two people moving one card: it ends where the worker has it, once', async () => {
+    const everywhere = (host: Started['host']) =>
+      ['backlog', 'todo', 'in_progress', 'in_review', 'done'].filter((c) => keysOf(host, c).includes('KAN-2'))
+    // Theirs lands while mine is on its way, and mine is the last one.
+    const { host, fake } = await start()
+    fake.hold('ticket::move')
+    await host.drop('lane:in_progress', 't2', 0, 'lane:todo')
+    await fake.elsewhere('ticket::move', { id: 'KAN-2', status: 'done' })
+    expect(everywhere(host)).toHaveLength(1)
+    fake.release('ticket::move')
+    await host.settle()
+    expect([everywhere(host), fake.get('KAN-2')?.status]).toEqual([['in_progress'], 'in_progress'])
+    // Mine lands first, and theirs is heard before my answer comes back.
+    const other = await start()
+    other.fake.hold('ticket::move')
+    await other.host.drop('lane:in_progress', 't2', 0, 'lane:todo')
+    const answer = other.fake.answer('kanban::ticket::move', other.fake.waiting('ticket::move')[0].payload)
+    await other.fake.elsewhere('ticket::move', { id: 'KAN-2', status: 'in_review' })
+    other.fake.release('ticket::move', answer)
+    await other.host.settle()
+    expect([everywhere(other.host), other.fake.get('KAN-2')?.status]).toEqual([['in_review'], 'in_review'])
+    expect(other.host.toasts.filter((t) => t.kind === 'error')).toEqual([])
   })
 
   it('offline, a drop changes nothing and says why', async () => {
