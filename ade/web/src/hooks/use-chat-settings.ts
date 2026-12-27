@@ -47,6 +47,9 @@ function set(settings: ChatSettings | null): void {
   for (const listener of listeners) listener()
 }
 
+/** Counts the changes the harness told of. */
+let heard = 0
+
 async function read(): Promise<void> {
   try {
     set(await getChatSettings())
@@ -67,6 +70,7 @@ function start(): void {
       off.push(
         client.on(localFnId, (payload: unknown) => {
           const settings = (payload as { settings?: unknown } | null)?.settings
+          heard++
           if (settings) set(parseChatSettings(settings))
           else void read()
         }),
@@ -161,30 +165,47 @@ function compactionGroup(
 
 /** The latest `compaction` change; an earlier one that ends after it is ignored. */
 let compactionRequest = 0
+/** Changes on their way, and the group as the harness last had it. */
+let compactionPending = 0
+let compactionHeld: Record<string, unknown> = {}
 
-/** Write one key of `compaction`, as [`setSkipPermissions`] writes its own. */
+/**
+ * Write one key of `compaction`, as [`setSkipPermissions`] writes its own. A
+ * refusal goes back to what the harness has, never to a change that was
+ * itself on its way.
+ */
 async function setCompaction(key: string, value: unknown): Promise<void> {
   const seq = ++compactionRequest
-  const was = compactionGroup(state.settings)[key]
+  const before = heard
+  if (compactionPending++ === 0) {
+    compactionHeld = compactionGroup(state.settings)
+  }
+  // What cannot be read leaves what is shown.
+  const settle = () =>
+    getChatSettings().then(
+      (settings) => {
+        if (seq === compactionRequest) set(settings)
+      },
+      () => {},
+    )
   if (state.settings) set(withCompaction(state.settings, { [key]: value }))
   try {
     const answer = await setChatSettings({ compaction: { [key]: value } })
-    if (seq === compactionRequest) set(answer)
+    compactionHeld = compactionGroup(answer)
+    if (seq !== compactionRequest) return
+    // This answer or what was told meanwhile: only the harness knows which is newer.
+    if (heard === before) set(answer)
+    else await settle()
   } catch (err) {
     if (seq === compactionRequest) {
-      if (state.settings && was !== undefined) {
-        set(withCompaction(state.settings, { [key]: was }))
+      if (state.settings) {
+        set({ ...state.settings, compaction: compactionHeld })
       }
-      void getChatSettings().then(
-        (settings) => {
-          if (seq === compactionRequest) set(settings)
-        },
-        () => {
-          // keep the rolled-back value
-        },
-      )
+      void settle()
     }
     throw err
+  } finally {
+    compactionPending--
   }
 }
 
@@ -319,5 +340,6 @@ export function resetChatSettingsForTests(): void {
   stop()
   skipRequest = 0
   compactionRequest = 0
+  compactionPending = 0
   set(null)
 }

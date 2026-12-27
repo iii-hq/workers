@@ -127,6 +127,8 @@ export type StreamEvent =
     }
 
 export interface ChatStreamOptions {
+  /** The harness took the message; also after `signal` aborted. */
+  onSent?: () => void
   /** The send was refused after `signal` aborted, when the stream is over. */
   onSendFailed?: (error: Error) => void
   /** Compact the chat first, then run the message. */
