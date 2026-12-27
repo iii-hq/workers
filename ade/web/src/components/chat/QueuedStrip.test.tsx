@@ -63,3 +63,23 @@ it('says nothing of a pause when nothing is held', async () => {
   expect(host.textContent).not.toContain('aused')
   expect(host.textContent).not.toContain('Resume')
 })
+
+it('a message open in the message box can only be given up', async () => {
+  const onCancelEdit = vi.fn()
+  await show({
+    rows: [
+      { id: 'a', text: 'waits', editing: true },
+      { id: 'b', text: 'waits, too' },
+    ],
+    onCancelEdit,
+  })
+  const [open, other] = [...host.querySelectorAll('li')]
+  expect(open.querySelector('[aria-label="Edit"]')).toBeNull()
+  expect(open.querySelector('[aria-label="Remove from queue"]')).toBeNull()
+  expect(other.querySelector('[aria-label="Edit"]')).not.toBeNull()
+  const cancel = [...open.querySelectorAll('button')].find(
+    (item) => item.textContent === 'Cancel',
+  )
+  await act(async () => cancel?.click())
+  expect(onCancelEdit).toHaveBeenCalledOnce()
+})

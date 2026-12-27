@@ -8,6 +8,7 @@ import {
   $isElementNode,
   $isNodeSelection,
   $isRangeSelection,
+  CLEAR_HISTORY_COMMAND,
   COMMAND_PRIORITY_CRITICAL,
   COPY_COMMAND,
   CUT_COMMAND,
@@ -133,6 +134,8 @@ import {
 import { effortOptionsFor, ModelPicker } from './ModelPicker'
 import { CYCLE_EFFORT_BINDING } from './PinnedModelMenu'
 import {
+  type ComposerDraft,
+  draftToReturn,
   type HistoryTarget,
   nextHistoryTarget,
   queuedTargetFor,
@@ -457,6 +460,11 @@ interface ComposerProps {
   onTextChange?: (text: string) => void
   /** Initial attachment chips (applied once on mount). */
   initialAttachments?: Attachment[]
+  /** The draft as the host keeps it now: what comes back into the editor when
+   *  an edited queued message has left it. */
+  storedDraft?: () => ComposerDraft
+  /** Bumped to give up the edit of a queued message (the strip's Cancel). */
+  cancelEditRequest?: number
   /**
    * The live chip list, fired whenever it changes by a user gesture or a
    * submit — never while a queued message is being browsed (those chips are
@@ -669,6 +677,8 @@ export function Composer({
   initialText,
   onTextChange,
   initialAttachments,
+  storedDraft,
+  cancelEditRequest,
   onAttachmentsChange,
   syncedAttachments,
   composerActions,
@@ -780,14 +790,39 @@ export function Composer({
     [onBrowseChange],
   )
 
-  // The browsed message already went to the agent: the copy here would only
-  // be sent a second time, so the editor goes back to a blank draft.
-  const dropBrowsed = useCallback(() => {
-    textRef.current = ''
-    setHasText(false)
-    setAttachments([])
+  // The draft that was in the editor when a queued message was opened. The
+  // host keeps it too: nothing is reported while a queued message is here.
+  const asideRef = useRef<ComposerDraft | null>(null)
+  const storedDraftRef = useRef(storedDraft)
+  storedDraftRef.current = storedDraft
+  // A queued message has left the editor: back to the draft, which is not
+  // reported as emptied, or a blank one.
+  const returnToDraft = useCallback(() => {
+    const { text, attachments: files } = draftToReturn(
+      asideRef.current,
+      storedDraftRef.current?.(),
+    )
+    asideRef.current = null
     setBrowse(null)
-    setClearToken((t) => t + 1)
+    textRef.current = text
+    setHasText(text.trim().length > 0)
+    setAttachments(files.map(withoutOffset))
+    if (!text && files.length === 0) {
+      setClearToken((t) => t + 1)
+      return
+    }
+    lexicalEditorRef.current?.update(() => {
+      $getRoot().clear()
+      if (text && files.some((a) => a.offset !== undefined)) {
+        $fillPromptWithChips(text, files)
+      } else {
+        $fillComposerMarkdown(text)
+        if (files.length > 0) $insertAttachmentNodes(files, 'start')
+      }
+      $getRoot().getLastChild()?.selectEnd()
+    })
+    // An undo must not bring the queued message into the draft.
+    lexicalEditorRef.current?.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined)
   }, [setAttachments, setBrowse])
 
   // Unmounting mid-edit (another chat, a remount): a reserved message lives
@@ -820,9 +855,9 @@ export function Composer({
         },
         true,
       )
-      dropBrowsed()
+      returnToDraft()
     }
-  }, [queuedForEdit, browseId, dropBrowsed])
+  }, [queuedForEdit, browseId, returnToDraft])
 
   // Apply the pure ↑/↓ decision (see queue-history): load the chosen message
   // (returning its text for LexicalShell to insert) or return null to let the
@@ -834,6 +869,27 @@ export function Composer({
       // chips), so leaving one means it is unchanged: it goes back to the
       // queue.
       if (browseId !== null && browseId !== target) onReleaseQueued?.(browseId)
+      if (target === null) {
+        // The shell loads what this returns; the draft's files go in after it.
+        const draft = draftToReturn(
+          asideRef.current,
+          storedDraftRef.current?.(),
+        )
+        if (draft.text || draft.attachments.length > 0) {
+          queueMicrotask(returnToDraft)
+          return draft.text
+        }
+        asideRef.current = null
+      } else if (browseId === null) {
+        asideRef.current = {
+          text: textRef.current,
+          attachments: chipsPlacedIn(
+            lexicalEditorRef.current,
+            attachmentsRef.current,
+            textRef.current.trim(),
+          ),
+        }
+      }
       setBrowse(target)
       const browseToken = browseTokenRef.current
       setAttachments(next.attachments)
@@ -852,7 +908,9 @@ export function Composer({
       if (target !== null && onReserveQueued) {
         void onReserveQueued(target).then((reserved) => {
           if (reserved || browseTokenRef.current !== browseToken) return
-          dropBrowsed()
+          // It already went to the agent: the copy here would only be sent a
+          // second time.
+          returnToDraft()
         })
       }
       return next.text
@@ -863,7 +921,7 @@ export function Composer({
       setAttachments,
       onReserveQueued,
       onReleaseQueued,
-      dropBrowsed,
+      returnToDraft,
     ],
   )
 
@@ -882,9 +940,8 @@ export function Composer({
     [queuedForEdit, browseId, loadHistoryTarget],
   )
 
-  // The queued strip's Edit: the same load as ↑, straight to that message,
-  // and only from an editor holding nothing of the person's own. A draft in
-  // progress keeps the focus and stays as it is.
+  // The queued strip's Edit: the same load as ↑, straight to that message. A
+  // draft in progress is set aside until the message has left the editor.
   const lastEditRequestRef = useRef(editQueuedRequest?.nonce)
   useEffect(() => {
     if (!editQueuedRequest) return
@@ -901,9 +958,23 @@ export function Composer({
     )
     if (result.kind === 'load') {
       loadEditorText(editor, loadHistoryTarget(result.target))
+      // Nor an undo the draft into the queued message.
+      editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined)
     }
     editor.focus()
   }, [editQueuedRequest, queuedForEdit, browseId, loadHistoryTarget])
+
+  // The strip's Cancel: the message goes back as it was.
+  const lastCancelRef = useRef(cancelEditRequest)
+  useEffect(() => {
+    if (lastCancelRef.current === cancelEditRequest) return
+    lastCancelRef.current = cancelEditRequest
+    const id = browseIdRef.current
+    if (id === null) return
+    onReleaseQueued?.(id)
+    returnToDraft()
+    lexicalEditorRef.current?.focus()
+  }, [cancelEditRequest, onReleaseQueued, returnToDraft])
 
   // Every gesture-driven change goes through here so the host hears about it
   // exactly once, with its reason. Browsed queue chips are not the draft, so
@@ -948,7 +1019,8 @@ export function Composer({
       // is a no-op.
       if (browseId !== null) {
         onEditQueued?.(browseId, empty ? null : { text, attachments: placed })
-        setBrowse(null)
+        returnToDraft()
+        return
       } else {
         if (empty) return
         // Where the words are now: the sent bubble forms out of this spot
@@ -980,9 +1052,8 @@ export function Composer({
       // editor-clear update below is tag-filtered by the change plugin.
       onTextChange?.('')
       // Same for the chips — and say WHY they went, so the draft store does not
-      // mistake a send for the user throwing them away. `setBrowse(null)` above
-      // means this always reports (the browse gate below is open).
-      updateAttachments([], { reason: browseId !== null ? 'edit' : 'submit' })
+      // mistake a send for the user throwing them away.
+      updateAttachments([], { reason: 'submit' })
       setClearToken((t) => t + 1)
     },
     [
@@ -992,7 +1063,7 @@ export function Composer({
       onSubmit,
       browseId,
       onEditQueued,
-      setBrowse,
+      returnToDraft,
       onTextChange,
       updateAttachments,
     ],

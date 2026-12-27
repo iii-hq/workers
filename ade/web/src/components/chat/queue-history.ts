@@ -41,10 +41,11 @@ function isPristine(
 }
 
 /**
- * Jump straight to one queued message (the strip's Edit), under the same
- * rule as the arrows: only from a pristine editor, so a draft in progress
- * is never clobbered. `noop` when it would be, or the message is not
- * browsable (gone, or already the one in the editor).
+ * Jump straight to one queued message (the strip's Edit). A draft is no
+ * obstacle: the composer sets it aside and brings it back afterwards
+ * (`draftToReturn`). `noop` when another queued message is being changed,
+ * which would be lost, or this one is not browsable (gone, or already the
+ * one in the editor).
  */
 export function queuedTargetFor(
   list: QueuedForEdit[],
@@ -54,7 +55,10 @@ export function queuedTargetFor(
   currentAttachments: readonly Attachment[] = [],
 ): HistoryNavResult {
   if (browseId === targetId) return { kind: 'noop' }
-  if (!isPristine(list, browseId, current, currentAttachments)) {
+  if (
+    browseId !== null &&
+    !isPristine(list, browseId, current, currentAttachments)
+  ) {
     return { kind: 'noop' }
   }
   const target = list.find((m) => m.id === targetId)
@@ -104,4 +108,34 @@ export function nextHistoryTarget(
   const newer = idx >= 0 && idx < list.length - 1 ? list[idx + 1] : null
   if (newer) return load(newer)
   return load({ id: null, text: '', attachments: [] })
+}
+
+/** The person's own draft: its text and files. */
+export interface ComposerDraft {
+  text: string
+  attachments: Attachment[]
+}
+
+/**
+ * The draft to put back once a queued message has left the editor. `stored` is
+ * what the chat keeps of it: a file may have got its id there meanwhile, or
+ * words that could not be sent have joined it. `aside` is how it stood in the
+ * editor, which knows where each file sits in the text.
+ */
+export function draftToReturn(
+  aside: ComposerDraft | null,
+  stored: ComposerDraft | undefined,
+): ComposerDraft {
+  if (!stored) return aside ?? { text: '', attachments: [] }
+  if (aside?.text.trim() !== stored.text.trim()) return stored
+  const places = new Map(aside.attachments.map((a) => [a.id, a.offset]))
+  // Places count from the first word, the text keeps the blanks before it.
+  const lead = stored.text.length - stored.text.trimStart().length
+  return {
+    text: stored.text,
+    attachments: stored.attachments.map((a) => {
+      const place = places.get(a.id)
+      return place === undefined ? a : { ...a, offset: place + lead }
+    }),
+  }
 }

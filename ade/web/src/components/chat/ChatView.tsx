@@ -1792,7 +1792,9 @@ export function ChatView({
   const [queueOrder, setQueueOrder] = useState<readonly string[]>([])
   const visibleQueued = useMemo(() => {
     const rows = queuedStrip.filter(
-      (row) => !heldQueued.has(row.id) && !removingQueued.has(row.id),
+      (row) =>
+        row.id === browsedQueuedId ||
+        (!heldQueued.has(row.id) && !removingQueued.has(row.id)),
     )
     if (queueOrder.length === 0) return rows
     const rank = new Map(queueOrder.map((id, index) => [id, index]))
@@ -1804,7 +1806,7 @@ export function ChatView({
           (rank.get(b.row.id) ?? queueOrder.length + b.index),
       )
       .map(({ row }) => row)
-  }, [queuedStrip, heldQueued, removingQueued, queueOrder])
+  }, [queuedStrip, browsedQueuedId, heldQueued, removingQueued, queueOrder])
   const visibleQueuedRef = useRef(visibleQueued)
   visibleQueuedRef.current = visibleQueued
   // The strip's drag and send next: shown in the new order at once, then
@@ -1819,9 +1821,18 @@ export function ChatView({
       const at = beforeId === null ? without.length : without.indexOf(beforeId)
       if (at < 0) return
       setQueueOrder([...without.slice(0, at), id, ...without.slice(at)])
+      // A row open in the message box may have left the harness's queue: the
+      // next one that is still in it marks the place.
+      const anchor = without
+        .slice(at)
+        .find(
+          (rowId) =>
+            !heldQueued.has(rowId) ||
+            serverQueued.some((row) => row.id === rowId),
+        )
       let moved = false
       try {
-        moved = await moveQueued(conversationId, id, beforeId)
+        moved = await moveQueued(conversationId, id, anchor ?? null)
       } catch {
         moved = false
       }
@@ -1836,8 +1847,15 @@ export function ChatView({
         )
       }
     },
-    [backend.moveQueued, conversation.id, onAppendMessage],
+    [
+      backend.moveQueued,
+      conversation.id,
+      onAppendMessage,
+      heldQueued,
+      serverQueued,
+    ],
   )
+  const [cancelEditRequest, setCancelEditRequest] = useState(0)
   const [sendingNow, setSendingNow] = useState<ReadonlySet<string>>(
     () => new Set(),
   )
@@ -2881,6 +2899,17 @@ export function ChatView({
   const composerInitialAttachments = conversationsCtx
     ? conversationsCtx.getDraftAttachments(conversation.id)
     : conversation.draftAttachments
+  const storedDraft = useMemo(
+    () =>
+      conversationsCtx
+        ? () => ({
+            text: conversationsCtx.getDraftText(conversation.id) ?? '',
+            attachments:
+              conversationsCtx.getDraftAttachments(conversation.id) ?? [],
+          })
+        : undefined,
+    [conversationsCtx, conversation.id],
+  )
   const handleComposerAttachmentsChange = useCallback(
     (attachments: Attachment[], change: DraftAttachmentChange) => {
       conversationsCtx?.setDraftAttachments(
@@ -5715,7 +5744,14 @@ export function ChatView({
  removed. No edit hint while draining: the rows are being delivered,
  so inviting an edit would be a race the user loses. */
                 <QueuedStrip
-                  rows={visibleQueued}
+                  rows={visibleQueued.map((row) =>
+                    row.id === browsedQueuedId
+                      ? { ...row, editing: true }
+                      : row,
+                  )}
+                  onCancelEdit={() =>
+                    setCancelEditRequest((count) => count + 1)
+                  }
                   draining={drainingQueue}
                   // As in T3 there is one Resume, the message box's: it goes on
                   // and then sends these. That one is Stop while a turn runs.
@@ -5867,6 +5903,8 @@ export function ChatView({
                 }
                 onBrowseChange={setBrowsedQueuedId}
                 editQueuedRequest={editQueuedRequest}
+                cancelEditRequest={cancelEditRequest}
+                storedDraft={storedDraft}
                 isStreaming={streamingIndicator}
                 queueWhileStreaming={!!backend.queueMessage}
                 followUp={

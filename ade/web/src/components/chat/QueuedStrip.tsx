@@ -21,6 +21,8 @@ export interface QueuedStripRow {
   held?: boolean
   /** The agent did not say whether it took it. */
   unconfirmed?: boolean
+  /** It is open in the message box. */
+  editing?: boolean
 }
 
 export interface QueuedStripProps {
@@ -37,6 +39,8 @@ export interface QueuedStripProps {
   canSendNow?: (id: string) => boolean
   onSendNow?: (id: string) => void
   onEdit: (id: string) => void
+  /** Give up the edit of the row that is `editing`. */
+  onCancelEdit?: () => void
   onRemove: (id: string) => void
   /** Put `id` just before `beforeId`, or last with `null`. */
   onMove: (id: string, beforeId: string | null) => void
@@ -64,6 +68,7 @@ export function QueuedStrip({
   canSendNow,
   onSendNow,
   onEdit,
+  onCancelEdit,
   onRemove,
   onMove,
   hint,
@@ -158,7 +163,7 @@ export function QueuedStrip({
           <ul className="flex flex-col gap-0.5 border-t border-edge py-1">
             {rows.map((row, index) => {
               const delivering = draining && !row.held
-              const movable = !delivering && canMove(row.id)
+              const movable = !delivering && !row.editing && canMove(row.id)
               const first = index === 0
               const last = index === rows.length - 1
               return (
@@ -207,7 +212,16 @@ export function QueuedStrip({
                       The agent may have it
                     </span>
                   ) : null}
-                  {delivering ? (
+                  {row.editing ? (
+                    <>
+                      <span className="shrink-0 text-ink-faint text-xs">
+                        Editing in the message box
+                      </span>
+                      <Button variant="ghost" size="sm" onClick={onCancelEdit}>
+                        Cancel
+                      </Button>
+                    </>
+                  ) : delivering ? (
                     <span className="shrink-0 pr-1.5 text-xs text-ink-faint">
                       Delivering
                     </span>

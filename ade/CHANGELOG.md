@@ -27,6 +27,10 @@
 - **Queued messages wait for you after a restart or a Stop.** They stay in the queue, in their
   order, marked Paused, and go out with Resume or your next message. With a harness that cannot
   hold them, a restart sends them and a Stop puts them back into the composer, as before.
+- **Edit a queued message while you are writing another.** Its Edit works with words or files in the
+  message box: they are set aside, and come back whole once you save the message, press Cancel on
+  its row, or it has already gone. The row stays in the list meanwhile. ↑ still opens the newest one
+  from an empty box only.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
