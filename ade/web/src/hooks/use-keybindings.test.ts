@@ -299,6 +299,19 @@ describe('createKeyDispatcher', () => {
       expect(seen).toEqual(['line', 'stop'])
     })
 
+    it('leaves a key to the input method, however the browser marks it', () => {
+      const seen: string[] = []
+      const dispatcher = createKeyDispatcher(
+        () => ({ 'workspace.create': () => seen.push('create') }),
+        'mac',
+      )
+      dispatcher.onKeyDown(key('t', { ctrlKey: true, isComposing: true }))
+      dispatcher.onKeyDown(key('t', { ctrlKey: true, keyCode: 229 }))
+      expect(seen).toEqual([])
+      dispatcher.onKeyDown(key('t', { ctrlKey: true }))
+      expect(seen).toEqual(['create'])
+    })
+
     it('leaves a key a component already answered alone', () => {
       const seen: string[] = []
       const dispatcher = createKeyDispatcher(

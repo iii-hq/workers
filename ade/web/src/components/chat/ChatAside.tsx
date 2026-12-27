@@ -78,6 +78,7 @@ import {
   sideChatsMadeHere,
   withSideChatQuote,
 } from '@/lib/chat-aside'
+import { claimEscape } from '@/lib/claim-escape'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { composerForSession, insertIntoComposer } from '@/lib/composer-insert'
 import {
@@ -1731,7 +1732,8 @@ export interface SelectedQuote {
  * Floats Copy and "Ask in side chat" over text selected in the transcript.
  * `read` says what is selected (see `selectionQuote`); the toolbar shows
  * once the pointer lets go, follows the selection while it scrolls, and
- * hides on Escape, a press elsewhere, or the selection leaving the box.
+ * hides on Escape, a press elsewhere, or the selection leaving the box. That
+ * Escape does nothing else: the next one stops the agent.
  */
 export function SelectionToolbar({
   read,
@@ -1745,6 +1747,20 @@ export function SelectionToolbar({
   const readRef = useRef(read)
   readRef.current = read
   const toolbarRef = useRef<HTMLDivElement>(null)
+  // What Escape hid the bar over. The text stays selected, and a reply that
+  // streams scrolls all the time: without this the bar would be back at once
+  // and take the next Escape, too.
+  const dismissedRef = useRef<SideChatQuote | null>(null)
+  useEffect(() => {
+    if (!shown) return
+    const key = (event: KeyboardEvent) => {
+      if (!claimEscape(event)) return
+      dismissedRef.current = shown.quote
+      setShown(null)
+    }
+    document.addEventListener('keydown', key)
+    return () => document.removeEventListener('keydown', key)
+  }, [shown])
   useEffect(() => {
     let pressed = false
     let pressedInTranscript = false
@@ -1754,8 +1770,15 @@ export function SelectionToolbar({
       frame = requestAnimationFrame(() => {
         if (pressed) return
         const picked = readRef.current()
+        const dismissed = dismissedRef.current
+        const again =
+          picked !== null &&
+          picked.quote.messageId === dismissed?.messageId &&
+          picked.quote.text === dismissed.text
+        if (!again) dismissedRef.current = null
         const visible =
           picked &&
+          !again &&
           picked.rect.bottom > picked.bounds.top &&
           picked.rect.top < picked.bounds.bottom
         setShown((current) => {
@@ -1779,17 +1802,15 @@ export function SelectionToolbar({
     const up = () => {
       if (!pressed) return
       pressed = false
-      if (pressedInTranscript) update()
-    }
-    const key = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setShown(null)
+      if (!pressedInTranscript) return
+      dismissedRef.current = null
+      update()
     }
     document.addEventListener('selectionchange', update)
     document.addEventListener('pointerdown', down, true)
     document.addEventListener('pointerup', up, true)
     document.addEventListener('pointercancel', up, true)
     document.addEventListener('dragend', up, true)
-    document.addEventListener('keydown', key)
     window.addEventListener('scroll', update, true)
     window.addEventListener('resize', update)
     return () => {
@@ -1799,7 +1820,6 @@ export function SelectionToolbar({
       document.removeEventListener('pointerup', up, true)
       document.removeEventListener('pointercancel', up, true)
       document.removeEventListener('dragend', up, true)
-      document.removeEventListener('keydown', key)
       window.removeEventListener('scroll', update, true)
       window.removeEventListener('resize', update)
     }
@@ -1824,7 +1844,10 @@ export function SelectionToolbar({
       className="fixed z-50 flex items-center gap-0.5 rounded-md bg-panel-raised p-0.5 shadow-floating"
       style={{
         left: center,
-        top: below ? rect.bottom + 8 : rect.top - 8,
+        // A selection longer than the window ends below it.
+        top: below
+          ? Math.min(rect.bottom + 8, window.innerHeight - 48)
+          : rect.top - 8,
         translate: below ? '-50% 0' : '-50% -100%',
       }}
       // Keep the selection: a press on a button would collapse it.
