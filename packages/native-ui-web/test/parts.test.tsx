@@ -188,6 +188,17 @@ describe('Timeline', () => {
     expect(new Set(tops).size).toBe(1)
   })
 
+  it('draws marks with no id, and says the track alone of them', async () => {
+    await open(
+      `[{ id: 'w', label: 'Backups', hue: 'blue', marks: [{ at: day(-3) }, { at: day(-1), state: 'failed' }, { id: 'next', at: day(4) }] }]`,
+      'onSelect={(...it) => told(...it)}',
+    )
+    expect(all('t', '.nui-tl-mark').map((e) => e.dataset.look)).toEqual(['solid', 'solid', 'hollow'])
+    // The lane, then its marks: the one with an id is the only one that is a button of its own.
+    expect(all('t', '.nui-tl-lane button')).toHaveLength(2)
+    expect(r.byTag('t').textContent).toContain('failed')
+  })
+
   it('puts two that run at once on two lines', async () => {
     await open(
       `[{ id: 'w', label: 'W', spans: [{ id: 'a', from: day(-10), to: day(10) }, { id: 'b', from: day(-5), to: day(12) }] }]`,

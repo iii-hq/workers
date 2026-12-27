@@ -418,12 +418,15 @@ interface Hit {
 }
 /** What a finger can take in a lane, where it was drawn: a block before its span, a span before a mark. */
 interface Target {
-  it: Hit
+  /** null: a mark with no id, of which select says the track alone. */
+  it: Hit | null
   rank: number
   box: [x: number, y: number, w: number, h: number]
   /** What the readout says of it. */
   text: string
 }
+
+const sameHit = (a: Hit | null, b: Hit | null) => a?.id === b?.id && a?.item === b?.item
 
 function Lane({
   track: t,
@@ -556,7 +559,7 @@ function Lane({
           ) : null}
           {focus && focus !== 'lane'
             ? targets
-                .filter((g) => g.it.id === focus.id && g.it.item === focus.item)
+                .filter((g) => sameHit(g.it, focus))
                 .slice(0, 1)
                 .map(({ box }) => (
                   <span
@@ -570,12 +573,12 @@ function Lane({
       </div>
       <Said text={spoken} selected={selected} onPick={onPick ? () => onPick(null) : undefined} />
       {targets
-        .filter((g, i) => targets.findIndex((o) => o.it.id === g.it.id && o.it.item === g.it.item) === i)
-        .map((g) => (
+        .filter((g, i) => !g.it || targets.findIndex((o) => sameHit(o.it, g.it)) === i)
+        .map((g, i) => (
           <Said
-            key={`${g.it.id} ${g.it.item ?? ''}`}
+            key={g.it ? `${g.it.id} ${g.it.item ?? ''}` : `at ${i}`}
             text={g.text}
-            onPick={onPick && g.it.id ? () => onPick(g.it) : undefined}
+            onPick={onPick && g.it ? () => onPick(g.it) : undefined}
           />
         ))}
       <Readout held={held} width={column + f.w} />
@@ -714,7 +717,7 @@ function drawMarks(t: Track, lane: PlacedLane, f: Frame, color: string, targets:
         const text = say(t.label, when, m.state && m.state !== 'ok' && m.state)
         if (m.id !== undefined || !t.spans)
           targets.push({
-            it: m.id === undefined ? (null as unknown as Hit) : { id: m.id },
+            it: m.id === undefined ? null : { id: m.id },
             ...{ rank: 2, box: [at[0], middle - tall / 2, at[1], tall], text },
           })
         return (
