@@ -1,9 +1,11 @@
 //! Whether a process runs in Chromium's sandbox, asked of the system and not of
 //! Chromium: a setting, a version or an argument only says what was wanted.
 
+/// Whether this system can be asked. Where it can't, a sandboxed page is
+/// refused before any Chromium starts: arguments alone are no proof.
+pub(super) const CAN_TELL: bool = cfg!(target_os = "linux");
+
 /// Whether `process`, one of the browser that leads `group`, is closed in now.
-/// Linux only; elsewhere Chromium has no way to go without but an argument,
-/// which is looked at beside this.
 #[cfg(target_os = "linux")]
 pub(super) fn holds(process: u64, group: Option<u32>) -> bool {
     let read = |of: &str| std::fs::read_to_string(format!("/proc/{of}/status"));
@@ -19,7 +21,7 @@ pub(super) fn holds(process: u64, group: Option<u32>) -> bool {
 
 #[cfg(not(target_os = "linux"))]
 pub(super) fn holds(_process: u64, _group: Option<u32>) -> bool {
-    true
+    false
 }
 
 /// `pid (name) state parent group ...`: the name may hold anything.

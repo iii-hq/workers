@@ -700,18 +700,18 @@ a page that breaks Chromium and the worker's own access.
   is known, then up to three Chromes or Chromiums of the machine's own, on `PATH`
   and in the usual places. The settings' `executable` and `$CHROME` are the tabs'
   and draw none.
-- On Linux the worker asks the system about Chromium's renderer processes: each
-  has a process namespace of its own, a filter of its own on its system calls,
-  and can gain no rights. It asks when Chromium has started, and again about the
-  page's own process before anybody gets the picture. Elsewhere it goes by the
-  arguments Chromium runs with. macOS and Windows weren't tried.
+- The worker asks the system about Chromium's renderer processes: each has a
+  process namespace of its own, a filter of its own on its system calls, and can
+  gain no rights. It asks when Chromium has started, and again about the page's
+  own process before anybody gets the picture.
+- That works on Linux only so far. On macOS and Windows such a page isn't drawn,
+  and the answer is `no_sandbox`.
 - When none that was found has a sandbox, nothing is drawn, and the answer is
   `no_sandbox`. On Ubuntu 23.10 and later that is so with only the downloaded
   one: install Chrome or Chromium from the distribution, or allow unprivileged
   user namespaces (in a container, `CLONE_NEWUSER` in its seccomp profile).
 - Chromium sees nothing of the worker's environment but `PATH`, where temporary
-  files, fonts and, on Windows, the system's folders are, the language and the
-  time zone.
+  files and fonts are, the language and the time zone.
 
 **No way out.** Pages are drawn in a Chromium of their own, not the tabs',
 that has no network: its proxy leads nowhere, it looks no name up, and WebRTC
@@ -769,7 +769,7 @@ Chromium to start (again where it has to start without its sandbox, or where a
 | `timeout:` | the page wasn't drawn in time |
 | `too_much_memory:` | the page took over 2 GiB, or nearly all that was free |
 | `no_memory:` | less than 768 MiB are free |
-| `no_sandbox:` | `sandboxed` or `app` was asked for, and no Chromium on the machine runs in a sandbox |
+| `no_sandbox:` | `sandboxed` or `app` was asked for, and no Chromium on the machine runs in a sandbox, or the system isn't Linux, where the worker can check it |
 | `crashed:` | Chromium, or the page's process, went |
 | `left:` | the page went to another one (`blob:`, `about:`), which isn't drawn in its place |
 | `measure_failed:` | `measure` threw, and what |

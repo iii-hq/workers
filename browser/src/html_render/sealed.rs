@@ -404,6 +404,13 @@ impl Sealed {
         kind: Kind,
         turn: &Turn,
     ) -> Result<Self, String> {
+        if kind == Kind::Sandboxed && !sandbox::CAN_TELL {
+            return Err(
+                "no_sandbox: this page is only drawn where the worker can see that Chromium \
+                 runs in its sandbox, and so far it can on Linux only"
+                    .to_owned(),
+            );
+        }
         let found = kind.executables(config)?;
         match kind {
             Kind::Any => Self::launch_any(&found[0], turn).await,
@@ -497,7 +504,7 @@ impl Sealed {
     }
 
     /// By the arguments it runs with, which a script in front of it may have
-    /// added to. The only word there is where [`sandbox::holds`] can't look.
+    /// added to. It comes on top of the system's word, never in its place.
     async fn says_sandboxed(&self) -> Result<bool, CdpError> {
         let info = self.call("SystemInfo.getInfo", json!({})).await?;
         let weak = [
@@ -913,6 +920,18 @@ mod tests {
         assert!(!ended_for_its_sandbox(
             "error while loading shared libraries: libnss3.so"
         ));
+    }
+
+    /// Prevents: a stranger's page drawn on the word of Chromium's arguments,
+    /// where the system can't be asked.
+    #[cfg(not(target_os = "linux"))]
+    #[tokio::test]
+    async fn no_strangers_page_is_drawn_where_the_system_cant_be_asked() {
+        let turns = Arc::new(tokio::sync::Semaphore::new(1));
+        let turn: Turn = Arc::new(turns.acquire_owned().await.unwrap());
+        let launched = Sealed::launch(&WorkerConfig::default(), Kind::Sandboxed, &turn).await;
+        let error = launched.err().expect("nobody can tell");
+        assert!(error.starts_with("no_sandbox:"), "{error}");
     }
 
     /// Chromiums that are scripts: each says that it ran, then does as told.
