@@ -776,6 +776,7 @@ dependencies = [
  "clap",
  "iii-config-client",
  "iii-console-ui",
+ "iii-helpers",
  "iii-native-ui",
  "iii-sdk",
  "iii-worker-paths",

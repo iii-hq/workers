@@ -54,6 +54,11 @@ pub struct Question {
     pub about: Option<crate::questions::AskAbout>,
     /// Unix epoch milliseconds, as stored by the harness.
     pub asked_at: i64,
+    /// On a team board, whose machine the asking agent runs on (the `user` of
+    /// that machine's `remote` setting): only its harness can take the answer.
+    /// Absent when the agent runs next to the board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_on: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -332,6 +337,17 @@ pub fn config_snapshot(cell: &ConfigCell) -> KanbanConfig {
     cell.read().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
+/// The local board file, refused while a team board is configured: a path
+/// that forgot to go to the server fails instead of splitting the board.
+fn local(config: &KanbanConfig) -> Result<PathBuf, String> {
+    match &config.remote {
+        None => Ok(config.board_file()),
+        Some(_) => {
+            Err("this kanban works on a team board; its local board file is not used".into())
+        }
+    }
+}
+
 pub struct BoardStore {
     config: ConfigCell,
     write_lock: tokio::sync::Mutex<()>,
@@ -350,7 +366,7 @@ impl BoardStore {
     }
 
     pub async fn read(&self) -> Result<Board, String> {
-        read_board(&self.config().board_file()).await
+        read_board(&local(&self.config())?).await
     }
 
     /// Read → mutate → write, serialized. The file is rewritten only when the
@@ -361,7 +377,7 @@ impl BoardStore {
     ) -> Result<T, String> {
         let _serialized = self.write_lock.lock().await;
         let config = self.config();
-        let file = config.board_file();
+        let file = local(&config)?;
         let (mut board, stored) = read_stored(&file).await?;
         let result = mutate(&mut board, &config)?;
         if stored < BOARD_VERSION {

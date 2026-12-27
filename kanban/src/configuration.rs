@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::config::{self, CONFIG_DESCRIPTION, CONFIG_ID, CONFIG_NAME, KanbanConfig};
 use crate::events;
+use crate::functions::Ctx;
 use crate::store::ConfigCell;
 
 /// Process-stable entry identity; the form family remains CONFIG_ID.
@@ -56,26 +57,37 @@ pub async fn fetch(iii: &IIIClient) -> Result<KanbanConfig, String> {
         .unwrap_or_default())
 }
 
+fn swap(cell: &ConfigCell, next: KanbanConfig) {
+    *cell.write().unwrap_or_else(|p| p.into_inner()) = next;
+}
+
 /// Observe `configuration::on-updated` for the entry → refetch → swap the
-/// cell → tell the pages (`config.updated` on `kanban::on-change`). Call
-/// `.run()` on the returned handle once right after to close the boot gap.
-pub fn observe_reload(iii: &Arc<IIIClient>, cell: ConfigCell) -> Reload {
-    let engine = iii.clone();
+/// cell → follow its team board, if any ([`crate::remote`]) → tell the pages
+/// (`config.updated` on `kanban::on-change`). Call `.run()` on the returned
+/// handle once right after to close the boot gap.
+pub fn observe_reload(ctx: &Arc<Ctx>) -> Reload {
+    let ctx = ctx.clone();
     iii_config_client::on_change(
-        iii,
+        &ctx.iii.clone(),
         config_id(),
         RELOAD_FN_ID,
         "Internal: re-read the kanban configuration after an operator change.",
         move || {
-            let engine = engine.clone();
-            let cell = cell.clone();
+            let ctx = ctx.clone();
             async move {
-                match fetch(&engine).await {
+                match fetch(&ctx.iii).await {
                     Ok(next) => {
                         let board_file = next.board_file();
-                        *cell.write().unwrap_or_else(|p| p.into_inner()) = next;
+                        let remote = next.remote.clone();
+                        if remote.is_some() && !next.dispatch.is_empty() {
+                            tracing::warn!(
+                                "dispatch rules run where the board is; the ones here are not used"
+                            );
+                        }
+                        swap(&ctx.config, next);
+                        ctx.remote.apply(&ctx, remote);
                         tracing::info!(board_file = %board_file.display(), "kanban configuration reloaded");
-                        events::emit_config_updated(&engine).await;
+                        events::emit_config_updated(&ctx.iii).await;
                     }
                     Err(error) => {
                         tracing::error!(error = %error, "kanban configuration reload failed; keeping previous config");

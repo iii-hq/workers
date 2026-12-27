@@ -654,3 +654,67 @@ fn question_answer_and_mirror_sinks_publish_typed_response_schemas() {
         );
     }
 }
+
+#[test]
+fn a_client_opens_only_its_new_questions_and_settles_the_ones_on_the_board() {
+    let row = |entry: AskEntry, open: bool| questions::MirrorEntry {
+        entry,
+        session_ticket: None,
+        open,
+    };
+    let mut board = board();
+    let old = [row(entry(Some("KAN-1"), None), false)];
+    assert!(
+        questions::mirror_all(&mut board, &old, AT)
+            .unwrap()
+            .is_empty(),
+        "a question of the client's own board is not put on the team's KAN-1"
+    );
+    let asked = [row(entry(Some("KAN-1"), None), true)];
+    assert_eq!(
+        questions::mirror_all(&mut board, &asked, AT).unwrap().len(),
+        1
+    );
+    let settled = [row(entry(Some("KAN-1"), Some("answered")), false)];
+    let added = questions::mirror_all(&mut board, &settled, LATER).unwrap();
+    assert_eq!(added.len(), 1, "an answer missed while away is caught up");
+    assert_eq!(questions::open_questions(get(&board, "KAN-1")), 0);
+    assert!(
+        questions::mirror_all(&mut board, &settled, LATER)
+            .unwrap()
+            .is_empty(),
+        "and once"
+    );
+}
+
+#[test]
+fn a_question_is_answered_only_where_its_harness_is() {
+    assert!(questions::asked_here(None, None).is_ok(), "a local board");
+    assert!(questions::asked_here(Some("ana"), Some("ana")).is_ok());
+    for (asked_on, me, place) in [
+        (Some("ana"), Some("bruno"), "ana's machine"),
+        (Some("ana"), None, "ana's machine"),
+        (None, Some("ana"), "the server"),
+    ] {
+        let error = questions::asked_here(asked_on, me).unwrap_err().to_string();
+        assert!(error.contains(questions::ASKED_ELSEWHERE), "{error}");
+        assert!(error.contains(place), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn a_team_board_never_touches_the_local_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = BoardStore::new(Arc::new(RwLock::new(KanbanConfig {
+        data_path: dir.path().to_string_lossy().into_owned(),
+        remote: Some(iii_kanban::config::RemoteConfig {
+            url: "wss://kanban.example.com".into(),
+            token: String::new(),
+            user: "ana".into(),
+        }),
+        ..KanbanConfig::default()
+    })));
+    assert!(store.read().await.is_err());
+    assert!(store.update(|_, _| Ok(())).await.is_err());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}

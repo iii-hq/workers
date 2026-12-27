@@ -95,6 +95,10 @@ pub struct ChangeArgs {
     /// ticket.deleted, ticket.restored, comment.created, config.updated). Omit for all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub events: Option<Vec<String>>,
+    /// Add `releases` (`[{ id, name }]`) to the event: the releases the ticket is in or the write took it out of.
+    /// What a kanban worker on another engine needs to match `release_id` for its own observers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub releases: Option<bool>,
 }
 
 /// The args of a `kanban::on-comment` observer.
@@ -255,7 +259,7 @@ pub fn register(iii: &IIIClient) {
         ON_CHANGE_FN,
         RegisterFunction::new(|event: Value| Ok::<_, Error>(event))
             .description(
-                "Called after every kanban mutation with the whole ticket (parent, subtasks and progress included), and with { event: \"config.updated\", at } after a configuration reload. Observe it with args { ticket_id?, parent_id?, release_id?, ticket?, events? }: ticket_id and parent_id match the uuid or the human key (parent_id also selects each subtask); release_id is a release id or name (tickets in it and tickets moved out of it); only an observer without ticket_id, parent_id or release_id gets config.updated. Each observer's target receives the event, or with ticket: \"summary\" the event with its ticket cut to the board-card fields.",
+                "Called after every kanban mutation with the whole ticket (parent, subtasks and progress included), and with { event: \"config.updated\", at } after a configuration reload. Observe it with args { ticket_id?, parent_id?, release_id?, ticket?, events?, releases? }: ticket_id and parent_id match the uuid or the human key (parent_id also selects each subtask); release_id is a release id or name (tickets in it and tickets moved out of it); only an observer without ticket_id, parent_id or release_id gets config.updated. Each observer's target receives the event, or with ticket: \"summary\" the event with its ticket cut to the board-card fields.",
             )
             .request_format(format::<ChangeDelivery>())
             .response_format(format::<ChangeDelivery>())
@@ -477,6 +481,11 @@ pub fn wants_summary(args: &Value) -> bool {
     args.get("ticket").and_then(Value::as_str) == Some("summary")
 }
 
+/// Whether an observer asked for the releases of the event.
+fn wants_releases(args: &Value) -> bool {
+    args.get(RELEASES_KEY).and_then(Value::as_bool) == Some(true)
+}
+
 /// The two wire shapes of one event: `full` as serialized, `summary` with the
 /// `ticket` field replaced by its board-card projection.
 pub fn payloads<T: Serialize>(event: &T, ticket: &TicketPayload) -> Result<(Value, Value), String> {
@@ -525,11 +534,20 @@ async fn deliver(iii: &IIIClient, call: Call, observers: Vec<Observer>) -> Resul
     } else {
         None
     };
+    let releases = call
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get(RELEASES_KEY));
     for obs in chosen {
-        let payload = match &summary {
+        let mut payload = match &summary {
             Some(summary) if wants_summary(obs.args_value()) => summary.clone(),
             _ => call.input.clone(),
         };
+        if let Some(releases) = releases
+            && wants_releases(obs.args_value())
+        {
+            payload[RELEASES_KEY] = releases.clone();
+        }
         call_through(iii, obs, payload).await;
     }
     Ok(call.input)
@@ -593,10 +611,81 @@ pub async fn emit_comment(iii: &IIIClient, event: &CommentEvent) {
     }
 }
 
+/// The `kanban::on-comment` event a `comment.created` change carries: the same
+/// ticket and comment under that function's shape.
+fn comment_of(change: &Value) -> Option<Value> {
+    let comment = change
+        .get("comment")
+        .filter(|comment| comment.is_object())?;
+    if str_at(change, "event") != Some("comment.created") {
+        return None;
+    }
+    Some(json!({
+        "event": "comment.created",
+        "ticket_id": change["ticket_id"],
+        "ticket_key": change["ticket_key"],
+        "ticket": change["ticket"],
+        "comment": comment,
+        "author": comment["author"],
+        "at": change["at"],
+    }))
+}
+
+/// Call this engine's event functions with a change that happened on the team
+/// board ([`crate::remote`]), as if the write had been made here. The server's
+/// `kanban::on-comment` takes no observer without a ticket, so its event is
+/// built from the change, which carries all of it.
+pub async fn relay(iii: &IIIClient, change: Value, releases: Option<Value>) {
+    let comment = iii
+        .is_observed(ON_COMMENT_FN)
+        .then(|| comment_of(&change))
+        .flatten();
+    if iii.is_observed(ON_CHANGE_FN) {
+        let metadata = releases.map(|releases| json!({ RELEASES_KEY: releases }));
+        emit(iii, ON_CHANGE_FN, change, metadata).await;
+    }
+    if let Some(comment) = comment {
+        emit(iii, ON_COMMENT_FN, comment, None).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_comment_change_holds_the_whole_comment_event() {
+        let change = json!({
+            "event": "comment.created",
+            "ticket_id": "u-1",
+            "ticket_key": "KAN-1",
+            "ticket": { "id": "u-1" },
+            "comment": { "id": "c-1", "author": "ana", "parent_id": null },
+            "activity": { "seq": 2 },
+            "at": "now",
+        });
+        assert_eq!(
+            comment_of(&change).unwrap(),
+            json!({
+                "event": "comment.created",
+                "ticket_id": "u-1",
+                "ticket_key": "KAN-1",
+                "ticket": { "id": "u-1" },
+                "comment": { "id": "c-1", "author": "ana", "parent_id": null },
+                "author": "ana",
+                "at": "now",
+            })
+        );
+        assert_eq!(
+            comment_of(&json!({ "event": "config.updated", "at": "now" })),
+            None
+        );
+        assert_eq!(
+            comment_of(&json!({ "event": "ticket.moved", "comment": null })),
+            None
+        );
+    }
 
     fn call_of(input: Value, metadata: Option<Value>) -> Call {
         Call {

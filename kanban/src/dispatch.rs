@@ -510,7 +510,7 @@ impl Dispatcher {
         let Some(ctx) = self.ctx.get().and_then(Weak::upgrade) else {
             return;
         };
-        if config_snapshot(&ctx.config).dispatch.is_empty() {
+        if !runs_here(&config_snapshot(&ctx.config)) {
             return;
         }
         self.dirty.store(true, Ordering::SeqCst);
@@ -532,6 +532,14 @@ impl Dispatcher {
             }
         });
     }
+}
+
+/// Whether this worker has rules to run. A team board's rules run on its
+/// server, next to the harness that starts their sessions: a client that ran
+/// its own would claim the cards of every machine, and park the ones whose
+/// session it cannot see.
+fn runs_here(config: &crate::config::KanbanConfig) -> bool {
+    config.remote.is_none() && !config.dispatch.is_empty()
 }
 
 async fn reconcile(ctx: &Arc<Ctx>) {
@@ -824,6 +832,9 @@ async fn on_final_turn(ctx: &Arc<Ctx>, event: &Value) {
     else {
         return; // a child of a dispatched session, not the session itself
     };
+    if ctx.remote.link().is_some() {
+        return; // a session of the local board, which waits for its return
+    }
     let board = match ctx.store.read().await {
         Ok(board) => board,
         Err(error) => {
@@ -891,7 +902,7 @@ pub fn spawn_sweep(ctx: Arc<Ctx>) {
 /// still shows `starting` loses the pill. Then reconcile.
 async fn sweep(ctx: &Arc<Ctx>) {
     let config = config_snapshot(&ctx.config);
-    if config.dispatch.is_empty() {
+    if !runs_here(&config) {
         return;
     }
     let Ok(board) = ctx.store.read().await else {

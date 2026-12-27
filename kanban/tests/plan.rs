@@ -187,6 +187,7 @@ impl Env {
             &mut self.board,
             release,
             move_open_to.map(|target| target.map(String::from)),
+            None,
             &context(),
             &at,
         )
@@ -272,6 +273,7 @@ fn convert_input(label: &str, into: ConvertInto, name: Option<&str>) -> ConvertI
         replace: false,
         remove_label: false,
         mark_released_if_done: false,
+        actor: None,
     }
 }
 
@@ -3451,13 +3453,13 @@ fn canceled_tickets_leave_progress_project_and_release_totals_and_never_hold_a_r
     let release = plan::release_views(&board, &context).remove(0);
     assert_eq!((release.done, release.total), (1, 2));
 
-    let error = plan::ship_release(&mut board, "R", None, &context, &clock(2)).unwrap_err();
+    let error = plan::ship_release(&mut board, "R", None, None, &context, &clock(2)).unwrap_err();
     assert_eq!(
         error, "1 tickets are not done; choose where they go (move_open_to)",
         "only the todo ticket is open"
     );
     let (shipped, moved) =
-        plan::ship_release(&mut board, "R", Some(None), &context, &clock(3)).unwrap();
+        plan::ship_release(&mut board, "R", Some(None), None, &context, &clock(3)).unwrap();
     assert_eq!(moved.len(), 1, "the canceled ticket stays in the release");
     assert_eq!(shipped.status, ReleaseStatus::Released);
     assert_eq!((shipped.done, shipped.total), (1, 1));

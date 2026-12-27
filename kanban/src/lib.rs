@@ -12,6 +12,7 @@
 //! - [`dispatch`] — opt-in: start the agent assigned to a To do card.
 //! - [`mentions`] — the `@kanban(id=…)` chat mention provider.
 //! - [`session_links`] — the agent session behind each change, and ticket ↔ session links.
+//! - [`remote`] — opt-in: a team board on another engine instead of the local file.
 //! - [`ui`] — the injected console UI; [`native_ui`] — the app for the iii app.
 
 pub mod agents;
@@ -25,6 +26,7 @@ pub mod mentions;
 pub mod native_ui;
 pub mod plan;
 pub mod questions;
+pub mod remote;
 pub mod session_links;
 pub mod store;
 pub mod ui;

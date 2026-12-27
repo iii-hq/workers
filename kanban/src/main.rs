@@ -1,9 +1,9 @@
 //! `kanban` binary entry.
 //!
 //! Boot: parse the CLI, connect to the engine, register the event functions
-//! (`kanban::on-change`, `kanban::on-comment`) and the `kanban::*` functions,
-//! register the `kanban` configuration entry and load its authoritative value,
-//! observe its updates, inject the console UI, publish the native app for the
+//! (`kanban::on-change`, `kanban::on-comment`), register the `kanban`
+//! configuration entry and load its authoritative value, observe its updates,
+//! register the `kanban::*` functions, inject the console UI, publish the native app for the
 //! iii app, then sleep until SIGINT/SIGTERM.
 //! The optional `--config` YAML seeds the configuration entry the first time
 //! only; afterwards the configuration worker is the source of truth.
@@ -88,20 +88,26 @@ async fn main() -> Result<()> {
         store: BoardStore::new(config.clone()),
         config: config.clone(),
         dispatch: Default::default(),
+        remote: Default::default(),
     });
-    functions::register_functions(&ctx);
-    iii_kanban::dispatch::register(&ctx);
 
     configuration::register(&iii, seed)
         .await
         .map_err(anyhow::Error::msg)
         .context("registering kanban configuration schema")?;
-    let reload = configuration::observe_reload(&iii, config.clone());
+    let reload = configuration::observe_reload(&ctx);
     // Closes the boot gap: fetch the authoritative value through the same
     // serialized path every later update takes.
     reload.run().await;
+    // Only now: a write that came before the value was known would land on the
+    // default local board, also when the board is a team's.
+    functions::register_functions(&ctx);
+    iii_kanban::dispatch::register(&ctx);
     iii_kanban::questions::register(&ctx);
-    iii_kanban::questions::spawn_reconcile(ctx.clone());
+    // A team board runs its own on every connection.
+    if ctx.remote.link().is_none() {
+        iii_kanban::questions::spawn_reconcile(ctx.clone());
+    }
     // Finish claims a restart interrupted, park cards whose session ended
     // meanwhile, start what the rules call for, and keep checking.
     iii_kanban::dispatch::spawn_sweep(ctx.clone());
@@ -115,6 +121,7 @@ async fn main() -> Result<()> {
 
     wait_for_shutdown_signal().await?;
     tracing::info!("kanban shutting down");
+    ctx.remote.close().await;
     iii.shutdown_async().await;
     Ok(())
 }

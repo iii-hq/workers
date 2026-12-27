@@ -24,6 +24,31 @@ pub struct Column {
     pub label: String,
 }
 
+/// The team board this kanban works on instead of its own file: a kanban
+/// worker on another engine ([`crate::remote`]).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RemoteConfig {
+    /// Engine address of the server, `wss://` (or `ws://`).
+    pub url: String,
+    /// Bearer token the server asks for: a `secret://NAME` or `env://NAME`
+    /// reference, or the token itself. Empty sends none.
+    #[serde(default)]
+    pub token: String,
+    /// The name this person has on the team board.
+    #[serde(default)]
+    pub user: String,
+}
+
+/// Never prints the token, nor the URL, which can carry one.
+impl std::fmt::Debug for RemoteConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteConfig")
+            .field("host", &crate::remote::host_of(&self.url))
+            .field("user", &self.user)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct KanbanConfig {
     /// Folder holding `board.json`. Relative paths resolve from the Compose
@@ -51,6 +76,11 @@ pub struct KanbanConfig {
     /// Board dispatch rules ([`crate::dispatch`]); empty turns dispatch off.
     #[serde(default)]
     pub dispatch: Vec<crate::dispatch::DispatchRule>,
+    /// Set: the board is the server's, and nothing here reads or writes the
+    /// local board file. The server's columns, priorities, key prefix and
+    /// dispatch rules apply, not the ones above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteConfig>,
 }
 
 pub fn default_columns() -> Vec<Column> {
@@ -86,6 +116,7 @@ impl Default for KanbanConfig {
             priorities: default_priorities(),
             agents_path: iii_worker_paths::default_path("agents"),
             dispatch: Vec::new(),
+            remote: None,
         }
     }
 }
@@ -177,7 +208,26 @@ pub fn schema() -> Value {
                 "minLength": 1,
                 "description": "Fallback folder of agent profiles used when iii-directory is unavailable."
             },
-            "dispatch": crate::dispatch::schema()
+            "dispatch": crate::dispatch::schema(),
+            "remote": {
+                "type": ["object", "null"],
+                "additionalProperties": false,
+                "description": "Work on the board of a kanban worker on another engine, shared by a team, instead of the board file here. Its columns, priorities, key prefix and dispatch rules apply. Unset, null or an empty url: the local board.",
+                "properties": {
+                    "url": {
+                        "type": "string",
+                        "description": "Engine address of the server, e.g. wss://kanban.example.com."
+                    },
+                    "token": {
+                        "type": "string",
+                        "description": "Bearer token the server asks for: a secret://NAME or env://NAME reference (the secret must list `kanban` among its consumers), or the token itself."
+                    },
+                    "user": {
+                        "type": "string",
+                        "description": "Your name on the team board: what you do here is recorded under it. Required with a url; use a name no agent profile has."
+                    }
+                }
+            }
         }
     })
 }
@@ -194,6 +244,19 @@ fn valid_prefix(prefix: &str) -> bool {
     let mut chars = prefix.chars();
     matches!(chars.next(), Some(first) if first.is_ascii_uppercase())
         && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+}
+
+/// A `remote` with a URL, as written: one that cannot work (a bad URL, no
+/// user) is kept and reported by the connection. Dropping it would put the
+/// team's next ticket on the local board.
+fn normalize_remote(raw: Option<&Value>) -> Option<RemoteConfig> {
+    let field = |key: &str| clean_string(raw.and_then(|remote| remote.get(key)));
+    let url = field("url");
+    (!url.is_empty()).then(|| RemoteConfig {
+        url,
+        token: field("token"),
+        user: field("user"),
+    })
 }
 
 /// Repair whatever is stored into a usable config: unknown default column
@@ -295,6 +358,7 @@ pub fn normalize(raw: &Value) -> KanbanConfig {
             agents_path
         },
         dispatch: crate::dispatch::normalize(field("dispatch")),
+        remote: normalize_remote(field("remote")),
     }
 }
 
@@ -408,6 +472,39 @@ mod tests {
         let config = normalize(&json!({ "id_prefix": "proj2", "data_path": "/srv/board" }));
         assert_eq!(config.id_prefix, "PROJ2");
         assert_eq!(config.board_file(), PathBuf::from("/srv/board/board.json"));
+    }
+
+    #[test]
+    fn a_remote_needs_a_url_and_a_broken_one_is_never_dropped() {
+        for local in [
+            json!({}),
+            json!({ "remote": null }),
+            json!({ "remote": { "url": "  ", "user": "ana" } }),
+        ] {
+            assert_eq!(normalize(&local).remote, None, "{local}");
+        }
+        let broken = normalize(&json!({ "remote": { "url": " not a url " } }));
+        assert_eq!(
+            broken.remote,
+            Some(RemoteConfig {
+                url: "not a url".into(),
+                token: String::new(),
+                user: String::new(),
+            })
+        );
+        assert_eq!(normalize(&broken.to_json()), broken);
+    }
+
+    #[test]
+    fn a_printed_config_shows_neither_the_token_nor_the_url() {
+        let config = normalize(&json!({ "remote": {
+            "url": "wss://ana:hunter2@kanban.example.com/?token=hunter2",
+            "token": "hunter2",
+            "user": "ana",
+        } }));
+        let printed = format!("{config:?}");
+        assert!(!printed.contains("hunter2"), "{printed}");
+        assert!(printed.contains("kanban.example.com"), "{printed}");
     }
 
     #[test]

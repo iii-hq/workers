@@ -12,10 +12,18 @@ use serde_json::{Value, json};
 use crate::board::{self, CommentResult};
 use crate::events::{self, CommentEvent};
 use crate::functions::{self, Ctx};
+use crate::remote::Link;
 use crate::store::{Answer, Board, Comment, Question, Ticket};
 
 pub const ON_ASK: &str = "kanban::question::on-ask";
+const ON_ASK_SOURCE: &str = "harness::on-ask";
 pub const ON_SETTLED: &str = "kanban::question::on-ask-settled";
+/// How a client of a team board puts its own harness's questions on it: a
+/// question lives in the harness of the machine that asks, the card on the
+/// server.
+pub const MIRROR_FN: &str = "kanban::question::mirror";
+/// The error code of an answer to a question another machine's harness holds.
+pub const ASKED_ELSEWHERE: &str = "ASKED_ELSEWHERE";
 const RECONCILE_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -378,6 +386,7 @@ pub fn record(
         asked_at: chrono::DateTime::parse_from_rfc3339(at)
             .expect("board write timestamp")
             .timestamp_millis(),
+        asked_on: None,
     };
     let root = append(
         ticket,
@@ -528,14 +537,18 @@ pub struct StructuredAnswer {
 }
 
 pub fn answer_request(board: &Board, input: &AnswerInput) -> Result<Value, String> {
+    let ticket = board::find_ticket(board, &input.ticket_id)
+        .ok_or_else(|| format!("ticket not found: {}", input.ticket_id))?;
+    answer_request_on(ticket, input)
+}
+
+fn answer_request_on(ticket: &Ticket, input: &AnswerInput) -> Result<Value, String> {
     if input.user.trim().is_empty()
         || input.dismissed == input.answers.is_some()
         || input.answers.as_ref().is_some_and(Vec::is_empty)
     {
         return Err("user and exactly one of answers or dismissed are required".into());
     }
-    let ticket = board::find_ticket(board, &input.ticket_id)
-        .ok_or_else(|| format!("ticket not found: {}", input.ticket_id))?;
     let comment = ticket
         .comments
         .iter()
@@ -622,9 +635,9 @@ async fn persist(
     Ok(comments)
 }
 
-async fn mirror_entry(ctx: &Ctx, entry: AskEntry) -> Result<(), Error> {
-    let board = ctx.store.read().await.map_err(Error::Handler)?;
-    let already_mirrored = board.tickets.values().any(|ticket| {
+/// Whether the question of `entry` is on the board already.
+fn mirrored(board: &Board, entry: &AskEntry) -> bool {
+    board.tickets.values().any(|ticket| {
         ticket.comments.iter().any(|comment| {
             comment.recorded_by.is_none()
                 && comment.question.as_ref().is_some_and(|question| {
@@ -632,24 +645,39 @@ async fn mirror_entry(ctx: &Ctx, entry: AskEntry) -> Result<(), Error> {
                         && question.question_id == entry.question.question_id
                 })
         })
-    });
-    let session_ticket = if !already_mirrored
-        && entry
-            .question
-            .about
-            .as_ref()
-            .and_then(|about| about.ticket.as_ref())
-            .is_none()
-    {
-        let session = call(
-            ctx,
-            "session::get",
-            json!({"session_id":entry.question.session_id}),
-        )
-        .await?;
-        session["meta"]["metadata"]["kanban_ticket"]
-            .as_str()
-            .map(String::from)
+    })
+}
+
+fn names_ticket(entry: &AskEntry) -> bool {
+    entry
+        .question
+        .about
+        .as_ref()
+        .is_some_and(|about| about.ticket.is_some())
+}
+
+/// The card the asking session is linked to, as its metadata says.
+async fn session_ticket(ctx: &Ctx, entry: &AskEntry) -> Result<Option<String>, Error> {
+    let session = call(
+        ctx,
+        "session::get",
+        json!({"session_id":entry.question.session_id}),
+    )
+    .await?;
+    Ok(session["meta"]["metadata"]["kanban_ticket"]
+        .as_str()
+        .map(String::from))
+}
+
+/// Mirror one harness entry onto its card. `asked_now` says the question was
+/// asked just now, so on a team board it may open a new one there.
+async fn mirror_entry(ctx: &Ctx, entry: AskEntry, asked_now: bool) -> Result<(), Error> {
+    if let Some(link) = ctx.remote.link() {
+        return mirror_on_team(ctx, &link, vec![entry], asked_now).await;
+    }
+    let board = ctx.store.read().await.map_err(Error::Handler)?;
+    let session_ticket = if !mirrored(&board, &entry) && !names_ticket(&entry) {
+        session_ticket(ctx, &entry).await?
     } else {
         None
     };
@@ -657,6 +685,90 @@ async fn mirror_entry(ctx: &Ctx, entry: AskEntry) -> Result<(), Error> {
         mirror(board, &entry, session_ticket.as_deref(), at)
     })
     .await?;
+    Ok(())
+}
+
+/// One harness entry of a client, for its server.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct MirrorEntry {
+    pub entry: AskEntry,
+    /// The card the asking session is linked to, for a question that names none.
+    #[serde(default)]
+    pub session_ticket: Option<String>,
+    /// Put a question the board does not have on its card. False only settles
+    /// one that is there.
+    #[serde(default)]
+    pub open: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MirrorInput {
+    pub entries: Vec<MirrorEntry>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Mirrored {
+    /// Comments written: a question and its answer count one each.
+    pub added: u64,
+}
+
+/// What [`MIRROR_FN`] does to the board.
+pub fn mirror_all(
+    board: &mut Board,
+    entries: &[MirrorEntry],
+    at: &str,
+) -> Result<Vec<CommentResult>, String> {
+    let mut added = Vec::new();
+    for row in entries {
+        if row.open || mirrored(board, &row.entry) {
+            added.extend(mirror(
+                board,
+                &row.entry,
+                row.session_ticket.as_deref(),
+                at,
+            )?);
+        }
+    }
+    Ok(added)
+}
+
+/// `kanban::question::mirror`, on the server.
+pub async fn mirror_entries(ctx: Arc<Ctx>, input: MirrorInput) -> Result<Mirrored, Error> {
+    let added = persist(&ctx, |board, at| mirror_all(board, &input.entries, at)).await?;
+    Ok(Mirrored {
+        added: added.len() as u64,
+    })
+}
+
+/// Send this machine's harness entries to the team board. The harness also
+/// holds the questions asked while this machine worked on its local board, and
+/// `KAN-7` is another card there: only a question asked since the team board
+/// was set opens a new one, any older one is at most settled.
+async fn mirror_on_team(
+    ctx: &Ctx,
+    link: &Link,
+    entries: Vec<AskEntry>,
+    asked_now: bool,
+) -> Result<(), Error> {
+    let mut rows = Vec::with_capacity(entries.len());
+    for mut entry in entries {
+        let open = asked_now || entry.question.asked_at >= link.since();
+        let session_ticket = if open && !names_ticket(&entry) {
+            session_ticket(ctx, &entry).await?
+        } else {
+            None
+        };
+        entry.question.asked_on = Some(link.user().to_string());
+        rows.push(MirrorEntry {
+            entry,
+            session_ticket,
+            open,
+        });
+    }
+    if rows.is_empty() {
+        return Ok(());
+    }
+    link.forward(MIRROR_FN, json!({ "entries": rows })).await?;
     Ok(())
 }
 
@@ -673,8 +785,13 @@ pub async fn reconcile(ctx: &Ctx) -> Result<(), Error> {
         .await?;
         let page: AskPage = serde_json::from_value(value)
             .map_err(|e| Error::Handler(format!("harness ask list: {e}")))?;
-        for entry in page.entries {
-            mirror_entry(ctx, entry).await?;
+        match ctx.remote.link() {
+            Some(link) => mirror_on_team(ctx, &link, page.entries, false).await?,
+            None => {
+                for entry in page.entries {
+                    mirror_entry(ctx, entry, false).await?;
+                }
+            }
         }
         match page.cursor {
             Some(next) if cursor.as_ref() != Some(&next) => cursor = Some(next),
@@ -690,7 +807,7 @@ pub async fn reconcile(ctx: &Ctx) -> Result<(), Error> {
 
 pub fn register(ctx: &Arc<Ctx>) {
     for (source, target) in [
-        ("harness::on-ask", ON_ASK),
+        (ON_ASK_SOURCE, ON_ASK),
         ("harness::on-ask-settled", ON_SETTLED),
     ] {
         let handler_ctx = ctx.clone();
@@ -699,7 +816,7 @@ pub fn register(ctx: &Arc<Ctx>) {
             RegisterFunction::new_async(move |delivery: Delivery| {
                 let ctx = handler_ctx.clone();
                 async move {
-                    mirror_entry(&ctx, delivery.input).await?;
+                    mirror_entry(&ctx, delivery.input, source == ON_ASK_SOURCE).await?;
                     Ok::<_, Error>(crate::dispatch::Ack { ok: true })
                 }
             })
@@ -713,17 +830,14 @@ pub fn register(ctx: &Arc<Ctx>) {
 }
 
 pub fn spawn_reconcile(ctx: Arc<Ctx>) {
-    tokio::spawn(async move {
-        loop {
-            match reconcile(&ctx).await {
-                Ok(()) => break,
-                Err(error) => {
-                    tracing::warn!(%error, "kanban question reconciliation failed; will retry")
-                }
-            }
-            tokio::time::sleep(RECONCILE_RETRY).await;
-        }
-    });
+    tokio::spawn(async move { reconcile_until_done(&ctx).await });
+}
+
+pub async fn reconcile_until_done(ctx: &Ctx) {
+    while let Err(error) = reconcile(ctx).await {
+        tracing::warn!(%error, "kanban question reconciliation failed; will retry");
+        tokio::time::sleep(RECONCILE_RETRY).await;
+    }
 }
 
 /// What `kanban::question::answer` returns: the harness's closed ask entry, or
@@ -744,83 +858,122 @@ impl From<Value> for AnswerResult {
     }
 }
 
+/// The answer as one text, for a card whose question the harness no longer has.
+fn answer_text(answers: Option<&Vec<StructuredAnswer>>) -> String {
+    let Some(answers) = answers else {
+        return "Let the agent decide.".into();
+    };
+    answers
+        .iter()
+        .map(|answer| {
+            let mut values = answer.choice.iter().cloned().collect::<Vec<_>>();
+            values.extend(answer.choices.iter().flatten().cloned());
+            values.extend(
+                answer
+                    .other
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(String::from),
+            );
+            format!(
+                "{}: {}",
+                answer.header,
+                if answer.skipped == Some(true) {
+                    "(skipped)".into()
+                } else {
+                    values.join(", ")
+                }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The ticket, from the board this worker works on.
+async fn ticket_of(ctx: &Ctx, link: Option<&Link>, id: &str) -> Result<Ticket, Error> {
+    match link {
+        Some(link) => {
+            let ticket = link
+                .forward("kanban::ticket::get", json!({ "id": id }))
+                .await?;
+            serde_json::from_value(ticket).map_err(|error| Error::Serde(error.to_string()))
+        }
+        None => {
+            let board = ctx.store.read().await.map_err(Error::Handler)?;
+            board::find_ticket(&board, id)
+                .cloned()
+                .ok_or_else(|| Error::Handler(format!("ticket not found: {id}")))
+        }
+    }
+}
+
+/// Only the harness of the machine that asked holds a question. Another one
+/// says it is gone, and the card would be closed with the agent still waiting.
+pub fn asked_here(asked_on: Option<&str>, me: Option<&str>) -> Result<(), Error> {
+    if asked_on == me {
+        return Ok(());
+    }
+    let place = match asked_on {
+        Some(person) => format!("{person}'s machine"),
+        None => "the server of the team board".into(),
+    };
+    Err(Error::Remote {
+        code: ASKED_ELSEWHERE.into(),
+        message: format!("the agent that asked this runs on {place}; it is answered there"),
+        stacktrace: None,
+    })
+}
+
 pub async fn answer(ctx: Arc<Ctx>, input: AnswerInput) -> Result<AnswerResult, Error> {
-    let board = ctx.store.read().await.map_err(Error::Handler)?;
-    let request = answer_request(&board, &input).map_err(Error::Handler)?;
-    drop(board);
+    let link = ctx.remote.link();
+    let link = link.as_deref();
+    let ticket = ticket_of(&ctx, link, &input.ticket_id).await?;
+    let request = answer_request_on(&ticket, &input).map_err(Error::Handler)?;
+    let question = ticket
+        .comments
+        .into_iter()
+        .find(|comment| comment.id == input.comment_id)
+        .and_then(|comment| comment.question)
+        .expect("the request was built from this question");
+    asked_here(question.asked_on.as_deref(), link.map(Link::user))?;
     // The harness reserves and closes the ask. Its event normally writes the reply.
     match call(&ctx, "harness::ask::answer", request).await {
         Ok(answer) => Ok(answer.into()),
         Err(error) if matches!(&error, Error::Remote { message, .. } if message.contains("harness/invalid_request: ask entry not found")) =>
         {
-            let answer_text = input.answers.as_ref().map_or_else(
-                || "Let the agent decide.".into(),
-                |answers| {
-                    answers
-                        .iter()
-                        .map(|answer| {
-                            let mut values = answer.choice.iter().cloned().collect::<Vec<_>>();
-                            values.extend(answer.choices.iter().flatten().cloned());
-                            values.extend(
-                                answer
-                                    .other
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .filter(|value| !value.is_empty())
-                                    .map(String::from),
-                            );
-                            format!(
-                                "{}: {}",
-                                answer.header,
-                                if answer.skipped == Some(true) {
-                                    "(skipped)".into()
-                                } else {
-                                    values.join(", ")
-                                }
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                },
-            );
-            let user = input.user;
-            let comment_id = input.comment_id;
-            let ticket_id = input.ticket_id;
-            persist(&ctx, |board, at| {
-                let ticket = board::find_ticket_mut(board, &ticket_id)
-                    .ok_or_else(|| format!("ticket not found: {ticket_id}"))?;
-                if ticket.comments.iter().any(|comment| {
-                    comment.parent_id.as_deref() == Some(&comment_id) && comment.answer.is_some()
-                }) {
-                    return Ok(Vec::new());
-                }
-                Ok(vec![append(
-                    ticket,
-                    None,
-                    Some(Answer {
-                        answer_text,
-                        by: Some(AnswerBy {
-                            channel: "kanban".into(),
-                            user: Some(user),
-                        }),
-                        outcome: AnswerOutcome::NotDelivered,
+            let entry = MirrorEntry {
+                entry: AskEntry {
+                    question,
+                    asked_by: None,
+                    state: AskState::Answered,
+                    answer_text: Some(answer_text(input.answers.as_ref())),
+                    by: Some(AnswerBy {
+                        channel: "kanban".into(),
+                        user: Some(input.user),
                     }),
-                    Some(comment_id.clone()),
-                    None,
-                    None,
-                    (at, at),
-                )])
-            })
-            .await?;
-            let board = ctx.store.read().await.map_err(Error::Handler)?;
-            let outcome = board::find_ticket(&board, &ticket_id)
-                .and_then(|ticket| {
-                    let comment = ticket
-                        .comments
-                        .iter()
-                        .find(|comment| comment.id == comment_id)?;
-                    reply(ticket, comment)
-                })
+                    outcome: Some(AnswerOutcome::NotDelivered),
+                    settled_at: None,
+                },
+                session_ticket: None,
+                open: false,
+            };
+            match link {
+                Some(link) => {
+                    link.forward(MIRROR_FN, json!({ "entries": [entry] }))
+                        .await?;
+                }
+                None => {
+                    persist(&ctx, |board, at| mirror_all(board, &[entry], at)).await?;
+                }
+            }
+            // An answer that was there already is kept: say which one it is.
+            let ticket = ticket_of(&ctx, link, &input.ticket_id).await?;
+            let outcome = ticket
+                .comments
+                .iter()
+                .find(|comment| comment.id == input.comment_id)
+                .and_then(|comment| reply(&ticket, comment))
                 .and_then(|comment| comment.answer.as_ref())
                 .map(|answer| answer.outcome)
                 .ok_or_else(|| Error::Handler("question answer reply was not persisted".into()))?;
