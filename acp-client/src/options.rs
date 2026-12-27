@@ -560,34 +560,33 @@ impl Manager {
         };
         let mode = cache.as_ref().and_then(AgentCache::mode_id);
         let set_by_worker = entry.mode.clone().map(OptionValue::Text);
+        // Where the chat's mode only says which one the agent may be in, a picked
+        // one stays when the agent leaves it: it is set again before a message.
+        let habits = Habits::of(&entry);
+        let stays = |record: &ChatRecord, id: &String| {
+            let option = after.iter().find(|option| option.id == *id);
+            habits.keeps_its_mode()
+                && Some(id) == mode.as_ref()
+                && record.picks.contains(id)
+                && !option.is_some_and(|option| habits.modes.fit(option))
+        };
         // A pick the session has not taken yet stays; the entry's own mode in
         // a chat with no value for it was the worker's doing.
         let keeps = |record: &ChatRecord, id: &String, now: &OptionValue| {
             let worker = !record.values.contains_key(id)
                 && Some(id) == mode.as_ref()
                 && Some(now) == set_by_worker.as_ref();
-            record.values.get(id) != Some(now) && !record.waiting.contains(id) && !worker
+            let known = record.values.get(id) == Some(now) || record.waiting.contains(id);
+            !known && !worker && !stays(record, id)
         };
         let record = self.chat_record(session_id, key);
         if !moved.iter().any(|(id, now)| keeps(&record, id, now)) {
             return;
         }
-        // Where the chat's mode only says which one the agent may be in, one it
-        // went to by itself is nobody's pick any more.
-        let habits = Habits::of(&entry);
-        let left = |id: &String| {
-            let option = after.iter().find(|option| option.id == *id);
-            habits.keeps_its_mode()
-                && Some(id) == mode.as_ref()
-                && !option.is_some_and(|option| habits.modes.fit(option))
-        };
         let written = self.write_options(key, session_id, |record| {
             let kept: Vec<_> = (moved.into_iter())
                 .filter(|(id, now)| keeps(record, id, now))
                 .collect();
-            for (id, _) in kept.iter().filter(|(id, _)| left(id)) {
-                record.picks.remove(id);
-            }
             record.values.extend(kept);
         });
         match written.await {

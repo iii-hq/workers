@@ -2241,7 +2241,7 @@ async fn a_reset_gives_a_later_fx_no_mode_that_asks_too_little() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_mode_a_later_fx_went_to_by_itself_is_nobodys_pick() {
+async fn a_picked_mode_a_later_fx_leaves_by_itself_is_set_again() {
     let (_dir, s, mut script) = later("auto", "manual").await;
     let moves = json!({"updates": [msg("ok"), option_update(later_fx("auto"))]});
     script["prompts"] = json!([moves, {"updates": [msg("ok")]}]);
@@ -2250,11 +2250,15 @@ async fn a_mode_a_later_fx_went_to_by_itself_is_nobodys_pick() {
     s.agent.rewrite(script);
     set(&s, "s1", "mode", json!("ask")).await.unwrap();
     assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
-    assert_eq!(value(&get(&s, "s1").await, "mode"), "auto");
-    assert_eq!(run(&s, "s1", "t2").await["status"], "failed");
-    assert_eq!(logged(&s, "session/prompt").len(), 1);
+    let view = get(&s, "s1").await;
+    assert_eq!(
+        (value(&view, "mode"), &view["asks"]),
+        (json!("ask"), &json!(true))
+    );
+    assert_eq!(run(&s, "s1", "t2").await["status"], "completed");
+    assert_eq!(given(&s), ["ask", "ask"]);
 
-    // Nor is it written to a session that says it asks.
+    // One nobody picked isn't written to a session that says it asks.
     let (_dir, s, _) = later("ask", "manual").await;
     let record = stored(json!({"mode": "auto"}), json!([]));
     s.host.set_state_value(SCOPE, "s1", record);
