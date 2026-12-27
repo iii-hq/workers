@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { type GhRunner, NO_ANSWER, NOT_YET } from './chat-aside'
+import { setChatCapabilitiesForTests } from './chat-capabilities'
 import { autoMergeLabel, autoMergeWaits, sureLabel } from './merge-button'
 import {
   mergeNow,
@@ -8,6 +9,21 @@ import {
   mergeWhenReady,
   readMergeSubject,
 } from './merge-when-ready'
+
+vi.mock('@/lib/iii-client', () => ({
+  getIiiClient: async () => ({ call: async () => answer() }),
+}))
+/** What `github::item` says of a branch with a merge queue. */
+const item = {
+  pull: { methods: ['squash'], queue: true },
+  can: { merge: true },
+}
+let answer: () => unknown = () => item
+const withQueue = () => setChatCapabilitiesForTests({ pullRequestItem: true })
+afterEach(() => {
+  answer = () => item
+  setChatCapabilitiesForTests(null)
+})
 
 const pr = { repo: 'o/r', number: 7, url: 'https://github.com/o/r/pull/7' }
 const open = {
@@ -131,6 +147,7 @@ describe('mergeNowQuestion', () => {
 
 describe('mergeNow', () => {
   it('puts it into the merge queue where there is one', async () => {
+    withQueue()
     const read = answering({
       ...open,
       mergeable: 'MERGEABLE',
@@ -155,6 +172,7 @@ describe('mergeNow', () => {
     expect(await mergeNow(becoming('OPEN'), pr, asked, 'squash')).toBe(NOT_YET)
     expect(await mergeNow(becoming('MERGED'), pr, asked, 'squash')).toBeNull()
     // The question said that it goes into the queue.
+    withQueue()
     expect(await mergeNow(becoming('OPEN'), pr, asked, 'queue')).toBeNull()
   })
 })
@@ -211,6 +229,32 @@ describe('mergeWhenReady', () => {
         : github(open)(args)
     expect(await mergeWhenReady(cutOff, pr, asked)).toBe(NO_ANSWER)
   })
+
+  it.each([
+    [
+      () => {
+        throw new Error('Invocation timeout')
+      },
+      "Couldn't read how o/r merges: Invocation timeout. Nothing was merged. Try again.",
+    ],
+    [
+      () => ({ pull: null }),
+      "GitHub didn't say how o/r merges. Nothing was merged. Try again.",
+    ],
+    [
+      () => ({ ...item, can: { merge: false } }),
+      'This account may not merge there.',
+    ],
+  ])(
+    'hands over nothing while nobody can say how it merges',
+    async (says, problem) => {
+      withQueue()
+      answer = says
+      const gh = github(open)
+      expect(await mergeWhenReady(gh, pr, asked)).toBe(problem)
+      expect(merges(gh)).toEqual([])
+    },
+  )
 
   it.each([
     [{ ...open, baseRefName: 'release' }, 'It goes into release now'],

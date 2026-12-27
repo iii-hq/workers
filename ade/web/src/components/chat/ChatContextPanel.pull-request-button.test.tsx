@@ -25,6 +25,8 @@ const github = vi.hoisted(() => ({
   /** Null: the read fails. */
   checks: [] as Record<string, unknown>[] | null,
   item: null as unknown,
+  /** `github::item` is there and doesn't answer. */
+  itemFails: false,
   steps: [] as unknown[],
   refuse: null as string | null,
   /** `gh` is cut off when it changes something. */
@@ -57,7 +59,10 @@ vi.mock('@/lib/iii-client', () => ({
               : '',
         }
       github.calls.push(fn === 'github::exec' ? args.join(' ') : fn)
-      if (fn === 'github::item') return github.item
+      if (fn === 'github::item') {
+        if (github.itemFails) throw new Error('Invocation timeout')
+        return github.item
+      }
       if (fn === 'github::pr::watch-status' || fn === 'github::pr::unwatch') {
         const ends = fn === 'github::pr::unwatch'
         const refused = ends ? github.unwatch : github.status
@@ -225,6 +230,11 @@ const lists = () => github.calls.filter((call) => call.startsWith('pr list'))
 const wrote = () =>
   github.calls.filter((call) => /^pr (merge|ready)/.test(call))
 
+/** What `github::item` says of a plain repository. */
+const SQUASHED = {
+  pull: { base: 'main', methods: ['squash'], queue: false },
+  can: { merge: true },
+}
 const PASSED = [{ name: 'test', bucket: 'pass' }]
 const FAILED = [
   { name: 'test', bucket: 'pass' },
@@ -257,6 +267,7 @@ beforeEach(() => {
     below: null,
     checks: PASSED,
     item: null,
+    itemFails: false,
     steps: [],
     refuse: null,
     cutOff: false,
@@ -455,10 +466,45 @@ describe('Merge', () => {
     await render({ capabilities: { pullRequestItem: true } })
     await press('Merge #9')
     expect(question()).toBeNull()
-    expect(section()?.textContent).toContain("Couldn't read how it stands")
-    github.item = null
+    expect(section()?.textContent).toContain("Couldn't read how o/r merges")
+    github.item = SQUASHED
     await press('Merge #9')
     expect(question()?.textContent).toContain('Merge o/r#9?')
+  })
+
+  it.each([
+    ['does not answer', { itemFails: true }, 'merges: Invocation timeout.'],
+    ['has no pull request', { item: { pull: null } }, "didn't say how o/r"],
+  ])('merges nothing when the worker %s', async (_, now, words) => {
+    github.item = SQUASHED
+    await render({ capabilities: { pullRequestItem: true } })
+    // The question is open, and nobody can say any more how it is merged.
+    await press('Merge #9')
+    Object.assign(github, now)
+    await act(async () => confirm()?.click())
+    await settle()
+    expect(question()?.textContent).toContain(words)
+    expect(question()?.textContent).toContain('Nothing was merged. Try again.')
+    await press('Close')
+    // Nor is one asked about.
+    await press('Merge #9')
+    expect(question()).toBeNull()
+    expect(section()?.textContent).toContain(words)
+    expect(wrote()).toEqual([])
+  })
+
+  it('merges in no other way than the question said', async () => {
+    github.item = SQUASHED
+    await render({ capabilities: { pullRequestItem: true } })
+    await press('Merge #9')
+    github.item = {
+      pull: { base: 'main', methods: ['rebase'], queue: false },
+      can: { merge: true },
+    }
+    await act(async () => confirm()?.click())
+    await settle()
+    expect(question()?.textContent).toContain('another way now: its commits')
+    expect(wrote()).toEqual([])
   })
 
   it('asks about a commit the panel has not read yet', async () => {
