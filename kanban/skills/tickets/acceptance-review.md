@@ -18,7 +18,7 @@ kanban::ticket::get { "id": "KAN-7" }        // description, criteria, comments,
 kanban::activity::list { "ticket_id": "KAN-7", "types": ["ticket.updated", "ticket.moved", "comment.created"] }
 ```
 
-Read the ticket's `criteria` **before** the comments, so the engineer's summary cannot reframe what you are checking. An older ticket has none there and lists them in its description: put them in `criteria` first, word for word, so that your verdict has where to go. If the description lists none either, ask the person what done means instead of making it up.
+Read the ticket's `criteria` **before** the comments, so the engineer's summary cannot reframe what you are checking. An older ticket has none there and lists them in its description: put them in `criteria` first, word for word, so that your verdict has where to go. One that is longer than 500 characters is refused: split it into shorter ones that together say the same. If the description lists none either, ask the person what done means instead of making it up.
 
 ```json
 kanban::ticket::update { "id": "KAN-7", "criteria": ["<each one, as the description has it>"], "actor": "product-manager" }

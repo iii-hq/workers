@@ -294,6 +294,11 @@ rather than copy it: a copy that is there is never replaced, so the next update
 would keep none of what the older worker wrote. An older worker doesn't look at
 `plans.json`; after the next update, the plans of tickets the board no longer
 has go with the first plan written.
+If `dispatch` rules start agents, also set `next_number` in the file you put
+back to what the one you moved away has: a new ticket would otherwise take a key
+whose session the harness already ran. A card that was started since the update
+may find that old session, already over, and stop in Backlog as `unfinished`:
+move it to To do again.
 
 **Backup.** Copy both files. `board.json` alone brings back everything but the
 plans: a ticket then shows no steps and nothing it is doing until its agent
