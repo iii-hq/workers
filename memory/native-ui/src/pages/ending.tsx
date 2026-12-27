@@ -18,6 +18,7 @@ import {
   Text,
   Timeline,
   type TimelineTrack,
+  untrack,
 } from '@iii-dev/native-ui'
 import { forAWeek, forget, right } from '../actions'
 import { useKept, useShown } from '../hand'
@@ -25,8 +26,10 @@ import { keyOf, type Memory, WEEK_TAG } from '../model/api'
 import { descending } from '../model/order'
 import { DAY, HOUR, MINUTE, midnight, parts, WEEKDAY_NAMES } from '../model/time'
 import { dayTime, left, namesWork, times, WEEK } from '../model/words'
-import { clock, mark, memories, memory, moment, onTime, place, ready, whatIs, whereabouts } from '../store'
+import { clock, keyFrom, mark, memories, memory, moment, onTime, place, ready } from '../store'
 import { Answers, Busy, Notice, openPage, Waiting } from '../ui'
+import { type Who, whatIs, whoAt, whoOf } from '../who'
+import { unsaved } from '../writing'
 import { More } from './week'
 
 /** One that ended longer ago than this is only in Find. */
@@ -76,24 +79,23 @@ export function lane(m: Memory, now: number, first = false): TimelineTrack {
 
 export function EndingPage(props: { params: JsonObject }) {
   const all = createMemo(() => ending(memories(), moment().now))
-  const [key, setKey] = createSignal(
-    typeof props.params.id === 'string' ? `${String(props.params.bank)}/${props.params.id}` : '',
-  )
+  const first = typeof props.params.id === 'string' ? keyFrom(props.params) : ''
+  const [who, setWho] = createSignal<Who>('')
+  const go = (m: Memory | null | undefined) => void setWho(m ? whoOf(m) : '')
   // The soonest is the first to look at. From there on it is the person who goes to another one.
-  let begun = false
   createEffect(() => {
-    if (!ready()) return
-    if (!key() || (!begun && !whatIs(key()))) setKey(all()[0]?.key ?? '')
-    begun = true
+    if (!ready() || who()) return
+    const m = all()[0]
+    setWho(untrack(() => (first ? whoAt(first) : '')) || (m ? whoOf(m) : ''))
   })
   const [most, setMost] = createSignal(LANES)
   const lanes = createMemo(() => all().slice(0, most()))
   const at = createMemo(() => {
-    const now = whereabouts(key())
-    return all().findIndex((m) => m.key === now)
+    const now = whatIs(who())
+    return all().findIndex((m) => m.key === now?.key)
   })
   /** The one to look at after this one; of one that is not there any more nobody knows the place: the soonest. */
-  const next = () => (all()[at() + 1] ?? all()[at() - 1])?.key ?? ''
+  const next = () => all()[at() + 1] ?? all()[at() - 1]
   const now = () => moment().now
   const head = () => {
     const soon = all().filter((m) => (m.until ?? 0) > now() && (m.until ?? 0) - now() < SOON)
@@ -113,8 +115,8 @@ export function EndingPage(props: { params: JsonObject }) {
       subtitle="7 days after you last said it"
       top={<Notice />}
       bottom={
-        <Show when={ready() && key()}>
-          <Fate id={key()} next={next()} go={setKey} />
+        <Show when={ready() && who()}>
+          <Fate id={who()} next={next()} go={go} />
         </Show>
       }
     >
@@ -147,7 +149,7 @@ export function EndingPage(props: { params: JsonObject }) {
                 to={end()}
                 tracks={lanes().map((m, i) => lane(m, now(), i === 0 && (m.until ?? 0) - now() < SOON))}
                 selected={lanes()[at()]?.key}
-                onSelect={setKey}
+                onSelect={(key: string) => go(memory(key))}
               />
             </Column>
             <More left={all().length - lanes().length} more={() => setMost((n) => n + LANES)} />
@@ -159,7 +161,7 @@ export function EndingPage(props: { params: JsonObject }) {
 }
 
 /** The one picked: until when it is told, and the ways out of it. */
-export function Fate(props: { id: string; next: string; go: (key: string) => void }) {
+export function Fate(props: { id: Who; next: Memory | undefined; go: (m: Memory | undefined) => void }) {
   const kept = useKept(() => props.id)
   const shown = useShown(() => (kept() ? [kept() as Memory] : []))
   return (
@@ -177,7 +179,7 @@ export function Fate(props: { id: string; next: string; go: (key: string) => voi
           if (m().gone === null && !stays()) return shown.got()
           // Its new words run out too, or the next one does.
           const into = m().into && memory(keyOf(m().bank, m().into ?? ''))
-          props.go(into && into.until !== null ? into.key : props.next)
+          props.go(into && into.until !== null ? into : props.next)
         }
         const fate = () => {
           if (m().gone !== null || stays()) return ''
@@ -200,6 +202,9 @@ export function Fate(props: { id: string; next: string; go: (key: string) => voi
             </Text>
             <Text tone="secondary" visible={fate() !== ''}>
               {fate()}
+            </Text>
+            <Text testTag="unsaved" role="small" tone="muted" visible={unsaved().has(m().key)}>
+              You began other words for it, and they are not saved.
             </Text>
             <Answers news={news()} about={mark(m())} got={got}>
               <Row gap={8} wrap>

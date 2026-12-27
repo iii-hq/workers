@@ -74,6 +74,16 @@ pub const TRANSCRIBE_LIVE_DESC: &str = "Speech to text while it is said, through
      partials a stream to write {text} messages into; the reply, once audio ends, is \
      router::transcribe's. The service is paid for all the sound sent, silence too.";
 
+pub const TALK_ID: &str = "router::talk";
+pub const TALK_DESC: &str = "Somebody talks with a model that hears and speaks at once, through provider::<id>::talk: \
+     {provider, model?, voice?, instructions, history?, sample_rate?, input, output}. input is a \
+     stream of mono pcm16 and messages to read, output one of the voice and events to write; the \
+     reply comes when it ends. The service is paid by the minute, silence too.";
+
+pub const TALK_OPTIONS_ID: &str = "router::talk::options";
+pub const TALK_OPTIONS_DESC: &str = "List the providers router::talk can use, whether each can start now (its key is there and \
+     has the model), and its models with their price a minute and its voices. Costs nothing.";
+
 pub const SPEAK_ID: &str = "router::speak";
 pub const SPEAK_DESC: &str = "Text to speech through provider::<id>::speak: {model?, provider?, text, voice?, format?, \
      language?, speed?, words?, settings?} to {provider, model, audio_base64, mime, voice?, \
@@ -211,6 +221,11 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::speech::RouterTranscribeLiveRequest, crate::speech::RouterTranscribeResponse>(
             TRANSCRIBE_LIVE_ID,
             TRANSCRIBE_LIVE_DESC,
+        ),
+        spec::<crate::talk::RouterTalkRequest, crate::talk::RouterTalkResponse>(TALK_ID, TALK_DESC),
+        spec::<crate::talk::RouterTalkOptionsRequest, crate::talk::RouterTalkOptionsResponse>(
+            TALK_OPTIONS_ID,
+            TALK_OPTIONS_DESC,
         ),
         spec::<crate::speech::RouterSpeakRequest, crate::speech::RouterSpeakResponse>(
             SPEAK_ID, SPEAK_DESC,

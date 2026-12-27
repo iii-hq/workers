@@ -1,5 +1,7 @@
 # iii Language Server - VS Code Extension
 
+> **Deprecated:** this extension and the `lsp` worker it runs are no longer maintained and get no new releases. Published versions remain installable.
+
 Autocompletion, hover documentation, and diagnostics for [iii engine](https://github.com/iii-hq/iii) function calls and observers.
 
 The source directory and release tag namespace are `lsp-vscode`; the Marketplace/OpenVSX package name remains `iii-lsp` for continuity.

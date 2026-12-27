@@ -57,7 +57,7 @@ def test_rust_frontends_are_explicit_workspace_locked_builds():
         for frontend in worker["artifact"].get("frontends", [])
     ]
     assert sum(bool(worker["artifact"].get("frontends")) for worker in document["workers"].values()) == 48
-    assert len(frontends) == 58
+    assert len(frontends) == 59
     for frontend in frontends:
         assert set(frontend) == {
             "workspace_root", "source_path", "runtime", "package_manager", "lockfile",

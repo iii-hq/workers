@@ -4,7 +4,9 @@
 //! names resolve through `GET /v1/voices` once per process and again on a
 //! miss.
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use iii_sdk::IIIClient;
@@ -17,9 +19,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
+use crate::accents::country;
 use crate::answers::{MOST_LIST_BYTES, MOST_SOUND_BYTES, MOST_TRANSCRIPT_BYTES, json};
 use crate::errors::classify_bus_error;
 use crate::state;
+use crate::voices::home_of;
 
 mod synthesis;
 pub use synthesis::speak;
@@ -125,7 +129,7 @@ pub struct SpeakRequest {
     pub format: Option<String>,
     /// ISO 639-1 language to enforce, or a BCP-47 tag, of which the language
     /// goes out (`pt-BR` as `pt`); ignored by models that pick it from the
-    /// text.
+    /// text. Its region asks for nothing: `voice_settings.accent` does.
     #[serde(default)]
     pub language: Option<String>,
     /// Speaking-rate multiplier, 0.7 to 1.2; 1.0 is the voice's own pace.
@@ -161,6 +165,13 @@ pub struct VoiceSettings {
     pub speed: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_speaker_boost: Option<bool>,
+    /// The country to read with, as `pt-BR`: one that
+    /// `provider::elevenlabs::accents` lists. A model that reads audio tags is
+    /// told it before the text, unless the voice is from there or `language`
+    /// is another one; ElevenLabs charges for the tag. Others leave it out. Not
+    /// one of ElevenLabs' own settings, and never sent as one.
+    #[serde(default, skip_serializing)]
+    pub accent: Option<String>,
     // Keep names only, so the handler can return provider/invalid_input
     // before resolving a credential. Never forward an unknown setting.
     #[serde(flatten, skip_serializing)]
@@ -192,7 +203,7 @@ impl VoiceSettings {
         };
         Err(Error::Handler(format!(
             "provider/invalid_input: unknown voice setting{name}. Accepted settings are \
-             stability, similarity_boost, style, speed and use_speaker_boost"
+             stability, similarity_boost, style, speed, use_speaker_boost and accent"
         )))
     }
 
@@ -258,10 +269,19 @@ struct WireVoices {
     voices: Vec<WireVoice>,
 }
 
-/// Per-process voice directory: name → id, fetched lazily.
+/// Where a voice is from, and when it was asked. A voice that is unknown or
+/// that the key may not look up is asked again after a while, not on every
+/// sentence.
+type Homes = HashMap<String, (Instant, Option<String>)>;
+const HOME_FRESH: Duration = Duration::from_secs(600);
+const MOST_HOMES: usize = 256;
+
+/// Per-process voice directory: name → id, fetched lazily, and the country of
+/// the voices that were to speak with an accent.
 #[derive(Default)]
 pub struct Voices {
     known: Mutex<Vec<(String, String)>>,
+    homes: Mutex<Homes>,
 }
 
 impl Voices {
@@ -290,6 +310,38 @@ impl Voices {
             .map(|v| (v.name.unwrap_or_default(), v.voice_id))
             .collect();
         Ok(())
+    }
+
+    /// Whether the voice `id` is itself from the country of `accent`, so that
+    /// nothing has to be asked for. Unknown is no.
+    async fn is_from(
+        &self,
+        http: &reqwest::Client,
+        api_url: &str,
+        credential: &str,
+        id: &str,
+        accent: &str,
+    ) -> bool {
+        let there = |home: &Option<String>| {
+            let home = home.as_deref().and_then(country);
+            home.is_some() && home == country(accent)
+        };
+        let known = self.homes.lock().await.get(id).cloned();
+        if let Some((_, home)) = known.filter(|(at, _)| at.elapsed() < HOME_FRESH) {
+            return there(&home);
+        }
+        let home = home_of(http, api_url, credential, id).await;
+        let home = home.unwrap_or_else(|error| {
+            tracing::info!(%error, "nobody says where the voice is from");
+            None
+        });
+        let is = there(&home);
+        let mut homes = self.homes.lock().await;
+        if homes.len() >= MOST_HOMES {
+            homes.clear();
+        }
+        homes.insert(id.to_string(), (Instant::now(), home));
+        is
     }
 
     async fn lookup(&self, name: &str) -> Option<String> {
