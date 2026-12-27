@@ -51,8 +51,8 @@ const reasonOf = (error: unknown) =>
 
 /**
  * What the chat waits for, as the harness lists it: read when the chat opens,
- * when the harness rings, and when something in it should have ended by now or
- * could not be read.
+ * when the harness rings, and a few times when something in it should have ended
+ * by now or could not be read.
  */
 export function useWaiting({
   conversationId,
@@ -93,18 +93,21 @@ export function useWaiting({
     let rung = false
     let hadCommands = false
     let failed = 0
+    /** The last list, and how often in a row a timer brought the same. */
+    let last: WaitingList | null = null
+    let tries = 0
     let timer: ReturnType<typeof setTimeout> | undefined
     const lookAgainIn = (ms: number) => {
       timer = setTimeout(
         () => {
           // A tab nobody sees asks nobody; it reads when it is seen again.
           if (document.hidden) lookAgainIn(TRY_AGAIN_MS)
-          else void read()
+          else void read(true)
         },
         Math.min(ms, LONGEST_MS),
       )
     }
-    const read = async () => {
+    const read = async (byTimer = false) => {
       if (reading) {
         rung = true
         return
@@ -119,6 +122,8 @@ export function useWaiting({
       failed = list ? 0 : failed + 1
       setUnread(!list)
       if (list) {
+        tries = byTimer && last && isSame(last, list) ? tries + 1 : 0
+        last = list
         hadCommands = list.unknown.includes('commands')
           ? hadCommands
           : list.entries.some(isCommand)
@@ -146,12 +151,13 @@ export function useWaiting({
               list,
               Date.now() + list.skewMs,
               hadCommands || namesCommands,
+              tries,
             )
           : Math.min(TRY_AGAIN_MS * 2 ** (failed - 1), TRY_AGAIN_AT_MOST_MS)
         if (next !== null) lookAgainIn(next)
       }
     }
-    readNow.current = read
+    readNow.current = () => read()
     void read()
     const off = onWaitingChanged?.(conversationId, () => void read())
     return () => {

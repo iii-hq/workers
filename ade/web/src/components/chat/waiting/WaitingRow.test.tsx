@@ -445,6 +445,19 @@ it('says what could not be checked, never nothing', async () => {
 })
 
 // Prevents: a chat opened while the shell can't answer, that seems to run nothing.
+// Prevents: a page that asks for ever because one part never answers.
+it('stops looking when nothing changes, until the harness rings', async () => {
+  list = { entries: [], unknown: ['subagents'], skewMs: 0 }
+  await show()
+  const before = waitingList.mock.calls.length
+  await pass(3 * 3_600_000)
+  expect(waitingList.mock.calls.length - before).toBe(5)
+  await act(async () => ring())
+  await pass()
+  await pass(30_000)
+  expect(waitingList.mock.calls.length - before).toBe(7)
+})
+
 it('says it at once where a shell is there that names commands', async () => {
   list = { entries: [], unknown: ['commands'], skewMs: 0 }
   await show({ namesCommands: true })
