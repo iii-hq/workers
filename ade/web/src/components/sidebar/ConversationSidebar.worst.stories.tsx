@@ -431,7 +431,7 @@ function SidebarCase({ data, width, narrow }: Args) {
           conversations={c.conversations}
           activeId={c.activeId}
           narrow={narrow}
-          toggleGutter={!narrow}
+          toggleGutter={narrow ? undefined : 'right'}
           chatProjects={c.projects}
           finishedUnseen={c.unseen}
           onCreate={fn()}

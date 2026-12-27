@@ -133,13 +133,6 @@ describe('the list grouped by project (§1.3.1)', () => {
     expect(atLaunch).not.toContain('data-chat-folder')
   })
 
-  it('puts Add project next to New chat', () => {
-    const html = render({ onCreate: vi.fn() })
-    expect(html.indexOf('Add project')).toBeGreaterThan(
-      html.indexOf('New chat'),
-    )
-  })
-
   it('keeps the folder grouping and one-line rows on an engine without projects', () => {
     window.localStorage.setItem('iii-chat-grouping-chosen', '1')
     window.localStorage.setItem(

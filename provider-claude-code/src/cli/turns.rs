@@ -208,29 +208,37 @@ fn claude_path(config: &Config) -> String {
         .unwrap_or_default()
 }
 
-/// `flags` with [`III_NOTE`] in the system prompt, for a session that has the
-/// engine's address. The person's own `--append-system-prompt` keeps its text
-/// and gets the note after it, so the flag is passed once; their
-/// `--append-system-prompt-file` stays alone.
-fn with_iii_note(mut flags: Vec<String>, engine_url: Option<&str>) -> Vec<String> {
+/// Whether `arg` is `flag`, alone or with its value after `=`.
+fn is_flag(arg: &str, flag: &str) -> bool {
+    arg.strip_prefix(flag)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+}
+
+/// Whether the person gives Claude Code its system prompt from a file, which
+/// stays alone: nothing can be added to it.
+pub(crate) fn has_prompt_file(claude_args: &[String]) -> bool {
+    claude_args
+        .iter()
+        .any(|arg| is_flag(arg, "--append-system-prompt-file"))
+}
+
+/// `flags` with `added` in the system prompt. The person's own
+/// `--append-system-prompt` keeps its text and gets it after that, so the
+/// flag is passed once; their `--append-system-prompt-file` stays alone.
+fn with_prompt(mut flags: Vec<String>, added: &str) -> Vec<String> {
     const TEXT: &str = "--append-system-prompt";
-    const FILE: &str = "--append-system-prompt-file";
-    let is = |arg: &str, flag: &str| {
-        arg.strip_prefix(flag)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
-    };
-    if engine_url.is_none() || flags.iter().any(|f| is(f, FILE)) {
+    if added.is_empty() || has_prompt_file(&flags) {
         return flags;
     }
-    match flags.iter().rposition(|f| is(f, TEXT)) {
+    match flags.iter().rposition(|f| is_flag(f, TEXT)) {
         Some(at) => {
             // The text is the next argument, unless the flag holds it (`=`).
             let at = if flags[at] == TEXT { at + 1 } else { at };
             if let Some(text) = flags.get_mut(at) {
-                text.push_str(&format!("\n\n{III_NOTE}"));
+                text.push_str(&format!("\n\n{added}"));
             }
         }
-        None => flags.extend([TEXT.to_string(), III_NOTE.to_string()]),
+        None => flags.extend([TEXT.to_string(), added.to_string()]),
     }
     flags
 }
@@ -264,7 +272,15 @@ impl Worker {
             tracing::warn!(session = %id, "iii is not on Claude Code's PATH, so the session is not told how to call iii functions");
             engine_url = None;
         }
-        with_iii_note(flags, engine_url)
+        // The note for a session that has the engine's address, then what
+        // the conversation's client says of it.
+        let instructions = self.with(id, |s| s.instructions.clone()).flatten();
+        let said: Vec<&str> = engine_url
+            .map(|_| III_NOTE)
+            .into_iter()
+            .chain(instructions.as_deref())
+            .collect();
+        with_prompt(flags, &said.join("\n\n"))
     }
 
     /// The attach client of a running session, attaching one when needed
@@ -495,8 +511,14 @@ impl Worker {
         }) else {
             return Err(EnsureError::Failed("conversation gone".into()));
         };
+        let limited = self.with(id, |s| s.limited) == Some(true);
+        // Neither runs without permission questions, whatever the turn says.
+        let asks = delegated || limited;
         let config = self.config.on(folder.as_deref());
         let hooks = self.hooks_on.load(std::sync::atomic::Ordering::SeqCst);
+        if limited && let Some(why) = self.limits_unheld().await {
+            return Err(EnsureError::Failed(why.into()));
+        }
         let stream = self.stream_on.load(std::sync::atomic::Ordering::SeqCst);
         // Whether the daemon still lists the session, running or ended, as
         // the lookup below read it (None: not asked, or a row that may be
@@ -570,20 +592,20 @@ impl Worker {
         // With or without `--dangerously-skip-permissions`, as the turn asks
         // (a session started before the setting: as its transcript said).
         let claude_args = &self.config.claude_args;
-        let fits_skip = crate::cli::skip::fits(
-            want.skip_permissions,
-            launch.as_ref(),
-            delegated,
-            claude_args,
-        );
+        let fits_skip =
+            crate::cli::skip::fits(want.skip_permissions, launch.as_ref(), asks, claude_args);
         // A removed rule set a permission mode: Claude Code would resume in
         // it, so the daemon forgets the session and it starts again in the
         // mode the remaining rules give (`Launch::mode_reset`).
         let fits_mode = launch.as_ref().is_none_or(|l| !l.mode_reset);
+        // Started before the conversation had limits (`limited.rs`).
+        let fits_limits = !limited || launch.as_ref().is_some_and(|l| l.limited);
+        // What Claude Code takes only when it starts, the session kept.
+        let fits_start = fits_skip && fits_mode && fits_limits;
         // A turn that failed on Claude Code's sign-in runs again on a Claude
         // Code that read the sign-in anew (`accounts.rs`): a process whose
         // folder's sign-in changed under it keeps the one it read at start.
-        let fits = fits_flags && fits_setup && fits_folder && fits_skip && fits_mode && !sign_in;
+        let fits = fits_flags && fits_setup && fits_folder && fits_start && !sign_in;
         // The person asked for it in the Chat (never for an agent's
         // sub-agent). A start this builds with flags takes the bypass flag
         // only from what is configured now, this and `harness.claude_args`,
@@ -593,11 +615,11 @@ impl Worker {
         // is also the only consent the worker acts on for the person (Claude
         // Code's warning accepted, the refusal told as theirs). A turn that
         // does not say (an older harness) asks nothing.
-        let skipping = want.skip_permissions == Some(true) && !delegated;
+        let skipping = want.skip_permissions == Some(true) && !asks;
         // What the turn wants of the flag, for what shows before the prompt.
         let expect = crate::cli::skip::Expect {
             asked: skipping,
-            flag: skipping || (!delegated && crate::cli::skip::in_args(claude_args)),
+            flag: skipping || (!asks && crate::cli::skip::in_args(claude_args)),
         };
         // Restarting (for another folder, model, effort, setup or skip
         // setting) stops the session: never while Claude Code is busy in it,
@@ -753,6 +775,12 @@ impl Worker {
             tracing::info!(session = %id, ?held, "Claude Code is not seen idle: the turn that failed on its sign-in does not run again on it");
             return Err(EnsureError::SignInHeld(held));
         }
+        if step == Start::Keep && !fits_limits {
+            tracing::info!(session = %id, "Claude Code is busy with work from before the conversation had limits: the message does not go to it");
+            return Err(EnsureError::Failed(
+                crate::cli::limited::BEGAN_BEFORE.into(),
+            ));
+        }
         if step == Start::Keep {
             tracing::info!(
                 session = %id, folder_changes = moving, flags_change = !fits_flags, setup_changes = !fits_setup,
@@ -891,6 +919,11 @@ impl Worker {
                         session = %id, %error, %still,
                         "stopping the background session to restart it failed: the message goes to the running session, and the restart waits for a later turn that finds it idle"
                     );
+                    if !fits_limits {
+                        return Err(EnsureError::Failed(
+                            crate::cli::limited::BEGAN_BEFORE.into(),
+                        ));
+                    }
                     let pane = self.attach(id, bg_id).await.map_err(EnsureError::Failed)?;
                     self.wait_ready(id, &pane, expect, asking.as_deref())
                         .await?;
@@ -1007,8 +1040,7 @@ impl Worker {
         if listed == Some(false) {
             tracing::info!(session = %id, "the daemon no longer lists the background session: Claude Code starts with every flag");
         }
-        let mut resume_as_it_was =
-            fits_flags && fits_folder && fits_skip && fits_mode && held_by_daemon;
+        let mut resume_as_it_was = fits_flags && fits_folder && fits_start && held_by_daemon;
         // One started before each conversation had its own settings file
         // would start again on the shared one, which can't say which
         // conversation it is: its daemon forgets it, and the same session
@@ -1047,14 +1079,15 @@ impl Worker {
         let waits_ms = own_settings
             .then(|| crate::cli::inbox::given_ms(crate::cli::inbox::own_deadline(&target)))
             .flatten();
-        // Claude Code takes `--dangerously-skip-permissions` and
-        // `--permission-mode` only at its start, and its daemon resumes a
+        // Claude Code takes `--dangerously-skip-permissions`,
+        // `--permission-mode` and the gate of a conversation with limits
+        // only at its start, and its daemon resumes a
         // session it knows with its saved options (flags start a copy): the
         // daemon forgets it first, and the same session then continues with
         // the new flags, under the same id, as after a move. One `claude rm`
         // must not forget (it may still run, or has a worktree of its own)
         // is copied, a new id.
-        if !(fits_skip && fits_mode)
+        if !fits_start
             && fits_folder
             && has_transcript
             && let Some(bg_id) = &bg_id
@@ -1148,6 +1181,7 @@ impl Worker {
                 mode_reset: false,
                 waits_ms,
                 own_settings,
+                limited,
             });
             s.restart_held_told = false;
             s.move_held_told = None;
@@ -1345,6 +1379,10 @@ impl Worker {
             tracing::info!(turn = %turn_id, "turn refused: {why}");
             return json!({ "accepted": false });
         }
+        if let Some(why) = self.limited_refusal(&session_id, &payload) {
+            tracing::info!(turn = %turn_id, "turn refused: {why}");
+            return json!({ "accepted": false, "reason": why });
+        }
         let created = {
             let mut w = self.world();
             if w.sessions.contains_key(&session_id) {
@@ -1388,7 +1426,8 @@ impl Worker {
                     return json!({ "accepted": false });
                 }
             };
-        if created || moved || delegated {
+        let limits = self.take_limits(&session_id, &payload);
+        if created || moved || delegated || limits {
             self.save_state();
         }
         let entry_id = payload["user_entry_id"].as_str().unwrap_or_default();
@@ -1419,6 +1458,8 @@ impl Worker {
                 tracing::info!(old = %old.id, new = %turn_id, "turn replaced");
             }
             crate::cli::behind::next_turn(s);
+            // Of a conversation with limits: only the person answers a card.
+            let by_no_person = crate::cli::limited::by_no_person(&payload, s.limited);
             // One waiting to run again after a sign-in error never ended for
             // the harness: it is reported, and the new one goes on.
             let recovering = s.turn.take().filter(|t| t.recovering);
@@ -1448,14 +1489,16 @@ impl Worker {
                     wake: turn.wake,
                     ended,
                 }
-            } else if !s.asks.is_empty()
+            } else if !by_no_person
+                && !s.asks.is_empty()
                 && !crate::cli::cards::waits_behind(&s.asks, &payload["message"])
             {
                 // Claude Code waits in a hook: this message answers its card.
                 turn.prompt_seen = true;
                 Plan::Answer
-            } else if let Some((question, choice)) =
-                crate::cli::message::answered_by(s, &payload["message"])
+            } else if !by_no_person
+                && let Some((question, choice)) =
+                    crate::cli::message::answered_by(s, &payload["message"])
             {
                 // It chooses on a held message's card.
                 turn.prompt_seen = true;
@@ -1550,6 +1593,19 @@ impl Worker {
                 self.save_state();
                 if let Some(question) = card {
                     self.ask_below(&session_id, &question);
+                }
+                // Behind a card the person may answer with a message, which
+                // starts once this turn is over.
+                let asked = self.with(&session_id, |s| {
+                    let mut asks = s.asks.iter();
+                    asks.any(|(question, _)| !crate::cli::cards::is_terminal_card(question))
+                });
+                if asked == Some(true) {
+                    let (me, sid, tid) = (self.clone(), session_id.clone(), turn_id.clone());
+                    tokio::spawn(async move {
+                        me.end_turn_of(&sid, Some(&tid), "completed", json!({}), true)
+                            .await;
+                    });
                 }
             }
             Some(Plan::Run) => {
@@ -3821,7 +3877,8 @@ mod tests {
     const URL: Option<&str> = Some("ws://127.0.0.1:49134");
 
     fn noted(flags: &[&str], engine_url: Option<&str>) -> Vec<String> {
-        with_iii_note(flags.iter().map(|f| f.to_string()).collect(), engine_url)
+        let note = engine_url.map(|_| III_NOTE).unwrap_or_default();
+        with_prompt(flags.iter().map(|f| f.to_string()).collect(), note)
     }
 
     #[test]

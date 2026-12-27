@@ -135,6 +135,10 @@ impl Data {
             "acp-two::harness::turn" => Ok(json!({"accepted":true})),
             "acp-two::harness::cancel" => Ok(json!({"cancelling":true})),
             "state::get" | "harness::state::get" => Ok(self.get(scope, key)),
+            // The state worker keeps a claimed scope from its public functions.
+            "state::set" | "state::delete" if crate::state::is_binding_scope(scope) => Err(
+                format!("RESERVED_SCOPE: `{scope}` is private worker bookkeeping"),
+            ),
             "state::set" => {
                 self.state
                     .insert((scope.into(), key.into()), p["value"].clone());
@@ -963,6 +967,9 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
         effort: false,
         permissions: false,
         delegation: false,
+        side_chats: false,
+        instructions: false,
+        limits: false,
     };
     let read_before = StoredSession {
         harness: Some("acp-fake".into()),
@@ -975,6 +982,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
                 "options":{"require_existing_session":true}})),
             target.clone(),
             Some(read_before.clone()),
+            true,
         )
     };
 
@@ -1032,6 +1040,9 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        instructions: None,
+        limits: None,
+        person: false,
     };
     assert!(
         swap_record(&stack.deps, None, Some(&finished))
@@ -1166,6 +1177,9 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        instructions: None,
+        limits: None,
+        person: false,
     };
     let snapshot = foreign_snapshot(&record).unwrap();
     assert_eq!(
@@ -1991,6 +2005,9 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        instructions: None,
+        limits: None,
+        person: false,
     }
 }
 
@@ -5096,5 +5113,7 @@ async fn metrics_of_a_foreign_session_with_an_active_observer_are_not_complete()
     assert!(metrics_complete(&stack, "s1").await);
 }
 
+#[path = "ext_turn_limits_tests.rs"]
+mod limits;
 #[path = "ext_turn_steer_tests.rs"]
 mod steer;

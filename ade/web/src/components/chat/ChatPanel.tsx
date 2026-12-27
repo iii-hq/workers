@@ -808,9 +808,9 @@ export function ChatPanel({
             resizable
             narrow={narrow}
             /* The toggle ends the top row on the edge facing the chat;
- New chat, search and import are navigation rows inside the sidebar. */
+ Search, the view options and New chat share its row in the sidebar. */
             togglePlacement="inner"
-            /* Level with New chat, which sits 6px lower than the default row. */
+            /* Level with that row, which sits 6px lower than the default one. */
             toggleClassName="top-3.5"
             /* The shadcn sidebar trigger: one panel glyph for both states,
  on the edge the pane hugs, at the nav rows' 16px stroke. */
@@ -819,7 +819,7 @@ export function ChatPanel({
                 ? { expanded: PanelRight, collapsed: PanelRight }
                 : { expanded: PanelLeft, collapsed: PanelLeft }
             }
-            /* No title row: New chat shares the toggle's row, so the list
+            /* No title row: Search shares the toggle's row, so the list
                starts at the top instead of under an empty band. */
             headerRow={false}
             collapsedActions={
@@ -838,7 +838,9 @@ export function ChatPanel({
               finishedUnseen={finishedUnseen}
               activeId={displayedId ?? null}
               narrow={narrow}
-              toggleGutter={!narrow}
+              toggleGutter={
+                narrow ? undefined : panelSide === 'right' ? 'left' : 'right'
+              }
               onCreate={openNewChat}
               onClose={
                 narrow && !pinned && displayedConversation

@@ -312,6 +312,23 @@ pub(crate) async fn spawn(
             json!({ "harness": target.harness, "what": "thinking_level" }),
         ));
     }
+    // The parent's limits are its sub-agent's, and only a harness that holds
+    // a conversation to them runs one.
+    let functions = parent.options.functions.as_ref();
+    let limits = functions
+        .filter(|policy| policy.asks())
+        .and_then(|policy| crate::policy::subset_policy(Some(policy), None));
+    if limits.is_some() && !target.limits {
+        return Err(HarnessError::rejected(
+            "limits_not_held",
+            format!(
+                "This conversation asks the person before some calls, and {} would not hold a \
+                 sub-agent to that. Drop `harness` to start an iii sub-agent.",
+                target.name
+            ),
+            json!({ "harness": target.harness }),
+        ));
+    }
     let (model, provider) = child_model(deps, &target, req).await?;
 
     let session = deps.session().await;
@@ -416,6 +433,10 @@ pub(crate) async fn spawn(
         thinking_level: options.thinking_level,
         cwd: Some(cwd),
         parent_session_id: Some(link.session_id.clone()),
+        instructions: None,
+        limits,
+        person: false,
+        already_runs: false,
     };
     // A stop that came while the child was being set up.
     let started = match stopping(deps, parent) {

@@ -488,9 +488,6 @@
     }
   },
   "src/components/sidebar/ConversationSidebar.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 3
-    },
     "shadcn/no-inline-styles": {
       "count": 1
     }
