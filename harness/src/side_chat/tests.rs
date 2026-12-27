@@ -1622,13 +1622,20 @@ const NOTICE: &str = crate::notices::ON_CHANGED_FN;
 impl Fake {
     /// The first event of `function_id`, once it is there.
     pub(crate) async fn told(&self, function_id: &str) -> Value {
-        for _ in 0..400 {
-            if let Some(event) = self.calls_to(function_id).first() {
-                return event.clone();
+        self.told_times(function_id, 1).await;
+        self.calls_to(function_id).remove(0)
+    }
+
+    /// Wait until `function_id` was called that often: ten seconds at most.
+    async fn told_times(&self, function_id: &str, times: usize) {
+        for _ in 0..2_000 {
+            if self.calls_to(function_id).len() >= times {
+                return;
             }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
-        panic!("{function_id} was never emitted");
+        let calls = self.calls_to(function_id);
+        panic!("{function_id} was not called {times} times: {calls:?}");
     }
 }
 
@@ -2386,7 +2393,9 @@ async fn a_wake_that_failed_is_tried_again_and_given_up() {
         let fake = Fake::with_conversation().await;
         fake.data.lock().unwrap().failing = vec![WAKE; failures];
         gate(&fake, crate::needs_you::approvals::CREATED_FN, MAIN).await;
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        fake.told_times(WAKE, tries).await;
+        // Longer than any pause between two tries: none follows.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         let calls = fake.calls_to(WAKE);
         assert_eq!(calls.len(), tries, "{calls:?}");
         assert_eq!(calls[0], json!({ "session_id": MAIN }));
