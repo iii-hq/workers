@@ -107,7 +107,9 @@ a worker's own mark and allows nothing by itself. The mark is `metadata.needs_hu
 in every mode unless an `approved_always` grant covers it, `"each_time"` also past such a grant, and
 any other value but `false` and `null` counts as `"each_time"`. The pending record of a function
 with the `"each_time"` mark carries `each_time: true`, so a surface offers no "always", and `summary`,
-the first paragraph of the function's description. The metadata of `approval::gate` lists the marks
+the first paragraph of the function's description. When a function's metadata names an
+`approval_describe` (a `read_only` function of the same worker), the gate asks it about each call it
+holds, for at most two seconds, and its answer is the record's `summary`. The metadata of `approval::gate` lists the marks
 it heeds (`marks`). While any of the three is non-empty, the floor also protects
 itself: the configuration writes (`configuration::set`, `ensure`, `register`, `migrate`) are denied
 in every mode, so no agent rewrites the entry that holds it through them. Anything else that can

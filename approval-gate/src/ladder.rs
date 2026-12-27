@@ -385,6 +385,38 @@ pub fn floor_denial(cfg: &WorkerConfig, call: &CallView<'_>) -> Option<Denial> {
     None
 }
 
+/// Whether the deployment denies or holds this call by name, in any mode: what
+/// the gate itself may then not call either. Stricter than for an agent's call:
+/// every spelling of the namespace counts, and a list that is not valid as a
+/// whole blocks. The policy isn't asked.
+pub(crate) fn is_blocked(
+    cfg: &WorkerConfig,
+    namespace: Option<&str>,
+    function_id: &str,
+    arguments: &Value,
+) -> bool {
+    use crate::types::PermissionMode::{Auto, Full, Manual};
+    let call = CallView {
+        session_id: "",
+        function_id,
+        namespace,
+        implicit_namespace: None,
+        arguments,
+        needs_human: false,
+    };
+    let always_ask = cfg.always_ask_patterns();
+    let held = always_ask.map_or(true, |list| {
+        list.matching(namespace, None, function_id).is_some()
+    });
+    let denied = cfg.rules_if_valid().is_none_or(|rules| {
+        [Manual, Auto, Full].into_iter().any(|mode| {
+            let decision = rules.check_call(namespace, None, function_id, arguments, mode);
+            matches!(decision, Decision::Deny { .. })
+        })
+    });
+    decision::is_human_only(function_id) || floor_denial(cfg, &call).is_some() || held || denied
+}
+
 /// Step 2, after `never`: a sub-agent in another harness, which the person
 /// approves each time. Only a deny makes it stricter, as for `always_ask`: the first
 /// inline rule to match it (a list not valid as a whole runs its deny lines

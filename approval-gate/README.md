@@ -334,6 +334,20 @@ an error then (`approval/mark_unavailable`), not with a verdict.
   a surface offers no "always" for it, and `summary`: the first paragraph of the
   function's description as one line of at most 300 characters, for the person
   to read. For what can't be undone.
+- **What this very call would do:** a function can name another one in its
+  metadata, `approval_describe: "pay::describe"`. When the gate holds a call, for
+  whatever reason, it asks that function once, with
+  `{ arguments, within_ms }`: the call's whole arguments, and how long the answer
+  still counts. The answer's `summary` ("Send 10 € to Ada") goes on the pending
+  record in place of the description, as one line of at most 300 characters. The
+  gate asks before anybody said yes, so only a function the same worker connection
+  registered, marked `read_only: true` and not `private`, that no `needs_human`,
+  `never`, `always_ask` or `deny` rule covers. Nobody else is asked about it: not
+  the `policy` function, not the harness's rules, no other `on-pre-call` hook. To
+  keep the gate from asking, use `never` or a `deny` rule. Otherwise, and without
+  an answer within two seconds, the call waits without the sentence.
+  It is the worker's word: the gate doesn't check it, and it can contain what
+  stands in the arguments.
 - **`needs_human: false` changes nothing.** A worker can ask for a person, but
   cannot free its own functions from a question this deployment asks. A
   function without a mark is decided as before.
@@ -343,7 +357,8 @@ an error then (`approval/mark_unavailable`), not with a verdict.
   worker says, and `needs_no_human` ignores the mark. That allows nothing by
   itself: mode, grants, `rules` and `policy` still decide.
 - **A worker can see whether this gate heeds its mark:** the metadata of
-  `approval::gate` lists `marks`: `needs_human` and `needs_human:each_time`. An
+  `approval::gate` lists `marks`: `needs_human`, `needs_human:each_time` and
+  `approval_describe`. An
   older gate lists none.
 - **A mark is the worker's own word, read at that moment.** For a function
   that must ask in any case, use `always_ask`.

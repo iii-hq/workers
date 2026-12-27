@@ -61,14 +61,17 @@ masked. For a function marked `needs_human: "each_time"`,
 `each_time` is `true` and `summary` is the first paragraph of the function's own
 description. Both are missing on a `filesystem_access` hold, when
 `needs_no_human` lists the function and when the mark could not be read in time;
-`summary` also when the function has no description. `each_time` is `true` as well
+`summary` also when the function has no description. A function that names an
+`approval_describe` has that function's answer about this very call as `summary`
+instead, marked or not. `each_time` is `true` as well
 for a write to the gate's own configuration entry. The optional
 `approved` field is `true` only while `approval::resolve` resumes an allowed
 `function` call, so a later gate binding of the same call in the same turn
 continues; it is absent (false) on a new hold.
 Self-sufficient for notification copy — no follow-up reads needed, and safe
 to forward to push/Slack payloads (arguments are redacted and clipped), but for
-`needs_human`: leave that out where the agent's own words should not go.
+`needs_human` and `summary`: leave those out where the agent's own words, or a
+worker's, should not go. A worker's sentence can repeat an argument unmasked.
 
 ### `approval::on-pending-resolved`
 
