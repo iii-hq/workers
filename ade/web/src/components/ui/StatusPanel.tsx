@@ -90,46 +90,48 @@ export function StatusPanel({
           {icon}
         </span>
       ) : null}
-      <div
-        className={cn(
-          'min-w-0 flex flex-col gap-y-0.5',
-          below.length > 0 && 'flex-1',
-        )}
-      >
-        <div
-          className={cn(
-            'font-inter text-sm font-medium [overflow-wrap:anywhere]',
-            words.headline,
-          )}
-        >
-          {headline}
-        </div>
-        {detail ? (
-          <div
-            className={cn(
-              'font-inter [overflow-wrap:anywhere]',
-              quiet ? 'text-sm' : 'text-xs',
-              variant === 'success' && !quiet ? 'text-ink' : 'text-ink-faint',
-            )}
-          >
-            {detail}
+      <div className="flex min-w-0 flex-1 flex-col gap-2">
+        {/* Only the words share their line with the action: what is under them
+            has the whole width. */}
+        <div className="flex items-start gap-x-3">
+          <div className="flex min-w-0 flex-col gap-y-0.5">
+            <div
+              className={cn(
+                'font-inter text-sm font-medium [overflow-wrap:anywhere]',
+                words.headline,
+              )}
+            >
+              {headline}
+            </div>
+            {detail ? (
+              <div
+                className={cn(
+                  'font-inter [overflow-wrap:anywhere]',
+                  quiet ? 'text-sm' : 'text-xs',
+                  variant === 'success' && !quiet
+                    ? 'text-ink'
+                    : 'text-ink-faint',
+                )}
+              >
+                {detail}
+              </div>
+            ) : null}
           </div>
-        ) : null}
+          {action ? (
+            <div
+              className={cn(
+                'ml-auto flex shrink-0 items-center gap-1.5',
+                quiet ? 'self-start' : 'self-center',
+              )}
+            >
+              {action}
+            </div>
+          ) : null}
+        </div>
         {below.length > 0 ? (
-          <div className="mt-2 flex flex-col gap-3">{below}</div>
+          <div className="flex flex-col gap-3">{below}</div>
         ) : null}
       </div>
-      {action ? (
-        <div
-          className={cn(
-            'ml-auto flex shrink-0 items-center gap-1.5',
-            // Beside a tall panel's first line, not halfway down it.
-            quiet || below.length > 0 ? 'self-start' : 'self-center',
-          )}
-        >
-          {action}
-        </div>
-      ) : null}
     </div>
   )
 }
