@@ -236,8 +236,12 @@ function ResponseHeaders({ headers }: { headers: Record<string, string> }) {
                       <TableCell>
                         <span className="font-code text-ink-faint">{key}</span>
                       </TableCell>
-                      <TableCell className="break-all">
-                        <span className="font-code text-ink">{value}</span>
+                      <TableCell>
+                        {/* A cell keeps to one line, and the frame cuts what
+                            is longer: a long value has to break. */}
+                        <span className="font-code break-all whitespace-normal text-ink">
+                          {value}
+                        </span>
                       </TableCell>
                     </TableRow>
                   ))}
