@@ -88,6 +88,11 @@
 
 ### Fixed
 
+- **A new worker's functions are there at once.** The harness reads the engine's
+  functions again when a worker announces itself, with every schema, and when
+  functions change. When the first was slow and ended last, it put the older
+  list back: a harness or function that had just come was missing for every chat
+  until the next change. The reads take turns now.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one

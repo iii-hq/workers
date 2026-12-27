@@ -373,6 +373,11 @@ fn apply_fetched(
     }
 }
 
+/// One read of the registry at a time. A worker's announce re-reads every
+/// schema, which takes a while; a change that came meanwhile would be read and
+/// swapped in first, and then overwritten with the older list.
+static READING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Fetch the authoritative registry, hydrate schemas, and swap the snapshot;
 /// returns the count. `mode: None` is an `engine::on-functions-changed` event: the
 /// hydration is picked by [`change_hydration`] from what the read moved.
@@ -382,6 +387,7 @@ async fn reload(
     timeout_ms: u64,
     mode: Option<Hydration>,
 ) -> usize {
+    let _reading = READING.lock().await;
     let engine = EngineClient::new(iii.clone(), timeout_ms);
     let (functions, internal_ids, adapter) = tokio::join!(
         engine.functions_list(),
@@ -416,6 +422,7 @@ pub async fn refresh(iii: &Arc<IIIClient>, cell: &FunctionsCell, timeout_ms: u64
 /// unhydrated list is applied first for a fast boot (`build_tools` tolerates
 /// `None` schemas), then hydrated and re-applied.
 pub async fn seed(iii: &Arc<IIIClient>, cell: &FunctionsCell, timeout_ms: u64) {
+    let _reading = READING.lock().await;
     let engine = EngineClient::new(iii.clone(), timeout_ms);
     let (functions, internal_ids, adapter) = tokio::join!(
         engine.functions_list(),
@@ -500,6 +507,86 @@ mod tests {
 
     fn desc(id: &str, parameters: Option<Value>) -> FunctionDescriptor {
         desc_in("default", id, parameters)
+    }
+
+    // Prevents: a new worker's functions missing until the next change, because
+    // a slower read that began before they were there ended after the one that
+    // saw them.
+    #[tokio::test]
+    async fn a_slow_read_never_replaces_a_newer_list() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let schemas_read = Arc::new(tokio::sync::Notify::new());
+        let reading = schemas_read.clone();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let (mut out, mut frames) = socket.split();
+            let (replies, mut to_send) = tokio::sync::mpsc::unbounded_channel::<Value>();
+            tokio::spawn(async move {
+                while let Some(reply) = to_send.recv().await {
+                    let text = Message::Text(reply.to_string().into());
+                    if out.send(text).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            let mut functions = vec![json!({ "function_id": "shell::run" })];
+            while let Some(Ok(frame)) = frames.next().await {
+                let Ok(call) = serde_json::from_str::<Value>(frame.to_text().unwrap_or("")) else {
+                    continue;
+                };
+                if call["type"] != "invokefunction" || call["invocation_id"].is_null() {
+                    continue;
+                }
+                let mut wait = std::time::Duration::ZERO;
+                let result = match call["function_id"].as_str() {
+                    Some("engine::functions::list") => json!({ "functions": functions }),
+                    Some("engine::functions::info") => {
+                        // The first read of the schemas is slow, and a worker
+                        // comes while it runs.
+                        if functions.len() == 1 {
+                            functions.push(json!({ "function_id": "acp-new::harness::describe" }));
+                            wait = std::time::Duration::from_millis(300);
+                            reading.notify_one();
+                        }
+                        json!({ "functions": [] })
+                    }
+                    _ => json!({}),
+                };
+                let reply = json!({ "type": "invocationresult", "function_id": call["function_id"],
+                    "invocation_id": call["invocation_id"], "result": result });
+                let replies = replies.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(wait).await;
+                    let _ = replies.send(reply);
+                });
+            }
+        });
+        let iii = Arc::new(iii_sdk::register_worker(
+            &url,
+            iii_sdk::InitOptions::default(),
+        ));
+        let cell = new_cell();
+        let announced = refresh(&iii, &cell, 2_000);
+        let changed = async {
+            schemas_read.notified().await;
+            reload(&iii, &cell, 2_000, None).await
+        };
+        tokio::join!(announced, changed);
+        iii.shutdown();
+        server.abort();
+        let listed: Vec<String> = cell
+            .read()
+            .await
+            .functions
+            .iter()
+            .map(|f| f.function_id.clone())
+            .collect();
+        assert_eq!(listed, ["shell::run", "acp-new::harness::describe"]);
     }
 
     #[tokio::test]
