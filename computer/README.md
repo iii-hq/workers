@@ -440,8 +440,9 @@ worker's settings, where you can also pick Control, Option or Command.
 - **No agent can take one, or get one here.** Every `computer::snapshots::*`
   function and the event `computer::on-snapshot` refuse conversations. As
   everywhere in this worker, a program that connects to iii by itself counts as
-  a person: iii tells no app from a script. Once in a draft, it is an attachment
-  like any other.
+  a person: iii tells no app from a script. In the draft it stays yours until you
+  send it, as [any draft](../session-manager/README.md) does; from then on agents
+  read it like any other attachment.
 
 Pages use `waiting`, `claim { id, used_ms_ago }`, `read { id, offset }` and
 `done { id }`. SnapShots need the worker on the Mac itself, and the web console:
