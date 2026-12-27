@@ -867,7 +867,7 @@ export function PartBlocks({ p, parent }: NodeProps): ReactNode {
     >
       {shown.map((b, i) => (
         <PartBlockBox
-          // Its place, not its id: nothing keeps a script from giving two the same.
+          // biome-ignore lint/suspicious/noArrayIndexKey: blocks are positional, and nothing keeps two from having one id
           key={`at ${i}`}
           block={b}
           box={placed.boxes[i]}

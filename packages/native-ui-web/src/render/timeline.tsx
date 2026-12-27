@@ -1003,6 +1003,7 @@ function drawSpan(
     const across = dense ? SMALL_FACE : 22
     return (
       <PartBlockBox
+        // biome-ignore lint/suspicious/noArrayIndexKey: blocks are positional, and nothing keeps two from having one id
         key={`at ${i}`}
         block={b}
         box={[at, top, wide, h]}
