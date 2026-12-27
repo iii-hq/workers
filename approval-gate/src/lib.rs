@@ -6,7 +6,7 @@
 //!    `harness::hook::on-pre-call` with it at startup; answers `continue` /
 //!    `deny` / `hold`.
 //! 2. The decision plane — `approval::resolve` plus the per-session
-//!    settings RPCs (human/console-only).
+//!    settings RPCs (only for a caller `deciders` names).
 //! 3. The pending inbox — an ephemeral index of held calls
 //!    (`approval::list-pending` / `approval::get-pending`) plus the
 //!    `approval::on-pending-created` / `approval::on-pending-resolved` event

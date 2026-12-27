@@ -9,13 +9,27 @@
 //! A name says which connection made the call, not who sits behind it, and a
 //! connection chooses its own name. An
 //! agent that runs `iii call` arrives as `iii-cli:call`, as a person at a
-//! terminal does, and no list tells the two apart.
+//! terminal does, and no list tells the two apart. An MCP server or a harness
+//! that runs under another name (compose names a worker after its container,
+//! `mcp-server-team`) is not recognized either: the default admits it, and
+//! only a list without `*` keeps it out.
 
 /// Never deciders, whatever the configuration says: `harness` and
 /// `mcp-server`, which make calls for agents, and the engine, whose name an
 /// observer's delivery carries, so a decision function an observer targets
 /// would decide for whoever set the observer up.
 pub const NEVER_DECIDE: &[&str] = &["harness", "mcp-server", "iii-engine"];
+
+/// The start of the name `rbac-proxy` gives a worker behind it, unless its
+/// auth function granted the worker its own name. No such caller decides:
+/// what stands behind the proxy is often an MCP server, and the proxy puts
+/// the name the worker chose at the end, so the start is all that says so.
+pub const PROXIED_PREFIX: &str = "rbac-proxy:";
+
+/// Whether a caller under `name` never decides, whatever the list says.
+pub fn never_decides(name: &str) -> bool {
+    NEVER_DECIDE.contains(&name) || name.starts_with(PROXIED_PREFIX)
+}
 
 /// The default list: every caller except those that never decide.
 pub fn default_deciders() -> Vec<String> {
@@ -50,7 +64,7 @@ pub fn check(deciders: &[String]) -> Result<(), String> {
                 "entry {index} is a prefix of nothing: write the part before the colon"
             ));
         }
-        if NEVER_DECIDE.contains(&entry.as_str()) {
+        if never_decides(entry) {
             return Err(format!(
                 "entry {index} names `{entry}`, which never decides"
             ));
@@ -76,7 +90,7 @@ pub fn admits(deciders: &[String], caller: Option<&str>) -> Result<(), String> {
                 .to_string(),
         );
     };
-    if NEVER_DECIDE.contains(&name) {
+    if never_decides(name) {
         return Err(format!("`{name}` never decides, whatever `deciders` says"));
     }
     let listed = deciders.iter().any(|entry| {
@@ -178,6 +192,28 @@ mod tests {
         }
         assert!(check(&list(&["harness"])).is_err());
         assert!(check(&list(&["iii-engine"])).is_err());
+    }
+
+    #[test]
+    fn a_name_the_proxy_gave_never_decides() {
+        for proxied in [
+            "rbac-proxy:0b9c1f1e-7d1c-4f43-9f0e-2f1d6c1b7a55:mcp-server",
+            "rbac-proxy:mcp::mcp-server",
+            "rbac-proxy:0b9c1f1e-7d1c-4f43-9f0e-2f1d6c1b7a55:browser:93d38f18",
+        ] {
+            for deciders in [&["*"][..], &["rbac-proxy:"], &[proxied]] {
+                assert!(admits(&list(deciders), Some(proxied)).is_err(), "{proxied}");
+            }
+            assert!(check(&list(&[proxied])).is_err(), "{proxied}");
+        }
+        assert!(check(&list(&["rbac-proxy:"])).is_err());
+    }
+
+    #[test]
+    fn an_mcp_server_under_another_name_is_kept_out_by_a_list_only() {
+        let renamed = Some("mcp-server-team");
+        assert!(admits(&default_deciders(), renamed).is_ok());
+        assert!(admits(&list(&["iii-cli:call", "browser:"]), renamed).is_err());
     }
 
     #[test]

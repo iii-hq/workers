@@ -649,14 +649,16 @@ mod tests {
             let allow =
                 json!({ "session_id": "s_1", "function_call_id": "c_1", "decision": "allow" });
             let full = json!({ "session_id": "s_1", "mode": "full" });
+            let limits = json!({ "session_id": "s_1", "limits": true });
             for (name, why) in [
                 ("some-worker", "is not in the gate's `deciders`"),
                 ("harness", "never decides"),
+                ("rbac-proxy:s_9:mcp-server", "never decides"),
             ] {
                 // A list cannot admit it, by prefix either.
-                if name == "harness" {
+                if why == "never decides" {
                     let mut cfg = (*stack.config.read().await.clone()).clone();
-                    cfg.deciders.push("harness:".into());
+                    cfg.deciders = vec!["*".into(), format!("{name}:")];
                     *stack.config.write().await = std::sync::Arc::new(cfg);
                 }
                 let other = iii_sdk::register_worker(&stack.url, crate::testkit::named(name));
@@ -664,9 +666,11 @@ mod tests {
                 crate::testkit::call(&other, "approval::list-pending", json!({}))
                     .await
                     .unwrap();
-                for (function_id, payload) in
-                    [("approval::resolve", &allow), ("approval::set-mode", &full)]
-                {
+                for (function_id, payload) in [
+                    ("approval::resolve", &allow),
+                    ("approval::set-mode", &full),
+                    ("approval::let-through", &limits),
+                ] {
                     let refused = crate::testkit::call(&other, function_id, payload.clone())
                         .await
                         .unwrap_err()
@@ -685,8 +689,10 @@ mod tests {
                     .await
                     .is_object()
             );
+            let settings = state_get(&stack.iii, crate::settings::SETTINGS_SCOPE, "s_1").await;
+            assert!(settings.is_null(), "{settings}");
 
-            // The test client is in the stack's `deciders`.
+            // The test client may decide.
             let decided = crate::testkit::call(&stack.iii, "approval::resolve", allow)
                 .await
                 .unwrap();
