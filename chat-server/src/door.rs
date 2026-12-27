@@ -4,7 +4,7 @@
 //! remembers the engine connection it came over; [`CALL`] runs a function for
 //! a connection that said hello. The connection's id comes from the engine,
 //! outside the payload, so nobody can claim another's. A machine says hello
-//! again every half a minute, so a token that no longer holds is noticed, and
+//! again every few seconds, so a token that no longer holds is noticed, and
 //! `identity::on-change` drops the machines of who left at once.
 //!
 //! What is new is called on each connected machine ([`Door::tell`]).
@@ -53,6 +53,7 @@ pub struct Door {
     seats: Mutex<HashMap<String, Seat>>,
     team: RwLock<Team>,
     host_can_chat: bool,
+    boot: String,
 }
 
 pub fn coded(error: ChatError) -> Error {
@@ -93,6 +94,7 @@ impl Door {
     pub fn new(iii: Arc<IIIClient>, service: Arc<Service>, host_can_chat: bool) -> Arc<Self> {
         Arc::new(Self {
             host_can_chat,
+            boot: iii_chat_protocol::b64(&iii_chat_protocol::random::<12>()),
             iii,
             service,
             seats: Mutex::default(),
@@ -220,6 +222,7 @@ impl Door {
             name: verified.name,
             protocol: PROTOCOL,
             version: env!("CARGO_PKG_VERSION").to_owned(),
+            boot: self.boot.clone(),
             now,
             machine,
             max_file_bytes: self.service.max_file_bytes,
@@ -303,7 +306,7 @@ pub fn register(door: &Arc<Door>) {
             let door = this.clone();
             async move { door.hello(input).await.map_err(coded) }
         })
-        .description("Internal: a member's machine says who it is, with its identity token, and which machine of the chat it is, with a signed proof. chat-client calls it on every connection and every 30 seconds.")
+        .description("Internal: a member's machine says who it is, with its identity token, and which machine of the chat it is, with a signed proof. chat-client calls it on every connection and every few seconds.")
         .metadata(json!({ "internal": true, "trace_hidden": true }))
         // Its payload holds a token.
         .observable(false),

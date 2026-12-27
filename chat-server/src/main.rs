@@ -28,12 +28,21 @@ fn read_seed(path: &str) -> Result<serde_json::Value> {
     serde_yaml_ng::from_str(&raw).with_context(|| format!("reading {path}"))
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // The SDK writes what every function takes and gives into the traces. Here that is messages and tokens.
+    // SAFETY: the first thing in a synchronous main, before any thread.
+    unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
     let cli = Cli::parse();
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run(cli))
+}
+
+async fn run(cli: Cli) -> Result<()> {
     let seed = cli.config.as_deref().map(read_seed).transpose()?;
 
     let iii = Arc::new(register_worker(

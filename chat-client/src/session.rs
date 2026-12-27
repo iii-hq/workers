@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use iii_chat_protocol::api::{
@@ -84,9 +85,14 @@ pub struct Session {
     stage: RwLock<Stage>,
     /// One sync, and one round of sending, at a time.
     line: tokio::sync::Mutex<()>,
+    entering: tokio::sync::Mutex<()>,
+    asked_at: std::sync::atomic::AtomicI64,
     notes: UnboundedSender<Note>,
     machine_name: String,
 }
+
+/// A request to come in ends after an hour; it is made again before that.
+const ASK_AGAIN_MS: i64 = 50 * 60 * 1000;
 
 /// The server can not be reached now; the same call may work later.
 pub const OFFLINE: &str = "OFFLINE";
@@ -119,6 +125,8 @@ impl Session {
             // A machine that was in once shows what it has while it connects.
             stage: RwLock::new(if known { Stage::Ready } else { Stage::Unknown }),
             line: tokio::sync::Mutex::new(()),
+            entering: tokio::sync::Mutex::new(()),
+            asked_at: Default::default(),
             notes,
             machine_name,
         }
@@ -139,6 +147,13 @@ impl Session {
             drop(held);
             self.note(Note::Status);
         }
+    }
+
+    fn note_of(&self, out: &Outgoing) {
+        self.note(Note::Messages {
+            conversation: out.conversation.clone(),
+            ids: vec![out.shows().to_owned()],
+        });
     }
 
     pub fn note(&self, note: Note) {
@@ -189,6 +204,7 @@ impl Session {
 
     /// Finds out how far this machine is in, and goes as far as it can without the person.
     pub async fn enter(&self) -> Res<Stage> {
+        let _one = self.entering.lock().await;
         let id = self.core().keys.id();
         let get = PersonGet {
             machine: Some(id.clone()),
@@ -219,7 +235,12 @@ impl Session {
             }
         };
         match stage {
-            Stage::NewMachine => self.ask_to_come_in().await?,
+            Stage::NewMachine => {
+                let asked = self.asked_at.load(Ordering::Relaxed);
+                if now_ms() - asked > ASK_AGAIN_MS {
+                    self.ask_to_come_in().await?;
+                }
+            }
             Stage::Removed => self.core().store.wipe()?,
             Stage::Ready => {
                 let keys = self.core().keys.clone();
@@ -263,9 +284,9 @@ impl Session {
             };
             Signed::make(&core.keys, ASK_DOMAIN, &ask)?
         };
-        self.ask::<Value>(MACHINE_ASK, MachineAsk { ask })
-            .await
-            .map(drop)
+        self.ask::<Value>(MACHINE_ASK, MachineAsk { ask }).await?;
+        self.asked_at.store(now_ms(), Ordering::Relaxed);
+        Ok(())
     }
 
     /// The code this new machine shows, to compare with the one an older machine shows.
@@ -693,10 +714,7 @@ impl Session {
                 Err(error) if passing(&error) => return Err(error),
                 Err(error) => {
                     self.core().store.set_error(&out.id, Some(&error.message))?;
-                    self.note(Note::Messages {
-                        conversation: out.conversation.clone(),
-                        ids: vec![out.id.clone()],
-                    });
+                    self.note_of(&out);
                 }
             }
         }
@@ -718,10 +736,7 @@ impl Session {
             match self.append(entry, Vec::new()).await {
                 Ok(()) => {
                     self.core().store.sent(&out.id)?;
-                    self.note(Note::Messages {
-                        conversation: out.conversation.clone(),
-                        ids: vec![out.id.clone()],
-                    });
+                    self.note_of(out);
                     return Ok(());
                 }
                 // Somebody changed the key, or their machines, in between.
@@ -827,19 +842,16 @@ impl Session {
         if let Item::Content { content } = &item {
             content.check()?;
         }
-        let id = new_id();
-        self.core().store.queue(&Outgoing {
-            id: id.clone(),
+        let out = Outgoing {
+            id: new_id(),
             conversation: conversation.to_owned(),
             item,
             at: now_ms(),
             error: None,
-        })?;
-        self.note(Note::Messages {
-            conversation: conversation.to_owned(),
-            ids: vec![id.clone()],
-        });
-        Ok(id)
+        };
+        self.core().store.queue(&out)?;
+        self.note_of(&out);
+        Ok(out.id)
     }
 
     /// Takes a message of this person back, with its edits and files.
@@ -872,12 +884,13 @@ impl Session {
     }
 
     pub fn retry(&self, id: &str) -> Res<()> {
-        if !self.core().store.set_error(id, None)? {
-            return Err(ChatError::new(
-                "NOT_FOUND",
-                "This message is not waiting any more.",
-            ));
-        }
+        let core = self.core();
+        let out = core.store.outbox()?.into_iter().find(|o| o.id == id);
+        let out = out
+            .ok_or_else(|| ChatError::new("NOT_FOUND", "This message is not waiting any more."))?;
+        core.store.set_error(id, None)?;
+        drop(core);
+        self.note_of(&out);
         Ok(())
     }
 
@@ -892,10 +905,7 @@ impl Session {
         };
         core.store.sent(id)?;
         drop(core);
-        self.note(Note::Messages {
-            conversation: out.conversation,
-            ids: vec![id.to_owned()],
-        });
+        self.note_of(&out);
         Ok(())
     }
 

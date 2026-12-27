@@ -43,7 +43,7 @@ pub const ASK_TTL_MS: i64 = 60 * 60 * 1000;
 /// How far a machine's clock may be from the server's.
 pub const CLOCK_SLACK_MS: i64 = 10 * 60 * 1000;
 /// A client says hello at least this often; the server forgets one that did not for three times as long.
-pub const HELLO_EVERY_SECS: u64 = 30;
+pub const HELLO_EVERY_SECS: u64 = 10;
 
 /// The function a client registers for the server's events. Built from the id a client gives, never taken from it.
 pub fn sink(client: &str) -> Option<String> {
@@ -143,6 +143,9 @@ pub struct Welcome {
     pub name: String,
     pub protocol: u32,
     pub version: String,
+    /// Another one after each start of the server, which then knows no connection and may have said things nobody heard.
+    #[serde(default)]
+    pub boot: String,
     /// The server's clock, milliseconds since 1970.
     pub now: i64,
     /// The machine of the proof, once it checked.

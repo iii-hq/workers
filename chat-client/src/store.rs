@@ -121,6 +121,19 @@ pub struct Outgoing {
     pub error: Option<String>,
 }
 
+impl Outgoing {
+    /// The message it shows on: itself, or the one it changes.
+    pub fn shows(&self) -> &str {
+        match &self.item {
+            Item::Content {
+                content: Content::Edit { target, .. } | Content::React { target, .. },
+            }
+            | Item::Delete { target, .. } => target,
+            Item::Content { .. } => &self.id,
+        }
+    }
+}
+
 /// `(messages, mentions of me)` a person has not read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Unread {

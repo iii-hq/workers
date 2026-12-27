@@ -1,0 +1,501 @@
+//! A team on live engines: Clara's, where the chat is, behind a real
+//! rbac-proxy, and one for each machine of Ana and Bia, with real `identity`
+//! and `secrets` workers.
+//!
+//! Every engine and worker is started here, on free ports, in a folder of its
+//! own that is also its HOME, and stopped at the end; an engine that runs
+//! already is never reached. It needs `III_ENGINE_BIN` (or `iii` on `PATH`),
+//! `III_SECRETS_BIN`, `III_RBAC_PROXY_BIN`, `III_IDENTITY_BIN` and
+//! `III_CHAT_SERVER_BIN`, and skips without them; `III_E2E_REQUIRE=1` makes
+//! that a failure.
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use iii_helpers::observability::OtelConfig;
+use iii_sdk::errors::Error;
+use iii_sdk::runtime::WorkerMetadata;
+use iii_sdk::{
+    CallRequest, IIIClient, InitOptions, RegisterFunction, Source, WorkerIdentityMode,
+    register_worker,
+};
+use serde_json::{Value, json};
+
+struct Binaries {
+    engine: PathBuf,
+    secrets: PathBuf,
+    proxy: PathBuf,
+    identity: PathBuf,
+    server: PathBuf,
+}
+
+fn binaries() -> Option<Arc<Binaries>> {
+    let named = |name: &str| {
+        let path = std::env::var_os(name).map(PathBuf::from);
+        path.filter(|path| path.is_file())
+    };
+    let on_path = || {
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|folder| folder.join("iii"))
+            .find(|path| path.is_file())
+    };
+    let found = (|| {
+        Some(Binaries {
+            engine: named("III_ENGINE_BIN").or_else(on_path)?,
+            secrets: named("III_SECRETS_BIN")?,
+            proxy: named("III_RBAC_PROXY_BIN")?,
+            identity: named("III_IDENTITY_BIN")?,
+            server: named("III_CHAT_SERVER_BIN")?,
+        })
+    })();
+    if found.is_none() {
+        let need = "III_ENGINE_BIN, III_SECRETS_BIN, III_RBAC_PROXY_BIN, III_IDENTITY_BIN and III_CHAT_SERVER_BIN";
+        assert!(
+            std::env::var_os("III_E2E_REQUIRE").is_none(),
+            "e2e needs {need}"
+        );
+        eprintln!("[skip] e2e needs {need}");
+    }
+    found.map(Arc::new)
+}
+
+fn free_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+async fn until(what: &str, mut holds: impl AsyncFnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !holds().await {
+        assert!(Instant::now() < deadline, "not within 15 s: {what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+struct Process(Child);
+
+impl Process {
+    fn start(binary: &Path, args: &[&str], home: &Path, log: &str) -> Self {
+        let out = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(home.join(log))
+            .unwrap();
+        let mut command = Command::new(binary);
+        // Nothing of the engine or the project this test may run in.
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("III_") {
+                command.env_remove(name);
+            }
+        }
+        let child = command
+            .args(args)
+            .current_dir(home)
+            .env("HOME", home)
+            .env("III_CHAT_MACHINE_NAME", home.file_name().unwrap())
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_DATA_HOME")
+            .stdout(out.try_clone().unwrap())
+            .stderr(out)
+            .spawn()
+            .unwrap_or_else(|error| panic!("cannot start {}: {error}", binary.display()));
+        Self(child)
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct Machine {
+    // Dropped in this order: the workers before their engine, the folder last.
+    chat: Option<Process>,
+    others: Vec<Process>,
+    _engine: Process,
+    url: String,
+    iii: IIIClient,
+    home: PathBuf,
+    _folder: tempfile::TempDir,
+    binaries: Arc<Binaries>,
+    heard: Arc<Mutex<Vec<Value>>>,
+}
+
+impl Drop for Machine {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        for entry in std::fs::read_dir(&self.home).unwrap().flatten() {
+            let path = entry.path();
+            let log = path.extension().is_some_and(|e| e == "log");
+            // The engine logs every question the test asks before a worker is up.
+            if !log || path.ends_with("engine.log") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            for line in text
+                .lines()
+                .filter(|l| l.contains("WARN") || l.contains("ERROR"))
+            {
+                eprintln!("{}: {line}", path.display());
+            }
+        }
+    }
+}
+
+impl Machine {
+    async fn boot(binaries: &Arc<Binaries>, name: &str) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let home = folder.path().join(name);
+        std::fs::create_dir(&home).unwrap();
+        let port = free_port();
+        let config = format!(
+            "workers:\n  - name: iii-worker-manager\n    config:\n      host: 127.0.0.1\n      port: {port}\n"
+        );
+        std::fs::write(home.join("config.yaml"), config).unwrap();
+        for (worker, data) in [
+            ("identity", "identity"),
+            ("chat-server", "chat-server"),
+            ("chat-client", "chat-client"),
+        ] {
+            let data = home.join(data);
+            let seed = format!("data_path: {}\n", data.display());
+            std::fs::write(home.join(format!("{worker}.yaml")), seed).unwrap();
+        }
+        let args = ["--no-update-check", "-c", "config.yaml"];
+        let engine = Process::start(&binaries.engine, &args, &home, "engine.log");
+        let url = format!("ws://127.0.0.1:{port}");
+        let iii = register_worker(
+            &url,
+            InitOptions {
+                metadata: Some(WorkerMetadata {
+                    name: "person".into(),
+                    ..WorkerMetadata::default()
+                }),
+                identity: WorkerIdentityMode::Explicit,
+                // The four engines share this process, whose traces would all go to one of them.
+                otel: Some(OtelConfig {
+                    enabled: Some(false),
+                    ..OtelConfig::default()
+                }),
+                ..InitOptions::default()
+            },
+        );
+        iii.wait_until_registered(Duration::from_secs(20))
+            .await
+            .expect("the engine answers");
+        let mut machine = Self {
+            chat: None,
+            others: Vec::new(),
+            _engine: engine,
+            url,
+            iii,
+            home,
+            _folder: folder,
+            binaries: binaries.clone(),
+            heard: Arc::default(),
+        };
+        let identity = machine.binaries.identity.clone();
+        machine.others.push(machine.worker(&identity, "identity"));
+        machine.answers("identity::servers::list").await;
+        machine
+    }
+
+    fn worker(&self, binary: &Path, name: &str) -> Process {
+        let config = format!("{name}.yaml");
+        let args = ["--url", &self.url, "--config", &config];
+        Process::start(binary, &args, &self.home, &format!("{name}.log"))
+    }
+
+    async fn answers(&self, function_id: &str) {
+        until(function_id, async || {
+            self.ask(function_id, json!({})).await.is_ok()
+        })
+        .await;
+    }
+
+    async fn ask(&self, function_id: &str, payload: Value) -> Result<Value, Error> {
+        self.iii
+            .call(CallRequest {
+                timeout_ms: Some(30_000),
+                ..CallRequest::new(function_id, payload)
+            })
+            .await
+    }
+
+    async fn get(&self, function_id: &str, payload: Value) -> Value {
+        self.ask(function_id, payload)
+            .await
+            .unwrap_or_else(|error| panic!("{function_id}: {error}"))
+    }
+
+    fn start_chat_server(&mut self) {
+        let server = self.binaries.server.clone();
+        self.chat = None;
+        self.chat = Some(self.worker(&server, "chat-server"));
+    }
+
+    fn start_chat(&mut self) {
+        self.chat = None;
+        let client = Path::new(env!("CARGO_BIN_EXE_chat-client"));
+        self.chat = Some(self.worker(client, "chat-client"));
+    }
+
+    /// Clara's machine: the chat, and the proxy the others reach it through.
+    async fn server(binaries: &Arc<Binaries>) -> Self {
+        let mut machine = Self::boot(binaries, "clara").await;
+        let port = free_port();
+        let proxy = format!(
+            "host: 127.0.0.1\nport: {port}\nengine_url: {}\nrbac:\n  auth_function_id: identity::authenticate\n",
+            machine.url
+        );
+        std::fs::write(machine.home.join("proxy.yaml"), proxy).unwrap();
+        let args = ["--url", &machine.url, "--config", "proxy.yaml"];
+        let proxy = Process::start(&machine.binaries.proxy, &args, &machine.home, "proxy.log");
+        machine.others.push(proxy);
+        until("the proxy listens", async || {
+            let at = ("127.0.0.1", port);
+            tokio::net::TcpStream::connect(at).await.is_ok()
+        })
+        .await;
+        let team = json!({ "name": "clara", "url": format!("ws://127.0.0.1:{port}") });
+        machine.get("identity::team::setup", team).await;
+        machine.start_chat_server();
+        machine.answers("chat-server::status").await;
+        machine
+    }
+
+    /// A person's machine, with the chat page open on it.
+    async fn person(binaries: &Arc<Binaries>, name: &str) -> Self {
+        let mut machine = Self::boot(binaries, name).await;
+        let args = ["--url", &machine.url];
+        let secrets = Process::start(
+            &machine.binaries.secrets,
+            &args,
+            &machine.home,
+            "secrets.log",
+        );
+        machine.others.push(secrets);
+        machine.answers("secrets::status").await;
+        machine.start_chat();
+        machine.stage("no_team").await;
+        let sink = machine.heard.clone();
+        machine.iii.register_function(
+            "page::on-event",
+            RegisterFunction::new(move |mut call: Value| {
+                sink.lock().unwrap().push(call["input"].take());
+                Ok::<_, Error>(json!({}))
+            }),
+        );
+        let source = Source::function("chat-client::on-event");
+        let page = machine.iii.observe(source, "page::on-event");
+        page.ready().await.unwrap();
+        machine
+    }
+
+    async fn status(&self) -> Value {
+        let status = self.ask("chat-client::status", json!({})).await;
+        status.unwrap_or(Value::Null)
+    }
+
+    async fn stage(&self, stage: &str) {
+        let mut last = Value::Null;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while last["stage"] != stage {
+            assert!(
+                Instant::now() < deadline,
+                "not {stage} within 15 s: {last:#}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            last = self.status().await;
+        }
+    }
+
+    async fn join(&self, server: &Machine, name: &str) {
+        let invite = json!({ "name": name });
+        let invited = server.get("identity::member::invite", invite).await;
+        let invite = json!({ "invite": invited["invite"] });
+        self.get("chat-client::team::join", invite).await;
+    }
+
+    async fn say(&self, conversation: &str, text: &str) -> Value {
+        let send = json!({ "conversation": conversation, "text": text });
+        let sent = self.get("chat-client::message::send", send).await;
+        sent["message"].clone()
+    }
+
+    async fn said(&self, conversation: &str) -> Vec<String> {
+        let list = json!({ "conversation": conversation });
+        let Ok(page) = self.ask("chat-client::message::list", list).await else {
+            return Vec::new();
+        };
+        page["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["happened"].is_null())
+            .map(|m| m["text"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    async fn sees(&self, conversation: &str, expected: &[&str]) {
+        until(&format!("{conversation} shows {expected:?}"), async || {
+            self.said(conversation).await == expected
+        })
+        .await;
+    }
+
+    /// Every file of this machine that holds `text`.
+    fn files_with(&self, text: &str) -> Vec<String> {
+        fn read(folder: &Path, text: &[u8], into: &mut Vec<String>) {
+            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    read(&path, text, into);
+                } else {
+                    let bytes = std::fs::read(&path).unwrap_or_default();
+                    if bytes.windows(text.len()).any(|w| w == text) {
+                        into.push(path.display().to_string());
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        read(&self.home, text.as_bytes(), &mut found);
+        found
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_people_on_three_machines_talk_through_a_fourth() {
+    let Some(binaries) = binaries() else {
+        return;
+    };
+    let (mut server, ana, desktop, mut bia) = tokio::join!(
+        Machine::server(&binaries),
+        Machine::person(&binaries, "ana-laptop"),
+        Machine::person(&binaries, "ana-desktop"),
+        Machine::person(&binaries, "bia-laptop"),
+    );
+
+    // Ana and Bia join with an invite and set the chat up.
+    ana.join(&server, "ana").await;
+    ana.stage("new_person").await;
+    let created = ana.get("chat-client::setup::create", json!({})).await;
+    assert_eq!(created["recovery_code"].as_str().unwrap().len(), 34);
+    ana.stage("ready").await;
+    bia.join(&server, "bia").await;
+    bia.stage("new_person").await;
+    bia.get("chat-client::setup::create", json!({})).await;
+    bia.stage("ready").await;
+
+    // Both are in #general; a direct message is opened by naming the person.
+    ana.say("#general", "Bom dia, time!").await;
+    bia.sees("#general", &["Bom dia, time!"]).await;
+    let sent = ana.say("@bia", "O contrato está fechado").await;
+    assert_eq!(sent["sending"], Value::Null, "{sent:#}");
+    bia.sees("@ana", &["O contrato está fechado"]).await;
+    until("Bia's page is told", async || {
+        let heard = bia.heard.lock().unwrap();
+        heard
+            .iter()
+            .any(|e| e["type"] == "arrived" && e["message"]["text"] == "O contrato está fechado")
+    })
+    .await;
+
+    // Ana's second machine shows a code; the first shows the same and lets it in.
+    desktop.join(&server, "ana").await;
+    desktop.stage("new_machine").await;
+    let code = desktop.status().await["pairing_code"].clone();
+    until("Ana's laptop is asked", async || {
+        let machines = ana.get("chat-client::machine::list", json!({})).await;
+        machines["waiting"][0]["code"] == code
+    })
+    .await;
+    let machines = ana.get("chat-client::machine::list", json!({})).await;
+    let waiting = &machines["waiting"][0];
+    assert_eq!(waiting["name"], "ana-desktop");
+    let approve = json!({ "id": waiting["id"], "code": code });
+    ana.get("chat-client::machine::approve", approve).await;
+    desktop.stage("ready").await;
+    desktop.sees("@bia", &["O contrato está fechado"]).await;
+
+    // A file larger than one part, through the proxy.
+    let data: Vec<u8> = (0..3_000_000u32).map(|i| ((i * 31) >> 3) as u8).collect();
+    let base64 = &base64::engine::general_purpose::STANDARD;
+    let upload = "2c4f3d1e-6f0a-4f43-9d0a-1f2e3d4c5b6a";
+    let parts: Vec<&[u8]> = data.chunks(1024 * 1024).collect();
+    let mut file = Value::Null;
+    for (i, part) in parts.iter().enumerate() {
+        let add = json!({
+            "conversation": "@bia", "name": "contrato.pdf", "mime": "application/pdf",
+            "data": base64.encode(part), "upload": upload, "more": i + 1 < parts.len(),
+        });
+        file = desktop.get("chat-client::file::add", add).await["file"].take();
+    }
+    let send = json!({ "conversation": "@bia", "text": "Segue", "files": [file["id"]] });
+    let sent = desktop.get("chat-client::message::send", send).await;
+    bia.sees("@ana", &["O contrato está fechado", "Segue"])
+        .await;
+    let mut got = Vec::new();
+    for part in 0..parts.len() {
+        let get = json!({ "message": sent["message"]["id"], "file": file["id"], "part": part });
+        let part = bia.get("chat-client::file::get", get).await;
+        got.extend(base64.decode(part["data"].as_str().unwrap()).unwrap());
+    }
+    assert!(got == data, "the file arrives whole");
+
+    // Nothing private can be read on the server, and nowhere but in the chat's own folder on a machine: not in the
+    // engine's traces, not in a log.
+    assert!(!server.files_with("Bom dia, time!").is_empty());
+    assert_eq!(server.files_with("O contrato está fechado"), [""; 0]);
+    for machine in [&ana, &desktop, &bia] {
+        let files = machine.files_with("O contrato está fechado");
+        assert!(!files.is_empty());
+        assert!(
+            files.iter().all(|f| f.contains("/chat-client/")),
+            "{files:?}"
+        );
+    }
+
+    // The server goes away: what is written waits, also over a restart, and goes out when it is back.
+    server.chat = None;
+    let waits = bia.say("@ana", "Escrevi sem conexão").await;
+    assert_eq!(waits["sending"], "waiting", "{waits:#}");
+    bia.start_chat();
+    bia.stage("ready").await;
+    let shown = ["O contrato está fechado", "Segue", "Escrevi sem conexão"];
+    bia.sees("@ana", &shown).await;
+    assert_eq!(ana.said("@bia").await, shown[..2]);
+    server.start_chat_server();
+    for machine in [&ana, &desktop] {
+        machine.sees("@bia", &shown).await;
+    }
+
+    // The desktop is lost. Ana removes it: it forgets what it had, and nothing new opens on it.
+    let machines = ana.get("chat-client::machine::list", json!({})).await;
+    let lost = machines["machines"].as_array().unwrap().iter();
+    let lost = lost.clone().find(|m| m["name"] == "ana-desktop").unwrap();
+    let remove = json!({ "id": lost["id"] });
+    ana.get("chat-client::machine::remove", remove).await;
+    desktop.stage("removed").await;
+    bia.say("@ana", "Só no laptop").await;
+    ana.sees("@bia", &[&shown[..], &["Só no laptop"]].concat())
+        .await;
+    assert_eq!(desktop.files_with("Só no laptop"), [""; 0]);
+    assert_eq!(desktop.files_with("O contrato está fechado"), [""; 0]);
+
+    // Bia is taken off the team: her machine is turned away.
+    let who = json!({ "who": "bia" });
+    server.get("identity::member::remove", who).await;
+    until("Bia is out", async || bia.status().await["online"] == false).await;
+    ana.say("#general", "Depois da saída").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(bia.said("#general").await, ["Bom dia, time!"]);
+}
