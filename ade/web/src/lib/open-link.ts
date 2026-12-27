@@ -4,14 +4,13 @@
  *
  * It is decided before the click ends: a window opened later, after an answer
  * from a worker, is what pop-up blockers stop. So a link goes to iii's browser
- * only while its page is registered, and when a tab can't be started after
- * all, that page offers the link itself.
+ * only while its page is registered.
  */
 
 import { useSyncExternalStore } from 'react'
 import { standaloneRouteFromHash } from '@/hooks/use-hash-route'
 import { requestPanelOpen } from '@/lib/panel-context'
-import { getExtPage } from '@/lib/ui-slots'
+import { getExtPage, type RegisteredPage } from '@/lib/ui-slots'
 
 export type LinkBrowser = 'own' | 'iii'
 
@@ -91,14 +90,20 @@ export function isEngineLocalhost(url: string): boolean {
   )
 }
 
-/** Whether iii's browser can take `url` right now. The page of a browser worker
- * from before it belonged to a chat opens a blank tab whatever it is asked for.
- * A page that stands alone (`#/worker/…`, `#/traces`) has no workspace to show
- * it in. */
+/** The browser page takes an address since it belongs to a chat; an older
+ * worker's opens a blank tab whatever it is asked for. */
+export function opensAddresses(
+  page: Pick<RegisteredPage, 'belongsTo'> | undefined,
+): boolean {
+  return page?.belongsTo === 'chat'
+}
+
+/** Whether iii's browser can take `url` right now. A page that stands alone
+ * (`#/worker/…`, `#/traces`) has no workspace to show it in. */
 export function canOpenInIii(url: string): boolean {
   return (
     webUrl(url) !== null &&
-    getExtPage(BROWSER_PAGE_ID)?.belongsTo === 'chat' &&
+    opensAddresses(getExtPage(BROWSER_PAGE_ID)) &&
     standaloneRouteFromHash(window.location.hash) === null
   )
 }
@@ -125,8 +130,8 @@ export function linkOpensIn(url: string, click?: LinkClick): LinkBrowser {
   return isEngineLocalhost(url) ? 'iii' : loadLinkBrowser()
 }
 
-/** In iii's browser, for the chat the person is using: its tab that is on
- * this address already, else a new one. */
+/** In iii's browser, for the chat the person is using. `reuse` lets the page
+ * bring the chat's tab that is on this address already to the front. */
 export function openInIii(url: string): void {
   requestPanelOpen({
     pageId: BROWSER_PAGE_ID,

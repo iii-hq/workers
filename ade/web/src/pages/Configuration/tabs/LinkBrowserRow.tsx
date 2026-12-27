@@ -9,6 +9,7 @@ import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
   BROWSER_PAGE_ID,
   type LinkBrowser,
+  opensAddresses,
   saveLinkBrowser,
   useLinkBrowser,
 } from '@/lib/open-link'
@@ -33,7 +34,9 @@ function describe(browser: LinkBrowser, hasBrowser: boolean): string {
 /** Settings › Chat: which browser a click on a link in a chat opens. */
 export function LinkBrowserRow() {
   const browser = useLinkBrowser()
-  const hasBrowser = useExtPages().some((page) => page.id === BROWSER_PAGE_ID)
+  const hasBrowser = useExtPages().some(
+    (page) => page.id === BROWSER_PAGE_ID && opensAddresses(page),
+  )
   return (
     <SettingsRow
       id={GENERAL_ANCHOR.linkBrowser}
