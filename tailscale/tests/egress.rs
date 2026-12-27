@@ -1682,3 +1682,25 @@ async fn an_exit_node_chosen_by_hand_is_held_from_when_it_takes_effect() {
     rig.egress.tick().await;
     assert_eq!(status(&rig).exit_node.name, "home", "the hold is over");
 }
+
+#[tokio::test]
+async fn a_node_that_was_signed_in_already_takes_the_name_its_route_gives_it() {
+    let rig = rig(OnDown::FailClosed, &["home"]).await;
+    start(&rig).await;
+    let named = |hostname: &str| {
+        write_state(
+            &rig.dir,
+            json!({"BackendState": "Running", "Self": {"HostName": hostname}, "Peer": {
+                "nodekey:0": {"HostName": "home", "DNSName": "home.example.ts.net.",
+                    "TailscaleIPs": ["100.64.0.1"], "Online": true, "ExitNodeOption": true,
+                    "ExitNode": true}}}),
+        );
+    };
+    let set = || std::fs::read_to_string(rig.dir.join("set.args")).unwrap_or_default();
+    named("its-old-name");
+    tick_until(&rig, 50, |state| state.up).await;
+    assert_eq!(set(), "set --hostname=iii-egress-home\n");
+    // Once is enough, however long the daemon takes to say so.
+    rig.egress.tick().await;
+    assert_eq!(set().lines().count(), 1);
+}

@@ -151,7 +151,7 @@ Store an [auth key](https://tailscale.com/kb/1085/auth-keys) for the route's nod
 ```bash
 iii call tailscale::egress::routes::set --json '{"route":"home","exit_nodes":["home-router"],"auth_key":"secret://HOME_EGRESS_KEY"}'
 iii call tailscale::egress::status route=home
-curl --proxy socks5h://127.0.0.1:1055 https://example.com
+curl --proxy socks5h://127.0.0.1:1055 https://example.com   # the `proxy` that status returned
 ```
 
 Or let the worker make the key. Its [admin API](#tailnet-admin-api) credential needs the `auth_keys` scope, and an OAuth client must carry exactly the tag the route's node gets, or a tag that owns it in the policy's `tagOwners`. Name that tag instead of `auth_key`:
@@ -162,14 +162,14 @@ iii call tailscale::egress::routes::set --json '{"route":"home","exit_nodes":["h
 
 Whenever the route's node has to sign in, the worker makes a key for it: for one device, preauthorized, with that tag alone, valid for ten minutes. The node reads it from a file only the worker's user can read, which is removed right after; it is stored nowhere else. If Tailscale makes a key with other tags or of another kind (reusable, ephemeral or not preauthorized), or refuses the sign-in, the route stays down, `reason` says why and the worker deletes the key. A sign-in that takes too long may still go through, so its key is left to expire. The worker makes the route's next key about ten minutes later, or at once when the route's settings, `egress.state_dir` or `egress.tailscaled_binary` change or the worker restarts.
 
-`status` returns the route's `proxy`. The proxy forwards only while the route is up: its node is running, and its exit node is online and in use. Otherwise it refuses connections, and it cuts open ones when the route goes down. Two things can still leave directly from this machine: name lookups, when the exit node offers no DNS, and what is sent in the brief moment between the route's node stopping, its exit node withdrawing its offer, or someone else changing its exit node, and the daemon reporting it. After such a moment, a route with an HTTP port starts its daemon again, since its HTTP proxy may have kept a direct connection. The worker holds the port from the moment the route is defined. When `up` is false, `reason` says why.
+`status` returns the route's `proxy`: its port is 1055 for the first route, and another one when another route has that. The proxy forwards only while the route is up: its node is running, and its exit node is online and in use. Otherwise it refuses connections, and it cuts open ones when the route goes down. Two things can still leave directly from this machine: name lookups, when the exit node offers no DNS, and what is sent in the brief moment between the route's node stopping, its exit node withdrawing its offer, or someone else changing its exit node, and the daemon reporting it. After such a moment, a route with an HTTP port starts its daemon again, since its HTTP proxy may have kept a direct connection. The worker holds the port from the moment the route is defined. When `up` is false, `reason` says why.
 
 A route is a setting, so it can also be written in the configuration:
 
 ```yaml
 egress:
   tailscaled_binary: tailscaled       # name or absolute path
-  state_dir: ""                       # each route's node state; empty: data/tailscale-egress in the project folder; a daemon's socket goes here, so keep the path under about 70 characters
+  state_dir: ""                       # each route's node state; empty: data/tailscale-egress in the project folder; for one worker only; a daemon's socket goes here, so keep the path under about 70 characters
   check_seconds: 5                    # how often each route's node is read
   check_url: https://api.ipify.org    # a page that answers with the caller's public address
   routes:

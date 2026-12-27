@@ -37,7 +37,7 @@ use tokio::process::Command;
 use tokio::task::JoinHandle;
 
 use self::config::RouteConfig;
-use self::decide::{OnlineSince, Status, choose, parse_status};
+use self::decide::{OnlineSince, choose, parse_status};
 use self::gate::{Gate, Upstream};
 use self::listeners::{Kind, Listeners, Listening};
 use crate::api::{Api, EngineCall};
@@ -187,6 +187,8 @@ struct Runtime {
     login_again: Duration,
     /// The node has been seen signed in ([`JOINED`] is written).
     joined: bool,
+    /// The node has the host name the route's settings give it.
+    named: bool,
     online_since: OnlineSince,
 }
 
@@ -707,6 +709,7 @@ impl Egress {
             last_login: None,
             login_again: SIGN_IN_AGAIN,
             joined: false,
+            named: false,
             online_since: OnlineSince::new(),
         })
     }
@@ -726,19 +729,11 @@ impl Egress {
         let status = match cli(settings, &socket, &["status", "--json"]).await {
             Ok(text) => serde_json::from_str::<Value>(&text)
                 .map(|v| parse_status(&v))
-                .unwrap_or(Status {
-                    backend_state: String::new(),
-                    version: String::new(),
-                    peers: vec![],
-                }),
+                .unwrap_or_default(),
             // `status` exits non-zero while the node is not signed in; its JSON may still say so.
             Err(text) => serde_json::from_str::<Value>(&text)
                 .map(|v| parse_status(&v))
-                .unwrap_or(Status {
-                    backend_state: String::new(),
-                    version: String::new(),
-                    peers: vec![],
-                }),
+                .unwrap_or_default(),
         };
         if status.backend_state != "Running" {
             // Closed before anything else: a node that is not running, or one signing in again
@@ -787,6 +782,18 @@ impl Egress {
             runtime.joined = blocking(move || std::fs::write(file, ""))
                 .await
                 .is_ok_and(|r| r.is_ok());
+        }
+        // Signing in names the node; one that was signed in already keeps the name it had.
+        if !runtime.named && !status.hostname.is_empty() {
+            let wanted = route.node_hostname(name);
+            runtime.named = status.hostname.eq_ignore_ascii_case(&wanted)
+                || match cli(settings, &socket, &["set", &format!("--hostname={wanted}")]).await {
+                    Ok(_) => true,
+                    Err(error) => {
+                        tracing::warn!(route = name, %error, "could not set the host name of the route's node");
+                        false
+                    }
+                };
         }
         let current = status
             .peers
@@ -1212,11 +1219,7 @@ impl Egress {
         })
         .await?
         .map_err(|error| format!("the route's key file: {error}"))?;
-        let hostname = if route.hostname.is_empty() {
-            format!("iii-egress-{name}")
-        } else {
-            route.hostname.clone()
-        };
+        let hostname = route.node_hostname(name);
         let result = cli(
             settings,
             socket,

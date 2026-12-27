@@ -52,12 +52,14 @@ fn ambiguous(status: &Status, name: &str) -> bool {
 }
 
 /// The parts of `status --json` a route needs.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Status {
     /// `Running`, `NeedsLogin`, `Starting`, `Stopped`, …
     pub backend_state: String,
     /// The daemon's version, as `1.98.4-t…`.
     pub version: String,
+    /// The node's own host name; empty when the daemon does not say.
+    pub hostname: String,
     pub peers: Vec<Peer>,
 }
 
@@ -93,6 +95,10 @@ pub fn parse_status(value: &Value) -> Status {
     Status {
         backend_state: text(value, "BackendState"),
         version: text(value, "Version"),
+        hostname: value
+            .get("Self")
+            .map(|node| text(node, "HostName"))
+            .unwrap_or_default(),
         peers,
     }
 }
@@ -241,6 +247,7 @@ mod tests {
         Status {
             backend_state: "Running".into(),
             version: String::new(),
+            hostname: String::new(),
             peers: peers
                 .iter()
                 .map(|(name, online, in_use)| Peer {
@@ -525,8 +532,7 @@ mod tests {
         let mut since = OnlineSince::new();
         let st = Status {
             backend_state: "NeedsLogin".into(),
-            version: String::new(),
-            peers: vec![],
+            ..Status::default()
         };
         let choice = choose(
             &r,
