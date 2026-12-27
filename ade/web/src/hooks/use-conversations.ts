@@ -64,6 +64,7 @@ import { retireChatDraftSeed } from '@/lib/chat-draft-seeds'
 import { summarizeChatTitle } from '@/lib/chat-title'
 import { ringForCompletionEvent } from '@/lib/completion-bell'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
+import { connectStoredDrafts } from '@/lib/composer-place'
 import {
   applyPatchToMetadata,
   buildDetailsPatch,
@@ -4946,6 +4947,37 @@ export function useConversations(
       return conversationsRef.current.find((c) => c.id === id)?.draftAttachments
     },
     [],
+  )
+
+  // Text that was on its way when its chat left the screen (dictation).
+  useEffect(
+    () =>
+      connectStoredDrafts({
+        text: (id) =>
+          conversationsRef.current.some((c) => c.id === id)
+            ? (getDraftText(id) ?? '')
+            : null,
+        // A message that was put back keeps its files where they stood in it.
+        places: (id) => {
+          const placed = (getDraftAttachments(id) ?? []).flatMap((file) =>
+            file.offset === undefined
+              ? []
+              : [[file.id, file.offset] as [string, number]],
+          )
+          return placed.length > 0 ? new Map(placed) : undefined
+        },
+        write: (id, text, places) => {
+          setDraftText(id, text)
+          const files = getDraftAttachments(id)
+          if (!places || !files) return
+          const moved = files.map((file) => ({
+            ...file,
+            offset: places.get(file.id) ?? file.offset,
+          }))
+          setDraftAttachments(id, moved, { reason: 'hydrate' })
+        },
+      }),
+    [getDraftText, getDraftAttachments, setDraftText, setDraftAttachments],
   )
 
   /* A hidden tab may be a refresh in progress — flush the pending save so

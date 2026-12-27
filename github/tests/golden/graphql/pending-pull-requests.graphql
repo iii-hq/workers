@@ -1,5 +1,5 @@
-query($search: String!) {
-  search(query: $search, type: ISSUE, first: 10) { issueCount nodes { ...PullCard ... on PullRequest { repository { ...Counts } } } }
+query($search: String!, $after: String) {
+  search(query: $search, type: ISSUE, first: 10, after: $after) { issueCount pageInfo { endCursor } nodes { ...PullCard ... on PullRequest { id repository { ...Counts } } } }
 }
 fragment PullCard on PullRequest {
   __typename number title url state isDraft createdAt updatedAt body
