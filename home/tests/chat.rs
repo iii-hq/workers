@@ -124,6 +124,26 @@ fn world() -> (Arc<Store>, Arc<Engine>, Chats) {
     (store, engine, chats)
 }
 
+/// The Chat settings, with the model that new chats start with.
+fn starts_with(model: &str) -> Value {
+    json!({ "default_model": { "model": model, "thinking_level": "lowest" } })
+}
+
+/// The models there are, each `<provider>::<id>`.
+fn models(ids: &[&str]) -> Value {
+    let rows = ids.iter().map(|id| {
+        let (provider, id) = id.split_once("::").unwrap();
+        json!({ "id": id, "provider": provider })
+    });
+    json!({ "models": rows.collect::<Vec<_>>() })
+}
+
+/// The chat after its first message: as the harness has kept it.
+fn begun(chat: &Chat) -> Value {
+    let metadata = &chat.send.session["metadata"];
+    json!({ "meta": { "session_id": chat.session_id, "metadata": metadata } })
+}
+
 fn harnesses(claude: &str) -> Value {
     let can = json!({ "instructions": true, "limits": true });
     json!({ "default": "iii", "harnesses": [
@@ -283,17 +303,13 @@ async fn what_the_app_sends_is_whole() {
 async fn a_chat_keeps_the_model_it_began_with() {
     let (_, engine, chats) = world();
     let first = get(&chats).await;
-    let another =
-        json!({ "default_model": { "model": "openai::gpt-6", "thinking_level": "lowest" } });
-    engine.says("harness::chat-settings::get", another);
+    engine.says("harness::chat-settings::get", starts_with("openai::gpt-6"));
     // No message yet: it begins with what new chats begin with now.
     engine.says("session::get", Value::Null);
     let chat = get(&chats).await;
     assert_eq!(chat.who.model.as_deref(), Some("gpt-6"));
 
-    let metadata = &first.send.session["metadata"];
-    let record = json!({ "meta": { "session_id": first.session_id, "metadata": metadata } });
-    engine.says("session::get", record);
+    engine.says("session::get", begun(&first));
     let chat = get(&chats).await;
     assert_eq!((&chat.who, &chat.send), (&first.who, &first.send));
     // Also when nobody has a model for new chats any more.
@@ -305,6 +321,57 @@ async fn a_chat_keeps_the_model_it_began_with() {
     request.who.as_mut().unwrap().model = Some("claude-haiku-5-5".into());
     let chosen = chats.set(request).await.unwrap();
     assert_eq!(chosen.who.model.as_deref(), Some("claude-haiku-5-5"));
+}
+
+/// A model leaves the engine: the chat that began with it would fail until
+/// another began, also with a good model for new chats.
+#[tokio::test]
+async fn a_chat_whose_model_is_gone_goes_on_with_the_one_for_new_chats() {
+    const OLD: &str = "anthropic::claude-opus-5-6";
+    const NEW: &str = "openai::gpt-6";
+    let (_, engine, chats) = world();
+    let first = get(&chats).await;
+    engine.says("session::get", begun(&first));
+    engine.says("harness::chat-settings::get", starts_with(NEW));
+
+    // Its own is there, or nobody can say that it is not.
+    let own = json!(first.send);
+    engine.says("harness::harnesses::models", models(&[OLD, NEW]));
+    assert_eq!(json!(get(&chats).await.send), own);
+    for unsaid in [Ok(models(&[])), Err(Error::Timeout)] {
+        engine.answers("harness::harnesses::models", unsaid);
+        assert_eq!(json!(get(&chats).await.send), own);
+        assert_eq!(check(&chats).await, None);
+    }
+
+    // It is gone. Unasked too, as every answer has what is sent.
+    engine.says("harness::harnesses::models", models(&[NEW]));
+    let chat = get(&chats).await;
+    assert_eq!(chat.session_id, first.session_id);
+    assert_eq!(chat.who.model.as_deref(), Some("gpt-6"));
+    assert_eq!(chat.send.provider.as_deref(), Some("openai"));
+    assert_eq!(chat.send.options["reasoning"], "lowest", "and its effort");
+    assert_eq!(check(&chats).await, None);
+
+    // The one for new chats is no better: it stays, and the person is told.
+    engine.says(
+        "harness::harnesses::models",
+        models(&["openai::gpt-6-mini"]),
+    );
+    let chat = chats.get(checked()).await.unwrap();
+    assert_eq!(json!(chat.send), own);
+    let problem = chat.problem.unwrap();
+    assert_eq!(problem.code, "model_gone");
+    assert!(problem.message.contains("claude-opus-5-6"), "{problem:?}");
+
+    // One that the person chose is never changed for them.
+    engine.says("harness::harnesses::models", models(&[NEW]));
+    let mut request = run_by("iii");
+    request.who.as_mut().unwrap().model = Some("claude-haiku-5-5".into());
+    chats.set(request).await.unwrap();
+    let chat = chats.get(checked()).await.unwrap();
+    assert_eq!(chat.who.model.as_deref(), Some("claude-haiku-5-5"));
+    assert_eq!(chat.problem.unwrap().code, "model_gone");
 }
 
 /// The text is told once, as the chat starts, and what it may do can change.
@@ -366,6 +433,18 @@ async fn what_stands_in_the_way_is_said_and_nothing_is_chosen_for_the_person() {
     let problem = |code: &str, way_out: &str| Some((code.to_string(), way_out.to_string()));
     assert_eq!(check(&chats).await, None);
 
+    // The model for new chats is gone. Nobody chose it for this one, and it
+    // fails just the same.
+    engine.says("harness::harnesses::models", models(&["openai::gpt-6"]));
+    let chat = chats.get(checked()).await.unwrap();
+    let said = chat.problem.unwrap();
+    assert_eq!(
+        (said.code.as_str(), said.way_out.as_str()),
+        ("model_gone", "who")
+    );
+    assert!(said.message.contains("claude-opus-5-6"), "{said:?}");
+    engine.answers("harness::harnesses::models", Err(absent()));
+
     // Without a model for new chats the person picks one, also unasked.
     engine.says(
         "harness::chat-settings::get",
@@ -378,10 +457,10 @@ async fn what_stands_in_the_way_is_said_and_nothing_is_chosen_for_the_person() {
     chats.set(request).await.unwrap();
     // Its models are not told, which says nothing against this one.
     assert_eq!(check(&chats).await, None);
-    let models = |id: &str| json!({ "models": [{ "id": id, "provider": "claude-code" }] });
-    engine.says("harness::harnesses::models", models("claude-haiku-5-5"));
+    let has = |id: &str| engine.says("harness::harnesses::models", models(&[id]));
+    has("claude-code::claude-haiku-5-5");
     assert_eq!(check(&chats).await, None);
-    engine.says("harness::harnesses::models", models("claude-opus-5-6"));
+    has("claude-code::claude-opus-5-6");
     assert_eq!(check(&chats).await, problem("model_gone", "who"));
     assert_eq!(
         engine.asked("harness::harnesses::models").last().unwrap(),
@@ -653,8 +732,14 @@ async fn a_call_that_would_come_to_nothing_is_refused_with_what_to_do() {
     assert_eq!(refusal.code, "HOME_HARNESS_UNAVAILABLE");
     assert_eq!(refusal.data.unwrap()["problem"]["way_out"], "sign_in");
 
+    // The same with a model that nobody chose.
+    chats.set(run_by("iii")).await.unwrap();
+    engine.says("harness::harnesses::models", models(&["openai::gpt-6"]));
+    let refusal = refused().await;
+    assert_eq!(refusal.data.unwrap()["problem"]["code"], "model_gone");
+
     // An engine that doesn't say in time stops nobody.
-    engine.says("harness::harnesses::list", harnesses("ready"));
+    engine.answers("harness::harnesses::models", Err(Error::Timeout));
     engine.answers("voice::talk::start", Err(Error::Timeout));
     chats.call("Home".into()).await.unwrap();
 }
