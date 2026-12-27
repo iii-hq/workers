@@ -389,7 +389,7 @@ describe('ready for you', () => {
     }
     await sends(host, 'Not on a phone.')
     expect(host.toasts.at(-1)?.text).toBe("Couldn't move KAN-61: the board file is busy")
-    await sends(host)
+    expect(await sends(host)).toBe('Not on a phone.')
     expect(callsOf(host, 'comment::create')).toHaveLength(1)
     expect(fake.get('KAN-61')?.status).toBe('in_progress')
     // It went: the next time starts from nothing.
