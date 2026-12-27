@@ -21,6 +21,9 @@ const engine = vi.hoisted(() => ({
   /** The usage of each account, by family. */
   usage: {} as Record<string, Record<string, unknown>>,
   defaults: {} as Record<string, string>,
+  harnesses: [] as unknown[],
+  /** Answers `harness::accounts::list` in the place of the above. */
+  hold: null as (() => Promise<unknown>) | null,
   wait: undefined as unknown,
   context: null as unknown,
   calls: [] as [string, Record<string, unknown>][],
@@ -32,6 +35,9 @@ vi.mock('@/lib/iii-client', () => ({
     browserId: 'tab',
     call: async (id: string, payload: Record<string, unknown>) => {
       engine.calls.push([id, payload])
+      if (id === 'harness::harnesses::list')
+        return { default: 'iii', harnesses: engine.harnesses }
+      if (id === 'harness::accounts::list' && engine.hold) return engine.hold()
       if (id === 'harness::accounts::list')
         return {
           contract: 1,
@@ -63,6 +69,12 @@ vi.mock('@/lib/iii-client', () => ({
 
 import { ChatContextPanel } from './ChatContextPanel'
 
+/** The rows of `harness::harnesses::list` that matter here. */
+const HARNESSES = [
+  { id: 'iii', state: 'ready', account_family: 'claude-code' },
+  { id: 'acp-codex', state: 'ready', account_family: 'codex' },
+  { id: 'claude-code', state: 'ready', account_family: 'claude-code' },
+]
 const HOUR = 3_600_000
 const usage = (week: number, fiveHours = 10, extra = {}) => ({
   as_of_ms: Date.now(),
@@ -146,6 +158,8 @@ beforeEach(() => {
   Object.assign(engine, {
     usage: {},
     defaults: {},
+    harnesses: HARNESSES,
+    hold: null,
     wait: undefined,
     context: null,
     calls: [],
@@ -252,6 +266,17 @@ describe('the limits of a chat', () => {
     expect(section('Limits')).toBeNull()
   })
 
+  it("shows nothing for a person's own Codex, on a sign-in of its own", async () => {
+    engine.usage = { codex: { default: usage(37) } }
+    // The same id as the built-in one's, and no family (acp-client's README).
+    engine.harnesses = [
+      { id: 'acp-codex', state: 'ready', account_family: null },
+    ]
+    await render({ harness: 'acp-codex' })
+    expect(called('harness::accounts::list')).toHaveLength(1)
+    expect(section('Limits')).toBeNull()
+  })
+
   it('has no row for an API key, nor before a first reading', async () => {
     engine.usage = { codex: { default: null } }
     await render({}, { provider: 'anthropic' })
@@ -298,6 +323,39 @@ describe('the limits of a chat', () => {
     engine.usage = { codex: { default: usage(50) } }
     await emit('harness::accounts::on-changed', { harness: 'codex' })
     await vi.waitFor(() => expect(limits()).toContain('50% left'))
+  })
+
+  it('drops the answer of an earlier read, and of one that failed', async () => {
+    const list = (left: number) => ({
+      harnesses: [
+        {
+          id: 'codex',
+          runs: RUNS.codex,
+          default: 'default',
+          accounts: [{ id: 'default', usage: usage(100 - left) }],
+        },
+      ],
+    })
+    const reads: {
+      resolve: (answer: unknown) => void
+      reject: (error: Error) => void
+    }[] = []
+    engine.hold = () =>
+      new Promise((resolve, reject) => reads.push({ resolve, reject }))
+    await render({ harness: 'acp-codex' })
+    const again = async (count: number) => {
+      await emit('harness::accounts::on-changed', { harness: 'codex' })
+      await vi.waitFor(() => expect(reads).toHaveLength(count))
+    }
+    await again(2)
+    await act(async () => reads[1]?.resolve(list(50)))
+    expect(limits()).toContain('50% left')
+    await act(async () => reads[0]?.resolve(list(63)))
+    expect(limits()).toContain('50% left')
+    // The accounts changed, and nobody can say how.
+    await again(3)
+    await act(async () => reads[2]?.reject(new Error('no answer')))
+    expect(section('Limits')).toBeNull()
   })
 
   it('says when the chat goes on by itself, and when it only tries', async () => {

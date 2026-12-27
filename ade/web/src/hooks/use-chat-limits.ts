@@ -33,7 +33,8 @@ export type LimitsRunOn = Pick<
 
 /**
  * Runs `read` now and after each call of one of `events`, while `key` is
- * set; the answer belongs to that key and is null for another.
+ * set; the answer is the newest read's, belongs to that key and is null for
+ * another.
  */
 function useFollowed<T>(
   key: string | null,
@@ -47,21 +48,21 @@ function useFollowed<T>(
     let over = false
     let settle: ReturnType<typeof setTimeout> | undefined
     const offs: (() => void)[] = []
-    const now = () =>
-      read().then(
-        (value) => {
-          if (!over) setAnswer({ key, value })
-        },
-        // One that failed leaves the last answer, which says how old it is.
-        () => {},
-      )
+    let newest = 0
+    const now = async () => {
+      newest += 1
+      const mine = newest
+      // One that failed says nothing, and what was read before may be over.
+      const value = await read().catch(() => null)
+      if (!over && mine === newest) setAnswer({ key, value })
+    }
     for (const { id, filters } of events)
       subscribeObserved(
         id,
         filters ? { filters } : {},
         () => {
           clearTimeout(settle)
-          settle = setTimeout(now, SETTLE_MS)
+          settle = setTimeout(() => void now(), SETTLE_MS)
         },
         { handler: 'iii::console::chat-limits' },
       )

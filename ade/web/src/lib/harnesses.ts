@@ -74,6 +74,11 @@ export interface HarnessEntry {
   mark?: string
   /** The harness's own mark, one monochrome `<svg>`, for a mark this console doesn't carry. */
   icon_svg?: string
+  /**
+   * The accounts of `harness::accounts::list` its turns run on. Absent for one
+   * on a sign-in of its own, such as a person's own `codex` agent.
+   */
+  account_family?: string
   capabilities: HarnessCapabilities
 }
 
@@ -187,6 +192,9 @@ export function parseHarnessCatalog(response: unknown): HarnessCatalog {
         ...(text(row.detail) ? { detail: text(row.detail) } : {}),
         ...(mark ? { mark } : {}),
         ...(iconSvg ? { icon_svg: iconSvg } : {}),
+        ...(text(row.account_family)
+          ? { account_family: text(row.account_family) }
+          : {}),
         capabilities: capabilitiesOf(row.capabilities),
       })
     }

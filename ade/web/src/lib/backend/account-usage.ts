@@ -7,8 +7,12 @@ import {
   FOLLOW_GLOBAL,
 } from '@/lib/backend/claude-accounts'
 import { parseProjectAccount } from '@/lib/backend/projects'
-import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
-import { getIiiClient } from '@/lib/iii-client'
+import {
+  DEFAULT_HARNESS_ID,
+  HARNESS_LIST_FN,
+  parseHarnessCatalog,
+} from '@/lib/harnesses'
+import { getIiiClient, type IiiClient } from '@/lib/iii-client'
 
 export const ACCOUNTS_LIST_FUNCTION_ID = 'harness::accounts::list'
 export const ACCOUNTS_CHANGED_FUNCTION_ID = 'harness::accounts::on-changed'
@@ -36,7 +40,7 @@ export interface AccountUsage {
 /** The accounts one or more harnesses share (`claude-code`, `codex`). */
 interface AccountFamily {
   id: string
-  /** The harnesses and providers on these accounts. */
+  /** Harnesses and providers that can run on these accounts. */
   runs: string[]
   /** Null while there is none, or nobody can say. */
   default: string | null
@@ -61,13 +65,26 @@ const under = (value: unknown, key: string): unknown =>
     ? (value as Record<string, unknown>)[key]
     : undefined
 
-/** iii's own loop runs on its model's provider, another harness on itself. */
-function familyOf(
+/**
+ * The family another harness says its turns run on. Not the family's `runs`:
+ * Codex's always has `acp-codex`, also where that is a person's own agent on
+ * a sign-in of its own. Read anew, since that is only a setting.
+ */
+async function familyOfHarness(
+  client: IiiClient,
+  harness: string,
+): Promise<string | undefined> {
+  const { harnesses } = parseHarnessCatalog(
+    await client.call(HARNESS_LIST_FN, {}, { timeoutMs: READ_TIMEOUT_MS }),
+  )
+  return harnesses.find(({ id }) => id === harness)?.account_family
+}
+
+/** iii's own loop runs on the accounts of its model's provider. */
+function familyOfProvider(
   families: readonly AccountFamily[],
-  { harness, provider }: ChatRunsOn,
+  provider: string | null,
 ): AccountFamily | undefined {
-  if (harness !== DEFAULT_HARNESS_ID)
-    return families.find(({ runs }) => runs.includes(harness))
   if (!provider) return undefined
   return families.find(({ id, runs }) =>
     id === CLAUDE_CODE_PROVIDER
@@ -103,12 +120,18 @@ export async function readChatUsage(
   chat: ChatRunsOn,
 ): Promise<AccountUsage | null> {
   const client = await getIiiClient()
-  const { harnesses } = await client.call<{ harnesses: AccountFamily[] }>(
-    ACCOUNTS_LIST_FUNCTION_ID,
-    {},
-    { timeoutMs: READ_TIMEOUT_MS },
-  )
-  const family = familyOf(harnesses, chat)
+  const isOther = chat.harness !== DEFAULT_HARNESS_ID
+  const [{ harnesses: families }, own] = await Promise.all([
+    client.call<{ harnesses: AccountFamily[] }>(
+      ACCOUNTS_LIST_FUNCTION_ID,
+      {},
+      { timeoutMs: READ_TIMEOUT_MS },
+    ),
+    isOther ? familyOfHarness(client, chat.harness) : undefined,
+  ])
+  const family = isOther
+    ? families.find(({ id }) => id === own)
+    : familyOfProvider(families, chat.provider)
   const account = family && accountOf(family, chat)
   return family?.accounts.find(({ id }) => id === account)?.usage ?? null
 }
