@@ -4,6 +4,11 @@
 
 ### Added
 
+- **`harness::accounts::list { session_id }` says which account a chat runs
+  on.** `chat: { family, account_id }` is the account a turn that starts now
+  would take, by the turn's own resolution, for iii's loop and for every other
+  harness; `null` when it runs on none, or that can't be told now. A client no
+  longer has to work it out from pins, projects and defaults.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

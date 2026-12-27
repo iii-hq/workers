@@ -34,7 +34,6 @@ import { Pressable } from '@/components/ui/Pressable'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useApprovalSettings } from '@/hooks/use-approval-settings'
-import type { LimitsRunOn } from '@/hooks/use-chat-limits'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContextSnapshot } from '@/hooks/use-context-snapshot'
@@ -811,15 +810,12 @@ export function ChatView({
     setDetailsSection(section)
     setDetailsOpen(true)
   }, [])
-  const projectsRead = chatProjects.loaded && !chatProjects.error
-  const inProject = Boolean(
-    conversation.projectId && conversation.projectId !== NO_PROJECT,
-  )
-  const chatProject = inProject
-    ? (chatProjects.projects.find(
-        (project) => project.id === conversation.projectId,
-      ) ?? null)
-    : null
+  const chatProject =
+    conversation.projectId && conversation.projectId !== NO_PROJECT
+      ? (chatProjects.projects.find(
+          (project) => project.id === conversation.projectId,
+        ) ?? null)
+      : null
   // The folder chip's colour: the chat's project, else (a chat with none
   // yet) the project the chosen folder belongs to.
   const composerProjectColor =
@@ -1815,7 +1811,6 @@ export function ChatView({
         conversation,
         sideChat: Boolean(side),
         projects: chatProjects.projects,
-        projectsRead,
         global: claudeAccounts.claude?.global ?? null,
         conversations: listedConversations,
         parentTurnAccount: readsParentTurn ? parentTurnAccount : null,
@@ -1824,31 +1819,19 @@ export function ChatView({
   // The account every model surface in this chat names for Claude Code
   // (the picker's rows and trigger, the reply header): the chat's own, also
   // while the chat runs on another provider, so a switch shows where it lands.
-  const surfaceResolution =
+  const modelSurfaceClaudeAccount =
     claudeAccounts.gate === 'full'
-      ? (accountResolution ??
-        chatAccountResolution({
-          conversation,
-          sideChat: Boolean(side),
-          projects: chatProjects.projects,
-          projectsRead,
-          global: claudeAccounts.claude?.global ?? null,
-          conversations: listedConversations,
-        }))
+      ? (
+          accountResolution ??
+          chatAccountResolution({
+            conversation,
+            sideChat: Boolean(side),
+            projects: chatProjects.projects,
+            global: claudeAccounts.claude?.global ?? null,
+            conversations: listedConversations,
+          })
+        ).account
       : null
-  const modelSurfaceClaudeAccount = surfaceResolution?.account ?? null
-  // An account the engine may not run it on has no limits to show here.
-  const limitsRunOn: LimitsRunOn = {
-    provider: chatProvider,
-    claudeAccount: surfaceResolution?.unsure
-      ? undefined
-      : (surfaceResolution?.account ?? undefined),
-    projectAccounts: chatProject
-      ? (chatProject.accounts ?? null)
-      : projectsRead || !inProject
-        ? null
-        : undefined,
-  }
   const providerAccounts = useProviderAccountsValue(
     ownModelList
       ? ownModels.presentProviders
@@ -5563,7 +5546,7 @@ export function ChatView({
                 }
               }}
               onAskAgent={askAgent}
-              limitsRunOn={limitsRunOn}
+              claudeAccount={accountResolution?.account ?? undefined}
             />
           </>
         ) : null}
