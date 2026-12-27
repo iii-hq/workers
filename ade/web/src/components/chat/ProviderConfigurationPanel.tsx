@@ -15,8 +15,10 @@ import { type Path, pathToPointer } from '@/pages/Configuration/lib/schema/path'
 import { validateConfig } from '@/pages/Configuration/lib/schema/validate'
 import {
   getConfiguration,
+  isValueChanged,
   type JsonSchema,
   type JsonValue,
+  MAX_SAVE_ATTEMPTS,
 } from '@/pages/Configuration/tabs/WorkersTab/api'
 import { ConflictNotice } from '@/pages/Configuration/tabs/WorkersTab/ConflictNotice'
 import { isDirty, jsonEqual } from '@/pages/Configuration/tabs/WorkersTab/dirty'
@@ -539,7 +541,7 @@ export function ProviderConfigurationPanel({
     unresolved.length === 0 &&
     status.kind !== 'saving'
 
-  const handleSave = useCallback(async () => {
+  const save = async (attempt = 1): Promise<void> => {
     if (
       !canSave ||
       editorIdentity === null ||
@@ -557,8 +559,9 @@ export function ProviderConfigurationPanel({
     // it: read it again, so that only what was edited here changes.
     let mergedValue: JsonValue | null
     let savedDraft: JsonValue
+    let current: JsonValue
     try {
-      const current = await getConfiguration(saveId, { raw: true })
+      current = await getConfiguration(saveId, { raw: true })
       if (
         identityRef.current !== saveIdentity ||
         generationRef.current !== saveGeneration ||
@@ -609,7 +612,7 @@ export function ProviderConfigurationPanel({
       return
     }
     setMutation.mutate(
-      { id: saveId, value: mergedValue },
+      { id: saveId, value: mergedValue, expected: current },
       {
         onSuccess: (response) => {
           if (
@@ -643,6 +646,11 @@ export function ProviderConfigurationPanel({
             generationRef.current !== saveGeneration
           )
             return
+          // Somebody saved between the read and the write: merge with that.
+          if (attempt < MAX_SAVE_ATTEMPTS && isValueChanged(error)) {
+            void save(attempt + 1)
+            return
+          }
           const parsed = parseSetError(error)
           setStatus({ kind: 'error', message: parsed.message })
           setServerErrors(
@@ -656,15 +664,7 @@ export function ProviderConfigurationPanel({
         },
       },
     )
-  }, [
-    canSave,
-    ctx,
-    editorIdentity,
-    effectiveConfigurationId,
-    providerId,
-    providerSchema,
-    setMutation,
-  ])
+  }
 
   // A key change from the credential field lands at once, alone: read the
   // authoritative value, change only this provider's `api_key`, write it, and
@@ -675,25 +675,35 @@ export function ProviderConfigurationPanel({
       if (effectiveConfigurationId === null) {
         throw new Error('The router configuration is not resolved yet.')
       }
-      const current = await getConfiguration(effectiveConfigurationId, {
-        raw: true,
-      })
-      const slice = providerSliceFromValue(current, providerId)
-      if (slice.kind !== 'ready') throw new Error(slice.message)
-      const merged = mergeProviderConfigurationValue(
-        current,
-        providerId,
-        withApiKey(slice.value, next),
-      )
-      if (merged === null) {
-        throw new Error(
-          'The raw router value cannot safely preserve its shape.',
+      for (let attempt = 1; ; attempt++) {
+        const current = await getConfiguration(effectiveConfigurationId, {
+          raw: true,
+        })
+        const slice = providerSliceFromValue(current, providerId)
+        if (slice.kind !== 'ready') throw new Error(slice.message)
+        const merged = mergeProviderConfigurationValue(
+          current,
+          providerId,
+          withApiKey(slice.value, next),
         )
+        if (merged === null) {
+          throw new Error(
+            'The raw router value cannot safely preserve its shape.',
+          )
+        }
+        try {
+          await setMutation.mutateAsync({
+            id: effectiveConfigurationId,
+            value: merged,
+            expected: current,
+          })
+          break
+        } catch (error) {
+          if (attempt >= MAX_SAVE_ATTEMPTS || !isValueChanged(error)) {
+            throw error
+          }
+        }
       }
-      await setMutation.mutateAsync({
-        id: effectiveConfigurationId,
-        value: merged,
-      })
       setBaseline((value) =>
         value === undefined ? value : withApiKey(value, next),
       )
@@ -854,7 +864,7 @@ export function ProviderConfigurationPanel({
       <SaveBar
         dirty={dirty}
         status={status}
-        onSave={() => void handleSave()}
+        onSave={() => void save()}
         onReset={handleReset}
         saveDisabled={!canSave}
       >

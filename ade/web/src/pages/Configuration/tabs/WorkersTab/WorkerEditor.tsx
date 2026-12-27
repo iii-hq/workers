@@ -17,7 +17,9 @@ import { validateConfig } from '../../lib/schema/validate'
 import {
   type ConfigurationSchemaView,
   getConfiguration,
+  isValueChanged,
   type JsonValue,
+  MAX_SAVE_ATTEMPTS,
   type SetResponse,
 } from './api'
 import { ConflictNotice } from './ConflictNotice'
@@ -295,33 +297,42 @@ export function WorkerEditor({
     setStatus({ kind: 'saving' })
     setErrors(new Map())
     try {
-      const merged = rebase(await getConfiguration(entry.id, { raw: true }))
-      if (merged.conflicts.length > 0) {
-        setStatus({ kind: 'idle' })
-        return
-      }
-      // Two changes that are fine alone can be invalid together. The form
-      // shows the merged draft, so its own errors say what to fix.
-      if (
-        isObjectSchema(entry.schema) &&
-        validateConfig(merged.value, entry.schema).size > 0
-      ) {
-        setStatus({
-          kind: 'error',
-          message:
-            'these settings do not fit together any more, check the marked ones',
-        })
-        return
-      }
+      let merged: ReturnType<typeof rebase>
       let response: SetResponse
-      writing.current = true
-      try {
-        response = await setMutation.mutateAsync({
-          id: entry.id,
-          value: merged.value,
-        })
-      } finally {
-        writing.current = false
+      for (let attempt = 1; ; attempt++) {
+        const read = await getConfiguration(entry.id, { raw: true })
+        merged = rebase(read)
+        if (merged.conflicts.length > 0) {
+          setStatus({ kind: 'idle' })
+          return
+        }
+        // Two changes that are fine alone can be invalid together. The form
+        // shows the merged draft, so its own errors say what to fix.
+        if (
+          isObjectSchema(entry.schema) &&
+          validateConfig(merged.value, entry.schema).size > 0
+        ) {
+          setStatus({
+            kind: 'error',
+            message:
+              'these settings do not fit together any more, check the marked ones',
+          })
+          return
+        }
+        writing.current = true
+        try {
+          response = await setMutation.mutateAsync({
+            id: entry.id,
+            value: merged.value,
+            expected: read,
+          })
+          break
+        } catch (err) {
+          // Somebody saved between the read and the write: merge with that.
+          if (attempt >= MAX_SAVE_ATTEMPTS || !isValueChanged(err)) throw err
+        } finally {
+          writing.current = false
+        }
       }
       // This write is no change from elsewhere: what was typed while it ran
       // stays, on top of it.

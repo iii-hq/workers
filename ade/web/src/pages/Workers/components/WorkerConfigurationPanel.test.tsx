@@ -26,7 +26,8 @@ vi.mock('@/pages/Configuration/tabs/WorkersTab/hooks', () => ({
   useSetConfiguration: () => ({ mutateAsync: harness.save }),
 }))
 // What the engine holds when Save reads the entry again.
-vi.mock('@/pages/Configuration/tabs/WorkersTab/api', () => ({
+vi.mock('@/pages/Configuration/tabs/WorkersTab/api', async (original) => ({
+  ...(await original<object>()),
   getConfiguration: async () => harness.stored,
 }))
 

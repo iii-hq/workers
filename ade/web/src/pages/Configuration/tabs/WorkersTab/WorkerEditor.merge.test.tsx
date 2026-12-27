@@ -11,13 +11,15 @@ const engine = vi.hoisted(() => ({
   writes: [] as unknown[],
   failRead: false,
   failWrite: false,
+  /** An engine that knows `expected`. */
+  compares: false,
   beforeRead: undefined as undefined | (() => Promise<void>),
   beforeWrite: undefined as undefined | (() => void),
 }))
 
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({
-    call: async (id: string, payload: { value?: never }) => {
+    call: async (id: string, payload: { value?: never; expected?: never }) => {
       if (id === 'configuration::get') {
         if (engine.failRead) throw new Error('the engine did not answer')
         const hold = engine.beforeRead
@@ -28,6 +30,12 @@ vi.mock('@/lib/iii-client', () => ({
       if (id === 'configuration::set') {
         engine.beforeWrite?.()
         if (engine.failWrite) throw new Error('the disk is full')
+        if (
+          engine.compares &&
+          JSON.stringify(payload.expected) !== JSON.stringify(engine.value)
+        ) {
+          throw Object.assign(new Error('changed'), { code: 'VALUE_CHANGED' })
+        }
         const old_value = engine.value
         engine.value = structuredClone(payload.value) as never
         engine.writes.push(payload.value)
@@ -105,6 +113,7 @@ beforeEach(async () => {
   engine.writes = []
   engine.failRead = false
   engine.failWrite = false
+  engine.compares = false
   engine.beforeRead = undefined
   engine.beforeWrite = undefined
   queries = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -284,6 +293,43 @@ describe('WorkerEditor when the entry changes while it is open', () => {
     expect(engine.value).toMatchObject({ limit: 5, mode: 'fast' })
     expect(form.value).toMatchObject({ limit: 5, mode: 'typed' })
     expect(button('Save changes')?.disabled).toBe(false)
+  })
+
+  it('merges once more when somebody saves between its read and its write', async () => {
+    engine.compares = true
+    edit({ limit: 5 })
+    let others = 1
+    engine.beforeWrite = () => {
+      if (others-- > 0) engine.value = { ...engine.value, mode: 'slow' }
+    }
+    await press('Save changes')
+    expect(engine.value).toMatchObject({ limit: 5, mode: 'slow' })
+    expect(form.value).toMatchObject({ limit: 5, mode: 'slow' })
+  })
+
+  it('asks when that save changed the same setting', async () => {
+    engine.compares = true
+    edit({ limit: 5 })
+    engine.beforeWrite = () => {
+      engine.value = { ...engine.value, limit: 9 }
+    }
+    await press('Save changes')
+    expect(engine.value).toMatchObject({ limit: 9 })
+    expect(notice()?.textContent).toContain('9')
+  })
+
+  it('gives up, and says so, when others are always faster', async () => {
+    engine.compares = true
+    edit({ limit: 5 })
+    let n = 0
+    engine.beforeWrite = () => {
+      engine.value = { ...engine.value, mode: `other ${++n}` }
+    }
+    await press('Save changes')
+    expect(n).toBe(3)
+    expect(engine.writes).toEqual([])
+    expect(container.textContent).toContain('changed')
+    expect(form.value).toMatchObject({ limit: 5 })
   })
 
   it('writes nothing when the entry cannot be read again', async () => {
