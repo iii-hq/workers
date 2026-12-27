@@ -89,15 +89,23 @@ function worker(routes: RouteSummary[]) {
     routes,
     nodes: [node('router', { listed_as: 'router', in_use: true }), node('office', { online: false })] as RouteExitNode[],
     hangs: null as string | null,
+    /** When set, the routes are answered only once it resolves. */
+    slow: null as Promise<void> | null,
     refuses: null as string | null,
+    /** What a change that is accepted does. */
+    saved: () => {},
   }
   const call = vi.fn(async (id: string, payload?: Record<string, unknown>) => {
-    if (id === 'tailscale::egress::routes::list') return { routes: structuredClone(now.routes) }
+    if (id === 'tailscale::egress::routes::list') {
+      await now.slow
+      return { routes: structuredClone(now.routes) }
+    }
     if (id === 'tailscale::egress::exit-nodes::list') {
       if (payload?.route === now.hangs) return new Promise(() => {})
       return { route: payload?.route, exit_nodes: now.nodes, reason: null }
     }
     if (now.refuses) throw new Error(now.refuses)
+    now.saved()
     return {}
   })
   const iii = {
@@ -175,8 +183,10 @@ describe('an egress route on the page', () => {
     expect(button().disabled).toBe(true)
     await choose('office.example.ts.net')
     expect(button().disabled).toBe(false)
-    now.routes[0].exit_nodes = ['office.example.ts.net', 'router']
-    now.nodes = [node('router', { listed_as: 'router' }), node('office', { listed_as: 'office.example.ts.net' })]
+    now.saved = () => {
+      now.routes[0].exit_nodes = ['office.example.ts.net', 'router']
+      now.nodes = [node('router', { listed_as: 'router' }), node('office', { listed_as: 'office.example.ts.net' })]
+    }
     await apply()
     expect(call).toHaveBeenCalledWith('tailscale::egress::routes::set', {
       route: 'home',
@@ -199,6 +209,39 @@ describe('an egress route on the page', () => {
     await choose('office.example.ts.net')
     await apply()
     expect(page.textContent).toContain('The exit node was not changed: refused: route `home` is locked')
+  })
+
+  it('does not write over exit nodes that somebody else changed meanwhile, or bring back a removed route', async () => {
+    const { host, call, now } = worker([route('home')])
+    const writes = () => call.mock.calls.filter(([id]) => id === 'tailscale::egress::routes::set')
+    await show(host)
+    await choose('office.example.ts.net')
+    now.routes[0].exit_nodes = ['router', 'hub']
+    await apply()
+    expect(writes()).toEqual([])
+    expect(page.textContent).toContain('The exit node was not changed: its exit nodes were changed meanwhile.')
+
+    // The routes were read again, so the same choice now keeps what was added.
+    await apply()
+    expect(writes().map(([, payload]) => payload)).toEqual([{ route: 'home', exit_nodes: ['office.example.ts.net', 'router', 'hub'] }])
+
+    now.routes = []
+    await apply()
+    expect(writes()).toHaveLength(1)
+    expect(page.textContent).toContain('No egress routes')
+  })
+
+  it('reports nothing once somebody else has set the same exit node', async () => {
+    const { host, call, now } = worker([route('home')])
+    await show(host)
+    await choose('office.example.ts.net')
+    now.routes[0].exit_nodes = ['office', 'router']
+    now.nodes = [node('router', { listed_as: 'router' }), node('office', { listed_as: 'office' })]
+    await apply()
+    expect(call.mock.calls.map(([id]) => id)).not.toContain('tailscale::egress::routes::set')
+    expect(label()).toBe('office')
+    expect(button().disabled).toBe(true)
+    expect(page.textContent).not.toContain('The exit node was not changed')
   })
 
   it('drops a choice whose device no longer offers itself', async () => {
@@ -251,5 +294,30 @@ describe('opening the page at a route', () => {
     await render(<Page key="again" host={host} request={request(2)} open={open} />)
     expect(open).toHaveBeenCalledTimes(2)
     expect(scrolled).toHaveBeenCalledTimes(2)
+  })
+
+  it('waits for a route that the read under way brings, and for no other', async () => {
+    const { host, now, changed } = worker([route('home')])
+    const open = () => {}
+    await render(<Page host={host} request={{ id: 10, pageId: 'tailscale', context: null }} open={open} />)
+    let answer = () => {}
+    now.slow = new Promise((done) => {
+      answer = done
+    })
+    now.routes = [route('home'), route('office')]
+    await changed()
+    await render(<Page host={host} request={request(11)} open={open} />)
+    expect(scrolled).not.toHaveBeenCalled()
+    await settled(answer)
+    expect(scrolled).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(card('office'))
+
+    // A route that is not there when the read is over is not waited for.
+    now.routes = [route('home')]
+    await changed()
+    await render(<Page host={host} request={request(12)} open={open} />)
+    now.routes = [route('home'), route('office')]
+    await changed()
+    expect(scrolled).toHaveBeenCalledTimes(1)
   })
 })

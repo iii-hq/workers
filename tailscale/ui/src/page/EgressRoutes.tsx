@@ -81,15 +81,23 @@ function RouteCard({ host, route, onChanged }: { host: Host; route: RouteSummary
   // A choice counts only while that device still offers itself.
   const chosen = nodes.find((node) => nodeId(node) === choice)
 
-  // The choice is the route's setting now.
+  // The choice is the route's setting now, whoever set it: nothing is left to apply or to report.
   useEffect(() => {
-    if (choice !== null && choice === current) setChoice(null)
+    if (choice === null || choice !== current) return
+    setChoice(null)
+    setError(null)
   }, [choice, current])
 
   const apply = async (node: RouteExitNode) => {
     setSaving(true)
     setError(null)
     try {
+      // The whole list is written, so not over one that somebody else has changed since it was read.
+      const now = (await readRoutes(host.iii)).find((other) => other.route === route.route)
+      if (JSON.stringify(now?.exit_nodes) !== JSON.stringify(route.exit_nodes)) {
+        onChanged()
+        throw new Error(now ? 'its exit nodes were changed meanwhile. Check the choice, then apply it again.' : 'the route was removed meanwhile.')
+      }
       await host.iii.call('tailscale::egress::routes::set', { route: route.route, exit_nodes: withFirst(route.exit_nodes, node) })
       onChanged()
     } catch (cause) {
@@ -178,10 +186,12 @@ export function EgressRoutes({ host, focus, onShown }: { host: Host; focus: Rout
     if (!focus || data === null) return
     const cards = section.current?.querySelectorAll<HTMLElement>('[data-route]') ?? []
     const card = [...cards].find((candidate) => candidate.dataset.route === focus.route)
+    // A route that was just added comes with the read under way.
+    if (!card && loading) return
     card?.scrollIntoView({ block: 'center' })
     card?.focus({ preventScroll: true })
     onShown()
-  }, [focus, data, onShown])
+  }, [focus, data, loading, onShown])
 
   return (
     <div className="ts-routes" ref={section}>
