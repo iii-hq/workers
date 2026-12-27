@@ -34,6 +34,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { normalizeComposerPlaceholder } from '@/components/chat/agent-defaults'
 import {
   agentIdFromSystemPrompt,
@@ -4969,7 +4970,9 @@ export function useConversations(
         setDraftText(id, [draftText, typed].filter(Boolean).join('\n\n'))
       const files = draftAttachmentsRef.current.get(id)
       if (files) setDraftAttachments(id, files)
-      if (draftText) refillComposers(id)
+      // Outside the effect, but at once: a key pressed before the composer is
+      // replaced would save the old one's text over the draft.
+      if (draftText) queueMicrotask(() => flushSync(() => refillComposers(id)))
     }
   }, [conversations, setDraftText, setDraftAttachments])
 
