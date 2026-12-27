@@ -254,13 +254,29 @@ describe('rowsWithSpacers', () => {
   const render = (
     items: Parameters<typeof rowsWithSpacers>[0],
     total: number,
+    held?: number,
   ) =>
     rowsWithSpacers(
       items,
       total,
       (index) => `row ${index}`,
       (key, slot) => `${key} ${slot}`,
+      held,
     )
+
+  it('leaves a shift of every row to the stack', () => {
+    const plain = render([item(2, 80, 120), item(4, 160, 200)], 240)
+    for (const held of [254, 5, -5, -700]) {
+      const shifted = [
+        item(2, 80 - held, 120 - held),
+        item(4, 160 - held, 200 - held),
+      ]
+      expect(render(shifted, 240 - held, held)).toEqual(plain)
+      // The first row has nothing above it that could show the shift.
+      const top = [item(0, -held, 40 - held), item(1, 40 - held, 80 - held)]
+      expect(render(top, 80 - held, held)).toEqual(['row 0', 'row 1'])
+    }
+  })
 
   it('adds nothing around a list with every row mounted', () => {
     expect(render([item(0, 0, 40), item(1, 40, 80)], 80)).toEqual([

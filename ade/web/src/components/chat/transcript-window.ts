@@ -274,6 +274,21 @@ export function observeNonEmptyRect(
 }
 
 /**
+ * How far the virtualizer holds its rows back: a correction that it can't write
+ * yet, on an iPhone while a finger or its momentum scrolls, in any WebKit just
+ * after the wheel. Until then it reports every row shifted by this much, and
+ * `scrollOffset` is this much ahead of the element. Spacers can't show such a
+ * shift, as there is none above the first row: the whole stack moves.
+ */
+export function heldOffset(
+  instance: Virtualizer<HTMLElement, HTMLDivElement>,
+): number {
+  const [first] = instance.getVirtualItems()
+  const own = first && instance.measurementsCache[first.index]
+  return own ? own.start - first.start : 0
+}
+
+/**
  * The mounted rows in order, with a spacer for each run of unmounted ones.
  * `slot` is what the run adds to the list, gaps included; a spacer is a flex
  * child too, so it subtracts the one gap it brings itself.
@@ -283,9 +298,11 @@ export function rowsWithSpacers(
   totalSize: number,
   renderRow: (index: number) => ReactNode,
   renderSpacer: (key: string, slot: number) => ReactNode,
+  /** What `items` and `totalSize` are short by (`heldOffset`). */
+  held = 0,
 ): ReactNode[] {
   const nodes: ReactNode[] = []
-  let previousEnd = 0
+  let previousEnd = -held
   for (const item of items) {
     if (item.start > previousEnd) {
       nodes.push(renderSpacer(`spacer:${item.key}`, item.start - previousEnd))
