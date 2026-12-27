@@ -210,10 +210,12 @@ export function MilestoneCard(props: {
     <Card testTag={`ms-${m().id}`} gap={10}>
       <Row gap={10}>
         <Pin n={m().n} hue={props.hue} />
-        <Text role="strong" maxLines={1}>
+        <Text role="strong" weight={props.side ? undefined : 1} maxLines={1}>
           {m().name}
         </Text>
-        <Text role="small" tone="muted" weight={1} maxLines={1}>{`${m().done} of ${m().all}`}</Text>
+        <Text role="small" tone="muted" weight={1} maxLines={1} visible={!!props.side}>
+          {`${m().done} of ${m().all}`}
+        </Text>
         <How
           health={{
             text: wordsOf(now, m()),

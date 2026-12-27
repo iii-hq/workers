@@ -34,7 +34,7 @@ import {
   WEBHOOKS,
   wordsOf,
 } from './acme'
-import { milestoneBlocks, Pulse } from './boards'
+import { Bar, milestoneBlocks, Pulse } from './boards'
 import { How, Square } from './shared'
 
 function Far(props: { project: Project; size?: number }) {
@@ -81,7 +81,7 @@ export const farWidget = defineWidget({
         fallback={
           <Widget title={p().name} badge={w.size() === 'M' ? `${p().done} of ${p().all}` : undefined}>
             <Row gap={w.size() === 'M' ? 18 : 12} weight={1}>
-              <Far project={p()} size={w.size() === 'M' ? 108 : 96} />
+              <Far project={p()} size={w.size() === 'M' ? 108 : 80} />
               <Column weight={1} gap={w.size() === 'M' ? 6 : 2}>
                 <Show
                   when={w.size() === 'M'}
@@ -122,12 +122,9 @@ export const farWidget = defineWidget({
               {(x) => (
                 <Column align="center" justify="center" gap={8}>
                   <Far project={x} size={88} />
-                  <Row gap={6}>
-                    <Square hue={x.hue} label={x.name} size={8} />
-                    <Text role="micro" maxLines={1}>
-                      {x.name}
-                    </Text>
-                  </Row>
+                  <Text role="small" maxLines={1}>
+                    {x.name}
+                  </Text>
                 </Column>
               )}
             </For>
@@ -150,6 +147,7 @@ export const landsWidget = defineWidget({
     const next = PROJECTS.flatMap((p) =>
       p.milestones.filter((m) => !isDone(m) && m.from < 0).map((m) => ({ p, m })),
     ).sort((a, b) => a.m.due - b.m.due)
+    const shown = () => next.slice(0, w.size() === 'M' ? 2 : 6)
     return (
       <Show
         when={w.size() === 'XL'}
@@ -158,9 +156,9 @@ export const landsWidget = defineWidget({
             <Spine
               testTag="lands-spine"
               weight={1}
-              items={next.map(({ m }) => ({ label: dateOf(dayOf(now, m.due)), detail: daysOf(m.due) }))}
+              items={shown().map(({ m }) => ({ label: dateOf(dayOf(now, m.due)), detail: daysOf(m.due) }))}
             >
-              <For each={next}>
+              <For each={shown()}>
                 {({ p, m }) => (
                   <Column gap={7} padding={[2, 0]}>
                     <Row gap={7}>
@@ -170,7 +168,7 @@ export const landsWidget = defineWidget({
                       </Text>
                       <How health={{ ...healthOf(m.lands - m.due), text: lateOf(m.lands - m.due) }} />
                     </Row>
-                    <Blocks label={`${m.done} of ${m.all}`} hue={p.hue} items={milestoneBlocks(m.id)} />
+                    <Bar project={p} counted={m} />
                   </Column>
                 )}
               </For>
@@ -178,7 +176,7 @@ export const landsWidget = defineWidget({
           </Widget>
         }
       >
-        <Widget title={WEBHOOKS.name} badge={`Lands ${dateOf(dayOf(now, 25))}, 4 days late`} tone="attention">
+        <Widget title={WEBHOOKS.name} badge={`Lands ${dateOf(dayOf(now, 25))}, 4 days late`}>
           <Timeline
             testTag="lands-time"
             weight={1}
@@ -186,6 +184,7 @@ export const landsWidget = defineWidget({
             to={dayOf(now, 32)}
             zone="Etc/UTC"
             now
+            nowLabel="Today"
             tracks={milestoneTracks(now, WEBHOOKS)}
           />
         </Widget>
@@ -207,7 +206,7 @@ export const milestoneWidget = defineWidget({
     const label = `${m.name}, ${m.done} of ${m.all} done`
     return (
       <Widget title={m.name} subtitle={w.size() === 'M' ? `${m.done} of ${m.all}` : undefined}>
-        <Column weight={1} justify="spaceBetween" gap={8}>
+        <Column weight={1} justify="spaceBetween" gap={8} padding={[4, 0]}>
           <Show
             when={w.size() === 'M'}
             fallback={

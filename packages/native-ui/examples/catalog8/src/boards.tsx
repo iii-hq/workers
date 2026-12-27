@@ -199,7 +199,7 @@ function ProjectTile(props: { project: Project }) {
           {(m) => <Text role="small" tone="muted" maxLines={1}>{`${m().done}/${m().all}`}</Text>}
         </Show>
       </Row>
-      <Row gap={4}>
+      <Row gap={4} wrap>
         <Text role="small" tone="muted" maxLines={1}>
           {current() ? `Due ${dateOf(dayOf(now, current()?.due ?? 0))}` : 'and it gets a date'}
         </Text>
@@ -585,7 +585,7 @@ export function TimelinePage() {
 }
 
 /** How far something is, as a bar in the language of the parts. */
-function Bar(props: { project: Project; counted: Parameters<typeof partsOf>[0] }) {
+export function Bar(props: { project: Project; counted: Parameters<typeof partsOf>[0] }) {
   const all = () => partsOf(props.counted)
   return (
     <Meter

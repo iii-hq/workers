@@ -125,7 +125,8 @@ function HeatGrid({ p, parent }: NodeProps): ReactNode {
     const square = Math.min(share, 2 * side)
     own = rows.length * square + between(rows.length)
     const given = p.num('height')
-    const tall = given !== null && given > 0 ? given : boxH > own + 0.5 ? boxH : null
+    // A height it was given by what holds it, more than its squares take or less, is shared as its own is.
+    const tall = given !== null && given > 0 ? given : boxH && Math.abs(boxH - own) > 0.5 ? boxH : null
     w = tall === null ? square : share
     h = tall === null ? square : Math.max(1, (tall - between(rows.length)) / Math.max(1, rows.length))
     if (given !== null && given > 0) own = given
@@ -211,7 +212,7 @@ function HeatGrid({ p, parent }: NodeProps): ReactNode {
     <div
       ref={setEl}
       {...attrs}
-      style={{ ...attrs.style, minHeight: small && p.num('height') !== null ? undefined : own }}
+      style={{ ...attrs.style, minHeight: small ? 0 : own }}
       role="group"
       aria-label={attrs['aria-label']}
       data-select={live || undefined}
@@ -229,6 +230,8 @@ function HeatGrid({ p, parent }: NodeProps): ReactNode {
       onBlur={live ? () => setFocus(null) : undefined}
       {...handlers}
     >
+      {/* As tall as its squares where nothing says how tall it is, and no obstacle where something does. */}
+      {small ? <div style={{ height: own }} /> : null}
       {small
         ? null
         : rows.map((name, r) => (

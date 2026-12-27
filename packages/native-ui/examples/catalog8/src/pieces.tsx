@@ -63,7 +63,7 @@ export function RingPage() {
   const Small = (props: { tag: string; says: string; children: JSX.Element }) => (
     <Column gap={6} align="center" width={104}>
       {props.children}
-      <Text testTag={props.tag} role="micro" tone="muted" align="center">
+      <Text testTag={props.tag} role="small" tone="muted" align="center">
         {props.says}
       </Text>
     </Column>
