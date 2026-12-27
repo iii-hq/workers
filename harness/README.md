@@ -3037,6 +3037,31 @@ the default `on_error`, and the observers active now in the order they run. One
 with `static_prompt: true` only adds its `inject_prompt` to the prompt; its
 target is never called.
 
+#### Hooks in another harness's chat
+
+An `on-pre-call` observer is asked for iii's own chats alone, unless its
+`harnesses` globs name harnesses: then for exactly those, `iii` being one of
+them (`["iii", "claude-code"]`, `["*"]`). The worker of another harness calls
+`harness::hook::report` (internal) before its agent runs a call, and refuses the
+call when a hook does, with the hook's reason. No answer approves a call. A hook
+that changes the arguments or holds the call refuses it: only an iii chat can
+run a changed call or wait for a release. The worker says how long it can wait
+(`wait_ms`, at most 50 seconds in all); a hook still thinking then has failed,
+and its `on_error` decides. The input is the one of an iii chat plus `harness`
+and, for a call of the agent's own sub-agent, `subagent { id, name? }`;
+`limited` is set as in an iii chat; `step`, `depth` and `agent_id` are absent,
+and the ids are the transcript's (`claude-code::Bash`).
+
+What a hook can do differs by harness, and each says it in its description's
+`hooks`, which `harness::harnesses::list` passes on: `{ "pre_call": { "can":
+["deny"] } }`. A point that is missing there is never reported by the harness's
+worker. A description that names a `pre` point it cannot refuse at has that
+point left out.
+
+`must_answer` in the answer says that a hook of this chat refuses when it fails.
+While nobody can be asked, the worker then refuses every call of the chat, also
+those the hook's `functions` leave out.
+
 | Function | Runs | Input adds | The harness gets back |
 |---|---|---|---|
 | `harness::hook::on-pre-turn` | First step of a turn, before any model spend. May veto. | — | `decision`, `reason?` |
@@ -3046,18 +3071,19 @@ target is never called.
 | `harness::hook::on-post-call` | After the called function returns, before the result is persisted. May rewrite the result, or move the session's working directory (below). | `call`, `result { function_call_id, function_id, content, is_error, details }` | `decision`, `held_by?`, `result?`, `annotations?` |
 | `harness::hook::on-post-turn` | At finalize, after the output contract validated the result. A deny re-prompts the turn (bounded by `max_validation_retries`). | `result` (the turn's result) | `decision`, `reason?`, `prompt?` |
 
-Hook args: `{ functions?, sessions?, payload?, result_into?, retry_prompt?,
+Hook args: `{ functions?, sessions?, harnesses?, payload?, result_into?, retry_prompt?,
 priority?, timeout_ms?, on_error?, inject_prompt?, input? }` — `functions` globs select
 the called functions (`on-pre-call`, `on-post-call`), `sessions` globs the
-sessions (omit for every session), `payload` + `result_into` call a plain
+sessions (omit for every session), `harnesses` globs the harnesses
+(`on-pre-call`; omit for iii's own chats), `payload` + `result_into` call a plain
 composition function as an `on-post-turn` validator, `timeout_ms` bounds each
 call (default 5000), and `on_error` is `fail_closed` (default for the `pre`
 points and `on-post-turn`) or `fail_open`. A call that fails, times out, or is
 refused (`OVERFLOW`, `OBSERVER_NOT_ACTIVE`) follows `on_error`. `input` lists the
 input fields the target reads as dotted paths, `[]` mapping over a list
 (`generate.tools[].name` sends each tool as `{ name }`); the target gets those
-plus the envelope (`point`, `session_id`, `turn_id`, `step`, `depth`,
-`metadata`, `own_namespace`, `agent_id`). An `on-pre-generate` input carries the whole
+plus the envelope (`point`, `session_id`, `turn_id`, `harness`, `step`,
+`depth`, `metadata`, `own_namespace`, `agent_id`). An `on-pre-generate` input carries the whole
 prompt, every message and every tool schema, so a target that reads a few of
 them should list them.
 

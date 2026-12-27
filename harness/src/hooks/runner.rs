@@ -250,17 +250,19 @@ impl HookRegistry {
     /// input (on pre_generate: the prompt, every message and every tool
     /// schema) out and back once more per point per step.
     async fn call_point(&self, point: HookPoint, input: Value) -> Option<HookChainOutcome> {
-        self.call_point_with(point, input, None).await
+        self.call_point_with(point, input, None, None).await
     }
 
     /// [`Self::call_point`] for the turn loop's pre_generate call, which hands
     /// the Memory hook the transcript the step already loaded and the Memory
-    /// ownership its turn already proved.
-    async fn call_point_with(
+    /// ownership its turn already proved, or for a caller that waits only
+    /// until `deadline`: a hook still thinking then has failed.
+    pub(super) async fn call_point_with(
         &self,
         point: HookPoint,
         input: Value,
         trusted_entries: Option<&[LoadedEntry]>,
+        deadline: Option<Instant>,
     ) -> Option<HookChainOutcome> {
         let function_id = point.function_id();
         if !self.iii.is_observed(function_id) {
@@ -279,7 +281,7 @@ impl HookRegistry {
         // observers' calls in the turn's waterfall.
         let trusted = trusted_entries.map(|entries| (entries, &self.memory_owner));
         let chain = iii_helpers::observability::run_in_span(function_id, None, || {
-            deliver_outcome(self.iii.clone(), point, call, observers, trusted)
+            deliver_outcome(self.iii.clone(), point, call, observers, trusted, deadline)
         });
         let failure =
             match tokio::time::timeout(Duration::from_millis(CHAIN_TIMEOUT_MS), chain).await {
@@ -340,7 +342,7 @@ impl HookRegistry {
                 .unwrap_or_default(),
         });
         match self
-            .call_point_with(HookPoint::PreGenerate, input, Some(entries))
+            .call_point_with(HookPoint::PreGenerate, input, Some(entries), None)
             .await
         {
             None => PreGenerateOutcome::Continue {
@@ -554,6 +556,8 @@ struct ThroughObservers<'a> {
     /// [`HookRegistry::run_pre_generate`], never by the public deliver hook:
     /// externally delivered hook calls can never project or record proof.
     trusted: Option<(&'a [LoadedEntry], &'a MemoryOwnership)>,
+    /// When the chain's caller stops waiting, if it does.
+    deadline: Option<Instant>,
     /// Registry ownership of the Memory hook, asked at most once per chain.
     memory_owned: tokio::sync::OnceCell<bool>,
 }
@@ -563,11 +567,13 @@ impl<'a> ThroughObservers<'a> {
         iii: Arc<IIIClient>,
         observers: HashMap<String, Observer>,
         trusted: Option<(&'a [LoadedEntry], &'a MemoryOwnership)>,
+        deadline: Option<Instant>,
     ) -> Self {
         Self {
             iii,
             observers,
             trusted,
+            deadline,
             memory_owned: tokio::sync::OnceCell::new(),
         }
     }
@@ -716,14 +722,18 @@ impl HookInvoker for ThroughObservers<'_> {
         let source_input =
             memory_entries.map(|entries| (super::recall::acknowledgement_input(&payload), entries));
         let baggage = [("iii.tag.kind", "harness.hook"), ("iii.hook.point", point)];
-        let request = CallRequest::observer(observer, payload)
-            .timeout(Duration::from_millis(binding.timeout_ms));
+        let own = Duration::from_millis(binding.timeout_ms);
+        let left = self
+            .deadline
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        // The caller's deadline has no grace: it stops waiting then.
+        let (timeout, limit) = match left.filter(|left| *left < own) {
+            Some(left) => (left, left),
+            None => (own, own.saturating_add(Duration::from_secs(1))),
+        };
+        let request = CallRequest::observer(observer, payload).timeout(timeout);
         let fut = iii_helpers::observability::run_with_baggage(&baggage, self.iii.call(request));
-        let bounded = tokio::time::timeout(
-            Duration::from_millis(binding.timeout_ms.saturating_add(1_000)),
-            fut,
-        )
-        .await;
+        let bounded = tokio::time::timeout(limit, fut).await;
         match bounded {
             Ok(Ok(value)) => {
                 if let Some((input, entries)) = source_input {
@@ -796,6 +806,7 @@ pub(crate) async fn test_memory_invocation(
                 .collect()
         },
         Some((&[], &proven)),
+        None,
     );
     let _ = invoker
         .invoke_with_source(&binding, point.input_name(), input)
@@ -841,7 +852,7 @@ pub(super) async fn deliver(
     call: Call,
     observers: Vec<Observer>,
 ) -> Value {
-    serde_json::to_value(deliver_outcome(iii, point, call, observers, None).await)
+    serde_json::to_value(deliver_outcome(iii, point, call, observers, None, None).await)
         .unwrap_or(Value::Null)
 }
 
@@ -851,6 +862,7 @@ async fn deliver_outcome(
     call: Call,
     observers: Vec<Observer>,
     trusted: Option<(&[LoadedEntry], &MemoryOwnership)>,
+    deadline: Option<Instant>,
 ) -> HookChainOutcome {
     let matched: Vec<Observer> = observers
         .into_iter()
@@ -875,6 +887,7 @@ async fn deliver_outcome(
             .map(|obs| (obs.id().to_string(), obs))
             .collect(),
         trusted,
+        deadline,
     );
     run_chain(point, &invoker, bindings, call.input).await
 }
@@ -891,9 +904,15 @@ pub(crate) async fn run_chain(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
+    // iii's own turns name no harness.
+    let harness = input
+        .get("harness")
+        .and_then(Value::as_str)
+        .unwrap_or(crate::functions::harnesses::III)
+        .to_string();
     let bindings: Vec<HookBinding> = bindings
         .into_iter()
-        .filter(|binding| sessions_match(binding, &session_id))
+        .filter(|binding| binding.covers(&harness) && sessions_match(binding, &session_id))
         .collect();
     let resume_after = input
         .as_object_mut()
@@ -1197,10 +1216,11 @@ async fn invoke(invoker: &dyn HookInvoker, binding: &HookBinding, input: Value) 
 }
 
 /// Hook-input fields every target gets, whatever its `input` paths say.
-const ENVELOPE: [&str; 8] = [
+const ENVELOPE: [&str; 9] = [
     "point",
     "session_id",
     "turn_id",
+    "harness",
     "step",
     "depth",
     "metadata",
@@ -1461,7 +1481,7 @@ pub(super) fn sessions_match(binding: &HookBinding, session_id: &str) -> bool {
     globs_match(binding.sessions.as_deref(), session_id)
 }
 
-fn globs_match(globs: Option<&[String]>, candidate: &str) -> bool {
+pub(super) fn globs_match(globs: Option<&[String]>, candidate: &str) -> bool {
     match globs {
         // No filter, and an empty filter, both mean "every session".
         None | Some([]) => true,
@@ -1613,6 +1633,7 @@ mod tests {
             inject_prompt: None,
             functions: Some(vec!["shell::*".into()]),
             sessions: None,
+            harnesses: None,
             payload: None,
             result_into: None,
             retry_prompt: None,

@@ -609,6 +609,7 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::functions::ext_turn::REPORT_ID
         // It writes in a conversation as the person.
         || function_id == crate::side_chat::consult::talk::SAID_ID
+        || function_id == crate::functions::hook_report::ID
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
         || function_id == crate::functions::agent_named::ID
         // Only the worker an answer went to reports its relay; and the
@@ -3301,6 +3302,7 @@ pub(crate) mod tests {
         "claude-code::background::stop",
         "acp-x::background::read",
         crate::functions::ext_turn::REPORT_ID,
+        crate::functions::hook_report::ID,
         crate::functions::ext_turn::ASK_OPEN_ID,
         crate::functions::agent_named::ID,
         // Only the worker an answer went to reports its relay; the Needs-you

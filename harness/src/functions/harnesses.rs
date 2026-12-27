@@ -41,6 +41,7 @@ use crate::clients::session::StoredSession;
 use crate::deps::Deps;
 use crate::discovery::FunctionsSnapshot;
 use crate::error::HarnessError;
+use crate::hooks::foreign::{HookReaches, declared_reaches, own_reaches};
 use crate::observed::{Delivered, delivered_event};
 
 pub const LIST_ID: &str = "harness::harnesses::list";
@@ -342,6 +343,12 @@ pub struct HarnessEntry {
     /// lets it past them (chat-harnesses H56).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits_detail: Option<String>,
+    /// What a hook (`harness::hooks::list`) can do in the harness's chats, by
+    /// point: `can` is what an observer may answer. A point that is missing
+    /// is never reported by the harness's worker, and without the field none
+    /// is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks: Option<HookReaches>,
     pub capabilities: HarnessCapabilities,
 }
 
@@ -380,6 +387,9 @@ struct Description {
     /// Read as any JSON value too: one that is no family id is dropped.
     #[serde(default)]
     account_family: Option<Value>,
+    /// Read as any JSON value too: what cannot be true in it is left out.
+    #[serde(default)]
+    hooks: Option<Value>,
     #[serde(default)]
     limits_detail: Option<String>,
     #[serde(default)]
@@ -400,6 +410,7 @@ pub fn iii_entry() -> HarnessEntry {
         // Its `claude-code` turns run on Claude Code's accounts (D139).
         account_family: Some(crate::accounts_facade::tmux::CLAUDE_CODE.into()),
         limits_detail: None,
+        hooks: Some(own_reaches()),
         capabilities: HarnessCapabilities {
             model: true,
             effort: true,
@@ -598,6 +609,7 @@ fn entry_from(function_id: &str, value: Value) -> Result<HarnessEntry, String> {
         icon_svg,
         account_family,
         limits_detail: detail(description.limits_detail).filter(|_| !capabilities.limits),
+        hooks: description.hooks.as_ref().map(declared_reaches),
         capabilities,
     })
 }

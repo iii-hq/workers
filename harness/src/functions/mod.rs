@@ -16,6 +16,7 @@ pub mod folders;
 pub mod function_call;
 pub mod function_resolve;
 pub mod harnesses;
+pub mod hook_report;
 pub mod hooks_list;
 pub mod link_card;
 pub mod metrics;
@@ -901,6 +902,16 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register_internal(
         iii,
         deps,
+        hook_report::ID,
+        hook_report::DESC,
+        |d, r| async move {
+            let caller = crate::ask_store::RelayCaller::current();
+            hook_report::handle(&d, r, caller).await
+        },
+    );
+    register_internal(
+        iii,
+        deps,
         ext_turn::ASK_OPEN_ID,
         ext_turn::ASK_OPEN_DESC,
         |d, r| async move { ext_turn::ask_open(&d, r).await },
@@ -1095,6 +1106,7 @@ mod tests {
             "harness::harnesses::on-models-changed",
             "harness::hooks::list",
             "harness::turn::report",
+            "harness::hook::report",
             "harness::ask::open",
             "harness::agent-named",
             "harness::ask::relay",

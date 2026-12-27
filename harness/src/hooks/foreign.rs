@@ -1,0 +1,293 @@
+//! iii's hooks in a chat another harness runs. Its worker tells the harness
+//! what its agent is about to do (`harness::hook::report`), and the harness
+//! asks the same hook points it asks for a turn of its own.
+//!
+//! Three rules keep a hook honest there:
+//! - An observer gets another harness's calls only when its args name the
+//!   harness (`harnesses`). One that names none is asked for iii's own chats
+//!   alone, as before there were others.
+//! - A hook can only refuse. Nothing it answers approves a call, and one that
+//!   wants the call changed or held refuses it: the call must not run as it
+//!   was.
+//! - Each harness says what a hook can do in it ([`HookReach`]). A point its
+//!   agent only tells of afterwards is never offered as one that can refuse.
+
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::runner::{ChainDecision, HookChainOutcome, globs_match};
+use super::{HookAnswer, HookBinding, HookPoint, HookRegistry};
+use crate::functions::ext_turn::ExtTurnRecord;
+use crate::functions::harnesses::III;
+
+/// The longest a harness's worker waits for the hooks of one call. Its agent
+/// stands still meanwhile, and its own hook has a deadline to meet.
+pub const CHAIN_TIMEOUT: Duration = Duration::from_secs(50);
+
+/// What a hook can do at a point in one harness.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HookReach {
+    /// What an observer may answer there besides `continue`.
+    pub can: Vec<HookAnswer>,
+}
+
+/// What hooks can do in one harness, by point (`pre_call`). A point that is
+/// missing is never reported by the harness's worker.
+pub type HookReaches = BTreeMap<String, HookReach>;
+
+impl HookPoint {
+    /// Whether another harness's worker can report this point.
+    pub fn reported(self) -> bool {
+        matches!(self, HookPoint::PreCall)
+    }
+}
+
+/// What a hook can do in iii's own chats: everything its point allows.
+pub fn own_reaches() -> HookReaches {
+    HookPoint::all()
+        .map(|point| {
+            let can = point.answers().to_vec();
+            (point.input_name().to_string(), HookReach { can })
+        })
+        .collect()
+}
+
+/// The reach a harness's description declares, without what cannot be true: a
+/// point this harness does not know or is never told of there, and any answer
+/// but a refusal. A point that comes before something and could not stop it is
+/// left out: its name would promise what it does not do.
+pub fn declared_reaches(declared: &Value) -> HookReaches {
+    HookPoint::all()
+        .filter(|point| point.reported())
+        .filter(|point| {
+            let can = declared[point.input_name()]["can"].as_array();
+            can.is_some_and(|can| can.contains(&json!(HookAnswer::Deny)))
+        })
+        .map(|point| {
+            let can = vec![HookAnswer::Deny];
+            (point.input_name().to_string(), HookReach { can })
+        })
+        .collect()
+}
+
+impl HookBinding {
+    /// Whether the observer is asked for the chats `harness` runs.
+    pub fn covers(&self, harness: &str) -> bool {
+        match self.harnesses.as_deref() {
+            None | Some([]) => harness == III,
+            Some(globs) => globs_match(Some(globs), harness),
+        }
+    }
+}
+
+/// Refuse `harnesses` on a point no other harness's worker reports: the
+/// observer would wait for calls that do not come.
+pub(super) fn check_harnesses(
+    point: HookPoint,
+    harnesses: Option<&[String]>,
+) -> Result<(), String> {
+    let others = harnesses
+        .unwrap_or_default()
+        .iter()
+        .find(|harness| harness.as_str() != III);
+    match others {
+        Some(other) if !point.reported() => Err(format!(
+            "{} does not take `harnesses` that name `{other}`",
+            point.function_id()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// A call another harness's agent is about to make.
+#[derive(Debug, Clone)]
+pub struct ForeignCall<'a> {
+    pub id: &'a str,
+    pub function_id: &'a str,
+    pub arguments: &'a Value,
+    /// The agent's own sub-agent that makes it.
+    pub subagent: Option<&'a Value>,
+}
+
+impl HookRegistry {
+    /// The pre_call observers asked for the chat `session_id` of `harness`.
+    pub fn foreign_bindings(&self, harness: &str, session_id: &str) -> Vec<HookBinding> {
+        let mut bindings = self.bindings(HookPoint::PreCall);
+        bindings.retain(|binding| {
+            binding.covers(harness) && super::runner::sessions_match(binding, session_id)
+        });
+        bindings
+    }
+
+    /// Ask the pre_call observers about `call`, of the turn `record`, and say
+    /// why it is refused, if it is. A hook still thinking at `deadline` has
+    /// failed, and its `on_error` decides.
+    pub async fn refuse_foreign_call(
+        &self,
+        record: &ExtTurnRecord,
+        call: ForeignCall<'_>,
+        deadline: Instant,
+    ) -> Option<String> {
+        let input = foreign_input(record, &call);
+        let outcome = self
+            .call_point_with(HookPoint::PreCall, input, None, Some(deadline))
+            .await;
+        refusal(outcome.unwrap_or_default(), call.arguments)
+    }
+}
+
+/// The hook input of `call`: a pre_call input with the harness it runs in,
+/// and without what that harness has no word for (`step`, `depth`).
+fn foreign_input(record: &ExtTurnRecord, call: &ForeignCall<'_>) -> Value {
+    let namespace = crate::clients::engine::resolve_namespace(call.function_id, None);
+    let mut input = json!({
+        "point": HookPoint::PreCall.input_name(),
+        "harness": record.harness,
+        "session_id": record.session_id,
+        "turn_id": record.turn_id,
+        "own_namespace": crate::clients::engine::own_namespace(),
+        "call": {
+            "id": call.id,
+            "function_id": call.function_id,
+            "namespace": namespace,
+            "implicit_namespace": namespace,
+            "arguments": call.arguments,
+        },
+    });
+    if record.limits.is_some() {
+        input["limited"] = json!(true);
+    }
+    if let Some(cwd) = &record.cwd {
+        input["metadata"] = json!({ "fs_scope": { "root": cwd } });
+    }
+    if let Some(subagent) = call.subagent {
+        input["subagent"] = subagent.clone();
+    }
+    input
+}
+
+/// Why the chain's `outcome` refuses a call with these `arguments`. What
+/// another harness cannot do is a refusal too.
+fn refusal(outcome: HookChainOutcome, arguments: &Value) -> Option<String> {
+    match outcome.decision {
+        ChainDecision::Deny => Some(outcome.reason.unwrap_or_else(|| "denied by hook".into())),
+        ChainDecision::Hold => Some(format!(
+            "The hook {} wants this call to wait, which only an iii chat can do.",
+            outcome.held_by.as_deref().unwrap_or("of iii")
+        )),
+        ChainDecision::Continue => outcome
+            .arguments
+            .is_some_and(|changed| changed != *arguments)
+            .then(|| "A hook wants this call changed, which only an iii chat can do.".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn binding(args: Value) -> Result<HookBinding, String> {
+        HookBinding::parse(HookPoint::PreCall, "o", "rules::check", &args)
+    }
+
+    #[test]
+    fn an_observer_that_names_no_harness_is_asked_for_iii_alone() {
+        for args in [
+            json!({}),
+            json!({ "harnesses": [] }),
+            json!({ "functions": ["*"] }),
+        ] {
+            let binding = binding(args).unwrap();
+            assert!(binding.covers("iii"));
+            assert!(!binding.covers("claude-code"));
+        }
+    }
+
+    #[test]
+    fn harnesses_are_globs_and_iii_is_one_of_them() {
+        let only = binding(json!({ "harnesses": ["claude-code"] })).unwrap();
+        assert!(only.covers("claude-code"));
+        assert!(!only.covers("iii"));
+        let acp = binding(json!({ "harnesses": ["iii", "acp-*"] })).unwrap();
+        assert!(acp.covers("iii") && acp.covers("acp-codex"));
+        assert!(!acp.covers("claude-code"));
+        assert!(
+            binding(json!({ "harnesses": ["*"] }))
+                .unwrap()
+                .covers("iii")
+        );
+    }
+
+    #[test]
+    fn a_point_no_other_harness_reports_takes_none() {
+        let parse = |harnesses: Value| {
+            let args = json!({ "harnesses": harnesses });
+            HookBinding::parse(HookPoint::PreGenerate, "o", "t", &args)
+        };
+        assert!(parse(json!(["iii"])).is_ok());
+        for named in [json!(["claude-code"]), json!(["iii", "*"])] {
+            let error = parse(named).unwrap_err();
+            assert!(
+                error.contains("on-pre-generate does not take `harnesses`"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_declared_reach_keeps_only_what_can_be_true() {
+        let declared = |value: Value| serde_json::to_value(declared_reaches(&value)).unwrap();
+        assert_eq!(
+            declared(json!({
+                "pre_call": { "can": ["deny", "mutate", "hold", "teleport"] },
+                "pre_generate": { "can": ["deny"] },
+                "pre_flight": { "can": ["deny"] },
+            })),
+            json!({ "pre_call": { "can": ["deny"] } })
+        );
+        // A "before" that stops nothing, and shapes of another version.
+        for nothing in [
+            json!({ "pre_call": { "can": [] } }),
+            json!({ "pre_call": { "can": ["mutate"] } }),
+            json!({ "pre_call": true }),
+            json!(["pre_call"]),
+            Value::Null,
+        ] {
+            assert_eq!(declared(nothing), json!({}));
+        }
+    }
+
+    #[test]
+    fn iii_itself_can_do_what_its_points_allow() {
+        let own = own_reaches();
+        assert_eq!(own.len(), HookPoint::all().count());
+        assert!(own["pre_call"].can.contains(&HookAnswer::Hold));
+        assert!(own["post_generate"].can.is_empty());
+    }
+
+    #[test]
+    fn what_the_agent_cannot_do_refuses_the_call() {
+        let args = json!({ "command": "make" });
+        let refused = |decision, arguments: &Value| {
+            let outcome = HookChainOutcome {
+                decision,
+                arguments: Some(arguments.clone()),
+                ..HookChainOutcome::default()
+            };
+            refusal(outcome, &args).is_some()
+        };
+        assert!(!refused(ChainDecision::Continue, &args));
+        assert!(refused(ChainDecision::Deny, &args));
+        assert!(refused(ChainDecision::Hold, &args));
+        let changed = json!({ "command": "make test" });
+        assert!(refused(ChainDecision::Continue, &changed));
+        assert!(
+            refusal(HookChainOutcome::default(), &args).is_none(),
+            "nobody was asked"
+        );
+    }
+}

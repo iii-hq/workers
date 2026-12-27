@@ -1744,7 +1744,11 @@ pub async fn report(
 
 /// Refuse a session that runs in iii: a harness worker reaches only its own
 /// sessions through these functions.
-async fn refuse_iii_session(deps: &Deps, session_id: &str, what: &str) -> Result<(), HarnessError> {
+pub(super) async fn refuse_iii_session(
+    deps: &Deps,
+    session_id: &str,
+    what: &str,
+) -> Result<(), HarnessError> {
     let stored = deps.session().await.stored(session_id).await?;
     if stored.is_some_and(|s| s.harness.as_deref().unwrap_or(III) == III) {
         return Err(HarnessError::rejected(
