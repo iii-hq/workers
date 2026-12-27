@@ -310,10 +310,11 @@ impl Servers {
         let jobs = jobs::running_on_host()
             .await
             .into_iter()
-            .map(|(pid, id, owner)| JobRoot {
-                pid,
-                session: owner.or_else(|| jobs::script_chat(&id)),
-                id,
+            .map(|job| JobRoot {
+                pid: job.pid,
+                start: job.start,
+                session: job.owner_session_id.or_else(|| jobs::script_chat(&job.id)),
+                id: job.id,
             })
             .collect();
         let terminals = match &self.0.terminals {
@@ -434,7 +435,7 @@ pub fn register(iii: &IIIClient, servers: Servers) {
                  3 seconds. Returns { state }: stopped, or gone when it no longer ran. Errors \
                  return { code, message }: not_this_chat (it, or a program that ends with it, \
                  is another chat's or was started from none: only the person stops it), no_chat (the call is not one of a chat's own turn), \
-                 caller_unknown (the engine didn't say who calls: try again), \
+                 caller_unknown (the engine didn't say who calls; the message has what to do), \
                  cannot_stop (it shares a process group with something that must stay), S216 (it \
                  could not be read or ended).",
             ),
