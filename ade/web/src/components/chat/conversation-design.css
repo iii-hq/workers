@@ -165,19 +165,12 @@
   height: 24px;
 }
 
-.chat-user-copy {
-  width: 28px;
+.chat-message .chat-user-actions > .chat-message-action {
   height: 24px;
-  border-radius: var(--radius-md);
-  color: var(--color-ink-faint);
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .chat-user-copy {
-    transition: color 140ms ease-out;
-  }
-
-  .chat-user-copy:hover {
+  .chat-message .chat-user-actions > .chat-message-action:hover {
     color: var(--color-ink);
   }
 
@@ -976,7 +969,6 @@
   .chat-message-action,
   .chat-message-actions,
   .chat-user-actions,
-  .chat-user-copy,
   .composer-shell .composer-card {
     transition: none;
   }

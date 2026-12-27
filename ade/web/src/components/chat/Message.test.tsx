@@ -206,6 +206,15 @@ describe('the link to a message', () => {
     expect(labels(sent)).toContain('aria-label="copy link to message"')
   })
 
+  // Prevents: "Copy message" on the keyboard, which presses the row's `copy`,
+  // putting the link on the clipboard.
+  it('is another action than the copy of the message', () => {
+    const copies = labels(sent).match(/<button[^>]*data-message-action="copy"[^>]*>/g)
+    expect(copies).toEqual([
+      expect.stringContaining('aria-label="copy message"'),
+    ])
+  })
+
   it('is not there in a side chat', () => {
     expect(labels(sent, null)).not.toContain('copy link to message')
   })

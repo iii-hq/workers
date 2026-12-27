@@ -68,6 +68,8 @@ test('a copied link opens the chat at its message', async ({
   await expect(link).toBeVisible()
   // The buttons cover no words, of this message or of the next.
   const button = await link.boundingBox()
+  // The gap is 24px in a narrow pane.
+  expect(button?.height).toBeLessThanOrEqual(24)
   for (const at of [RECENT, RECENT + 1]) {
     const words = await note(at).boundingBox()
     if (!button || !words) throw new Error('not drawn')
