@@ -538,10 +538,21 @@ impl Turn {
                 && !left.process.rpc.is_closed()
                 // A sign-in or sign-out since it started: its agent may hold the old account.
                 && left.sign_ins == self.manager.sign_in_count(&self.entry.key)
+                && !self.switched(left)
         });
         if !fits {
             Live::stop(slot, self.timings().stop_grace).await;
         }
+    }
+
+    /// True when another skill or server is off than when `left` started,
+    /// which reads that only then. An agent that still works by itself goes on;
+    /// the switch counts from a later turn.
+    fn switched(&self, left: &Live) -> bool {
+        let (Some(then), Some(now)) = (&left.tools_off, &self.req.tools_off) else {
+            return false;
+        };
+        !then.same_as(now) && !left.own_turn && !left.subagents.working()
     }
 
     /// The sub-agents still working end as lost, their cards written in
@@ -621,6 +632,7 @@ impl Turn {
                         initial_mode: env.get("INITIAL_AGENT_MODE").cloned(),
                         iii_url: engine_url.clone(),
                         host: Some(self.manager.host().clone()),
+                        off: self.req.tools_off.clone().unwrap_or_default(),
                     },
                 ),
                 None => process::spawn(&spec),
@@ -673,6 +685,10 @@ impl Turn {
             }
             break (process, inbound, opened, folder);
         };
+        if app_server.is_some() {
+            self.manager
+                .app_server_ran(&self.entry.key, direct.is_some());
+        }
         match opened {
             Ok((acp_session_id, values, new)) => {
                 // The note goes with the first prompt of a new agent session,
@@ -709,6 +725,8 @@ impl Turn {
                     fingerprint: self.entry.fingerprint(),
                     builtin: self.entry.builtin,
                     app_server,
+                    tools_off: direct.map(|_| self.req.tools_off.clone().unwrap_or_default()),
+                    own_turn: false,
                     sign_ins: self.sign_ins,
                     cwd: cwd.to_string(),
                     placed: self.placed.clone(),

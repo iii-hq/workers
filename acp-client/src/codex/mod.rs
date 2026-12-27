@@ -10,7 +10,8 @@
 //! - [`modes`] has the permission modes, [`ask`] what Codex asks before it
 //!   acts, and [`items`] what it does in a turn, each in ACP's words;
 //!   [`picks`] is what a chat runs with.
-//! - [`skill`] finds the skills of a message that Codex has itself.
+//! - [`skill`] finds the skills of a message that Codex has itself, and
+//!   [`off`] leaves out the skills and servers a person switched off.
 //! - [`bridge`] is the chat: ACP version 2 towards the rest of the worker,
 //!   the app server's protocol towards Codex.
 //!
@@ -23,6 +24,7 @@ pub mod bridge;
 pub mod items;
 pub mod models;
 pub mod modes;
+pub mod off;
 pub mod peer;
 pub mod picks;
 pub mod server;

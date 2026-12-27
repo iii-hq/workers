@@ -5,7 +5,7 @@
 //! skill's folder and the other files in it. A skill it can't load it leaves
 //! out without a word (tried with 0.179.0), so in any doubt the text goes.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -18,6 +18,7 @@ use crate::host::Host;
 const GET: &str = "directory::skills::get";
 /// For all skills of a message together: the message waits for them.
 const LIMIT_MS: u64 = 3_000;
+pub const LIMIT: Duration = Duration::from_millis(LIMIT_MS);
 
 const OPENS: &str = "<skill id=\"";
 /// How a block with the whole text goes on. One that only says the skill came
@@ -61,17 +62,17 @@ fn written(id: &str, body: &str, folder: Option<&str>) -> String {
 
 /// The skills that are switched on in Codex: the name of each by the path
 /// Codex knows it by.
-pub type Enabled = HashMap<String, String>;
+pub type Enabled = BTreeMap<String, String>;
 
 /// The skills that are on in `folder` now; none when Codex doesn't say so in
 /// time. Without `forceReload` it answers with the settings it read before.
-pub async fn enabled(peer: &Peer, folder: &str) -> Enabled {
+/// What only a thread has off is on in this list.
+pub async fn enabled(peer: &Peer, folder: &str, limit: Duration) -> Enabled {
     let params = json!({"cwds": [folder], "forceReload": true});
-    let limit = Duration::from_millis(LIMIT_MS);
     let listed = match peer.request("skills/list", params, limit).await {
         Ok(listed) => listed,
         Err(error) => {
-            tracing::debug!(%error, "Codex did not list its skills, so their text is sent");
+            tracing::debug!(%error, "Codex did not list its skills");
             return Enabled::new();
         }
     };
@@ -99,12 +100,12 @@ pub async fn items(
     at_opening: &Enabled,
     picked: &[Picked<'_>],
 ) -> HashMap<usize, Value> {
-    let deadline = Instant::now() + Duration::from_millis(LIMIT_MS);
+    let deadline = Instant::now() + LIMIT;
     let mut items = HashMap::new();
     if at_opening.is_empty() {
         return items;
     }
-    let mut loads = enabled(peer, folder).await;
+    let mut loads = enabled(peer, folder, LIMIT).await;
     loads.retain(|path, _| at_opening.contains_key(path));
     for skill in picked {
         let file = timeout_at(deadline, file_of(host, skill)).await;

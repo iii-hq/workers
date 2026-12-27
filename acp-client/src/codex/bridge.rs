@@ -23,6 +23,7 @@ use super::ask::Ask;
 use super::items::Items;
 use super::models::{self, Model};
 use super::modes::Modes;
+use super::off::ToolsOff;
 use super::peer::{Event, Peer, PeerError};
 use super::picks::Picks;
 use super::server::{self, OpenError};
@@ -33,6 +34,9 @@ use crate::rpc::{Inbound, MAX_FRAME_BYTES, RpcClient};
 /// Codex starts a thread's tools with it, and a turn may wait for a slot.
 const START: Duration = Duration::from_secs(120);
 const SHORT: Duration = Duration::from_secs(30);
+/// For Codex's skills when one of them is off: well within the time a new
+/// session has.
+const SKILLS: Duration = Duration::from_secs(10);
 /// How often an announced sleep is told again, so that nobody takes the
 /// silence for an agent that hangs.
 const STILL_ASLEEP: Duration = Duration::from_secs(60);
@@ -104,6 +108,8 @@ pub struct Options {
     /// Who knows the file of a skill in a message. Without it a skill is
     /// always sent as text.
     pub host: Option<Arc<dyn Host>>,
+    /// What a person switched off for the chat.
+    pub off: ToolsOff,
 }
 
 /// An ACP client for the Codex behind `reader`, its output, and `writer`, its
@@ -146,6 +152,7 @@ async fn run(peer: Peer, events: UnboundedReceiver<Event>, agent: DuplexStream, 
         modes: Modes::read(&Value::Null, &[], &Value::Null, ""),
         models: Vec::new(),
         skills: Enabled::new(),
+        off: Map::new(),
         chat: None,
         asks: HashMap::new(),
         next_ask: 1,
@@ -194,8 +201,10 @@ struct Bridge {
     options: Options,
     modes: Modes,
     models: Vec<Model>,
-    /// The skills that were on as the thread was opened.
+    /// The skills that were on as the thread was opened, without those off.
     skills: Enabled,
+    /// What is off, as settings of the thread.
+    off: Map<String, Value>,
     chat: Option<Chat>,
     /// What Codex waits for, by the id of the request to the worker: Codex's
     /// own id of its question beside it.
@@ -352,17 +361,20 @@ impl Bridge {
             cwd.as_str().unwrap_or_default(),
         );
         self.models = models::list(&self.peer).await?;
-        if self.options.host.is_some() {
+        let some_off = !self.options.off.skills.is_empty();
+        if some_off || self.options.host.is_some() {
             let folder = cwd.as_str().unwrap_or_default();
-            self.skills = skill::enabled(&self.peer, folder).await;
+            let limit = if some_off { SKILLS } else { skill::LIMIT };
+            self.skills = skill::enabled(&self.peer, folder, limit).await;
         }
+        self.off = self.options.off.settings(&config, &mut self.skills);
         Ok(())
     }
 
     /// How a thread is opened, new or again.
     ///
     /// The sandbox and the approvals go with each turn, so the thread itself
-    /// is opened with the smallest. The switches are the same in every chat.
+    /// is opened with the smallest. The features are the same in every chat.
     /// The person's own `writable_roots` can only be taken out here: Codex adds
     /// them to what a turn is told (tried with 0.156.0, 0.179.0 and 0.180.0).
     fn thread(&self, params: &Value) -> Value {
@@ -374,6 +386,9 @@ impl Bridge {
         });
         if let Some(url) = &self.options.iii_url {
             config["shell_environment_policy.set.III_URL"] = json!(url);
+        }
+        for (name, off) in &self.off {
+            config[name.as_str()] = off.clone();
         }
         json!({"cwd": params["cwd"], "sandbox": "read-only", "config": config})
     }

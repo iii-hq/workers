@@ -1,7 +1,7 @@
 //! The agents the worker runs: the configuration as loaded, each agent's
 //! cached probe, the probes themselves, and the per-agent functions.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use schemars::JsonSchema;
 use serde::Serialize;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use tokio::task::JoinHandle;
 
 use crate::agent_path::{PathSources, build, read_shell_path, usable_folders};
@@ -115,6 +115,9 @@ struct Inner {
     /// turn's `initialize` and `session/new` found. A probe started before
     /// the latest one is older than it.
     outcomes: HashMap<String, u64>,
+    /// The agents whose app server could not run their last start, so their
+    /// command did.
+    no_app_server: HashSet<String>,
 }
 
 /// The login shell's PATH and its one read at a time.
@@ -188,6 +191,7 @@ impl Manager {
                 found_files: HashMap::new(),
                 failed_files: HashMap::new(),
                 outcomes: HashMap::new(),
+                no_app_server: HashSet::new(),
             }),
             applying: tokio::sync::Mutex::default(),
             writes: tokio::sync::Mutex::new(()),
@@ -703,7 +707,10 @@ impl Manager {
     /// From the cache alone: never starts a process.
     pub async fn describe(&self, key: &str) -> Result<Value, String> {
         let (entry, cache) = self.snapshot(key)?;
-        Ok(describe::describe(&entry, cache.as_ref()))
+        let mut answer = describe::describe(&entry, cache.as_ref());
+        // Here, as it hangs on the settings and the last start too.
+        answer["capabilities"]["tools_off"] = json!(self.leaves_out(&entry));
+        Ok(answer)
     }
 
     pub async fn models(&self, key: &str) -> Result<Value, String> {
@@ -875,6 +882,21 @@ impl Manager {
     pub(crate) fn app_server_of(&self, entry: &AgentEntry) -> Option<&'static str> {
         let on = self.lock().settings.codex_app_server;
         crate::builtin::app_server(self.options.builtins, entry).filter(|_| on)
+    }
+
+    /// Whether the app server of `key` ran its last start.
+    pub(crate) fn app_server_ran(&self, key: &str, ran: bool) {
+        let mut inner = self.lock();
+        match ran {
+            true => inner.no_app_server.remove(key),
+            false => inner.no_app_server.insert(key.to_string()),
+        };
+    }
+
+    /// Whether `entry`'s turns leave out the skills and servers a person
+    /// switched off: ACP has no way to say so, only Codex's app server has.
+    fn leaves_out(&self, entry: &AgentEntry) -> bool {
+        self.app_server_of(entry).is_some() && !self.lock().no_app_server.contains(&entry.key)
     }
 
     /// The `III_URL` agents get: the engine's, unless `iii_cli` is off.

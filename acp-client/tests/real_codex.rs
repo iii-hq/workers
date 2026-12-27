@@ -276,13 +276,20 @@ requires_openai_auth = false
 
     /// `start`, with a message of these text blocks.
     async fn start_with(&self, turn: &str, texts: &[&str]) {
+        self.start_without(turn, texts, json!({"skills": [], "servers": []}))
+            .await;
+    }
+
+    /// `start_with`, with these skills and servers off.
+    async fn start_without(&self, turn: &str, texts: &[&str], off: Value) {
         let texts = texts.iter();
         let texts: Vec<Value> = texts
             .map(|text| json!({"type": "text", "text": text}))
             .collect();
         let message = json!({"role": "user", "content": texts, "timestamp": 0});
         let payload = json!({"session_id": "s1", "turn_id": turn, "harness": "acp-found",
-            "message": message, "user_entry_id": format!("e_{turn}_user"), "cwd": self.folder});
+            "message": message, "user_entry_id": format!("e_{turn}_user"), "cwd": self.folder,
+            "tools_off": off});
         self.host
             .invoke("acp-found::harness::turn", payload)
             .await
@@ -525,4 +532,57 @@ async fn a_picked_skill_reaches_the_model_once() {
         assert_eq!(count(lead), usize::from(as_text), "{case}: {asked}");
         lab.end().await;
     }
+}
+
+/// Prevents: a skill or a server of Codex's own that stays on in a chat where
+/// it is off, or stays off once it is on again.
+#[ignore = "needs a real Codex, see the top of the file"]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skill_and_a_server_that_are_off_come_back_in_the_same_chat() {
+    let lab = Lab::new("").await;
+    let skill = lab.home.join("skills/heron/SKILL.md");
+    std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    let text = "---\nname: heron\ndescription: A test\n---\nTHE-STEPS\n";
+    std::fs::write(&skill, text).unwrap();
+    // No real server: it only leaves a note that it was started.
+    let started = lab.home.join("started");
+    let note = json!(format!("echo on >> {}", sh_quoted(started.display())));
+    let config = lab.home.join("config.toml");
+    let mut settings = std::fs::read_to_string(&config).unwrap();
+    settings += &format!("[mcp_servers.Counter]\ncommand = \"/bin/sh\"\nargs = [\"-c\", {note}]\n");
+    std::fs::write(&config, &settings).unwrap();
+
+    let off = json!({"skills": ["HERON"], "servers": ["counter", "not in Codex"]});
+    let none = json!({"skills": [], "servers": []});
+    let mut thread = None;
+    for (turn, off, is_on) in [
+        ("t1", &off, false),
+        ("t2", &none, true),
+        ("t3", &off, false),
+    ] {
+        let _ = std::fs::remove_file(&started);
+        let before = lab.model.asked.lock().unwrap().len();
+        lab.model.will([Step::Say("ok")]);
+        lab.start_without(turn, &["$heron, please"], off.clone())
+            .await;
+        assert_eq!(lab.ended(turn).await["status"], "completed", "{turn}");
+        assert_eq!(*thread.get_or_insert(lab.session()), lab.session());
+
+        let asked = lab.model.asked.lock().unwrap()[before]["input"].to_string();
+        // The second message's stay in the conversation.
+        let steps = usize::from(turn != "t1");
+        assert_eq!(asked.matches("THE-STEPS").count(), steps, "{turn}: {asked}");
+        if turn == "t1" {
+            assert!(!asked.contains("heron/SKILL.md"), "{asked}");
+        }
+        if is_on {
+            until("the server was started", || started.exists().then_some(())).await;
+        } else {
+            assert!(!started.exists(), "{turn}");
+        }
+    }
+    // Nothing is written into the person's own settings.
+    let kept = std::fs::read_to_string(&config).unwrap();
+    assert!(!kept.contains("enabled = false"), "{kept}");
+    lab.end().await;
 }
