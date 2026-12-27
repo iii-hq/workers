@@ -29,6 +29,8 @@ here. What differs:
 
 - `runtime.ts` and `surface.ts` take the function that loads the WebAssembly as an
   option (`loadAsset`); T3 imports it by URL. The font comes from `../vendor`.
+- `zoom.ts`, beside `src/`, is the zoom detection from T3's app
+  (`apps/web/src/terminal/ghostty/host.ts`), which its surface asks its host for.
 - `src/shared/` holds what the adapter needs from T3's `@t3tools/shared`.
 - `surface.ts` doesn't read the clipboard on the paste shortcut.
 - `surface.ts` has an `onScroll` option, called when the viewport moves by its own

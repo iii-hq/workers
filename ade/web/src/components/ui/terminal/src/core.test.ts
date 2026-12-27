@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { GHOSTTY_CELL_WIDE, GhosttyTerminalCore } from "./core";
-import type { GhosttyAssetLoader } from "./runtime";
+import { type GhosttyAssetLoader, GhosttyRuntime } from "./runtime";
 import { trackKeyboardLayout } from "./shared/keyboardLayout";
 
 // The vendored engine itself, read from disk instead of through a host.

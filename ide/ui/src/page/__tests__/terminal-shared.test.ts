@@ -178,6 +178,11 @@ function mountPane() {
   return { pane, props, importModule }
 }
 
+/** Lets the calls to the worker and what follows them settle. */
+async function settle() {
+  for (let turn = 0; turn < 10; turn += 1) await vi.advanceTimersByTimeAsync(0)
+}
+
 /** A pane whose shell runs: `emit` is output the worker sends. */
 async function mountShell() {
   const calls: string[] = []
@@ -216,7 +221,7 @@ async function mountShell() {
     connectionCoordinator: createTerminalConnectionCoordinator(() => 'request-1'),
   })
   pane.result.setContainer(container)
-  await vi.advanceTimersByTimeAsync(0)
+  await settle()
   const emit = (sequence: number, text: string) =>
     output({
       session_id: 'session-1',
@@ -312,7 +317,7 @@ describe('a console that publishes the shared terminal', () => {
     emit(1, 'on screen')
     expect(calls).not.toContain('shell::pty::attach')
     roots.fail?.(new Error('unreachable'))
-    await vi.advanceTimersByTimeAsync(0)
+    await settle()
     expect(calls).toContain('shell::pty::attach')
   })
 
