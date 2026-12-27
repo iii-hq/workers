@@ -30,6 +30,12 @@ fn git(cwd: &Path, args: &[&str]) -> String {
         .args(args)
         // `status` must not put an index right before it was looked at.
         .env("GIT_OPTIONAL_LOCKS", "0")
+        // As a hook that starts these tests would have them.
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_OBJECT_DIRECTORY")
         .current_dir(cwd)
         .output()
         .unwrap();

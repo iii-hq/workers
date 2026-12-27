@@ -90,12 +90,21 @@ pub async fn losses(
         n => Some(format!("{n} commits that are")),
     };
     if let Some(commits) = commits {
-        let not_asked = match &remotes.not_asked(repo).await?[..] {
-            [] => String::new(),
-            names => format!(
-                " (not asked, as this worktree was made without them or with another address: {})",
-                names.join(", ")
+        let mut asides = Vec::new();
+        for (names, why) in [
+            (remotes.silent(repo).await?, "did not answer"),
+            (
+                remotes.not_asked(repo).await?,
+                "not asked, as this worktree was made without them or with another address",
             ),
+        ] {
+            if !names.is_empty() {
+                asides.push(format!("{why}: {}", names.join(", ")));
+            }
+        }
+        let not_asked = match asides.is_empty() {
+            true => String::new(),
+            false => format!(" ({})", asides.join("; ")),
         };
         lost.push(format!(
             "has {commits} neither on a remote{not_asked} nor on the default branch"
@@ -113,6 +122,7 @@ pub async fn last_look(
     wt: &Listed,
     admin: &Path,
     place: &Path,
+    remotes: &Known<'_>,
 ) -> Result<Vec<String>, FsError> {
     let worktree = At { dir: place, ..repo };
     let mut lost = at_work(admin);
@@ -121,6 +131,8 @@ pub async fn last_look(
     if head.line() != wt.head.as_deref() {
         lost.push("has another commit checked out than a moment ago".into());
     }
+    // Or had one meanwhile, that only its log knows now.
+    lost.extend(left_behind(repo, admin, remotes).await?);
     Ok(lost)
 }
 

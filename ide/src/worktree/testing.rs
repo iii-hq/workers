@@ -16,6 +16,12 @@ pub fn sh(cwd: &Path, args: &[&str]) -> String {
         .args(["-c", "commit.gpgsign=false", "-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(cwd)
+        // As a hook that starts these tests would have them.
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_OBJECT_DIRECTORY")
         .output()
         .unwrap();
     assert!(
@@ -85,6 +91,7 @@ pub fn take(folder: &Path, dry_run: bool) -> RemoveRequest {
     RemoveRequest {
         path: folder.to_string_lossy().into_owned(),
         dry_run,
+        nobody_there: true,
     }
 }
 

@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::aside::{UNDER_WAY, is_under_way};
 use super::elsewhere::Remotes;
 use super::git::{At, hold};
 use super::list::{cannot, listed, real, refuse};
@@ -82,11 +83,7 @@ async fn sweep_at(
         )));
     }
     let rule = Rule {
-        in_use: req
-            .in_use
-            .iter()
-            .map(|f| comparable(Path::new(f)))
-            .collect(),
+        in_use: req.in_use.iter().map(PathBuf::from).collect(),
         unused_days: req.unused_days.get(),
         now,
         remotes: Remotes::default(),
@@ -138,11 +135,16 @@ async fn look_at(
     let (Some(wt), Some(marked)) = (found, mark::of(common, folder)) else {
         return Ok(None);
     };
+    if rule.dry_run && is_under_way(&marked.admin) {
+        return Ok(Some(Fate::Stays(UNDER_WAY.into())));
+    }
     set_right(folder, &marked)?;
     let here = comparable(folder);
     // Not the other way round: one chat in the home folder would keep them all.
     // What it did in a worktree left its traces there, or changes.
-    if rule.in_use.iter().any(|used| used.starts_with(&here)) {
+    // Looked up only now: a link into this one leads nowhere while it is aside.
+    let is_here = |used: &PathBuf| comparable(used).starts_with(&here);
+    if rule.in_use.iter().any(is_here) {
         return Ok(Some(Fate::Stays("it is in use".into())));
     }
     let unused = Duration::from_secs(u64::from(rule.unused_days) * 86_400);
@@ -159,7 +161,7 @@ async fn look_at(
     let order = Order {
         remotes: &rule.remotes,
         terminals: rule.terminals.as_ref(),
-        asked: false,
+        nobody_there: false,
         dry_run: rule.dry_run,
     };
     let fate = take_away(repo, &all, wt, &marked, &order).await?;
@@ -199,6 +201,7 @@ fn traces(folder: &Path, admin: &Path) -> Vec<PathBuf> {
     traces
 }
 
-#[cfg(test)]
+// Elsewhere it keeps them all.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[path = "sweep_tests.rs"]
 mod tests;

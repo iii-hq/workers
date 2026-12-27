@@ -18,7 +18,8 @@
   when anything came up, or at the worker's next start when it died. `sweep`
   does that for all of a repository's worktrees unused for `unused_days`,
   except those in the required list `in_use`. `dry_run` only says what would
-  happen. The checks follow T3 Code's (MIT).
+  happen. Where the system does not tell what runs in a folder (neither Linux
+  nor macOS), `remove` needs `nobody_there: true`. The checks follow T3 Code's (MIT).
 - **A new worktree shares its files' disk space.** On APFS, Btrfs and XFS,
   `shell::worktree::create` clones a checkout the worker keeps for that instead
   of writing every file again; other disks get an ordinary checkout. Up to

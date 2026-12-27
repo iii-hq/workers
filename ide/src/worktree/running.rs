@@ -24,8 +24,7 @@ pub async fn running(folder: &Path, place: &Path, order: &Order<'_>) -> Option<S
     match runs_in(place) {
         Runs::Nobody => None,
         Runs::In(process) => Some(format!("has a process running in it, {process}")),
-        // A person who asks for this very one knows; a rule does not.
-        Runs::Unknown if order.asked => None,
+        Runs::Unknown if order.nobody_there => None,
         Runs::Unknown => {
             Some("may still be worked in: this system does not tell what runs there".into())
         }

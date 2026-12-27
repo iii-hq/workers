@@ -11,10 +11,12 @@ use super::fast_checkout::digest;
 use super::git::{At, LOOK_LIMIT, QUICK, git};
 use crate::fs::error::FsError;
 
-/// The commits each remote has a branch at, right now, by its name. One is asked
-/// once, and only when a commit is not on the default branch.
+/// The commits each remote has a branch at, right now, by the digest of its
+/// address: a name can stand for another one by the next worktree. `None` when
+/// it did not answer. One is asked once, and only when a commit is not on the
+/// default branch.
 #[derive(Default)]
-pub struct Remotes(Mutex<HashMap<String, BTreeSet<String>>>);
+pub struct Remotes(Mutex<HashMap<String, Option<BTreeSet<String>>>>);
 
 /// The remotes one worktree was made with. Only those are asked, and only while
 /// their address is the same: another one is another remote.
@@ -58,18 +60,28 @@ impl<'a> Known<'a> {
                 continue;
             }
             let mut asked = self.remotes.0.lock().await;
-            if !asked.contains_key(&name) {
+            if !asked.contains_key(&address) {
                 let args = ["ls-remote", "--heads", "--quiet", "--", &name];
                 let there = git(repo, &args, FETCH_LIMIT).await?;
                 // `<commit> TAB <branch>`
-                let there = there.all().unwrap_or_default().lines();
-                let there = there.filter_map(|line| line.split('\t').next());
-                asked.insert(name.clone(), there.map(str::to_string).collect());
+                let commit = |line: &str| line.split('\t').next().map(str::to_string);
+                let there = there.all().ok().map(|all| all.lines().filter_map(commit));
+                asked.insert(address.clone(), there.map(Iterator::collect));
             }
-            let there = asked.get(&name).into_iter().flatten();
+            let there = asked.get(&address).into_iter().flatten().flatten();
             both.extend(there.filter(|c| here.contains(c.as_str())).cloned());
         }
         Ok(both)
+    }
+
+    /// The remotes that were asked and did not answer.
+    pub async fn silent(&self, repo: At<'_>) -> Result<Vec<String>, FsError> {
+        let all = digests(repo).await?.into_iter();
+        let asked = self.remotes.0.lock().await;
+        let silent = all.filter(|(name, address)| {
+            self.noted.get(name) == Some(address) && matches!(asked.get(address), Some(None))
+        });
+        Ok(silent.map(|(name, _)| name).collect())
     }
 
     /// The remotes that were not asked: added since, or at another address.
@@ -252,18 +264,11 @@ async fn default_refs(repo: At<'_>) -> Result<Vec<String>, FsError> {
 /// Merging `tip` into `target` would change nothing there. The page's
 /// `integrated` asks the same. Any doubt is a no.
 async fn merged(repo: At<'_>, target: &str, tip: &str) -> Result<bool, FsError> {
-    // `merge.default` would name a driver for files without the attribute.
-    let plain = ["-c", "merge.default=text", "merge-tree", "--write-tree"];
-    let merge = git(repo, &[&plain[..], &[target, tip]].concat(), LOOK_LIMIT).await?;
-    let tree = format!("{target}^{{tree}}");
-    let tree = git(repo, &["rev-parse", &tree], QUICK).await?;
-    if !merge.ok() || tree.line().is_none() || merge.stdout.lines().next() != tree.line() {
-        return Ok(false);
-    }
-    // That only counts where git's own merge decided: a driver such as
+    // Only where git's own merge decides, and before it does: a driver such as
     // `merge=ours` drops the branch's side and would pass for merged.
-    let base = git(repo, &["merge-base", target, tip], QUICK).await?;
-    let Some(base) = base.line() else {
+    let bases = git(repo, &["merge-base", "--all", target, tip], QUICK).await?;
+    // Several would be merged with each other first, other files than these.
+    let Some(base) = bases.line().filter(|all| all.lines().count() == 1) else {
         return Ok(false);
     };
     let how = ["diff-tree", "-r", "--name-only", "-z", "--no-renames"];
@@ -291,7 +296,20 @@ async fn merged(repo: At<'_>, target: &str, tip: &str) -> Result<bool, FsError> 
             return Ok(false);
         }
     }
-    Ok(true)
+    // `merge.default` would name a driver for files without the attribute, and a
+    // file that has another name in `target` could have other attributes.
+    let plain = [
+        "-c",
+        "merge.default=text",
+        "-c",
+        "merge.renames=false",
+        "merge-tree",
+        "--write-tree",
+    ];
+    let merge = git(repo, &[&plain[..], &[target, tip]].concat(), LOOK_LIMIT).await?;
+    let tree = format!("{target}^{{tree}}");
+    let tree = git(repo, &["rev-parse", &tree], QUICK).await?;
+    Ok(merge.ok() && tree.line().is_some() && merge.stdout.lines().next() == tree.line())
 }
 
 #[cfg(test)]

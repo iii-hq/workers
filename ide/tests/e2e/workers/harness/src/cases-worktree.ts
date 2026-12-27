@@ -10,7 +10,9 @@ function newWorkdir(): string {
 
 function git(cwd: string, ...args: string[]): string {
   const who = ['-c', 'user.name=t', '-c', 'user.email=t@example.com'];
-  return execFileSync('git', [...who, ...args], { cwd, encoding: 'utf8' }).trim();
+  // Not the repository of whoever started this.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+  return execFileSync('git', [...who, ...args], { cwd, env, encoding: 'utf8' }).trim();
 }
 
 function commit(cwd: string, file: string): string {
@@ -51,6 +53,41 @@ export const WORKTREE_CASES: TestCase[] = [
       const path = newWorkdir();
       await expectError(() => call('shell::worktree::create', { path, branch: 'a' }), 'S223');
       expectEqual(readdirSync(path), [], 'nothing left behind');
+    },
+  },
+  {
+    name: 'worktree_remove_refuses_what_would_be_lost_and_takes_the_rest',
+    async run({ call, expectError }) {
+      const dir = newWorkdir();
+      git(dir, 'init', '-q', '-b', 'main', 'repo');
+      const repo = join(dir, 'repo');
+      commit(repo, 'first.txt');
+      const made = await call('shell::worktree::create', { path: repo, branch: 'a', from_remote: false });
+      const path = made.path as string;
+      writeFileSync(join(path, 'notes.txt'), 'only here');
+      await expectError(() => call('shell::worktree::remove', { path, nobody_there: true }), 'S224');
+      expect(existsSync(join(path, 'notes.txt')), 'the file is still there');
+
+      git(path, 'clean', '-fq');
+      const removed = await call('shell::worktree::remove', { path, nobody_there: true });
+      expectEqual([removed.path, removed.branch], [path, 'a'], 'answer');
+      expect(!existsSync(path), 'the folder is gone');
+      expectEqual(git(repo, 'branch', '--format=%(refname:short)'), 'main', 'and its branch');
+    },
+  },
+  {
+    name: 'worktree_sweep_keeps_one_that_was_just_used',
+    async run({ call }) {
+      const dir = newWorkdir();
+      git(dir, 'init', '-q', '-b', 'main', 'repo');
+      const repo = join(dir, 'repo');
+      commit(repo, 'first.txt');
+      const made = await call('shell::worktree::create', { path: repo, branch: 'a', from_remote: false });
+      const swept = await call('shell::worktree::sweep', { path: repo, unused_days: 1, in_use: [] });
+      const kept = swept.kept as { path: string; why: string }[];
+      expectEqual(swept.removed, [], 'nothing went');
+      expectEqual(kept.map((one) => one.path), [made.path], 'what stayed');
+      expect(existsSync(made.path as string), 'the folder is there');
     },
   },
 ];
