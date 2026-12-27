@@ -605,15 +605,14 @@ needed.
   that metadata per function id in `engine::functions::info`, so a reader
   learns it from the build that serves the call, not from a declaration
   that may describe a different build. A build that lists nothing is
-  unknown. A
-  provider tests its list against its own mapping with
+  unknown. A provider tests its list against its own mapping with
   `provider_scaffold::inputs::probe`, which checks that the wire built from
-  text and images (including an image inside a function result) carries
-  each declared kind as a part of its own. The wire must omit the file
-  reference and the audio, video and document bytes. A schema can accept a
-  block its mapper drops. The probe shows what a build sends, not that the
-  vendor accepts that shape, so a route whose shape is unproven stays
-  undeclared.
+  text, images and audio (the last two inside a function result as well)
+  carries each declared kind as a part of its own. The wire must omit the
+  file reference, undeclared audio, and the video and document bytes. A
+  schema can accept a block its mapper drops. The probe shows what a build
+  sends, not that the vendor accepts that shape, so a route whose shape is
+  unproven stays undeclared.
 
 `provider_scaffold::inputs::effective` combines the two for a given route:
 `yes` only when the vendor documents it and the build declares it, `no` when
@@ -621,8 +620,8 @@ the vendor says `no` or the build declares and leaves it out, `unknown`
 otherwise, which a caller treats as `no`. Which route a provider uses for a
 call is its own choice (a configured URL, or the tools a request asks for)
 and is not published, so a reader that cannot tell the route takes the
-answer for every route the provider might use. Today only text and inline
-images can be declared for chat.
+answer for every route the provider might use. Today only text, inline
+images and inline audio can be declared for chat.
 
 Every `provider-*` chat worker declares inline text. Support for inline
 images depends on the route. The `cursor` worker is a chat provider too and
@@ -632,6 +631,7 @@ lists nothing yet.
   `provider-command-code`, `provider-gemini`, `provider-llamacpp`,
   `provider-openai`, `provider-openai-codex`, `provider-opencode-go` and
   `provider-zai` declare inline images on every chat route.
+- `provider-openai` also declares inline audio, on Responses only.
 - `provider-sarvam` builds image parts for both positions but declares only
   text, since Sarvam lists the chat models on this route as text only.
 - `provider-xai` declares images on Chat Completions only. Its Responses
@@ -652,13 +652,24 @@ The chat schema also defines `audio`, `video` and `document` blocks with a
 inline bytes of input kind `file`. The existing `file` block still refers to
 an upload by ID and carries no bytes.
 
-No chat provider maps these inline blocks yet. `router::chat`,
-`router::complete` and `router::count_tokens` reject the whole request
-before dispatch and report the block's path. Direct calls to provider
-streams and token counters also reject them. Messages and blocks need named
-fields. The check follows content inside `function_result` blocks and
-leaves function arguments alone.
-More than four nested results cause a refusal even for text alone.
+`router::chat` and `router::complete` send audio only when the model's
+descriptor documents it inline (`inputs`) and the build serving the provider
+declares it (`chat_inputs`), both on the same route. The router asks the
+engine for that declaration before every attempt, retries included, so a
+build put in place in between is judged by its own list. A provider can map a
+kind on some of its routes only, and just the provider knows which one a call
+takes, so it refuses audio on its other routes before it sends anything.
+`provider-openai` sends audio to `gpt-6.3-astra` on OpenAI's own Responses
+endpoint, as WAV, MP3, M4A, WebM or Ogg up to 50 MiB as a data URL. A custom
+`api_url` gets none.
+
+No chat provider maps video or document blocks yet, and
+`router::count_tokens` takes no audio either. The router rejects such a
+request as a whole before dispatch and reports the block's path. Direct
+calls to provider streams and token counters also reject undeclared blocks.
+Messages and blocks need named fields. The check follows content inside
+`function_result` blocks and leaves function arguments alone. More than
+four nested results cause a refusal even for text alone.
 
 ### Speech providers
 

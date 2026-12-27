@@ -144,6 +144,16 @@ async fn run_stream_call(
         return;
     }
 
+    // The registration guard passes audio whatever the route; only here is
+    // the configured route known.
+    if let Some(refused) = crate::audio::refusal(&input.messages, &cfg) {
+        let _ = send_event(
+            sink,
+            &synthetic_error_event(&refused, &model, ErrorKind::Permanent),
+        );
+        return;
+    }
+
     // model_meta is a hint, never source of truth (spec): absent → the
     // catalog is authoritative → curated snapshot as a last resort.
     let model_meta = match input.model_meta {

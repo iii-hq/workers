@@ -165,10 +165,12 @@ pub async fn refresh_models(iii: &IIIClient, http: &reqwest::Client) -> Result<u
     match fetch_live_models(http, &url, credential_value).await {
         FetchOutcome::Ok(mut models) => {
             // Fast mode is an api.openai.com feature; a compatible gateway
-            // may reject `service_tier`, so its rows advertise no tiers.
+            // may reject `service_tier`, so its rows advertise no tiers. The
+            // documented inputs are api.openai.com's as well.
             if !crate::request::is_official_endpoint(api_url) {
                 for model in &mut models {
                     model.speeds = None;
+                    model.inputs = None;
                 }
             }
             let count = models.len();

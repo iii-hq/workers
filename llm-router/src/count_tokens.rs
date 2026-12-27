@@ -103,8 +103,10 @@ pub fn make_count_tokens(
                 )
                 .into());
             }
-            // As router::chat: no audio, video or document block reaches a
-            // provider's counter, which may send it on to a counting endpoint.
+            // No audio, video or document block reaches a provider's counter,
+            // audio that router::chat would send included: a counting endpoint
+            // is one more place a recording would go, and a local tokenizer
+            // cannot count it.
             let Ok(messages) = serde_json::to_value(&req.messages) else {
                 return Err(RouterError::new(
                     RouterCode::InvalidRequest,

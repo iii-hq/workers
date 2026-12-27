@@ -1,6 +1,7 @@
 //! Engine-backed integration suite — real engine, real router, real provider,
 //! stubbed upstream. Self-skips when no engine is available.
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use iii_sdk::{CallRequest, IIIClient, register_worker};
@@ -61,6 +62,8 @@ async fn consumer_channel(
 /// Routes by request line; loops over connections until dropped.
 struct StubUpstream {
     url: String, // generation endpoint written into the router config slice
+    /// Requests that would run the model.
+    generations: Arc<AtomicUsize>,
     handle: tokio::task::JoinHandle<()>,
 }
 
@@ -88,11 +91,14 @@ async fn stub_upstream_at(messages_response: &'static str, endpoint: &str) -> St
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let generations = Arc::new(AtomicUsize::new(0));
+    let counted = generations.clone();
     let handle = tokio::spawn(async move {
         loop {
             let Ok((mut sock, _)) = listener.accept().await else {
                 break;
             };
+            let counted = counted.clone();
             tokio::spawn(async move {
                 let mut buf = vec![0u8; 65536];
                 let n = sock.read(&mut buf).await.unwrap_or(0);
@@ -102,6 +108,7 @@ async fn stub_upstream_at(messages_response: &'static str, endpoint: &str) -> St
                 } else if head.starts_with("POST /v1/responses/input_tokens ") {
                     STUB_INPUT_TOKENS
                 } else {
+                    counted.fetch_add(1, Ordering::SeqCst);
                     messages_response
                 };
                 let _ = sock.write_all(response.as_bytes()).await;
@@ -111,6 +118,7 @@ async fn stub_upstream_at(messages_response: &'static str, endpoint: &str) -> St
     });
     StubUpstream {
         url: format!("http://{addr}{endpoint}"),
+        generations,
         handle,
     }
 }
@@ -322,6 +330,63 @@ async fn responses_streams_end_to_end() {
         "Hello from Responses"
     );
     assert_eq!(last["message"]["usage"]["input"], 12);
+
+    consumer.shutdown();
+    router_iii.shutdown();
+    provider_iii.shutdown();
+}
+
+/// The registration guard passes audio, which this build declares for
+/// Responses, but a custom endpoint gets none: the stream ends in a
+/// permanent error with no request sent. The token counter refuses it too.
+#[tokio::test(flavor = "multi_thread")]
+async fn audio_never_reaches_a_custom_endpoint() {
+    let engine = engine_or_skip!();
+    let stub = stub_upstream_at(STUB_RESPONSES_SSE, "/v1/responses").await;
+    let (router_iii, provider_iii) = boot_stack(&engine.url).await;
+    configure_stub_key(&router_iii, &stub.url).await;
+    refresh_and_wait(&router_iii, &provider_iii, "gpt-5.2").await;
+
+    let consumer = register_worker(&engine.url, test_init_options());
+    let ask = |block: Value| {
+        json!([{ "role": "user", "timestamp": 1,
+                 "content": [{ "type": "text", "text": "hi" }, block] }])
+    };
+    let audio = || json!({ "type": "audio", "mime": "audio/wav", "data": "c2VjcmV0" });
+    let image = || json!({ "type": "image", "mime": "image/png", "data": "AA==" });
+    for (block, ends, generations) in [(audio(), "error", 0), (image(), "done", 1)] {
+        let (writer_ref, frames, pump) = consumer_channel(&consumer).await;
+        call(
+            &consumer,
+            "provider::openai::stream",
+            json!({ "writer_ref": writer_ref, "model": "gpt-6.3-astra", "messages": ask(block) }),
+        )
+        .await
+        .expect("the stream reports in its frames");
+        let _ = tokio::time::timeout(Duration::from_secs(5), pump).await;
+        let frames = frames.lock().unwrap();
+        let last: Value = serde_json::from_str(frames.last().unwrap()).unwrap();
+        assert_eq!(last["type"], ends, "{last}");
+        if ends == "error" {
+            assert_eq!(last["error"]["error_kind"], "permanent", "{last}");
+            let said = last.to_string();
+            assert!(said.contains("messages[0]: audio input"), "{said}");
+            assert!(!said.contains("c2VjcmV0"), "echoed content: {said}");
+        }
+        assert_eq!(stub.generations.load(Ordering::SeqCst), generations);
+    }
+
+    let error = call(
+        &consumer,
+        "provider::openai::count_tokens",
+        json!({ "model": "gpt-6.3-astra", "messages": ask(audio()) }),
+    )
+    .await
+    .expect_err("a count takes no audio");
+    assert!(
+        error.to_string().contains("audio input is not accepted"),
+        "{error}"
+    );
 
     consumer.shutdown();
     router_iii.shutdown();
