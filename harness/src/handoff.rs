@@ -23,9 +23,13 @@ pub const CLOSE_TAG: &str = "</earlier_conversation>";
 /// The custom kind of a switch entry.
 pub const SWITCH_ENTRY: &str = "harness_switch";
 /// The custom kinds the renderer keeps; every other custom entry is dropped.
-/// `error` too: why an answer failed (a usage limit, a sign-in, a provider that
-/// was away) is the person's to know, and says nothing about the agent that reads this.
+/// `error` too, iii's record of why an answer failed (a usage limit, a sign-in, a
+/// provider that was away): it is the person's to know, and says nothing about the
+/// agent that reads this. An ACP agent's own error is text of its answer, and stays.
 pub const KEPT_CUSTOM_TYPES: [&str; 2] = ["notice", SWITCH_ENTRY];
+
+/// Behind the header of an answer that is only half there.
+const CUT_OFF: &str = " (cut off before it was complete)";
 
 const ESCAPED_CLOSE_TAG: &str = "<\\/earlier_conversation>";
 const ASK_FUNCTION: &str = "harness::ask";
@@ -260,9 +264,11 @@ fn items(
                 let body = ContentBlock::join_text(&assistant.content);
                 if !body.trim().is_empty() {
                     let body = cut(&body, limits.text);
-                    // Without why: that is the person's to know.
+                    // Without why: that is the person's to know. A refusal ends on
+                    // `Error` too, and is whole: it has no message.
                     let cut_off = match assistant.stop_reason {
-                        StopReason::Error => " (cut off before it was complete)",
+                        StopReason::Length => CUT_OFF,
+                        StopReason::Error if assistant.error_message.is_some() => CUT_OFF,
                         _ => "",
                     };
                     push(

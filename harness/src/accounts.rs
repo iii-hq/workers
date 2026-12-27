@@ -1027,7 +1027,9 @@ pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, Harn
     };
     if failed.result.is_some() {
         // Entry 0: the turn's own transient resumes number theirs from 1.
-        crate::turn_loop::append_resume_nudge(&session, session_id, &started.turn_id, 0).await?;
+        let nudge = crate::turn_loop::retry_nudge(&failed);
+        crate::turn_loop::append_resume_nudge(&session, session_id, &started.turn_id, 0, &nudge)
+            .await?;
     }
     Ok(RetryResponse {
         turn_id: started.turn_id,

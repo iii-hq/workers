@@ -1578,6 +1578,20 @@ async fn retry_resumes_from_partial_output_with_the_nudge() {
     assert!(!text.contains(&error), "{text}");
 }
 
+// Prevents: a whole answer that was refused for its form being called cut off.
+#[test]
+fn a_refused_result_is_told_why() {
+    let mut failed = failed_turn(true);
+    failed.result_error = Some("missing `title`".into());
+    failed.failure = Some(crate::types::turn::TurnFailure {
+        code: "harness.output_contract_invalid".into(),
+        retryable: false,
+        details: None,
+    });
+    let nudge = crate::turn_loop::retry_nudge(&failed);
+    assert!(nudge.contains("not accepted: missing `title`"), "{nudge}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retry_refuses_a_turn_that_did_not_fail() {
     let fake = Fake::with_accounts(json!({})).await;

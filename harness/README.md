@@ -2753,8 +2753,11 @@ These internal functions serve the owning worker:
   before it; `count` is rendered items, the ids are entry ids. It keeps
   messages, notifications, replies and calls with their harness, card
   answers, notices (not acp-client's `no_resume` and `context_deferred`) and
-  harness switches; it drops thinking, images, progress and why an answer
-  failed. Long items keep their head and tail; the items up to the person's first
+  harness switches; it drops thinking, images, progress and the `error`
+  entries, iii's record of why an answer failed. An answer that ended before
+  it was complete says so behind its id. What an ACP agent wrote into its
+  answer about its own failure stays there. Long items keep their head and
+  tail; the items up to the person's first
   message and the newest that fit `handoff_budget_bytes` (`harness-chat`)
   are kept. It fails only when the transcript cannot be read.
 

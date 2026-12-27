@@ -236,6 +236,26 @@ fn an_answer_that_broke_off_says_so_without_the_error() {
 }
 
 #[test]
+fn an_answer_at_its_length_limit_says_so_and_a_refusal_is_whole() {
+    let ended = |stop_reason| {
+        let mut answer = assistant("e2", "p", json!([{"type": "text", "text": "No"}]));
+        let Some(AgentMessage::Assistant(message)) = &mut answer.message else {
+            panic!("an answer");
+        };
+        message.stop_reason = stop_reason;
+        let entries = [person("e1", "go"), answer, person("e3", "next")];
+        text(&entries, "e3", &HashMap::new())
+    };
+    let long = ended(StopReason::Length);
+    assert!(
+        long.contains("e2 (cut off before it was complete)\nNo"),
+        "{long}"
+    );
+    let refusal = ended(StopReason::Error);
+    assert!(refusal.contains("[assistant p] e2\nNo"), "{refusal}");
+}
+
+#[test]
 fn a_card_with_no_recorded_answer_says_so() {
     let card = assistant(
         "e2",
