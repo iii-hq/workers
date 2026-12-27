@@ -49,6 +49,7 @@ export function RichComposerFromProps(props: Props & { judge?: string }) {
     },
     commands: {
       functions: props.functionEntries,
+      slash: props.slashCommands,
       mentionContext: props.mentionContext,
     },
     files: {

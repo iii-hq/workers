@@ -1,4 +1,6 @@
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import type { EditorState } from '@tiptap/pm/state'
+import { findMentionProvider } from '@/lib/mentions/providers'
 import { hashTriggerFn } from '../../lexical/FileMentionsPlugin'
 import { atTriggerFn } from '../../lexical/MentionsPlugin'
 import {
@@ -6,6 +8,7 @@ import {
   slashTriggerFn,
 } from '../../lexical/SlashCommandsPlugin'
 import { isInCode } from './code-position'
+import { COMPOSER_ATTACHMENT_NODE } from './nodes'
 
 /** The half-typed `/…`, `@…` or `#…` before the caret, and where it sits. */
 export interface ComposerTrigger {
@@ -13,6 +16,23 @@ export interface ComposerTrigger {
   query: string
   from: number
   to: number
+  /** Nothing but blanks stands before it: a `/` can be a command. */
+  leads: boolean
+}
+
+/** A file travels beside the message: a command behind its chip still leads. */
+const words = (leaf: ProseMirrorNode) =>
+  leaf.type.name === COMPOSER_ATTACHMENT_NODE ? '' : '\uFFFC'
+
+/**
+ * Only a worker's own list is searched with spaces, `@kanban:fix the`. Behind
+ * `@bob: ` the other signs still count.
+ */
+function findMention(line: string) {
+  const match = atTriggerFn(line)
+  if (!match || !/\s/.test(match.matchingString)) return match
+  const [name] = match.matchingString.split(':')
+  return findMentionProvider(name) ? match : null
 }
 
 export function findTrigger(
@@ -29,6 +49,13 @@ export function findTrigger(
     undefined,
     '\uFFFC',
   )
+  const leads =
+    $from.depth === 1 &&
+    $from.parent.type.name === 'paragraph' &&
+    /^\s*\/\S*$/.test(
+      $from.parent.textBetween(0, $from.parentOffset, '', words),
+    ) &&
+    state.doc.textBetween(0, $from.before(), '\n', words).trim() === ''
   const found = (
     kind: ComposerTrigger['kind'],
     match: ReturnType<typeof atTriggerFn>,
@@ -38,13 +65,14 @@ export function findTrigger(
       query: match.matchingString,
       from: $from.pos - match.replaceableString.length,
       to: $from.pos,
+      leads,
     }
   return (
     found(
       'slash',
       (ownCommands ? agentSlashTriggerFn : slashTriggerFn)(line),
     ) ??
-    found('mention', atTriggerFn(line)) ??
+    found('mention', findMention(line)) ??
     (files ? found('file', hashTriggerFn(line)) : null)
   )
 }

@@ -1,18 +1,16 @@
 import type { Editor } from '@tiptap/core'
 import {
   Fragment,
-  type ReactNode,
   type Ref,
   type RefObject,
   useEffect,
   useId,
   useImperativeHandle,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
 } from 'react'
-import { createPortal } from 'react-dom'
+import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import {
   mentionDetail,
   mentionKey,
@@ -38,35 +36,17 @@ import {
 import { useMentionSearch } from '@/lib/mentions/search'
 import { formatMention } from '@/lib/mentions/token'
 import { primeMentionView } from '@/lib/mentions/views'
-import {
-  fuzzyFilterSlash,
-  type SlashCommand,
-  slashCommandLabel,
-} from '@/lib/slash-commands'
 import { cn } from '@/lib/utils'
-import { type MenuSection, stackTop } from '../../lexical/FlipMenu'
-import {
-  FileGlyph,
-  MentionRow,
-  MoreRow,
-  SlashRow,
-} from '../../lexical/MentionRow'
+import { FileGlyph, MentionRow, MoreRow } from '../../lexical/MentionRow'
 import { menuSection, renderMentionRow } from '../../lexical/MentionsPlugin'
 import { useFileSearch } from '../../lexical/use-file-search'
 import type { ComposerCommandsHost, ComposerFilesHost } from '../host'
+import { MenuFrame } from './MenuFrame'
+import type { MenuContent, MenuItem } from './menu-content'
+import { useHighlight } from './menu-highlight'
 import { insertDraftText } from './paste'
 import { type ComposerTrigger, findTrigger } from './trigger'
-import { useSlashCommands } from './use-slash-commands'
-
-interface MenuItem {
-  key: string
-  section?: MenuSection
-  row: ReactNode
-  /** What replaces the trigger; a function acts instead. */
-  pick: string | (() => void)
-  /** It makes the list longer, and the highlight goes to the first new row. */
-  grows?: boolean
-}
+import { useSlashItems } from './use-slash-items'
 
 export interface ComposerMenuHandle {
   /** True when the open menu took the key. */
@@ -78,8 +58,8 @@ interface ComposerMenuProps {
   editor: Editor | null
   /** The card the menu hangs above, at its width. */
   frameRef: RefObject<HTMLElement | null>
-  /** The harness whose own commands `/` lists; `null` = iii's skills. */
-  harness: string | null
+  /** The chat's harness: one other than iii has commands of its own. */
+  harness: string | undefined
   compact: boolean
   commands: ComposerCommandsHost
   search: ComposerFilesHost['search']
@@ -101,7 +81,7 @@ export function ComposerMenu({
   const [trigger, setTrigger] = useState<ComposerTrigger | null>(null)
   // Escape closes the menu until another trigger is typed.
   const dismissed = useRef<number | null>(null)
-  const ownCommands = harness !== null
+  const ownCommands = Boolean(harness && harness !== DEFAULT_HARNESS_ID)
   const files = search !== undefined
   useEffect(() => {
     if (!editor) return
@@ -114,7 +94,8 @@ export function ComposerMenu({
       setTrigger((current) =>
         current?.kind === shown?.kind &&
         current?.query === shown?.query &&
-        current?.from === shown?.from
+        current?.from === shown?.from &&
+        current?.leads === shown?.leads
           ? current
           : shown,
       )
@@ -133,33 +114,29 @@ export function ComposerMenu({
     insertDraftText(editor, text)
     editor.view.focus()
   }
-  const slash = useSlashItems(trigger, harness, compact)
+  const slash = useSlashItems({
+    trigger,
+    harness,
+    compact,
+    page: commands.slash,
+    run: (act) => {
+      replace('')
+      // Once the editor has let go of its letters.
+      queueMicrotask(act)
+    },
+  })
   const mentions = useMentionItems(trigger, commands, search, replace)
   const menu = trigger?.kind === 'slash' ? slash : mentions
   const { items, title, count, note } = menu
 
   const listId = useId()
-  // The highlighted row, by its key, or by its number where the row that
-  // stands there comes with the next render.
-  const [activeRow, setActiveRow] = useState<string | number>(0)
-  const active =
-    typeof activeRow === 'number'
-      ? Math.min(activeRow, Math.max(items.length - 1, 0))
-      : Math.max(
-          0,
-          items.findIndex((item) => item.key === activeRow),
-        )
   const place = trigger
     ? `${trigger.kind}:${trigger.from}:${trigger.query}`
     : ''
-  // A new query starts at the best match again.
-  const [placed, setPlaced] = useState(place)
-  if (placed !== place) {
-    setPlaced(place)
-    setActiveRow(0)
-  }
+  const [active, moveTo] = useHighlight(menu, place, trigger?.query === '')
   const pick = (item: MenuItem) => {
-    if (item.grows) setActiveRow(items.indexOf(item))
+    if (item.disabled) return
+    if (item.grows) moveTo(items.indexOf(item))
     if (typeof item.pick === 'string') replace(item.pick)
     else item.pick()
   }
@@ -183,30 +160,35 @@ export function ComposerMenu({
       const step =
         event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
       if (step !== 0) {
-        const next = (active + step + items.length) % items.length
-        setActiveRow(items[next].key)
+        // With no row highlighted, down starts at the first, up at the last.
+        const from = active < 0 && step < 0 ? 0 : active
+        moveTo(items[(from + step + items.length) % items.length])
         return true
       }
       if (event.key !== 'Enter' && event.key !== 'Tab') return false
-      pick(items[active])
-      return true
+      const chosen = items[active]
+      if (chosen) pick(chosen)
+      return chosen !== undefined
     },
   }))
 
-  const activeId = open && items.length > 0 ? `${listId}-${active}` : null
+  const listed = open && items.length > 0
+  const activeId = listed && active >= 0 ? `${listId}-${active}` : null
+  useLayoutEffect(() => {
+    const dom = editor?.view.dom
+    if (!dom || !listed) return
+    dom.setAttribute('aria-controls', listId)
+    return () => dom.removeAttribute('aria-controls')
+  }, [editor, listed, listId])
   useLayoutEffect(() => {
     const dom = editor?.view.dom
     if (!dom || !activeId) return
-    dom.setAttribute('aria-controls', listId)
     dom.setAttribute('aria-activedescendant', activeId)
     dom.ownerDocument
       .getElementById(activeId)
       ?.scrollIntoView?.({ block: 'nearest' })
-    return () => {
-      dom.removeAttribute('aria-controls')
-      dom.removeAttribute('aria-activedescendant')
-    }
-  }, [editor, activeId, listId])
+    return () => dom.removeAttribute('aria-activedescendant')
+  }, [editor, activeId])
 
   if (!open) return null
   return (
@@ -227,7 +209,7 @@ export function ComposerMenu({
         role="listbox"
         id={listId}
         aria-label={title}
-        className="min-h-0 overflow-y-auto py-1"
+        className={cn('min-h-0 overflow-y-auto', items.length > 0 && 'py-1')}
       >
         {items.map((item, index) => {
           const header =
@@ -253,7 +235,11 @@ export function ComposerMenu({
                 id={`${listId}-${index}`}
                 tabIndex={-1}
                 aria-selected={index === active}
-                onMouseMove={() => setActiveRow(item.key)}
+                aria-disabled={item.disabled || undefined}
+                // A menu that opens under a resting pointer keeps its row.
+                onMouseMove={({ movementX, movementY }) => {
+                  if (index !== active && (movementX || movementY)) moveTo(item)
+                }}
                 onMouseDown={(event) => {
                   // The caret stays in the draft.
                   event.preventDefault()
@@ -262,6 +248,7 @@ export function ComposerMenu({
                 className={cn(
                   'mx-1 flex h-control-md cursor-pointer items-center gap-2 rounded-sm px-2',
                   index === active && 'bg-surface-hover',
+                  item.disabled && 'cursor-default opacity-60',
                 )}
               >
                 {item.row}
@@ -271,101 +258,18 @@ export function ComposerMenu({
         })}
       </div>
       {note ? (
-        <div className="shrink-0 border-t border-border px-3 py-1.5 text-xs text-ink-faint">
+        <div
+          role="status"
+          className={cn(
+            'shrink-0 px-3 py-1.5 text-xs text-ink-faint',
+            items.length > 0 && 'border-t border-border',
+          )}
+        >
           {note}
         </div>
       ) : null}
     </MenuFrame>
   )
-}
-
-const GAP = 8
-const SAFE = 12
-
-/**
- * At the card's width, above it and what belongs to it (the folder, queued
- * messages), or below it when the list would not fit there. On the page and
- * not in the pane, which would cut it off.
- */
-function MenuFrame({
-  frameRef,
-  children,
-}: {
-  frameRef: RefObject<HTMLElement | null>
-  children: ReactNode
-}) {
-  const ref = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    const place = () => {
-      const [menu, frame] = [ref.current, frameRef.current]
-      if (!menu || !frame) return
-      const { left, width, bottom } = frame.getBoundingClientRect()
-      menu.style.left = `${left}px`
-      menu.style.width = `${width}px`
-      const above = stackTop(frame) - GAP - menu.offsetHeight
-      menu.style.top = `${above >= SAFE ? above : bottom + GAP}px`
-    }
-    place()
-    const sizes = new ResizeObserver(place)
-    if (ref.current) sizes.observe(ref.current)
-    if (frameRef.current) sizes.observe(frameRef.current)
-    window.addEventListener('resize', place)
-    document.addEventListener('scroll', place, true)
-    return () => {
-      sizes.disconnect()
-      window.removeEventListener('resize', place)
-      document.removeEventListener('scroll', place, true)
-    }
-  }, [frameRef])
-  return createPortal(
-    <div
-      ref={ref}
-      data-composer-menu=""
-      className="fixed z-50 flex max-h-[min(50vh,22rem)] flex-col overflow-hidden rounded-xl bg-popover font-inter text-sm shadow-floating ring-1 ring-popover-edge"
-    >
-      {children}
-    </div>,
-    document.body,
-  )
-}
-
-interface MenuContent {
-  items: MenuItem[]
-  title?: string
-  /** How many rows there are, beside the title. */
-  count?: number
-  /** What the menu says when it has nothing, or not yet. */
-  note?: string
-  scoped?: boolean
-}
-
-function useSlashItems(
-  trigger: ComposerTrigger | null,
-  harness: string | null,
-  compact: boolean,
-): MenuContent {
-  const query = trigger?.kind === 'slash' ? trigger.query : null
-  const entries = useSlashCommands(query !== null, harness, compact)
-  return useMemo(() => {
-    const items =
-      query === null
-        ? []
-        : fuzzyFilterSlash(query, entries).map((entry: SlashCommand) => ({
-            key: entry.command,
-            row: (
-              <SlashRow
-                name={slashCommandLabel(entry.command)}
-                detail={entry.description}
-              />
-            ),
-            pick: `${entry.command} `,
-          }))
-    return {
-      title: harness ? 'Commands' : 'Skills',
-      items,
-      count: items.length,
-    }
-  }, [query, entries, harness])
 }
 
 function useMentionItems(
