@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
+import { skillBodyWithBaseDir } from './backend/directory-prompts'
 import {
   expandSlashInvocations,
   fetchHarnessCommands,
@@ -153,7 +155,40 @@ describe('mergeSlashEntries', () => {
   })
 })
 
+/* A skill's block, which acp-client recognizes by its bytes. */
+const contract: {
+  blocks: {
+    name: string
+    id: string
+    body: string
+    path?: string
+    block: string
+  }[]
+} = JSON.parse(
+  readFileSync(
+    new URL(
+      '../../../../acp-client/tests/fixtures/skill-blocks.json',
+      import.meta.url,
+    ),
+    'utf8',
+  ),
+)
+
 describe('slashAttachmentBlock', () => {
+  it.each(contract.blocks)('keeps to the contract: $name', (c) => {
+    const body = skillBodyWithBaseDir({
+      id: c.id,
+      title: '',
+      body: c.body,
+      path: c.path,
+      disable_model_invocation: false,
+      modified_at: '',
+    })
+    expect(slashAttachmentBlock({ kind: 'skill', id: c.id }, body)).toBe(
+      c.block,
+    )
+  })
+
   it('wraps skill bodies', () => {
     expect(
       slashAttachmentBlock({ kind: 'skill', id: 'coder/index' }, 'Skill.'),

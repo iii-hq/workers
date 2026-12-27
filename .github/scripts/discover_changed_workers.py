@@ -144,6 +144,7 @@ SHARED_TEST_SUPPORT = {
     "judge-typesafe/tests/support/": ("judge", "judge-openai"),
     "memory/tests/fixtures/automatic-model-cases.json": ("memory-consolidate",),
     "memory/tests/fixtures/ticket-key-cases.json": ("memory-consolidate",),
+    "acp-client/tests/fixtures/skill-blocks.json": ("harness-tui",),
     # approval-gate, fp, opengantry (a Node test) and workflow each have a test that
     # reads the root file; fp's uses the approval gate's matcher, and fp/Cargo.lock locks
     # the gate's dependencies.
@@ -231,8 +232,9 @@ ADE_WEB_PREFIXES = (
     "crates/mention-contract/fixtures/",
     "judge/assets/marks/",
 )
-# The agents that need a logo (logo-conformance.test.tsx).
-ADE_WEB_PATHS = {"acp-client/src/builtin.rs"}
+# The agents that need a logo (logo-conformance.test.tsx), and the block of a
+# picked skill (slash-commands.test.ts).
+ADE_WEB_PATHS = {"acp-client/src/builtin.rs", "acp-client/tests/fixtures/skill-blocks.json"}
 
 # Docs-only files inside a crate dir. Everything else — including Cargo.toml
 # and Cargo.lock, which change what dependents build against — counts as a

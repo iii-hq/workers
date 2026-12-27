@@ -51,13 +51,20 @@ pub fn picked(prompt: &Value) -> Vec<Picked<'_>> {
 
 /// A skill's block as the clients write it: `slashAttachmentBlock` of the
 /// console, with the line its `skillBodyWithBaseDir` adds for the skill's
-/// folder, and the terminal client without one.
+/// folder, and the terminal client without one. The contract that all of them
+/// run is `tests/fixtures/skill-blocks.json`.
 fn written(id: &str, body: &str, folder: Option<&str>) -> String {
     let folder = folder.map(|folder| {
         format!("\n\nSkill base directory: {folder} \u{2014} resolve the skill's relative paths (scripts/, reference/, \u{2026}) against it; keep the working directory at the user's project.")
     });
     let folder = folder.unwrap_or_default();
     format!("{OPENS}{id}\">\n{LEAD}\n\n{body}{folder}\n</skill>")
+}
+
+/// The folder of the skill's file, as the console finds it.
+fn folder_of(path: &str) -> Option<&str> {
+    let cut = path.rfind(['/', '\\']).filter(|cut| *cut > 0)?;
+    Some(&path[..cut])
 }
 
 /// The skills that are switched on in Codex: the name of each by the path
@@ -122,9 +129,7 @@ async fn file_of(host: &dyn Host, skill: &Picked<'_>) -> Option<PathBuf> {
     let id = skill.id;
     let known = host.call(GET, json!({"id": id}), LIMIT_MS).await.ok()?;
     let (body, path) = (known["body"].as_str()?, known["path"].as_str()?);
-    let folder = path.rfind(['/', '\\']).filter(|cut| *cut > 0);
-    let folder = folder.map(|cut| &path[..cut]);
-    let is_same = [folder, None]
+    let is_same = [folder_of(path), None]
         .into_iter()
         .any(|folder| written(id, body, folder) == skill.block);
     let path = (is_same && known["id"] == id).then_some(path)?;
@@ -238,6 +243,22 @@ pub(super) mod tests {
             }
         });
         items
+    }
+
+    /// Prevents: every skill going as text, unnoticed, because a client words
+    /// its block another way.
+    #[test]
+    fn the_block_is_the_one_the_clients_write() {
+        let contract = include_str!("../../tests/fixtures/skill-blocks.json");
+        let contract: Value = serde_json::from_str(contract).unwrap();
+        for case in contract["blocks"].as_array().unwrap() {
+            let text = |key: &str| case[key].as_str();
+            let (id, block) = (text("id").unwrap(), text("block").unwrap());
+            let folder = text("path").and_then(folder_of);
+            assert_eq!(written(id, text("body").unwrap(), folder), block, "{case}");
+            let prompt = json!([{"type": "text", "text": block}]);
+            assert_eq!(picked(&prompt), [Picked { at: 0, id, block }], "{case}");
+        }
     }
 
     /// Prevents: words that are lost because they stand in a skill's block.

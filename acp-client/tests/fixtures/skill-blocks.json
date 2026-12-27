@@ -1,0 +1,32 @@
+{
+  "_comment": "A skill the person picked, as it stands in a message of the Chat: a text block of its own with exactly these bytes. The console (ade/web: slash-commands.ts and directory-prompts.ts) and the terminal client (harness-tui) write it, and acp-client (src/codex/skill.rs) recognizes it by them, to have Codex load the skill's own file. All three run these cases. A block that differs in any byte still works, but goes to Codex as text.",
+  "blocks": [
+    {
+      "name": "with the skill's folder",
+      "id": "team/review",
+      "body": "\n# Review\n\nRead the diff first.\n",
+      "path": "/home/u/.agents/skills/review/SKILL.md",
+      "block": "<skill id=\"team/review\">\nThis skill is already loaded. Follow it directly; do not search for or reload it.\n\n\n# Review\n\nRead the diff first.\n\n\nSkill base directory: /home/u/.agents/skills/review — resolve the skill's relative paths (scripts/, reference/, …) against it; keep the working directory at the user's project.\n</skill>"
+    },
+    {
+      "name": "on Windows",
+      "id": "team/review",
+      "body": "\n# Review\n\nRead the diff first.\n",
+      "path": "C:\\Users\\u\\.agents\\skills\\review\\SKILL.md",
+      "block": "<skill id=\"team/review\">\nThis skill is already loaded. Follow it directly; do not search for or reload it.\n\n\n# Review\n\nRead the diff first.\n\n\nSkill base directory: C:\\Users\\u\\.agents\\skills\\review — resolve the skill's relative paths (scripts/, reference/, …) against it; keep the working directory at the user's project.\n</skill>"
+    },
+    {
+      "name": "a file at the root of the disk",
+      "id": "review",
+      "body": "\n# Review\n\nRead the diff first.\n",
+      "path": "/SKILL.md",
+      "block": "<skill id=\"review\">\nThis skill is already loaded. Follow it directly; do not search for or reload it.\n\n\n# Review\n\nRead the diff first.\n\n</skill>"
+    },
+    {
+      "name": "without a file, as the terminal client writes every skill",
+      "id": "coder/index",
+      "body": "Skill.",
+      "block": "<skill id=\"coder/index\">\nThis skill is already loaded. Follow it directly; do not search for or reload it.\n\nSkill.\n</skill>"
+    }
+  ]
+}
