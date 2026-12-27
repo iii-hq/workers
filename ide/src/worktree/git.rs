@@ -14,6 +14,8 @@ use crate::exec::host::build_command;
 use crate::exec::policy::ExecOverrides;
 use crate::fs::error::FsError;
 
+use super::setup::Setup;
+
 pub struct Output {
     /// `None` when the command was stopped: by a signal or by `limit`.
     pub code: Option<i32>,
@@ -60,6 +62,17 @@ pub struct At<'a> {
 /// Started the way `shell::exec` starts a command, so that a hook or a
 /// credential helper sees no more of the worker's environment than there.
 pub async fn git(at: At<'_>, args: &[&str], limit: Duration) -> Result<Output, FsError> {
+    git_for(at, args, limit, None).await
+}
+
+/// The same for somebody who waits for it: `setup` hears the percent of the
+/// files git writes, and can stop it.
+pub async fn git_for(
+    at: At<'_>,
+    args: &[&str],
+    limit: Duration,
+    setup: Option<&Setup>,
+) -> Result<Output, FsError> {
     let argv: Vec<String> = std::iter::once("git")
         .chain(args.iter().copied())
         .map(str::to_string)
@@ -74,6 +87,10 @@ pub async fn git(at: At<'_>, args: &[&str], limit: Duration) -> Result<Output, F
         .env("GIT_TERMINAL_PROMPT", "0")
         // The messages this module reads; hooks keep the person's locale.
         .env("LANGUAGE", "C");
+    if setup.is_some() {
+        // Git keeps quiet for two seconds, and in a pipe says nothing at all.
+        cmd.env("GIT_PROGRESS_DELAY", "0");
+    }
     let failed = |e: std::io::Error| match e.kind() {
         std::io::ErrorKind::NotFound => FsError::new("S223", "git is not installed"),
         _ => FsError::new("S216", format!("git failed to start: {e}")),
@@ -82,23 +99,80 @@ pub async fn git(at: At<'_>, args: &[&str], limit: Duration) -> Result<Output, F
     let pid = child.id();
     let stdout = Pipe::read(child.stdout.take());
     let stderr = Pipe::read(child.stderr.take());
-    match tokio::time::timeout(limit, child.wait()).await {
+    let stopped = |why: String| Output {
+        code: None,
+        stdout: String::new(),
+        stderr: why,
+    };
+    let ended = {
+        let ended = tokio::time::timeout(limit, child.wait());
+        tokio::pin!(ended);
+        loop {
+            let Some(setup) = setup else {
+                break Some(ended.await);
+            };
+            tokio::select! {
+                biased;
+                ended = &mut ended => break Some(ended),
+                () = setup.cancelled() => break None,
+                () = tokio::time::sleep(LOOK_AGAIN) => {
+                    if let Some(percent) = stderr.with(written_percent) {
+                        setup.percent(percent);
+                    }
+                }
+            }
+        }
+    };
+    let Some(ended) = ended else {
+        kill_group(pid);
+        let _ = child.wait().await;
+        return Ok(stopped("it was cancelled".into()));
+    };
+    match ended {
         Err(_) => {
             kill_group(pid);
             let _ = child.wait().await;
-            Ok(Output {
-                code: None,
-                stdout: String::new(),
-                stderr: format!("git took longer than {}s", limit.as_secs()),
-            })
+            Ok(stopped(format!(
+                "git took longer than {}s",
+                limit.as_secs()
+            )))
         }
         Ok(Err(e)) => Err(FsError::new("S216", format!("git failed: {e}"))),
         Ok(Ok(status)) => Ok(Output {
             code: status.code(),
             stdout: stdout.text().await,
-            stderr: stderr.text().await,
+            stderr: without_progress(&stderr.text().await),
         }),
     }
+}
+
+/// Between two looks at how far git is.
+const LOOK_AGAIN: Duration = Duration::from_millis(100);
+
+const WRITING: &str = "Updating files:";
+
+/// The newest `Updating files:  43% (1290/3000)`. Git draws it over itself,
+/// so these end in a bare `\r`.
+fn written_percent(stderr: &[u8]) -> Option<u8> {
+    let text = String::from_utf8_lossy(stderr);
+    let newest = text.rfind(WRITING)? + WRITING.len();
+    // Without its sign it may be cut off in the middle.
+    let (number, _) = text[newest..].split_once('%')?;
+    number.trim().parse().ok().filter(|percent| *percent <= 100)
+}
+
+/// What git said, without how far it was: each line as it looked in the end.
+fn without_progress(stderr: &str) -> String {
+    if !stderr.contains(WRITING) {
+        return stderr.to_string();
+    }
+    let lines = stderr.split_inclusive('\n').map(|line| {
+        let (text, end) = line.strip_suffix('\n').map_or((line, ""), |l| (l, "\n"));
+        let text = text.strip_suffix('\r').unwrap_or(text);
+        (text.rsplit('\r').next().unwrap_or(text), end)
+    });
+    let said = lines.filter(|(text, _)| !text.starts_with(WRITING));
+    said.flat_map(|(text, end)| [text, end]).collect()
 }
 
 /// What git printed. A hook can leave a process behind that holds the pipe
@@ -127,6 +201,12 @@ impl Pipe {
             }
         });
         Self { read, task }
+    }
+
+    /// Looks at what came so far.
+    fn with<T>(&self, look: impl Fn(&[u8]) -> Option<T>) -> Option<T> {
+        let read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
+        read.as_deref().and_then(look)
     }
 
     async fn text(self) -> String {
@@ -163,4 +243,31 @@ pub async fn hold(path: &Path) -> tokio::sync::OwnedMutexGuard<()> {
         locks.entry(path.to_path_buf()).or_default().clone()
     };
     lock.lock_owned().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_newest_percent_counts() {
+        let said = b"Preparing worktree\nUpdating files:   1% (30/3000)\rUpdating files:  43% (1290/3000)\r";
+        assert_eq!(written_percent(said), Some(43));
+        // Cut in the middle of a write.
+        assert_eq!(written_percent(b"Updating files:  4"), None);
+        assert_eq!(written_percent(b"Updating files:"), None);
+        assert_eq!(written_percent(b"Preparing worktree\n"), None);
+    }
+
+    #[test]
+    fn what_git_said_stays_whole_without_its_percents() {
+        let said = "Preparing worktree\nUpdating files:   1% (1/90)\rUpdating files: 100% (90/90)\rUpdating files: 100% (90/90), done.\nfatal: a branch named 'a' already exists\n";
+        assert_eq!(
+            without_progress(said),
+            "Preparing worktree\nfatal: a branch named 'a' already exists\n"
+        );
+        let stopped = "Updating files:   1% (1/90)\rfatal: no space left\n";
+        assert_eq!(without_progress(stopped), "fatal: no space left\n");
+        assert_eq!(without_progress("a\r\nb"), "a\r\nb");
+    }
 }

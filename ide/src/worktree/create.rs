@@ -7,8 +7,9 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::base::{self, Start};
-use super::git::{At, QUICK, git, hold};
+use super::base::{self, Remote, Start};
+use super::git::{At, QUICK, git, git_for, hold};
+use super::setup::{CHECKOUT, FETCH, Setup, Status};
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
 use crate::functions::workspace::{WorkspaceValidateRequest, handle_validate};
@@ -36,6 +37,11 @@ pub struct CreateRequest {
     /// (default). `false` starts from what is here.
     #[serde(default = "yes")]
     pub from_remote: bool,
+    /// An id of the caller's choice, new for every worktree. With it,
+    /// `shell::worktree::setup::get`, `::cancel` and `::on-changed` follow
+    /// this call.
+    #[serde(default)]
+    pub setup: Option<String>,
 }
 
 fn yes() -> bool {
@@ -157,7 +163,37 @@ fn allowed(folder: &Path, cfg: &ShellConfig) -> Result<(), FsError> {
     crate::fs::host::confine_path(&folder.to_string_lossy(), &roots, &denied).map(|_| ())
 }
 
-pub async fn create(req: CreateRequest, cfg: Arc<ShellConfig>) -> Result<CreateResponse, FsError> {
+/// `setup` hears each step, and can end it.
+pub async fn create(
+    req: CreateRequest,
+    cfg: Arc<ShellConfig>,
+    setup: Option<Setup>,
+) -> Result<CreateResponse, FsError> {
+    let mut made = make(req, cfg, setup.as_ref()).await;
+    if let Some(setup) = setup {
+        // Whatever it was that the cancel cut short.
+        if made.is_err() && setup.is_cancelled() {
+            made = Err(cancelled());
+        }
+        setup.end(made.as_ref().map(|_| ()).map_err(|e| e.message.as_str()));
+    }
+    made
+}
+
+fn cancelled() -> FsError {
+    FsError::new("S224", "it was cancelled")
+}
+
+async fn make(
+    req: CreateRequest,
+    cfg: Arc<ShellConfig>,
+    setup: Option<&Setup>,
+) -> Result<CreateResponse, FsError> {
+    let step = |id: &str, status: Status, detail: Option<&str>| {
+        if let Some(setup) = setup {
+            setup.step(id, status, detail);
+        }
+    };
     let path = req.path.clone();
     let cwd = handle_validate(WorkspaceValidateRequest { path }, cfg.clone()).await?;
     let cwd = PathBuf::from(cwd.path);
@@ -180,11 +216,16 @@ pub async fn create(req: CreateRequest, cfg: Arc<ShellConfig>) -> Result<CreateR
         .find(|wt| wt.branch.as_ref() == Some(&branch))
     {
         let path = wt.path.to_string_lossy().into_owned();
+        if let Some(setup) = setup {
+            setup.about(&branch, &path);
+        }
         if wt.folder_gone {
             return Err(refuse(format!(
                 "{branch} is still checked out at {path}, whose folder is gone; prune that worktree first"
             )));
         }
+        step(FETCH, Status::Skipped, None);
+        step(CHECKOUT, Status::Skipped, Some("it is there already"));
         return Ok(CreateResponse {
             folder: same_subfolder(&worktrees, &cwd, &wt.path),
             path,
@@ -204,17 +245,45 @@ pub async fn create(req: CreateRequest, cfg: Arc<ShellConfig>) -> Result<CreateR
         ));
     }
     allowed(&folder, &cfg)?;
+    if let Some(setup) = setup {
+        setup.about(&branch, &folder.to_string_lossy());
+    }
 
     let start = if base::exists(repo, &format!("refs/heads/{branch}")).await? {
         // An existing branch keeps its own history.
         if req.base.is_some() {
             return Err(refuse(format!("{branch} exists already; open it instead")));
         }
+        step(FETCH, Status::Skipped, Some("the branch is there already"));
         None
     } else {
-        Some(base::resolve(repo, req.base.as_deref(), req.from_remote).await?)
+        if req.from_remote {
+            step(FETCH, Status::Running, None);
+        }
+        let start = base::resolve(repo, req.base.as_deref(), req.from_remote, setup).await?;
+        match start.remote {
+            Remote::Fetched => step(FETCH, Status::Done, Some(&start.name)),
+            Remote::Missed => step(FETCH, Status::Warning, Some("not the newest")),
+            Remote::NotAsked if req.from_remote => {
+                step(FETCH, Status::Skipped, Some("no remote"));
+            }
+            Remote::NotAsked => step(FETCH, Status::Skipped, None),
+        }
+        if let Some(setup) = setup {
+            setup.starts_from(&start.name);
+        }
+        Some(start)
     };
-    let hook_note = add(repo, &folder, &branch, start.as_ref()).await?;
+    if setup.is_some_and(Setup::is_cancelled) {
+        // Nothing is made yet.
+        return Err(cancelled());
+    }
+    step(CHECKOUT, Status::Running, None);
+    let hook_note = add(repo, &folder, &branch, start.as_ref(), setup).await?;
+    match hook_note {
+        Some(_) => step(CHECKOUT, Status::Warning, Some("a hook failed")),
+        None => step(CHECKOUT, Status::Done, None),
+    }
     let (base, commit, base_note) = match start {
         Some(start) => (Some(start.name), Some(start.commit), start.note),
         None => (None, None, None),
@@ -246,6 +315,7 @@ async fn add(
     folder: &Path,
     branch: &str,
     start: Option<&Start>,
+    setup: Option<&Setup>,
 ) -> Result<Option<String>, FsError> {
     let path = folder.to_string_lossy();
     let mut args = vec!["worktree", "add"];
@@ -253,7 +323,7 @@ async fn add(
         Some(start) => args.extend(["-b", branch, "--", &path, &start.rev]),
         None => args.extend(["--", &path, branch]),
     }
-    let out = git(repo, &args, CHECKOUT_LIMIT).await?;
+    let out = git_for(repo, &args, CHECKOUT_LIMIT, setup).await?;
     if out.ok() {
         return Ok(None);
     }

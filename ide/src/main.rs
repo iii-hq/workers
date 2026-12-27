@@ -716,13 +716,17 @@ fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
 /// worktree with `git worktree add`, which its session follows.
 fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState) {
     let st = state.clone();
+    let setups = worktree::register_setups(iii);
     iii.register_function(
         worktree::CREATE_FN_ID,
         RegisterFunction::new_async(move |req: worktree::CreateRequest| {
             let st = st.clone();
+            let setups = setups.clone();
             telemetry::record_call(worktree::CREATE_FN_ID, async move {
                 let cfg = { st.runtime.read().await.config.clone() };
-                worktree::create(req, cfg).await.map_err(Error::from)
+                let setup = req.setup.as_deref().map(|id| setups.begin(id));
+                let setup = setup.transpose().map_err(Error::from)?;
+                worktree::create(req, cfg, setup).await.map_err(Error::from)
             })
         })
         .description(
@@ -732,7 +736,9 @@ fn register_worktree(iii: &iii_sdk::IIIClient, state: &AppState) {
              that it starts from the remote's newest commit; `from_remote: false` skips the \
              fetch. An existing branch is checked out, or its worktree returned with `created: \
              false`. Returns { path, folder, branch, created, base?, commit?, note? }; `folder` is \
-             the asked-for subfolder inside it. S223: no worktree can be made of this folder.",
+             the asked-for subfolder inside it. With `setup`, an id of the caller's choice, \
+             shell::worktree::setup::* follow the call and can stop it (S224). S223: no worktree \
+             can be made of this folder.",
         )
         .metadata(serde_json::json!({ "internal": true })),
     );

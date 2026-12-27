@@ -3,7 +3,8 @@
 
 use std::time::Duration;
 
-use super::git::{At, QUICK, git, hold};
+use super::git::{At, QUICK, git, git_for, hold};
+use super::setup::Setup;
 use crate::fs::error::FsError;
 
 /// A remote that does not answer by then is treated as unreachable.
@@ -18,6 +19,18 @@ pub struct Start {
     pub commit: String,
     /// Something the person should know about this start, in one sentence.
     pub note: Option<String>,
+    pub remote: Remote,
+}
+
+/// What became of asking the remote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Remote {
+    /// This is its newest commit.
+    Fetched,
+    /// It could not be asked, or does not have the branch.
+    Missed,
+    /// Nobody asked: not wanted, or there is none.
+    NotAsked,
 }
 
 struct Tracking {
@@ -133,6 +146,7 @@ pub async fn resolve(
     repo: At<'_>,
     base: Option<&str>,
     from_remote: bool,
+    setup: Option<&Setup>,
 ) -> Result<Start, FsError> {
     let known = match base {
         Some(base) => Some(base.to_string()),
@@ -147,7 +161,7 @@ pub async fn resolve(
         return Err(FsError::new("S210", format!("{name} is not a commit")));
     }
     if from_remote && let Some(tracking) = tracking(repo, &name).await? {
-        match fetched(repo, &name, &tracking).await? {
+        match fetched(repo, &name, &tracking, setup).await? {
             Fetched::Start(start) => return Ok(start),
             Fetched::Missed(why) => missed = Some(why),
         }
@@ -155,6 +169,10 @@ pub async fn resolve(
     // Not fetched, a branch only the remote has goes by its name there.
     for name in [name.clone(), format!("origin/{name}")] {
         if let Some(commit) = commit_of(repo, &name).await? {
+            let remote = match missed {
+                Some(_) => Remote::Missed,
+                None => Remote::NotAsked,
+            };
             let note =
                 missed.map(|why| format!("{why}, so this starts from {name} as it is here."));
             return Ok(Start {
@@ -162,6 +180,7 @@ pub async fn resolve(
                 name,
                 commit,
                 note,
+                remote,
             });
         }
     }
@@ -174,7 +193,12 @@ pub async fn resolve(
     })
 }
 
-async fn fetched(repo: At<'_>, name: &str, on: &Tracking) -> Result<Fetched, FsError> {
+async fn fetched(
+    repo: At<'_>,
+    name: &str,
+    on: &Tracking,
+    setup: Option<&Setup>,
+) -> Result<Fetched, FsError> {
     let Tracking { remote, branch } = on;
     let tracking_ref = format!("refs/remotes/{remote}/{branch}");
     let refspec = format!("+refs/heads/{branch}:{tracking_ref}");
@@ -183,8 +207,9 @@ async fn fetched(repo: At<'_>, name: &str, on: &Tracking) -> Result<Fetched, FsE
         // over the other's ref lock.
         let _one_at_a_time = hold(repo.dir).await;
         let args = ["fetch", "--quiet", "--no-tags", "--", remote, &refspec];
-        git(repo, &args, FETCH_LIMIT).await?
+        git_for(repo, &args, FETCH_LIMIT, setup).await?
     };
+    let reached = out.ok();
     // Gone on the remote: what is left of it here is old, the local branch counts.
     if !out.ok() && out.stderr.contains("couldn't find remote ref") {
         return Ok(Fetched::Missed(format!("{remote} has no branch {branch}")));
@@ -207,6 +232,11 @@ async fn fetched(repo: At<'_>, name: &str, on: &Tracking) -> Result<Fetched, FsE
         name: shown,
         commit,
         note,
+        remote: if reached {
+            Remote::Fetched
+        } else {
+            Remote::Missed
+        },
     }))
 }
 

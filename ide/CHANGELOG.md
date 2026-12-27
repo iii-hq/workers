@@ -4,6 +4,10 @@
 
 ### Added
 
+- **Whoever waits for a worktree can see how far it is.** `shell::worktree::create`
+  takes a `setup` id. `shell::worktree::setup::get` and `::on-changed` then tell
+  its steps, with the percent of the files git writes, and `::cancel` stops it
+  and takes back what it made.
 - **The worker makes git worktrees: `shell::worktree::create`.** The IDE page
   used to run the git commands itself, so nothing else could make the same
   worktree. The page now calls the function. A new branch without a start

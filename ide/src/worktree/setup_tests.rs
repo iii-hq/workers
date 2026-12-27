@@ -1,0 +1,212 @@
+use std::path::{Path, PathBuf};
+
+use super::super::create::{CreateRequest, CreateResponse, create};
+use super::*;
+use crate::config::ShellConfig;
+
+fn sh(cwd: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// A clone of a remote with one commit on `main`.
+fn cloned() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let top = dir.path().canonicalize().unwrap();
+    let remote = top.join("remote");
+    std::fs::create_dir(&remote).unwrap();
+    sh(&remote, &["init", "-q", "-b", "main"]);
+    std::fs::write(remote.join("base.txt"), "base").unwrap();
+    sh(&remote, &["add", "."]);
+    sh(&remote, &["commit", "-q", "-m", "base"]);
+    sh(&top, &["clone", "-q", "remote", "repo"]);
+    (dir, top.join("repo"))
+}
+
+async fn make(
+    all: &Arc<Setups>,
+    repo: &Path,
+    id: &str,
+    branch: &str,
+) -> Result<CreateResponse, FsError> {
+    let mut cfg = ShellConfig::default();
+    cfg.fs.allow_unjailed = true;
+    let req = CreateRequest {
+        path: repo.to_string_lossy().into_owned(),
+        branch: Some(branch.into()),
+        base: None,
+        from_remote: true,
+        setup: Some(id.into()),
+    };
+    let setup = all.begin(id)?;
+    create(req, Arc::new(cfg), Some(setup)).await
+}
+
+fn step(snapshot: &Snapshot, id: &str) -> Step {
+    let found = snapshot.steps.iter().find(|step| step.id == id);
+    found.unwrap().clone()
+}
+
+async fn until(all: &Setups, id: &str, is: impl Fn(&Snapshot) -> bool) {
+    for _ in 0..500 {
+        if all.get(id).is_some_and(|snapshot| is(&snapshot)) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("never got there: {:?}", all.get(id));
+}
+
+/// The checkout lasts until somebody stops it.
+#[cfg(unix)]
+fn endless_checkout(repo: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let hook = repo.join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\nsleep 600\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[tokio::test]
+async fn each_step_is_told_and_what_it_made() {
+    let (_dir, repo) = cloned();
+    let all = Setups::new(None);
+    let made = make(&all, &repo, "chat", "a").await.unwrap();
+    let told = all.get("chat").unwrap();
+    assert_eq!(told.phase, Phase::Done);
+    assert_eq!(told.path.as_deref(), Some(made.path.as_str()));
+    assert_eq!(told.branch.as_deref(), Some("a"));
+    assert_eq!(told.base.as_deref(), Some("origin/main"));
+    let fetch = step(&told, FETCH);
+    assert_eq!(fetch.status, Status::Done);
+    assert_eq!(fetch.detail.as_deref(), Some("origin/main"));
+    let checkout = step(&told, CHECKOUT);
+    assert_eq!((checkout.status, checkout.percent), (Status::Done, None));
+    for step in [fetch, checkout] {
+        assert!(step.started_at_ms <= step.ended_at_ms, "{step:?}");
+        assert!(step.ended_at_ms <= told.ended_at_ms, "{step:?}");
+    }
+    assert!(all.get("another").is_none());
+}
+
+#[tokio::test]
+async fn an_unreachable_remote_is_a_warning_without_its_address() {
+    let (_dir, repo) = cloned();
+    let gone = "https://user:hunter2@127.0.0.1:9/x.git";
+    sh(&repo, &["remote", "set-url", "origin", gone]);
+    let all = Setups::new(None);
+    make(&all, &repo, "chat", "a").await.unwrap();
+    let told = all.get("chat").unwrap();
+    assert_eq!(told.phase, Phase::Done);
+    assert_eq!(step(&told, FETCH).status, Status::Warning);
+    let text = serde_json::to_string(&told).unwrap();
+    assert!(
+        !text.contains("hunter2") && !text.contains("127.0.0.1"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn a_failure_says_why_and_which_step_it_was() {
+    let (_dir, repo) = cloned();
+    std::fs::create_dir(repo.with_file_name("repo.a")).unwrap();
+    let all = Setups::new(None);
+    let error = make(&all, &repo, "chat", "a").await.unwrap_err();
+    let told = all.get("chat").unwrap();
+    assert_eq!(told.phase, Phase::Failed);
+    assert_eq!(told.error.as_deref(), Some(error.message.as_str()));
+    assert_eq!(step(&told, CHECKOUT).status, Status::Pending);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelling_takes_back_what_the_call_made_and_nothing_else() {
+    let (_dir, repo) = cloned();
+    sh(&repo, &["branch", "before"]);
+    endless_checkout(&repo);
+    let all = Setups::new(None);
+    for (id, branch, stays) in [("new", "a", false), ("old", "before", true)] {
+        let made = {
+            let (all, repo) = (all.clone(), repo.clone());
+            tokio::spawn(async move { make(&all, &repo, id, branch).await })
+        };
+        until(&all, id, |s| step(s, CHECKOUT).status == Status::Running).await;
+        // Git has made the folder by the time its hook runs.
+        let folder = repo.with_file_name(format!("repo.{branch}"));
+        for _ in 0..500 {
+            if folder.join("base.txt").exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let answer = all.cancel(id).await;
+        assert!(answer.cancelled, "{answer:?}");
+        assert_eq!(answer.setup.unwrap().phase, Phase::Cancelled);
+        // It is all gone already when the cancel answers.
+        assert!(!folder.exists());
+        assert_eq!(sh(&repo, &["worktree", "list"]).lines().count(), 1);
+        assert_eq!(!sh(&repo, &["branch", "--list", branch]).is_empty(), stays);
+        assert_eq!(made.await.unwrap().unwrap_err().code, "S224");
+    }
+}
+
+#[tokio::test]
+async fn cancelling_what_has_ended_removes_nothing() {
+    let (_dir, repo) = cloned();
+    let all = Setups::new(None);
+    let made = make(&all, &repo, "chat", "a").await.unwrap();
+    let answer = all.cancel("chat").await;
+    assert!(!answer.cancelled);
+    assert_eq!(answer.setup.unwrap().phase, Phase::Done);
+    assert!(Path::new(&made.path).join("base.txt").exists());
+    let unknown = all.cancel("another").await;
+    assert_eq!((unknown.cancelled, unknown.setup), (false, None));
+}
+
+#[tokio::test]
+async fn one_id_is_one_worktree_at_a_time() {
+    let all = Setups::new(None);
+    let first = all.begin("chat").unwrap();
+    assert_eq!(all.begin("chat").err().unwrap().code, "S210");
+    assert!(all.begin("other").is_ok());
+    assert!(all.begin(" ").is_err() && all.begin(&"x".repeat(201)).is_err());
+    first.end(Err("no room"));
+    let ended = all.get("chat").unwrap();
+    // The next try is newer than all that was said about the first.
+    let _second = all.begin("chat").unwrap();
+    let again = all.get("chat").unwrap();
+    assert!(again.revision > ended.revision);
+    assert_eq!((again.phase, again.error), (Phase::Running, None));
+}
+
+#[tokio::test]
+async fn a_call_that_was_dropped_does_not_run_forever() {
+    let all = Setups::new(None);
+    drop(all.begin("chat").unwrap());
+    assert_eq!(all.get("chat").unwrap().phase, Phase::Failed);
+    assert!(!all.cancel("chat").await.cancelled);
+}
+
+#[tokio::test]
+async fn only_the_last_ones_are_kept_and_none_that_runs_goes() {
+    let all = Setups::new(None);
+    let running = all.begin("running").unwrap();
+    for n in 0..KEPT + 5 {
+        all.begin(&format!("{n}")).unwrap().end(Ok(()));
+    }
+    assert!(all.get("4").is_none() && all.get("5").is_some());
+    assert_eq!(all.get("running").unwrap().phase, Phase::Running);
+    running.end(Ok(()));
+    assert_eq!(all.lock().len(), KEPT);
+}

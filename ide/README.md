@@ -210,6 +210,7 @@ The example runs on the host. The same payload retargets at a microVM with `targ
 | `shell::scm::commit-message-config` | *(console only)* The live `commit_messages` settings: `{}` → `{ model: string \| null, thinking, instructions }`. See [Commit messages](#commit-messages-shellscm). |
 | `shell::scm::commit-message` | *(console only)* Write a git commit message for a diff with an LLM through `router::complete`: `{ changes, recent_subjects?, fallback_model? }` → `{ message, model }`. See [Commit messages](#commit-messages-shellscm). |
 | `shell::worktree::create` | *(console only)* Make a git worktree of a repository, from the newest commit of the remote: see [Worktrees](#worktrees-shellworktree). |
+| `shell::worktree::setup::get`, `::cancel` | *(console only)* How far a `shell::worktree::create` with a `setup` id is, and stopping it: see [Worktrees](#worktrees-shellworktree). |
 
 Every `shell::fs::*` call accepts the same optional `target` as `exec`, so host and sandbox share one wire shape.
 
@@ -376,8 +377,17 @@ Errors carry `{ code, message }`:
 | `branch` | An existing branch is checked out; a new name becomes a new branch. Left out: a new `chat-<id>`. |
 | `base` | Where a new branch starts: a branch, tag or commit. Left out: the default branch. Refused for a branch that exists. |
 | `from_remote` | Default `true`: fetch the base branch and start from the remote's newest commit. Without that branch on a remote, the local one counts. `false` starts from what is here. |
+| `setup` | An id of the caller's choice, new for every worktree, to follow the call by: see below. |
 
 It answers `{ path, folder, branch, created, base?, commit?, note? }`. `folder` is the subfolder `path` named, inside the worktree. `created: false` means the branch already had this worktree. `note` is one sentence for the person: why it does not start from the remote's newest commit (the fetch failed, the remote has no such branch, no default branch is known here), that local commits were left out, or the `post-checkout` hook failed. A refused or failed call leaves no folder and no branch behind. The folder must be inside `fs.host_roots` when those are set. Git and the repository's hooks run with the environment `shell::exec` gives a command (`env.inherit`, `env.allow`).
+
+**Following it.** A fetch and a checkout can take minutes. With a `setup` id, a page shows how far the call is and can stop it. `shell::worktree::setup::get { id }` answers `{ setup }`, also after a reload; `shell::worktree::setup::on-changed` is called with the same object while it moves on, at most every ~100 ms (filter on `input.id`):
+
+`{ id, revision, phase, started_at_ms, ended_at_ms?, branch?, base?, path?, steps, error? }`
+
+`phase` is `running`, `done`, `failed` or `cancelled`, and `revision` goes up with every change. Each step is `{ id, label, status, started_at_ms?, ended_at_ms?, percent?, detail? }`: `fetch` and `checkout` today. Show whatever steps there are by their `label`. `status` is `pending`, `running`, `done`, `skipped`, `warning` (done, but not as asked for, such as an unreachable remote) or `failed`. `percent` is git's own, of the files it writes.
+
+`shell::worktree::setup::cancel { id }` stops it and answers `{ cancelled, setup }` once everything the call made is gone; the call itself fails with `S224`. A branch that existed before stays. One that had ended already stays as it is, with `cancelled: false`. An id that is still running is refused for a second worktree. Setups are kept in memory, the last 50 after their end.
 
 ## Two surfaces, one contract
 
@@ -737,6 +747,7 @@ Returned error bodies carry a stable `code` field. Denylist rejections come back
 | `S220` | Path (or a per-call `cwd`) is inside an allowed root but outside the session's `fs_scope.root` and grants (`workspace` boundary). |
 | `S222` | A scoped host exec under `fs.exec_confinement: landlock` could not be confined (no Landlock: kernel, seccomp, non-Linux); it did not run. Set `fs.exec_confinement: off` to run unconfined. |
 | `S223` | `shell::worktree::create` cannot make a worktree of this folder: no git repository, no commit yet, a submodule, or a git that is missing or older than 2.36. |
+| `S224` | A `shell::worktree::create` was stopped with `shell::worktree::setup::cancel`; nothing it made is left. |
 | `S300` | Sandbox VM boot failed (needs a virtualization host: Apple Silicon or `/dev/kvm`). |
 
 Sandbox-forwarded `fs::*`/`exec` errors can also surface engine codes verbatim instead of collapsing to `S216`: `S001`–`S004` (sandbox lifecycle), `S100`–`S102` (image/VM/resource), `S300`, `S400`, and the sandbox router's `S301` (adapter not connected; retryable), `S302` (adapter on another contract major), `S303` (no adapter bound) and `S304` (adapter lacks the operation). Branch on the specific code where relevant; only an unrecognized engine code falls back to `S216`.
