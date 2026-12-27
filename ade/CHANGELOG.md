@@ -4,6 +4,9 @@
 
 ### Changed
 
+- **The chat list starts with one row:** Search, the view options and New chat. The first chat
+  stands right below it, where three rows and a heading were. "New project" (or "Add folder") and
+  "Import chats" are the last rows of the view options.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
