@@ -1217,6 +1217,19 @@ impl Routes {
         }
         cache.targets.get(harness).cloned()
     }
+
+    /// The names of those that hold a conversation to a policy that asks, when
+    /// the map was read from the snapshot `now`.
+    pub fn holding(&self, now: &Arc<FunctionsSnapshot>) -> Vec<String> {
+        let cache = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        if !std::ptr::eq(cache.from.as_ptr(), Arc::as_ptr(now)) {
+            return Vec::new();
+        }
+        let holding = cache.targets.values().filter(|target| target.limits);
+        let mut names: Vec<_> = holding.map(|target| target.name.clone()).collect();
+        names.sort();
+        names
+    }
 }
 
 /// Whether `namespace` registers its `<namespace>::harness::turn`. Owning

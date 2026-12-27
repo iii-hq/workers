@@ -114,6 +114,10 @@
               "integer",
               "null"
             ]
+          },
+          "unheld": {
+            "description": "Whoever sends this knows that the conversation's harness may not hold it to a policy that asks, and has the message go there all the same. Without it, a harness that does not declare `limits` gets no message under such a policy (`limits_not_held`). To say only where the person was told so. iii holds every policy, whatever this says.",
+            "type": "boolean"
           }
         },
         "type": "object"

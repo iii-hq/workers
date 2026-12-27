@@ -104,6 +104,21 @@ pub struct TurnOpts {
     /// message may not be a command of its agent's (`!ls`, `/login`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub person: bool,
+    /// The harness's own worker tells of work its agent already does
+    /// ([`from_own_worker`]): to refuse it would only hide it.
+    #[serde(skip)]
+    pub already_runs: bool,
+}
+
+/// The limits a conversation has with a message that brings `sent`, or none.
+fn in_force<'a>(
+    kept: Option<&'a FunctionPolicy>,
+    sent: Option<&'a FunctionPolicy>,
+) -> Option<&'a FunctionPolicy> {
+    match (kept, sent) {
+        (Some(kept), Some(sent)) if !sent.replaces(kept) => Some(kept),
+        (kept, sent) => sent.or(kept),
+    }
 }
 
 impl TurnOpts {
@@ -119,11 +134,7 @@ impl TurnOpts {
         if self.instructions.is_none() {
             self.instructions = last.instructions.clone();
         }
-        if let Some(kept) = &last.limits
-            && !self.limits.as_ref().is_some_and(|sent| sent.replaces(kept))
-        {
-            self.limits = Some(kept.clone());
-        }
+        self.limits = in_force(last.limits.as_ref(), self.limits.as_ref()).cloned();
     }
 
     /// As the worker gets them.
@@ -275,6 +286,7 @@ impl ExtTurnRecord {
             instructions: self.instructions.clone(),
             limits: self.limits.clone(),
             person: false,
+            already_runs: false,
         }
     }
 
@@ -402,6 +414,101 @@ fn accounts_unavailable(detail: String, family: &str) -> TurnEnd {
     };
     let message = crate::accounts::accounts_unavailable_message_in(family);
     TurnEnd::refused(message, failure, Some(detail))
+}
+
+/// The end of a turn that the worker did not take: its harness is away, or
+/// answered with an error.
+fn not_started(target: &ForeignTarget, error: String) -> TurnEnd {
+    TurnEnd {
+        status: TurnStatus::Failed,
+        reason: Some(format!("{} did not start the turn: {error}", target.name)),
+        result_error: None,
+        error_notice: Some("harness_start_failed".into()),
+        context: None,
+        harness_ended: true,
+        failure: None,
+        phase: None,
+        detail: None,
+        // Even a timeout: the message sent twice beats a retry that types
+        // "continue" into a session that never got it.
+        undelivered: true,
+    }
+}
+
+/// The code of a message under a policy that asks, for a harness that holds
+/// nobody to one.
+const LIMITS_NOT_HELD: &str = "limits_not_held";
+
+/// Whether `target`, as it was described, may get a message under `limits`: it
+/// holds the conversation to them, or their sender knows that it does not.
+fn may_run(target: &ForeignTarget, limits: Option<&FunctionPolicy>) -> bool {
+    target.limits || limits.is_none_or(|limits| limits.unheld)
+}
+
+/// Why `target` got no message, for the person who wrote it.
+async fn not_held(deps: &Deps, target: &ForeignTarget) -> String {
+    let mut can = vec!["iii".to_string()];
+    can.extend(deps.routes.holding(&deps.functions().await));
+    let last = can.pop().unwrap_or_default();
+    let can = match can.is_empty() {
+        true => last,
+        false => format!("{} and {last}", can.join(", ")),
+    };
+    format!(
+        "{} can't hold this conversation to its limits: it would do what has to wait for your yes. \
+         So it didn't get the message. {can} can.",
+        target.name
+    )
+}
+
+/// Refuses what would start a turn, or join one, that nothing holds to
+/// `limits`.
+async fn refuse_unheld(
+    deps: &Deps,
+    target: &ForeignTarget,
+    limits: Option<&FunctionPolicy>,
+) -> Result<(), HarnessError> {
+    if may_run(target, limits) {
+        return Ok(());
+    }
+    Err(HarnessError::rejected(
+        LIMITS_NOT_HELD,
+        not_held(deps, target).await,
+        json!({
+            "harness": target.harness,
+            "to_send_all_the_same": "options.functions.unheld: true, where the person was told that nothing holds it",
+        }),
+    ))
+}
+
+/// The end of a turn that nobody is there to refuse: of a message that waited,
+/// or a notification. By what the harness declares now, for its worker may have
+/// been replaced since the turn before.
+async fn unheld_end(
+    deps: &Deps,
+    target: &ForeignTarget,
+    limits: Option<&FunctionPolicy>,
+) -> Option<TurnEnd> {
+    if may_run(target, limits) {
+        return None;
+    }
+    let now = super::harnesses::resolve_route(deps, Some(&target.harness), None).await;
+    match now {
+        Ok((super::harnesses::Route::Foreign(now), _)) if now.limits => None,
+        Ok(_) => {
+            let failure = TurnFailure {
+                code: LIMITS_NOT_HELD.into(),
+                retryable: true,
+                details: None,
+            };
+            Some(TurnEnd::refused(
+                not_held(deps, target).await,
+                failure,
+                None,
+            ))
+        }
+        Err(error) => Some(not_started(target, error.to_string())),
+    }
 }
 
 /// Per-process state of foreign turns.
@@ -597,7 +704,17 @@ pub async fn send(
         instructions: instructions(&target, options.system_prompt.as_deref())?,
         limits: options.functions.filter(FunctionPolicy::asks),
         person,
+        already_runs: from_own_worker(&target),
     };
+    // Before a session is made, or anything is written in one.
+    let mut last = match req.session_id.as_deref() {
+        Some(id) => get_record(deps, id).await?,
+        None => None,
+    };
+    if !opts.already_runs {
+        let kept = last.as_ref().and_then(|last| last.limits.as_ref());
+        refuse_unheld(deps, &target, in_force(kept, opts.limits.as_ref())).await?;
+    }
     // Stored with the session it creates, so a follow-up without options
     // runs in the same folder. `session::ensure` keeps an existing session's.
     // A scope the client sent keeps its keys: it only gains a missing root.
@@ -693,12 +810,15 @@ pub async fn send(
     )
     .await;
     let keyed_entry = req.idempotency_key.as_deref().map(ids::idem_user_entry_id);
-    let mut last = get_record(deps, &session_id).await?;
     // Only a turn that ran before this send takes it in: one `wait_behind`
     // starts now carries a refused message of its own first.
     let was_running = last
         .as_ref()
         .is_some_and(|r| r.status == TurnStatus::Running);
+    // A refused message goes again first, under what this one brings.
+    if let Some(record) = last.as_mut().filter(|record| holds_queue(record)) {
+        keep_now(deps, record, &mut opts).await?;
+    }
     let behind = wait_behind(deps, &target, &session_id, &mut last).await?;
     // The conversation gets its first limits with this message: the turn that
     // runs began without them, so the message waits for one that has them.
@@ -830,14 +950,8 @@ async fn keep_now(
     if let Some(instructions) = opts.instructions.take() {
         next.instructions = Some(instructions);
     }
-    if let Some(limits) = opts.limits.take()
-        && next
-            .limits
-            .as_ref()
-            .is_none_or(|kept| limits.replaces(kept))
-    {
-        next.limits = Some(limits);
-    }
+    let limits = opts.limits.take();
+    next.limits = in_force(record.limits.as_ref(), limits.as_ref()).cloned();
     if next == *record {
         return Ok(());
     }
@@ -1288,6 +1402,9 @@ async fn launch(
         limits: opts.limits.clone(),
         person: opts.person,
     };
+    if refused.is_none() && !opts.already_runs {
+        refused = unheld_end(deps, target, opts.limits.as_ref()).await;
+    }
     if let Some(send) = previous.as_ref().and_then(ExtTurnRecord::taken) {
         let timeout = deps.cfg().await.session_timeout_ms;
         crate::state::note_sends(&deps.iii, &[send], timeout).await;
@@ -1361,23 +1478,7 @@ async fn launch(
     let failed = call_turn(deps, &function_id, payload)
         .await
         .err()
-        .map(|error| {
-            let reason = format!("{} did not start the turn: {error}", target.name);
-            TurnEnd {
-                status: TurnStatus::Failed,
-                reason: Some(reason),
-                result_error: None,
-                error_notice: Some("harness_start_failed".into()),
-                context: None,
-                harness_ended: true,
-                failure: None,
-                phase: None,
-                detail: None,
-                // Even a timeout: the message sent twice beats a retry that
-                // types "continue" into a session that never got it.
-                undelivered: true,
-            }
-        });
+        .map(|error| not_started(target, error));
     if said && failed.is_none() {
         crate::said::told(deps, session_id).await;
     }
@@ -2578,6 +2679,7 @@ pub async fn retry(deps: &Deps, session_id: &str) -> Result<Option<String>, Harn
         Some(record) if record.status == TurnStatus::Failed => record,
         _ => return Err(crate::accounts::nothing_to_retry(session_id)),
     };
+    refuse_unheld(deps, &target, failed.limits.as_ref()).await?;
     // A turn refused before its worker ran never handed over the person's
     // message: the retry hands it over now. Gone from the transcript, the
     // worker continues as for any other failure.

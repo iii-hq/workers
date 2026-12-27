@@ -88,6 +88,13 @@ pub struct FunctionPolicy {
     /// it for good.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rev: Option<u64>,
+    /// Whoever sends this knows that the conversation's harness may not hold it
+    /// to a policy that asks, and has the message go there all the same.
+    /// Without it, a harness that does not declare `limits` gets no message
+    /// under such a policy (`limits_not_held`). To say only where the person
+    /// was told so. iii holds every policy, whatever this says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unheld: bool,
     #[serde(default)]
     pub expose: ExposeMode,
 }

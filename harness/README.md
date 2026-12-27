@@ -1736,10 +1736,14 @@ message sent into one that a person wrote: any other (a notification, another ag
 not be taken for a command of the agent's (`!ls`, `/login`) or for the answer to a card. One
 that declares `limits` lets its
 agent skip none of its own permission questions in such a conversation and puts every shell
-command to `harness::limits::check` before it runs; one that does not declare it runs the
-conversation all the same, and only the agent's own rules hold it. An iii conversation with
-limits starts a sub-agent only in a harness that declares it (`limits_not_held`), and
-`harness::switch` refuses to move one (`not_switchable`).
+command to `harness::limits::check` before it runs. One that does not declare it gets no
+message under a policy that asks: `limits_not_held`, whose message says which harnesses do.
+That is by what its worker declares when the message would reach it, so an older worker put
+back is seen too; a message that waited then fails its turn with that code, and goes first
+once it may. A client whose person was told that nothing but the agent's own rules holds the
+conversation there says so in the policy, `unheld: true`, and it is kept as the rest is. A
+sub-agent never has that word: an iii conversation with limits starts one only in a harness
+that declares it. `harness::switch` refuses to move such a conversation (`not_switchable`).
 
 | Function (internal; never an agent's) | Request | Response |
 |---|---|---|
