@@ -292,7 +292,7 @@ impl Teller {
 }
 
 /// The event for a change that this worker heard of.
-async fn event(cfg: &Config, change: &Change) -> ItemsChanged {
+pub(super) async fn event(cfg: &Config, change: &Change) -> ItemsChanged {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let own = Host {
         told: None,

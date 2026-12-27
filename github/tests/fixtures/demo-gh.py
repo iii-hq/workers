@@ -521,7 +521,7 @@ class Graph:
             end = start + dt.timedelta(seconds=c['seconds'])
             done = end <= self.now
             out.append({'__typename': 'CheckRun', 'databaseId': c['run'] * 10 + n, 'name': c['name'],
-                        'status': 'COMPLETED' if done else 'IN_PROGRESS', 'conclusion': c['conclusion'] if done else None,
+                        'status': 'COMPLETED' if done else c.get('status', 'IN_PROGRESS'), 'conclusion': c['conclusion'] if done else None,
                         'startedAt': c['startedAt'], 'completedAt': iso(end) if done else None,
                         'detailsUrl': f"https://github.com/acme/{i['repo']}/actions/runs/{c['run']}/job/{c['run'] * 10 + n}",
                         'checkSuite': {'workflowRun': {'databaseId': c['run'], 'event': 'pull_request', 'workflow': {'name': 'CI'}}}})

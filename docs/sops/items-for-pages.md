@@ -6,6 +6,10 @@ Jira. A worker that reads such a service offers these functions under
 by name with `engine::functions::list`, and a new service needs no new page.
 `github` is the first.
 
+The shapes are also in [`schema.json`](items-for-pages/schema.json), and
+[`vectors.json`](items-for-pages/vectors.json) has small cases that every worker
+runs in its own language: see [Test it](#test-it).
+
 | Function | What it does |
 |---|---|
 | `<worker>::items::sources` | Which accounts there are, and what a list of one can be asked for |
@@ -275,6 +279,26 @@ item and every write may use it, lists and refreshes stop there and answer
 `late`.
 
 ## Test it
+
+Read the two files beside this page in the worker's own tests, and run them on
+its real answers over a stand-in for the service. They are plain JSON, and
+nothing in them is about one service or one language.
+
+| In `vectors.json` | What the test does |
+|---|---|
+| `rules` | What an answer has to hold to: `schema`, by any JSON Schema library (draft-07, one definition for each answer), and the others, which a schema can't say |
+| `wrong` | Takes a real answer of the function in `in` and changes it at `at` (a JSON Pointer): `put` a value, `copy` one from there, or `take` it out. Exactly the rule in `breaks` has to refuse it, so a test that lost a rule fails |
+| `right` | The same with what another service does: it has to pass |
+| `ids` | Builds the id from the rest |
+| `places` | Asks for `place` and another one, and sees which host was asked |
+| `rows` | Brings `thing` about at the stand-in and looks at its row |
+| `failures` | Reads a list, brings `given` about, and asks again |
+| `observers` | Asks its own filter whether an observer with `args` hears of `event` |
+
+Leave out a case only for what the service doesn't have, and say so beside it.
+`github/src/items/vectors.rs` and `format_tests.rs` are one way to do it.
+
+And by the worker's own tests:
 
 - Count the requests of a page that is open for an hour while nothing happens,
   against a stand-in for the service.
