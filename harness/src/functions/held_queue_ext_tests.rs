@@ -381,3 +381,149 @@ async fn a_stop_leaves_what_the_agents_own_worker_queued() {
     assert_eq!(in_chat["entry_id"], "e_wake");
     assert!(in_chat["origin"].is_null(), "{in_chat}");
 }
+
+// Prevents: a Resume that waited for the harness starting a message after a Stop that
+// came later and is over by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_after_resume_wins_while_resume_waits() {
+    let stack = restarted().await;
+    let guard = stack.deps.locks.guard("s1").await;
+    let session_id = "s1".into();
+    let stop = async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        stack
+            .deps
+            .cancels
+            .note_stop("s1", stack.deps.cancels.tick(None));
+        drop(guard);
+    };
+
+    let (answer, ()) = tokio::join!(
+        resume(&stack.deps, ResumeQueuedRequest { session_id }),
+        stop
+    );
+
+    assert_eq!(answer.unwrap().resumed, 0);
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    assert_eq!(held(&stack).await, 2);
+}
+
+// Prevents: the same when the Stop comes after the release, also for a notice, which has
+// no stamp of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_released_starts_after_a_later_stop() {
+    let stack = restarted().await;
+    let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1000).await;
+    let first = rows.unwrap().remove(0);
+    let mut notice = first.clone();
+    notice.written_at = None;
+    assert!(
+        crate::state::swap_queued(&stack.deps.iii, &first, Some(&notice), 1000)
+            .await
+            .unwrap()
+    );
+    let at = stack.deps.cancels.tick(None);
+    let released = crate::held_queue::release(&stack.deps, "s1", at).await;
+    let released = released.unwrap();
+    assert_eq!(released.len(), 2);
+    stack
+        .deps
+        .cancels
+        .note_stop("s1", stack.deps.cancels.tick(None));
+
+    let last = stack.record("s1").await;
+    start_queued(&stack.deps, &last, released, Some(at))
+        .await
+        .unwrap();
+
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+    assert_eq!(held(&stack).await, 2);
+}
+
+// Prevents: a message in the chat that no turn answers and Resume cannot find, because
+// its turn could not be recorded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_whose_turn_cannot_be_recorded_can_be_pressed_again() {
+    let stack = restarted().await;
+    let press = || {
+        let session_id = "s1".into();
+        resume(&stack.deps, ResumeQueuedRequest { session_id })
+    };
+    stack.data.lock().unwrap().fail_record_swap = true;
+    assert!(press().await.is_err());
+    stack.data.lock().unwrap().fail_record_swap = false;
+    assert_eq!(held(&stack).await, 2);
+
+    assert_eq!(press().await.unwrap().resumed, 2);
+
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
+    end(&stack).await;
+    assert_eq!(given(&stack)[2..], ["e_idem_k2"]);
+    assert_eq!(stack.appended("s1").len(), 3);
+}
+
+// Prevents: a message that went out twice because its row outlived its turn's start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_whose_turn_was_there_does_not_start_again() {
+    let stack = restarted().await;
+    let rows = crate::state::list_queued(&stack.deps.iii, "s1", 1000).await;
+    let first = rows.unwrap().remove(0);
+    let request = || ResumeQueuedRequest {
+        session_id: "s1".into(),
+    };
+    resume(&stack.deps, request()).await.unwrap();
+    // As if it could not be deleted then.
+    let first = QueuedMessage {
+        held: false,
+        ..first
+    };
+    crate::state::enqueue_message(&stack.deps.iii, &first, 1000)
+        .await
+        .unwrap();
+
+    end(&stack).await;
+
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1", "e_idem_k2"]);
+    end(&stack).await;
+    assert_eq!(given(&stack).len(), 3);
+    assert!(queued_entries(&stack).await.is_empty());
+}
+
+// Prevents: a Stop that says the queue is held when a notice in it is not, and the end of
+// the stopped turn starting that notice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_that_could_not_hold_everything_says_so_and_starts_nothing() {
+    for back_by_the_end in [true, false] {
+        let stack = Stack::new().await.with_fake_worker().await;
+        foreign_session(&stack);
+        write(&stack, "running", "k0").await;
+        assert!(notice(&stack, "e_condfail_sub_1").await.queued);
+        stack.data.lock().unwrap().fail_queue_set = true;
+        let req = StopAndHoldRequest {
+            session_id: "s1".into(),
+            on_their_way: Vec::new(),
+        };
+
+        let stopped = stop_and_hold::handle(&stack.deps, req).await.unwrap();
+
+        assert_eq!((stopped.stopping, stopped.held), (true, false));
+        stack.data.lock().unwrap().fail_queue_set = !back_by_the_end;
+        end(&stack).await;
+        assert_eq!(given(&stack), ["e_idem_k0"], "{back_by_the_end}");
+        assert_eq!(held(&stack).await, usize::from(back_by_the_end));
+    }
+}
+
+// Prevents: a chat that was made read-only going on by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_only_chat_is_not_resumed() {
+    let stack = restarted().await;
+    stack.data.lock().unwrap().metadata = json!({ "read_only": true });
+    let session_id = "s1".into();
+
+    let refused = resume(&stack.deps, ResumeQueuedRequest { session_id }).await;
+
+    assert!(refused.unwrap_err().to_string().contains("read-only"));
+    assert_eq!(held(&stack).await, 2);
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+}

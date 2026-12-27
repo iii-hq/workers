@@ -14,6 +14,7 @@ use super::stop::{StopRequest, handle_at as stop};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::message::AgentMessage;
+use crate::types::turn::TurnStatus;
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct StopAndHoldRequest {
@@ -29,13 +30,15 @@ pub struct StopAndHoldResponse {
     /// False when no turn was running any more: the queue is held all the
     /// same.
     pub stopping: bool,
-    /// False when the queue could not be held. The turn is stopped all the
-    /// same, so what waited then stands in the transcript, unanswered: say so.
+    /// False when not all of the queue could be held. The turn is stopped all the
+    /// same. What was held still waits, and the rest may stand in the transcript,
+    /// unanswered: read both, and say so.
     pub held: bool,
 }
 
 /// Safe to repeat. Holds only what was sent with `options.hold_on_restart`,
-/// the client's word that it shows held messages.
+/// the client's word that it shows held messages. When the turn cannot be stopped it
+/// goes on, and what was held stays held until the person resumes it.
 pub async fn handle(
     deps: &Deps,
     req: StopAndHoldRequest,
@@ -53,14 +56,21 @@ pub async fn handle(
         tracing::warn!(session_id = %req.session_id, %error, "could not hold the queue of a stopped session");
     }
     let request = StopRequest {
-        session_id: req.session_id,
+        session_id: req.session_id.clone(),
         turn_id: None,
         quiet_deadlines: true,
     };
     let stopped = Box::pin(stop(deps, request, asked_at)).await?;
+    // In a chat another harness runs, the stop itself holds the rest.
+    let rest_held = match super::ext_turn::get_record(deps, &req.session_id).await {
+        Ok(record) => record.is_none_or(|record| {
+            record.status != TurnStatus::Running || record.unheld_since.is_none()
+        }),
+        Err(_) => false,
+    };
     Ok(StopAndHoldResponse {
         stopping: stopped.stopping,
-        held: held.is_ok(),
+        held: held.is_ok() && rest_held,
     })
 }
 
