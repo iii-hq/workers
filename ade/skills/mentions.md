@@ -64,6 +64,8 @@ fixtures). The kanban (`@kanban`), session-manager (`@session`) and ADE
   query word starting a title word, then substring, then body text. Break ties
   by most recently updated. Skip deleted or archived records.
 - `limit` defaults to 8, at most 50; the global `@text` menu asks for 4.
+- Once the text goes past a space (`@fix login`), the global menu shows only
+  items whose `label` contains all of it, so prose never offers a match.
 - Answer fast: the console gives each provider 2.5 s and moves on without it.
 - `context.session_id` is the chat the search was asked from; leave that
   record out when it makes no sense to mention (session-manager drops the
