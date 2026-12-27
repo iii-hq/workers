@@ -582,6 +582,11 @@ impl Egress {
         }
         for (name, route) in &settings.egress.routes {
             if !runtimes.contains_key(name) {
+                if let Some(other) = route.others.keys().next() {
+                    let reason = format!("`{other}` is not a setting of an egress route");
+                    self.publish(name, route, None, false, Some(reason), Hint::default());
+                    continue;
+                }
                 // A route whose ports are not all the worker's never opens; a later pass binds
                 // them again.
                 if let Some(reason) = self.listeners.failure(name) {

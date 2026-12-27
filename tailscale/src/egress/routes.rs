@@ -5,7 +5,7 @@
 //! worker writes its own settings entry through `configuration`, and picks the change up as it
 //! picks up any other. A route's auth key is named by reference, never passed.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -86,6 +86,10 @@ pub struct SetInput {
     /// the route's own.
     #[serde(default)]
     pub auth_key: Option<String>,
+    /// Whatever else a call names. The engine adds fields of its own, which start with `_`.
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub others: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -198,6 +202,12 @@ async fn store(
 }
 
 pub async fn set(egress: &Egress, input: SetInput) -> Result<RouteSummary, String> {
+    // Whoever asks for a locked route here must not get an open one without a word.
+    if let Some(other) = input.others.keys().find(|name| !name.starts_with('_')) {
+        return Err(format!(
+            "invalid_request: `{other}` is not a field of this function (`locked` and `ports` are set in the worker's settings); nothing was changed"
+        ));
+    }
     let name = input.route.trim().to_string();
     if !valid_route_name(&name) {
         return Err(format!(

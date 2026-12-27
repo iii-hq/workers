@@ -87,6 +87,11 @@ pub struct RouteConfig {
     /// Addresses `egress::verify` must see. Empty: the check page must see one of the exit
     /// node's public endpoints, as the route's own node reports them.
     pub expect_addresses: Vec<String>,
+    /// Whatever else the settings name here. It keeps the route down: a misspelled `locked` or
+    /// `ports` would leave it open without a word.
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub others: BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for RouteConfig {
@@ -105,6 +110,7 @@ impl Default for RouteConfig {
             locked: false,
             ports: Vec::new(),
             expect_addresses: Vec::new(),
+            others: BTreeMap::new(),
         }
     }
 }

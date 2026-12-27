@@ -91,6 +91,19 @@ fn the_environment_requires_a_guard_and_holds_it() {
         let held = guard::on_reload(&locked, &locked, next);
         assert_eq!(held.egress, locked.egress);
     }
+    // Ports where there were none only narrow a locked route, as when `port` is put right. They
+    // cannot be taken off again.
+    let any_port = with(&[(
+        "home",
+        RouteConfig {
+            ports: vec![],
+            ..route(true, 1055, "home")
+        },
+    )]);
+    let held = guard::on_reload(&any_port, &any_port, locked.clone());
+    assert_eq!(held.egress, locked.egress);
+    let held = guard::on_reload(&locked, &locked, any_port);
+    assert_eq!(held.egress, locked.egress);
     // A route that is not locked can change in any way, and be locked.
     let open = with(&[("home", route(false, 1055, "home"))]);
     let held = guard::on_reload(&open, &open, locked.clone());

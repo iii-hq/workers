@@ -161,7 +161,8 @@ pub fn on_reload(
 }
 
 /// Whether every route that is locked in `current` is there in `next` as well, on the port its
-/// callers know, locked to the same ports, and checked as often and against the same page.
+/// callers know, locked to the same ports, and checked as often and against the same page. A route
+/// that had no `ports` may get some, which only narrows it.
 fn keeps_locks(current: &EgressConfig, next: &EgressConfig) -> bool {
     let mut locked = current.routes.iter().filter(|(_, route)| route.locked);
     locked.all(|(name, before)| {
@@ -169,7 +170,7 @@ fn keeps_locks(current: &EgressConfig, next: &EgressConfig) -> bool {
             && next.check_seconds == current.check_seconds
             && next.routes.get(name).is_some_and(|after| {
                 after.locked
-                    && after.ports == before.ports
+                    && (after.ports == before.ports || before.ports.is_empty())
                     && after.socks5_port == before.socks5_port
             })
     })

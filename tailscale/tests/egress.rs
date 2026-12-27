@@ -516,6 +516,28 @@ async fn first_pass(rig: &Rig) -> RouteState {
     .await
 }
 
+#[tokio::test]
+async fn a_setting_a_route_does_not_have_keeps_that_route_down_and_is_named() {
+    let rig = rig(OnDown::FailClosed, &["home"]).await;
+    bring_up(&rig, &[("home", true, true)]).await;
+    let right = rig.config.load_full();
+    let port = right.egress.routes["home"].socks5_port;
+
+    let mut stored = right.to_json();
+    stored["egress"]["routes"]["home"]["loked"] = json!(true);
+    let wrong = WorkerConfig::from_json(&stored).expect("the rest of the settings holds");
+    rig.config.store(Arc::new(wrong));
+    rig.egress.tick().await;
+    let state = status(&rig);
+    assert!(!state.up && !state.daemon, "{state:?}");
+    let reason = state.reason.unwrap();
+    assert!(reason.contains("`loked`"), "{reason}");
+    assert!(!gate_forwards(port).await);
+
+    rig.config.store(right);
+    tick_until(&rig, 50, |state| state.up).await;
+}
+
 /// Signs the route in, with its daemon reporting `peers`; up once this returns when one of them is
 /// an exit node online and in use.
 async fn bring_up(rig: &Rig, peers: &[(&str, bool, bool)]) {
