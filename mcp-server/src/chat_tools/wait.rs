@@ -58,6 +58,11 @@ pub async fn wait<B: Bus + Observe>(env: &Env<'_, B>, args: WaitArgs) -> Result<
                 }
             }
         }
+        if let Some(why) = watch.refused() {
+            now["note"] = json!(format!(
+                "this may be late, since watching was refused: {why}"
+            ));
+        }
     }
     if now["state"] == "done" && now["reply"].is_null() {
         // Only iii's own loop reports a result; the others write a message.

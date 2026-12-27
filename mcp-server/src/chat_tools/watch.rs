@@ -73,7 +73,8 @@ impl Waits {
                         function_id: function_id.to_string(),
                         filters: Some(json!({ field: { "$eq": value } })),
                         args: None,
-                        capture: Some(vec!["caller".into()]),
+                        // That it happened is enough: nothing of the call.
+                        capture: Some(Vec::new()),
                         namespace: None,
                         max_observations: None,
                         expires_in_ms: Some(ms + GRACE_MS),
@@ -93,13 +94,18 @@ impl Waits {
         // Each observer wakes the wait once it is in place, so the wait looks
         // again: nothing falls between its last look and the observer. One
         // that stays pending or is refused holds nothing up.
+        let refused = Arc::new(Mutex::new(None));
         let mut starting = JoinSet::new();
         for observer in &observers {
             let (observer, wake) = (observer.clone(), wake.clone());
+            let refused = refused.clone();
             starting.spawn(async move {
                 match observer.ready().await {
                     Ok(()) => wake.notify_one(),
-                    Err(e) => tracing::warn!(code = %e.code, "mcp-server: a wait for a chat runs without one of its observers: {}", e.message),
+                    Err(e) => {
+                        tracing::warn!(code = %e.code, "mcp-server: a wait for a chat runs without one of its observers: {}", e.message);
+                        *refused.lock().unwrap() = Some(e.to_string());
+                    }
                 }
             });
         }
@@ -107,6 +113,7 @@ impl Waits {
             waits: self.clone(),
             observers,
             wake,
+            refused,
             _starting: starting,
         })
     }
@@ -124,7 +131,16 @@ pub struct Watch {
     waits: Waits,
     observers: Vec<Arc<dyn ObserverLike>>,
     pub wake: Arc<Notify>,
+    /// Why one of the observers is not there.
+    refused: Arc<Mutex<Option<String>>>,
     _starting: JoinSet<()>,
+}
+
+impl Watch {
+    /// Why the wait may not have been told in time, if so.
+    pub fn refused(&self) -> Option<String> {
+        self.refused.lock().unwrap().clone()
+    }
 }
 
 impl Drop for Watch {

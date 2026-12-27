@@ -431,6 +431,51 @@ async fn a_look_that_fails_in_the_middle_is_tried_again() {
     }
 }
 
+/// An engine that refuses every observer.
+struct Refusing(Engine);
+
+impl Bus for Refusing {
+    async fn call(&self, id: &str, payload: Value, t: Option<u64>) -> Result<Value, BusError> {
+        self.0.call(id, payload, t).await
+    }
+    async fn call_void(&self, id: &str, payload: Value) -> Result<(), BusError> {
+        self.0.call_void(id, payload).await
+    }
+}
+
+impl Observe for Refusing {
+    fn observe(
+        &self,
+        req: &crate::sessions::ObserveRequest,
+        target: &str,
+    ) -> Box<dyn crate::sessions::ObserverLike> {
+        let mut req = req.clone();
+        req.capture = Some(vec!["caller".into()]);
+        self.0.observe(&req, target)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_that_could_not_watch_says_so() {
+    let live = Live::new(json!({ "status": "running" }));
+    let engine = Refusing(live.engine(json!({})));
+    let waits = Waits::default();
+    let env = Env {
+        bus: &engine,
+        waits: &waits,
+        sink: SINK,
+    };
+    let args = json!({ "chat_id": "s_1", "wait_ms": 1_000 });
+    let answer = call(&env, "iii_chat_wait", &args).await.unwrap().unwrap();
+    assert_eq!(answer["state"], "still_working");
+    assert!(
+        answer["note"]
+            .as_str()
+            .unwrap()
+            .contains("watching was refused")
+    );
+}
+
 #[test]
 fn a_card_names_no_command_and_no_path() {
     for (kind, line, shown) in [
@@ -545,6 +590,8 @@ async fn the_end_of_the_turn_ends_the_wait() {
     assert_eq!(answer["state"], "done");
     assert_eq!(took, Duration::from_secs(3));
     let observed = engine.observed.lock().unwrap();
+    // Nothing of the calls comes along, and the engine takes no `caller` alone.
+    assert!(observed.iter().all(|(req, _)| req.capture == Some(vec![])));
     let sources: Vec<_> = observed
         .iter()
         .map(|(req, target)| {
@@ -628,7 +675,7 @@ async fn a_chat_waits_for_its_own_cards_and_those_below_it() {
         })
         .on("harness::needs-you::list", |p| {
             assert_eq!(p, json!({ "root_session_id": "s_0" }));
-            let card = |id: &str| json!({ "session_id": id, "kind": "approval", "summary": id });
+            let card = |id: &str| json!({ "session_id": id, "kind": "question", "summary": id });
             Ok(json!({ "items": [card("s_0"), card("s_1"), card("s_2"), card("s_3")] }))
         });
     for (chat, cards) in [
@@ -666,29 +713,41 @@ async fn what_a_side_chat_starts_is_neither_listed_nor_read() {
     assert_eq!(answer["chats"].as_array().unwrap().len(), 1);
 }
 
+/// Session records whose parent is what `parent` says; `None`: no such chat.
+fn parents(parent: impl Fn(&str) -> Option<String> + Send + Sync + 'static) -> FakeBus {
+    FakeBus::new()
+        .on("session::get", move |p| {
+            let Some(parent) = parent(p["session_id"].as_str().unwrap()) else {
+                return Ok(Value::Null);
+            };
+            Ok(
+                json!({ "meta": { "session_id": p["session_id"], "kind": "user",
+                "metadata": { "parent_session_id": parent } } }),
+            )
+        })
+        .on("harness::status", |_| Ok(Value::Null))
+        .on("harness::needs-you::list", |p| {
+            assert_eq!(p["root_session_id"], "s_0");
+            Ok(json!({ "items": [] }))
+        })
+}
+
 #[tokio::test]
-async fn a_family_that_goes_in_circles_or_lost_its_top_still_opens() {
-    for (parent_of_parent, root) in [(Some("s_1"), "s_0"), (None, "s_0")] {
-        let bus = FakeBus::new()
-            .on("session::get", move |p| {
-                let parent = match (p["session_id"].as_str().unwrap(), parent_of_parent) {
-                    ("s_1", _) => "s_0",
-                    (_, Some(parent)) => parent,
-                    (_, None) => return Ok(Value::Null),
-                };
-                Ok(
-                    json!({ "meta": { "session_id": p["session_id"], "kind": "user",
-                    "metadata": { "parent_session_id": parent } } }),
-                )
-            })
-            .on("harness::status", |_| Ok(Value::Null))
-            .on("harness::needs-you::list", move |p| {
-                assert_eq!(p["root_session_id"], root);
-                Ok(json!({ "items": [] }))
-            });
-        let args = json!({ "chat_id": "s_1", "wait_ms": 0 });
-        let (answer, _) = once(bus, "iii_chat_wait", args).await;
-        assert_eq!(answer.unwrap()["state"], "idle");
+async fn a_chat_whose_top_is_gone_still_opens() {
+    let bus = parents(|id| (id == "s_1").then(|| "s_0".into()));
+    let args = json!({ "chat_id": "s_1", "wait_ms": 0 });
+    let (answer, _) = once(bus, "iii_chat_wait", args).await;
+    assert_eq!(answer.unwrap()["state"], "idle");
+}
+
+#[tokio::test]
+async fn parents_that_go_round_or_never_end_hide_a_chat() {
+    let round = parents(|id| Some(if id == "s_1" { "s_0" } else { "s_1" }.into()));
+    let own = parents(|id| Some(id.into()));
+    let endless = parents(|id| Some(format!("{id}x")));
+    for bus in [round, own, endless] {
+        let (answer, _) = once(bus, "iii_chat_read", json!({ "chat_id": "s_1" })).await;
+        assert_eq!(answer.unwrap_err(), "no chat has the id `s_1`");
     }
 }
 

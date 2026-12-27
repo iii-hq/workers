@@ -356,7 +356,7 @@ one.
 
 A wait observes `harness::on-turn-completed` and `harness::on-needs-you` for
 that chat instead of asking again and again. If rbac-proxy does not let it, it
-answers when its time is up. Up to 32 waits run at once.
+answers when its time is up, and `note` says so. Up to 32 waits run at once.
 
 Behind rbac-proxy, expose `harness::projects::list`, `harness::status`,
 `harness::needs-you::list`, `harness::on-turn-completed`,

@@ -65,7 +65,9 @@ impl<'a, B: Bus> Records<'a, B> {
     }
 
     /// The ids above `meta`, nearest first. `None` when one of them, or `meta`
-    /// itself, is not for these tools: what a side chat starts belongs to it.
+    /// itself, is not for these tools: what a side chat starts belongs to it. Nor
+    /// is a chat whose parents go round or up further than [`MAX_DEPTH`]: nobody
+    /// can say what it belongs to.
     pub async fn above(&mut self, meta: &Value) -> Result<Option<Vec<String>>, String> {
         let own = meta["session_id"].as_str().unwrap_or_default().to_string();
         let mut above: Vec<String> = Vec::new();
@@ -78,7 +80,7 @@ impl<'a, B: Bus> Records<'a, B> {
                 return Ok(Some(above));
             };
             if above.len() >= MAX_DEPTH || parent == own || above.contains(&parent) {
-                return Ok(Some(above));
+                return Ok(None);
             }
             // One that is gone still is the top, as for the harness.
             let next = self.get(&parent).await?;
