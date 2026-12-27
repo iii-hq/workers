@@ -97,6 +97,20 @@ describe('the icon in a repository', () => {
     expect(foundProjectIcon(folders)).toBeNull()
   })
 
+  it('is one for each theme where the SVG knows both', async () => {
+    const icon =
+      '<svg><style>a{b:c}@media(prefers-color-scheme:dark){a{b:d}}</style></svg>'
+    const data = `data:image/svg+xml;base64,${btoa(icon)}`
+    engine.call.mockResolvedValue({ version: 'v1', data })
+    await loadFoundProjectIcon(folders)
+    const [light, dark] = [
+      foundProjectIcon(folders),
+      foundDarkProjectIcon(folders),
+    ].map((url) => atob(url?.split(',')[1] ?? ''))
+    expect(light).toBe('<svg><style>a{b:c}</style></svg>')
+    expect(dark).toBe('<svg><style>a{b:c}a{b:d}</style></svg>')
+  })
+
   it('keeps the one for a dark theme with it', async () => {
     engine.call.mockResolvedValue({ version: 'v1', data: PNG, dark: SVG })
     await loadFoundProjectIcon(folders)

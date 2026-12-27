@@ -11,6 +11,7 @@
  */
 import { getChatCapabilities } from '@/lib/chat-capabilities'
 import { getIiiClient } from '@/lib/iii-client'
+import { iconOfEachTheme } from '@/lib/project-icon-color-scheme'
 import { createAsker } from './ask-again'
 
 export const WORKSPACE_ICON_FUNCTION_ID = 'shell::workspace::icon'
@@ -83,8 +84,10 @@ export async function loadFoundProjectIcon(
       version !== null &&
       version === before?.version &&
       typeof answer?.data !== 'string'
-    const data = same ? before.data : shown(answer?.data)
-    const dark = same ? before.dark : shown(answer?.dark)
+    let data = same ? before.data : shown(answer?.data)
+    let dark = same ? before.dark : shown(answer?.dark)
+    const both = !same && data && !dark ? iconOfEachTheme(data) : null
+    if (both) [data, dark] = [both.light, both.dark]
     kept.set(key, { version, data, dark, at: Date.now() })
   })
 }

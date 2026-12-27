@@ -36,10 +36,9 @@ export function groundFor(pixels: ArrayLike<number>): PictureGround | null {
   return null
 }
 
-/** The ground of a picture that has loaded. One that knows the theme by itself
- * needs none, and neither does one the browser doesn't let anybody read. */
+/** The ground of a picture that has loaded; none where the browser lets nobody
+ * read it. */
 export function groundOf(image: HTMLImageElement): PictureGround | null {
-  if (knowsTheTheme(image.src)) return null
   try {
     const canvas = document.createElement('canvas')
     canvas.width = EDGE
@@ -51,12 +50,4 @@ export function groundOf(image: HTMLImageElement): PictureGround | null {
   } catch {
     return null
   }
-}
-
-function knowsTheTheme(src: string): boolean {
-  const svg = 'data:image/svg+xml;base64,'
-  return (
-    src.startsWith(svg) &&
-    atob(src.slice(svg.length)).includes('prefers-color-scheme')
-  )
 }
