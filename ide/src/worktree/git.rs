@@ -101,6 +101,17 @@ pub async fn git(at: At<'_>, args: &[&str], limit: Duration) -> Result<Output, F
     }
 }
 
+/// The setting that makes git take its hooks from `repo`, the main checkout,
+/// also for what it does in a worktree. `core.hooksPath` is often a folder in
+/// the repository itself: git looks a relative one up in the checkout it works
+/// in, so a new worktree's would come from the branch it starts from.
+pub async fn hooks_of(repo: At<'_>) -> Result<String, FsError> {
+    let args = ["rev-parse", "--path-format=absolute", "--git-path", "hooks"];
+    let out = git(repo, &args, QUICK).await?;
+    let folder = out.line().ok_or_else(|| out.failure())?;
+    Ok(format!("core.hooksPath={folder}"))
+}
+
 /// What git printed. A hook can leave a process behind that holds the pipe
 /// open for hours, so nobody waits for its end: the rest is read and dropped,
 /// which keeps that process from failing on a closed pipe.

@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::base::{self, Start};
-use super::git::{At, QUICK, git, hold};
+use super::git::{At, QUICK, git, hold, hooks_of};
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
 use crate::functions::workspace::{WorkspaceValidateRequest, handle_validate};
@@ -248,7 +248,8 @@ async fn add(
     start: Option<&Start>,
 ) -> Result<Option<String>, FsError> {
     let path = folder.to_string_lossy();
-    let mut args = vec!["worktree", "add"];
+    let hooks = hooks_of(repo).await?;
+    let mut args = vec!["-c", &hooks, "worktree", "add"];
     match start {
         Some(start) => args.extend(["-b", branch, "--", &path, &start.rev]),
         None => args.extend(["--", &path, branch]),
