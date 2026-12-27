@@ -3255,8 +3255,7 @@ export function ChatView({
           await order.start(async () => {
             if ((stops.get(conversationId) ?? 0) !== stopsBefore) {
               // Stopped while it waited for the messages before it.
-              armFreshSession(conversationId)
-              return
+              return false
             }
             // Nothing to put away: the session is fresh as it is.
             if (
@@ -3293,7 +3292,7 @@ export function ChatView({
             const removed = await backend
               .removeQueued?.(conversationId, id)
               .catch(() => true)
-            if (removed) armFreshSession(conversationId)
+            return !removed
           })
           if (stopped()) return
         } catch (err) {
@@ -5355,11 +5354,10 @@ export function ChatView({
     !harnessBlocked &&
     !sessionHydrating &&
     (conversation.started === true || conversation.messages.length > 0)
-  const cleared = conversation.messages.some(
-    (m) => m.role === 'system' && m.cleared,
-  )
   // Right after `/clear` there is nothing to hand over: the new chat is empty.
-  const startsEmpty = cleared && !saidSinceFresh(conversation.messages)
+  const startsEmpty =
+    conversation.messages.some((m) => m.role === 'system' && m.cleared) &&
+    !saidSinceFresh(conversation.messages)
   const startHandoff = async () => {
     const profile = handoffProfile
     if (!profile || !onStartNewChat) return
@@ -5379,7 +5377,6 @@ export function ChatView({
           : handoffMessage(summary, {
               title: conversation.title,
               sessionId: conversation.id,
-              cleared,
             }),
       // It carries on this chat's work, under this chat's name.
       ...(summary === null ? {} : { title: conversation.title }),
