@@ -315,6 +315,7 @@ describe('questions', () => {
     expect(got('When: Staging\nWhere: Demo, Studio, and mine\nWhy: (skipped)')).toBe(false)
     expect(got('When: Demo')).toBe(false)
     expect(got('When: Demo\nWhere: Demo, Studio, and mine\nWhy: (skipped)', 'expired_default')).toBe(false)
+    expect(got('When: Demo\nWhere: Demo, Studio, and mine\nWhy: (skipped)', 'unknown')).toBe(false)
     // Let the agent decide.
     expect(isOwn({ text: 'Decide it yourself', outcome: 'dismissed' }, items, null)).toBe(true)
     expect(isOwn({ text: 'Let the agent decide.', outcome: 'not_delivered' }, items, null)).toBe(true)
@@ -391,6 +392,15 @@ describe('done means', () => {
     expect(doneMeans(`Before [docs][d].\n\n${text}`)?.rest).toBe(
       'Before [docs][d].\n\n[d]: https://a.example\n[the plan]: /plan "Plan"',
     )
+  })
+
+  it('the name of such a link is the same in capitals and with other spaces', () => {
+    const text =
+      '- [ ] Check [docs][My   ref]\n- [ ] Read [ the\tplan ]\n\n[my ref]: https://a.example\n[The  plan]: /plan'
+    expect(doneMeans(text)?.criteria.map((c) => c.text)).toEqual([
+      'Check [docs][My   ref]\n\n[my ref]: https://a.example',
+      'Read [ the\tplan ]\n\n[The  plan]: /plan',
+    ])
   })
 
   it('a hostile description takes no time', () => {

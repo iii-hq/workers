@@ -362,6 +362,17 @@ describe('the question on its ticket', () => {
     expect(talkOf(host).some((r) => r.text === 'The question was taken back')).toBe(true)
   })
 
+  it('an end this app has no word for is over, and nobody is said to have answered it', async () => {
+    const { fake, question } = asked()
+    const { host } = await start({ fake })
+    await openCard(host, 'in_progress', 't1')
+    fake.settleAsk(question, 'handed_over', 'Overlap: 7 days')
+    await fake.told()
+    expect(host.findAll('option-0-0')).toHaveLength(0)
+    expect(host.findAll({ type: 'Text', text: 'The question is closed: 7 days' }).length).toBeGreaterThan(0)
+    expect(talkOf(host).some((r) => r.text === 'The question is closed: 7 days')).toBe(true)
+  })
+
   it('a refusal stays on the card with what was chosen, and the ticket is read again', async () => {
     const { fake } = asked([OVERLAP, OVERLAP])
     fake.overrides['question::answer'] = () => {

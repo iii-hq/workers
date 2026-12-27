@@ -30,8 +30,8 @@ import {
 } from './fake'
 
 /** Opens KAN-4 (In review) from the board and lets its reads land. */
-async function openReview(env: Record<string, unknown> = {}) {
-  const started = await start({ env })
+async function openReview(env: Record<string, unknown> = {}, now?: number) {
+  const started = await start({ env, now })
   await openCard(started.host, 'in_review', 't4')
   return started
 }
@@ -342,8 +342,8 @@ describe('comments', () => {
   })
 
   /** A comment on its way that nobody answers for: `land` puts it on the ticket. */
-  async function doubted(body: string) {
-    const started = await openReview()
+  async function doubted(body: string, now?: number) {
+    const started = await openReview({}, now)
     const { host, fake } = started
     let sent: Record<string, unknown> | undefined
     fake.overrides['comment::create'] = (p) => {
@@ -388,6 +388,36 @@ describe('comments', () => {
     expect(host.prop('composer', 'value')).toBe('')
     expect(host.toasts.at(-1)?.text).toBe('Your comment arrived')
     expect(talkOf(host).filter((r) => r.text === 'Merged, thanks!')).toHaveLength(1)
+  })
+
+  it('one that had landed, with more written after it: the second touch sends the rest', async () => {
+    const { host, fake, land } = await doubted('Merged, thanks!')
+    fake.deaf = true
+    land()
+    await fake.told()
+    fake.deaf = false
+    await host.type('composer', 'Merged, thanks! And the docs?')
+    await host.press('send')
+    await host.settle()
+    expect(callsOf(host, 'comment::create').map((p) => p.body)).toEqual(['Merged, thanks!', 'And the docs?'])
+    expect(host.prop('composer', 'value')).toBe('')
+    expect(
+      talkOf(host)
+        .map((r) => r.text)
+        .slice(-2),
+    ).toEqual(['Merged, thanks!', 'And the docs?'])
+  })
+
+  it('the same words an hour later are somebody else’s', async () => {
+    const started = Date.now()
+    const { host, fake } = await doubted('Merged, thanks!', started)
+    await host.tick(3_600_000)
+    const later = new Date(started + 3_600_000).toISOString()
+    fake.stamp = () => later
+    fake.comment('KAN-4', 'Merged, thanks!', 'user')
+    await fake.told()
+    expect(host.prop('composer', 'value')).toBe('Merged, thanks!')
+    expect(host.toasts.at(-1)?.text).toContain("It isn't known whether your comment arrived")
   })
 
   it('one that never landed is sent by the second touch', async () => {
@@ -817,6 +847,25 @@ describe('the Done warning', () => {
 })
 
 describe('links in Markdown', () => {
+  it('a linked ticket outside the rows on the board is not put back by an older event', async () => {
+    const fake = new FakeKanban()
+    for (let i = 0; i < 60; i++) fake.add({ title: `Ticket ${i}`, status: 'todo' })
+    fake.add({ title: 'Reads it', status: 'in_review', description: 'After KAN-60.' })
+    const { host } = await start({ fake })
+    const older = fake.later(() => fake.answer('kanban::ticket::move', { id: 'KAN-60', status: 'in_progress' }))
+    fake.deaf = true
+    fake.answer('kanban::ticket::move', { id: 'KAN-60', status: 'done' })
+    fake.deaf = false
+    await host.itemPress('lane:in_review', 't61')
+    await host.settle()
+    expect(itemOf(host, '@l:t60')).toMatchObject({ stage: 'Done' })
+    await older()
+    expect(itemOf(host, '@l:t60')).toMatchObject({ stage: 'Done' })
+    // A newer one is followed.
+    await fake.elsewhere('ticket::move', { id: 'KAN-60', status: 'todo' })
+    expect(itemOf(host, '@l:t60')).toMatchObject({ stage: 'To do' })
+  })
+
   it('a ticket key opens that ticket as a page; a web link asks to open it; anything else is refused', async () => {
     const { host } = await openReview()
     await tapLink(host, '#kanban-ticket/KAN-1')

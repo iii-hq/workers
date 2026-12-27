@@ -74,7 +74,7 @@ export function isOwn(
   items: readonly AskItem[],
   answers: readonly AskAnswer[] | null,
 ): boolean {
-  if (got.outcome === 'withdrawn' || got.outcome === 'expired_default') return false
+  if (['withdrawn', 'expired_default', 'unknown'].includes(got.outcome)) return false
   if (!answers) return got.outcome === 'dismissed' || got.text === 'Let the agent decide.'
   const parts = (a: AskAnswer) => [a.choice ?? '', ...(a.choices ?? []), a.other?.trim() ?? ''].filter(Boolean)
   const asGiven = answers.map((a) => written(a.header, parts(a)))
@@ -127,6 +127,7 @@ export const UNHEARD = "The agent had stopped waiting and didn't get it"
 export function endOf(outcome: Outcome, who: string, said: string | null): string {
   if (outcome === 'withdrawn') return 'The question was taken back'
   if (outcome === 'expired_default') return 'Nobody answered in time, so it went on by itself'
+  if (outcome === 'unknown') return said ? `The question is closed: ${said}` : 'The question is closed'
   const told =
     outcome === 'dismissed' || said === null
       ? `${who} let it decide`

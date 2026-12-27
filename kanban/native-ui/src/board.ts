@@ -65,6 +65,9 @@ export function movedAt(ticket: Summary): number {
  */
 export const isLate = (memo: Memo, s: Summary): boolean => (memo.versions.get(s.id) ?? 0) > time(s.updated_at)
 
+/** Whether `a` says less than `b`, of the same ticket, already does. */
+export const isOlder = (a: Summary, b: Summary): boolean => time(a.updated_at) < time(b.updated_at)
+
 export const partial = (lane: Lane) => lane.rows.length < lane.total
 
 /**

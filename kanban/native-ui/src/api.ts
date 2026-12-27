@@ -79,7 +79,8 @@ export interface Ask {
   asked_at: number
 }
 
-export type Outcome = 'answered' | 'dismissed' | 'withdrawn' | 'expired_default' | 'not_delivered'
+/** `unknown`: a word of a newer worker's. The question is over, and nothing says that somebody answered it. */
+export type Outcome = 'answered' | 'dismissed' | 'withdrawn' | 'expired_default' | 'not_delivered' | 'unknown'
 
 export interface Comment {
   id: string
@@ -321,9 +322,8 @@ function commentOf(raw: Raw): Comment | null {
     author: str(raw.author, 'user') || 'user',
     created_at: str(raw.created_at),
     question: askOf(raw.question),
-    // A reply that closes a question closes it whatever its outcome is called.
     answer: answer
-      ? { text: str(answer.answer_text), outcome: (OUTCOMES.includes(outcome) ? outcome : 'answered') as Outcome }
+      ? { text: str(answer.answer_text), outcome: (OUTCOMES.includes(outcome) ? outcome : 'unknown') as Outcome }
       : null,
     recorded_by: strOrNull(raw.recorded_by),
   }
