@@ -4,7 +4,8 @@
 //! id) — `harness/src/functions/turn.rs` — and the engine forwards a caller's baggage to the function it calls.
 //! So a kanban function called by an agent can read, from its own invocation, exactly which session called it:
 //! no naming convention, no harness hook. A call with no such baggage (a person in the console, cron, a
-//! workflow) has no session, and records none.
+//! workflow, and an agent that calls with the `iii` command, as Claude Code and Codex do) has no session, and
+//! records none.
 //!
 //! [`board::record`](crate::board::record) stamps the caller on each activity entry it writes. A ticket's links
 //! are then derived from its activity: one row per session that changed it, with when and how often.

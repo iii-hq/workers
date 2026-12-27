@@ -943,8 +943,9 @@ pub struct GetInput {
 pub struct CreateInput {
     /// The project (id or name) it is a step of.
     pub project: String,
-    /// What will be true when it is over, in a few words; unique in its project (ASCII case ignored).
+    /// What will be true when it is over, in a few words: at most 120 characters, unique in its project (ASCII case ignored).
     pub name: String,
+    /// What it is about, in Markdown; at most 20,000 characters.
     #[serde(default)]
     pub description: Option<String>,
     /// The day it is due, `YYYY-MM-DD`.
