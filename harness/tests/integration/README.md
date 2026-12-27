@@ -71,7 +71,7 @@ No provider key or network access is required.
 | INT-061 | `linked-items-refresh` | direct | the agent links an item of a worker whose `<provider>::linked-items::read` is the controlled function; it is asked after the link and again after the turn's end (the last generation is held until the first call), and `harness::links` has the title, state, checks and stack it answered |
 | INT-062 | `linked-items-created` | direct | the agent runs `gh pr create` through a stand-in `shell::exec`; the harness hears of the result from the real session worker, finds the command in the transcript and links the printed pull request, as `created`, while the turn still runs (its last generation is held until the chat's metadata has the link) |
 | INT-069 | `linked-items-told` | direct | the agent links two items that two stand-in readers say the same of, and may call only one of the readers; once both items have a state, its own `harness::links` result has title and state of that one and only the name of the other, while the same call from outside a turn has both. No approval gate runs in the stack, so the agent's functions alone decide |
-| INT-075 | `linked-items-shell` | direct | the real shell worker (`ide`, which the other scenarios do without) runs a stand-in `gh` from its PATH: the pull requests it opens in a `shell::exec` and in a `shell::exec_bg` job, once `shell::status` says that it ended, are linked as `created`; two scripts in which `gh` fails after a `cat` that shows another pull request, one with an exit code and one that hides it, link nothing |
+| INT-081 | `linked-items-shell` | direct | the real shell worker (`ide`, which the other scenarios do without) runs a stand-in `gh` from its PATH: the pull requests it opens in a `shell::exec` and in a `shell::exec_bg` job, once `shell::status` says that it ended, are linked as `created`; two scripts in which `gh` fails after a `cat` that shows another pull request, one with an exit code and one that hides it, link nothing |
 | UI-001 | `console-streamed-text` | playground | a message sent by the Console streams to durable completion |
 | UI-002 | `multi-turn-traces` | playground | a native function turn and a Console turn expose distinct traces and function-call events |
 | UI-003 | `console-anthropic-messages-error` | playground | an Anthropic Messages permanent provider failure is shown and the chat recovers |
@@ -93,9 +93,9 @@ Three builders reach outside the stack's workers. A stand-in function
 (`stand_in_function`) is registered by the probe before the harness starts
 and answers every call with a fixed value, standing in for a worker the stack
 does not run (INT-048's `tmux::accounts::list`). A worker that one scenario
-needs and most do without is started for that one alone (`worker`, INT-075's
+needs and most do without is started for that one alone (`worker`, INT-081's
 `ide`), with the scenario's own shell scripts first on its PATH (`program`,
-INT-075's `gh`). A setup call (`setup_call`)
+INT-081's `gh`). A setup call (`setup_call`)
 runs once the harness is ready and before the send, and its response must
 contain the expected subset (INT-048's `harness::projects::create`).
 

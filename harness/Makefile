@@ -338,7 +338,7 @@ where:
 # scenario against the supplied engine binary. CI downloads the latest iii @rc;
 # locally install that channel with `make install-iii-rc` and pass III_BIN.
 INTEGRATION_WORKERS := queue iii-directory session-manager context-manager cron state database
-# `ide` has the shell worker that INT-075 runs `gh` with; the playground does
+# `ide` has the shell worker that INT-081 runs `gh` with; the playground does
 # without it.
 INTEGRATION_RUN_WORKERS := $(INTEGRATION_WORKERS) ide
 INTEGRATION_PROFILE ?= release
