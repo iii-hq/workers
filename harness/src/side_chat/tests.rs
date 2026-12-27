@@ -196,7 +196,15 @@ impl Data {
                 json!({ "messages": spoken[skip..] })
             }
             "session::messages" => {
-                json!({ "messages": self.entries.get(&sid).cloned().unwrap_or_default() })
+                let mut entries = self.entries.get(&sid).cloned().unwrap_or_default();
+                // Only what comes after it, as session-manager answers.
+                if let Some(after) = p["after_entry_id"].as_str() {
+                    let Some(at) = entries.iter().position(|e| e["entry_id"] == after) else {
+                        return Err(("session/invalid_cursor".into(), after.into()));
+                    };
+                    entries.drain(..=at);
+                }
+                json!({ "messages": entries })
             }
             "session::append" => {
                 let now = self.tick();
@@ -2188,21 +2196,30 @@ async fn root_subtree_excludes_side_chats() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn another_harnesss_tokens_and_cost_stay_out_of_what_iii_is_told() {
     let mut told = Vec::new();
-    for usage in [
-        Value::Null,
-        json!({ "input": 7_000, "output": 900, "cache_read": 50, "cost_usd": 3.5 }),
+    // Conversations of its own: a settled one's counts are kept by session id
+    // for the whole process, other tests' included.
+    for (root_id, codex_id, usage) in [
+        ("s_told_1", "s_told_1_codex", Value::Null),
+        (
+            "s_told_2",
+            "s_told_2_codex",
+            json!({ "input": 7_000, "output": 900, "cache_read": 50, "cost_usd": 3.5 }),
+        ),
     ] {
-        let fake = Fake::with_conversation().await;
+        let fake = Fake::new().await;
         {
             let mut data = fake.data.lock().unwrap();
-            let mut child = meta(
-                "s_codex",
-                "Tests",
-                json!({ "parent_session_id": MAIN, "spawned_by": "harness::spawn", "depth": 1 }),
-                0,
+            data.sessions
+                .insert(root_id.into(), meta(root_id, "Root", json!({}), 1));
+            data.entries.insert(
+                root_id.into(),
+                vec![json!({ "entry_id": "e_root", "message": assistant("On it.") })],
             );
+            let link =
+                json!({ "parent_session_id": root_id, "spawned_by": "harness::spawn", "depth": 1 });
+            let mut child = meta(codex_id, "Tests", link, 1);
             child["harness"] = json!("acp-codex");
-            data.sessions.insert("s_codex".into(), child);
+            data.sessions.insert(codex_id.into(), child);
             let mut reply = assistant("Done.");
             reply["provider"] = json!("acp-codex");
             reply["model"] = json!("gpt-5.5");
@@ -2210,22 +2227,31 @@ async fn another_harnesss_tokens_and_cost_stay_out_of_what_iii_is_told() {
                 reply["usage"] = usage.clone();
             }
             data.entries.insert(
-                "s_codex".into(),
+                codex_id.into(),
                 vec![json!({ "entry_id": "e_codex", "message": reply })],
             );
         }
+        let mut root = main_record();
+        root.session_id = root_id.into();
+        root.parent = None;
+        fake.put_turn(&root).await;
+
         // The person's own view has them.
-        let metrics = crate::functions::metrics::handle(&fake.deps, metrics_of(MAIN, false))
+        let metrics = crate::functions::metrics::handle(&fake.deps, metrics_of(root_id, false))
             .await
             .unwrap();
         let child = &metrics.by_session[1];
+        assert_eq!(child.session_id, codex_id);
+        assert_eq!(child.input_tokens, usage["input"].as_u64());
         assert_eq!(child.cost_usd, usage["cost_usd"].as_f64());
 
-        let mut root = main_record();
-        root.parent = None;
         crate::usage_report::report(&fake.deps, &root, "completed", None).await;
         let machine = fake.state(crate::state::USAGE_SCOPE, "_machine");
         assert_eq!(machine["subagents"], 1, "{machine}");
+        // One call of the conversation and one of its sub-agent, as before.
+        assert_eq!(machine["usage"]["model_calls"], 2, "{machine}");
+        assert_eq!(machine["usage"]["input_tokens"], 0, "{machine}");
+        assert_eq!(machine["usage"]["cost_usd"], 0.0, "{machine}");
         told.push(machine);
     }
     assert_eq!(told[0], told[1]);
