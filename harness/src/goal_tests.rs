@@ -1173,6 +1173,35 @@ async fn a_goal_set_behind_a_waiting_clear_is_the_new_sessions() {
     }
 }
 
+// Prevents: a goal behind a held `/clear` met or paused by the old session's turn, such
+// as the one that an answered card starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_before_its_message_says_nothing_about_a_goal() {
+    let stack = chat().await;
+    let mut running = turn(&stack).await;
+    running.status = TurnStatus::Running;
+    put(&stack.deps, &running).await;
+    types(&stack, "/goal All tests pass").await.unwrap();
+    let rows = crate::state::list_queued(&stack.deps.iii, "s1", TIMEOUT).await;
+    let row = rows.unwrap().remove(0);
+    will_say(&stack, &[(json!(true), "The output shows 12 passed")]);
+
+    let mut other = completes(&stack, "12 passed").await;
+    other.created_at = AgentMessage::now_ms();
+    turn_ended(&stack.deps, &other, true).await;
+    other.status = TurnStatus::Failed;
+    turn_ended(&stack.deps, &other, true).await;
+    let goal = stored(&stack).await;
+    assert_eq!((goal.status, goal.checks), (GoalStatus::Active, 0));
+
+    // Its message is read: the same end counts.
+    let taken = crate::state::delete_queued(&stack.deps.iii, "s1", &row.id, TIMEOUT).await;
+    taken.unwrap();
+    other.status = TurnStatus::Completed;
+    turn_ended(&stack.deps, &other, true).await;
+    assert_eq!(stored(&stack).await.status, GoalStatus::Met);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_chat_without_a_goal_costs_one_read() {
     let stack = chat().await;

@@ -69,6 +69,13 @@ pub(super) async fn turn_ended(deps: &Deps, record: &TurnRecord, terminal: bool)
     if is_from_before_restart(deps, &goal) {
         return pause_after_restart(deps, &goal).await;
     }
+    match is_unread(deps, &goal).await {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(error) => {
+            return pause(deps, &goal, GoalWhy::NotStarted, not_started(&error)).await;
+        }
+    }
     // A turn that somebody else started brings no answer.
     if goal.still_asks(record.written_at) {
         return;
@@ -87,6 +94,17 @@ pub(super) async fn turn_ended(deps: &Deps, record: &TurnRecord, terminal: bool)
     if let Err(error) = went_on.await {
         pause(deps, &goal, GoalWhy::NotStarted, not_started(&error)).await;
     }
+}
+
+/// Whether the message that set the goal still waits in the queue, held behind a
+/// `/clear` or a Stop: no turn has worked on it then, whenever that one started.
+async fn is_unread(deps: &Deps, goal: &Goal) -> Result<bool, HarnessError> {
+    let Some(message_id) = goal.message_id.as_deref().filter(|_| goal.turn == 1) else {
+        return Ok(false);
+    };
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let rows = crate::state::list_queued(&deps.iii, &goal.session_id, timeout).await?;
+    Ok(rows.iter().any(|row| row.entry_id == message_id))
 }
 
 /// Whether something the chat observes will still report into it. Unreadable
@@ -502,7 +520,10 @@ pub(crate) fn parked(deps: &Deps, record: &TurnRecord) {
                         // Said too late: that turn ended already.
                         && goal.ended_turn.as_ref() != Some(&record.turn_id) =>
                 {
-                    wait(&deps, &goal, GoalWhy::Permission, None).await
+                    match is_unread(&deps, &goal).await? {
+                        true => Ok(()),
+                        false => wait(&deps, &goal, GoalWhy::Permission, None).await,
+                    }
                 }
                 _ => Ok::<_, HarnessError>(()),
             }
