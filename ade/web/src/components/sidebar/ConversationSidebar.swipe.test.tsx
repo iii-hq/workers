@@ -1,0 +1,67 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { beforeEach, expect, it, vi } from 'vitest'
+import { currentUndo } from '@/lib/undo-offers'
+import { archive, button, chat, host, render, row } from './archive-list-kit'
+
+/* A finger on the real list: what row-swipe/ does to a chat of it. */
+
+let touchscreen: boolean
+beforeEach(() => {
+  touchscreen = true
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: touchscreen && query === '(hover: none)',
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }))
+})
+
+async function swipe(title: string, px: number) {
+  const send = (type: string, clientX: number) => {
+    const event = new MouseEvent(type, { bubbles: true, clientX, clientY: 9 })
+    Object.defineProperties(event, {
+      pointerId: { value: 1 },
+      pointerType: { value: 'touch' },
+      isPrimary: { value: true },
+    })
+    row(title)?.dispatchEvent(event)
+  }
+  await act(async () => {
+    send('pointerdown', 300)
+    send('pointermove', 290)
+  })
+  await act(async () => send('pointermove', 290 - px))
+  await act(async () => {
+    // Longer than a flick.
+    await new Promise((done) => setTimeout(done, 120))
+    send('pointerup', 290 - px)
+  })
+}
+
+it('archives a chat, with Undo as from its menu', async () => {
+  render([chat('Alpha'), chat('Beta')])
+  // There is no layout here, and long is by the row's width.
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(300)
+  await swipe('Alpha', 200)
+  await vi.waitFor(() =>
+    expect(archive.set).toHaveBeenCalledExactlyOnceWith('Alpha', true),
+  )
+  expect(currentUndo()?.text).toBe('Chat archived')
+  vi.restoreAllMocks()
+})
+
+it('has no button to archive a chat that works', async () => {
+  render([chat('Alpha', { status: 'working' }), chat('Beta')])
+  await swipe('Alpha', 80)
+  expect(host.querySelector('[data-row-actions]')).toBeNull()
+  await swipe('Beta', 80)
+  expect(
+    button('archive Beta', host.querySelector('[data-row-actions]') ?? host),
+  ).toBeDefined()
+})
+
+it('changes nothing where a mouse is', () => {
+  touchscreen = false
+  render([chat('Alpha')])
+  expect(host.querySelector('.row-swipe')).toBeNull()
+})

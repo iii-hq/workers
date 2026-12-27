@@ -1,0 +1,337 @@
+// @vitest-environment jsdom
+import { act, type ComponentProps } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { changeRowSwipe, ROW_SWIPES_KEY } from '@/lib/row-swipes'
+import { SwipeableRow } from './SwipeableRow'
+
+const WIDTH = 360
+/** Two buttons of 58px, and a long swipe past 58 % of the row. */
+const OPEN = '116px'
+
+let root: Root
+let host: HTMLElement
+let clock: number
+const did = vi.fn()
+
+type Props = ComponentProps<typeof SwipeableRow>
+const chat: Props['chat'] = {
+  archived: false,
+  asleep: false,
+  pinned: false,
+  canArchive: true,
+  canSnooze: true,
+  canWake: true,
+  canPin: true,
+}
+const draw = (state: Partial<Props['chat']> = {}) =>
+  act(() =>
+    root.render(
+      <SwipeableRow
+        title="Alpha"
+        chat={{ ...chat, ...state }}
+        onToggleArchive={() => did('archive')}
+        onTogglePin={() => did('pin')}
+        onSnooze={(to) => did('snooze', to)}
+        onWake={() => did('wake')}
+      >
+        <button type="button" data-row="" onClick={() => did('open')}>
+          Alpha
+        </button>
+      </SwipeableRow>,
+    ),
+  )
+
+const row = () => host.querySelector<HTMLElement>('[data-row]') as HTMLElement
+const swiped = () =>
+  (host.firstElementChild as HTMLElement).style.getPropertyValue('--row-swiped')
+const names = () =>
+  [...host.querySelectorAll('[data-row-actions] button')].map((button) =>
+    button.getAttribute('aria-label'),
+  )
+
+/** A finger's event, `ms` after the one before. */
+function finger(
+  type: string,
+  x: number,
+  y = 20,
+  { ms = 50, on = row(), pointerType = 'touch' } = {},
+) {
+  clock += ms
+  const event = new MouseEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    clientX: x,
+    clientY: y,
+  })
+  Object.defineProperties(event, {
+    pointerId: { value: 1 },
+    pointerType: { value: pointerType },
+    isPrimary: { value: true },
+    timeStamp: { value: clock },
+  })
+  act(() => {
+    on.dispatchEvent(event)
+  })
+  return event
+}
+/** Slowly, so only the way counts: it starts to swipe 10px in. */
+function swipe(px: number, options?: Parameters<typeof finger>[3]) {
+  finger('pointerdown', 300, 20, options)
+  finger('pointermove', 290, 20, options)
+  finger('pointermove', 290 - px, 20, options)
+  finger('pointerup', 290 - px, 20, { ...options, ms: 200 })
+}
+const tap = (on: Element = row()) =>
+  act(() => {
+    on.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }),
+    )
+  })
+const pass = (ms: number) => act(() => vi.advanceTimersByTime(ms))
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  localStorage.removeItem(ROW_SWIPES_KEY)
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(WIDTH)
+  did.mockClear()
+  clock = 0
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+})
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+describe('a swipe on a chat', () => {
+  it('leaves its two buttons open when it is short', () => {
+    draw()
+    expect(names()).toEqual([])
+    swipe(60)
+    expect(swiped()).toBe(OPEN)
+    expect(names()).toEqual(['archive Alpha', 'snooze Alpha'])
+    pass(3000)
+    expect(did).not.toHaveBeenCalled()
+  })
+
+  it('goes back when it is shorter than that', () => {
+    draw()
+    swipe(40)
+    pass(300)
+    expect(swiped()).toBe('0px')
+    expect(names()).toEqual([])
+  })
+
+  it('opens for a quick flick, not for one that rested', () => {
+    draw()
+    finger('pointerdown', 300)
+    finger('pointermove', 290)
+    finger('pointermove', 260, 20, { ms: 20 })
+    finger('pointerup', 260, 20, { ms: 5 })
+    expect(swiped()).toBe(OPEN)
+  })
+
+  it('archives when it is long, once the row is away', () => {
+    draw()
+    swipe(230)
+    expect(swiped()).toBe(`${WIDTH}px`)
+    expect(did).not.toHaveBeenCalled()
+    pass(250)
+    expect(did.mock.calls).toEqual([['archive']])
+  })
+
+  it('brings the row back when the chat is still there', () => {
+    draw()
+    swipe(230)
+    pass(250)
+    pass(1000)
+    expect(swiped()).toBe('0px')
+    expect(did).toHaveBeenCalledTimes(1)
+  })
+
+  it('takes a long swipe back that is not let go', () => {
+    draw()
+    finger('pointerdown', 300)
+    finger('pointermove', 290)
+    finger('pointermove', 40)
+    expect((host.firstElementChild as HTMLElement).dataset.armed).toBe('')
+    finger('pointermove', 280)
+    finger('pointerup', 280, 20, { ms: 200 })
+    pass(300)
+    expect(did).not.toHaveBeenCalled()
+    expect(swiped()).toBe('0px')
+  })
+
+  it('does not archive what was archived elsewhere in the meantime', () => {
+    draw()
+    swipe(230)
+    draw({ archived: true })
+    pass(3000)
+    expect(did).not.toHaveBeenCalled()
+  })
+
+  it('leaves up and down, and to the right, to the browser', () => {
+    draw()
+    finger('pointerdown', 300, 20)
+    finger('pointermove', 298, 32)
+    finger('pointermove', 100, 40)
+    finger('pointerup', 100, 40)
+    expect(names()).toEqual([])
+    finger('pointerdown', 100)
+    finger('pointermove', 120)
+    finger('pointermove', 20)
+    finger('pointerup', 20)
+    expect(names()).toEqual([])
+    expect(did).not.toHaveBeenCalled()
+  })
+
+  it('goes back when the browser takes the finger', () => {
+    draw()
+    finger('pointerdown', 300)
+    finger('pointermove', 290)
+    finger('pointermove', 40)
+    finger('pointercancel', 40)
+    pass(300)
+    expect(swiped()).toBe('0px')
+    expect(did).not.toHaveBeenCalled()
+  })
+
+  it('is nothing for a mouse', () => {
+    draw()
+    swipe(230, { pointerType: 'mouse' })
+    pass(3000)
+    expect(names()).toEqual([])
+    expect(did).not.toHaveBeenCalled()
+  })
+
+  it('opens no menu and lifts no row meanwhile', () => {
+    draw()
+    finger('pointerdown', 300)
+    expect(finger('contextmenu', 300).defaultPrevented).toBe(false)
+    finger('pointermove', 200)
+    expect(names()).toEqual([])
+    finger('pointerdown', 300)
+    finger('pointermove', 290)
+    expect(finger('contextmenu', 290).defaultPrevented).toBe(true)
+    expect(finger('dragstart', 290).defaultPrevented).toBe(true)
+  })
+
+  it('does nothing on a chat that can do nothing', () => {
+    draw({ canArchive: false, canSnooze: false })
+    swipe(230)
+    pass(3000)
+    expect(names()).toEqual([])
+    expect(did).not.toHaveBeenCalled()
+  })
+
+  it('stops at the button when there is no first one', () => {
+    draw({ canArchive: false })
+    swipe(230)
+    expect(swiped()).toBe('58px')
+    expect(names()).toEqual(['snooze Alpha'])
+    pass(3000)
+    expect(did).not.toHaveBeenCalled()
+  })
+
+  it('is the way back for a chat that was put away', () => {
+    draw({ archived: true })
+    swipe(60)
+    expect(names()).toEqual(['unarchive Alpha'])
+    draw({ asleep: true })
+    pass(300)
+    expect(names()).toEqual([])
+    swipe(230)
+    pass(250)
+    expect(did.mock.calls).toEqual([['wake']])
+  })
+})
+
+describe('the open row', () => {
+  it('closes by a tap on it, which opens no chat', () => {
+    draw()
+    swipe(60)
+    // The tap some browsers send after a swipe is not one.
+    tap()
+    expect(swiped()).toBe(OPEN)
+    finger('pointerdown', 100)
+    finger('pointerup', 100)
+    tap()
+    pass(300)
+    expect(swiped()).toBe('0px')
+    expect(did).not.toHaveBeenCalled()
+    finger('pointerdown', 100)
+    finger('pointerup', 100)
+    tap()
+    expect(did.mock.calls).toEqual([['open']])
+  })
+
+  it.each([
+    [
+      'a tap elsewhere',
+      () => finger('pointerdown', 5, 5, { on: document.body }),
+    ],
+    [
+      'scrolling',
+      () => act(() => void host.dispatchEvent(new Event('scroll'))),
+    ],
+    [
+      'Escape',
+      () =>
+        act(
+          () =>
+            void document.dispatchEvent(
+              new KeyboardEvent('keydown', { key: 'Escape' }),
+            ),
+        ),
+    ],
+  ])('closes by %s', (_name, leave) => {
+    draw()
+    swipe(60)
+    leave()
+    pass(300)
+    expect(names()).toEqual([])
+  })
+
+  it('archives by its button', () => {
+    draw()
+    swipe(60)
+    const [archive] = host.querySelectorAll('[data-row-actions] button')
+    finger('pointerdown', 260, 20, { on: archive as HTMLElement })
+    finger('pointerup', 260, 20, { on: archive as HTMLElement })
+    tap(archive)
+    pass(250)
+    expect(did.mock.calls).toEqual([['archive']])
+  })
+
+  it('asks how long to snooze, from its button and from a long swipe', () => {
+    act(() => changeRowSwipe('full', 'snooze'))
+    draw()
+    swipe(230)
+    pass(50)
+    expect(swiped()).toBe(OPEN)
+    const times = [
+      ...document.querySelectorAll<HTMLElement>(
+        '[data-slot="dropdown-menu-item"]',
+      ),
+    ]
+    expect(times.at(-1)?.textContent).toBe('Custom…')
+    tap(times[0])
+    pass(500)
+    expect(did).toHaveBeenCalledTimes(1)
+    expect(did.mock.calls[0][0]).toBe('snooze')
+    expect(swiped()).toBe('0px')
+  })
+
+  it('pins, and stays where it is', () => {
+    act(() => changeRowSwipe('full', 'pin'))
+    draw()
+    swipe(230)
+    expect(did.mock.calls).toEqual([['pin']])
+    pass(300)
+    expect(swiped()).toBe('0px')
+  })
+})

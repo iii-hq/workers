@@ -5,6 +5,7 @@ import type { Conversation, ConversationKind } from '@/types/chat'
 import { ConversationRow } from './ConversationRow'
 import type { ReorderHandlers } from './ConversationSidebar'
 import type { ConversationRowView } from './conversation-thread'
+import { SwipeableRow } from './row-swipe/SwipeableRow'
 
 /** What the list does for its rows: one object, whose functions stay the same. */
 export type ConversationRowActions = {
@@ -100,7 +101,7 @@ export const ListedConversationRow = memo(function ListedConversationRow({
   const { id } = conversation
   const reorder = () =>
     reorderIn === undefined ? undefined : actions.reorder(reorderIn, id)
-  return (
+  const drawn = (
     <ConversationRow
       {...row}
       conversation={conversation}
@@ -173,5 +174,27 @@ export const ListedConversationRow = memo(function ListedConversationRow({
             }
       }
     />
+  )
+  if (!view?.touch) return drawn
+  const alone = depth === 0
+  return (
+    <SwipeableRow
+      title={conversation.title}
+      chat={{
+        archived: row.archived,
+        asleep,
+        pinned: row.pinned,
+        canArchive: alone && !row.archivedWith,
+        canSnooze: alone && can.snooze && !snoozeHold,
+        canWake: can.snooze && !snoozeHold,
+        canPin,
+      }}
+      onToggleArchive={() => actions.toggleArchive(id)}
+      onTogglePin={() => actions.togglePin(id)}
+      onSnooze={(to, keyboard) => actions.snooze(id, to, keyboard)}
+      onWake={() => actions.wake(id, false)}
+    >
+      {drawn}
+    </SwipeableRow>
   )
 })

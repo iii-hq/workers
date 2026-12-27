@@ -58,6 +58,12 @@
 
 ### Added
 
+- **Swipe a chat in the list, on a touchscreen.** A long swipe to the left archives it, a short one
+  shows two buttons: Archive and Snooze, which asks how long. Archived and snoozed chats have the way
+  back there. Undo works as from the row's menu, and a chat that can't be archived or snoozed right now
+  doesn't have that button. Settings › Appearance chooses what the long swipe and the second button
+  do: archive, snooze or pin. It is kept per browser. Up and down still scrolls, and a mouse has
+  what it had.
 - **Snooze a chat.** The clock on its row, its menu or the command palette puts it aside for an hour,
   until this evening, tomorrow, next week, a time of your own, or until you wake it. It stands under
   "Snoozed" at the end of the list, folded, the first to wake on top, and comes back to its place by

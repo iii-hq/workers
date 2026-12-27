@@ -1,0 +1,269 @@
+/**
+ * After T3 Code (`ThreadSwipeable` of apps/mobile/src/features/home/
+ * thread-swipe-actions.tsx at 12de944f25). Copyright (c) 2026 T3 Tools Inc.,
+ * MIT: see ade/NOTICE.
+ *
+ * Changed for iii: T3's runs on a native gesture library. This is the same
+ * swipe, with its distances, on the browser's pointer events.
+ */
+import {
+  type PointerEvent,
+  type MouseEvent as ReactMouseEvent,
+  type SyntheticEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
+import { REDUCED_MOTION_QUERY } from '@/hooks/use-media-query'
+
+/** One button's place. */
+export const SWIPE_BUTTON_PX = 58
+/** Sideways by this much, a finger swipes. */
+const START_PX = 8
+/** Up or down by this much first, it scrolls. */
+const SCROLL_PX = 10
+/** Of the buttons' width: let go past it, they stay. */
+const STAYS_OPEN = 0.42
+/** Of the row's width: let go past it, the first button is run. */
+const FULL = 0.58
+/** Seconds the finger's speed carries the row on, unless it rested first. */
+const TOSS_S = 0.05
+const RESTED_MS = 100
+/** As long as the row's own movement in row-swipe.css. */
+const SETTLE_MS = 220
+/** A row that was swiped away and is still there after this comes back. */
+const COMES_BACK_MS = 1000
+
+interface Drag {
+  pointer: number
+  x: number
+  y: number
+  /** The row's width. */
+  width: number
+  /** How far it stood open when the finger came. */
+  from: number
+  moving: boolean
+  at: { x: number; time: number }
+  speed: number
+}
+
+const still = () =>
+  typeof matchMedia === 'function' && matchMedia(REDUCED_MOTION_QUERY).matches
+
+/**
+ * Swipe a row to the left. A short swipe leaves its buttons open, one past
+ * the middle runs the first. Only a finger swipes; up and down stays the
+ * list's, as `touch-action` in row-swipe.css says.
+ */
+export function useRowSwipe({
+  buttons,
+  onFull,
+  held,
+}: {
+  /** How many there are; none, and nothing swipes. */
+  buttons: number
+  /** What a swipe all the way does; absent, it stops at the buttons. */
+  onFull?: () => void
+  /** Something hangs from the open row (a menu): it stays open. */
+  held: boolean
+}) {
+  const rowRef = useRef<HTMLDivElement>(null)
+  /** The buttons are there: from the first movement until it is closed. */
+  const [shown, setShown] = useState(false)
+  const drag = useRef<Drag | null>(null)
+  const reveal = useRef(0)
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  /** The tap that ends a swipe is not one on the row. */
+  const swallowTap = useRef(false)
+  /** It is on its way out, and no finger holds it up. */
+  const leaving = useRef(false)
+  const now = useRef({ buttons, onFull, held })
+  now.current = { buttons, onFull, held }
+
+  const place = useCallback((px: number, settling: boolean) => {
+    const row = rowRef.current
+    reveal.current = px
+    if (!row) return
+    row.style.setProperty('--row-swiped', `${px}px`)
+    row.toggleAttribute('data-settling', settling)
+    row.toggleAttribute('data-swiped', px > 0 || settling)
+  }, [])
+  const arm = useCallback((armed: boolean) => {
+    const row = rowRef.current
+    if (!row || row.hasAttribute('data-armed') === armed) return
+    row.toggleAttribute('data-armed', armed)
+    if (armed) navigator.vibrate?.(10)
+  }, [])
+
+  const close = useCallback(() => {
+    clearTimeout(timer.current)
+    leaving.current = false
+    arm(false)
+    place(0, true)
+    timer.current = setTimeout(
+      () => {
+        place(0, false)
+        setShown(false)
+      },
+      still() ? 0 : SETTLE_MS,
+    )
+  }, [arm, place])
+  const open = useCallback(() => {
+    clearTimeout(timer.current)
+    arm(false)
+    setShown(true)
+    place(now.current.buttons * SWIPE_BUTTON_PX, true)
+  }, [arm, place])
+  /** Off to the side, and then `act`: the row goes with what it does. */
+  const away = useCallback(
+    (act: () => void) => {
+      clearTimeout(timer.current)
+      leaving.current = true
+      const row = rowRef.current
+      if (row) {
+        arm(true)
+        place(row.clientWidth, true)
+      }
+      // Not one of the row's own timers: a list that drops the row keeps it.
+      setTimeout(
+        () => {
+          act()
+          timer.current = setTimeout(close, COMES_BACK_MS)
+        },
+        still() ? 0 : SETTLE_MS,
+      )
+    },
+    [arm, place, close],
+  )
+  useEffect(() => () => clearTimeout(timer.current), [])
+
+  /** The first button runs when the finger lets go here. */
+  const isFull = ({ width }: Drag) =>
+    now.current.onFull !== undefined &&
+    reveal.current >=
+      Math.max(now.current.buttons * SWIPE_BUTTON_PX + 44, width * FULL)
+
+  /* A list that scrolls, a tap elsewhere or Escape closes it. */
+  useEffect(() => {
+    if (!shown) return
+    const leave = () => {
+      if (now.current.held || leaving.current || drag.current?.moving) return
+      if (reveal.current > 0) close()
+    }
+    const elsewhere = (event: Event) => {
+      if (!rowRef.current?.contains(event.target as Node)) leave()
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') leave()
+    }
+    document.addEventListener('pointerdown', elsewhere, true)
+    document.addEventListener('scroll', leave, true)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', elsewhere, true)
+      document.removeEventListener('scroll', leave, true)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [shown, close])
+
+  const onPointerDown = (event: PointerEvent) => {
+    swallowTap.current = false
+    drag.current = null
+    if (event.pointerType !== 'touch' || !event.isPrimary) return
+    if (now.current.buttons === 0 || now.current.held || leaving.current) return
+    drag.current = {
+      pointer: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      width: rowRef.current?.clientWidth ?? 0,
+      from: reveal.current,
+      moving: false,
+      at: { x: event.clientX, time: event.timeStamp },
+      speed: 0,
+    }
+  }
+  const onPointerMove = (event: PointerEvent) => {
+    const finger = drag.current
+    if (finger?.pointer !== event.pointerId) return
+    const left = finger.x - event.clientX
+    if (!finger.moving) {
+      const down = Math.abs(event.clientY - finger.y)
+      if (down > SCROLL_PX || (finger.from === 0 && left < -START_PX)) {
+        drag.current = null
+        return
+      }
+      if (Math.abs(left) < START_PX || Math.abs(left) <= down) return
+      finger.moving = true
+      // From here on, so the row doesn't jump by what it took to be sure.
+      finger.x = event.clientX
+      swallowTap.current = true
+      clearTimeout(timer.current)
+      setShown(true)
+      return
+    }
+    const seconds = (event.timeStamp - finger.at.time) / 1000
+    if (seconds > 0) finger.speed = (finger.at.x - event.clientX) / seconds
+    finger.at = { x: event.clientX, time: event.timeStamp }
+    const most = now.current.onFull
+      ? finger.width
+      : now.current.buttons * SWIPE_BUTTON_PX
+    place(Math.min(Math.max(finger.from + left, 0), most), false)
+    arm(isFull(finger))
+  }
+  const onPointerUp = (event: PointerEvent) => {
+    const finger = drag.current
+    if (finger?.pointer !== event.pointerId) return
+    drag.current = null
+    if (!finger.moving) return
+    const { buttons, onFull } = now.current
+    const rested = event.timeStamp - finger.at.time > RESTED_MS
+    const toss = rested ? 0 : finger.speed * TOSS_S
+    if (isFull(finger)) onFull?.()
+    else if (reveal.current + toss > buttons * SWIPE_BUTTON_PX * STAYS_OPEN)
+      open()
+    else close()
+  }
+  /** The browser took the finger, to scroll or to go back. */
+  const onPointerCancel = () => {
+    const finger = drag.current
+    drag.current = null
+    if (finger?.moving) close()
+  }
+  const onClickCapture = (event: ReactMouseEvent) => {
+    // The keyboard and a screen reader press what they are on.
+    if (event.detail === 0) return
+    const swiped = swallowTap.current
+    swallowTap.current = false
+    // A tap on the open row closes it, one on its buttons is for them.
+    const onRow = !(event.target as Element).closest('[data-row-actions]')
+    if (!swiped && (reveal.current === 0 || !onRow)) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (!swiped) close()
+  }
+  /** A long press, for a menu or to lift the row: one or the other. */
+  const onLongPress = (event: SyntheticEvent) => {
+    if (drag.current?.moving) {
+      event.preventDefault()
+      event.stopPropagation()
+    } else drag.current = null
+  }
+
+  return {
+    rowRef,
+    shown,
+    open,
+    close,
+    away,
+    swipeProps: {
+      onPointerDown,
+      onPointerMove,
+      onPointerUp,
+      onPointerCancel,
+      onContextMenuCapture: onLongPress,
+      onDragStartCapture: onLongPress,
+      onClickCapture,
+    },
+  }
+}

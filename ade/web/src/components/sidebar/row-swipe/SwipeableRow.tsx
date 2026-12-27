@@ -1,0 +1,178 @@
+import {
+  Archive,
+  ArchiveRestore,
+  BellRing,
+  Clock,
+  Pin,
+  PinOff,
+} from '@iii-workers/icons'
+import {
+  type ComponentProps,
+  type CSSProperties,
+  type ReactNode,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
+import { SnoozeMenuItems } from '@/components/chat/SnoozeMenu'
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+} from '@/components/shadcn/dropdown-menu'
+import { ChatMenuContent } from '@/components/ui/ChatMenu'
+import { Pressable } from '@/components/ui/Pressable'
+import {
+  type RowSwipeAction,
+  type RowSwipeState,
+  rowSwipeButtons,
+  useRowSwipes,
+} from '@/lib/row-swipes'
+import { useRowSwipe } from './use-row-swipe'
+import './row-swipe.css'
+
+const LOOK = {
+  archive: { label: 'Archive', Icon: Archive },
+  unarchive: { label: 'Unarchive', Icon: ArchiveRestore },
+  snooze: { label: 'Snooze', Icon: Clock },
+  wake: { label: 'Wake', Icon: BellRing },
+  pin: { label: 'Pin', Icon: Pin },
+  unpin: { label: 'Unpin', Icon: PinOff },
+} as const
+
+/** The row leaves its place with these. */
+const LEAVES: readonly RowSwipeAction[] = ['archive', 'unarchive', 'wake']
+
+interface SwipeableRowProps {
+  title: string
+  chat: RowSwipeState
+  /** What the row's own menu does. */
+  onToggleArchive: () => void
+  onTogglePin: () => void
+  onSnooze: (to: { until?: number }, keyboard: boolean) => void
+  onWake: () => void
+  children: ReactNode
+}
+
+/**
+ * A chat's row under a finger: to the left are the buttons chosen in Settings,
+ * and a long swipe runs the first. They do what the row's menu does, which
+ * stays the way there for a keyboard and a screen reader.
+ */
+export function SwipeableRow({
+  title,
+  chat,
+  onToggleArchive,
+  onTogglePin,
+  onSnooze,
+  onWake,
+  children,
+}: SwipeableRowProps) {
+  const { full, second } = rowSwipeButtons(useRowSwipes(), chat)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const count = (full ? 1 : 0) + (second ? 1 : 0)
+
+  const act = (action: RowSwipeAction) => {
+    if (action === 'archive' || action === 'unarchive') onToggleArchive()
+    else if (action === 'wake') onWake()
+    else onTogglePin()
+  }
+  const run = (action: RowSwipeAction) => {
+    if (action === 'snooze') {
+      swipe.open()
+      setMenuOpen(true)
+    } else if (LEAVES.includes(action)) {
+      swipe.away(() => {
+        // It may have changed elsewhere in the meantime.
+        const { offered, act } = latest.current
+        if (offered.includes(action)) act(action)
+      })
+    } else {
+      swipe.close()
+      act(action)
+    }
+  }
+  const latest = useRef({ offered: [full, second], act })
+  latest.current = { offered: [full, second], act }
+
+  const swipe = useRowSwipe({
+    buttons: count,
+    onFull: full ? () => run(full) : undefined,
+    held: menuOpen,
+  })
+  /* It has other buttons now: put away, back again, or at work. */
+  const { close } = swipe
+  const offered = `${full} ${second}`
+  const lastOffered = useRef(offered)
+  useLayoutEffect(() => {
+    if (lastOffered.current === offered) return
+    lastOffered.current = offered
+    close()
+  }, [offered, close])
+
+  const button = (action: RowSwipeAction | null, first: boolean) => {
+    if (!action) return null
+    const props = { title, action, full: first }
+    if (action !== 'snooze')
+      return <SwipeButton {...props} onClick={() => run(action)} />
+    return (
+      <DropdownMenu
+        open={menuOpen}
+        onOpenChange={(open) => {
+          setMenuOpen(open)
+          if (!open) close()
+        }}
+      >
+        <DropdownMenuTrigger render={<SwipeButton {...props} />} />
+        <ChatMenuContent align="end" sideOffset={6} className="min-w-48">
+          <SnoozeMenuItems onSnooze={onSnooze} />
+        </ChatMenuContent>
+      </DropdownMenu>
+    )
+  }
+
+  return (
+    <div
+      ref={swipe.rowRef}
+      className="row-swipe"
+      data-swipes={count > 0 || undefined}
+      style={{ '--row-swipe-buttons': count } as CSSProperties}
+      {...swipe.swipeProps}
+    >
+      <div className="row-swipe__row">{children}</div>
+      {swipe.shown ? (
+        <div data-row-actions="" className="row-swipe__actions">
+          <div className="row-swipe__buttons">
+            {button(full, true)}
+            {button(second, false)}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function SwipeButton({
+  title,
+  action,
+  full,
+  ...props
+}: ComponentProps<typeof Pressable> & {
+  title: string
+  action: RowSwipeAction
+  full: boolean
+}) {
+  const { label, Icon } = LOOK[action]
+  return (
+    <Pressable
+      {...props}
+      className="row-swipe__button"
+      data-full={full || undefined}
+      aria-label={`${label.toLowerCase()} ${title}`}
+    >
+      <span className="row-swipe__pill">
+        <Icon aria-hidden />
+      </span>
+      {label}
+    </Pressable>
+  )
+}
