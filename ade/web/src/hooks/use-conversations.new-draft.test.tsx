@@ -753,7 +753,10 @@ describe('unsent chats', () => {
     )
     // A letter before it is handed over, and it is still named.
     await act(async () => api.setDraftText(id, 'my words!'))
-    expect(record(id)?.files).toMatchObject([{ id: 'not-yet' }])
+    expect(record(id)?.files).toMatchObject([
+      { id: 'stored' },
+      { id: 'not-yet' },
+    ])
     await settle()
     expect(api.getDraftAttachments(id)).toMatchObject([
       { id: 'stored', attachmentId: 'at-1' },
@@ -765,6 +768,24 @@ describe('unsent chats', () => {
     expect([text, ids]).toEqual(['my words!', ['at-1', 'at-not-yet.txt']])
     expect(record(id)).toBeNull()
     expect(files.has(id)).toBe(false)
+  })
+
+  it("shows the open composer a file that only the session's draft has", async () => {
+    const refill = vi.fn()
+    const off = onDraftReplaced('console-listed', refill)
+    const id = await listed(
+      {},
+      {
+        draft_attachments: [
+          { attachment_id: 'at-9', name: 'theirs.txt', size: 1, mime: 'x' },
+        ],
+      },
+    )
+    // Before anything is handed over.
+    expect(refill).toHaveBeenCalledTimes(1)
+    expect(api.getDraftAttachments(id)).toMatchObject([{ id: 'at-9' }])
+    expect(api.getDraftText(id)).toBe('my words')
+    off()
   })
 
   it('lets go of nothing while the draft does not name its files', async () => {

@@ -193,7 +193,12 @@ export function useUnsentChats({
   )
 
   const patchFiles = useCallback(
-    (id: string, change: (files: Attachment[]) => Attachment[]) => {
+    (
+      id: string,
+      change: (files: Attachment[]) => Attachment[],
+      /** Leave a list alone that its session brought in the meantime. */
+      onlyUnsent = false,
+    ) => {
       const live =
         draftAttachmentsRef.current.get(id) ??
         conversationsRef.current.find((c) => c.id === id)?.draftAttachments
@@ -202,7 +207,11 @@ export function useUnsentChats({
       const shown = next.length > 0 ? next : undefined
       draftAttachmentsRef.current.set(id, next)
       setConversations((list) =>
-        list.map((c) => (c.id === id ? { ...c, draftAttachments: shown } : c)),
+        list.map((c) =>
+          c.id === id && !(onlyUnsent && !isUnsent(c))
+            ? { ...c, draftAttachments: shown }
+            : c,
+        ),
       )
       return shown
     },
@@ -219,19 +228,23 @@ export function useUnsentChats({
       for (const { id: file } of wanted) reading.current.delete(file)
       // Unreadable for now is not lost: a send tries again.
       if (!found) return
-      const chips =
-        draftAttachmentsRef.current.get(id) ??
-        conversationsRef.current.find((c) => c.id === id)?.draftAttachments
-      // Where a session took them meanwhile, handing it over says what is lost.
+      const chat = conversationsRef.current.find((c) => c.id === id)
+      // It got its session meanwhile: handing it over reads them once more, and
+      // says what is lost.
+      if (!chat || !isUnsent(chat)) return
+      const chips = draftAttachmentsRef.current.get(id) ?? chat.draftAttachments
       const lost = wanted.filter(
         (a) => !found.has(a.id) && chips?.some((chip) => chip.id === a.id),
       )
       const isLost = (a: Attachment) =>
         !a.file && lost.some((other) => other.id === a.id)
-      const files = patchFiles(id, (now) =>
-        now
-          .filter((a) => !isLost(a))
-          .map((a) => (a.file ? a : { ...a, ...found.get(a.id) })),
+      const files = patchFiles(
+        id,
+        (now) =>
+          now
+            .filter((a) => !isLost(a))
+            .map((a) => (a.file ? a : { ...a, ...found.get(a.id) })),
+        true,
       )
       // The same files, now with their bytes: nothing to write, least of all
       // over what another tab wrote meanwhile.
@@ -292,13 +305,20 @@ export function useUnsentChats({
       const live = draftAttachmentsRef.current.get(c.id)
       // An empty list is one that was sent or cleared.
       if (live?.length === 0) return
+      const here = live ?? record.files ?? []
       const files = withStored(
-        live ?? record.files ?? [],
+        here,
         c.draftAttachments?.filter((a) => a.attachmentId) ?? [],
       )
       if (files.length === 0) return
       draftAttachmentsRef.current.set(c.id, files)
       patchFiles(c.id, (now) => now)
+      // An open composer has to show what it didn't know, or the next change
+      // there takes it away unseen.
+      if (files.length > here.length)
+        queueMicrotask(() =>
+          replaceLiveDraft(c.id, draftTextsRef.current.get(c.id)),
+        )
     },
     [draftAttachmentsRef, draftTextsRef, patchFiles],
   )
