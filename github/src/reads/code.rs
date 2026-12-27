@@ -105,8 +105,10 @@ pub struct LfsFile {
 pub struct Submodule {
     /// The address of its repository, as `.gitmodules` has it: often none that
     /// a browser opens.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     /// The commit it is at.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
 }
 
@@ -446,6 +448,15 @@ mod tests {
         let kept = assess(&entry(33188, blob(note, 90, false))).unwrap();
         let kept = kept.lfs.unwrap();
         assert_eq!((kept.sha256.as_str(), kept.size), ("4cac19", 84_977_953));
+        // What GitHub doesn't say of a submodule is left out, never null.
+        for (submodule, said) in [
+            (Value::Null, json!({})),
+            (json!({ "gitUrl": "../lib" }), json!({ "url": "../lib" })),
+        ] {
+            let entry = json!({ "type": "commit", "mode": 57344, "submodule": submodule });
+            let found = serde_json::to_value(assess(&entry).unwrap()).unwrap();
+            assert_eq!(found["submodule"], said);
+        }
         // A text about LFS is a text.
         assert_eq!(lfs("version https://git-lfs.github.com/spec/v1\n"), None);
     }
