@@ -2,11 +2,14 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { chatBeside, chatOrder, registerChatOrder } from './chat-order'
 
 let ids = ['a', 'b', 'c']
-let leave = registerChatOrder(() => ids)
+const listed = (order: string[], open: string | null = null) =>
+  registerChatOrder(() => ({ order, open }))
+const first = () => registerChatOrder(() => ({ order: ids, open: null }))
+let leave = first()
 afterEach(() => {
   leave()
   ids = ['a', 'b', 'c']
-  leave = registerChatOrder(() => ids)
+  leave = first()
 })
 
 describe('the chat beside another one', () => {
@@ -42,16 +45,28 @@ describe('the chat beside another one', () => {
 
 describe('the order', () => {
   it('is that of the list that came last, and of the other one after it', () => {
-    const second = registerChatOrder(() => ['x'])
+    const second = listed(['x'])
     expect(chatOrder()).toEqual(['x'])
     // One of two panes is closed, and the first list is still there.
     second()
     expect(chatOrder()).toEqual(['a', 'b', 'c'])
-    const third = registerChatOrder(() => ['y'])
+    const third = listed(['y'])
     leave()
     expect(chatOrder()).toEqual(['y'])
     third()
     expect(chatOrder()).toBeNull()
     expect(chatBeside('a', 1)).toBeNull()
+  })
+
+  it('is the one of the pane the chat is open in, however others are folded', () => {
+    const left = listed(['a', 'b', 'c', 'd'], 'b')
+    const right = listed(['a', 'b', 'z'], 'z')
+    expect(chatBeside('b', 1)).toBe('c')
+    expect(chatBeside('z', -1)).toBe('b')
+    // Open nowhere: a list that has it.
+    expect(chatBeside('d', -1)).toBe('c')
+    expect(chatOrder()).toEqual(['a', 'b', 'z'])
+    left()
+    right()
   })
 })

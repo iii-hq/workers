@@ -775,21 +775,24 @@ export function ConversationSidebar({
       }),
     [sections, headers, isFolded, projectsExpanded],
   )
-  // Keys and actions that go to the next chat go by what is on screen here.
-  const itemsRef = useRef(items)
-  itemsRef.current = items
+  // Keys and actions that go to the next chat go by what stands here.
+  const listedRef = useRef({ items, activeId })
+  listedRef.current = { items, activeId }
   useEffect(
     () =>
-      registerChatOrder(() =>
-        itemsRef.current.flatMap((item) =>
+      registerChatOrder(() => ({
+        open: listedRef.current.activeId,
+        order: listedRef.current.items.flatMap((item) =>
           item.kind === 'row' &&
           !isInactiveToggle(item.row) &&
           item.row.depth === 0 &&
+          // One whose parent isn't loaded stands at the top as well.
+          !item.row.conversation.parentId &&
           !item.group.archived
             ? [item.row.conversation.id]
             : [],
         ),
-      ),
+      })),
     [],
   )
   const [focusedKey, setFocusedKey] = useState<string | null>(null)

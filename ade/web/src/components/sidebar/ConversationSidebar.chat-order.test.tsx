@@ -65,6 +65,7 @@ it('hands out the chats as they stand there, and none that is folded away', asyn
     conversation('loose', 90),
     conversation('first', 80, mine),
     conversation('agent of first', 79, { ...mine, parentId: 'first' }),
+    conversation('agent of one not loaded', 75, { parentId: 'gone' }),
     conversation('second', 70, mine),
     conversation('third', 60, mine),
     conversation('behind "1 more"', 50, mine),

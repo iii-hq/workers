@@ -7,17 +7,22 @@
  * would lead to another chat than the one below.
  */
 export type ChatOrder = readonly string[]
-type ReadOrder = () => ChatOrder
+export interface ListedChats {
+  order: ChatOrder
+  /** The chat that is open beside the list. */
+  open: string | null
+}
+type ReadList = () => ListedChats
 
 /** One for each list on screen: two chat panes side by side have two. */
-let lists: readonly ReadOrder[] = []
+let lists: readonly ReadList[] = []
 
 /**
- * For the sidebar, while it is there. `read` has the chats a person goes
- * through, as they are on screen: no sub-agent's row, nothing archived or
- * otherwise put away, and nothing that is folded.
+ * For the sidebar, while it is there, also collapsed to its rail. `read` has
+ * the chats a person goes through, as they stand in it: no sub-agent's row,
+ * nothing archived or otherwise put away, and nothing that is folded.
  */
-export function registerChatOrder(read: ReadOrder): () => void {
+export function registerChatOrder(read: ReadList): () => void {
   const list = () => read()
   lists = [...lists, list]
   return () => {
@@ -25,10 +30,19 @@ export function registerChatOrder(read: ReadOrder): () => void {
   }
 }
 
-/** From top to bottom, of the list that came last; null while none is there
-    to go by. */
-export function chatOrder(): ChatOrder | null {
-  return lists.at(-1)?.() ?? null
+/**
+ * From top to bottom; null while no list is there to go by. Two lists can
+ * differ in what is folded: `from`'s is the one it is open beside, or one
+ * that has it. Otherwise the list that came last counts.
+ */
+export function chatOrder(from?: string): ChatOrder | null {
+  const all = lists.map((read) => read()).reverse()
+  const list =
+    from === undefined
+      ? undefined
+      : (all.find(({ open }) => open === from) ??
+        all.find(({ order }) => order.includes(from)))
+  return (list ?? all[0])?.order ?? null
 }
 
 export interface BesideOptions {
@@ -45,7 +59,7 @@ export interface BesideOptions {
 export function chatBeside(
   id: string,
   step: 1 | -1,
-  { wrap = false, skip, order = chatOrder() }: BesideOptions = {},
+  { wrap = false, skip, order = chatOrder(id) }: BesideOptions = {},
 ): string | null {
   const ids = order ?? []
   const at = ids.indexOf(id)
