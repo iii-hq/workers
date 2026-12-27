@@ -70,7 +70,7 @@ export function draftWithPulledBack(
  * The files of that same draft. Each keeps its place in its own message,
  * counted from where the message now starts; the files already in the
  * composer stay with the words being typed, which come last. Two files of one
- * name can meet here; one that is stored keeps the name it is stored under.
+ * name can meet here; the ones that are stored come first in keeping theirs.
  */
 export function filesWithPulledBack(
   attached: readonly Attachment[] | undefined,
@@ -92,12 +92,11 @@ export function filesWithPulledBack(
     ...files,
     ...(attached ?? []).map((a) => ({ ...a, offset: start })),
   ]
-  const isStored = (a: Attachment) => a.attachmentId !== undefined
-  const renamed = withOwnNames(
-    all.filter((a) => !isStored(a)),
-    all.filter(isStored),
-  )
-  return all.map((a) => (isStored(a) ? a : (renamed.shift() ?? a)))
+  const own = withOwnNames([
+    ...all.filter((a) => a.attachmentId),
+    ...all.filter((a) => !a.attachmentId),
+  ])
+  return all.map((a) => own.find(({ id }) => id === a.id) ?? a)
 }
 
 /**
