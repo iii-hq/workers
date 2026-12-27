@@ -453,6 +453,8 @@ async fn a_resume_whose_turn_cannot_be_recorded_can_be_pressed_again() {
     assert!(press().await.is_err());
     stack.data.lock().unwrap().fail_record_swap = false;
     assert_eq!(held(&stack).await, 2);
+    // In the chat it would look sent, and nobody could take it out any more.
+    assert_eq!(stack.appended("s1").len(), 1);
 
     assert_eq!(press().await.unwrap().resumed, 2);
 
@@ -460,6 +462,58 @@ async fn a_resume_whose_turn_cannot_be_recorded_can_be_pressed_again() {
     end(&stack).await;
     assert_eq!(given(&stack)[2..], ["e_idem_k2"]);
     assert_eq!(stack.appended("s1").len(), 3);
+}
+
+// Prevents: a message that waits with no turn and no Resume, because the end of the turn
+// before it could not write it into the chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_the_end_of_a_turn_could_not_start_is_held() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    write(&stack, "running", "k0").await;
+    write(&stack, "first", "k1").await;
+    let turn_id = stack.record("s1").await.turn_id;
+    let done = json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed" });
+    stack.data.lock().unwrap().fail_append = true;
+    let ended = report(&stack.deps, report_req(done)).await;
+    stack.data.lock().unwrap().fail_append = false;
+
+    assert!(ended.is_err());
+    assert_eq!(stack.record("s1").await.turn_id, turn_id);
+    assert_eq!(held(&stack).await, 1);
+    let session_id = "s1".into();
+    resume(&stack.deps, ResumeQueuedRequest { session_id })
+        .await
+        .unwrap();
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
+}
+
+// Prevents: every further press of Stop putting off the end of a turn that does not stop,
+// while the queue cannot be held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_stop_does_not_move_the_deadline() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    write(&stack, "running", "k0").await;
+    write(&stack, "first", "k1").await;
+    let stop = async |deadline_ms| {
+        let asked_at = stack.deps.cancels.tick(None);
+        stop_within(&stack.deps, &stop_req(None), asked_at, deadline_ms)
+            .await
+            .unwrap()
+    };
+    stack.data.lock().unwrap().fail_queue_set = true;
+    stop(60_000).await;
+    assert!(stack.record("s1").await.unheld_since.is_some());
+    stack.data.lock().unwrap().fail_queue_set = false;
+
+    stop(1).await;
+
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let record = stack.record("s1").await;
+    assert_eq!(record.status, TurnStatus::Running);
+    assert!(record.unheld_since.is_none());
+    assert_eq!(held(&stack).await, 1);
 }
 
 // Prevents: a message that went out twice because its row outlived its turn's start.

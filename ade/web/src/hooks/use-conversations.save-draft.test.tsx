@@ -179,16 +179,22 @@ it('a file still on its way is waited for, and the text is saved before it', asy
   ])
 })
 
-it('a file that could not be stored is not said to be saved', async () => {
-  vi.mocked(uploadAttachments).mockResolvedValueOnce({
-    uploaded: [],
-    failures: [],
-  } as never)
+it('a file that could not be stored is not said to be saved, and goes again', async () => {
+  vi.mocked(uploadAttachments)
+    .mockResolvedValueOnce({ uploaded: [], failures: [] } as never)
+    .mockResolvedValueOnce({
+      uploaded: [{ attachmentId: 'att-2' }],
+      failures: [],
+    } as never)
   await act(async () => {
     api.setDraftText('s-1', 'And the pears')
     api.setDraftAttachments('s-1', [picture()], { reason: 'attach' } as never)
     expect(await api.saveDraftNow('s-1')).toBe(false)
+    expect(await api.saveDraftNow('s-1')).toBe(true)
   })
+  expect(setSessionDraft).toHaveBeenLastCalledWith('s-1', 'And the pears', [
+    'att-2',
+  ])
 })
 
 it('what the draft is about to become does not come back as the draft', async () => {

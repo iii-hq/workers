@@ -14,7 +14,6 @@ use super::stop::{StopRequest, handle_at as stop};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::message::AgentMessage;
-use crate::types::turn::TurnStatus;
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct StopAndHoldRequest {
@@ -63,9 +62,7 @@ pub async fn handle(
     let stopped = Box::pin(stop(deps, request, asked_at)).await?;
     // In a chat another harness runs, the stop itself holds the rest.
     let rest_held = match super::ext_turn::get_record(deps, &req.session_id).await {
-        Ok(record) => record.is_none_or(|record| {
-            record.status != TurnStatus::Running || record.unheld_since.is_none()
-        }),
+        Ok(record) => record.is_none_or(|record| record.unheld_since.is_none()),
         Err(_) => false,
     };
     Ok(StopAndHoldResponse {

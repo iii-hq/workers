@@ -370,10 +370,14 @@ async fn write_promised(
         exchange_finished: false,
         written_at: Some(at),
         updated_at: AgentMessage::now_ms(),
+        // A stopped turn answers none of its sends, and this does not make it.
+        sends: last.taken().to_vec(),
         ..last.clone()
     };
     crate::inflight::suspect_unenqueued(session_id, &last.turn_id, last.step);
     if let Err(error) = crate::state::put_turn(&deps.iii, &promise, timeout).await {
+        // It may have landed.
+        let _ = crate::state::put_turn(&deps.iii, last, timeout).await;
         return (None, Err(error));
     }
     // Before anything is written: without its prompt no turn can start.

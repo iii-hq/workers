@@ -4973,11 +4973,7 @@ export function useConversations(
         // as the draft, before the composer has it.
         draftTextsRef.current.set(id, text)
         draftAttachmentsRef.current.set(id, live)
-        // A file of `next` that is stored by now has its id on the live chip.
-        const files =
-          next?.attachments.map(
-            (file) => live.find((chip) => chip.id === file.id) ?? file,
-          ) ?? live
+        const files = next?.attachments ?? live
         const draft = {
           text: next ? next.text : text,
           attachmentIds: draftAttachmentIds(files),
@@ -4991,11 +4987,12 @@ export function useConversations(
           whole: !hasUnstoredDraftAttachments(files),
         }
       }
-      // What there is goes at once, and a file once it is stored.
       let result = await save()
-      const upload = draftUploadChainRef.current.get(id)
-      if (!result.whole && upload) {
-        await upload.catch(() => {})
+      // What there is has gone, and a file follows once it is stored. Not for
+      // `next`: it is out of date by then.
+      if (!next && !result.whole) {
+        if (!draftUploadChainRef.current.has(id)) storeDraftAttachments(id)
+        await draftUploadChainRef.current.get(id)?.catch(() => {})
         result = await save()
       }
       return result.saved && result.whole
@@ -5006,6 +5003,7 @@ export function useConversations(
       flushDraft,
       getDraftText,
       getDraftAttachments,
+      storeDraftAttachments,
     ],
   )
 

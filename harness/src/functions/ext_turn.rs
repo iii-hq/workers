@@ -1384,6 +1384,15 @@ pub(crate) async fn start_turn_locked(
     Ok(turn_id)
 }
 
+async fn in_transcript(
+    deps: &Deps,
+    session_id: &str,
+    entry_id: &str,
+) -> Result<bool, HarnessError> {
+    let session = deps.session().await;
+    Ok(session.entry(session_id, entry_id).await?.is_some())
+}
+
 async fn append_user(
     deps: &Deps,
     session_id: &str,
@@ -1406,8 +1415,9 @@ async fn append_user(
 /// gets the turn's Claude Code account; the `claude-code` harness gets
 /// `skip_permissions {on, source}` (claude-code-skip-permissions §3). A turn
 /// the worker did not take, or that has no account it can run on, comes
-/// back with how it ends. `waited` is the message's row in the queue, which goes once the
-/// record is there: until then a launch that fails leaves the message to be started again.
+/// back with how it ends. `waited` is the message's row in the queue: once the record is
+/// there, the message is appended and the row goes. A launch that fails before that leaves
+/// the row alone, and the message out of the chat.
 async fn launch(
     deps: &Deps,
     target: &ForeignTarget,
@@ -1500,10 +1510,21 @@ async fn launch(
         )));
     }
     if let Some((row, claim)) = waited {
-        let timeout = deps.cfg().await.session_timeout_ms;
-        // Not `?`: the turn is there. [`start_queued`] knows the message by it.
+        let origin = row.origin.as_ref().filter(|_| !is_own_workers(row));
         if let Err(error) =
-            crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout).await
+            append_user(deps, session_id, &row.message, &row.entry_id, origin).await
+            // It may have landed, and only its answer was lost.
+            && !in_transcript(deps, session_id, &row.entry_id).await.unwrap_or(false)
+        {
+            // Nobody heard of this turn yet.
+            swap_record(deps, Some(&record), previous.as_ref()).await?;
+            return Err(error);
+        }
+        let timeout = deps.cfg().await.session_timeout_ms;
+        let delete = || crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout);
+        // Not `?`: the turn is there. [`start_queued`] knows the message by it.
+        if delete().await.is_err()
+            && let Err(error) = delete().await
         {
             tracing::warn!(session_id, %error, "could not take a started message out of the queue");
         }
@@ -1963,7 +1984,14 @@ pub(crate) async fn finalize_locked(
     let Some((finished, queued)) = settle(deps, session_id, turn_id, end).await? else {
         return Ok(false);
     };
-    start_queued(deps, &finished, queued, None).await?;
+    // What the person wrote has a Resume then. A notice is told again, or goes on after
+    // the session's next turn.
+    let mut written = queued.clone();
+    written.retain(|row| row.written_at.is_some());
+    if let Err(error) = start_queued(deps, &finished, queued, None).await {
+        crate::held_queue::hold_again(deps, written).await;
+        return Err(error);
+    }
     Ok(true)
 }
 
@@ -1985,7 +2013,9 @@ async fn start_queued(
     while !queued.is_empty() {
         let row = queued.remove(0);
         // Its turn was there, and only the row could not go.
-        if started.as_ref() == Some(&row.entry_id) {
+        if started.as_ref() == Some(&row.entry_id)
+            && in_transcript(deps, session_id, &row.entry_id).await?
+        {
             crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
             continue;
         }
@@ -2002,15 +2032,6 @@ async fn start_queued(
             queued = waiting(deps, session_id, timeout).await?;
             continue;
         };
-        // Appended before the row goes, so a failed append keeps the message.
-        append_user(
-            deps,
-            session_id,
-            &row.message,
-            &row.entry_id,
-            row.origin.as_ref().filter(|_| !is_own_workers(&row)),
-        )
-        .await?;
         let opts = row.turn_opts.clone().unwrap_or_else(|| last.opts());
         let (next, failed) = launch(
             deps,
@@ -2109,7 +2130,13 @@ async fn settle(
     else {
         return Ok(None);
     };
+    // Before the record says ended: [`super::stop_and_hold`] reads there whether it worked.
+    let unheld = match live.unheld_since {
+        Some(asked_at) => crate::held_queue::hold_all(deps, session_id, asked_at).await,
+        None => Ok(()),
+    };
     let mut done = live.clone();
+    done.unheld_since = live.unheld_since.filter(|_| unheld.is_err());
     done.status = end.status;
     done.ended_at = Some(AgentMessage::now_ms());
     done.reason = end.reason.clone();
@@ -2170,10 +2197,6 @@ async fn settle(
         withdraw_worker_cards(deps, session_id, turn_id, withdraw_reason(&end)).await;
     }
     let timeout = deps.cfg().await.session_timeout_ms;
-    let unheld = match live.unheld_since {
-        Some(asked_at) => crate::held_queue::hold_all(deps, session_id, asked_at).await,
-        None => Ok(()),
-    };
     let queued = if let Err(error) = unheld {
         tracing::warn!(session_id, %error, "could not hold the queue of a stopped turn; nothing of it starts");
         Vec::new()
@@ -2543,21 +2566,23 @@ pub(crate) async fn stop_within(
     }
     let unheld_since = held.is_err().then_some(asked_at);
     let timer = stop_timer_id(session_id);
-    if record.stopping && record.unheld_since == unheld_since {
+    let next = ExtTurnRecord {
+        stopping: true,
+        unheld_since,
+        ..record.clone()
+    };
+    if next != record && !swap_record(deps, Some(&record), Some(&next)).await? {
+        return Err(HarnessError::State(format!(
+            "the turn record of session {session_id} changed while it was being stopped"
+        )));
+    }
+    if record.stopping {
         // A deadline lost with a restarted process is scheduled again; a pending
         // one is never moved.
         if !deps.ext_turns.stop_timers.is_armed(&timer) {
             arm_stop_deadline(deps, &record, deadline_ms);
         }
         return answer(true);
-    }
-    let mut next = record.clone();
-    next.stopping = true;
-    next.unheld_since = unheld_since;
-    if !swap_record(deps, Some(&record), Some(&next)).await? {
-        return Err(HarnessError::State(format!(
-            "the turn record of session {session_id} changed while it was being stopped"
-        )));
     }
     spawn_cancel(deps, &record);
     arm_stop_deadline(deps, &record, deadline_ms);

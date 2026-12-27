@@ -219,6 +219,27 @@ async fn a_message_whose_held_ones_cannot_be_written_promises_nothing() {
     assert_eq!((&*last.turn_id, last.continues), ("t-s", false));
 }
 
+// Prevents: a message whose turn was stopped, sent again because nobody confirmed it, being
+// taken for answered because others were held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_message_sent_again_gets_its_turn_with_the_held_ones() {
+    use crate::types::turn::IdemRecord;
+    let stack = restarted(TurnStatus::Cancelled).await;
+    let text = AgentMessage::user_text("stopped");
+    let mut stopped = turn(&stack).await;
+    stopped.stopped_at = Some(stack.deps.cancels.tick(None));
+    stopped.sends = vec![IdemRecord::of("s", "t-s", "e_idem_k0", &text, true)];
+    crate::state::put_turn(&stack.deps.iii, &stopped, 1000)
+        .await
+        .unwrap();
+
+    let again = write(&stack, "stopped", "k0").await;
+
+    assert_ne!(again.deduplicated, Some(true));
+    assert_ne!(turn(&stack).await.turn_id, "t-s");
+    assert!(held(&stack).await.is_empty());
+}
+
 // Prevents: a message edited just as it is released staying behind, and the one after it
 // going first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
