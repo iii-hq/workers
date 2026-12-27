@@ -308,7 +308,7 @@ fn the_list_is_bounded() {
 #[test]
 fn an_id_is_short_and_one_line() {
     for bad in [
-        format!("issue:kanban#{}", "x".repeat(2_000)),
+        format!("issue:kanban#{}", "x".repeat(3_000)),
         "issue:kanban#a\nb".into(),
         "issue:kanban".into(),
         String::new(),
@@ -316,6 +316,50 @@ fn an_id_is_short_and_one_line() {
         let error = id_of(&bad, &[]).unwrap_err().to_string();
         assert!(error.len() < 300, "{error}");
     }
+}
+
+#[test]
+fn an_id_that_linking_makes_is_one_that_is_taken() {
+    let item = |scope: &str| LinkItemInput {
+        kind: Some("issue".into()),
+        provider: Some("kanban".into()),
+        scope: Some(scope.into()),
+        key: Some("7".into()),
+        ..LinkItemInput::default()
+    };
+    // As long as a scope may be, of characters that take four bytes.
+    let linked = item(&"😀".repeat(256)).into_item(LinkSource::Agent, 0);
+    let id = linked.unwrap().id;
+    assert!(id.len() > 1_024);
+    assert_eq!(id_of(&id, &[]).unwrap(), id);
+}
+
+/// A session worker that can only replace all of the metadata could undo what
+/// another one links at the same time.
+#[tokio::test]
+async fn an_older_session_worker_gets_no_links() {
+    let fixture = fixture(&[("s", json!({ "tenant": "acme" }))]).await;
+    fixture.link("s", &[PR], LinkSource::Manual).await;
+    let before = fixture.metadata("s");
+    fixture.readers.lock().unwrap().old_sessions = true;
+    let linked = link(&fixture.deps, request("s", &[ISSUE_URL], LinkSource::Agent)).await;
+    let gone = UnlinkRequest {
+        session_id: "s".into(),
+        items: vec![PR.into()],
+    };
+    for error in [
+        linked.unwrap_err(),
+        unlink(&fixture.deps, gone).await.unwrap_err(),
+    ] {
+        assert_eq!(error.code(), "harness/dependency");
+        assert!(
+            error.to_string().contains("session-manager 1.3.0"),
+            "{error}"
+        );
+    }
+    assert_eq!(fixture.metadata("s"), before);
+    // Nothing to write is no matter.
+    fixture.link("s", &[PR], LinkSource::Manual).await;
 }
 
 #[test]
@@ -354,6 +398,8 @@ struct Readers {
     turns: Sessions,
     /// So many sessions a page of `session::list` has; 0 is all of them.
     page: usize,
+    /// The session worker is one without `session::patch-meta`.
+    old_sessions: bool,
     /// How often a turn was read.
     turns_read: usize,
     /// What the approval gate was asked. Its answer is one of `replies`.
@@ -438,7 +484,7 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
             }
             let data = &msg["data"];
             let id = data["session_id"].as_str().unwrap_or_default();
-            let mut failed = false;
+            let mut failed = None;
             let result = {
                 let mut store = shared.lock().unwrap();
                 match msg["function_id"].as_str().unwrap() {
@@ -460,6 +506,15 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
                         let next = from + most;
                         let next = (next < store.len()).then(|| next.to_string());
                         json!({ "sessions": sessions, "next_cursor": next })
+                    }
+                    "session::patch-meta" if asked.lock().unwrap().old_sessions => {
+                        failed = Some("function_not_found");
+                        Value::Null
+                    }
+                    "session::set-meta" => {
+                        let session = store.get_mut(id).unwrap();
+                        session["metadata"] = data["metadata"].clone();
+                        json!({ "meta": session })
                     }
                     "session::patch-meta" => {
                         written.lock().unwrap().push(data.clone());
@@ -501,7 +556,7 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
                             Some(Reply::Answer(answer)) => answer.clone(),
                             Some(Reply::Never) => continue,
                             Some(Reply::Fails) | None => {
-                                failed = true;
+                                failed = Some("refused");
                                 Value::Null
                             }
                         }
@@ -511,8 +566,8 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
             };
             let mut reply = json!({ "type": "invocationresult", "function_id": msg["function_id"],
                 "invocation_id": msg["invocation_id"] });
-            if failed {
-                reply["error"] = json!({ "code": "refused", "message": "no login" });
+            if let Some(code) = failed {
+                reply["error"] = json!({ "code": code, "message": "no login" });
             } else {
                 reply["result"] = result;
             }

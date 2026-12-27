@@ -149,7 +149,7 @@ async fn find_with(
     {
         return Ok(());
     }
-    change(deps, chat, |links| links.link(items)).await?;
+    change(deps, chat, |_, links| links.link(items)).await?;
     Ok(())
 }
 

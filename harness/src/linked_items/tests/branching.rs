@@ -427,3 +427,17 @@ async fn a_chat_without_a_folder_asks_nobody_and_has_no_branch() {
     assert!(fixture.readers.lock().unwrap().calls.is_empty());
     assert_eq!(fixture.metadata("s"), json!({}));
 }
+
+#[tokio::test]
+async fn an_older_session_worker_gets_no_branch_and_no_link() {
+    let fixture = chat(vec![found(1, "open", COMMIT)]).await;
+    let before = fixture.metadata("s");
+    fixture.readers.lock().unwrap().old_sessions = true;
+    let error = renew(&fixture.deps, "s").await.unwrap_err();
+    assert!(
+        error.to_string().contains("session-manager 1.3.0"),
+        "{error}"
+    );
+    find(&fixture.deps, "s", Instant::now(), AFTER_TURN).await;
+    assert_eq!(fixture.metadata("s"), before);
+}

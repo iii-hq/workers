@@ -21,6 +21,8 @@ const MAX_KEY: usize = 128;
 const MAX_TITLE: usize = 300;
 const MAX_STATE_NAME: usize = 64;
 const MAX_STACK_ID: usize = 200;
+/// Of an id: more than its parts have together.
+const MAX_ID: usize = 2_500;
 
 /// Where an item stands, in the four words every service has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -280,6 +282,12 @@ pub fn item_id(kind: &str, holder: &str, scope: &str, key: &str) -> String {
     format!("{kind}:{holder}{slash}{scope}#{key}").to_lowercase()
 }
 
+/// Whether an id is one that an item can have, by its length in characters, as
+/// its parts are counted.
+pub(super) fn is_short(id: &str) -> bool {
+    id.chars().count() <= MAX_ID
+}
+
 impl LinkItemInput {
     /// The item this input names, or why it names none.
     pub fn into_item(self, source: LinkSource, now_ms: i64) -> Result<LinkedItem, HarnessError> {
@@ -335,8 +343,14 @@ impl LinkItemInput {
                 (named, holder)
             }
         };
+        let id = item_id(&known.kind, &holder, &known.scope, &known.key);
+        if !is_short(&id) {
+            return Err(invalid(format!(
+                "the item's id is longer than {MAX_ID} characters"
+            )));
+        }
         Ok(LinkedItem {
-            id: item_id(&known.kind, &holder, &known.scope, &known.key),
+            id,
             label: line(self.label.as_deref(), MAX_KEY).unwrap_or(known.label),
             kind: known.kind,
             provider: known.provider,

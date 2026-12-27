@@ -817,3 +817,13 @@ async fn a_link_that_can_not_be_made_is_told_once_an_hour_for_each_chat() {
     let other = logged(fixture.ends("gone", &created)).await;
     assert!(other.contains("session_id=gone "), "{other}");
 }
+
+#[tokio::test]
+async fn a_link_that_an_older_session_worker_can_not_take_is_told_with_what_it_needs() {
+    let fixture = chats(&[]).await;
+    fixture.readers.lock().unwrap().old_sessions = true;
+    let created = result("github::pr::create", json!({ "output": ONE }));
+    let log = logged(fixture.ends("s", &created)).await;
+    assert!(log.contains("session-manager 1.3.0"), "{log}");
+    assert!(fixture.sources().is_empty());
+}

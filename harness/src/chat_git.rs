@@ -143,7 +143,8 @@ pub(crate) async fn renew(deps: &Deps, session_id: &str) -> Result<(), HarnessEr
         Some(now) => MetaPatch::set(GIT_KEY, now),
         None => MetaPatch::unset(GIT_KEY),
     };
-    session.patch_meta(session_id, &patch.quiet()).await?;
+    // As for the links: an older session worker gets none.
+    session.merge_meta(session_id, &patch.quiet()).await?;
     Ok(())
 }
 
