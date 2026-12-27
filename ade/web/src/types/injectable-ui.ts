@@ -678,6 +678,20 @@ export interface ComposerActionProps {
   /** Active session id, or `null` while the conversation has none yet. */
   sessionId: string | null
   isStreaming: boolean
+  /** The composer's own send. Absent on consoles that predate it. */
+  sending?: ComposerSending
+}
+
+/** For an action whose words are still on their way, such as a dictation. */
+export interface ComposerSending {
+  /** What the Send button does: the draft goes, or joins the queue. */
+  send(): void
+  /**
+   * Finish something before the next send, by button or key: the draft goes
+   * once `finish` says `true`, and stays when it says `false`, fails, or
+   * another chat is open by then. Asked once. The answer takes it back.
+   */
+  finishFirst(finish: () => Promise<boolean>): () => void
 }
 
 /**

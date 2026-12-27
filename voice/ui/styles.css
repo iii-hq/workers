@@ -1276,6 +1276,16 @@
   background: var(--color-accent-hover);
 }
 
+/* beside Send, Done steps back: one action wears the blue */
+[data-iii-ui='voice'] .voice-recording-done.is-quiet {
+  color: var(--color-ink);
+  background: color-mix(in oklab, var(--color-ink) 6%, transparent);
+}
+
+[data-iii-ui='voice'] .voice-recording-done.is-quiet:hover {
+  background: var(--color-surface-hover);
+}
+
 /* finishing: a thin arc runs round the check while the text is cleaned up */
 [data-iii-ui='voice'] .voice-recording-done.is-stopping {
   color: var(--color-accent-fg);

@@ -64,6 +64,7 @@ import {
   onComposerInsert,
   registerComposer,
 } from '@/lib/composer-insert'
+import { ComposerSendingContext } from '@/lib/composer-send'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
@@ -90,6 +91,7 @@ import type {
 import type {
   ComposerControlProps,
   ComposerControlRegistration,
+  ComposerSending,
 } from '@/types/injectable-ui'
 import { AttachmentButton } from './AttachmentButton'
 import { GENERIC_COMPOSER_PLACEHOLDER } from './agent-defaults'
@@ -896,6 +898,27 @@ export function Composer({
   // would silently not apply, so the pickers stay locked while streaming.
   const optionsDisabled = isStreaming || blocked
 
+  // A dictation in this composer: its words belong to the message that is sent.
+  const finishFirstRef = useRef<(() => Promise<boolean>) | null>(null)
+  const finishingRef = useRef(false)
+  const sendRef = useRef<() => void>(() => {})
+  const submitRef = useRef<() => void>(() => {})
+  const openSessionRef = useRef(sessionId)
+  openSessionRef.current = sessionId
+  const sending = useMemo<ComposerSending>(
+    () => ({
+      send: () => sendRef.current(),
+      finishFirst(finish) {
+        finishFirstRef.current = finish
+        return () => {
+          if (finishFirstRef.current === finish) finishFirstRef.current = null
+        }
+      },
+    }),
+    [],
+  )
+
+  // The draft as it stands. A person's own send goes through `handleSend`.
   const handleSubmit = useCallback(() => {
     if (submitDisabled) {
       // A chat that has just opened is still reading its transcript: the
@@ -962,6 +985,35 @@ export function Composer({
     onTextChange,
     updateAttachments,
   ])
+
+  const handleSend = useCallback(() => {
+    // The words of the send before this one are still on their way.
+    if (finishingRef.current) return
+    const finish = finishFirstRef.current
+    if (!finish) {
+      submitRef.current()
+      return
+    }
+    finishFirstRef.current = null
+    finishingRef.current = true
+    const session = openSessionRef.current
+    void finish()
+      .catch(() => false)
+      .then((done) =>
+        // The editor takes the words in before this runs.
+        setTimeout(() => {
+          finishingRef.current = false
+          if (done && openSessionRef.current === session) submitRef.current()
+        }, 0),
+      )
+  }, [])
+  submitRef.current = handleSubmit
+  sendRef.current = handleSend
+  const actionsWithSend = composerActions ? (
+    <ComposerSendingContext.Provider value={sending}>
+      {composerActions}
+    </ComposerSendingContext.Provider>
+  ) : null
 
   // A draft whose send was decided before the chat opened goes the moment
   // the composer can send it — with a model, or the send would be refused
@@ -1425,7 +1477,7 @@ export function Composer({
               whileTap={reduceMotion ? undefined : 'pressed'}
               variants={actionPressVariants}
               transition={actionPressSpring}
-              onClick={handleSubmit}
+              onClick={handleSend}
               disabled={submitDisabled}
               aria-label={isStreaming ? 'queue message' : 'send message'}
               className={cn(
@@ -1454,7 +1506,7 @@ export function Composer({
           if (browseIdRef.current === null) onTextChange?.(text)
           if (pendingSubmitRef.current !== text) pendingSubmitRef.current = null
         }}
-        onSubmit={handleSubmit}
+        onSubmit={handleSend}
         clearToken={clearToken}
         placeholder={
           blocked
@@ -1662,7 +1714,7 @@ export function Composer({
                 {composerActions ? (
                   <div className="flex shrink-0 items-center">
                     <ComposerActionsSlot layout="narrow">
-                      {composerActions}
+                      {actionsWithSend}
                     </ComposerActionsSlot>
                   </div>
                 ) : null}
@@ -1788,7 +1840,7 @@ export function Composer({
                 />
               )}
               <ComposerActionsSlot layout="wide">
-                {composerActions}
+                {actionsWithSend}
               </ComposerActionsSlot>
               {/* ONE action button. Mid-stream the slot shows Stop, but the moment
  the composer holds queueable content (text or attachments) it

@@ -44,8 +44,14 @@ interface HotkeyEvent {
 export interface DictationKeys {
   /** Remember the focused field, as a key or command starts dictation. */
   captureTarget(): void
-  /** Deliver finished text to the remembered field, else the composer. */
-  finish(text: string): void
+  /**
+   * Deliver finished text to the remembered field, else the composer; with
+   * `sessionId`, to that chat's composer and no other. Whether a composer has
+   * it; when no place took it, it is in the clipboard and the person is told.
+   */
+  finish(text: string, sessionId?: string): Promise<boolean>
+  /** The remembered field of the running dictation; null when its words go to a composer. */
+  destination(): HTMLElement | null
   /** Whether the worker hears fn (for tooltips). */
   fnAvailable(): boolean
   subscribeFn(listener: () => void): () => void
@@ -80,20 +86,22 @@ export function installDictationKeys(host: Host, controller: DictationController
     target = fieldInFocus()
     captured = true
   }
-  const finish = (text: string) => {
+  const finish = async (text: string, sessionId?: string): Promise<boolean> => {
     const field = target
     target = null
     const said = controller.lastSaid()
-    void deliverTranscript(host, text, field, (where, typedInto) => {
+    const delivered = await deliverTranscript(host, text, field, (where, typedInto) => {
       if (said) asSaid.begin(said, where, typedInto)
-    })
+    }, sessionId)
+    if (delivered === 'clipboard') controller.tell('The chat you dictated in is closed. The text is in your clipboard.')
+    return delivered === 'composer'
   }
   const keyToggle = () => {
     if (isIdle()) {
       captureTarget()
       fromKey = true
     }
-    void toggleDictation(controller, finish)
+    void toggleDictation(controller, (text) => void finish(text))
   }
 
   /** The hold (fn or the dictation key) that started the running dictation: only it may throw it away. */
@@ -211,11 +219,12 @@ export function installDictationKeys(host: Host, controller: DictationController
   })
   const isFromKey = () => fromKey
   root.render(<DictationPill controller={controller} fromKey={isFromKey}
-    onFinish={() => void toggleDictation(controller, finish)} onDiscard={discard} />)
+    onFinish={() => void toggleDictation(controller, (text) => void finish(text))} onDiscard={discard} />)
 
   return {
     captureTarget,
     finish,
+    destination: () => target,
     fnAvailable: () => fnReady,
     subscribeFn: (listener) => {
       fnListeners.add(listener)

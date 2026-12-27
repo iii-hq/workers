@@ -14,7 +14,7 @@
  */
 
 import type { Host } from '@iii-dev/console-ui'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { doctor } from '../lib/client'
 import { createCommandHold } from '../lib/command-hold'
 import type { DictationController } from '../lib/dictation'
@@ -36,7 +36,7 @@ export function createVoiceComposerAction(
   controller: DictationController,
   keys: DictationKeys,
 ): ComposerActionRegistration {
-  const finish = keys.finish
+  const finish = (text: string) => void keys.finish(text)
   let lastRunAt = 0
   const hold = createCommandHold()
 
@@ -60,7 +60,9 @@ export function createVoiceComposerAction(
     void toggleDictation(controller, finish)
   }
 
-  function VoiceComposerAction({ isStreaming }: ComposerActionProps) {
+  function VoiceComposerAction({ sessionId, isStreaming, sending }: ComposerActionProps) {
+    const here = useRef<HTMLSpanElement>(null)
+    const [isMine, setIsMine] = useState(false)
     const [available, setAvailable] = useState(false)
     const pointer = useMicPointer(controller, finish)
     const { state } = useDictation(controller)
@@ -99,14 +101,34 @@ export function createVoiceComposerAction(
       }
     }, [])
 
+    const active = state.status === 'starting' || state.status === 'listening' || state.status === 'stopping'
+    // Every open chat shows the recording. Its words can go along with a message of this one,
+    // unless they are for another chat, or for a field outside, such as the IDE's editor.
+    const goHere = () => {
+      const to = keys.destination()
+      return to === null || here.current?.closest('[data-chat-session-id]')?.contains(to) === true
+    }
+    useEffect(() => { setIsMine(active && goHere()) }, [active])
+
+    // Sent by the button here, by Enter or by the console's own Send: the words that are still said go along.
+    useEffect(() => {
+      if (!active || !sending) return
+      return sending.finishFirst(async () => {
+        if (!goHere()) return true
+        // Finished already: whoever did puts the words into the draft.
+        if (controller.getState().status === 'stopping') return controller.bringsText()
+        const text = (await controller.stop()).trim()
+        return text !== '' && keys.finish(text, sessionId ?? undefined)
+      })
+    }, [active, sending, sessionId])
+
     if (!available) return null
 
     const className = ['voice-composer-action', isStreaming ? 'streaming' : ''].filter(Boolean).join(' ')
-    const active = state.status === 'starting' || state.status === 'listening' || state.status === 'stopping'
     // The bar lingers, finishing and inert, a moment after the text lands (see `useBarTail`).
     const recording = active || tail
     return (
-      <span className={className} data-status={state.status} data-recording={recording || undefined}>
+      <span ref={here} className={className} data-status={state.status} data-recording={recording || undefined}>
         {recording ? (
           <RecordingBar
             key={run}
@@ -114,6 +136,7 @@ export function createVoiceComposerAction(
             status={active ? state.status : 'stopping'}
             holding={pointer.holding}
             onDone={() => void toggleDictation(controller, finish)}
+            onSend={sending && isMine ? sending.send : undefined}
             onCancel={() => {
               setDictationStartedByTouch(false)
               void controller.cancel()

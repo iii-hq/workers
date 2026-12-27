@@ -4,6 +4,10 @@
 
 ### Added
 
+- **Speak and send in one press.** While you dictate into a chat, Send stands
+  beside Finish: it stops, writes the words into the draft and sends it. Enter
+  and the console's own Send take the words along too, in the chat they are for. When they can't be
+  written, nothing is sent. It needs the ADE of the same release.
 - **A dictation that failed is kept.** Its sound stays on the page until the
   text is there: `Try again` writes it once more, and `Insert what was heard`
   takes what there is. Sound that got lost on its way to the worker is noticed,

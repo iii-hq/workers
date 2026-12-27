@@ -224,23 +224,24 @@ export function MicButton({
  * `host.chat.compose`; the clipboard is the last resort.
  */
 export async function deliverTranscript(
-  host: { chat?: { compose?: (draft: { text?: string }) => void } },
+  host: { chat?: { compose?: (draft: { text?: string; sessionId?: string }) => unknown } },
   text: string,
   target?: HTMLElement | null,
   /** Told where the text stands now, for what may still be done with it there. */
   onTyped?: (where: 'field' | 'composer', field: HTMLElement | null) => void,
+  /** The chat it is for, and no other one. */
+  sessionId?: string,
 ): Promise<'field' | 'composer' | 'clipboard' | 'failed'> {
   // This dictation is over: the next one records how it starts.
   const touch = dictationStartedByTouch()
   setDictationStartedByTouch(false)
-  // Without a field it is for the message box, also when a search has the focus by now.
-  const field = target === null || target?.isConnected ? target : editableTarget(deepActiveElement())
+  // Without a field it is for the message box, also when a search has the focus by now; so it is for a chat that was named.
+  const field = target === null || target?.isConnected ? target : sessionId ? null : editableTarget(deepActiveElement())
   if (field && !isChatComposer(field) && typeInto(field, text)) {
     onTyped?.('field', field)
     return 'field'
   }
-  if (host.chat?.compose) {
-    host.chat.compose({ text: `${text} ` })
+  if (host.chat?.compose && host.chat.compose({ text: `${text} `, ...(sessionId ? { sessionId } : {}) }) !== 'unavailable') {
     onTyped?.('composer', null)
     if (touch) releaseComposerFocus()
     return 'composer'
