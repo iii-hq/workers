@@ -395,7 +395,7 @@ so that what a caller may do never depends on its arguments:
   `asked: true`, one with `ask_first` is refused with `ask_first`.
 - `shell::servers::stop-own` is an agent's and reaches what was started in its
   own chat, anything else is `not_this_chat`, also when only a program that ends
-  with it is another chat's or nobody's. That counts every process in its group,
+  with it names another chat or none. That counts every process in its group,
   not only those that listen; one whose environment can't be read is not taken
   for a stranger's. The chat comes from the harness, in
   the call's metadata, and only on the calls of its own turns. It counts only
@@ -405,8 +405,9 @@ so that what a caller may do never depends on its arguments:
   harness's agent, a script, a shell or an observer is refused with `no_chat`,
   whatever its metadata says, and so is every call on an engine that doesn't say
   who calls. When the engine doesn't answer the question, it is
-  `caller_unknown`, and nothing is stopped. A sub-agent's servers are not its
-  parent's.
+  `caller_unknown`, and nothing is stopped. A listener with a list of exposed
+  functions has to expose `engine::workers::info` to this worker for that. A
+  sub-agent's servers are not its parent's.
 
 Both refuse a server with `can_stop: false` as `cannot_stop`. A background job
 stopped by a person ends as `killed` with `stopped_by: "person"` in its record

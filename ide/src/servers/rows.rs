@@ -186,8 +186,10 @@ pub(super) struct Found {
     pub strangers: Strangers,
 }
 
-/// What is known to be in a server's group and wasn't started from its chat,
-/// listening or not. One whose environment can't be read is not known to be.
+/// What a server's group has that names another chat than its own, or none,
+/// listening or not. One that names none may still be the chat's: a program can
+/// start a helper with a short environment of its own. One whose environment can't
+/// be read doesn't count.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Strangers {
     pub of_another_chat: bool,

@@ -109,9 +109,12 @@ impl JobSignals {
     /// Whether `pid`, which the job's process got, still stands for the job: it is
     /// that process, or nobody has the number. Then the group may still have what
     /// the process left behind, since no other one gets the number before the group
-    /// is empty.
+    /// is empty. Without a start to compare, the number alone counts.
     fn still_has(&self, pid: u32) -> bool {
-        start_token(pid).is_none_or(|now| self.start == Some(now))
+        match (self.start, start_token(pid)) {
+            (Some(its), Some(now)) => its == now,
+            _ => true,
+        }
     }
 }
 
@@ -541,6 +544,23 @@ mod tests {
         ] {
             assert_eq!(script_chat(other), None, "{other}");
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_number_stands_for_the_job_unless_another_process_is_known_to_have_it() {
+        let me = std::process::id();
+        let start = start_token(me);
+        let still_has = |start, pid| {
+            let id = format!("still-has-{}", uuid::Uuid::new_v4());
+            let (signals, _) = register_kill_signal(&id, start);
+            unregister_kill_signal(&id);
+            signals.still_has(pid)
+        };
+        assert!(still_has(start, me));
+        assert!(!still_has(start.map(|start| start - 1), me));
+        assert!(still_has(None, me), "its start couldn't be read");
+        assert!(still_has(start, u32::MAX), "nobody has the number");
     }
 
     #[tokio::test]
