@@ -4689,8 +4689,24 @@ export function ChatView({
   const worktreePicker = worktreeEnabled
     ? { enabled: true, onPick: handlePickWorktree }
     : undefined
+  // Nothing was chosen, so nothing is changed: the one time it still can be.
+  const mayGetFolder =
+    conversationWorkingDir === null &&
+    (conversation.started === true || conversation.messages.length > 0) &&
+    !conversation.parentId &&
+    !sessionHydrating &&
+    !folderRow &&
+    !readOnly
   const folderChoice: ChatFolderChoice | undefined = workingDirEnabled
     ? {
+        picker: mayGetFolder
+          ? {
+              value: null,
+              onChange: handleWorkingDirChange,
+              defaultDir: defaultWorkingDir,
+              disabled: folderLocked,
+            }
+          : undefined,
         controls: projectControls,
       }
     : undefined

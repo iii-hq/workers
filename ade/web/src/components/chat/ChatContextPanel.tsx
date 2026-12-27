@@ -180,6 +180,7 @@ import {
   shareEntry,
   subagentStatusText,
 } from './context-items-rows'
+import { DirectoryPicker, type FolderPickerProps } from './DirectoryPicker'
 import { focusProjectControl } from './folder-request'
 import {
   ObserverDetailDialog,
@@ -204,6 +205,8 @@ const IMAGE_CAP = 3
 
 /** What belongs to the chat's folder: chosen with the first message, shown here. */
 export interface ChatFolderChoice {
+  /** Only for a chat that was started without one: it may get one, once. */
+  picker?: FolderPickerProps & { disabled: boolean }
   /** The workers' controls that belong to the folder (its branch). */
   controls?: ReactNode
 }
@@ -1312,8 +1315,21 @@ export function ChatContextPanel({
               compact
               icon={FolderOpen}
               title="No folder"
-              description="A folder is chosen before the first message."
+              description={
+                folder?.picker
+                  ? 'Once chosen, the chat keeps it.'
+                  : 'A folder is chosen before the first message.'
+              }
             />
+            {folder?.picker ? (
+              <DirectoryPicker
+                {...folder.picker}
+                triggerAppearance="chip"
+                emptyLabel="Choose a folder"
+                popoverAlign="start"
+                className="px-2 pb-1"
+              />
+            ) : null}
           </div>
         )}
       </Section>

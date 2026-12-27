@@ -1147,10 +1147,27 @@ describe('the folder in the Project section', () => {
     expect(document.querySelector('[aria-label="Choose a folder"]')).toBeNull()
   })
 
-  it('offers none to a chat that was started without', async () => {
-    const view = await render(chat('main'), { folder: choice() })
+  // Nothing was chosen there yet, so this isn't changing it.
+  it('offers one, once, to a chat that was started without', async () => {
+    const onChange = vi.fn()
+    const picker = { value: null, onChange, disabled: false }
+    const view = await render(chat('main'), { folder: choice({ picker }) })
     expect(view.textContent).toContain('No folder')
-    expect(byText('Choose folder')).toBeUndefined()
+    act(() => byText('Choose a folder')?.click())
+    await settle()
+    act(() =>
+      document
+        .querySelector<HTMLElement>('button[title="/work/other"]')
+        ?.click(),
+    )
+    await settle()
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('/work/other')
+  })
+
+  it('says so where none can be chosen', async () => {
+    const view = await render(chat('main'), { folder: choice() })
+    expect(view.textContent).toContain('chosen before the first message')
+    expect(byText('Choose a folder')).toBeUndefined()
   })
 
   it("shows the workers' controls at the branch", async () => {

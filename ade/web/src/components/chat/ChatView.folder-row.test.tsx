@@ -483,6 +483,22 @@ describe('once the row is gone, with a Context pane', () => {
   })
 })
 
+it('a chat started without a folder gets one in the pane, and keeps it', async () => {
+  await open({ ...oldChat, workingDir: undefined })
+  expect(row()).toBeNull()
+  const choose = () =>
+    [...host.querySelectorAll<HTMLElement>('button')].find(
+      (each) => each.textContent === 'Choose a folder',
+    )
+  await act(async () => choose()?.click())
+  await settle()
+  await act(async () => folderNamed('other')?.click())
+  await settle()
+  expect(picked).toEqual(['/work/other'])
+  expect(choose()).toBeUndefined()
+  expect(row()).toBeNull()
+})
+
 it('with the Project section hidden, the palette has no branch to go to', async () => {
   setSectionHidden('project', true)
   await open(oldChat)
