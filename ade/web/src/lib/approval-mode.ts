@@ -190,11 +190,10 @@ export async function pickApprovalMode(
     chat.failed = { pick, err }
     // Which mode holds now, only the gate can say. Until that is shown, a
     // message was still written for the mode that was picked.
-    const seen = () => {
+    if (chat.last === mine) void readApprovalMode(sessionId).catch(() => {})
+    void allDone(chat).then(() => {
       chat.picksSeen = Math.max(chat.picksSeen, pick)
-    }
-    if (chat.last === mine) readApprovalMode(sessionId).then(seen, seen)
-    else seen()
+    })
     throw err
   }
 }
@@ -234,12 +233,27 @@ async function untilSettled(
   chat: Chat,
   firstPick: number,
 ): Promise<void> {
-  if (chat.out === 0) void readApprovalMode(sessionId).catch(() => {})
-  while (chat.out > 0) await chat.queue
+  const afresh = chat.out === 0
+  if (afresh) void readApprovalMode(sessionId).catch(() => {})
+  await allDone(chat)
+  if (!afresh) {
+    // What was under way is older than the message: the gate may be back. The
+    // first one that waits asks, and the others wait for the answer.
+    if (chat.state.status === 'unread')
+      void readApprovalMode(sessionId).catch(() => {})
+    await allDone(chat)
+  }
   const { failed } = chat
   if (failed && failed.pick >= firstPick && failed.pick === chat.picks)
     throw failed.err
-  if (chat.state.status === 'unread') throw chat.readError
+  // Nothing goes out in a mode nobody knows, also when another message has it
+  // read once more just now.
+  const { status } = chat.state
+  if (status !== 'known' && status !== 'none') throw chat.readError
+}
+
+async function allDone(chat: Chat): Promise<void> {
+  while (chat.out > 0) await chat.queue
 }
 
 /** `work`, or an error when it takes longer. Only the waiting ends. */

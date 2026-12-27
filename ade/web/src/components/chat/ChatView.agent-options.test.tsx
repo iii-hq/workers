@@ -230,6 +230,40 @@ describe("a send and the agent's options", () => {
     )
   })
 
+  it('a_reload_during_the_wait_keeps_the_text', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.stubGlobal('matchMedia', () => ({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    const leave = () => window.dispatchEvent(new Event('pagehide'))
+    let answer!: () => void
+    hook.mode = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    // A new chat's message is held with its files, and not kept twice.
+    const fresh = render({ ...chat, draft: true }, { backendId: 'real' })
+    const first = fresh.onSubmit({ text: 'New', attachments: [] })
+    leave()
+    expect(localStorage.getItem('iii-waiting-text:s_1')).toBeNull()
+    answer()
+    await first
+    // Another chat takes its text back when it opens again, once.
+    setDraftText.mockClear()
+    hook.mode = new Promise<void>(() => {})
+    void render().onSubmit({ text: 'Old', attachments: [] })
+    leave()
+    expect(setDraftText).not.toHaveBeenCalled()
+    for (const times of [1, 1]) {
+      const root = createRoot(document.createElement('div'))
+      await act(async () => root.render(view(chat, 'mock')))
+      expect(setDraftText).toHaveBeenCalledTimes(times)
+      expect(setDraftText).toHaveBeenCalledWith('s_1', 'Old')
+      await act(async () => root.unmount())
+    }
+  })
+
   it('a_change_that_fails_keeps_the_message', async () => {
     withPending(
       Promise.reject({ code: 'invocation_failed', message: 'unknown value' }),

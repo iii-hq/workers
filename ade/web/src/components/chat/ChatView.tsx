@@ -235,6 +235,11 @@ import {
 import { cn } from '@/lib/utils'
 import { VOICE_ACTION_ID } from '@/lib/voice-setup'
 import {
+  keepWaitingText,
+  keptOverReload,
+  takeWaitingText,
+} from '@/lib/waiting-text'
+import {
   activateWorkingDir,
   fetchDefaultWorkingDir,
   fetchNewChatWorkingDir,
@@ -2837,6 +2842,50 @@ export function ChatView({
     hasMessage: backend.hasMessage,
     onBack: takeBack,
   })
+  // The page goes away while a message to a chat that has begun still waits:
+  // it is in no draft then, and the chat takes its text back below.
+  const keepText = useCallback(
+    (payload: ComposerSubmitPayload) => {
+      const prefix = sendingQuoteRef.current?.prefix
+      keepWaitingText(conversation.id, {
+        text:
+          prefix && payload.text.startsWith(prefix)
+            ? payload.text.slice(prefix.length)
+            : payload.text,
+        files: payload.attachments.length > 0,
+      })
+    },
+    [conversation.id],
+  )
+  const lookedForText = useRef<string | null>(null)
+  useEffect(() => {
+    if (!conversationsCtx || conversation.draft) return
+    if (lookedForText.current === conversation.id) return
+    lookedForText.current = conversation.id
+    const back = takeWaitingText(
+      conversation.id,
+      conversationsCtx.getDraftText(conversation.id),
+    )
+    if (!back) return
+    // Not in the effect itself: the composer is replaced at once.
+    queueMicrotask(() => {
+      if (back.text) restoreDraft({ text: back.text, attachments: [] })
+      if (back.files)
+        onAppendMessage(
+          conversation.id,
+          makeSystemNotice(
+            'the page was reloaded before your message went out. Add its files again.',
+            'warn',
+          ),
+        )
+    })
+  }, [
+    conversationsCtx,
+    conversation.id,
+    conversation.draft,
+    restoreDraft,
+    onAppendMessage,
+  ])
   // An engine side chat sends no model or option: the harness runs it on
   // its lock (chat-projects §2.2), and refuses a different value.
   const sideLocked = Boolean(side?.locked)
@@ -2911,6 +2960,9 @@ export function ChatView({
       }
       const orStopped = <T,>(work: Promise<T>): Promise<T | 'stopped'> =>
         begun ? Promise.race([work, begun.stopped]) : work
+      // A new chat's message is held, with its files.
+      const keptOrStopped = (work: Promise<void>) =>
+        begun ? orStopped(work) : keptOverReload(work, () => keepText(payload))
       let workingDirForSend = workingDirRef.current
       let start: ChatStart | null = null
       let goesOn = false
@@ -2952,7 +3004,7 @@ export function ChatView({
         if (optionsChange) {
           try {
             // Stopped without a Stop here: the chat was deleted.
-            if ((await orStopped(optionsChange)) === 'stopped')
+            if ((await keptOrStopped(optionsChange)) === 'stopped')
               return void stopped()
           } catch (err) {
             restoreDraft(payload)
@@ -2972,7 +3024,7 @@ export function ChatView({
         const modeHolds = modeSettled()
         if (modeHolds) {
           try {
-            if ((await orStopped(modeHolds)) === 'stopped')
+            if ((await keptOrStopped(modeHolds)) === 'stopped')
               return void stopped()
           } catch (err) {
             restoreDraft(payload)
@@ -4027,6 +4079,7 @@ export function ChatView({
       sideLockedModel,
       harnessSwitch.followMove,
       modeSettled,
+      keepText,
     ],
   )
 

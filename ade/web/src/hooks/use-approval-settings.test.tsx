@@ -79,6 +79,16 @@ describe('an engine without the approval gate', () => {
     expect(get().settled()).toBeNull()
   })
 
+  it('has a send that began before the gate was known wait as well', async () => {
+    const get = await mount(false)
+    const { settled } = get()
+    await get.show(true)
+    vi.mocked(getApprovalSettings).mockReturnValueOnce(new Promise(() => {}))
+    await get.show(false)
+    await get.show(true)
+    expect(settled()).not.toBeNull()
+  })
+
   it('lets a message go that waits when the gate goes away, and names no old mode when it is back', async () => {
     let answer = (_: ApprovalSettings) => {}
     vi.mocked(getApprovalSettings).mockReturnValueOnce(

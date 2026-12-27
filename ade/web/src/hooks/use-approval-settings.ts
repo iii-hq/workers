@@ -73,14 +73,17 @@ export function useApprovalSettings(
     for (const go of waiting.current) go()
     waiting.current.clear()
   }, [enabled])
+  // A send that began before the gate was known may ask only after.
+  const enabledNow = useRef(enabled)
+  enabledNow.current = enabled
   const settled = useCallback((): Promise<void> | null => {
-    const held = enabled ? approvalModeSettled(sessionId) : null
+    const held = enabledNow.current ? approvalModeSettled(sessionId) : null
     if (!held) return null
     return new Promise((resolve, reject) => {
       waiting.current.add(resolve)
       held.then(resolve, reject).finally(() => waiting.current.delete(resolve))
     })
-  }, [sessionId, enabled])
+  }, [sessionId])
 
   const changes = useMemo(
     () => ({
