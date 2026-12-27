@@ -14,6 +14,7 @@ export const GENERAL_ANCHOR = {
   contrast: 'settings-general-contrast',
   chatWidth: 'settings-general-chat-width',
   panelSpeed: 'settings-general-panel-speed',
+  chatPicture: 'settings-general-chat-picture',
   date: 'settings-general-date',
   clock: 'settings-general-clock',
   notifications: 'settings-general-notifications',
@@ -98,6 +99,14 @@ const BASE_FIELDS: SettingsSearchField[] = [
     description: 'How long panels take to open.',
     keywords: ['motion', 'speed', 'slide', 'duration', 'sidebar'],
     anchor: A.panelSpeed,
+  },
+  {
+    key: 'chat-picture',
+    label: 'Background picture',
+    trail: ['Appearance'],
+    description: 'One of your own, behind the messages.',
+    keywords: ['background', 'image', 'wallpaper', 'photo', 'chat'],
+    anchor: A.chatPicture,
   },
   {
     key: 'date',

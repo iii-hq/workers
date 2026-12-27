@@ -22,6 +22,7 @@ import {
 import { repaintTheme } from '@/hooks/use-theme'
 import { startAppearance } from '@/lib/appearance-prefs'
 import { sideChatsLeftByClosedTabs } from '@/lib/chat-aside'
+import { startChatPicture } from '@/lib/chat-picture/chat-picture'
 import { buildConsoleApi } from '@/lib/console-api'
 import { installRandomUUIDPolyfill } from '@/lib/crypto-polyfill'
 import { getIiiClient } from '@/lib/iii-client'
@@ -45,6 +46,7 @@ installRandomUUIDPolyfill()
 // This device's theme, contrast, chat width and panel speed, before anything
 // renders.
 startAppearance(repaintTheme)
+startChatPicture()
 
 // Refresh buttons everywhere (console and worker pages) turn when pressed.
 installRefreshTurn()

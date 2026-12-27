@@ -55,10 +55,10 @@ export function readThemePreference(): ThemePreference {
 let painted = ''
 
 function whatToPaint() {
-  const { lightTheme, darkTheme, contrast } = readAppearance()
+  const prefs = readAppearance()
   return {
-    choice: { light: lightTheme, dark: darkTheme },
-    contrast: drawnContrast(contrast, deviceWantsMoreContrast()),
+    choice: { light: prefs.lightTheme, dark: prefs.darkTheme },
+    contrast: drawnContrast(prefs, deviceWantsMoreContrast()),
   }
 }
 

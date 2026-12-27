@@ -26,6 +26,10 @@ export interface AppearancePrefs {
   /** The theme for light and the one for dark, by id. */
   lightTheme: string
   darkTheme: string
+  /** The picture behind the chat, by the id it is kept under. */
+  chatPicture: string | null
+  /** How much of it shows, 0 to 100; never more than text can be read on. */
+  chatPictureStrength: number
 }
 
 export const DEFAULT_APPEARANCE: AppearancePrefs = {
@@ -34,6 +38,8 @@ export const DEFAULT_APPEARANCE: AppearancePrefs = {
   panelMs: 220,
   lightTheme: OWN_LOOK,
   darkTheme: OWN_LOOK,
+  chatPicture: null,
+  chatPictureStrength: 100,
 }
 
 export const MAX_PANEL_MS = 400
@@ -45,11 +51,9 @@ export const MORE_CONTRAST_QUERY = '(prefers-contrast: more)'
 const CHAT_WIDTHS: readonly unknown[] = ['comfortable', 'wide', 'full']
 const CONTRASTS: readonly unknown[] = ['system', 'softer', 'standard', 'more']
 
-function parsePanelMs(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return DEFAULT_APPEARANCE.panelMs
-  }
-  return Math.min(MAX_PANEL_MS, Math.max(0, Math.round(value)))
+function parseNumber(value: unknown, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  return Math.min(max, Math.max(0, Math.round(value)))
 }
 
 const store = createPrefStore<AppearancePrefs>({
@@ -63,22 +67,36 @@ const store = createPrefStore<AppearancePrefs>({
     contrast: CONTRASTS.includes(value.contrast)
       ? (value.contrast as Contrast)
       : DEFAULT_APPEARANCE.contrast,
-    panelMs: parsePanelMs(value.panelMs),
+    panelMs: parseNumber(
+      value.panelMs,
+      MAX_PANEL_MS,
+      DEFAULT_APPEARANCE.panelMs,
+    ),
     // One this browser doesn't know stays chosen: it may come back.
     lightTheme: isThemeId(value.lightTheme) ? value.lightTheme : OWN_LOOK,
     darkTheme: isThemeId(value.darkTheme) ? value.darkTheme : OWN_LOOK,
+    chatPicture:
+      typeof value.chatPicture === 'string' ? value.chatPicture : null,
+    chatPictureStrength: parseNumber(
+      value.chatPictureStrength,
+      100,
+      DEFAULT_APPEARANCE.chatPictureStrength,
+    ),
   }),
 })
 
 export const readAppearance = store.read
 export const writeAppearance = store.write
 export const useAppearance = store.use
+export const subscribeAppearance = store.subscribe
 
-/** The contrast to draw: what was chosen, or what the device asks for. */
+/** The contrast to draw: what was chosen, or what the device asks for. Over a
+ *  picture it is always more, so that more of the picture can show. */
 export function drawnContrast(
-  contrast: Contrast,
+  { contrast, chatPicture }: Pick<AppearancePrefs, 'contrast' | 'chatPicture'>,
   deviceWantsMore: boolean,
 ): Exclude<Contrast, 'system'> {
+  if (chatPicture) return 'more'
   if (contrast !== 'system') return contrast
   return deviceWantsMore ? 'more' : 'standard'
 }
@@ -99,7 +117,7 @@ export function applyAppearance(prefs: AppearancePrefs): void {
     'data-chat-width',
     prefs.chatWidth === DEFAULT_APPEARANCE.chatWidth ? null : prefs.chatWidth,
   )
-  const contrast = drawnContrast(prefs.contrast, deviceWantsMoreContrast())
+  const contrast = drawnContrast(prefs, deviceWantsMoreContrast())
   setOrRemove('data-contrast', contrast === 'standard' ? null : contrast)
   const { style } = document.documentElement
   if (prefs.panelMs === DEFAULT_APPEARANCE.panelMs) {

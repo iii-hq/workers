@@ -63,12 +63,14 @@ function ChoiceRow<K extends 'chatWidth' | 'contrast'>({
   description,
   items,
   value,
+  disabled = false,
 }: {
   field: K
   label: string
   description: string
   items: { value: AppearancePrefs[K]; label: string }[]
   value: AppearancePrefs[K]
+  disabled?: boolean
 }) {
   return (
     <SettingsRow
@@ -77,14 +79,17 @@ function ChoiceRow<K extends 'chatWidth' | 'contrast'>({
       description={description}
       control={
         <div className="flex items-center gap-2">
-          <ResetButton
-            label={label.toLowerCase()}
-            field={field}
-            value={value}
-          />
+          {disabled ? null : (
+            <ResetButton
+              label={label.toLowerCase()}
+              field={field}
+              value={value}
+            />
+          )}
           <Select<AppearancePrefs[K]>
             items={items}
             value={value}
+            disabled={disabled}
             onValueChange={(next) => {
               if (next) writeAppearance({ [field]: next })
             }}
@@ -108,15 +113,20 @@ function ChoiceRow<K extends 'chatWidth' | 'contrast'>({
 
 /** Contrast, chat width and panel speed: this device's, like the theme. */
 export function AppearanceRows() {
-  const [{ chatWidth, contrast, panelMs }] = useAppearance()
+  const [{ chatPicture, chatWidth, contrast, panelMs }] = useAppearance()
   return (
     <>
       <ChoiceRow
         field="contrast"
         label="Contrast"
-        description="System follows your device."
+        description={
+          chatPicture
+            ? 'More, while a picture is behind the messages.'
+            : 'System follows your device.'
+        }
         items={CONTRASTS}
-        value={contrast}
+        value={chatPicture ? 'more' : contrast}
+        disabled={chatPicture !== null}
       />
       <ChoiceRow
         field="chatWidth"
