@@ -452,24 +452,16 @@
 
 /* ── the prose that announces a batch sits close to it ───────────────── */
 
-/* The copy / quote actions under an assistant reply would otherwise hold
-   a band of empty space between the prose and the card it introduces. The
-   actions still paint into the gap on hover; they just stop reserving it.
-   Marked from the row model, not sibling selectors: the neighbor can be out
-   of the window, and the row's height must not change when it leaves. */
-.chat-message-stack > .chat-live-row[data-before-group]
-  > .chat-message[data-message-role="assistant"]
-  > .chat-message-actions {
-  height: 0;
-  margin-top: 0;
-  overflow: visible;
-}
-
 /* On the group, inside the row's box: ResizeObserver reports no margin change on
    the row itself, and the window needs the row's real slot when it unmounts. */
 .chat-message-stack > .chat-live-row[data-after-prose]
   > [data-function-call-group] {
-  margin-top: calc(var(--chat-stack-gap) * -1 + 18px);
+  margin-top: calc(var(--chat-stack-gap) * -1 + 0.75rem);
+}
+
+/* A second message of the person, before the agent said anything. */
+.chat-message-stack > .chat-live-row[data-after-own] > .chat-message {
+  margin-top: calc(var(--chat-stack-gap) * -1 + 0.25rem);
 }
 
 /* Back-to-back observer fires read as one list, not a column of separate

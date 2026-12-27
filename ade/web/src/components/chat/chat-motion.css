@@ -8,15 +8,11 @@
   --chat-motion-ease: var(--ease-smooth-out, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
+/* The space between two rows. The spacers of the window and the rows that sit
+   closer (tool-group.css) count from it. */
 .chat-message-stack {
-  --chat-stack-gap: 1.5rem;
-}
-
-/* Pane width, not viewport: the chat root is the container. */
-@container (min-width: 42rem) {
-  .chat-message-stack {
-    --chat-stack-gap: 2rem;
-  }
+  --chat-stack-gap: 1rem;
+  row-gap: var(--chat-stack-gap);
 }
 
 /* Only newly observed live rows receive data-presence=entering. Rows seeded

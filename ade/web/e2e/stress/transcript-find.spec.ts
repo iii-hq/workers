@@ -127,3 +127,23 @@ test('a reader who scrolls on is not taken back by a later hit', async ({
   await atRest(page)
   await expectMoved(page, before, 0, 2)
 })
+
+test('a hit in the folded part of a long message opens it', async ({
+  page,
+}) => {
+  await open(page, 'turns=60&asks=40')
+  await find(page, 'Endline of 20.')
+  await expect(count(page)).toHaveText('1 of 1')
+  await expectShown(page, 'user-20')
+  const folds = page.locator('.chat-user-fold')
+  await expect(
+    page.locator('[data-message-row="user-20"] [data-folded]'),
+  ).toHaveCount(0)
+  // Another long one, whose hit is in what a fold shows, stays folded.
+  await find(page, 'Question 30')
+  await expectShown(page, 'user-30')
+  await expect(
+    page.locator('[data-message-row="user-30"] [data-folded]'),
+  ).toHaveCount(1)
+  expect(await folds.count()).toBeGreaterThan(0)
+})

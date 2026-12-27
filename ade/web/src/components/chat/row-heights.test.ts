@@ -39,6 +39,21 @@ describe('guessTextHeight', () => {
 })
 
 describe('first heights of rows', () => {
+  it('guesses a question that folds by what it shows', () => {
+    const asks = (content: string): FlatTimelineRow => {
+      const row = reply('q', 1)
+      if (row.kind !== 'message') throw new Error('no message')
+      return {
+        ...row,
+        message: { id: 'q', role: 'user', content, createdAt: 0 },
+      }
+    }
+    const lines = (count: number) =>
+      createRowHeights().guess(asks('line\n'.repeat(count)))
+    expect(lines(200)).toBe(lines(20))
+    expect(lines(14)).toBeGreaterThan(lines(4))
+  })
+
   it('guesses an answer of 200,000 characters far higher than a short one', () => {
     const heights = createRowHeights()
     expect(heights.guess(reply('long', 200_000))).toBeGreaterThan(40_000)

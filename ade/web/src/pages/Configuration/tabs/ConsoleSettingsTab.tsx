@@ -73,6 +73,7 @@ import {
   SettingsSection,
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
+import { AppearanceRows } from './AppearanceRows'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
@@ -309,7 +310,11 @@ export function ConsoleSettingsTab({
 
   return (
     <SettingsPageBody>
-      <SettingsSection id={GENERAL_ANCHOR.appearance} title="Appearance">
+      <SettingsSection
+        id={GENERAL_ANCHOR.appearance}
+        title="Appearance"
+        description="Kept on this device. Date and time formats count for everyone."
+      >
         <SettingsList>
           <SettingsRow
             id={GENERAL_ANCHOR.theme}
@@ -339,6 +344,7 @@ export function ConsoleSettingsTab({
               </Select>
             }
           />
+          <AppearanceRows />
           <DateTimeRows />
         </SettingsList>
       </SettingsSection>

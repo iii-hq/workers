@@ -8,6 +8,7 @@ import {
   useRef,
 } from 'react'
 import { findRanges } from '@/lib/find-text'
+import { openFoldOver } from '../FoldedText'
 import { onReaderScroll } from '../reader-scroll'
 import type { FindMarks } from './use-chat-find'
 
@@ -225,6 +226,7 @@ export function useFindMarks({
       if (current && current.getClientRects().length > 0) {
         visitedRef.current = now.visit
         latest.current.onVisit()
+        openFoldOver(current)
         settle((container) => outOfView(container, activeRange()))
         showSideways(containerRef.current, current)
         return

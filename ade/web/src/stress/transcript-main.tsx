@@ -13,6 +13,7 @@
  *  800px, well over the estimate) and short every fifth turn
  *   ?words=170  one reply per turn: a single paragraph of this many long words
  *   ?mixed=1  replies with headings, lists and code, and thoughts between them
+ *   ?asks=60  every tenth question has this many lines, so it folds
  *   ?giant=200000  the reply in the middle has this many characters
  *   ?pictures=1  a picture in every third reply, under `/stress-picture/`:
  *  the test that drives the page answers for them, as late as it likes
@@ -106,7 +107,18 @@ const uniform = Number(params.get('uniform')) || 0
 const words = Number(params.get('words')) || 0
 const mixed = params.get('mixed') === '1'
 const giant = Number(params.get('giant')) || 0
+const asks = Number(params.get('asks')) || 0
 const pictures = params.get('pictures') === '1'
+
+/** The last line of a long one is far below its fold. */
+const question = (index: number) =>
+  asks && index % 10 === 0
+    ? [
+        `Question ${index}`,
+        ...Array.from({ length: asks }, (_, line) => `Line ${line} of ${index}`),
+        `Endline of ${index}.`,
+      ].join('\n\n')
+    : `Question ${index}`
 
 const PROSE =
   'The transcript has to keep its reader in place while rows come and go. '
@@ -196,7 +208,7 @@ function turn(index: number): Message[] {
     {
       id: `user-${index}`,
       role: 'user',
-      content: `Question ${index}`,
+      content: question(index),
       createdAt: 0,
     },
     {

@@ -12,6 +12,11 @@
   the last one is read again as text arrives.
 - **The console draws less.** It is built with the React Compiler, so most parts draw again only when
   something they show has changed.
+- **The chat is easier to read.** Text, headings, lists, tables and code have T3 Code's sizes and
+  spaces, and what belongs together stands together. Text follows the size set in the browser.
+- **Code wraps** instead of running out of the block, with a button per block to switch it off.
+  The language and the buttons stay in view while a long block scrolls by.
+- **A long message of yours folds** to its first lines, with "Show full message" to open it.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -32,6 +37,10 @@
   that aren't loaded: how many there are, next and previous with Enter and Shift+Enter, and Escape goes back to where
   you were. Pressed again, the key is the browser's own search. Older messages need a
   session-manager with `session::find`; without it the bar says that they aren't searched.
+- **Contrast, chat width and panel animation in Settings, Appearance.** Contrast follows the device
+  (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
+  wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and
+  has a reset. Nothing changes until something is chosen.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

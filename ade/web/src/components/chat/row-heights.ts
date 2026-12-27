@@ -2,11 +2,14 @@ import type { FlatTimelineRow } from './transcript-window'
 
 /** The reading column, until a drawn row says how wide it really is. */
 const COLUMN_PX = 760
-/** Prose is 15 on 25.5; a proportional letter is about half its size wide. */
-const LINE_PX = 25.5
-const LETTER_PX = 7
+/** Prose is 14 on 22.75; a proportional letter is about half its size wide. */
+const LINE_PX = 22.75
+const LETTER_PX = 6.5
 /** One gap between two rows: every slot holds one. */
-const GAP_PX = 32
+const GAP_PX = 16
+/** A long question shows this much of itself, and a button (`FoldedText`). */
+const FOLDED_PX = 176
+const FOLD_BUTTON_PX = 38
 /** A row's measured height against its guess. Past this it says nothing about
  *  the next row of its kind: a picture, a folded card, an empty reply. */
 const MOST_OFF = 4
@@ -49,8 +52,11 @@ function guessRow(flat: FlatTimelineRow, width: number): number {
   if (flat.kind === 'activity-group') return GAP_PX + 86
   const { message } = flat
   switch (message.role) {
-    case 'user':
-      return GAP_PX + 16 + guessTextHeight(message.content, width * 0.75)
+    case 'user': {
+      const text = guessTextHeight(message.content, width * 0.75)
+      const shown = text >= FOLDED_PX * 2 ? FOLDED_PX + FOLD_BUTTON_PX : text
+      return GAP_PX + 24 + shown
+    }
     case 'assistant':
       return GAP_PX + 66 + guessTextHeight(message.content, width)
     default:
