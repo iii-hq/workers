@@ -4,6 +4,10 @@
 //! recovery code. Every later one is signed by a machine the chain holds at
 //! that point, so the server can keep the chain but not add to it. Removing a
 //! machine changes the person's shared key, which the removed one never gets.
+//!
+//! Who lost every machine and the recovery code starts over with a new chain,
+//! whose first link names the end of the one before. So the last chain says
+//! which ones there were, and nobody can slip another among them.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -29,6 +33,9 @@ pub enum LinkBody {
         machine: Machine,
         recovery: Machine,
         person_key: PersonKey,
+        /// The last link of the chain this one takes the place of.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<String>,
     },
     Add {
         machine: Machine,
@@ -80,8 +87,11 @@ pub fn link_hash(link: &Signed) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chain {
     pub person: String,
-    /// The hash of the first link: which set of machines this is.
+    /// The hash of the first link: which set of machines this is. It holds `before`, so it also says which ones came
+    /// before it.
     pub genesis: String,
+    /// The end of the chain this one took the place of.
+    pub before: Option<String>,
     pub head: String,
     pub len: u32,
     pub machines: Vec<MachineState>,
@@ -89,6 +99,21 @@ pub struct Chain {
 }
 
 impl Chain {
+    /// All the chains of a person, oldest first, each naming the end of the one before.
+    pub fn read_all(person: &str, chains: &[Vec<Signed>]) -> Res<Vec<Self>> {
+        let mut read: Vec<Self> = Vec::with_capacity(chains.len());
+        for links in chains {
+            let chain = Self::read(person, links)?;
+            if chain.before.as_ref() != read.last().map(|c| &c.head) {
+                return Err(ChatError::untrusted(
+                    "this chain does not follow the one before it",
+                ));
+            }
+            read.push(chain);
+        }
+        Ok(read)
+    }
+
     pub fn read(person: &str, links: &[Signed]) -> Res<Self> {
         let (first, rest) = links
             .split_first()
@@ -106,6 +131,7 @@ impl Chain {
             machine,
             recovery,
             person_key,
+            before,
         } = link.body
         else {
             return Err(ChatError::untrusted(
@@ -138,6 +164,7 @@ impl Chain {
             person: person.to_owned(),
             head: genesis.clone(),
             genesis,
+            before,
             len: 1,
             machines: vec![state(machine), state(recovery)],
             keys: vec![person_key],
@@ -289,9 +316,11 @@ impl Chain {
     }
 }
 
-/// A new chain: its links, what they make, and the boxes of the first shared secret.
+/// A new chain: its links, what they make, and the boxes of the first shared secret. `before`: the head of the chain it
+/// takes the place of.
 pub fn create(
     person: &str,
+    before: Option<&str>,
     keys: &MachineKeys,
     name: &str,
     recovery: &MachineKeys,
@@ -312,6 +341,7 @@ pub fn create(
                 epoch: 1,
                 public: secret.public(),
             },
+            before: before.map(str::to_owned),
         },
     };
     let signed = Signed::make(keys, LINK_DOMAIN, &link)?;

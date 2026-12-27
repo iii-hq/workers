@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS entries (
   conversation TEXT NOT NULL, seq INTEGER NOT NULL, id TEXT NOT NULL, person TEXT NOT NULL,
   is_op INTEGER NOT NULL, at INTEGER NOT NULL, payload TEXT, signature TEXT,
   PRIMARY KEY (conversation, seq)) WITHOUT ROWID;
-CREATE UNIQUE INDEX IF NOT EXISTS entry_ids ON entries (conversation, id);
+CREATE UNIQUE INDEX IF NOT EXISTS entry_ids ON entries (id);
 CREATE TABLE IF NOT EXISTS key_batches (
   n INTEGER PRIMARY KEY, conversation TEXT NOT NULL, epoch INTEGER NOT NULL, mark TEXT NOT NULL,
   payload TEXT NOT NULL, signature TEXT NOT NULL);
@@ -255,6 +255,14 @@ impl Store {
                 })
                 .optional()
             })
+            .map_err(broken)
+    }
+
+    /// Whether an entry of any conversation has this id.
+    pub fn has_entry(&self, id: &str) -> Res<bool> {
+        self.db
+            .prepare_cached("SELECT 1 FROM entries WHERE id = ?1")
+            .and_then(|mut s| s.exists([id]))
             .map_err(broken)
     }
 

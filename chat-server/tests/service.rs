@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 
 use iii_chat_protocol::api::{self, Event, Member, PersonGetAnswer, StateAnswer, Stored};
 use iii_chat_protocol::chain::{Chain, LinkBody, PersonKey, create};
-use iii_chat_protocol::conversation::{KeyBatch, Kind, Op, direct_id};
+use iii_chat_protocol::conversation::{EpochKey, KeyBatch, Kind, Op, channel_id, direct_id};
 use iii_chat_protocol::entry::{Author, Body, Content, Entry};
 use iii_chat_protocol::keys::{DataKey, MachineKeys, MachineKind, SealKeys};
-use iii_chat_protocol::{Signed, codes};
+use iii_chat_protocol::{Signed, codes, hash};
 use iii_chat_server::service::{Caller, Push, Service};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -46,6 +46,23 @@ fn say(text: &str) -> Content {
     }
 }
 
+fn creation(name: &str, kind: Kind, members: &[&str]) -> Op {
+    let direct = kind == Kind::Direct;
+    Op::Create {
+        kind,
+        name: name.into(),
+        topic: String::new(),
+        members: members.iter().map(ToString::to_string).collect(),
+        main: false,
+        salt: if direct { "" } else { "0123456789abcdef" }.into(),
+    }
+}
+
+/// The id of the channel that `World::channel` makes with the same.
+fn id_of(by: &str, name: &str, kind: Kind, members: &[&str]) -> String {
+    channel_id(by, &creation(name, kind, members)).unwrap()
+}
+
 fn id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
@@ -67,7 +84,7 @@ impl World {
             let keys = MachineKeys::generate();
             let recovery = codes::recovery_keys(&codes::recovery()).unwrap();
             let (links, chain, secret, boxes) =
-                create(name, &keys, "Laptop", &recovery, NOW).unwrap();
+                create(name, None, &keys, "Laptop", &recovery, NOW).unwrap();
             let person = Person {
                 name,
                 keys,
@@ -134,9 +151,19 @@ impl World {
         change: Op,
         keys: Vec<Signed>,
     ) -> Result<Vec<Push>, String> {
+        // As a machine that has read everything.
+        let machine = Some(self.people[name].keys.id());
+        let read = json!({ "conversation": conversation });
+        let read = self.from(name, machine, api::ENTRIES, read);
+        let after = read.ok().and_then(|(answer, _)| {
+            let entries: Vec<Stored> = serde_json::from_value(answer["entries"].clone()).unwrap();
+            let op = |s: &Signed| matches!(s.read::<Entry>().unwrap().body, Body::Op { .. });
+            let last = entries.into_iter().filter_map(|e| e.signed).rfind(op)?;
+            Some(hash(&[last.payload.as_bytes()]))
+        });
         let entry = self
             .author(name, conversation, &id())
-            .sign(Body::Op { change })
+            .sign(Body::Op { change, after })
             .unwrap();
         self.append(name, entry, keys).map(|(_, pushes)| pushes)
     }
@@ -154,8 +181,11 @@ impl World {
             &self.people[by].keys,
             by,
             conversation,
-            epoch,
-            key,
+            EpochKey {
+                epoch,
+                key,
+                after: 0,
+            },
             chains,
             NOW,
         )
@@ -171,14 +201,7 @@ impl World {
         keys: Vec<Signed>,
         id: &str,
     ) -> Result<Vec<Push>, String> {
-        let change = Op::Create {
-            kind,
-            name: name.into(),
-            topic: String::new(),
-            members: members.iter().map(ToString::to_string).collect(),
-            main: false,
-        };
-        self.change(by, id, change, keys)
+        self.change(by, id, creation(name, kind, members), keys)
     }
 
     fn direct(&self) -> (String, DataKey) {
@@ -344,7 +367,7 @@ fn a_private_conversation_takes_no_open_text() {
 #[test]
 fn a_new_member_of_a_private_channel_gets_every_key() {
     let world = World::new();
-    let chat = "c_private";
+    let chat = &id_of("ana", "plans", Kind::Private, &["ana", "bia"]);
     let (first, second) = (DataKey::generate(), DataKey::generate());
     let all = ["ana", "bia"];
     assert_eq!(
@@ -375,7 +398,7 @@ fn a_new_member_of_a_private_channel_gets_every_key() {
     let add = |who: &str| Op::Add {
         people: vec![who.into()],
     };
-    let one = vec![world.batch("bia", chat, 2, &second, &["caio"])];
+    let one = vec![world.batch("bia", chat, 1, &first, &["caio"])];
     assert_eq!(
         world.change("bia", chat, add("caio"), one).unwrap_err(),
         "NOT_IN_CHAT"
@@ -420,14 +443,15 @@ fn a_new_member_of_a_private_channel_gets_every_key() {
 #[test]
 fn an_open_channel_is_read_by_the_team_and_written_by_who_joined() {
     let world = World::new();
-    let chat = "c_open";
+    let chat = &id_of("ana", "general", Kind::Open, &["ana"]);
+    let two = id_of("bia", "general", Kind::Open, &["bia"]);
     let pushes = world
         .channel("ana", "general", Kind::Open, &["ana"], vec![], chat)
         .unwrap();
     assert_eq!(told(&pushes)[0].1, ["ana", "bia", "caio", "dani"]);
     assert_eq!(
         world
-            .channel("bia", "general", Kind::Open, &["bia"], vec![], "c_two")
+            .channel("bia", "general", Kind::Open, &["bia"], vec![], &two)
             .unwrap_err(),
         "NAME_TAKEN"
     );
@@ -453,7 +477,7 @@ fn an_open_channel_is_read_by_the_team_and_written_by_who_joined() {
 #[test]
 fn sending_twice_keeps_one_and_deleting_erases() {
     let world = World::new();
-    let chat = "c_open";
+    let chat = &id_of("ana", "general", Kind::Open, &["ana", "bia"]);
     world
         .channel("ana", "general", Kind::Open, &["ana", "bia"], vec![], chat)
         .unwrap();
@@ -636,13 +660,25 @@ fn starting_over_is_asked_for_and_keeps_the_old_machines_readable() {
     let world = World::new();
     let keys = MachineKeys::generate();
     let recovery = codes::recovery_keys(&codes::recovery()).unwrap();
-    let (links, _, _, boxes) = create("ana", &keys, "New", &recovery, NOW).unwrap();
-    let mut body = json!({ "links": links, "boxes": boxes });
+    let new = |before: Option<&str>| {
+        let (links, _, _, boxes) = create("ana", before, &keys, "New", &recovery, NOW).unwrap();
+        json!({ "links": links, "boxes": boxes })
+    };
+    let mut body = new(Some(&world.people["ana"].chain.head));
     assert_eq!(
         world
             .from("ana", None, api::PERSON_CREATE, body.clone())
             .unwrap_err(),
         "ALREADY_IN_CHAT"
+    );
+    let mut silent = new(None);
+    silent["start_over"] = json!(true);
+    assert_eq!(
+        world
+            .from("ana", None, api::PERSON_CREATE, silent)
+            .unwrap_err(),
+        "CHANGED_MEANWHILE",
+        "it has to say which chain came before"
     );
     body["start_over"] = json!(true);
     let (_, pushes) = world.from("ana", None, api::PERSON_CREATE, body).unwrap();
@@ -666,7 +702,7 @@ fn starting_over_is_asked_for_and_keeps_the_old_machines_readable() {
 #[test]
 fn reading_and_muting_are_of_each_person_and_survive_a_restart() {
     let world = World::new();
-    let chat = "c_open";
+    let chat = &id_of("ana", "general", Kind::Open, &["ana", "bia"]);
     world
         .channel("ana", "general", Kind::Open, &["ana", "bia"], vec![], chat)
         .unwrap();

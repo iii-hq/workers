@@ -19,7 +19,10 @@ use iii_chat_protocol::api::{
     TYPING, Typing,
 };
 use iii_chat_protocol::chain::{self, Chain, LinkBody, PersonBox, PersonKey};
-use iii_chat_protocol::conversation::{Conversation, KeyBatch, Kind, Op, channel_name, direct_id};
+use iii_chat_protocol::conversation::{
+    CHANGED_MEANWHILE, Conversation, EpochKey, KeyBatch, Kind, Op, channel_id, channel_name,
+    direct_id,
+};
 use iii_chat_protocol::entry::{Body, Content, FILE_CHUNK, FileRef, file_context};
 use iii_chat_protocol::keys::{DataKey, Machine, MachineKeys, MachineKind, SealKeys};
 use iii_chat_protocol::{ChatError, Res, Signed, b64, codes, unb64};
@@ -241,7 +244,7 @@ impl Session {
                     self.ask_to_come_in().await?;
                 }
             }
-            Stage::Removed => self.core().store.wipe()?,
+            Stage::Removed => self.core().store.wipe(None)?,
             Stage::Ready => {
                 let keys = self.core().keys.clone();
                 self.remote()?.prove(&keys).await?;
@@ -262,7 +265,10 @@ impl Session {
         if self.stage() != Stage::StartedOver {
             return Err(ChatError::invalid("nothing was started over"));
         }
-        self.core().store.wipe()?;
+        {
+            let core = self.core();
+            core.store.wipe(Some(&core.me))?;
+        }
         self.enter().await.map(drop)
     }
 
@@ -306,8 +312,18 @@ impl Session {
             let core = self.core();
             (core.me.clone(), core.keys.clone())
         };
-        let (links, _, _, boxes) =
-            chain::create(&me, &keys, &self.machine_name, &recovery, now_ms())?;
+        let known: PersonGetAnswer = self.ask(PERSON_GET, PersonGet { machine: None }).await?;
+        let chains = known.record.map_or(Ok(Vec::new()), |record| {
+            Chain::read_all(&me, &record.chains)
+        })?;
+        let (links, _, _, boxes) = chain::create(
+            &me,
+            chains.last().map(|c| c.head.as_str()),
+            &keys,
+            &self.machine_name,
+            &recovery,
+            now_ms(),
+        )?;
         let create = PersonCreate {
             links,
             boxes,
@@ -316,7 +332,7 @@ impl Session {
         self.ask::<Value>(PERSON_CREATE, create).await?;
         if start_over {
             // The chain known so far was given up on purpose.
-            self.core().store.wipe()?;
+            self.core().store.wipe(Some(&me))?;
         }
         self.enter().await?;
         Ok(code)
@@ -780,13 +796,18 @@ impl Session {
             };
             let batch = {
                 let core = self.core();
-                let chains = core.chains_of(&conversation.members)?;
+                let chains = core.readers(conversation)?;
+                let talk = core.store.talk(&conversation.id)?.unwrap_or_default();
+                let key = EpochKey {
+                    epoch: next,
+                    key: &DataKey::generate(),
+                    after: talk.cursor,
+                };
                 KeyBatch::make(
                     &core.keys,
                     &core.me,
                     &conversation.id,
-                    next,
-                    &DataKey::generate(),
+                    key,
                     chains,
                     now_ms(),
                 )?
@@ -914,8 +935,10 @@ impl Session {
     async fn change(&self, id: &str, change: Op, keys: Vec<Signed>) -> Res<()> {
         let entry = {
             let core = self.core();
+            let before = core.store.talk(id)?.and_then(|t| t.conversation);
+            let after = before.filter(|c| c.kind.sealed()).map(|c| c.last);
             core.author(id, &new_id(), now_ms())
-                .sign(Body::Op { change })?
+                .sign(Body::Op { change, after })?
         };
         self.append(entry, keys).await?;
         self.sync().await
@@ -924,16 +947,12 @@ impl Session {
     fn first_key(&self, id: &str, members: &BTreeSet<String>) -> Res<Vec<Signed>> {
         let core = self.core();
         let chains = core.chains_of(members)?;
-        KeyBatch::make(
-            &core.keys,
-            &core.me,
-            id,
-            1,
-            &DataKey::generate(),
-            chains,
-            now_ms(),
-        )
-        .map(|batch| vec![batch])
+        let key = EpochKey {
+            epoch: 1,
+            key: &DataKey::generate(),
+            after: 0,
+        };
+        KeyBatch::make(&core.keys, &core.me, id, key, chains, now_ms()).map(|batch| vec![batch])
     }
 
     pub async fn create_channel(
@@ -947,18 +966,19 @@ impl Session {
         let name = channel_name(name)?;
         let mut members: BTreeSet<String> = people.iter().cloned().collect();
         members.insert(self.core().me.clone());
-        let id = format!("c_{}", uuid::Uuid::new_v4().simple());
-        let (kind, keys) = if private {
-            (Kind::Private, self.first_key(&id, &members)?)
-        } else {
-            (Kind::Open, Vec::new())
-        };
         let create = Op::Create {
-            kind,
+            kind: if private { Kind::Private } else { Kind::Open },
             name,
             topic: topic.trim().to_owned(),
-            members: members.into_iter().collect(),
+            members: members.iter().cloned().collect(),
             main: false,
+            salt: new_id(),
+        };
+        let id = channel_id(&self.core().me, &create)?;
+        let keys = if private {
+            self.first_key(&id, &members)?
+        } else {
+            Vec::new()
         };
         self.change(&id, create, keys).await?;
         Ok(id)
@@ -980,6 +1000,7 @@ impl Session {
             topic: String::new(),
             members: members.into_iter().collect(),
             main: false,
+            salt: String::new(),
         };
         match self.change(&id, create, keys).await {
             // The other person opened it at the same time.
@@ -992,12 +1013,29 @@ impl Session {
     /// Everything but adding people, which brings keys ([`Session::add_people`]).
     pub async fn change_conversation(&self, id: &str, change: Op) -> Res<()> {
         self.need_ready()?;
-        self.conversation(id)?;
-        self.change(id, change, Vec::new()).await
+        for last in [false, false, true] {
+            self.conversation(id)?;
+            match self.change(id, change.clone(), Vec::new()).await {
+                // Somebody changed it at the same time. What can not be done any more says so the next time.
+                Err(error) if error.code == CHANGED_MEANWHILE && !last => self.sync().await?,
+                done => return done,
+            }
+        }
+        unreachable!("the last round answers")
     }
 
     pub async fn add_people(&self, id: &str, people: &[String]) -> Res<()> {
         self.need_ready()?;
+        for last in [false, false, true] {
+            match self.add_once(id, people).await {
+                Err(error) if error.code == CHANGED_MEANWHILE && !last => self.sync().await?,
+                done => return done,
+            }
+        }
+        unreachable!("the last round answers")
+    }
+
+    async fn add_once(&self, id: &str, people: &[String]) -> Res<()> {
         let conversation = self.conversation(id)?;
         let new: BTreeSet<String> = people
             .iter()
@@ -1008,14 +1046,19 @@ impl Session {
             return Ok(());
         }
         let keys = if conversation.kind.sealed() {
-            // Who comes in reads what was said before: every key so far.
+            // Who comes in reads what was said before: every key this machine has, the last one always.
             self.key_to_write(&conversation).await?;
             let core = self.core();
             core.keys_of(id)
                 .iter()
-                .map(|(epoch, key)| {
+                .map(|known| {
                     let chains = core.chains_of(&new)?;
-                    KeyBatch::make(&core.keys, &core.me, id, *epoch, key, chains, now_ms())
+                    let key = EpochKey {
+                        epoch: known.epoch,
+                        key: &known.key,
+                        after: known.after,
+                    };
+                    KeyBatch::make(&core.keys, &core.me, id, key, chains, now_ms())
                 })
                 .collect::<Res<Vec<_>>>()?
         } else {
@@ -1040,16 +1083,17 @@ impl Session {
         let (id, change) = match main {
             Some(main) if main.members.contains(&me) => return Ok(()),
             Some(main) => (main.id, Op::Join),
-            None => (
-                format!("c_{}", uuid::Uuid::new_v4().simple()),
-                Op::Create {
+            None => {
+                let create = Op::Create {
                     kind: Kind::Open,
                     name: "general".into(),
                     topic: "For everyone on the team".into(),
-                    members: vec![me],
+                    members: vec![me.clone()],
                     main: true,
-                },
-            ),
+                    salt: new_id(),
+                };
+                (channel_id(&me, &create)?, create)
+            }
         };
         match self.change(&id, change, Vec::new()).await {
             // Two people arrived first.
@@ -1159,7 +1203,7 @@ impl Session {
             height: size.map(|(_, h)| h),
         };
         let core = self.core();
-        std::fs::write(core.store.file_path(&id), data).map_err(broken)?;
+        std::fs::write(core.store.file_path(&id)?, data).map_err(broken)?;
         core.store.add_upload(conversation, &file, now_ms())?;
         Ok(file)
     }
@@ -1175,8 +1219,7 @@ impl Session {
                 .into_iter()
                 .find(|f| f.id == file)
                 .ok_or_else(gone)?;
-            uuid::Uuid::parse_str(&file.id).map_err(|_| gone())?;
-            let path = core.store.file_path(&file.id);
+            let path = core.store.file_path(&file.id).map_err(|_| gone())?;
             (message.conversation, file, path)
         };
         if let Ok(data) = std::fs::read(&path)
@@ -1189,15 +1232,20 @@ impl Session {
             .as_deref()
             .map(|key| DataKey::from_slice(&unb64(key)?))
             .transpose()?;
-        let (mut data, mut index, mut total) = (Vec::new(), 0, 1);
-        while index < total {
+        let other = || ChatError::untrusted("This file is not the one that was sent.");
+        // As many as its author said, and not one more, whatever the server says.
+        let total = u32::try_from(file.size.div_ceil(FILE_CHUNK as u64)).map_err(|_| other())?;
+        let mut data = Vec::new();
+        for index in 0..total {
             let get = FileGet {
                 conversation: conversation.clone(),
                 id: file.id.clone(),
                 index,
             };
             let chunk: FileChunk = self.ask(FILE_GET, get).await?;
-            total = chunk.total;
+            if chunk.total != total {
+                return Err(other());
+            }
             let bytes = unb64(&chunk.data)?;
             match &key {
                 Some(key) if bytes.len() > 12 => {
@@ -1207,12 +1255,12 @@ impl Session {
                 Some(_) => return Err(gone()),
                 None => data.extend(bytes),
             }
-            index += 1;
+            if data.len() as u64 > file.size {
+                return Err(other());
+            }
         }
         if b64(&Sha256::digest(&data)) != file.sha256 {
-            return Err(ChatError::untrusted(
-                "This file is not the one that was sent.",
-            ));
+            return Err(other());
         }
         std::fs::write(&path, &data).map_err(broken)?;
         Ok((file, data))
@@ -1240,20 +1288,18 @@ impl Session {
     }
 }
 
-/// A file's name without its folders and what a terminal or a disk would take for something else.
-fn file_name(name: &str) -> String {
-    let name: String = name
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or_default()
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(200)
-        .collect();
-    if name.trim().is_empty() || name.chars().all(|c| c == '.') {
-        "file".into()
-    } else {
-        name
+/// The name of a file as it can be shown and saved. Who sends one may call it anything: no path, nothing invisible,
+/// and nothing that writes backwards to look like another kind of file.
+pub fn file_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let shown = |c: &char| {
+        !c.is_control()
+            && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+    };
+    let name: String = last.chars().filter(shown).take(200).collect();
+    match name.trim() {
+        "" | "." | ".." => "file".into(),
+        name => name.into(),
     }
 }
 

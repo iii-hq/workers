@@ -2,10 +2,12 @@
 
 use iii_chat_protocol::api::Proof;
 use iii_chat_protocol::chain::{Chain, LINK_DOMAIN, LinkBody, PersonKey, create};
-use iii_chat_protocol::conversation::{Conversation, KeyBatch, Kind, Op, channel_name, direct_id};
-use iii_chat_protocol::entry::{Author, Body, Content, Entry};
+use iii_chat_protocol::conversation::{
+    Conversation, EpochKey, KeyBatch, Kind, Op, channel_id, channel_name, direct_id,
+};
+use iii_chat_protocol::entry::{Author, Body, Content, Entry, FileRef};
 use iii_chat_protocol::keys::{DataKey, MachineKeys, MachineKind, SealKeys};
-use iii_chat_protocol::{Signed, codes};
+use iii_chat_protocol::{Signed, check_id, codes};
 
 struct Person {
     keys: MachineKeys,
@@ -18,7 +20,7 @@ struct Person {
 fn person(name: &str) -> Person {
     let keys = MachineKeys::generate();
     let recovery = codes::recovery_keys(&codes::recovery()).unwrap();
-    let (links, chain, secret, _) = create(name, &keys, "Laptop", &recovery, 1).unwrap();
+    let (links, chain, secret, _) = create(name, None, &keys, "Laptop", &recovery, 1).unwrap();
     Person {
         keys,
         recovery,
@@ -132,8 +134,11 @@ fn a_removed_machine_signs_nothing_and_does_not_get_the_next_key() {
         &bia.keys,
         "bia",
         &conversation,
-        2,
-        &data_key,
+        EpochKey {
+            epoch: 2,
+            key: &data_key,
+            after: 0,
+        },
         [&ana.chain, &bia.chain],
         5,
     )
@@ -191,7 +196,7 @@ fn a_made_up_chain_has_no_confirmation_of_the_recovery_code() {
     assert!(confirmed(&ana.chain));
     // The server knows the public half of the code and makes a chain with it, on a machine of its own.
     let server = MachineKeys::generate();
-    let (links, _, _, _) = create("ana", &server, "Laptop", &ana.recovery, 1).unwrap();
+    let (links, _, _, _) = create("ana", None, &server, "Laptop", &ana.recovery, 1).unwrap();
     let mut made_up = Chain::read("ana", &links[..1]).unwrap();
     assert!(!confirmed(&made_up));
     let confirm = made_up.link(&server, 2, LinkBody::Confirm {}).unwrap();
@@ -283,8 +288,132 @@ fn channel(kind: Kind, members: &[&str], main: bool) -> Conversation {
         topic: String::new(),
         members: members.iter().map(ToString::to_string).collect(),
         main,
+        salt: "0123456789abcdef".into(),
     };
-    Conversation::create("c_1", members[0], 1, &op).unwrap()
+    let id = channel_id(members[0], &op).unwrap();
+    Conversation::create(&id, members[0], 1, &op).unwrap()
+}
+
+#[test]
+fn a_channel_id_is_of_one_creation() {
+    let op = |kind, members: &[&str], salt: &str| Op::Create {
+        kind,
+        name: "design".into(),
+        topic: String::new(),
+        members: members.iter().map(ToString::to_string).collect(),
+        main: false,
+        salt: salt.into(),
+    };
+    let salt = "0123456789abcdef";
+    let real = op(Kind::Private, &["ana", "bia"], salt);
+    let id = channel_id("ana", &real).unwrap();
+    Conversation::create(&id, "ana", 1, &real).unwrap();
+    for (by, other) in [
+        ("bia", op(Kind::Private, &["ana", "bia"], salt)),
+        ("ana", op(Kind::Open, &["ana", "bia"], salt)),
+        ("ana", op(Kind::Private, &["ana", "bia", "dani"], salt)),
+        (
+            "ana",
+            op(Kind::Private, &["ana", "bia"], "0123456789abcdeg"),
+        ),
+        ("ana", op(Kind::Private, &["ana", "bia"], "")),
+    ] {
+        assert!(
+            Conversation::create(&id, by, 1, &other).is_err(),
+            "{other:?}"
+        );
+    }
+}
+
+#[test]
+fn the_changes_of_a_private_channel_have_one_order() {
+    let ana = person("ana");
+    let sign = |conversation: &str, change: Op, after: Option<String>| {
+        let author = Author {
+            keys: &ana.keys,
+            person: "ana",
+            conversation,
+            id: "7b0f6c1e-0000-4000-8000-000000000001",
+            at: 1,
+        };
+        let signed = author.sign(Body::Op { change, after }).unwrap();
+        (signed.read::<Entry>().unwrap(), signed)
+    };
+    let create = Op::Create {
+        kind: Kind::Private,
+        name: "design".into(),
+        topic: String::new(),
+        members: vec!["ana".into(), "bia".into()],
+        main: false,
+        salt: "0123456789abcdef".into(),
+    };
+    let id = channel_id("ana", &create).unwrap();
+    let (entry, signed) = sign(&id, create, None);
+    let first = Conversation::follow(None, &entry, &signed).unwrap();
+    let people = vec!["caio".to_owned()];
+    let (add, add_signed) = sign(&id, Op::Add { people }, Some(first.last.clone()));
+    let with = Conversation::follow(Some(&first), &add, &add_signed).unwrap();
+    let person = "caio".to_owned();
+    let (remove, remove_signed) = sign(&id, Op::Remove { person }, Some(with.last.clone()));
+    let without = Conversation::follow(Some(&with), &remove, &remove_signed).unwrap();
+    assert!(!without.members.contains("caio"));
+
+    // Said again, or with one left out.
+    let again = Conversation::follow(Some(&without), &add, &add_signed).unwrap_err();
+    assert_eq!(again.code, "CHANGED_MEANWHILE");
+    assert!(Conversation::follow(Some(&first), &remove, &remove_signed).is_err());
+    assert!(Conversation::follow(None, &add, &add_signed).is_err());
+}
+
+#[test]
+fn a_chain_says_which_one_it_took_the_place_of() {
+    let old = person("bia");
+    let recovery = MachineKeys::generate();
+    let keys = MachineKeys::generate();
+    let new = |before: Option<&str>| create("bia", before, &keys, "New", &recovery, 9).unwrap().0;
+    let chains = Chain::read_all("bia", &[old.links.clone(), new(Some(&old.chain.head))]).unwrap();
+    assert_eq!(chains.len(), 2);
+    // Without saying so, after another, or with another slipped in before.
+    assert!(Chain::read_all("bia", &[old.links.clone(), new(None)]).is_err());
+    let other = person("bia");
+    let after_old = new(Some(&old.chain.head));
+    assert!(Chain::read_all("bia", &[other.links.clone(), after_old.clone()]).is_err());
+    assert!(Chain::read_all("bia", &[after_old]).is_err());
+    assert!(Chain::read_all("bia", &[other.links, old.links]).is_err());
+}
+
+#[test]
+fn an_id_is_never_a_path() {
+    check_id("7b0f6c1e-0000-4000-8000-00000000000a").unwrap();
+    for id in [
+        "",
+        "/Users/ana/x",
+        "../chat.db",
+        "7B0F6C1E-0000-4000-8000-00000000000A",
+        "7b0f6c1e000040008000000000000001",
+        "{7b0f6c1e-0000-4000-8000-000000000001}",
+        "7b0f6c1e-0000-4000-8000-00000000000/",
+    ] {
+        assert!(check_id(id).is_err(), "{id}");
+        let file = FileRef {
+            id: id.into(),
+            name: "a".into(),
+            mime: "a/b".into(),
+            size: 1,
+            sha256: String::new(),
+            key: None,
+            width: None,
+            height: None,
+        };
+        let content = Content::Text {
+            text: "x".into(),
+            thread: None,
+            files: vec![file],
+            mentions: vec![],
+            agent: false,
+        };
+        assert!(content.check().is_err(), "{id}");
+    }
 }
 
 #[test]
@@ -344,6 +473,7 @@ fn a_direct_message_is_of_its_people() {
         topic: String::new(),
         members: members.iter().map(ToString::to_string).collect(),
         main: false,
+        salt: String::new(),
     };
     let mut direct = Conversation::create(&id, "ana", 1, &op(&["ana", "bia"])).unwrap();
     assert!(Conversation::create(&id, "ana", 1, &op(&["ana", "bia", "mallory"])).is_err());

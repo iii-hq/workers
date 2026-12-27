@@ -10,6 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::chain::Chain;
+use crate::entry::{Body, Entry};
 use crate::keys::{DataKey, MachineKeys, SealKeys, seal};
 use crate::{ChatError, PROTOCOL, Res, Signed, hash};
 
@@ -48,6 +49,9 @@ pub enum Op {
         /// The channel every person joins on arrival.
         #[serde(default)]
         main: bool,
+        /// Makes the id of a channel, with all of the above: [`channel_id`].
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        salt: String,
     },
     Rename {
         name: String,
@@ -80,10 +84,23 @@ pub struct Conversation {
     pub archived: bool,
     pub created_by: String,
     pub created_at: i64,
+    /// The hash of the last change: what the next one names.
+    pub last: String,
 }
+
+/// A change by somebody who had not seen the last one.
+pub const CHANGED_MEANWHILE: &str = "CHANGED_MEANWHILE";
 
 fn refused(message: &str) -> ChatError {
     ChatError::new("NOT_ALLOWED", message)
+}
+
+fn short(parts: &[&[u8]]) -> String {
+    hash(parts)
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(24)
+        .collect()
 }
 
 /// The same people always make the same conversation.
@@ -91,12 +108,41 @@ pub fn direct_id<'a>(members: impl IntoIterator<Item = &'a str>) -> String {
     let members: BTreeSet<&str> = members.into_iter().collect();
     let mut parts: Vec<&[u8]> = vec![b"chat/direct/v1"];
     parts.extend(members.iter().map(|m| m.as_bytes()));
-    let short: String = hash(&parts)
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .take(24)
-        .collect();
-    format!("d_{short}")
+    format!("d_{}", short(&parts))
+}
+
+/// A channel's id says who created it and how, so that nobody can show another creation for it.
+pub fn channel_id(by: &str, create: &Op) -> Res<String> {
+    let Op::Create {
+        kind,
+        name,
+        topic,
+        members,
+        main,
+        salt,
+    } = create
+    else {
+        return Err(ChatError::invalid(
+            "a conversation begins with its creation",
+        ));
+    };
+    if salt.len() < 16 {
+        return Err(ChatError::invalid("this channel is not well made"));
+    }
+    let members: BTreeSet<&str> = members.iter().map(String::as_str).collect();
+    let kind: &[u8] = if kind.sealed() { b"private" } else { b"open" };
+    let main: &[u8] = if *main { b"main" } else { b"" };
+    let mut parts: Vec<&[u8]> = vec![
+        b"chat/channel/v1",
+        by.as_bytes(),
+        kind,
+        name.as_bytes(),
+        topic.as_bytes(),
+        main,
+        salt.as_bytes(),
+    ];
+    parts.extend(members.iter().map(|m| m.as_bytes()));
+    Ok(format!("c_{}", short(&parts)))
 }
 
 /// A channel's name as it is kept: no `#`, no capitals, `-` for spaces.
@@ -136,6 +182,7 @@ impl Conversation {
             topic,
             members,
             main,
+            salt,
         } = op
         else {
             return Err(ChatError::invalid(
@@ -153,11 +200,16 @@ impl Conversation {
                     "A direct message has at most 9 people. Create a private channel instead.",
                 ));
             }
-            if id != direct_id(members.iter().map(String::as_str)) || !name.is_empty() || *main {
+            if id != direct_id(members.iter().map(String::as_str))
+                || !name.is_empty()
+                || !topic.is_empty()
+                || *main
+                || !salt.is_empty()
+            {
                 return Err(ChatError::untrusted("this direct message is not well made"));
             }
         } else {
-            if !id.starts_with("c_") || id.len() > 64 || channel_name(name)? != *name {
+            if id != channel_id(by, op)? || channel_name(name)? != *name {
                 return Err(ChatError::invalid("this channel is not well made"));
             }
             if *main && *kind != Kind::Open {
@@ -175,7 +227,40 @@ impl Conversation {
             archived: false,
             created_by: by.to_owned(),
             created_at: at,
+            last: String::new(),
         })
+    }
+
+    /// The conversation after a change that somebody signed. The server and every client work it out here, so what one
+    /// takes the others take.
+    pub fn follow(before: Option<&Self>, entry: &Entry, signed: &Signed) -> Res<Self> {
+        let Body::Op { change, after } = &entry.body else {
+            return Err(ChatError::invalid("this is not a change"));
+        };
+        let mut next = match before {
+            None => {
+                if after.is_some() {
+                    return Err(ChatError::untrusted(
+                        "a conversation begins with its creation",
+                    ));
+                }
+                Self::create(&entry.conversation, &entry.person, entry.at, change)?
+            }
+            Some(before) => {
+                // Who is in a private channel must be the same for everybody, so its changes have one order.
+                if before.kind.sealed() && after.as_ref() != Some(&before.last) {
+                    return Err(ChatError::new(
+                        CHANGED_MEANWHILE,
+                        "Somebody changed this channel meanwhile. Try again.",
+                    ));
+                }
+                let mut next = before.clone();
+                next.apply(&entry.person, change)?;
+                next
+            }
+        };
+        next.last = hash(&[signed.payload.as_bytes()]);
+        Ok(next)
     }
 
     /// Whether `person` may do `op`, and the conversation after it.
@@ -266,6 +351,8 @@ pub struct KeyBatch {
     pub epoch: u32,
     /// Says which key it is: every batch of an epoch has the same.
     pub mark: String,
+    /// How far who made the key had read the conversation: whoever was taken out after that may have it.
+    pub after: u64,
     pub person: String,
     pub machine: String,
     pub at: i64,
@@ -276,13 +363,21 @@ fn grant_context(conversation: &str, epoch: u32, person: &str, genesis: &str, ke
     format!("chat/conversation-key/v1|{conversation}|{epoch}|{person}|{genesis}|{key}")
 }
 
+/// The key of an epoch, as who has it gives it on.
+#[derive(Clone, Copy)]
+pub struct EpochKey<'a> {
+    pub epoch: u32,
+    pub key: &'a DataKey,
+    /// [`KeyBatch::after`].
+    pub after: u64,
+}
+
 impl KeyBatch {
     pub fn make<'a>(
         keys: &MachineKeys,
         person: &str,
         conversation: &str,
-        epoch: u32,
-        key: &DataKey,
+        EpochKey { epoch, key, after }: EpochKey<'_>,
         to: impl IntoIterator<Item = &'a Chain>,
         at: i64,
     ) -> Res<Signed> {
@@ -310,6 +405,7 @@ impl KeyBatch {
             conversation: conversation.to_owned(),
             epoch,
             mark: key.mark(),
+            after,
             person: person.to_owned(),
             machine: keys.id(),
             at,

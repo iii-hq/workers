@@ -94,6 +94,21 @@ impl Signed {
     }
 }
 
+/// A uuid in its one form: small letters, with dashes. An id names a file and a row, on disks and in databases that do not
+/// agree on which spellings are the same.
+pub fn check_id(id: &str) -> Res<()> {
+    let ok = id.len() == 36
+        && id.bytes().enumerate().all(|(at, b)| match at {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => matches!(b, b'0'..=b'9' | b'a'..=b'f'),
+        });
+    if ok {
+        Ok(())
+    } else {
+        Err(ChatError::invalid("an id is a uuid in small letters"))
+    }
+}
+
 pub fn b64(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }

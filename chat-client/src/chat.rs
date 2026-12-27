@@ -371,7 +371,7 @@ impl Chat {
         .await
         .map_err(plain)?;
         self.close_session();
-        open.session.core().store.wipe()?;
+        open.session.core().store.wipe(None)?;
         if let Err(error) = std::fs::remove_dir_all(&open.folder) {
             tracing::warn!(%error, "the folder of a team this machine left is still there");
         }

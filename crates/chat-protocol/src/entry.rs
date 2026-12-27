@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::conversation::{Kind, Op};
 use crate::keys::{DataKey, MachineKeys};
-use crate::{ChatError, PROTOCOL, Res, Signed, b64, unb64};
+use crate::{ChatError, PROTOCOL, Res, Signed, b64, check_id, unb64};
 
 pub const ENTRY_DOMAIN: &str = "chat/entry/v1";
 /// The most a message may have, in characters.
@@ -64,7 +64,19 @@ pub enum Content {
 }
 
 impl Content {
+    /// Ids name rows and files: one that is not an id could name another file of the person's.
+    fn check_ids(&self) -> Res<()> {
+        match self {
+            Content::Text { thread, files, .. } => {
+                let files = files.iter().map(|f| &f.id);
+                thread.iter().chain(files).try_for_each(|id| check_id(id))
+            }
+            Content::Edit { target, .. } | Content::React { target, .. } => check_id(target),
+        }
+    }
+
     pub fn check(&self) -> Res<()> {
+        self.check_ids()?;
         let long = |text: &str| text.chars().count() > MAX_TEXT;
         match self {
             Content::Text { text, files, .. } => {
@@ -108,8 +120,13 @@ impl Content {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "is", rename_all = "snake_case")]
 pub enum Body {
-    /// Changes the conversation.
-    Op { change: Op },
+    /// Changes the conversation. In a private one `after` is the hash of the change before it, so that no change can be
+    /// repeated, left out or put elsewhere without everybody noticing.
+    Op {
+        change: Op,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+    },
     /// Content of an open channel.
     Open { content: Content },
     /// Content of a private channel or a direct message, encrypted with the conversation's key of `epoch`.
@@ -220,6 +237,7 @@ impl Entry {
         if entry.v != PROTOCOL {
             return Err(ChatError::invalid("another version of the chat wrote this"));
         }
+        check_id(&entry.id)?;
         Ok(entry)
     }
 

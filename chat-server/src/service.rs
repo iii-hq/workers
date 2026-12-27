@@ -15,9 +15,11 @@ use iii_chat_protocol::api::{
     ReadMark, StateAnswer, StateGet, Stored, Typing,
 };
 use iii_chat_protocol::chain::{Chain, PersonBox};
-use iii_chat_protocol::conversation::{Conversation, KEY_DOMAIN, KeyBatch, Kind, Op};
+use iii_chat_protocol::conversation::{
+    CHANGED_MEANWHILE, Conversation, KEY_DOMAIN, KeyBatch, Kind, Op,
+};
 use iii_chat_protocol::entry::{Body, Entry, FILE_CHUNK, MAX_ENTRY};
-use iii_chat_protocol::{ChatError, PROTOCOL, Res, Signed, b64, unb64};
+use iii_chat_protocol::{ChatError, PROTOCOL, Res, Signed, b64, check_id, unb64};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -76,21 +78,12 @@ fn answer<T: Serialize>(value: T) -> Res<Value> {
     serde_json::to_value(value).map_err(broken)
 }
 
-fn uuid_ok(id: &str) -> Res<()> {
-    uuid::Uuid::parse_str(id)
-        .map(drop)
-        .map_err(|_| ChatError::invalid("an id is a uuid"))
-}
-
 impl Service {
     pub fn open(folder: &std::path::Path, max_file_bytes: u64) -> anyhow::Result<Self> {
         let store = Store::open(folder)?;
         let mut chains = BTreeMap::new();
         for (person, links) in store.chains()? {
-            let read = links
-                .iter()
-                .map(|chain| Chain::read(&person, chain))
-                .collect::<Res<Vec<_>>>()?;
+            let read = Chain::read_all(&person, &links)?;
             chains.insert(person, read);
         }
         let talks = store
@@ -297,6 +290,12 @@ impl Inner {
         {
             return Err(ChatError::invalid("this chain was used before"));
         }
+        if chain.before.as_ref() != self.chain(me).map(|c| &c.head) {
+            return Err(ChatError::new(
+                CHANGED_MEANWHILE,
+                "Your machines changed meanwhile. Try again.",
+            ));
+        }
         Self::check_boxes(&chain, &create.boxes, |_| false)?;
         self.store.atomic(|store| {
             for (seq, link) in create.links.iter().enumerate() {
@@ -332,7 +331,7 @@ impl Inner {
             chain.push(link).map_err(|e| {
                 if e.code == "UNTRUSTED" {
                     ChatError::new(
-                        "CHANGED_MEANWHILE",
+                        CHANGED_MEANWHILE,
                         "Your machines changed meanwhile. Try again.",
                     )
                 } else {
@@ -501,12 +500,15 @@ impl Inner {
                 "This machine's clock is ahead. Set it and try again.",
             ));
         }
-        uuid_ok(&entry.id)?;
         if let Some((seq, at, person, _)) = self.store.entry(&entry.conversation, &entry.id)? {
             if person != me {
                 return Err(ChatError::invalid("this id is taken"));
             }
             return Ok((answer(Appended { seq, at })?, Vec::new()));
+        }
+        // Everywhere: a machine that reads that other conversation later would take one for the other.
+        if self.store.has_entry(&entry.id)? {
+            return Err(ChatError::invalid("this id is taken"));
         }
 
         let batches = append
@@ -523,8 +525,8 @@ impl Inner {
         let mut erased = None;
         let mut told = BTreeSet::new();
         let conversation = match &entry.body {
-            Body::Op { change } => {
-                let next = self.after(me, &entry, change)?;
+            Body::Op { change, .. } => {
+                let next = self.after(me, &entry, change, &append.entry)?;
                 self.check_op_keys(&next, change, &batches)?;
                 // Whoever is taken out is told as well.
                 if let Some(talk) = self.talks.get(&next.id) {
@@ -662,7 +664,7 @@ impl Inner {
     }
 
     /// The conversation once `change` is done, or why it is not.
-    fn after(&self, me: &str, entry: &Entry, change: &Op) -> Res<Conversation> {
+    fn after(&self, me: &str, entry: &Entry, change: &Op, signed: &Signed) -> Res<Conversation> {
         let taken = |name: &str| {
             self.talks.values().any(|t| {
                 t.conversation.id != entry.conversation
@@ -704,14 +706,14 @@ impl Inner {
                     "There is a channel for everyone already.",
                 ));
             }
-            return Conversation::create(&entry.conversation, me, entry.at, change);
+            return Conversation::follow(None, entry, signed);
         }
-        let mut conversation = self.talk(me, &entry.conversation)?.conversation.clone();
-        conversation.apply(me, change)?;
-        Ok(conversation)
+        let before = &self.talk(me, &entry.conversation)?.conversation;
+        Conversation::follow(Some(before), entry, signed)
     }
 
-    /// A private conversation begins with a key for each member, and who comes in gets every key before it.
+    /// A private conversation begins with a key for each member, and who comes in gets the one in use. They get the ones
+    /// before it, too, as far as who adds them has them.
     fn check_op_keys(&self, next: &Conversation, change: &Op, batches: &[KeyBatch]) -> Res<()> {
         let (epochs, newcomers): (Vec<u32>, &[String]) = match change {
             Op::Create { members, .. } => (vec![1], members),
@@ -729,7 +731,7 @@ impl Inner {
         for batch in batches {
             self.check_batch(next, batch, &epochs)?;
         }
-        for epoch in &epochs {
+        if let Some(epoch) = epochs.last() {
             for person in newcomers {
                 let given = batches
                     .iter()
@@ -763,7 +765,11 @@ impl Inner {
     }
 
     fn check_batch(&self, to: &Conversation, batch: &KeyBatch, epochs: &[u32]) -> Res<()> {
-        if batch.conversation != to.id || batch.grants.is_empty() || !epochs.contains(&batch.epoch)
+        let head = self.talks.get(&to.id).map_or(0, |t| t.head);
+        if batch.conversation != to.id
+            || batch.grants.is_empty()
+            || !epochs.contains(&batch.epoch)
+            || batch.after > head
         {
             return Err(ChatError::invalid(
                 "these keys are not of this conversation",
@@ -786,7 +792,7 @@ impl Inner {
                     .is_none_or(|c| c.genesis != grant.genesis || c.key().epoch != grant.key_epoch)
             {
                 return Err(ChatError::new(
-                    "CHANGED_MEANWHILE",
+                    CHANGED_MEANWHILE,
                     "The people or their machines changed meanwhile. Try again.",
                 ));
             }
@@ -877,7 +883,7 @@ impl Inner {
     /* files */
 
     fn file_put(&mut self, me: &str, put: FilePut, now: i64, max: u64) -> Outcome {
-        uuid_ok(&put.id)?;
+        check_id(&put.id)?;
         let conversation = &self.talk(me, &put.conversation)?.conversation;
         if !conversation.members.contains(me) {
             return Err(ChatError::new(
@@ -914,7 +920,7 @@ impl Inner {
     }
 
     fn file_get(&self, me: &str, get: FileGet) -> Outcome {
-        uuid_ok(&get.id)?;
+        check_id(&get.id)?;
         self.talk(me, &get.conversation)?;
         let gone = || ChatError::new("FILE_GONE", "This file was deleted.");
         let (conversation, _, total) = self.store.file(&get.id)?.ok_or_else(gone)?;

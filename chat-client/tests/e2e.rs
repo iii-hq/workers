@@ -9,6 +9,7 @@
 //! `III_CHAT_SERVER_BIN`, and skips without them; `III_E2E_REQUIRE=1` makes
 //! that a failure.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::{Arc, Mutex};
@@ -73,6 +74,30 @@ async fn until(what: &str, mut holds: impl AsyncFnMut() -> bool) {
         assert!(Instant::now() < deadline, "not within 15 s: {what}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+async fn connect(url: &str, headers: HashMap<String, String>) -> IIIClient {
+    let iii = register_worker(
+        url,
+        InitOptions {
+            metadata: Some(WorkerMetadata {
+                name: "person".into(),
+                ..WorkerMetadata::default()
+            }),
+            headers: Some(headers),
+            identity: WorkerIdentityMode::Explicit,
+            // The four engines share this process, whose traces would all go to one of them.
+            otel: Some(OtelConfig {
+                enabled: Some(false),
+                ..OtelConfig::default()
+            }),
+            ..InitOptions::default()
+        },
+    );
+    iii.wait_until_registered(Duration::from_secs(20))
+        .await
+        .expect("the engine answers");
+    iii
 }
 
 struct Process(Child);
@@ -165,31 +190,17 @@ impl Machine {
             ("chat-client", "chat-client"),
         ] {
             let data = home.join(data);
-            let seed = format!("data_path: {}\n", data.display());
+            let mut seed = format!("data_path: {}\n", data.display());
+            if worker == "identity" {
+                // This test speaks to the server by itself, too.
+                seed += "token_consumers: [chat-client, person]\n";
+            }
             std::fs::write(home.join(format!("{worker}.yaml")), seed).unwrap();
         }
         let args = ["--no-update-check", "-c", "config.yaml"];
         let engine = Process::start(&binaries.engine, &args, &home, "engine.log");
         let url = format!("ws://127.0.0.1:{port}");
-        let iii = register_worker(
-            &url,
-            InitOptions {
-                metadata: Some(WorkerMetadata {
-                    name: "person".into(),
-                    ..WorkerMetadata::default()
-                }),
-                identity: WorkerIdentityMode::Explicit,
-                // The four engines share this process, whose traces would all go to one of them.
-                otel: Some(OtelConfig {
-                    enabled: Some(false),
-                    ..OtelConfig::default()
-                }),
-                ..InitOptions::default()
-            },
-        );
-        iii.wait_until_registered(Duration::from_secs(20))
-            .await
-            .expect("the engine answers");
+        let iii = connect(&url, HashMap::new()).await;
         let mut machine = Self {
             chat: None,
             others: Vec::new(),
@@ -548,6 +559,31 @@ async fn who_works_at_the_server_chats_from_it_once_that_is_turned_on() {
             .is_ok()
     })
     .await;
+    // Nobody else gets in as Clara: her door is not one for members, and theirs wants a token.
+    let servers = bia.get("identity::servers::list", json!({})).await;
+    let server = &servers["servers"][0];
+    let ask = json!({ "server": server["server"] });
+    let token = bia.get("identity::token", ask).await;
+    let bearer = format!("Bearer {}", token["token"].as_str().unwrap());
+    let member = connect(
+        server["url"].as_str().unwrap(),
+        HashMap::from([("Authorization".to_owned(), bearer)]),
+    )
+    .await;
+    for (door, says) in [
+        ("chat-server::host::hello", "host::hello"),
+        ("chat-server::team::hello", "NOT_A_MEMBER"),
+    ] {
+        let hello = json!({ "token": "", "client": uuid::Uuid::new_v4(), "protocol": 1 });
+        let call = CallRequest {
+            timeout_ms: Some(10_000),
+            ..CallRequest::new(door, hello)
+        };
+        let error = member.call(call).await.unwrap_err().to_string();
+        assert!(error.contains(says), "{door}: {error}");
+    }
+    member.shutdown_async().await;
+
     bia.say("@clara", "Só para você").await;
     clara.sees("@bia", &["Só para você"]).await;
     clara.say("@bia", "Recebi").await;

@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
 use iii_chat_protocol::api::{
-    self, CALL, Call, HELLO, HELLO_EVERY_SECS, Hello, Member, Proof, Welcome,
+    self, CALL, Call, HELLO, HELLO_EVERY_SECS, HOST_HELLO, Hello, Member, Proof, Welcome,
 };
 use iii_chat_protocol::{ChatError, PROTOCOL, Res};
 use iii_sdk::errors::Error;
@@ -31,7 +31,7 @@ use crate::service::{Caller, Push, Service};
 /// The code of a call over a connection that did not say hello, or said it to
 /// a server that restarted since.
 pub const HELLO_FIRST: &str = "TEAM_HELLO_FIRST";
-/// The code of a hello without a token from the machine the chat is on.
+/// The code of a hello from the machine the chat is on, while that is off.
 pub const HOST_IS_OFF: &str = "HOST_IS_OFF";
 pub const STATUS: &str = "chat-server::status";
 const ON_TEAM_CHANGE: &str = "chat-server::on-team-change";
@@ -154,11 +154,8 @@ impl Door {
         Ok(())
     }
 
-    /// Whose token this is. Without one, the person of this machine, when the configuration lets them in.
-    async fn who(&self, token: &str) -> Res<Verified> {
-        if !token.is_empty() {
-            return identity::verify(&self.iii, token).await;
-        }
+    /// The person of this machine, when the configuration lets them in.
+    async fn host(&self) -> Res<Verified> {
         if !self.host_can_chat() {
             return Err(ChatError::new(
                 HOST_IS_OFF,
@@ -177,7 +174,23 @@ impl Door {
         })
     }
 
+    /// A member's machine says hello with its token.
     pub async fn hello(&self, hello: Hello) -> Res<Welcome> {
+        let who = if hello.token.is_empty() {
+            Err(ChatError::new(NOT_A_MEMBER, "A member brings a token."))
+        } else {
+            identity::verify(&self.iii, &hello.token).await
+        };
+        self.seat(hello, who).await
+    }
+
+    /// Who works at this machine says hello. Only what is connected to this engine itself reaches this one.
+    pub async fn host_hello(&self, hello: Hello) -> Res<Welcome> {
+        let who = self.host().await;
+        self.seat(hello, who).await
+    }
+
+    async fn seat(&self, hello: Hello, who: Res<Verified>) -> Res<Welcome> {
         let connection = connection()?;
         if hello.protocol != PROTOCOL {
             return Err(ChatError::new(
@@ -187,10 +200,10 @@ impl Door {
         }
         let sink = api::sink(&hello.client)
             .ok_or_else(|| ChatError::invalid("client is a uuid of this connection"))?;
-        let verified = match self.who(&hello.token).await {
+        let verified = match who {
             Ok(verified) => verified,
             Err(error) => {
-                if error.code == NOT_A_MEMBER {
+                if matches!(error.code.as_str(), NOT_A_MEMBER | HOST_IS_OFF) {
                     self.seats().remove(&connection);
                 }
                 return Err(error);
@@ -324,6 +337,17 @@ pub fn register(door: &Arc<Door>) {
         .description("Internal: a member's machine says who it is, with its identity token, and which machine of the chat it is, with a signed proof. chat-client calls it on every connection and every few seconds.")
         .metadata(json!({ "internal": true, "trace_hidden": true }))
         // Its payload holds a token.
+        .observable(false),
+    );
+    let this = door.clone();
+    iii.register_function(
+        HOST_HELLO,
+        RegisterFunction::new_async(move |input: Hello| {
+            let door = this.clone();
+            async move { door.host_hello(input).await.map_err(coded) }
+        })
+        .description("Internal: the chat-client on this same engine says who it is, when `host_can_chat` is on. It must never be a function that members may call.")
+        .metadata(json!({ "internal": true, "trace_hidden": true }))
         .observable(false),
     );
     let this = door.clone();

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use iii_chat_protocol::api::Stored;
 use iii_chat_protocol::conversation::{Conversation, Op};
 use iii_chat_protocol::entry::{Content, FileRef};
-use iii_chat_protocol::{ChatError, Res};
+use iii_chat_protocol::{ChatError, Res, check_id};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -20,9 +20,9 @@ const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS pins (
   person TEXT PRIMARY KEY, genesis TEXT NOT NULL, len INTEGER NOT NULL, head TEXT NOT NULL,
-  verified INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+  since INTEGER NOT NULL, verified INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS conversations (
-  id TEXT PRIMARY KEY, state TEXT, cursor INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0,
+  id TEXT PRIMARY KEY, state TEXT, trust TEXT, cursor INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0,
   told INTEGER NOT NULL DEFAULT 1, muted INTEGER NOT NULL DEFAULT 0, gone INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS messages (
@@ -32,11 +32,13 @@ CREATE TABLE IF NOT EXISTS messages (
   change TEXT, doubt TEXT, edits TEXT NOT NULL DEFAULT '[]');
 CREATE INDEX IF NOT EXISTS message_order ON messages (conversation, seq);
 CREATE INDEX IF NOT EXISTS message_threads ON messages (thread, seq) WHERE thread IS NOT NULL;
+CREATE TABLE IF NOT EXISTS taken (
+  conversation TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (conversation, id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS reactions (
   target TEXT NOT NULL, emoji TEXT NOT NULL, person TEXT NOT NULL, seq INTEGER NOT NULL,
   PRIMARY KEY (target, emoji, person)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS waiting (
-  conversation TEXT NOT NULL, seq INTEGER NOT NULL, stored TEXT NOT NULL,
+  conversation TEXT NOT NULL, seq INTEGER NOT NULL, stored TEXT NOT NULL, at INTEGER NOT NULL,
   PRIMARY KEY (conversation, seq)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS outbox (
   n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, conversation TEXT NOT NULL, item TEXT NOT NULL,
@@ -58,8 +60,33 @@ pub struct Pin {
     pub genesis: String,
     pub len: u32,
     pub head: String,
+    /// The place of the first of the person's chains that is believed. Those before it are of somebody else, as far as
+    /// this machine can tell.
+    pub since: u32,
     /// The two people compared their safety numbers.
     pub verified: bool,
+}
+
+/// Who signed somebody into a private conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct Voucher {
+    pub person: String,
+    /// With which of their chains.
+    pub genesis: String,
+    /// Its machine was out of use by then.
+    #[serde(default)]
+    pub removed: bool,
+}
+
+/// What a private conversation's state does not say, and giving its key depends on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct Trust {
+    /// Who brought each member in.
+    pub by: BTreeMap<String, Voucher>,
+    /// The number of the last change that took somebody out. A key made before it is one they have.
+    pub out: u64,
+    /// The latest time the server gave an entry. It does not go back, whatever a later one says.
+    pub latest: i64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -67,6 +94,7 @@ pub struct Talk {
     pub id: String,
     /// None until its first entry was read.
     pub conversation: Option<Conversation>,
+    pub trust: Trust,
     pub cursor: u64,
     /// The last number the person has read.
     pub seen: u64,
@@ -198,10 +226,15 @@ fn message(row: &Row<'_>) -> rusqlite::Result<Message> {
 }
 
 /// What a message shown in the main list is: not a reply, and not an empty place nobody answered.
-const LISTED: &str = "thread IS NULL AND (NOT deleted OR EXISTS (SELECT 1 FROM messages r WHERE r.thread = m.id AND NOT r.deleted))";
+const LISTED: &str = "thread IS NULL AND (NOT deleted OR EXISTS
+  (SELECT 1 FROM messages r WHERE r.thread = m.id AND r.conversation = m.conversation AND NOT r.deleted))";
+/// A thread is of the conversation its first message is in: a reply sent elsewhere is not in it.
+const SAME: &str = "conversation = (SELECT conversation FROM messages WHERE id = ?1)";
 /// A reply counts as unread for who is in the thread: its author, who answered, who is named.
-const MY_THREAD: &str = "(m.thread IS NULL OR EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value = ?2)
-  OR EXISTS (SELECT 1 FROM messages t WHERE (t.id = m.thread OR t.thread = m.thread) AND t.person = ?2))";
+const MY_THREAD: &str =
+    "(m.thread IS NULL OR EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value = ?2)
+  OR EXISTS (SELECT 1 FROM messages t WHERE (t.id = m.thread OR t.thread = m.thread)
+    AND t.conversation = m.conversation AND t.person = ?2))";
 
 impl Store {
     pub fn open(folder: &Path) -> anyhow::Result<Self> {
@@ -262,12 +295,16 @@ impl Store {
         result
     }
 
-    /// Everything of the chat leaves this machine: it was removed.
-    pub fn wipe(&self) -> Res<()> {
+    /// Everything that was said leaves this machine: it was removed, or the person started over. Whose keys are known
+    /// stays, or the server could show others at that very moment; `forget` is who gave theirs up.
+    pub fn wipe(&self, forget: Option<&str>) -> Res<()> {
         self.atomic(|| {
+            if let Some(person) = forget {
+                self.run("DELETE FROM pins WHERE person = ?1", [person])?;
+            }
             for table in [
                 "meta",
-                "pins",
+                "taken",
                 "conversations",
                 "messages",
                 "reactions",
@@ -308,7 +345,7 @@ impl Store {
     pub fn pins(&self) -> Res<BTreeMap<String, Pin>> {
         Ok(self
             .rows(
-                "SELECT person, genesis, len, head, verified FROM pins",
+                "SELECT person, genesis, len, head, since, verified FROM pins",
                 [],
                 |r| {
                     Ok((
@@ -317,7 +354,8 @@ impl Store {
                             genesis: r.get(1)?,
                             len: r.get(2)?,
                             head: r.get(3)?,
-                            verified: r.get(4)?,
+                            since: r.get(4)?,
+                            verified: r.get(5)?,
                         },
                     ))
                 },
@@ -328,8 +366,8 @@ impl Store {
 
     pub fn pin(&self, person: &str, pin: &Pin) -> Res<()> {
         self.run(
-            "INSERT OR REPLACE INTO pins VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![person, pin.genesis, pin.len, pin.head, pin.verified],
+            "INSERT OR REPLACE INTO pins (person, genesis, len, head, since, verified) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![person, pin.genesis, pin.len, pin.head, pin.since, pin.verified],
         )
         .map(drop)
     }
@@ -338,7 +376,7 @@ impl Store {
 
     pub fn talks(&self) -> Res<Vec<Talk>> {
         self.rows(
-            "SELECT id, state, cursor, seen, muted, gone FROM conversations",
+            "SELECT id, state, trust, cursor, seen, muted, gone FROM conversations",
             [],
             talk,
         )
@@ -346,7 +384,7 @@ impl Store {
 
     pub fn talk(&self, id: &str) -> Res<Option<Talk>> {
         self.row(
-            "SELECT id, state, cursor, seen, muted, gone FROM conversations WHERE id = ?1",
+            "SELECT id, state, trust, cursor, seen, muted, gone FROM conversations WHERE id = ?1",
             [id],
             talk,
         )
@@ -357,13 +395,22 @@ impl Store {
             .map(drop)
     }
 
-    pub fn save_talk(&self, id: &str, conversation: Option<&Conversation>, cursor: u64) -> Res<()> {
-        let state = conversation.map(to_json).transpose()?;
+    pub fn save_talk(&self, talk: &Talk) -> Res<()> {
+        let state = talk.conversation.as_ref().map(to_json).transpose()?;
         self.run(
-            "UPDATE conversations SET state = coalesce(?2, state), cursor = ?3 WHERE id = ?1",
-            params![id, state, cursor],
+            "UPDATE conversations SET state = ?2, trust = ?3, cursor = ?4 WHERE id = ?1",
+            params![talk.id, state, to_json(&talk.trust)?, talk.cursor],
         )
         .map(drop)
+    }
+
+    /// Notes that an entry came. False when it had come before: a signed text is good once.
+    pub fn take(&self, conversation: &str, id: &str) -> Res<bool> {
+        self.run(
+            "INSERT OR IGNORE INTO taken VALUES (?1, ?2)",
+            [conversation, id],
+        )
+        .map(|n| n > 0)
     }
 
     /// Which conversations can still be read, and which are muted. True when something changed.
@@ -529,9 +576,20 @@ impl Store {
             [&target.id, person],
         )?;
         for file in &target.files {
-            let _ = std::fs::remove_file(self.file_path(&file.id));
+            if let Ok(path) = self.file_path(&file.id) {
+                let _ = std::fs::remove_file(path);
+            }
         }
         Ok(())
+    }
+
+    /// The person accepted another's new key: what was written with it is theirs.
+    pub fn clear_doubt(&self, person: &str, doubt: &str) -> Res<()> {
+        self.run(
+            "UPDATE messages SET doubt = NULL WHERE person = ?1 AND doubt = ?2",
+            [person, doubt],
+        )
+        .map(drop)
     }
 
     pub fn react(&self, target: &str, emoji: &str, person: &str, on: bool, seq: u64) -> Res<()> {
@@ -588,17 +646,22 @@ impl Store {
     /// The replies of a thread, oldest first.
     pub fn thread(&self, root: &str) -> Res<Vec<Message>> {
         let sql = format!(
-            "SELECT {MESSAGE} FROM messages WHERE thread = ?1 AND NOT deleted ORDER BY seq"
+            "SELECT {MESSAGE} FROM messages WHERE thread = ?1 AND NOT deleted AND {SAME} ORDER BY seq"
         );
         self.rows(&sql, [root], message)
     }
 
     pub fn replies(&self, root: &str, seen: u64, me: &str) -> Res<Option<Replies>> {
-        let all = self.rows(
-            "SELECT person, at, seq > ?2 AND person <> ?3 FROM messages WHERE thread = ?1 AND NOT deleted ORDER BY seq",
-            params![root, seen, me],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, bool>(2)?)),
-        )?;
+        let sql = format!(
+            "SELECT person, at, seq > ?2 AND person <> ?3 FROM messages WHERE thread = ?1 AND NOT deleted AND {SAME} ORDER BY seq"
+        );
+        let all = self.rows(&sql, params![root, seen, me], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, bool>(2)?,
+            ))
+        })?;
         let Some((_, last_at, _)) = all.last() else {
             return Ok(None);
         };
@@ -618,14 +681,10 @@ impl Store {
 
     /// Who has a part in a thread: who began it and who answered.
     pub fn thread_people(&self, root: &str) -> Res<BTreeSet<String>> {
-        Ok(self
-            .rows(
-                "SELECT DISTINCT person FROM messages WHERE id = ?1 OR thread = ?1",
-                [root],
-                |r| r.get(0),
-            )?
-            .into_iter()
-            .collect())
+        let sql = format!(
+            "SELECT DISTINCT person FROM messages WHERE id = ?1 OR (thread = ?1 AND {SAME})"
+        );
+        Ok(self.rows(&sql, [root], |r| r.get(0))?.into_iter().collect())
     }
 
     /// The newest messages with every word, the last one also when it is only begun.
@@ -665,19 +724,20 @@ impl Store {
 
     /* what can not be opened yet */
 
-    pub fn wait(&self, stored: &Stored) -> Res<()> {
+    /// `at`: when it came, as [`Trust::latest`] has it.
+    pub fn wait(&self, stored: &Stored, at: i64) -> Res<()> {
         self.run(
-            "INSERT OR REPLACE INTO waiting VALUES (?1, ?2, ?3)",
-            params![stored.conversation, stored.seq, to_json(stored)?],
+            "INSERT OR REPLACE INTO waiting VALUES (?1, ?2, ?3, ?4)",
+            params![stored.conversation, stored.seq, to_json(stored)?, at],
         )
         .map(drop)
     }
 
-    pub fn waiting(&self) -> Res<Vec<Stored>> {
+    pub fn waiting(&self) -> Res<Vec<(Stored, i64)>> {
         self.rows(
-            "SELECT stored FROM waiting ORDER BY conversation, seq",
+            "SELECT stored, at FROM waiting ORDER BY conversation, seq",
             [],
-            |r| json(r, 0),
+            |r| Ok((json(r, 0)?, r.get(1)?)),
         )
     }
 
@@ -741,8 +801,10 @@ impl Store {
 
     /* files */
 
-    pub fn file_path(&self, id: &str) -> PathBuf {
-        self.folder.join("files").join(id)
+    /// Where a file is kept. The id comes from who sent it, so one that is no id names nothing.
+    pub fn file_path(&self, id: &str) -> Res<PathBuf> {
+        check_id(id)?;
+        Ok(self.folder.join("files").join(id))
     }
 
     pub fn add_upload(&self, conversation: &str, file: &FileRef, at: i64) -> Res<()> {
@@ -771,9 +833,10 @@ fn talk(r: &Row<'_>) -> rusqlite::Result<Talk> {
     Ok(Talk {
         id: r.get(0)?,
         conversation: maybe(r, 1)?,
-        cursor: r.get(2)?,
-        seen: r.get(3)?,
-        muted: r.get(4)?,
-        gone: r.get(5)?,
+        trust: maybe(r, 2)?.unwrap_or_default(),
+        cursor: r.get(3)?,
+        seen: r.get(4)?,
+        muted: r.get(5)?,
+        gone: r.get(6)?,
     })
 }

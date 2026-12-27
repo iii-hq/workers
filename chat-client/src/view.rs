@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::Core;
 use crate::events::ChatEvent;
+use crate::session::file_name;
 use crate::store::{Item, Message, Outgoing, Talk};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -53,7 +54,7 @@ impl From<&FileRef> for FileView {
     fn from(file: &FileRef) -> Self {
         Self {
             id: file.id.clone(),
-            name: file.name.clone(),
+            name: file_name(&file.name),
             mime: file.mime.clone(),
             size: file.size,
             width: file.width,
@@ -462,15 +463,6 @@ pub fn conversation(core: &Core, talk: &Talk) -> Res<Option<ConversationView>> {
         Default::default()
     };
     let last = core.store.last(&c.id)?;
-    let changed = c
-        .members
-        .iter()
-        .find(|m| core.people.get(*m).is_some_and(|p| p.changed));
-    let alone = c.kind == Kind::Direct
-        && c.members.len() > 1
-        && c.members
-            .iter()
-            .all(|m| *m == core.me || core.team.iter().any(|t| t.name == *m && !t.active));
     Ok(Some(ConversationView {
         id: c.id.clone(),
         kind: match c.kind {
@@ -497,23 +489,18 @@ pub fn conversation(core: &Core, talk: &Talk) -> Res<Option<ConversationView>> {
             mine: m.person == core.me,
             person: person_ref(core, &m.person),
             text: match m.files.as_slice() {
-                [file, ..] if m.text.is_empty() => file.name.clone(),
+                [file, ..] if m.text.is_empty() => file_name(&file.name),
                 _ => m.text.chars().take(200).collect(),
             },
             at: m.at,
         }),
         seen: talk.seen,
         locked: core.store.locked(&c.id)?,
-        blocked: match changed {
-            Some(name) if c.kind.sealed() => {
-                Some(crate::core::changed_key(&core.display_name(name)).message)
-            }
-            _ if alone && c.members.len() == 2 => {
-                Some(format!("{} is not on the team any more.", title(core, c)))
-            }
-            _ if alone => Some("Everyone else in this conversation left the team.".into()),
-            _ => None,
-        },
+        // Before the server was heard who is on the team is not known, and what is written waits.
+        blocked: (c.kind.sealed() && member && core.version.is_some())
+            .then(|| core.readers(c).err())
+            .flatten()
+            .map(|error| error.message),
     }))
 }
 

@@ -7,17 +7,18 @@
 //! signatures ([`Core::take_state`], [`Core::take_entry`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 
 use iii_chat_protocol::api::{
     ASK_DOMAIN, Ask, FullState, Member, PersonRecord, Stored, StoredKeys,
 };
-use iii_chat_protocol::chain::{Chain, PersonBox, link_hash};
-use iii_chat_protocol::conversation::{Conversation, KEY_DOMAIN, KeyBatch, Op};
+use iii_chat_protocol::chain::{Chain, MachineState, PersonBox, link_hash};
+use iii_chat_protocol::conversation::{Conversation, KEY_DOMAIN, KeyBatch, Kind};
 use iii_chat_protocol::entry::{Author, Body, Content, Entry};
 use iii_chat_protocol::keys::{DataKey, MachineKeys, SealKeys};
-use iii_chat_protocol::{ChatError, Res, Signed, codes};
+use iii_chat_protocol::{ChatError, Res, Signed, check_id, codes};
 
-use crate::store::{Item, Message, Outgoing, Pin, Store};
+use crate::store::{Item, Message, Outgoing, Pin, Store, Talk, Trust, Voucher};
 
 /// Clocks of two machines may differ by this much before a date means something.
 const SLACK_MS: i64 = 10 * 60 * 1000;
@@ -35,6 +36,8 @@ pub const STARTED_OVER: &str = "STARTED_OVER";
 pub struct Person {
     /// Oldest first; the last is in use.
     pub chains: Vec<Chain>,
+    /// Which of them this person believes: up to the one they knew.
+    believed: Range<usize>,
     /// The chain in use is not the one this machine knew. Nothing is encrypted to it until the person says so.
     pub changed: bool,
     pub verified: bool,
@@ -44,7 +47,51 @@ impl Person {
     pub fn chain(&self) -> &Chain {
         self.chains.last().expect("a person has a chain")
     }
+
+    /// Where a machine is: the place of its chain, and what the chain says of it.
+    fn find(&self, machine: &str) -> Option<(usize, &MachineState)> {
+        (0..self.chains.len())
+            .rev()
+            .find_map(|at| Some((at, self.chains[at].machine(machine)?)))
+    }
+
+    fn believes(&self, genesis: &str) -> bool {
+        self.chains[self.believed.clone()]
+            .iter()
+            .any(|c| c.genesis == genesis)
+    }
+
+    /// Whether what this machine signs is believed when it came at `at`.
+    fn doubt(&self, (place, machine): (usize, &MachineState), at: i64) -> Option<&'static str> {
+        if !self.believed.contains(&place) {
+            return Some(DOUBT_CHANGED);
+        }
+        // Until it was removed, or the person started over.
+        let next = self.chains[..self.believed.end].get(place + 1);
+        let ended = next
+            .map(|c| c.machines[0].added_at)
+            .into_iter()
+            .chain(machine.removed_at)
+            .min();
+        ended
+            .is_some_and(|ended| at > ended + SLACK_MS)
+            .then_some(DOUBT_REMOVED)
+    }
+
+    fn pin(&self, verified: bool) -> Pin {
+        let chain = self.chain();
+        Pin {
+            genesis: chain.genesis.clone(),
+            len: chain.len,
+            head: chain.head.clone(),
+            since: self.believed.start as u32,
+            verified,
+        }
+    }
 }
+
+/// A machine of the chat: the person, their chain, its id.
+type Signer = (String, String, String);
 
 /// The keys of one private conversation.
 #[derive(Default)]
@@ -53,8 +100,17 @@ struct Ring {
     keys: BTreeMap<u32, DataKey>,
     /// To whom each epoch's key was given: person, chain, key.
     given: BTreeMap<u32, BTreeSet<(String, String, u32)>>,
-    /// Who made each epoch's key.
-    by: BTreeMap<u32, String>,
+    /// Who gave each epoch's key.
+    by: BTreeMap<u32, BTreeSet<Signer>>,
+    /// How far who made it had read ([`KeyBatch::after`]).
+    after: BTreeMap<u32, u64>,
+}
+
+/// A key this machine can give on.
+pub struct KnownKey {
+    pub epoch: u32,
+    pub key: DataKey,
+    pub after: u64,
 }
 
 pub struct Core {
@@ -65,6 +121,8 @@ pub struct Core {
     pub keys_after: u64,
     pub team: Vec<Member>,
     pub people: BTreeMap<String, Person>,
+    /// Whose chains, as the server shows them, do not check.
+    refused: BTreeSet<String>,
     pub asks: Vec<Ask>,
     secrets: Vec<(String, u32, SealKeys)>,
     rings: HashMap<String, Ring>,
@@ -96,6 +154,7 @@ impl Core {
             keys_after: 0,
             team: team.unwrap_or_default(),
             people: BTreeMap::new(),
+            refused: BTreeSet::new(),
             asks: Vec::new(),
             secrets: Vec::new(),
             rings: HashMap::new(),
@@ -106,36 +165,39 @@ impl Core {
 
     /// Checks a person's chains and says whether they are the ones known here. Somebody new is remembered.
     fn read_person(&self, record: &PersonRecord, pin: Option<&Pin>) -> Res<Person> {
-        let chains = record
-            .chains
-            .iter()
-            .map(|links| Chain::read(&record.person, links))
-            .collect::<Res<Vec<_>>>()?;
-        let (Some(chain), Some(links)) = (chains.last(), record.chains.last()) else {
+        let chains = Chain::read_all(&record.person, &record.chains)?;
+        if chains.is_empty() {
             return Err(ChatError::invalid("a person has a chain"));
-        };
-        let same = pin.is_none_or(|pin| {
-            pin.genesis == chain.genesis
-                && links
-                    .get(pin.len as usize - 1)
-                    .is_some_and(|link| link_hash(link) == pin.head)
-        });
-        if same {
-            self.store.pin(
-                &record.person,
-                &Pin {
-                    genesis: chain.genesis.clone(),
-                    len: chain.len,
-                    head: chain.head.clone(),
-                    verified: pin.is_some_and(|pin| pin.verified),
-                },
-            )?;
         }
-        Ok(Person {
+        // The chain known here may have grown. Each names the end of the one before it, so what is before is as known.
+        let known = |pin: &Pin| {
+            chains
+                .iter()
+                .zip(&record.chains)
+                .position(|(chain, links)| {
+                    let head = links.get((pin.len as usize).wrapping_sub(1));
+                    chain.genesis == pin.genesis && head.is_some_and(|l| link_hash(l) == pin.head)
+                })
+        };
+        let believed = match pin {
+            None => 0..chains.len(),
+            Some(pin) => match known(pin) {
+                Some(place) => (pin.since as usize).min(place)..place + 1,
+                None => 0..0,
+            },
+        };
+        let same = believed.end == chains.len();
+        let person = Person {
             changed: !same,
             verified: same && pin.is_some_and(|pin| pin.verified),
+            believed,
             chains,
-        })
+        };
+        if same {
+            self.store
+                .pin(&record.person, &person.pin(person.verified))?;
+        }
+        Ok(person)
     }
 
     /// This person's own record, before the machine is in the chat. The first chain seen stays the one expected.
@@ -191,18 +253,18 @@ impl Core {
     /// The person accepted that this one's machines are others now.
     pub fn trust(&mut self, name: &str) -> Res<()> {
         let person = self.people.get_mut(name).ok_or_else(|| not_in_chat(name))?;
-        let chain = person.chain();
-        self.store.pin(
-            name,
-            &Pin {
-                genesis: chain.genesis.clone(),
-                len: chain.len,
-                head: chain.head.clone(),
-                verified: false,
-            },
-        )?;
+        let last = person.chains.len();
+        // When the one known before is not among them, those before the last are not hers to vouch for.
+        let since = if person.believed.is_empty() {
+            last - 1
+        } else {
+            person.believed.start
+        };
+        person.believed = since..last;
         person.changed = false;
-        Ok(())
+        person.verified = false;
+        self.store.pin(name, &person.pin(false))?;
+        self.store.clear_doubt(name, DOUBT_CHANGED)
     }
 
     pub fn set_verified(&mut self, name: &str, verified: bool) -> Res<()> {
@@ -210,16 +272,7 @@ impl Core {
         if person.changed {
             return Err(changed_key(name));
         }
-        let chain = person.chain();
-        self.store.pin(
-            name,
-            &Pin {
-                genesis: chain.genesis.clone(),
-                len: chain.len,
-                head: chain.head.clone(),
-                verified,
-            },
-        )?;
+        self.store.pin(name, &person.pin(verified))?;
         person.verified = verified;
         Ok(())
     }
@@ -249,6 +302,7 @@ impl Core {
         let team = serde_json::to_string(&self.team).map_err(crate::store::broken)?;
         self.store.set("team", &team)?;
         let mut people = BTreeMap::new();
+        self.refused.clear();
         for record in &full.people {
             match self.read_person(record, pins.get(&record.person)) {
                 Ok(person) => {
@@ -256,6 +310,7 @@ impl Core {
                 }
                 Err(error) => {
                     tracing::error!(person = record.person, %error, "a person's machines do not check");
+                    self.refused.insert(record.person.clone());
                 }
             }
         }
@@ -287,24 +342,13 @@ impl Core {
 
     fn read_keys(&mut self, signed: &Signed) -> Res<()> {
         let batch: KeyBatch = signed.read()?;
-        let machine = self
+        let (place, machine) = self
             .people
             .get(&batch.person)
-            .and_then(|p| {
-                p.chains
-                    .iter()
-                    .rev()
-                    .find_map(|c| c.machine(&batch.machine))
-            })
+            .and_then(|p| p.find(&batch.machine))
             .ok_or_else(|| ChatError::untrusted("given by a machine nobody has"))?;
         signed.check(KEY_DOMAIN, &machine.machine.sign_key)?;
-        let mut opened = None;
-        for (genesis, epoch, secret) in &self.secrets {
-            if let Some(key) = batch.open(&self.me, genesis, *epoch, secret)? {
-                opened = Some(key);
-                break;
-            }
-        }
+        let genesis = self.people[&batch.person].chains[place].genesis.clone();
         let ring = self.rings.entry(batch.conversation.clone()).or_default();
         let mark = ring
             .marks
@@ -313,51 +357,130 @@ impl Core {
         if *mark != batch.mark {
             return Err(ChatError::untrusted("two keys for one epoch"));
         }
-        ring.by
-            .entry(batch.epoch)
-            .or_insert_with(|| batch.person.clone());
-        if let Some(key) = opened {
-            ring.keys.insert(batch.epoch, key);
-        }
+        // All of this is noted before the key is opened: with one that does not open, the next epoch is made.
+        ring.by.entry(batch.epoch).or_default().insert((
+            batch.person.clone(),
+            genesis,
+            batch.machine.clone(),
+        ));
+        let after = ring.after.entry(batch.epoch).or_insert(batch.after);
+        *after = batch.after.min(*after);
         ring.given.entry(batch.epoch).or_default().extend(
             batch
                 .grants
-                .into_iter()
-                .map(|g| (g.person, g.genesis, g.key_epoch)),
+                .iter()
+                .map(|g| (g.person.clone(), g.genesis.clone(), g.key_epoch)),
         );
+        for (genesis, epoch, secret) in &self.secrets {
+            if let Some(key) = batch.open(&self.me, genesis, *epoch, secret)? {
+                ring.keys.insert(batch.epoch, key);
+                break;
+            }
+        }
         Ok(())
     }
 
-    /// Every key of a conversation this machine has, by epoch.
-    pub fn keys_of(&self, conversation: &str) -> Vec<(u32, DataKey)> {
-        self.rings
-            .get(conversation)
-            .map(|ring| ring.keys.iter().map(|(e, k)| (*e, k.clone())).collect())
-            .unwrap_or_default()
+    /// Every key of a conversation this machine has.
+    pub fn keys_of(&self, conversation: &str) -> Vec<KnownKey> {
+        let Some(ring) = self.rings.get(conversation) else {
+            return Vec::new();
+        };
+        ring.keys
+            .iter()
+            .map(|(epoch, key)| KnownKey {
+                epoch: *epoch,
+                key: key.clone(),
+                after: ring.after.get(epoch).copied().unwrap_or(0),
+            })
+            .collect()
     }
 
-    /// The chains the key of a conversation is given to: every member's, all known and none changed.
-    pub fn chains_of<'a>(&self, members: impl IntoIterator<Item = &'a String>) -> Res<Vec<&Chain>> {
-        members
+    /// The chains of these people, all known and none changed.
+    pub fn chains_of<'a>(&self, people: impl IntoIterator<Item = &'a String>) -> Res<Vec<&Chain>> {
+        people
             .into_iter()
             .map(|name| {
-                let person = self
-                    .people
-                    .get(name)
-                    .ok_or_else(|| not_in_chat(&self.display_name(name)))?;
+                let shown = self.display_name(name);
+                let person = self.people.get(name).ok_or_else(|| {
+                    if self.refused.contains(name) {
+                        ChatError::untrusted(format!(
+                            "The chat server shows keys for {shown} that don't check. Nothing private is sent to them until it shows the real ones."
+                        ))
+                    } else {
+                        not_in_chat(&shown)
+                    }
+                })?;
                 if person.changed {
-                    return Err(changed_key(&self.display_name(name)));
+                    return Err(changed_key(&shown));
                 }
                 Ok(person.chain())
             })
             .collect()
     }
 
+    fn on_team(&self, name: &str) -> bool {
+        name == self.me || self.team.iter().any(|m| m.name == name && m.active)
+    }
+
+    /// Whom the key of a private conversation is given to: its members who are still on the team. An error says why
+    /// nothing can be written now: a key changed, or such a key brought somebody in.
+    pub fn readers(&self, conversation: &Conversation) -> Res<Vec<&Chain>> {
+        let here: Vec<&String> = conversation
+            .members
+            .iter()
+            .filter(|m| self.on_team(m))
+            .collect();
+        if conversation.kind == Kind::Direct
+            && conversation.members.len() > 1
+            && here.iter().all(|m| **m == self.me)
+        {
+            let mut others = conversation.members.iter().filter(|m| **m != self.me);
+            return Err(ChatError::new(
+                "NOT_ON_TEAM",
+                match (others.next(), others.next()) {
+                    (Some(one), None) => {
+                        format!("{} is not on the team any more.", self.display_name(one))
+                    }
+                    _ => "Everyone else in this conversation left the team.".into(),
+                },
+            ));
+        }
+        let chains = self.chains_of(here.iter().copied())?;
+        let trust = self.store.talk(&conversation.id)?.unwrap_or_default().trust;
+        for name in here {
+            let by = trust.by.get(name);
+            let believed = by.is_some_and(|by| {
+                !by.removed
+                    && self
+                        .people
+                        .get(&by.person)
+                        .is_some_and(|p| p.believes(&by.genesis))
+            });
+            if !believed {
+                let who = by.map_or("Somebody".into(), |by| self.display_name(&by.person));
+                let name = self.display_name(name);
+                return Err(ChatError::new(
+                    KEY_CHANGED,
+                    if by.is_some_and(|by| by.removed) {
+                        format!(
+                            "{name} was added from a machine {who} had removed. Take {name} out, and add them again if they belong here."
+                        )
+                    } else {
+                        format!(
+                            "{who}'s security key changed, and the new one brought {name} in here. Check it with {who} before you write, or take {name} out."
+                        )
+                    },
+                ));
+            }
+        }
+        Ok(chains)
+    }
+
     /// The key to write with now, or the number of the next one when a new key has to be made: somebody in it changed
-    /// machines, or somebody who had it is no longer in.
+    /// machines, or somebody who had it is no longer in, or who made it is not to be believed any more.
     pub fn current_key(&self, conversation: &Conversation) -> Res<Result<(u32, DataKey), u32>> {
         let wanted: BTreeSet<(String, String, u32)> = self
-            .chains_of(&conversation.members)?
+            .readers(conversation)?
             .into_iter()
             .map(|c| (c.person.clone(), c.genesis.clone(), c.key().epoch))
             .collect();
@@ -367,11 +490,21 @@ impl Core {
         let Some(epoch) = ring.marks.keys().last().copied() else {
             return Ok(Err(1));
         };
+        let out = self
+            .store
+            .talk(&conversation.id)?
+            .map_or(0, |t| t.trust.out);
+        let in_use = |(person, genesis, machine): &Signer| {
+            conversation.members.contains(person)
+                && self.people.get(person).is_some_and(|p| {
+                    !p.changed
+                        && p.chain().genesis == *genesis
+                        && p.chain().active(machine).is_some()
+                })
+        };
         let fits = ring.given.get(&epoch) == Some(&wanted)
-            && ring
-                .by
-                .get(&epoch)
-                .is_some_and(|by| conversation.members.contains(by));
+            && ring.after.get(&epoch).is_some_and(|after| *after >= out)
+            && ring.by.get(&epoch).is_some_and(|by| by.iter().all(in_use));
         Ok(match ring.keys.get(&epoch) {
             Some(key) if fits => Ok((epoch, key.clone())),
             _ => Err(epoch + 1),
@@ -401,8 +534,11 @@ impl Core {
         if stored.seq != talk.cursor + 1 {
             return Ok(Taken::Gap);
         }
-        let mut conversation = talk.conversation;
-        let touched = match self.read_entry(stored, &mut conversation, sure) {
+        let mut talk = Talk {
+            id: stored.conversation.clone(),
+            ..talk
+        };
+        let touched = match self.read_entry(stored, &mut talk, sure) {
             Ok(Some(touched)) => touched,
             Ok(None) => return Ok(Taken::Stranger),
             Err(error) if error.code == "STORAGE" => return Err(error),
@@ -411,22 +547,22 @@ impl Core {
                 Vec::new()
             }
         };
-        self.store
-            .save_talk(&stored.conversation, conversation.as_ref(), stored.seq)?;
+        talk.cursor = stored.seq;
+        talk.trust.latest = talk.trust.latest.max(stored.at);
+        self.store.save_talk(&talk)?;
         Ok(Taken::In(touched))
     }
 
-    fn read_entry(
-        &self,
-        stored: &Stored,
-        conversation: &mut Option<Conversation>,
-        sure: bool,
-    ) -> Res<Option<Vec<String>>> {
+    fn read_entry(&self, stored: &Stored, talk: &mut Talk, sure: bool) -> Res<Option<Vec<String>>> {
         let Some(signed) = &stored.signed else {
             // Taken back by its author. The entry that did it comes later and says so.
             let Some(id) = &stored.id else {
                 return Ok(Some(Vec::new()));
             };
+            check_id(id)?;
+            if !self.store.take(&stored.conversation, id)? {
+                return Ok(Some(Vec::new()));
+            }
             self.store.add_message(&Message {
                 deleted: true,
                 ..blank(stored, id, "")
@@ -435,61 +571,48 @@ impl Core {
         };
         let claimed: Entry = signed.read()?;
         let person = self.people.get(&claimed.person);
-        let found = person.and_then(|p| {
-            p.chains
-                .iter()
-                .rev()
-                .find_map(|c| c.machine(&claimed.machine).map(|m| (c, m)))
-        });
-        let Some((chain, machine)) = found else {
+        let Some((person, found)) = person.and_then(|p| Some((p, p.find(&claimed.machine)?)))
+        else {
             if !sure {
                 return Ok(None);
             }
             return Err(ChatError::untrusted(DOUBT_UNKNOWN));
         };
-        let entry = Entry::check(signed, &machine.machine.sign_key)?;
+        let entry = Entry::check(signed, &found.1.machine.sign_key)?;
         if entry.conversation != stored.conversation {
             return Err(ChatError::untrusted(
                 "this entry is of another conversation",
             ));
         }
-        let in_use = person.expect("it has a chain");
-        let doubt = if in_use.changed && chain.genesis == in_use.chain().genesis {
-            Some(DOUBT_CHANGED)
-        } else if machine
-            .removed_at
-            .is_some_and(|removed| stored.at.min(entry.at) > removed + SLACK_MS)
-        {
-            Some(DOUBT_REMOVED)
-        } else {
-            None
-        };
+        if !self.store.take(&entry.conversation, &entry.id)? {
+            return Err(ChatError::untrusted("this entry came before"));
+        }
+        // Neither who writes nor the server can date it before what was there already.
+        let at = stored.at.max(entry.at).max(talk.trust.latest);
+        let doubt = person.doubt(found, at);
 
-        if let Body::Op { change } = &entry.body {
-            match (&mut *conversation, change) {
-                (None, Op::Create { .. }) => {
-                    *conversation = Some(Conversation::create(
-                        &entry.conversation,
-                        &entry.person,
-                        entry.at,
-                        change,
-                    )?);
-                }
-                (Some(conversation), change) => conversation.apply(&entry.person, change)?,
-                (None, _) => {
-                    return Err(ChatError::untrusted(
-                        "a conversation begins with its creation",
-                    ));
-                }
+        if let Body::Op { change, .. } = &entry.body {
+            let next = Conversation::follow(talk.conversation.as_ref(), &entry, signed)?;
+            if next.kind.sealed() {
+                let genesis = person.chains[found.0].genesis.clone();
+                let voucher = Voucher {
+                    person: entry.person.clone(),
+                    genesis,
+                    removed: doubt == Some(DOUBT_REMOVED),
+                };
+                let before = talk.conversation.as_ref().map(|c| &c.members);
+                follow_people(&mut talk.trust, before, &next.members, &voucher, stored.seq);
             }
             self.store.add_message(&Message {
                 change: Some(change.clone()),
                 doubt: doubt.map(str::to_owned),
                 ..blank(stored, &entry.id, &entry.person)
             })?;
+            talk.conversation = Some(next);
             return Ok(Some(vec![entry.id]));
         }
-        let conversation = conversation
+        let conversation = talk
+            .conversation
             .as_ref()
             .ok_or_else(|| ChatError::untrusted("a conversation begins with its creation"))?;
         if !conversation.members.contains(&entry.person) {
@@ -500,13 +623,19 @@ impl Core {
         {
             return Err(ChatError::untrusted("not the form this conversation takes"));
         }
-        self.read_body(stored, &entry, doubt).map(Some)
+        self.read_body(stored, &entry, doubt, at).map(Some)
     }
 
     /// The content of an entry that checked. What has no key yet, or changes a message that has none, waits.
-    fn read_body(&self, stored: &Stored, entry: &Entry, doubt: Option<&str>) -> Res<Vec<String>> {
+    fn read_body(
+        &self,
+        stored: &Stored,
+        entry: &Entry,
+        doubt: Option<&str>,
+        at: i64,
+    ) -> Res<Vec<String>> {
         let wait = || {
-            self.store.wait(stored)?;
+            self.store.wait(stored, at)?;
             Ok(Vec::new())
         };
         let content = match &entry.body {
@@ -543,6 +672,14 @@ impl Core {
                 mentions,
                 agent,
             } => {
+                let root = thread.as_deref().map(|root| self.store.message(root));
+                if let Some(root) = root.transpose()?.flatten()
+                    && root.conversation != entry.conversation
+                {
+                    return Err(ChatError::untrusted(
+                        "a reply is in the conversation of what it answers",
+                    ));
+                }
                 self.store.add_message(&Message {
                     text,
                     files,
@@ -587,7 +724,7 @@ impl Core {
     /// Tries again what waited for a key. Answers the messages that changed, by conversation.
     pub fn retry_waiting(&self) -> Res<BTreeMap<String, Vec<String>>> {
         let mut changed: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for stored in self.store.waiting()? {
+        for (stored, at) in self.store.waiting()? {
             let Some(signed) = &stored.signed else {
                 self.store.waited(&stored)?;
                 continue;
@@ -595,7 +732,12 @@ impl Core {
             let entry: Entry = signed.read()?;
             self.store.waited(&stored)?;
             // Its signature was checked when it came; it goes back to waiting when it still can not be opened.
-            match self.read_body(&stored, &entry, None) {
+            let person = self.people.get(&entry.person);
+            let doubt = person.map_or(Some(DOUBT_UNKNOWN), |p| {
+                p.find(&entry.machine)
+                    .map_or(Some(DOUBT_UNKNOWN), |found| p.doubt(found, at))
+            });
+            match self.read_body(&stored, &entry, doubt, at) {
                 Ok(touched) if touched.is_empty() => {}
                 Ok(touched) => changed
                     .entry(stored.conversation)
@@ -631,6 +773,24 @@ impl Core {
     }
 }
 
+/// Notes who brought in whoever is new, and that somebody went.
+fn follow_people(
+    trust: &mut Trust,
+    before: Option<&BTreeSet<String>>,
+    after: &BTreeSet<String>,
+    voucher: &Voucher,
+    seq: u64,
+) {
+    let was = |name: &String| before.is_some_and(|before| before.contains(name));
+    for name in after.iter().filter(|name| !was(name)) {
+        trust.by.insert(name.clone(), voucher.clone());
+    }
+    for name in before.into_iter().flatten().filter(|n| !after.contains(*n)) {
+        trust.by.remove(name);
+        trust.out = seq;
+    }
+}
+
 fn blank(stored: &Stored, id: &str, person: &str) -> Message {
     Message {
         id: id.to_owned(),
@@ -658,9 +818,12 @@ pub fn not_in_chat(name: &str) -> ChatError {
     )
 }
 
+/// Nothing private is written until the person accepted a new key.
+pub const KEY_CHANGED: &str = "KEY_CHANGED";
+
 pub fn changed_key(name: &str) -> ChatError {
     ChatError::new(
-        "KEY_CHANGED",
+        KEY_CHANGED,
         format!("{name}'s security key changed. Check it with them before you write in private."),
     )
 }

@@ -17,6 +17,9 @@ use crate::keys::{Machine, MachineKeys};
 use crate::{ChatError, PROTOCOL, Res, Signed};
 
 pub const HELLO: &str = "chat-server::team::hello";
+/// [`HELLO`] of who works at the server's own machine, without a token. It is no function for members, so none of them
+/// can take the host's place.
+pub const HOST_HELLO: &str = "chat-server::host::hello";
 pub const CALL: &str = "chat-server::team::call";
 
 /// These need no machine in the chat yet: a new one uses them to come in.

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use iii_chat_protocol::api::{CALL, Event, HELLO, Hello, Proof, Welcome, sink};
+use iii_chat_protocol::api::{CALL, Event, HELLO, HOST_HELLO, Hello, Proof, Welcome, sink};
 use iii_chat_protocol::keys::MachineKeys;
 use iii_chat_protocol::{ChatError, Res};
 use iii_helpers::observability::OtelConfig;
@@ -268,7 +268,12 @@ impl Link {
                 .transpose()?
         };
         let hello = Hello::new(token, self.id.clone(), self.prefix.clone(), proof);
-        let answer = ask(&self.client, HELLO, json!(hello), HELLO_TIMEOUT_MS)
+        let function = if self.server.id == HERE {
+            HOST_HELLO
+        } else {
+            HELLO
+        };
+        let answer = ask(&self.client, function, json!(hello), HELLO_TIMEOUT_MS)
             .await
             .map_err(plain)?;
         serde_json::from_value(answer).map_err(|_| {
