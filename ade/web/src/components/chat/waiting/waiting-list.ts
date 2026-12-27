@@ -265,7 +265,8 @@ export function workLine(
 }
 
 /** What nobody could check, in a sentence; never taken for "nothing".
- *  `lostCommands`: this chat's list had commands before. Where it never had
+ *  `lostCommands`: this chat's list had commands before, or a shell is there
+ *  that can name them. Where it never had
  *  any, there may be no shell at all, and that is not news in every chat. */
 export function uncheckedWords(
   unknown: readonly string[],

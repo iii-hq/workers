@@ -34,10 +34,14 @@ const has = (...entries: WaitingEntry[]) => {
   list = { entries, unknown: [], skewMs: 0 }
 }
 
-function Chat(more: Partial<WaitingRowProps>) {
+function Chat({
+  namesCommands,
+  ...more
+}: Partial<WaitingRowProps> & { namesCommands?: boolean }) {
   const waiting = useWaiting({
     conversationId: 's1',
     enabled: true,
+    namesCommands,
     waitingList,
     onWaitingChanged,
     stopWaiting,
@@ -58,7 +62,7 @@ const pass = (ms = 0) =>
   act(async () => {
     await vi.advanceTimersByTimeAsync(ms)
   })
-const show = async (more: Partial<WaitingRowProps> = {}) => {
+const show = async (more: Parameters<typeof Chat>[0] = {}) => {
   await act(async () => root.render(<Chat {...more} />))
   await pass()
 }
@@ -438,6 +442,16 @@ it('says what could not be checked, never nothing', async () => {
   await act(async () => ring())
   await pass()
   expect(lines()).toEqual(["Couldn't check background commandsTry again"])
+})
+
+// Prevents: a chat opened while the shell can't answer, that seems to run nothing.
+it('says it at once where a shell is there that names commands', async () => {
+  list = { entries: [], unknown: ['commands'], skewMs: 0 }
+  await show({ namesCommands: true })
+  expect(lines()).toEqual(["Couldn't check background commandsTry again"])
+  has()
+  await pass(30_000)
+  expect(host.textContent).toBe('')
 })
 
 it('a usage limit stands in the row with its buttons', async () => {

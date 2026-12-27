@@ -14,6 +14,7 @@
  * | `chatSettings`   | `harness::chat-settings::get` | no Session descriptions setting             |
  * | `sideChats`      | `harness::side-chat::open`  | the ADE's own client-side fork, one per chat  |
  * | `waiting`        | `harness::waiting::list`    | the tray for background work and the sub-agent chips above the composer, no row at the end of the chat |
+ * | `namesCommands`  | `shell::list-session-jobs`  | the row says nothing of commands it can't check, unless the chat had some |
  * | `harnessRetry`   | `harness::retry`            | today's Claude Code screens (phase 4)         |
  * | `limits`         | `harness::limits::list`     | a chat at its usage limit only shows its failure |
  * | `tmuxAccounts`   | `tmux::accounts::list`      | "Install tmux" (with `harnessRetry`)          |
@@ -62,6 +63,9 @@ export interface ChatCapabilities {
   sideChats: boolean
   /** `harness::waiting::list`: one list of what a chat waits for. */
   waiting: boolean
+  /** `shell::list-session-jobs`: the shell can name a chat's commands, so not
+   *  being told of them is a failure. */
+  namesCommands: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
   harnessRetry: boolean
   /** `harness::limits::list`: chats wait at a usage limit and say so. */
@@ -126,6 +130,7 @@ export const CAPABILITY_FUNCTIONS = {
   chatSettings: 'harness::chat-settings::get',
   sideChats: 'harness::side-chat::open',
   waiting: 'harness::waiting::list',
+  namesCommands: 'shell::list-session-jobs',
   harnessRetry: 'harness::retry',
   limits: 'harness::limits::list',
   tmuxAccounts: 'tmux::accounts::list',
@@ -147,6 +152,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   chatSettings: false,
   sideChats: false,
   waiting: false,
+  namesCommands: false,
   harnessRetry: false,
   limits: false,
   tmuxAccounts: false,
@@ -239,6 +245,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     chatSettings: ids.has(CAPABILITY_FUNCTIONS.chatSettings),
     sideChats: ids.has(CAPABILITY_FUNCTIONS.sideChats),
     waiting: ids.has(CAPABILITY_FUNCTIONS.waiting),
+    namesCommands: ids.has(CAPABILITY_FUNCTIONS.namesCommands),
     harnessRetry: ids.has(CAPABILITY_FUNCTIONS.harnessRetry),
     limits: ids.has(CAPABILITY_FUNCTIONS.limits),
     tmuxAccounts: ids.has(CAPABILITY_FUNCTIONS.tmuxAccounts),

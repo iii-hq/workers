@@ -1150,6 +1150,7 @@ export function ChatView({
   const waiting = useWaiting({
     conversationId: conversation.id,
     enabled: showsWaiting,
+    namesCommands: chatCaps.namesCommands,
     waitingList: backend.waitingList,
     onWaitingChanged: backend.onWaitingChanged,
     stopWaiting: backend.stopWaiting,

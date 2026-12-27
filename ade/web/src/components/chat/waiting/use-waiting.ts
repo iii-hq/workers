@@ -20,7 +20,8 @@ export interface Waiting {
   list: WaitingList | null
   /** Nobody could read it yet: that isn't nothing. */
   unread: boolean
-  /** Its commands can't be read any more, and it had some. */
+  /** Its commands can't be read, though it had some or a shell is there that
+   *  names them. */
   lostCommands: boolean
   /** The entries a Stop is out for. */
   stopping: ReadonlySet<string>
@@ -56,12 +57,15 @@ const reasonOf = (error: unknown) =>
 export function useWaiting({
   conversationId,
   enabled,
+  namesCommands = false,
   waitingList,
   onWaitingChanged,
   stopWaiting,
 }: {
   conversationId: string
   enabled: boolean
+  /** A shell is there that can name a chat's commands. */
+  namesCommands?: boolean
   waitingList: ChatBackend['waitingList']
   onWaitingChanged: ChatBackend['onWaitingChanged']
   stopWaiting: ChatBackend['stopWaiting']
@@ -118,7 +122,8 @@ export function useWaiting({
         hadCommands = list.unknown.includes('commands')
           ? hadCommands
           : list.entries.some(isCommand)
-        const lostCommands = hadCommands && list.unknown.includes('commands')
+        const lostCommands =
+          (hadCommands || namesCommands) && list.unknown.includes('commands')
         setKnown((now) =>
           now?.of === conversationId &&
           now.lostCommands === lostCommands &&
@@ -137,7 +142,11 @@ export function useWaiting({
       if (rung) void read()
       else {
         const next = list
-          ? readAgainIn(list, Date.now() + list.skewMs, hadCommands)
+          ? readAgainIn(
+              list,
+              Date.now() + list.skewMs,
+              hadCommands || namesCommands,
+            )
           : Math.min(TRY_AGAIN_MS * 2 ** (failed - 1), TRY_AGAIN_AT_MOST_MS)
         if (next !== null) lookAgainIn(next)
       }
@@ -150,7 +159,7 @@ export function useWaiting({
       clearTimeout(timer)
       off?.()
     }
-  }, [conversationId, enabled, waitingList, onWaitingChanged])
+  }, [conversationId, enabled, namesCommands, waitingList, onWaitingChanged])
 
   const stop = useCallback(
     async (entries: readonly WaitingEntry[], asked = false) => {
