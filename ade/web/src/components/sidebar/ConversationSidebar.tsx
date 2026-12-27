@@ -96,6 +96,9 @@ interface ConversationSidebarProps {
   toggleGutter?: 'left' | 'right'
   /** Start a conversation: the New chat button at the top of the sidebar. */
   onCreate?: () => void
+  /** Shift+click on it: in the project of the chat that is open. Absent when
+   *  that chat is in none. */
+  onCreateBeside?: () => void
   /**
    * Close the list when it is the whole narrow page (back to the open chat).
    * Draws the same sidebar glyph the chat header uses to open it, at the end
@@ -239,6 +242,7 @@ export function ConversationSidebar({
   narrow = false,
   toggleGutter,
   onCreate,
+  onCreateBeside,
   onClose,
   onAddProject,
   onImport,
@@ -1162,9 +1166,27 @@ export function ConversationSidebar({
         {onCreate ? (
           <IconButton
             label="New chat"
-            tooltip={narrow ? false : hoverTitle('New chat', 'chat.new')}
+            tooltip={
+              narrow ? (
+                false
+              ) : (
+                <span className="flex flex-col">
+                  <span>{hoverTitle('New chat', 'chat.new')}</span>
+                  {onCreateBeside ? (
+                    <span>
+                      {hoverTitle(
+                        'In this project: Shift+click',
+                        'chat.newLocal',
+                      )}
+                    </span>
+                  ) : null}
+                </span>
+              )
+            }
             size={narrow ? 'touch' : 'sm'}
-            onClick={onCreate}
+            onClick={(event) =>
+              event.shiftKey && onCreateBeside ? onCreateBeside() : onCreate()
+            }
             className="shrink-0"
           >
             <SquarePen aria-hidden />

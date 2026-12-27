@@ -46,7 +46,15 @@ export function usePaletteWindow() {
     setAsked((current) => !current)
   }, [])
 
+  /** Something else is done: nothing is answered. */
+  const close = useCallback(() => {
+    leaveNewChatPage()
+    setAsked(false)
+    setPage(null)
+  }, [])
+
   return {
+    close,
     open: asked || question !== null,
     setOpen: setAsked,
     query,

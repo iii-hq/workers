@@ -47,10 +47,14 @@ function heldRequests<T>() {
 }
 
 /**
- * Outside requests to open one of the chat pane's dialogs: the New chat
- * shortcut, dispatched from the app shell.
+ * Outside requests for a new chat, dispatched from the app shell: one that
+ * asks for its project, one in the project of the chat that is open, one
+ * without a project.
  */
-export type ChatDialog = 'new-chat'
+export type ChatDialog =
+  | 'new-chat'
+  | 'new-chat-here'
+  | 'new-chat-without-project'
 
 const dialogs = heldRequests<ChatDialog>()
 export const requestChatDialog = dialogs.request

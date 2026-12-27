@@ -56,6 +56,7 @@ import {
   keybinding,
 } from '@/lib/keybindings/registry'
 import { requestModelLibrary } from '@/lib/model-library/open'
+import { placeBeside } from '@/lib/new-chat-places'
 import {
   checkChromiumMissing,
   useChromiumMissing,
@@ -203,7 +204,7 @@ export function PaletteHost({
   const { conversations, select, active, backend, presentProviders } =
     useConversationsCtx()
   const live = backend.id === 'real'
-  const { projects } = useChatProjects(live)
+  const { projects, available: hasProjects } = useChatProjects(live)
   const addProjectPage = useRef<AddProjectPageHandle>(null)
   const pageCommands = usePageCommands()
   const extPages = useExtPages()
@@ -271,6 +272,8 @@ export function PaletteHost({
   // biome-ignore lint/correctness/useExhaustiveDependencies: `open` re-asks each command's `enabled` when the palette opens.
   const localEntries = useMemo((): PaletteEntry[] => {
     const platform = shortcutPlatform()
+    const recentFolders = recentFolderPaths()
+    const beside = placeBeside(active, projects, recentFolders, hasProjects)
     const pages: PaletteEntry[] = screenOptions.map((option) => {
       const goTo = PAGE_ACTIONS[option.value]
       const definition = goTo ? keybinding(goTo) : undefined
@@ -458,6 +461,35 @@ export function PaletteHost({
           requestChatDialog('new-chat')
         },
       },
+      ...(beside
+        ? [
+            {
+              id: 'action:new-chat-here',
+              kind: 'action',
+              title: `New chat in ${beside.name}`,
+              detail: 'The project of the chat that is open',
+              keywords: [...(keybinding('chat.newLocal').keywords ?? [])],
+              shortcut: bindingsFor('chat.newLocal', platform)[0],
+              icon: SquarePen,
+              run: () => {
+                openScreen('chat')
+                requestChatDialog('new-chat-here')
+              },
+            } satisfies PaletteEntry,
+          ]
+        : []),
+      {
+        id: 'action:new-chat-without-project',
+        kind: 'action',
+        title: 'New chat without a project',
+        keywords: [...(keybinding('chat.newWithoutProject').keywords ?? [])],
+        shortcut: bindingsFor('chat.newWithoutProject', platform)[0],
+        icon: SquarePen,
+        run: () => {
+          openScreen('chat')
+          requestChatDialog('new-chat-without-project')
+        },
+      },
       ...(live && onPageChange
         ? [
             {
@@ -563,14 +595,10 @@ export function PaletteHost({
       (row) => !actionTitles.has(row.title.toLowerCase()),
     )
 
-    const inProjects = projectEntries(
-      projects,
-      recentFolderPaths(),
-      (folder) => {
-        openScreen('chat')
-        requestProjectChat({ folder })
-      },
-    )
+    const inProjects = projectEntries(projects, recentFolders, (folder) => {
+      openScreen('chat')
+      requestProjectChat({ folder })
+    })
     return [
       ...actions,
       ...commands,
@@ -600,6 +628,8 @@ export function PaletteHost({
     live,
     onPageChange,
     projects,
+    hasProjects,
+    active,
   ])
   const closePalette = () => {
     question?.dismiss()

@@ -396,3 +396,82 @@ it('starts the chat of the quick dialog without a project when that was picked',
     expect.objectContaining({ noProject: true }),
   )
 })
+
+/** A chat with messages, in front of the unsent one. */
+const openChat = async (extra: object, others: object = {}) => {
+  await mount(true, others)
+  const ctx = mocks.useConversationsCtx()
+  const sent = {
+    ...ctx.conversations[0],
+    id: 'sent',
+    draft: false,
+    messages: [{ id: 'm', role: 'user', parts: [] }],
+    ...extra,
+  }
+  mocks.useConversationsCtx.mockReturnValue({
+    ...ctx,
+    conversations: [sent, ...ctx.conversations],
+    activeId: 'sent',
+    active: sent,
+  })
+  await rerender()
+}
+
+it('starts one in the project of the chat that is open, without asking', async () => {
+  await openChat({ workingDir: '/w/api/src' })
+  await act(async () => requestChatDialog('new-chat-here'))
+  expect(setWorkingDir).toHaveBeenCalledWith('draft', '/w/api/src')
+  expect(list()).toBeNull()
+})
+
+it('asks when that chat is in no project', async () => {
+  await openChat({ workingDir: '/w/notes', projectId: 'none' })
+  await act(async () => requestChatDialog('new-chat-here'))
+  expect(setWorkingDir).not.toHaveBeenCalled()
+  expect(list()).not.toBeNull()
+})
+
+it('starts one without a project, and takes the unsent chat out of its own', async () => {
+  const chooseNoProject = vi.fn()
+  const moveToProject = vi.fn(async () => {})
+  await mount(true, { chooseNoProject, moveToProject })
+  const ctx = mocks.useConversationsCtx()
+  mocks.useConversationsCtx.mockReturnValue({
+    ...ctx,
+    conversations: [
+      { ...ctx.conversations[0], workingDir: '/w/api', projectId: 'api' },
+    ],
+  })
+  await rerender()
+  await act(async () => requestChatDialog('new-chat-without-project'))
+  expect(chooseNoProject).toHaveBeenCalledWith('draft')
+  expect(moveToProject).toHaveBeenCalledWith('draft', 'none')
+  expect(list()).toBeNull()
+  // As when it is picked from the list: the next list marks it.
+  expect(loadNewChatNoProject()).toBe(true)
+})
+
+it('makes one without a project when no unsent chat is there', async () => {
+  const chooseNoProject = vi.fn()
+  await mount(true, { chooseNoProject, conversations: [], active: null })
+  await act(async () => requestChatDialog('new-chat-without-project'))
+  expect(createNew).toHaveBeenCalledWith({ text: '', noProject: true })
+  expect(chooseNoProject).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['new-chat-here', 'api'],
+  ['new-chat-without-project', 'No project'],
+] as const)(
+  'opens the quick dialog with the place for %s',
+  async (dialog, name) => {
+    saveNewChatMode('dialog')
+    await openChat({ workingDir: '/w/api' })
+    await act(async () => requestChatDialog(dialog))
+    expect(list()).toBeNull()
+    expect(createNew).not.toHaveBeenCalled()
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      name,
+    )
+  },
+)

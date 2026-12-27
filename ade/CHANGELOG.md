@@ -23,6 +23,10 @@
 
 ### Added
 
+- **A new chat in the project of the open one, or without a project, with one key.** ⌃⌘O (Alt+Shift+O
+  on Windows and Linux) or Shift+click on New chat starts one beside the chat that is open, without
+  asking; with none open, New chat asks as before. ⌃⇧N (Alt+Shift+N) starts one without a project.
+  Both are in the command palette too.
 - **⌘K finds projects.** Type a project's name or folder; Enter starts a chat in it, in the folder
   used last there. The filter "Projects" shows them alone.
 - **"Add project" is a page of the command palette.** It makes a project from a name, a folder on

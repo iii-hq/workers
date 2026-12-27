@@ -11,6 +11,7 @@ import {
   type ChoiceGroup,
   searchChoiceGroups,
 } from '@/lib/project-choice-search'
+import { projectOfChat } from '@/lib/project-clones'
 import type { Conversation } from '@/types/chat'
 
 /** Where a new chat can start: a project, a folder of no project, or neither. */
@@ -131,6 +132,41 @@ export function currentPlace(
     lastUsedAt: 0,
     searchTerms: [name, tildePath(dir)],
   }
+}
+
+/** The project a chat is in, and the folder a new chat beside it starts in. */
+export interface PlaceBeside {
+  name: string
+  folder: string
+}
+
+/**
+ * Null when the chat is in no project: then there is nothing to repeat. Where
+ * a harness has no projects (`hasProjects`), its folder stands in for one.
+ */
+export function placeBeside(
+  chat:
+    | Pick<Conversation, 'workingDir' | 'projectId' | 'noProject'>
+    | null
+    | undefined,
+  projects: readonly ChatProject[],
+  recentFolders: readonly string[],
+  hasProjects: boolean,
+): PlaceBeside | null {
+  if (!chat || chat.noProject) return null
+  const dir = chat.workingDir
+  if (!hasProjects) {
+    if (!dir) return null
+    return { name: dir.split('/').filter(Boolean).at(-1) ?? dir, folder: dir }
+  }
+  const project = projectOfChat(chat, projects)
+  if (!project) return null
+  // A folder that isn't the project's own (a worktree) belongs to that chat.
+  const folder =
+    dir && projectOf(dir, projects)?.id === project.id
+      ? dir
+      : projectStartFolder(project, projects, recentFolders)
+  return folder === undefined ? null : { name: project.name, folder }
 }
 
 /** The person said where this chat goes; it was not only filled in. */

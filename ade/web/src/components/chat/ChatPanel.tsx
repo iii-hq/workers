@@ -20,12 +20,15 @@ import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
+import { unsentDraft } from '@/hooks/use-conversations'
 import { useDefaultWorkingDir } from '@/hooks/use-default-working-dir'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import {
   useConversationsWithWaiting,
   useObserverWaiting,
 } from '@/hooks/use-observer-waiting'
+import { recentFolderPaths } from '@/lib/backend/folders'
+import { NO_PROJECT } from '@/lib/backend/projects'
 import { closeSideChat } from '@/lib/backend/side-chats'
 import {
   endSideChat,
@@ -48,6 +51,7 @@ import {
   savePaneChat,
 } from '@/lib/chat-pane-selection'
 import {
+  type ChatDialog,
   onChatDialogRequest,
   onChatShownRequest,
   onProjectChatRequest,
@@ -58,8 +62,13 @@ import { useConversationsCtx } from '@/lib/conversations-context'
 import { errText } from '@/lib/errors'
 import { useFinishedUnseen } from '@/lib/finished-unseen'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
-import { draftFromStart, unsentChat } from '@/lib/new-chat-draft'
+import {
+  draftFromStart,
+  NOTHING_PASTED,
+  unsentChat,
+} from '@/lib/new-chat-draft'
 import { useNewChatMode } from '@/lib/new-chat-mode'
+import { placeBeside } from '@/lib/new-chat-places'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import {
   getRemovalPreview,
@@ -473,8 +482,53 @@ export function ChatPanel({
     setNarrowView('chat')
     askProjectRef.current?.ask(id)
   }, [newChatMode, newChatOpen, createNew, showInPane, openNewChatDialog])
-  const openNewChatRef = useRef(openNewChat)
-  openNewChatRef.current = openNewChat
+
+  // In the project of the chat this pane shows; without one, New chat asks.
+  const beside = placeBeside(
+    displayedConversation,
+    chatProjects.projects,
+    recentFolderPaths(),
+    chatProjects.available,
+  )
+  const openNewChatBeside = () => {
+    if (!beside) openNewChat()
+    else if (newChatMode === 'page') handleProjectAdded(beside.folder, true)
+    else if (!newChatOpen)
+      openNewChatDialog({
+        ...NOTHING_PASTED,
+        workingDir: beside.folder,
+        noProject: false,
+      })
+  }
+  const openNewChatWithoutProject = () => {
+    if (newChatMode === 'dialog') {
+      if (!newChatOpen)
+        openNewChatDialog({
+          ...NOTHING_PASTED,
+          workingDir: null,
+          noProject: true,
+        })
+      return
+    }
+    // The unsent chat there is keeps what is written in it, as with New chat.
+    const unsent = unsentDraft(conversations, activeId)
+    const id = createNew(unsent ? undefined : { text: '', noProject: true })
+    showInPane(id)
+    if (unsent) {
+      if (unsent.projectId !== undefined && unsent.projectId !== NO_PROJECT)
+        void moveToProject(id, NO_PROJECT).catch(() => undefined)
+      chooseNoProject(id)
+    }
+    saveNewChatNoProject(true)
+    setNarrowView('chat')
+  }
+  const startNewChat: Record<ChatDialog, () => void> = {
+    'new-chat': openNewChat,
+    'new-chat-here': openNewChatBeside,
+    'new-chat-without-project': openNewChatWithoutProject,
+  }
+  const startNewChatRef = useRef(startNewChat)
+  startNewChatRef.current = startNewChat
 
   // The sidebar's verbs, beside the chat's own: both live in the same pane.
   useEffect(() => {
@@ -485,7 +539,7 @@ export function ChatPanel({
         title: 'New chat',
         detail: 'Start a chat',
         keywords: ['conversation', 'session', 'create'],
-        run: () => openNewChatRef.current(),
+        run: () => startNewChatRef.current['new-chat'](),
       },
     ])
   }, [commands, pinned])
@@ -559,7 +613,7 @@ export function ChatPanel({
         ? undefined
         : onChatDialogRequest((dialog) => {
             if (ownKey !== undefined && !isChatPaneLead(ownKey)) return
-            if (dialog === 'new-chat') openNewChatRef.current()
+            startNewChatRef.current[dialog]()
           }),
     [pinned, ownKey],
   )
@@ -842,6 +896,7 @@ export function ChatPanel({
                 narrow ? undefined : panelSide === 'right' ? 'left' : 'right'
               }
               onCreate={openNewChat}
+              onCreateBeside={beside ? openNewChatBeside : undefined}
               onClose={
                 narrow && !pinned && displayedConversation
                   ? () => setNarrowView('chat')
