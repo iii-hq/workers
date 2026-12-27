@@ -1041,7 +1041,9 @@ impl Turn {
         } else {
             // One adopted, or from before this was kept: what it lists is its
             // start mode, unless a mode was set in it that it may still have.
-            let record = self.manager.chat_record(&self.req.session_id, &key);
+            let record = self
+                .manager
+                .chat_record(&self.req.session_id, &self.entry.key);
             let set = modes.id(&values).is_some_and(|mode| {
                 record.values.contains_key(&mode) || record.waiting.contains(&mode)
             });
