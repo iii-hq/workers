@@ -1136,8 +1136,8 @@ async fn a_goal_set_behind_a_waiting_clear_is_the_new_sessions() {
         types(&stack, "/goal Old work").await.unwrap();
         let clear = json!({ "session_id": "s1", "message": "/clear",
             "idempotency_key": "clear", "options": { "hold_on_restart": true } });
-        let clear = send::handle(&stack.deps, request(clear)).await.unwrap();
-        assert_eq!(clear.queued, Some(true));
+        let clear = Box::pin(send::handle_call(&stack.deps, request(clear)));
+        assert_eq!(clear.await.unwrap().queued, Some(true));
         if stopped {
             let hold = serde_json::from_value(json!({ "session_id": "s1" })).unwrap();
             let held = crate::functions::stop_and_hold::handle(&stack.deps, hold).await;
@@ -1148,6 +1148,8 @@ async fn a_goal_set_behind_a_waiting_clear_is_the_new_sessions() {
             last.continues = false;
             put(&stack.deps, &last).await;
         }
+        let rows = crate::state::list_queued(&stack.deps.iii, "s1", TIMEOUT).await;
+        assert_eq!(rows.unwrap()[0].held, stopped);
 
         types(&stack, "/goal All tests pass").await.unwrap();
         if !stopped {
