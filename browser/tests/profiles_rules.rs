@@ -182,7 +182,7 @@ async fn closing_a_profile_to_agents_stops_its_recordings() {
     }
     let (closed, ended) = sessions.set_agents(&work.id, false).await.unwrap();
     assert!(!closed.agents);
-    assert_eq!(ended, [in_work.id.clone()]);
+    assert_eq!(ended, std::slice::from_ref(&in_work.id));
     assert!(sessions.stop_recording(&in_work.id).await.is_none());
     assert!(
         sessions.stop_recording(&plain.id).await.is_some(),

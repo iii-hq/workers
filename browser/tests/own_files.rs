@@ -7,6 +7,7 @@
 //! worker before it reads one.
 #![cfg(unix)]
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -223,7 +224,7 @@ async fn a_download_opens_in_its_own_profile_only() {
 }
 
 /// What a page's window downloads is in no tab, and lies in the folder of the
-/// profile's downloads all the same.
+/// profile's downloads all the same, or in the incognito tab's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_file_of_the_workers_folder_is_not_downloaded_either() {
     if !private_home::in_child() {
@@ -231,13 +232,16 @@ async fn a_file_of_the_workers_folder_is_not_downloaded_either() {
     }
     let scratch = Scratch::new();
     let (sessions, _) = made_up(&scratch);
+    sessions.profiles.create("Work", true, 0).unwrap();
     // Nothing a browser shows, so it downloads them.
     let binary = |text: &str| [&b"\0\x01"[..], text.as_bytes(), &b"\xff"[..]].concat();
     let own = scratch.data_dir().join("made-up.bin");
     std::fs::write(&own, binary(APART)).unwrap();
-    let (first, last) = (scratch.0.join("first.bin"), scratch.0.join("last.bin"));
-    std::fs::write(&first, binary("the first")).unwrap();
-    std::fs::write(&last, binary("the last")).unwrap();
+    // Still being written when it is cancelled.
+    let big = scratch.data_dir().join("big.bin");
+    let mut bytes = binary(APART);
+    bytes.resize(64 << 20, 1);
+    std::fs::write(&big, bytes).unwrap();
 
     let request = OpenRequest {
         url: Some(address(&own)),
@@ -245,48 +249,85 @@ async fn a_file_of_the_workers_folder_is_not_downloaded_either() {
     };
     assert!(sessions.open(request).await.is_err(), "asked for by itself");
 
-    let tab = open(&sessions, None, address(&scratch.0.join("free.txt"))).await;
-    let folder = tab.tab.downloads_dir.clone().expect("a downloads folder");
-    let lies_there = |text: &str| {
-        std::fs::read_dir(&folder)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| std::fs::read(entry.path()).ok())
-            .any(|bytes| bytes == binary(text))
-    };
-    let window = |file: &Path| {
-        let script = EvaluateParams::builder()
-            .expression(format!("window.open({}); 0", json!(address(file))))
-            .user_gesture(true)
-            .build()
-            .expect("a script");
-        timeout(Duration::from_secs(5), tab.page.evaluate(script))
-    };
-    // An ordinary file before and after it: windows do download here, and by
-    // the time the last one is there the one between them would be too.
-    for (file, text) in [(&first, "the first"), (&last, "the last")] {
-        let _ = window(file).await;
-        timeout(Duration::from_secs(20), async {
-            while !lies_there(text) {
+    // Each in a browser that was just started: the last tab of the one before is
+    // closed by then.
+    let page = address(&scratch.0.join("free.txt"));
+    for (round, place) in ["Default", "Work", "incognito", "Default"]
+        .iter()
+        .enumerate()
+    {
+        let tab = match *place {
+            "incognito" => {
+                let request = OpenRequest {
+                    url: Some(page.clone()),
+                    incognito: true,
+                    ..OpenRequest::default()
+                };
+                sessions.open(request).await.expect("open a tab").0
+            }
+            profile => open(&sessions, Some(profile), page.clone()).await,
+        };
+        let folder = tab.tab.downloads_dir.clone().expect("a downloads folder");
+        let there = || {
+            std::fs::read_dir(&folder)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.file_name())
+                .collect::<HashSet<_>>()
+        };
+        let before = there();
+        // The new files that hold `bytes`.
+        let holding = |bytes: &[u8]| {
+            there()
+                .difference(&before)
+                .filter(|name| std::fs::read(folder.join(name)).is_ok_and(|has| has == bytes))
+                .count()
+        };
+        // An ordinary file before and after them: windows do download here, and
+        // by the time the last one is there the others would be too.
+        let (first, last) = (format!("first {round}"), format!("last {round}"));
+        for text in [&first, &last] {
+            let file = scratch.0.join(format!("{text}.bin"));
+            std::fs::write(&file, binary(text)).unwrap();
+            let files = if text == &first {
+                vec![&file, &own, &big]
+            } else {
+                vec![&file]
+            };
+            for file in files {
+                let script = EvaluateParams::builder()
+                    .expression(format!("window.open({}); 0", json!(address(file))))
+                    .user_gesture(true)
+                    .build()
+                    .expect("a script");
+                let opened = tab.page.evaluate(script);
+                let _ = timeout(Duration::from_secs(5), opened).await;
+            }
+            timeout(Duration::from_secs(20), async {
+                while holding(&binary(text)) == 0 {
+                    sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{place}: {text} was never downloaded"));
+        }
+        let gone = timeout(Duration::from_secs(5), async {
+            while there().difference(&before).count() > 2 {
                 sleep(Duration::from_millis(50)).await;
             }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("{text} was never downloaded"));
-        if file == &first {
-            let _ = window(&own).await;
+        });
+        assert!(gone.await.is_ok(), "{place}: more is there: {:?}", there());
+        // Not only for a moment, and the two ordinary ones stay.
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(there().difference(&before).count(), 2, "{place}");
+        for text in [&first, &last] {
+            assert_eq!(holding(&binary(text)), 1, "{place}: {text}");
         }
+        assert!(tab.tab.downloads.lock().unwrap().is_empty(), "{place}");
+        assert!(sessions.stop(&tab.id, "stopped").await);
+        assert!(!sessions.browser_running().await, "{place}");
     }
-    let gone = timeout(Duration::from_secs(5), async {
-        while lies_there(APART) {
-            sleep(Duration::from_millis(50)).await;
-        }
-    });
-    assert!(gone.await.is_ok(), "it stays among the downloads");
-    // Not only for a moment.
-    sleep(Duration::from_secs(1)).await;
-    assert!(!lies_there(APART));
     sessions.stop_all().await;
 }
 

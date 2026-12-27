@@ -201,3 +201,57 @@ impl Sessions {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOWHERE: Refused = Refused {
+        in_profile: true,
+        in_incognito: true,
+    };
+    const ANYWHERE: Refused = Refused {
+        in_profile: false,
+        in_incognito: false,
+    };
+
+    #[test]
+    fn a_download_is_known_whichever_of_its_two_ends_comes_first() {
+        let mut under_way = UnderWay::default();
+        assert!(under_way.begins("g-1", NOWHERE), "it goes on");
+        assert_eq!(under_way.ends("g-1"), Some(NOWHERE));
+
+        assert_eq!(under_way.ends("g-2"), None, "of what, is still to come");
+        assert!(!under_way.begins("g-2", NOWHERE), "it is over");
+
+        assert!(under_way.begins("g-3", ANYWHERE));
+        assert!(under_way.begins("g-4", NOWHERE));
+        assert_eq!(under_way.ends("g-3"), Some(ANYWHERE));
+        assert_eq!(under_way.ends("g-4"), Some(NOWHERE));
+        // Nothing is kept of what is over.
+        assert!(under_way.begun.is_empty() && under_way.ended.is_empty());
+    }
+
+    #[test]
+    fn only_the_download_itself_is_taken_away() {
+        let folder =
+            std::env::temp_dir().join(format!("browser-downloads-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(folder.join("downloads")).unwrap();
+        let names = ["g-1", "g-1.crdownload", "g-10", "g-2", "g-2.crdownload"];
+        for name in names {
+            std::fs::write(folder.join("downloads").join(name), "made up").unwrap();
+        }
+        std::fs::write(folder.join("beside"), "made up").unwrap();
+        for guid in ["g-1", "../beside", "..", "nobody's"] {
+            remove(&folder.join("downloads"), guid);
+        }
+        let mut left: Vec<String> = std::fs::read_dir(folder.join("downloads"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["g-10", "g-2", "g-2.crdownload"]);
+        assert!(folder.join("beside").exists());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+}
