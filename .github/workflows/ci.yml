@@ -511,6 +511,8 @@ jobs:
       # secrets worker and a real rbac-proxy. Without them the suite above skips.
       - name: Install pinned iii engine and build secrets and rbac-proxy (identity)
         if: matrix.worker == 'identity'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
