@@ -284,7 +284,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
             "For a suggestion marked shipped with its version, how often its patterns were found \
              per analysis on Harness versions before it against from it on. Analyses without a \
              semantic Harness version are left out and counted.",
-        ),
+        )
+        .metadata(json!({ "needs_human": false })),
     );
 
     let current = deps.clone();
