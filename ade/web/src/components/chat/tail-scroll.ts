@@ -177,3 +177,25 @@ export function scrollTopAfterPrepend(
     previous.scrollTop + (nextScrollHeight - previous.scrollHeight),
   )
 }
+
+/**
+ * Whether something between `target` and the chat's list takes a scroll down
+ * for itself: a tool's output, a long code block. At its own end it hands the
+ * wheel on, and then the chat is meant.
+ */
+export function scrollsDownInside(
+  target: EventTarget | null,
+  list: HTMLElement,
+): boolean {
+  for (
+    let element = target instanceof Element ? target : null;
+    element && element !== list;
+    element = element.parentElement
+  ) {
+    const left = element.scrollHeight - element.clientHeight - element.scrollTop
+    if (left <= 1) continue
+    const { overflowY } = getComputedStyle(element)
+    if (overflowY === 'auto' || overflowY === 'scroll') return true
+  }
+  return false
+}

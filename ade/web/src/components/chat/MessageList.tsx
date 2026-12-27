@@ -101,6 +101,7 @@ import {
   isAtTail,
   nextTailScrollTop,
   type PrependScrollMetrics,
+  scrollsDownInside,
   scrollTopAfterPrepend,
   TAIL_GLIDE_SETTLE_DISTANCE_PX,
   TAIL_REARM_DISTANCE_PX,
@@ -1439,17 +1440,23 @@ export function MessageList({
 
   /** The reader wants further down than the tail that came to them: there is no
    *  scroll left to say so. */
-  const returnToTail = useCallback(() => {
-    const container = containerRef.current
-    if (!tailBroughtRef.current || !container || !isAtTail(container)) return
-    tailBroughtRef.current = false
-    transitionTailState('following')
-  }, [transitionTailState])
+  const returnToTail = useCallback(
+    (target: EventTarget | null) => {
+      const container = containerRef.current
+      if (!tailBroughtRef.current || !container || !isAtTail(container)) return
+      if (scrollsDownInside(target, container)) return
+      tailBroughtRef.current = false
+      transitionTailState('following')
+    },
+    [transitionTailState],
+  )
 
   const handleWheel = useCallback(
     (event: WheelEvent<HTMLElement>) => {
       if (event.deltaY < 0) pauseTailFollow()
-      else if (event.deltaY > 0) returnToTail()
+      // Not a zoom, nor a sideways scroll that strays a little.
+      else if (!event.ctrlKey && event.deltaY > Math.abs(event.deltaX))
+        returnToTail(event.target)
     },
     [pauseTailFollow, returnToTail],
   )
@@ -1480,7 +1487,9 @@ export function MessageList({
       if (nextY !== undefined) {
         lowestTouchYRef.current = Math.max(lowestTouchYRef.current, nextY)
         // More than the tremble of a finger that is about to lift.
-        if (lowestTouchYRef.current - nextY > RETURN_TOUCH_PX) returnToTail()
+        if (lowestTouchYRef.current - nextY > RETURN_TOUCH_PX) {
+          returnToTail(event.target)
+        }
       }
       lastTouchYRef.current = nextY ?? null
     },
@@ -1939,7 +1948,7 @@ export function MessageList({
             return
           }
           if (['ArrowDown', 'PageDown', 'End'].includes(event.key)) {
-            returnToTail()
+            returnToTail(event.target)
             return
           }
           if (event.key !== 'Enter' && event.key !== ' ') return
