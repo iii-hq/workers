@@ -1,0 +1,130 @@
+{
+  "ability": "camera",
+  "description": "Takes one photo with this device's camera and returns it. The device shows that its camera is in use.",
+  "error_codes": [
+    "PERMISSION_MISSING",
+    "DEVICE_LOCKED",
+    "APP_NOT_IN_FRONT",
+    "NOT_AVAILABLE"
+  ],
+  "function_id": "camera::capture",
+  "observable": false,
+  "private": false,
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "Camera": {
+        "oneOf": [
+          {
+            "enum": [
+              "front"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The one that looks away from the person, or the only one there is.",
+            "enum": [
+              "back"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "camera": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/Camera"
+          }
+        ],
+        "default": "back"
+      }
+    },
+    "title": "CaptureRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "PhotoBlock": {
+        "oneOf": [
+          {
+            "properties": {
+              "data": {
+                "description": "The JPEG in base64, upright, and without where it was taken. At most 200000 characters.",
+                "maxLength": 200000,
+                "type": "string"
+              },
+              "mime": {
+                "description": "Always `image/jpeg`.",
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "image"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "mime",
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "PhotoDetails": {
+        "properties": {
+          "height": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "taken_at_ms": {
+            "description": "When it was taken, in Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "width": {
+            "description": "In pixels, as sent.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "height",
+          "taken_at_ms",
+          "width"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "As `computer::screenshot` answers, so that an agent sees the picture.",
+    "properties": {
+      "content": {
+        "description": "One block: the photo.",
+        "items": {
+          "$ref": "#/definitions/PhotoBlock"
+        },
+        "maxItems": 1,
+        "minItems": 1,
+        "type": "array"
+      },
+      "details": {
+        "$ref": "#/definitions/PhotoDetails"
+      }
+    },
+    "required": [
+      "content",
+      "details"
+    ],
+    "title": "Photo",
+    "type": "object"
+  },
+  "title": "Take a photo"
+}

@@ -1,0 +1,60 @@
+{
+  "ability": "apps",
+  "description": "Opens an app or a link on this device, in front of whatever is shown there.",
+  "error_codes": [
+    "DEVICE_LOCKED",
+    "APP_NOT_IN_FRONT",
+    "NOT_AVAILABLE"
+  ],
+  "function_id": "apps::open",
+  "observable": true,
+  "private": false,
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "description": "One of the two.",
+    "oneOf": [
+      {
+        "additionalProperties": false,
+        "description": "The app's own id on this system: a package on Android, a bundle id on a Mac. An iPhone or iPad opens no app by its id and answers `NOT_AVAILABLE`: use a `url` the app answers to.",
+        "properties": {
+          "app": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "app"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "description": "Opened as if the person had tapped it.",
+        "properties": {
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      }
+    ],
+    "title": "OpenRequest"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "opened": {
+        "description": "False when nothing on the device opens it.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "opened"
+    ],
+    "title": "Opened",
+    "type": "object"
+  },
+  "title": "Open an app or a link"
+}
