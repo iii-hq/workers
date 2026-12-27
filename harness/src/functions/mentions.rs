@@ -163,7 +163,7 @@ fn model_view(model: &ModelRow) -> MentionView {
         label: model.label().to_string(),
         // On the pill: two providers may serve one model.
         hint: Some(model.provider.clone()),
-        description: Some(model.provider.clone()),
+        description: None,
         icon: None,
         color: None,
         fields,
@@ -239,29 +239,34 @@ async fn projects(deps: &Deps) -> Result<Vec<Project>, HarnessError> {
     Ok(deps.projects.list(&file_path).await?.projects)
 }
 
-/// As many folders as the preview card has rows for, with one that says how
-/// many more there are.
-const CARD_FOLDERS: usize = 5;
+/// The rows of the preview card. The last one says how many more folders there
+/// are, when they don't all fit.
+const CARD_ROWS: usize = 6;
 /// As many as fit into the agent's line, which is cut when it gets long.
 const TOLD_FOLDERS: usize = 3;
 
 /// Its name and folders, and nothing of its accounts and settings.
 fn project_view(project: &Project) -> MentionView {
     let count = project.folders.len();
+    let on_card = if count > CARD_ROWS {
+        CARD_ROWS - 1
+    } else {
+        count
+    };
     let mut fields: Vec<MentionField> = project
         .folders
         .iter()
-        .take(CARD_FOLDERS)
+        .take(on_card)
         .enumerate()
         .map(|(at, folder)| match count {
             1 => MentionField::new("Folder", folder),
             _ => MentionField::new(format!("Folder {}", at + 1), folder),
         })
         .collect();
-    if count > CARD_FOLDERS {
+    if count > on_card {
         fields.push(MentionField::new(
             "More",
-            format!("{} more folders", count - CARD_FOLDERS),
+            format!("{} more folders", count - on_card),
         ));
     }
     let told: Vec<String> = project
@@ -488,6 +493,9 @@ mod tests {
             ]
         );
         assert_eq!(shown.fields[5].value, "2 more folders");
+        let six = project_view(&in_folders("prj_1", "Shop", "blue", &paths[..6]));
+        assert_eq!(six.fields[5].label, "Folder 6", "they all fit");
+        assert_eq!(six.fields.len(), 6);
         let summary = shown.agent_summary();
         assert!(summary.chars().count() <= 400, "{summary}");
         assert!(summary.contains("no access"));
