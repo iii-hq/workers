@@ -329,6 +329,17 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             ),
         ));
     }
+    if last_turn
+        .as_ref()
+        .is_some_and(|record| record.limits.is_some())
+    {
+        return Err(refuse(
+            "not_switchable",
+            format!(
+                "What this chat may do was set where it started, so its harness can't change here. Start a new chat in {to_name} instead."
+            ),
+        ));
+    }
     // Before the running turn: an agent that asked is held up by the person,
     // and "still working" would have them wait for it.
     if let Some(card) = crate::ask_store::open_cards(deps, id).await?.first() {
@@ -525,6 +536,8 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             )));
         }
     };
+    // What was said is in the transcript, which the next harness is given.
+    crate::said::told(deps, id).await;
     if let Err(error) = session.set_harness(id, to, &CLEARED_META_KEYS).await {
         // The answer may be all that was lost. Without this one either, nobody
         // can say where the chat is.

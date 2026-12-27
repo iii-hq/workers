@@ -7,6 +7,23 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
+  harness says a conversation asks the person first (`limited`), the built-in
+  `codex` runs in `workspace-write` or `read-only`, where a command has no network;
+  a request to run one that calls iii goes to the harness, which allows it, refuses
+  it or has the person asked, `auto_allow` allows nothing, and no card has an
+  "always" of the agent's own. A turn whose commands would not know their engine, or
+  whose message is a command no person wrote, fails and says why. The description of
+  that built-in declares `limits`; no other agent's does. While a rule of the
+  person's own (`~/.codex/rules`, the project's, the machine's) lets `iii`, or a
+  program that runs anything, out of the sandbox with no request, it doesn't:
+  `limits_detail` names the rule and its file, and a turn fails with the same words
+  unless the person knows (`unheld`).
+- **What a client says of a conversation** (`instructions` of a turn) ends the note
+  on iii. The description declares `instructions` where the agent gets that note.
+- **What was said aloud in a conversation** (`said` of a turn and of a steer) is a
+  block of its own after the person's message, for every agent. The description
+  declares `said`.
 - **The harness hears when an agent has read the earlier messages of a chat.** A
   turn's reports say `earlier: taken`, `refused` or `owed`, so a chat that was
   handed over is shown as handed over only once its new agent has it, and
@@ -111,7 +128,7 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   Linux and macOS the agent's own sign-in command in a terminal that the app
   shows, and its sign-out. Both end in a probe. A chat's kept agent process
   from before a sign-in or sign-out is replaced at the next message. What a
-  signed-out agent's row and chat say points to Settings › Harnesses when the
+  signed-out agent's row and chat say points to that harness's settings when the
   sign-in can run there. See "Signing in and out from the app" in the README.
 - **ACP version 2 for the built-in Codex.** The worker offers version 2 to
   the `codex` built-in and speaks version 1 with every other agent and with
@@ -235,6 +252,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   knows the field. A text field that is not one choice's own free text (required, extending
   no choice, or one of several that extend the same choice) is a question of its own; before,
   the whole form was not shown.
+- **A permission card takes only the agent's options.** It showed the "Something else" row,
+  and what the person typed there never reached the agent: it declined the request. The
+  card says `free_text: false`, and the row is gone, with a harness worker that knows the
+  field.
 - **A turn the agent stops itself no longer says "stopped by user."** An agent that ends its
   prompt as cancelled with no stop sent to it (omp after a declined or unanswered question)
   left the chat's "stopped by user." line. The chat now says "The agent stopped the turn
