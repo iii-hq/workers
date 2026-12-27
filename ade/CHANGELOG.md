@@ -40,6 +40,9 @@
   project" and "Start without one". Settings › Workspace › "Ask which project" turns it off for
   every browser. New chat in the command palette now opens what the New chat button does. The quick
   dialog keeps what you wrote when New chat is pressed again or the list of models changes.
+  The list is a page of the command palette, "New chat in…": Backspace on the empty field, or the
+  arrow, goes back to the whole palette. The first nine places have a number (Ctrl+1 to 9 on a Mac,
+  Alt+1 to 9 elsewhere). "Add project" is its last row and leads back to the list.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
