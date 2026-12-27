@@ -2269,7 +2269,6 @@ export function ChatView({
             functionCallId: event.functionCallId,
             sessionId: event.sessionId,
             namespace: event.namespace,
-            needsHuman: event.needsHuman,
             eachTime: event.eachTime,
             filesystemAccess: event.filesystemAccess,
           })
@@ -2285,7 +2284,6 @@ export function ChatView({
           functionCallId: event.functionCallId,
           sessionId: event.sessionId,
           namespace: event.namespace,
-          needsHuman: event.needsHuman,
           eachTime: event.eachTime,
           filesystemAccess: event.filesystemAccess,
           createdAt: Date.now(),
@@ -3370,7 +3368,6 @@ export function ChatView({
                     functionCallId: event.functionCallId,
                     sessionId: event.sessionId,
                     namespace: event.namespace,
-                    needsHuman: event.needsHuman,
                     eachTime: event.eachTime,
                     filesystemAccess: event.filesystemAccess,
                   })
@@ -3395,7 +3392,6 @@ export function ChatView({
                 functionCallId: event.functionCallId,
                 sessionId: event.sessionId,
                 namespace: event.namespace,
-                needsHuman: event.needsHuman,
                 eachTime: event.eachTime,
                 filesystemAccess: event.filesystemAccess,
                 createdAt: Date.now(),
