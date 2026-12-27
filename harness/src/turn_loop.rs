@@ -839,7 +839,13 @@ async fn generate_step(
     // What a person switched off, worked out once per turn, so a switch
     // counts from the next one.
     if payload.step == 0 && record.turn_count == 0 {
-        record.tools_off = Box::pin(crate::tool_switches::for_turn(deps, &record)).await;
+        let off = Box::pin(crate::tool_switches::for_turn(deps, &record)).await;
+        // As when a send changes `options.functions`: the functions of a server
+        // that was switched off are not gone from the registry.
+        if off != record.tools_off {
+            record.functions_acknowledged = None;
+        }
+        record.tools_off = off;
     }
 
     // Autocompact (chat-projects phase 3), resolved once per turn next to

@@ -302,11 +302,14 @@ pub async fn list(
 
 /// A project as the API answers it: `skip_permissions` is the `{mode}` a
 /// turn resolves (a stored value this harness cannot read shows as
-/// `{mode: "off"}`, D10). The stored value stays as written until an update
-/// sets it.
+/// `{mode: "off"}`, D10), and each of its `tools` is on or off. The stored
+/// value stays as written until an update sets it.
 fn shown(mut project: Project) -> Project {
     project.skip_permissions =
         crate::skip_permissions::shown_project_setting(&project.skip_permissions);
+    if !project.tools.is_null() {
+        project.tools = json!(crate::tool_switches::ToolSwitches::read(&project.tools));
+    }
     project
 }
 

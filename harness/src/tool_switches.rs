@@ -494,7 +494,8 @@ pub(crate) const SKILLS_OFF_NOTICE_KIND: &str = "skills-switched-off";
 /// What a turn's first step tells the agent about skills this conversation
 /// has loaded: which are off now, or that none is any more. Their text stays
 /// in the conversation, so the list without them is not enough. Told once
-/// while it stays true and in the window.
+/// while it stays true and in the window; a name it holds stays in it while it
+/// is off, also when a compaction took the skill's text away.
 pub(crate) fn loaded_skills_notice(
     policy: &CompiledPolicy,
     system_prompt: Option<&str>,
@@ -505,9 +506,13 @@ pub(crate) fn loaded_skills_notice(
     let off: BTreeSet<String> = policy
         .switched_off()
         .map(|switched| {
-            let loaded = loaded_ids(system_prompt, window);
-            let off = loaded.iter().filter_map(|id| switched.skill(id));
-            off.map(|off| format!("`{}` ({})", off.name, off.level()))
+            let loaded = loaded_ids(system_prompt, entries, window);
+            let loaded = loaded.iter().filter_map(|id| switched.skill(id));
+            let named = told.into_iter().flat_map(names_told);
+            let named = named.filter_map(|name| find(&switched.off.skills, name));
+            loaded
+                .chain(named)
+                .map(|off| format!("`{}` ({})", off.name, off.level()))
                 .collect()
         })
         .unwrap_or_default();
@@ -526,19 +531,41 @@ pub(crate) fn loaded_skills_notice(
     (told != Some(&*text)).then_some(text)
 }
 
+/// The names in a notice of [`loaded_skills_notice`].
+fn names_told(notice: &str) -> impl Iterator<Item = &str> {
+    notice.split('`').skip(1).step_by(2)
+}
+
 /// The skills whose text is in the conversation: loaded by the agent, sent
 /// along by the person, or preloaded by the profile. What came with the
-/// message being answered is left out: the person picked it by hand.
-fn loaded_ids(system_prompt: Option<&str>, window: &Window) -> BTreeSet<String> {
-    let answered = window
-        .candidate
+/// person's last words is left out, also in a turn a notification starts after
+/// them: they picked it by hand for that.
+fn loaded_ids(
+    system_prompt: Option<&str>,
+    entries: &[LoadedEntry],
+    window: &Window,
+) -> BTreeSet<String> {
+    let by_machine: BTreeSet<&str> = entries
         .iter()
-        .rposition(|(_, message)| !matches!(message, AgentMessage::User(_)))
-        .map_or(0, |last| last + 1);
+        .filter(|entry| {
+            let origin = entry.origin.as_ref();
+            origin.is_some_and(|o| o["notification"] == true || o["skill_update"] == true)
+        })
+        .map(|entry| entry.entry_id.as_str())
+        .collect();
+    let messages = &window.candidate;
+    let is_user = |(_, message): &(String, AgentMessage)| matches!(message, AgentMessage::User(_));
+    let last_words = messages
+        .iter()
+        .rposition(|row| is_user(row) && !by_machine.contains(row.0.as_str()))
+        .map_or(0..0, |last| {
+            let before = messages[..last].iter().rposition(|row| !is_user(row));
+            before.map_or(0, |before| before + 1)..last + 1
+        });
     let mut ids = blocks_in(system_prompt.unwrap_or_default());
-    for (_, message) in &window.candidate[..answered] {
+    for (at, (_, message)) in messages.iter().enumerate() {
         match message {
-            AgentMessage::User(user) => {
+            AgentMessage::User(user) if !last_words.contains(&at) => {
                 ids.extend(blocks_in(&ContentBlock::join_text(&user.content)));
             }
             AgentMessage::FunctionResult(result)

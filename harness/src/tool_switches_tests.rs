@@ -373,6 +373,32 @@ async fn a_loaded_skill_that_is_switched_off_is_said_once() {
     assert_eq!(notice(&none, None, &by_agent, None), None, "nothing off");
     let picked = window(json!([said("result", "release"), said("user", block)]));
     assert_eq!(notice(&review, None, &picked, None), None);
+
+    // A compaction took the skill's text away and left what was told of it.
+    assert_eq!(notice(&review, None, &fresh, Some(&text)), None);
+    let again = notice(&none, None, &fresh, Some(&text)).expect("it is on again");
+    assert!(again.contains("follow them again"), "{again}");
+}
+
+/// Prevents: a skill taken back in the middle of the work the person picked it
+/// for, because a notification has started the next turn.
+#[tokio::test]
+async fn a_skill_picked_by_hand_counts_until_the_person_writes_again() {
+    let (deps, _dir) = offline(Value::Null).await;
+    let review = policy_off(&deps, off(json!({ "skills": { "review": false } }))).await;
+    let block = "<skill id=\"kits/review\">\nReview so.\n</skill>";
+    let later = window(json!([
+        said("user", block),
+        said("result", "release"),
+        said("user", "The build ended")
+    ]));
+    let notice = |origin: Value| {
+        let last = json!({ "entry_id": "e2", "origin": origin });
+        let entries: Vec<LoadedEntry> = vec![serde_json::from_value(last).unwrap()];
+        loaded_skills_notice(&review, None, &entries, &later)
+    };
+    assert_eq!(notice(json!({ "notification": true })), None);
+    assert!(notice(Value::Null).is_some(), "the person wrote it");
 }
 
 /// Prevents: the list, or the functions a turn offers, naming what is off.

@@ -1509,13 +1509,16 @@ conversation's project, for sub-agents and side chats too, as for
 turn ends. When that project cannot be told, what was off in the conversation
 stays off, beside what is off in general, and the turn runs. For iii's own agent:
 
-- A skill that is off is not in its skill list, `directory::skills::list`,
-  `::index` and `directory::search_functions` leave it out, and
-  `directory::skills::get` answers `skill_switched_off`. An agent profile that
+- A skill that is off is not in the list a conversation starts with.
+  `directory::skills::list`, `::index` and `directory::search_functions` leave
+  it out, and `directory::skills::get` answers `skill_switched_off`. An agent
+  profile that
   names it says that it is switched off in place of its text. When a turn
   starts, the agent is told what joined and left the list, and not to follow a
   skill this conversation has loaded and that is off now (its text stays in the
-  conversation), or that it may again.
+  conversation), or that it may again. The list in the prompt stays as the
+  conversation began, so after a compaction it can still name a skill switched
+  off since; loading it is refused.
 - Every function of a server that is off, `mcp::<server>::*`, is denied by the
   turn's dispatch policy with a sentence that names the switch, and left out of
   the offered functions, the function lists and the search. An observer's target
