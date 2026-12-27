@@ -984,7 +984,7 @@ it('stays "not answered in time" when the save arrives after that', async () => 
   }
   await card.submit()
   await wait(10 * 60_000)
-  expect(card.text()).toBe('npm token · not answered in time')
+  expect(card.text()).toBe('npm token · not answered in time. What you typed was not saved.')
   await act(async () => arrive())
   await wait(0)
   expect(card.text()).toBe('npm token · not answered in time')
