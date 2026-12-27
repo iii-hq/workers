@@ -11,7 +11,7 @@
 .chat-tool-group {
   --tool-row-radius: var(--radius-md);
   --tool-row-height: 28px;
-  --tool-row-icon: 24px;
+  --tool-row-icon: 20px;
   position: relative;
   font-family: var(--font-inter);
 }
@@ -30,7 +30,7 @@
   min-height: var(--tool-row-height);
   align-items: center;
   gap: 6px;
-  padding: 0 6px 0 2px;
+  padding: 0 6px 0 0;
   border-radius: var(--tool-row-radius);
   font-size: 14px;
   line-height: 20px;
@@ -66,6 +66,12 @@
   align-items: baseline;
   gap: 0.3em;
   white-space: nowrap;
+}
+
+/* "Calling" is wider than "Called" and would leave a hole beside it. */
+.chat-tool-group__label .chat-call-disclosure-label
+  > span:not([data-active="true"]) {
+  width: 0;
 }
 
 .chat-tool-group__count {
@@ -224,7 +230,7 @@
   flex: 1;
   align-items: center;
   gap: 6px;
-  padding: 0 4px 0 2px;
+  padding: 0 4px 0 0;
   border-radius: var(--tool-row-radius) 0 0 var(--tool-row-radius);
   text-align: left;
   cursor: pointer;
@@ -253,9 +259,17 @@
   outline-offset: -2px;
 }
 
-/* The marks at the left stand in a column, whatever they are. */
+/* The marks at the left stand in a column, whatever they are, and the words in
+   the next: one edge for lines of one rank, and one further in for a batch's. */
+.chat-tool-group__head > [data-timeline-activity-kind],
 .chat-tool-row__main > [data-timeline-activity-kind] {
-  width: var(--tool-row-icon, 24px);
+  width: var(--tool-row-icon, 20px);
+}
+
+/* The line that counts the calls steps back behind them. */
+.chat-tool-group__head > [data-timeline-activity-kind] > * {
+  color: var(--color-ink-ghost);
+  fill: var(--color-ink-ghost);
 }
 
 /* One line in parts, so a long name is cut and never dropped whole. */
@@ -458,7 +472,7 @@
 
 .chat-tool-row__body {
   overflow: hidden;
-  margin: 2px 0 8px calc(var(--tool-row-icon, 24px) + 8px);
+  margin: 2px 0 8px calc(var(--tool-row-icon, 20px) + 6px);
   border-radius: var(--radius-lg);
   box-shadow: inset 0 0 0 1px var(--color-edge);
   animation: chat-tool-body-in var(--motion-duration-panel)
