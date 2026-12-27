@@ -164,8 +164,9 @@ impl SecretEnv {
         if crash_service_gets_dumps() {
             return refuse(
                 "secret_env can't be used by this worker: Linux would hand a crashed program, \
-                 with its environment, to the system's crash service. That needs a hard limit \
-                 for core dumps of 1 or more, and a core pattern that is no socket."
+                 with its environment, to the system's crash service. secret_env needs a hard \
+                 limit for core dumps of 1 or more, and a core pattern \
+                 (/proc/sys/kernel/core_pattern) that can be read and is no socket."
                     .into(),
             );
         }
@@ -360,10 +361,11 @@ fn crash_service_gets_dumps() -> bool {
 #[cfg(target_os = "linux")]
 fn gets_dumps(pattern: Option<&str>, hard: libc::rlim_t, raise: impl FnOnce() -> bool) -> bool {
     match pattern.and_then(|pattern| pattern.chars().next()) {
-        // A socket gets the dump whatever the limit is.
-        Some('@') => true,
+        // A socket gets the dump whatever the limit is, and it can be one where
+        // the pattern can't be read.
+        Some('@') | None => true,
         // A program gets it for any limit but 1.
-        Some('|') | None => hard == 0 && !raise(),
+        Some('|') => hard == 0 && !raise(),
         // A file, for which 0 and 1 are both too small.
         Some(_) => false,
     }
@@ -435,8 +437,8 @@ mod tests {
             (PROGRAM, 0, false, true),
             (PROGRAM, 0, true, false),
             (PROGRAM, 1, false, false),
-            (None, 0, false, true),
-            (None, libc::RLIM_INFINITY, false, false),
+            (None, 0, true, true),
+            (None, libc::RLIM_INFINITY, false, true),
             (SOCKET, 1, true, true),
             (SOCKET, libc::RLIM_INFINITY, true, true),
             (Some("core.%p"), 0, false, false),
