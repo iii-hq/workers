@@ -160,7 +160,7 @@ fn said(answer: &ReadResponse) -> Said {
     }
     Said {
         rest: digest(&[&all.to_string()]),
-        whole: Some(whole).filter(|_| !is_unsettled(answer)),
+        whole: (!is_unsettled(answer)).then_some(whole),
     }
 }
 
@@ -289,7 +289,7 @@ pub(super) fn refused(id: &str, error: &Error, to_page: bool) {
     // Whether somebody signed in again is nothing that GitHub is asked.
     let is_out = code == "not_signed_in";
     let next = Given {
-        said: Some(said).filter(|_| !passes),
+        said: (!passes).then_some(said),
         late: passes,
         stands: if passes || is_out { AGAIN } else { NOT_THERE },
         costs: !is_out,
