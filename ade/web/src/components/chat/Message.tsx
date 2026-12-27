@@ -40,7 +40,6 @@ import { Prompt } from '@/components/ui/Prompt'
 import { Card, CardBody, CardHeader } from '@/components/ui/Surface'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { markChips } from '@/lib/attachments/chip-marks'
-import { pictureNames } from '@/lib/attachments/names'
 import { isOffset } from '@/lib/attachments/placement'
 import {
   AskInSideChatContext,
@@ -673,7 +672,7 @@ function UserMessage({
   const above = chips.filter((_, index) => !inWords.has(index))
   const pendingIds = message.upload?.pendingIds
   const placedChips = useMemo(
-    () => ({ chips, names: pictureNames(chips), sessionId, pendingIds }),
+    () => ({ chips, sessionId, pendingIds }),
     [chips, sessionId, pendingIds],
   )
   const bubbleRef = useRef<HTMLDivElement>(null)

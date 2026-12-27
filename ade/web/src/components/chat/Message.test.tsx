@@ -36,7 +36,7 @@ const assistantMessage: AssistantMessage = {
 describe('what a person attached', () => {
   const picture = (id: string, offset?: number) => ({
     id,
-    name: 'image.png',
+    name: `${id}.png`,
     size: 1,
     type: 'image/png',
     ...(offset === undefined ? {} : { offset }),
@@ -56,12 +56,13 @@ describe('what a person attached', () => {
 
   it('stands in the sentence, and above it only without a place', () => {
     const body = draw('make  look like ', [
-      picture('b', 16),
+      // What the read made of it is not part of its name.
+      { ...picture('b', 16), name: 'b.png · 45 kb · resized' },
       picture('a', 5),
       picture('no place'),
     ])
     expect(body.querySelector('p')?.textContent?.trim()).toBe(
-      'make Image #1 look like Image #2',
+      'make a.png look like b.png',
     )
     expect(
       body.querySelector('[data-user-attachments]')?.children,

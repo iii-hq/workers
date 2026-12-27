@@ -7,20 +7,19 @@ import { PlacedChipsContext } from '@/components/chat/PlacedChips'
 import { Markdown } from '@/lib/markdown'
 import type { Attachment } from '@/types/chat'
 import { markChips } from './chip-marks'
-import { pictureNames } from './names'
 
-/** `text` drawn with a picture at each offset; the chips read `Image #n`. */
+/** `text` drawn with a picture at each offset; the second is `image-2.png`. */
 function draw(text: string, ...offsets: number[]): HTMLElement {
   const chips: Attachment[] = offsets.map((offset, index) => ({
     id: String(index),
-    name: 'image.png',
+    name: index ? `image-${index + 1}.png` : 'image.png',
     size: 1,
     type: 'image/png',
     offset,
   }))
   const body = document.createElement('div')
   body.innerHTML = renderToStaticMarkup(
-    <PlacedChipsContext.Provider value={{ chips, names: pictureNames(chips) }}>
+    <PlacedChipsContext.Provider value={{ chips }}>
       <Markdown>
         {markChips(
           text,
@@ -36,14 +35,14 @@ describe('chips inside a message', () => {
   it('stand where they stood in the draft', () => {
     const body = draw('make  look like , please', 5, 16)
     expect(body.textContent?.trim()).toBe(
-      'make Image #1 look like Image #2, please',
+      'make image.png look like image-2.png, please',
     )
     expect(body.querySelectorAll('p')).toHaveLength(1)
   })
 
   it('go at the start and the end, and beside each other', () => {
     expect(draw('hi', 0, 2, 2).textContent?.trim()).toBe(
-      'Image #1 hi Image #2 Image #3',
+      'image.png hi image-2.png image-3.png',
     )
   })
 
@@ -52,29 +51,29 @@ describe('chips inside a message', () => {
     const list = draw('- one\n- two ', 12)
     expect(list.querySelectorAll('li')).toHaveLength(2)
     expect(list.querySelectorAll('li')[1].textContent?.trim()).toBe(
-      'two Image #1',
+      'two image.png',
     )
   })
 
   it('stay in bold, and go in front of code and links', () => {
     expect(draw('**so  it**', 5).querySelector('strong')?.textContent).toBe(
-      'so Image #1 it',
+      'so image.png it',
     )
     const code = draw('run `a b` now', 6)
     expect(code.querySelector('code')?.textContent).toBe('a b')
-    expect(code.textContent?.trim()).toBe('run Image #1a b now')
+    expect(code.textContent?.trim()).toBe('run image.pnga b now')
   })
 
   it('leave every kind of line what it is', () => {
     const at = (text: string) => draw(text, text.length)
     const fence = at('```\nerror\n```')
     expect(fence.textContent).not.toContain('`')
-    expect(fence.textContent?.trim()).toMatch(/Image #1$/)
+    expect(fence.textContent?.trim()).toMatch(/image\.png$/)
 
     const table = at('| a | b |\n|---|---|\n| c | d |')
     expect(table.querySelectorAll('td')).toHaveLength(2)
     expect(table.querySelectorAll('td')[1].textContent?.trim()).toBe(
-      'd Image #1',
+      'd image.png',
     )
 
     const address = at('see https://example.com/page')
@@ -82,7 +81,7 @@ describe('chips inside a message', () => {
       'https://example.com/page',
     )
     expect(address.textContent?.trim()).toBe(
-      'see https://example.com/page Image #1',
+      'see https://example.com/page image.png',
     )
 
     const list = draw('- before\n - after', 0, 9)
@@ -90,7 +89,7 @@ describe('chips inside a message', () => {
       [...list.querySelectorAll('li')].map((li) => li.textContent?.trim()),
     ).toEqual(['before', 'after'])
     expect(list.textContent?.replace(/\s+/g, ' ').trim()).toBe(
-      'Image #1 before Image #2 after',
+      'image.png before image-2.png after',
     )
 
     for (const html of ['<div>x</div>', '<div>x</div>\nand']) {
@@ -115,7 +114,7 @@ describe('chips inside a message', () => {
       ['3', 'done'],
     ])
     expect(steps.textContent?.replace(/\s+/g, ' ').trim()).toBe(
-      'open this Image #1 click that Image #2 Image #3 done',
+      'open this image.png click that image-2.png image-3.png done',
     )
   })
 
@@ -123,7 +122,7 @@ describe('chips inside a message', () => {
     const body = draw('Here is the error:\n \nand here the log', 19)
     expect([...body.querySelectorAll('p')].map((p) => p.textContent)).toEqual([
       'Here is the error:',
-      'Image #1',
+      'image.png',
       'and here the log',
     ])
     const bold = draw('**Before:** and **After:** differ', 11, 26)
@@ -150,11 +149,11 @@ describe('chips inside a message', () => {
 
   it('are only what was attached, never something in the words', () => {
     const own = '\uE0000\uE001&#xE000;0&#57345;'
-    const words = `[Image #1] \`[Image #1]\` ${own} and `
+    const words = `[image.png] \`[image.png]\` ${own} and `
     const body = draw(words, words.length)
     expect(body.querySelectorAll('[data-attachment-chip]')).toHaveLength(1)
     expect(body.textContent?.trim()).toBe(
-      '[Image #1] [Image #1] 00 and Image #1',
+      '[image.png] [image.png] 00 and image.png',
     )
     // A reply has no chips, and its text stays whole.
     expect(

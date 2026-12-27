@@ -60,11 +60,6 @@ interface AttachmentChipProps {
    */
   appearance?: 'default' | 'composer'
   /**
-   * What the composer chip reads instead of the file name: a picture is
-   * `Image #2`, its full name kept for the viewer and the hover title.
-   */
-  label?: string
-  /**
    * The send is still storing this file: a light sweeps across the chip
    * until it lands (transcript chips only).
    */
@@ -104,7 +99,6 @@ export function AttachmentChip({
   onRemove,
   sessionId,
   appearance = 'default',
-  label,
   uploading = false,
   className,
 }: AttachmentChipProps) {
@@ -164,7 +158,7 @@ export function AttachmentChip({
                 name is the only way to see it on a phone, which has no
                 hover preview. */}
             <ImageThumbnailButton
-              title={label ? `${label}, ${thumbnailTitle}` : thumbnailTitle}
+              title={thumbnailTitle}
               onClick={onChipClick}
               className="h-full min-w-0 justify-start rounded-none"
             >
@@ -172,7 +166,7 @@ export function AttachmentChip({
                 {glyph}
               </span>
               <span className="min-w-0 truncate px-2.5" title={attachment.name}>
-                {label ?? chipName(attachment)}
+                {chipName(attachment)}
               </span>
             </ImageThumbnailButton>
             <ImageViewer
@@ -198,7 +192,7 @@ export function AttachmentChip({
               {glyph}
             </span>
             <span className="min-w-0 truncate px-2.5" title={attachment.name}>
-              {label ?? chipName(attachment)}
+              {chipName(attachment)}
             </span>
           </>
         )}

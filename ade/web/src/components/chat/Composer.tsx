@@ -46,6 +46,7 @@ import {
   MAX_ATTACHMENT_BYTES,
   splitOversized,
 } from '@/lib/attachments/from-files'
+import { withOwnNames } from '@/lib/attachments/names'
 import { chipsInOrder, promptPieces } from '@/lib/attachments/placement'
 import {
   attachmentsFromPromptClipboard,
@@ -988,9 +989,10 @@ export function Composer({
   const handleAttach = useCallback(
     (picked: Attachment[], placement: AttachmentPlacement = 'caret') => {
       if (picked.length === 0) return
-      const { fit: next, notice } = splitOversized(picked)
+      const { fit, notice } = splitOversized(picked)
       setAttachNotice(notice)
-      if (next.length === 0) return
+      if (fit.length === 0) return
+      const next = withOwnNames(fit, attachmentsRef.current)
       updateAttachments([...attachmentsRef.current, ...next], {
         reason: 'attach',
       })
@@ -1063,9 +1065,10 @@ export function Composer({
           }
         }
         if (restored.length > 0) {
-          updateAttachmentsRef.current([...next, ...restored], {
-            reason: 'attach',
-          })
+          updateAttachmentsRef.current(
+            [...next, ...withOwnNames(restored, next)],
+            { reason: 'attach' },
+          )
         }
         if (strays.length > 0) {
           editor.update(() => {
@@ -1215,7 +1218,8 @@ export function Composer({
         return chip && present.has(id) ? [{ ...chip, id }] : []
       })
       if (back.length === 0) return
-      updateAttachmentsRef.current([...attachmentsRef.current, ...back], {
+      const kept = attachmentsRef.current
+      updateAttachmentsRef.current([...kept, ...withOwnNames(back, kept)], {
         reason: 'attach',
       })
     }

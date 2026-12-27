@@ -6,12 +6,12 @@
 
 import { createContext, useContext } from 'react'
 import { CLOSE, OPEN } from '@/lib/attachments/chip-marks'
+import { isImageAttachment } from '@/lib/attachments/images'
 import type { Attachment } from '@/types/chat'
 import { AttachmentChip } from './AttachmentChip'
 
 export interface PlacedChips {
   chips: readonly Attachment[]
-  names: ReadonlyMap<string, string>
   sessionId?: string
   /** Ids of chips whose file is still being stored. */
   pendingIds?: readonly string[]
@@ -19,19 +19,25 @@ export interface PlacedChips {
 
 export const PlacedChipsContext = createContext<PlacedChips | null>(null)
 
+/** What a picture's name gets after a send: ` · 45 kb · resized`. */
+const SIZE = / · [\d.]+ (?:b|kb|mb)(?: · resized)?$/
+
 export function PlacedChip({ index }: { index: number }) {
   const placed = useContext(PlacedChipsContext)
   const attachment = placed?.chips[index]
   // Text that is not a sent message has no chips: it stays as written.
   if (!placed || !attachment) return `${OPEN}${index}${CLOSE}`
-  const name = placed.names.get(attachment.id)
+  const picture = isImageAttachment(attachment)
   return (
     <AttachmentChip
-      attachment={attachment}
+      attachment={
+        picture
+          ? { ...attachment, name: attachment.name.replace(SIZE, '') }
+          : attachment
+      }
       sessionId={placed.sessionId}
       uploading={placed.pendingIds?.includes(attachment.id)}
-      appearance={name ? 'composer' : 'default'}
-      label={name}
+      appearance={picture ? 'composer' : 'default'}
       className="mx-0.5 bg-background align-middle"
     />
   )
