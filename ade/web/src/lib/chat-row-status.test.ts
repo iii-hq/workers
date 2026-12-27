@@ -48,6 +48,18 @@ describe('rowStatus', () => {
       'input',
     )
     expect(statusOf({ status: 'done', waitingOn: observer })).toBe('waiting')
+    // Also while its turn still runs, and over the observer it waits with.
+    for (const status of ['working', 'done'] as const)
+      expect(
+        statusOf({ status, waitingOn: observer, needsYou: 'action' }),
+      ).toBe('action')
+    // A question it ended on comes first, and so does a turn that failed.
+    const asks = {
+      statusReason: 'awaiting answer',
+      needsYou: 'action',
+    } as const
+    expect(statusOf({ status: 'done', ...asks })).toBe('input')
+    expect(statusOf({ status: 'error', needsYou: 'action' })).toBe('failed')
   })
 
   it('says how a turn ended until it is read, then rests', () => {

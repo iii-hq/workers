@@ -24,11 +24,13 @@ import {
   type SidebarThreadSummary,
   type ThreadListStatus,
 } from './threadStatus'
+import { UserAlertFilledIcon } from './UserAlertFilledIcon'
 
 const TOP_STATUS_ICONS = {
   working: CircleDashed,
   waiting: CircleDot,
   input: CircleHelp,
+  action: UserAlertFilledIcon,
   approval: ShieldAlert,
   failed: CircleAlert,
   done: CircleCheck,
@@ -83,6 +85,12 @@ function resolveThreadStatusPresentation(input: {
         label: 'Input',
         icon: 'input',
         className: 'text-warn-strong',
+      } as const
+    case 'action':
+      return {
+        label: 'Needs you',
+        icon: 'action',
+        className: 'text-person',
       } as const
     case 'limited':
       return {

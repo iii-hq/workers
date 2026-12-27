@@ -108,7 +108,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
         shouldRecede ? 'font-normal' : 'font-medium',
         titleWraps ? 'line-clamp-2 break-words whitespace-normal' : 'truncate',
         'group-hover/sidebar-row:text-ink group-focus-visible/sidebar-row:text-ink',
-        isSettled && !isActive && status !== 'input'
+        isSettled && !isActive && status !== 'input' && status !== 'action'
           ? 'text-ink-faint'
           : shouldRecede
             ? 'text-ink/75'

@@ -363,6 +363,9 @@
     var(--warning) 70%,
     var(--foreground)
   );
+  /* A chat that waits for something only the person can do: T3 Code's indigo,
+     apart from the blue of work and the amber of a card. */
+  --color-person: oklch(0.511 0.262 276.966);
   /* Diff additions (coder update-file echoes) — the palette's only green.
      Desaturated to sit with alert/warn; 5.3:1 on cream at 12px (AA). */
   --color-ok: var(--success);
@@ -708,6 +711,7 @@
     var(--foreground)
   );
   --color-warn-strong: var(--warning);
+  --color-person: oklch(0.785 0.115 274.713);
   --color-ok: var(--success);
   --color-ok-muted: color-mix(in oklab, var(--success) 12%, transparent);
   --color-ok-strong: var(--success);

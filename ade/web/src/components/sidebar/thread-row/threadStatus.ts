@@ -13,6 +13,7 @@
 export type ThreadListStatus =
   | 'approval'
   | 'input'
+  | 'action'
   | 'preparing'
   | 'working'
   | 'waiting'
@@ -66,6 +67,8 @@ export interface SidebarThreadSummary {
   readonly lastVisitedAt: string | null
   readonly hasPendingApprovals: boolean
   readonly hasPendingUserInput: boolean
+  /** The agent waits on work only the user can finish. */
+  readonly hasPendingUserAction: boolean
   /** Its turn is open, but only waits for another thread or call. */
   readonly blockedOnThreadWait: boolean
   readonly runningSubagentCount: number
@@ -107,12 +110,14 @@ export function resolveThreadListStatus(
     SidebarThreadSummary,
     | 'hasPendingApprovals'
     | 'hasPendingUserInput'
+    | 'hasPendingUserAction'
     | 'blockedOnThreadWait'
     | 'runtime'
   >,
 ): ThreadListStatus {
   if (thread.hasPendingApprovals) return 'approval'
   if (thread.hasPendingUserInput) return 'input'
+  if (thread.hasPendingUserAction) return 'action'
   if (thread.runtime?.status === 'running' && thread.blockedOnThreadWait) {
     return 'waiting'
   }
@@ -153,7 +158,7 @@ export function shouldRecedeThreadListRow(input: {
   readonly isUnread: boolean
   readonly isActive: boolean
 }): boolean {
-  if (input.isActive || input.status === 'input') {
+  if (input.isActive || input.status === 'input' || input.status === 'action') {
     return false
   }
   if (

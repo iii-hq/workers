@@ -21,6 +21,10 @@
   that merely waits on an observer or a sub-agent is grey, not amber, and compacting is blue like
   other work. The minutes count from a start the page heard: after a reload a running chat says
   "Working" until its next turn.
+- **"Needs you" in the chat list,** in indigo and with T3 Code's icon, for a chat that waits for
+  something only you can do ("Wake the Mac"). It stands apart from "Working" and "Waiting", and an
+  approval or a question comes first. A sub-agent's shows on its main chat too. Needs a harness with
+  `harness::waiting::needs-person`.
 - **Chat rows show the project, the harness and more.** A chat's row is a card with its project and
   status above the title and the harness that runs it beside it. After a handoff the earlier ones
   stand greyed out behind it, from a session-manager that remembers them (`earlier_harnesses` of the

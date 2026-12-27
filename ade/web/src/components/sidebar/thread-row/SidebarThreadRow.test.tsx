@@ -241,6 +241,10 @@ describe('the status', () => {
       says({ runtime: runtime('running'), hasPendingApprovals: true }),
     ).toBe('Approval')
     expect(says({ hasPendingUserInput: true })).toBe('Input')
+    const action = { hasPendingUserAction: true }
+    expect(says({ ...action, runtime: runtime('running') })).toBe('Needs you')
+    expect(says({ ...action, hasPendingUserInput: true })).toBe('Input')
+    expect(says({ ...action, hasPendingApprovals: true })).toBe('Approval')
     expect(says({ runtime: runtime('failed') })).toBe('Failed')
     expect(
       says({
