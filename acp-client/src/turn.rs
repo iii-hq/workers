@@ -1980,8 +1980,12 @@ impl Turn {
             Ok(false) => {}
             Ok(true) => {
                 self.stop_live(slot).await;
+                let next = match Habits::asks_by(&self.entry) {
+                    Some(AsksBy::Nothing) => "It runs only in chats on Full.",
+                    _ => "Send it again.",
+                };
                 return Err(Failure::Other(format!(
-                    "{} didn't get the message: this chat's permission mode changed to one that asks, or couldn't be read. Send it again.",
+                    "{} didn't get the message: this chat's permission mode changed to one that asks, or couldn't be read. {next}",
                     self.entry.name
                 )));
             }
