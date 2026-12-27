@@ -22,7 +22,6 @@ fn ended(how: How) -> Ended {
         account: Some("work".into()),
         can_carry_on: true,
         worked: false,
-        untouched: false,
         how,
     }
 }

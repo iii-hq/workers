@@ -2129,15 +2129,16 @@ refused, a waiting chat waits on, and one that did not wait does not start to.
 A turn the harness started that never left the machine (the router, the queue,
 the worker that holds the accounts or the one of another harness is away) is no
 try: it looks again every minute. One that wrote something and then failed is a
-failure of its own, and ends the wait; so does one that may have, where the
-conversation can't be read. One that wrote nothing and failed for a passing
-reason (no connection, a busy provider, another harness's agent that says so)
-may have reached the provider, and an expired sign-in can look the same: that
-uses up a `step`, and after the last one the failure stands. The harness also
-looks again every minute, and starts nothing, while the chat is archived or a
-question, a permission or a held call is open. A chat stops waiting when it
-would go on with another account by then, picked for the chat, its project or
-as the default.
+failure of its own, and ends the wait; so does any failed one while the
+conversation can't be read, except one refused at the limit, which then counts
+as a refusal however long it ran. One that wrote nothing and failed for a
+passing reason (no connection, a busy provider, another harness's agent that
+says so or whose worker didn't answer in time) may have reached the provider,
+and an expired sign-in can look the same: that uses up a `step`, and after the
+last one the failure stands. The harness also looks again every minute, and
+starts nothing, while the chat is archived or a question, a permission or a
+held call is open. A chat stops waiting when it would go on with another
+account by then, picked for the chat, its project or as the default.
 
 The queue waits along. While the chat waits, its queued messages keep their
 place, held for the `limit`, and none starts into it; nor does what no person

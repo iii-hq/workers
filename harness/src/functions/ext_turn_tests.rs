@@ -254,6 +254,7 @@ impl Data {
                 }
                 Ok(json!({"messages": self.messages.get(session).cloned().unwrap_or_default()}))
             }
+            "session::get-message" if self.fail_messages => Err("store unavailable".into()),
             "session::get-message" => Ok(self
                 .messages
                 .get(session)
