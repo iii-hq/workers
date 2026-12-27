@@ -90,6 +90,14 @@ impl Sessions {
         false
     }
 
+    pub(super) async fn running_browsers(&self) -> Vec<Arc<SharedBrowser>> {
+        let mut running = Vec::new();
+        for (_, slot) in self.browsers.all() {
+            running.extend(slot.lock().await.clone());
+        }
+        running
+    }
+
     /// What the profile's browser runs on, while it runs.
     pub(super) async fn running_engine(&self, profile: &str) -> Option<BrowserEngine> {
         let slot = self.browsers.slot(profile);

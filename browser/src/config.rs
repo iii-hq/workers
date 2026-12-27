@@ -393,6 +393,7 @@ pub struct WorkerConfig {
     /// permits: unlike the workers that read files directly, navigation is
     /// not checked against a session's filesystem scope, so any caller that
     /// reaches `browser::navigate` can open any file this process can read.
+    /// One exception: no tab opens the worker's own `data_dir`.
     /// Narrow the list on a shared or multi-tenant machine. Rendering a PDF
     /// does not need it: `browser::render-pdf-page` takes the bytes.
     pub allowed_schemes: Vec<String>,

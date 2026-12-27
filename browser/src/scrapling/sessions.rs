@@ -15,7 +15,7 @@ use crate::config::WorkerConfig;
 use crate::scrapling::fetch::CompatSession;
 use crate::scrapling::fetch::HttpMode;
 use crate::scrapling::raw_browser::{RawBrowser, RawBrowserOptions};
-use crate::session::now_ms;
+use crate::session::{OwnBrowsers, now_ms};
 
 pub(crate) type Job = Pin<Box<dyn Future<Output = Result<Value, String>> + Send + 'static>>;
 
@@ -259,6 +259,7 @@ impl Registry {
         payload: &Value,
         compat_only: bool,
         config: Arc<WorkerConfig>,
+        own_browsers: OwnBrowsers,
     ) -> Result<Value, String> {
         let constructor = browser_constructor_config(payload);
         let payload = payload.clone();
@@ -266,6 +267,7 @@ impl Registry {
         self.open_with(session_type, compat_only, async move {
             let mut options = RawBrowserOptions::from_payload(&payload)?;
             options.clamp_durations(config.max_timeout_ms);
+            options.own_browsers = Some(own_browsers);
             let browser = RawBrowser::start(&config, &options, stealth, true).await?;
             Ok(Backend::Browser(Arc::new(BrowserBackend {
                 browser: Arc::new(browser),
@@ -793,6 +795,7 @@ mod tests {
                 &json!({"headless": true}),
                 false,
                 Arc::new(config),
+                OwnBrowsers::none(),
             )
             .await
             .unwrap();

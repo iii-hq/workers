@@ -53,8 +53,11 @@ use crate::pdf_render::{RenderGuard, RenderSlots};
 use crate::profiles::{DEFAULT_ID, Profiles};
 
 mod browsers;
+mod own_browsers;
+mod own_files;
 mod profiles;
 mod saved_tabs;
+pub use own_browsers::OwnBrowsers;
 pub use profiles::AsleepBecause;
 
 /// Truncation caps for values that end up in ring buffers and event
@@ -2100,6 +2103,7 @@ pub struct Sessions {
     live: Mutex<HashMap<String, Arc<Session>>>,
     counter: AtomicU64,
     browsers: browsers::Browsers,
+    own_ports: own_browsers::Ports,
     /// The browser profiles there are.
     pub profiles: Profiles,
     /// The ids of the tabs that were closed to agents when they closed; see
@@ -2142,6 +2146,7 @@ impl Sessions {
             live: Mutex::new(HashMap::new()),
             counter: AtomicU64::new(0),
             browsers: browsers::Browsers::default(),
+            own_ports: own_browsers::Ports::default(),
             profiles: Profiles::load(
                 data_dir.join("profiles.json"),
                 &data_dir.join(profiles::OWN_PROFILES),
@@ -2897,6 +2902,7 @@ impl Sessions {
         if let Some(dir) = &live_extension {
             self.load_live_extension(&shared, dir).await;
         }
+        self.note_port(&shared).await;
         *slot = Some(shared.clone());
         tracing::info!(
             engine = cfg.engine.as_str(),
@@ -3064,9 +3070,12 @@ impl Sessions {
         }
         let origin_gate_enabled = origin_gate_configured(&cfg);
 
+        self.refuse_own_address(&cdp_url).await?;
         let (browser, mut handler) = Browser::connect(cdp_url.clone())
             .await
             .map_err(|e| format!("failed to connect to '{cdp_url}': {e}"))?;
+        // Again: an http endpoint names the address that is really connected to.
+        self.refuse_own_address(browser.websocket_address()).await?;
         let handler_task = tokio::spawn(async move {
             while let Some(event) = handler.next().await {
                 if let Err(e) = event {
@@ -3078,6 +3087,12 @@ impl Sessions {
                 }
             }
         });
+
+        let targets = own_browsers::targets_of(&browser);
+        if let Err(refused) = self.refuse_own_targets(targets).await {
+            handler_task.abort();
+            return Err(refused);
+        }
 
         let outcome: Result<(Page, bool), String> = match &adopt_url_substring {
             Some(needle) => match self.find_adoptable(&browser, needle).await {
@@ -3230,10 +3245,17 @@ impl Sessions {
     /// throwaway CDP connection, lists, and drops it without touching any
     /// tab. Used by `browser::tabs::list`.
     pub async fn remote_tabs(&self, cdp_url: &str) -> Result<Vec<TabInfo>, String> {
+        self.refuse_own_address(cdp_url).await?;
         let (browser, mut handler) = Browser::connect(cdp_url.to_string())
             .await
             .map_err(|e| format!("failed to connect to '{cdp_url}': {e}"))?;
+        self.refuse_own_address(browser.websocket_address()).await?;
         let pump = tokio::spawn(async move { while handler.next().await.is_some() {} });
+        let targets = own_browsers::targets_of(&browser);
+        if let Err(refused) = self.refuse_own_targets(targets).await {
+            pump.abort();
+            return Err(refused);
+        }
         let pages = discovered_pages(&browser).await?;
         let mut tabs = Vec::new();
         for page in pages {
@@ -3271,7 +3293,7 @@ impl Sessions {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .contains(&target);
-            if url.contains(needle) && !taken {
+            if url.contains(needle) && !taken && self.refuse_own_file(&url, None).is_ok() {
                 candidates.push((page, target));
             }
             urls.push(url);
@@ -5354,47 +5376,70 @@ async fn spawn_event_pumps(
         .await
         .map_err(|error| format!("failed to read the main frame: {error}"))?;
 
-    if origin_gate_enabled {
-        let main_frame = main_frame
-            .clone()
-            .ok_or_else(|| "origin policy gate found no main frame".to_string())?;
+    // Chromium alone opens files. It asks before it reads one, whatever led
+    // there: an address, a link, a folder's listing, a frame, a script. It asks
+    // about documents of this machine too, for the browser's own control page.
+    let files_gate_enabled = session.engine() == BrowserEngine::Chromium;
+    if origin_gate_enabled || files_gate_enabled {
+        let main_frame = main_frame.clone();
+        if origin_gate_enabled && main_frame.is_none() {
+            return Err("origin policy gate found no main frame".to_string());
+        }
         let mut events = page
             .event_listener::<cdp_fetch::EventRequestPaused>()
             .await
             .map_err(|error| format!("origin policy gate failed to listen: {error}"))?;
-        let document_pattern = cdp_fetch::RequestPattern::builder()
-            .resource_type(cdp_network::ResourceType::Document)
-            .build();
-        page.execute(
-            cdp_fetch::EnableParams::builder()
-                .pattern(document_pattern)
-                .build(),
-        )
-        .await
-        .map_err(|error| format!("origin policy gate failed to enable: {error}"))?;
+        let mut patterns = Vec::new();
+        if origin_gate_enabled {
+            patterns.push(
+                cdp_fetch::RequestPattern::builder()
+                    .resource_type(cdp_network::ResourceType::Document)
+                    .build(),
+            );
+        }
+        if files_gate_enabled {
+            patterns.push(
+                cdp_fetch::RequestPattern::builder()
+                    .url_pattern("file:*")
+                    .build(),
+            );
+            patterns.extend(own_browsers::THIS_MACHINE.map(|here| {
+                cdp_fetch::RequestPattern::builder()
+                    .url_pattern(here)
+                    .resource_type(cdp_network::ResourceType::Document)
+                    .build()
+            }));
+        }
+        let enabled = page
+            .execute(
+                cdp_fetch::EnableParams::builder()
+                    .patterns(patterns)
+                    .build(),
+            )
+            .await;
+        enabled.map_err(|error| format!("origin policy gate failed to enable: {error}"))?;
 
         let s = session.clone();
         let sx = sessions.clone();
         tasks.push(tokio::spawn(async move {
             while let Some(event) = events.next().await {
                 let is_top_document = event.resource_type == cdp_network::ResourceType::Document
-                    && event.frame_id == main_frame;
-                if !is_top_document {
-                    let _ = s
-                        .page
-                        .execute(cdp_fetch::ContinueRequestParams::new(
-                            event.request_id.clone(),
-                        ))
-                        .await;
-                    continue;
-                }
-
-                let denial = {
-                    let config = sx.config.load();
-                    origin_access_denial(&config, &event.request.url)
+                    && Some(&event.frame_id) == main_frame.as_ref();
+                let own = sx
+                    .refuse_own_file_in(&s.tab, &event.request.url)
+                    .and_then(|()| sx.refuse_control_page(&event.request.url));
+                let denial = match own {
+                    Err(refused) => Some(refused),
+                    Ok(()) if is_top_document && origin_gate_enabled => {
+                        let config = sx.config.load();
+                        origin_access_denial(&config, &event.request.url)
+                    }
+                    Ok(()) => None,
                 };
                 if let Some(error) = denial {
-                    s.record_navigation_error(error);
+                    if is_top_document {
+                        s.record_navigation_error(error);
+                    }
                     if let Err(command_error) = s
                         .page
                         .execute(cdp_fetch::FailRequestParams::new(
@@ -5856,14 +5901,32 @@ async fn spawn_event_pumps(
     // so every regular tab hears every regular tab's downloads: the begin
     // event's frame id keeps each tab to its own.
     if session.tab.downloads_dir.is_some() {
+        // Downloads of the worker's own files, by guid, until they are gone.
+        let refused_files = Arc::new(Mutex::new(std::collections::HashSet::<String>::new()));
         if let Ok(mut events) = page
             .event_listener::<cdp_browser::EventDownloadWillBegin>()
             .await
         {
             let s = session.clone();
             let sx = sessions.clone();
+            let refused_files = refused_files.clone();
             tasks.push(tokio::spawn(async move {
                 while let Some(event) = events.next().await {
+                    // Whichever window it is of: one that a page opened has no
+                    // tab, and every tab beside it hears of its downloads.
+                    if sx.refuse_own_file_in(&s.tab, &event.url).is_err() {
+                        refused_files
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .insert(event.guid.clone());
+                        let _ = s
+                            .page
+                            .execute(cdp_browser::CancelDownloadParams::new(event.guid.clone()))
+                            .await;
+                        // A small one was there before it could be cancelled.
+                        s.tab.remove_download_file(&event.guid);
+                        continue;
+                    }
                     if main_frame.as_ref().is_some_and(|id| *id != event.frame_id) {
                         continue;
                     }
@@ -5908,6 +5971,15 @@ async fn spawn_event_pumps(
                         cdp_browser::DownloadProgressState::Completed => "completed",
                         cdp_browser::DownloadProgressState::Canceled => "canceled",
                     };
+                    let refused = state != "in_progress"
+                        && refused_files
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .remove(&event.guid);
+                    if refused {
+                        s.tab.remove_download_file(&event.guid);
+                        continue;
+                    }
                     // Progress events carry no frame; a guid this tab never
                     // recorded belongs to another tab (or was refused).
                     let recorded = s.tab.download_progress(

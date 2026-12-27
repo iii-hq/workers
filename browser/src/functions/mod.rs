@@ -718,6 +718,12 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let profile = sx
                     .profile_to_open(req.profile.as_deref(), incognito, crate::caller::is_agent())
                     .map_err(handler_err)?;
+                if let Some(url) = &req.url {
+                    let opens_in = profile.as_deref().unwrap_or(crate::profiles::DEFAULT_ID);
+                    sx.refuse_own_file(url, (!incognito).then_some(opens_in))
+                        .and_then(|()| sx.refuse_control_page(url))
+                        .map_err(handler_err)?;
+                }
                 let (session, error, timed_out) = sx
                     .open(OpenRequest {
                         url: req.url,
@@ -888,6 +894,9 @@ fn register_sessions_attach(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 }
                 if let Some(url) = &req.url {
                     sessions::check_scheme(&cfg, url).map_err(handler_err)?;
+                    sx.refuse_own_file(url, None)
+                        .and_then(|()| sx.refuse_control_page(url))
+                        .map_err(handler_err)?;
                 }
                 let session = sx
                     .attach(
@@ -965,6 +974,10 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let cfg = sx.config.load_full();
                 sessions::check_scheme(&cfg, &req.url).map_err(handler_err)?;
                 ensure_origin_permission(&cfg, &req.url, OriginPermission::Access)?;
+                let tab = get_tab(&sx, &req.session_id)?;
+                sx.refuse_own_file_in(&tab, &req.url)
+                    .and_then(|()| sx.refuse_control_page(&req.url))
+                    .map_err(handler_err)?;
                 let session = get_session(&sx, &req.session_id).await?;
                 session.touch();
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));

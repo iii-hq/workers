@@ -21,7 +21,7 @@ use crate::scrapling::map;
 use crate::scrapling::page::{self, PageData};
 use crate::scrapling::raw_browser::{RawBrowser, RawBrowserOptions};
 use crate::scrapling::sessions::{Registry, parse_type, uses_compat_only_options};
-use crate::session::Sessions;
+use crate::session::{OwnBrowsers, Sessions};
 use crate::ssrf::{SsrfPolicy, check_target, parse_target};
 
 pub struct Ctx {
@@ -127,6 +127,7 @@ async fn raw_browser_targets(ctx: &Ctx, payload: &Value, stealth: bool) -> Resul
     let request = one_shot_payload(&config, payload, true);
     let mut options = RawBrowserOptions::from_payload(&request)?;
     options.clamp_durations(config.max_timeout_ms);
+    options.own_browsers = Some(OwnBrowsers::of(&ctx.tabs));
     options.validate_policy(config.scrapling.security_mode)?;
     let concurrency = usize::try_from(config.scrapling.max_bulk_concurrency)
         .unwrap_or(usize::MAX)
@@ -294,6 +295,7 @@ pub async fn op_screenshot(ctx: &Ctx, payload: &Value) -> Result<Value, String> 
 
     let mut options = RawBrowserOptions::from_payload(&request)?;
     options.clamp_durations(cfg.max_timeout_ms);
+    options.own_browsers = Some(OwnBrowsers::of(&ctx.tabs));
     let browser = RawBrowser::start(&cfg, &options, fetcher == "stealthy", false).await?;
     let (content, mime, final_url) = browser
         .screenshot(url, &options, fetcher == "stealthy", full_page, format)
@@ -317,7 +319,13 @@ pub async fn op_session_open(ctx: &Ctx, payload: &Value) -> Result<Value, String
             .await
     } else {
         ctx.http
-            .open_browser(stype, payload, compat_only, ctx.config.load_full())
+            .open_browser(
+                stype,
+                payload,
+                compat_only,
+                ctx.config.load_full(),
+                OwnBrowsers::of(&ctx.tabs),
+            )
             .await
     }
 }
@@ -494,6 +502,7 @@ pub async fn op_crawl(ctx: &Ctx, payload: &Value) -> Result<Value, String> {
                     let mut options = RawBrowserOptions::from_payload(&request)?;
                     options.redirect_check = redirect_check;
                     options.clamp_durations(cfg.max_timeout_ms);
+                    options.own_browsers = Some(OwnBrowsers::of(&ctx.tabs));
                     options.validate_policy(cfg.scrapling.security_mode)?;
                     let browser = RawBrowser::start(&cfg, &options, stealth, false).await?;
                     browser.fetch(&url, &options, stealth).await
@@ -776,7 +785,8 @@ mod tests {
         let mut config = loopback_config("");
         config.scrapling.security_mode = SecurityMode::Compat;
         let cdp_url = format!("ws://{}/", mute.local_addr().unwrap());
-        let options = RawBrowserOptions::from_payload(&json!({"cdp_url": cdp_url})).unwrap();
+        let mut options = RawBrowserOptions::from_payload(&json!({"cdp_url": cdp_url})).unwrap();
+        options.own_browsers = Some(OwnBrowsers::none());
         let load = auto_load(&config, &options, "http://127.0.0.1:1/");
         let error = tokio::time::timeout(Duration::from_secs(100), load).await;
         assert_eq!(
