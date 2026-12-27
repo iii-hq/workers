@@ -1,7 +1,8 @@
 import { ChevronRight, Plus } from '@iii-workers/icons'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { HarnessMark } from '@/components/chat/HarnessMark'
-import { FolderGlyph, ProjectDot } from '@/components/projects/ProjectDot'
+import { FolderGlyph } from '@/components/projects/ProjectDot'
+import { ProjectIcon } from '@/components/projects/ProjectIcon'
 import { Button } from '@/components/shadcn/button'
 import {
   DropdownMenu,
@@ -231,7 +232,7 @@ function ChatProjectHeader({
             onClick={onToggle}
             className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-sm border-0 bg-transparent pl-3 text-left font-inter"
           >
-            <ProjectDot color={project.color} />
+            <ProjectIcon project={project} />
             <span
               className={cn(
                 'min-w-0 truncate font-medium text-ink',

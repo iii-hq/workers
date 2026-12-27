@@ -34,6 +34,13 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+The project icon picker is T3 Code's too, under the same license (commit
+d43d9ad183ea79ce10ec74cb86e14270cdf854f7), without its letters, its colour
+list and its translations: web/src/components/projects/ProjectIcon.tsx
+(ProjectFavicon.tsx), web/src/components/projects/ProjectIconPickerDialog.tsx
+(the file of the same name) and web/src/lib/project-icon-options.ts
+(projectIconOptions.ts). The symbols it offers are this repository's own icons.
+
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at
 https://cdn.agentclientprotocol.com/registry/v1/latest on 23 December 2026),

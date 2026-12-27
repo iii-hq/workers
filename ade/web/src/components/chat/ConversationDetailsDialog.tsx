@@ -1,6 +1,6 @@
 import type { RefObject } from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
-import { FolderGlyph } from '@/components/projects/ProjectDot'
+import { ProjectIcon } from '@/components/projects/ProjectIcon'
 import { Button } from '@/components/shadcn/button'
 import { Dialog } from '@/components/shadcn/dialog'
 import {
@@ -294,9 +294,9 @@ export function ConversationDetailsDialog({
         ...projects.map((project) => ({
           value: project.id,
           label: project.name,
-          color: project.color,
+          project,
         })),
-        { value: NO_PROJECT, label: 'No project', color: undefined },
+        { value: NO_PROJECT, label: 'No project', project: undefined },
       ]
     : []
   const projectValue = projectItems.some(
@@ -488,7 +488,9 @@ export function ConversationDetailsDialog({
                 <SelectContent align="end">
                   {projectItems.map((item) => (
                     <SelectItem key={item.value} value={item.value}>
-                      {item.color ? <FolderGlyph color={item.color} /> : null}
+                      {item.project ? (
+                        <ProjectIcon project={item.project} />
+                      ) : null}
                       {item.label}
                     </SelectItem>
                   ))}

@@ -1450,6 +1450,7 @@ a PNG, JPEG or WebP of at most 48 KB as a data URL, and `{ kind: "none" }`
 takes the icon away. The list answers a picture as `{ kind: "picture",
 version }` without its bytes, which `harness::projects::icon` gives. A client
 offers the kinds in `icon_kinds`: a harness without it drops an icon silently.
+An older harness keeps the icons of a newer one, but lists pictures whole.
 
 Like every harness control-plane function these are internal: they stay
 off the default `engine::functions::list` (list them with

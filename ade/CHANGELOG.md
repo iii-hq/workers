@@ -20,6 +20,11 @@
 
 ### Added
 
+- **A project can have an icon of its own**: an emoji, a symbol in the project's colour or a
+  picture. It takes the coloured folder's place in the sidebar, the chat header, "Move to project",
+  Settings and the dialogs that list projects. **Edit project** has an Icon row with a picker, and
+  "Only the colour" takes the icon away. A picked file (PNG, JPEG, WebP or SVG) is scaled to at most
+  128 by 128 pixels in the browser. The row shows only with a harness that takes icons.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

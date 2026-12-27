@@ -11,7 +11,7 @@ import {
 import type { CSSProperties, DragEvent } from 'react'
 import { useRef, useState } from 'react'
 import { ConversationDetailsDialog } from '@/components/chat/ConversationDetailsDialog'
-import { ProjectDot } from '@/components/projects/ProjectDot'
+import { ProjectIcon } from '@/components/projects/ProjectIcon'
 import {
   DropdownMenu,
   DropdownMenuRadioGroup,
@@ -405,7 +405,7 @@ export function ConversationRow({
                             key={project.id}
                             value={project.id}
                           >
-                            <ProjectDot color={project.color} />
+                            <ProjectIcon project={project} />
                             <span className="truncate">{project.name}</span>
                           </ChatMenuRadioItem>
                         ))}

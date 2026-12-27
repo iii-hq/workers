@@ -76,17 +76,18 @@ fn version(data: &str) -> String {
         .collect()
 }
 
-/// The icon as the list answers it: a picture without its bytes.
+/// The icon as the list answers it: a picture without its bytes. Checked once
+/// more, as the file can have been written by hand: none for what isn't one,
+/// and the version is always the one [`picture_of`] answers.
 pub fn shown(icon: &Value) -> Value {
-    let mut icon = icon.clone();
+    let mut icon = validate(icon).unwrap_or_default();
     if let Some(icon) = icon.as_object_mut() {
         icon.remove("data");
     }
     icon
 }
 
-/// A stored picture's bytes, as a data URL, checked once more: the file can
-/// have been written by hand.
+/// A stored picture's version and bytes, as a data URL.
 pub fn picture_of(icon: &Value) -> Option<(String, String)> {
     let stored = validate(icon).ok()?;
     let part = |key: &str| stored.get(key)?.as_str().map(str::to_string);
@@ -94,15 +95,20 @@ pub fn picture_of(icon: &Value) -> Option<(String, String)> {
 }
 
 /// One emoji, as far as that can be told without a table of them: short, no
-/// space, no letter of a script (some emoji count as letters, "🅰️"), and
-/// something beyond ASCII ("1️⃣" begins with a digit).
+/// space, no letter of a script, and something beyond ASCII ("1️⃣" begins with a
+/// digit). Some emoji count as letters ("🅰️", "ℹ️"): those lie apart from them.
 fn is_emoji(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= MAX_EMOJI_BYTES
         && !text.is_ascii()
         && !text
             .chars()
-            .any(|c| (c < '\u{2000}' && c.is_alphabetic()) || c.is_whitespace() || c.is_control())
+            .any(|c| is_letter(c) || c.is_whitespace() || c.is_control())
+}
+
+fn is_letter(c: char) -> bool {
+    let sign = matches!(c, '\u{2100}'..='\u{2bff}' | '\u{1f100}'..='\u{1faff}');
+    c.is_alphabetic() && !sign
 }
 
 /// A symbol's name in the clients' icon set (`folder-code`). One a client
@@ -136,7 +142,8 @@ mod tests {
             validate(&emoji).unwrap(),
             json!({ "kind": "emoji", "emoji": "🦆" })
         );
-        for emoji in ["👩‍💻", "1️⃣", "🇨🇭", "❤️", "🅰️"] {
+        for emoji in ["👩‍💻", "1️⃣", "🇨🇭", "❤️", "🅰️", "ℹ️", "㊙️"]
+        {
             let icon = json!({ "kind": "emoji", "emoji": emoji });
             assert_eq!(validate(&icon).unwrap(), icon, "{emoji}");
         }
@@ -147,13 +154,15 @@ mod tests {
 
     #[test]
     fn refuses_the_rest() {
-        let large = format!("{PNG}{}", "A".repeat(MAX_PICTURE_BYTES));
         for icon in [
             json!({}),
             json!("🦆"),
             json!({ "kind": "video" }),
             json!({ "kind": "emoji", "emoji": "" }),
             json!({ "kind": "emoji", "emoji": "duck" }),
+            json!({ "kind": "emoji", "emoji": "プロジェクト" }),
+            json!({ "kind": "emoji", "emoji": "项目" }),
+            json!({ "kind": "emoji", "emoji": "한국어" }),
             json!({ "kind": "emoji", "emoji": "🦆 duck" }),
             json!({ "kind": "emoji", "emoji": "🦆".repeat(17) }),
             json!({ "kind": "symbol", "name": "../x" }),
@@ -164,11 +173,22 @@ mod tests {
             // A PNG by its name only.
             json!({ "kind": "picture", "data": "data:image/png;base64,PHN2Zz4=" }),
             json!({ "kind": "picture", "data": format!("{PNG}\"><script>") }),
-            json!({ "kind": "picture", "data": large }),
         ] {
             let refused = validate(&icon).unwrap_err().to_string();
             assert!(refused.contains("bad_icon"), "{icon}: {refused}");
         }
+    }
+
+    #[test]
+    fn a_picture_has_a_limit() {
+        let start = "data:image/png;base64,iVBORw0KGgo";
+        let of = |bytes: usize| {
+            let data = format!("{start}{}", "A".repeat(bytes - start.len()));
+            validate(&json!({ "kind": "picture", "data": data }))
+        };
+        assert!(of(MAX_PICTURE_BYTES).is_ok());
+        let refused = of(MAX_PICTURE_BYTES + 1).unwrap_err().to_string();
+        assert!(refused.contains("too large"), "{refused}");
     }
 
     #[test]
@@ -177,6 +197,16 @@ mod tests {
         let listed = shown(&stored);
         assert!(listed.get("data").is_none());
         let (version, data) = picture_of(&stored).unwrap();
+        // Edited in the file, without a new version.
+        let mut edited = stored.clone();
+        edited["version"] = "of-before".into();
+        edited["note"] = "for nobody".into();
+        assert_eq!(shown(&edited), listed);
+        assert_eq!(
+            shown(&json!({ "kind": "picture", "data": "x" })),
+            Value::Null
+        );
+        assert_eq!(shown(&Value::Null), Value::Null);
         assert_eq!(listed, json!({ "kind": "picture", "version": version }));
         assert_eq!(data, PNG);
         assert_eq!(picture_of(&json!({ "kind": "emoji", "emoji": "🦆" })), None);
