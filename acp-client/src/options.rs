@@ -294,8 +294,9 @@ fn view(
     view
 }
 
-/// A chat's permission mode, as approval-gate has it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// A chat's permission mode, as approval-gate has it, the one that asks most
+/// first.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 pub(crate) enum ChatMode {
     Manual,
     Auto,
@@ -386,6 +387,13 @@ impl ModeRule {
             by_chat.or_else(|| self.start.clone())
         };
         given(self.chat) != given(now)
+    }
+
+    /// True when a chat on `now` would have the agent in another mode, and one
+    /// that asks more.
+    pub(crate) fn tightened(&self, now: Option<ChatMode>) -> bool {
+        let tighter = now.is_some_and(|now| self.chat.is_none_or(|was| now < was));
+        tighter && self.moved(now)
     }
 }
 

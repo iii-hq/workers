@@ -215,6 +215,7 @@ A mode picked in the agent's own list wins in that chat, also on Full: from then
 | Auto | Auto review (`agent`): its second model decides. |
 | Full | The one it started in, such as the one `INITIAL_AGENT_MODE` names. |
 
+- When the chat's mode changes to one that asks more before the agent has the message, because its process is still starting, say, the message fails and says so. That holds for each agent whose mode the chat's sets.
 - A change of the chat's mode reaches Codex with the next turn; what happens to a request it makes follows at once. A message sent while a turn runs is not steered into it when the chat's new mode would give Codex another one: it waits for a turn of its own.
 - It never loosens: a Codex that starts in a stricter mode than the chat's, or in a permission profile of your own, keeps that one.
 - These win over it, each leaving Codex's mode alone: a mode picked in its Mode list, a `mode` in the agent's entry, and an `auto_allow` written out (`true`, `"edits"` or `false`). Writing `auto_allow` out later puts a session whose mode the chat had set back into its start mode, once. An `auto_allow` that is mistyped or can't be read again doesn't count as written out: the chat's mode then sets Codex's, whatever was set before.
