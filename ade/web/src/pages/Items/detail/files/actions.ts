@@ -1,3 +1,4 @@
+import { gotNoAnswer, problemOf } from '../../api/calls'
 import type { ItemAction } from '../../types'
 import { findAction } from '../allowed-actions'
 
@@ -49,4 +50,17 @@ export function wayToComment(can: readonly ItemAction[]): Way | null {
     if (action && field) return { together, action, field }
   }
   return null
+}
+
+/** Said where a button is grey because another write is under way. */
+export const STILL_SENDING = 'Something is still being sent.'
+
+/** What went wrong with a write. Without an answer nobody knows if it did. */
+export function failureOf(error: unknown): string {
+  const { code, message } = problemOf(error)
+  if (gotNoAnswer(error))
+    return `No clear answer came, so it may have arrived. Look before you send it again. (${message})`
+  if (code === 'head_moved' || code === 'base_moved')
+    return 'The code has moved on since it was read, so nothing was sent.'
+  return message
 }

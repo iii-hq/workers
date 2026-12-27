@@ -4,25 +4,23 @@ import { act } from 'react'
 import { expect, it } from 'vitest'
 import type { Talk } from '../../types'
 import {
+  action,
   answerAt,
+  button,
+  COMMENT,
   calls,
+  commentOn,
   file,
   nearTheEnd,
   part,
   place,
   press,
+  REVIEW,
+  reload,
   settle,
   show,
+  write,
 } from './files-tab.fixtures'
-
-const talk = (more: Partial<Talk> = {}): Talk => ({
-  id: 't1',
-  at: '2026-12-01T00:00:00Z',
-  kind: 'thread',
-  body: { markup: 'markdown', value: 'Is this right?' },
-  on: { path: 'a.ts', new_line: 2, head_sha: 'aaa' },
-  ...more,
-})
 
 it('stops after a part that fails, and goes on when asked to', async () => {
   calls.callWorker
@@ -50,34 +48,113 @@ it('says why there is no code at all', async () => {
   expect(place.textContent).not.toContain('No file has changed')
 })
 
-it('folds what is ticked on the service, unless it has changed since', async () => {
-  const ticked = { viewed: true }
-  calls.callWorker.mockResolvedValue(
-    part([
-      file('a.ts', ticked),
-      file('b.ts', { ...ticked, changed_since: true }),
-    ]),
-  )
+it('folds a ticked file and says when the tick wasn’t kept', async () => {
+  calls.callWorker.mockResolvedValue(part([file('a.ts')]))
   await show(answerAt('aaa'))
-  expect(place.textContent).toContain('1 / 2 viewed')
-  await press('Unfold a.ts')
-  await press('Fold b.ts')
+  const box = () => place.querySelector<HTMLElement>('[role=checkbox]')
+  await act(async () => box()?.click())
+  await settle()
+  expect(calls.runAction).toHaveBeenCalledWith(
+    expect.objectContaining({ action: 'view_file' }),
+    { viewed: true },
+  )
+  expect(button('Unfold a.ts')).toBeTruthy()
+  expect(place.textContent).toContain('1 / 1 viewed')
+  calls.runAction.mockRejectedValueOnce(
+    Object.assign(new Error('Not yours'), { code: 'forbidden' }),
+  )
+  await act(async () => box()?.click())
+  await settle()
+  expect(place.textContent).toContain('Not yours')
+  expect(place.textContent).toContain('1 / 1 viewed')
 })
 
-it('shows a conversation at its line, and says how many are missing', async () => {
+it('sends several comments as one review, each with its lines', async () => {
+  calls.callWorker.mockResolvedValue(part([file('a.ts')]))
+  await show(answerAt('aaa'))
+  await commentOn('a.ts', 2, 'Why two?')
+  await commentOn('a.ts', 3, 'And three?')
+  expect(calls.runAction).not.toHaveBeenCalled()
+  await press('Finish review')
+  await press('Send 2 comments')
+  const on = { path: 'a.ts', head_sha: 'aaa', version: 'v1' }
+  expect(calls.runAction.mock.calls).toEqual([
+    [
+      REVIEW,
+      {
+        comments: [
+          { on: { ...on, new_line: 2 }, body: 'Why two?' },
+          { on: { ...on, old_line: 2, new_line: 3 }, body: 'And three?' },
+        ],
+      },
+    ],
+  ])
+  expect(place.textContent).toContain('The review is sent.')
+})
+
+it('sends one after the other where a review takes none, and keeps the rest', async () => {
+  calls.callWorker.mockResolvedValue(part([file('a.ts')]))
+  await show(answerAt('aaa', [COMMENT]))
+  await commentOn('a.ts', 2, 'First')
+  await commentOn('a.ts', 3, 'Second')
+  calls.runAction
+    .mockResolvedValueOnce({})
+    .mockRejectedValueOnce(
+      Object.assign(new Error('Locked'), { code: 'forbidden' }),
+    )
+  await press('Finish review')
+  await press('Send 2 comments')
+  expect(calls.runAction.mock.calls[0][1]).toMatchObject({ text: 'First' })
+  expect(place.textContent).toContain('1 comment not sent')
+  expect(place.textContent).toContain('Second')
+})
+
+it('keeps what was written over a reload and a push, and says so', async () => {
+  calls.callWorker.mockResolvedValue(part([file('a.ts')]))
+  await show(answerAt('aaa'))
+  await commentOn('a.ts', 2, 'Kept')
+  await act(async () => calls.comment('a.ts', 3))
+  await write('Half a sen')
+  expect(place.textContent).not.toContain('earlier commit')
+
+  await reload()
   calls.callWorker.mockResolvedValue(
-    part([file('a.ts')], {
-      threads: [talk(), talk({ id: 't2', on: null })],
-      more_threads: 4,
+    part([file('a.ts', { patch: '@@ -1,1 +1,2 @@\n one\n+two' })], {
+      head_sha: 'bbb',
     }),
+  )
+  await show(answerAt('bbb'))
+  expect(place.textContent).toContain('Kept')
+  expect(place.textContent).toContain('Written on an earlier commit')
+  // Its line is gone, so it is written on below the code.
+  expect(place.querySelector('textarea')?.value).toBe('Half a sen')
+})
+
+it('answers a conversation once, and keeps the text when it fails', async () => {
+  const talk: Talk = {
+    id: 't1',
+    at: '2026-12-01T00:00:00Z',
+    kind: 'thread',
+    body: { markup: 'markdown', value: 'Is this right?' },
+    on: { path: 'a.ts', new_line: 2, head_sha: 'aaa' },
+    resolved: false,
+    can: [action('comment'), action('resolve')],
+  }
+  calls.callWorker.mockResolvedValue(
+    part([file('a.ts')], { threads: [talk], more_threads: 4 }),
   )
   await show(answerAt('aaa'))
   expect(place.querySelector('[data-file="a.ts"]')?.textContent).toContain(
     'Is this right?',
   )
   expect(place.textContent).toContain('4 more conversations')
-  await press(/^Conversations not on/)
-  expect(place.textContent?.match(/Is this right/g)).toHaveLength(2)
+  calls.runAction.mockRejectedValueOnce(new Error('timed out'))
+  await press('Answer')
+  await write('It is')
+  await press('Answer')
+  expect(calls.runAction).toHaveBeenCalledTimes(1)
+  expect(place.textContent).toContain('may have been done')
+  expect(place.querySelector('textarea')?.value).toBe('It is')
 })
 
 it('reads a file that was too big only when asked', async () => {
@@ -96,9 +173,9 @@ it('reads a file that was too big only when asked', async () => {
   expect(place.textContent).not.toContain('too large to come')
 })
 
-it('shows one commit alone, without what is said on the whole', async () => {
+it('shows one commit alone, without ticks and comments', async () => {
   calls.callWorker.mockImplementation(async (_worker, _name, { commit }) =>
-    commit ? part([file('b.ts')]) : part([file('a.ts')], { threads: [talk()] }),
+    commit ? part([file('b.ts', { can: null })]) : part([file('a.ts')]),
   )
   const sha = 'c0ffee1'
   const answer = answerAt('aaa')
@@ -106,7 +183,7 @@ it('shows one commit alone, without what is said on the whole', async () => {
     ...answer,
     talk: [{ id: 'c1', at: '', kind: 'commit', name: 'Lift it', sha }],
   })
-  expect(place.textContent).toContain('Is this right?')
+  expect(button('Comment on a line')).toBeTruthy()
   await press(/All commits/)
   const choice = [...document.querySelectorAll('[role=menuitemradio]')].find(
     ({ textContent }) => textContent?.includes('Lift it'),
@@ -119,19 +196,89 @@ it('shows one commit alone, without what is said on the whole', async () => {
     expect.objectContaining({ commit: sha, head_sha: 'aaa' }),
   )
   expect(place.querySelector('[data-file="b.ts"]')).not.toBeNull()
-  expect(place.textContent).not.toContain('Is this right?')
+  expect(place.querySelector('[role=checkbox]')).toBeNull()
+  expect(() => button('Comment on a line')).toThrow()
+})
+
+it('reads what is said again after a write, and never the patches', async () => {
+  const talk = (resolved: boolean): Talk => ({
+    id: 't1',
+    at: '2026-12-01T00:00:00Z',
+    kind: 'thread',
+    on: { path: 'a.ts', new_line: 2, head_sha: 'aaa' },
+    resolved,
+    can: [action('resolve')],
+  })
+  let resolved = false
+  calls.callWorker.mockImplementation(async (_worker, _name, { patches }) =>
+    part([file('a.ts', patches ? {} : { patch: null, viewed: resolved })], {
+      threads: [talk(resolved)],
+      more_threads: resolved ? 2 : 0,
+    }),
+  )
+  await show(answerAt('aaa'))
+  expect(calls.callWorker).toHaveBeenCalledTimes(1)
+  calls.runAction.mockImplementation(async () => {
+    resolved = true
+  })
+  await press('Resolve')
+  expect(calls.callWorker.mock.calls.slice(1)).toEqual([
+    ['made-up', 'files', { id: answerAt('aaa').item.id, head_sha: 'aaa' }],
+  ])
+  // The tick came along, and the patch is still there.
+  expect(place.textContent).toContain('1 / 1 viewed')
+  expect(place.textContent).toContain('2 more conversations')
+  await press('Unfold a.ts')
+  expect(button('Open again')).toBeTruthy()
+  expect(button('Comment on a line')).toBeTruthy()
+})
+
+it('keeps a tick that was made while the conversations are read', async () => {
+  const talk: Talk = {
+    id: 't1',
+    at: '2026-12-01T00:00:00Z',
+    kind: 'thread',
+    can: [action('resolve')],
+  }
+  let viewed = false
+  const waiting: (() => void)[] = []
+  calls.callWorker.mockImplementation((_worker, _name, { patches }) => {
+    const answer = part([file('a.ts', { viewed })], { threads: [talk] })
+    if (patches) return Promise.resolve(answer)
+    return new Promise((resolve) => waiting.push(() => resolve(answer)))
+  })
+  calls.runAction.mockImplementation(async ({ action: name }) => {
+    if (name === 'view_file') viewed = true
+  })
+  await show(answerAt('aaa'))
+  await press(/^Conversations not on/)
+  await press('Resolve')
+  await act(async () =>
+    place.querySelector<HTMLElement>('[role=checkbox]')?.click(),
+  )
+  await settle()
+  await act(async () => {
+    for (const answer of waiting) answer()
+  })
+  await settle()
+  expect(place.textContent).toContain('1 / 1 viewed')
 })
 
 it('reads the patches again when it goes into another branch now', async () => {
+  const talk: Talk = {
+    id: 't1',
+    at: '2026-12-01T00:00:00Z',
+    kind: 'thread',
+    can: [action('resolve')],
+  }
   let version = 'v1'
   calls.callWorker.mockImplementation(async () =>
-    part([file(`${version}.ts`)], { version }),
+    part([file(`${version}.ts`)], { version, threads: [talk] }),
   )
-  const queries = new QueryClient()
-  await show(answerAt('aaa'), queries)
+  await show(answerAt('aaa'))
   version = 'v2'
-  await act(() => queries.invalidateQueries({ queryKey: ['items', 'threads'] }))
-  await settle()
+  await press(/^Conversations not on/)
+  await press('Resolve')
   expect(place.querySelector('[data-file="v2.ts"]')).not.toBeNull()
   // The first part, what is said, and the first part again.
   expect(calls.callWorker).toHaveBeenCalledTimes(3)

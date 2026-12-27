@@ -17,8 +17,8 @@ const NO_PATHS: string[] = []
 /** A file with its patch as it was read, and its tick and count as of now. */
 const withNews = (
   file: ChangedFile,
-  { viewed, changed_since, open_threads }: ChangedFile,
-): ChangedFile => ({ ...file, viewed, changed_since, open_threads })
+  { viewed, changed_since, open_threads, can }: ChangedFile,
+): ChangedFile => ({ ...file, viewed, changed_since, open_threads, can })
 
 /**
  * The files read so far, page by page, and with them the large ones somebody
@@ -101,7 +101,13 @@ export function useCodeFiles(
           return own
             ? keep(
                 file.path,
-                [file, own.viewed, own.changed_since, own.open_threads],
+                [
+                  file,
+                  own.viewed,
+                  own.changed_since,
+                  own.open_threads,
+                  own.can,
+                ],
                 () => withNews(file, own),
               )
             : file
@@ -137,6 +143,8 @@ export function useCodeFiles(
     files,
     problem,
     first: pages?.[0],
+    /** The first part of all commits together, also while one is shown. */
+    whole,
     /** What is said on the lines, as of now. */
     said: {
       threads: said?.threads ?? NO_THREADS,
