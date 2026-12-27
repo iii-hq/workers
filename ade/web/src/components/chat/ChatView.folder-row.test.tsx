@@ -16,7 +16,7 @@ import type { PageCommand, PageCommandsApi } from '@/types/injectable-ui'
 
 /**
  * The row above the composer (folder and branch) goes with the first
- * message, and everything in it is still one step away afterwards.
+ * message. The chat keeps its folder then; the branch is in the pane.
  */
 
 const mocks = vi.hoisted(() => ({
@@ -319,6 +319,38 @@ describe('the folder row', () => {
   })
 
   // Prevents: a chat that goes on in another folder without a word.
+  // Prevents: a chat that iii put into another folder, and no way to choose
+  // one, because somebody looked at another chat first.
+  it.each([
+    ['the default folder', '/work/main'],
+    ['no folder', null],
+  ])('still asks after a reload, in %s', async (_, path) => {
+    mocks.activate = async () => ({ status: 'recovered', path })
+    await open(oldChat)
+    const said = row()?.textContent
+    expect(said).toContain('repo is gone.')
+    await act(async () => root.unmount())
+    root = createRoot(host)
+    mocks.activate = async (dir) => ({ status: 'valid', path: dir })
+    await open({ ...oldChat, workingDir: path ?? undefined })
+    expect(row()?.textContent).toContain('repo is gone.')
+    await run('folder')
+    await act(async () => folderNamed('other')?.click())
+    await settle()
+    expect(picked.at(-1)).toBe('/work/other')
+    expect(row()).toBeNull()
+  })
+
+  it('without any folder it asks until one is picked', async () => {
+    mocks.activate = async () => ({ status: 'recovered', path: null })
+    await open(oldChat, {
+      queueMessage: async () => {},
+      stream: async function* () {},
+    })
+    await send('Go on')
+    expect(row()?.textContent).toContain('repo is gone. Choose a folder.')
+  })
+
   it('says so when the folder is found gone by a message', async () => {
     await open(oldChat, {
       queueMessage: async () => {},

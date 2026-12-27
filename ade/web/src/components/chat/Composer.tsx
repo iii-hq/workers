@@ -1515,7 +1515,7 @@ export function Composer({
   }
   const trayRef = useRef<HTMLDivElement>(null)
   const handledFolderRequest = useRef(folderRequest)
-  // The row's picker and the button take the request themselves.
+  // The row's picker takes a request for the folder itself.
   useEffect(() => {
     if (!folderRequest || handledFolderRequest.current === folderRequest) return
     handledFolderRequest.current = folderRequest

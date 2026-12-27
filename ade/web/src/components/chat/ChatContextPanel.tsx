@@ -239,7 +239,7 @@ interface ChatContextPanelProps {
   onAskAgent?: (text: string, send: boolean) => void
   /** What stands beside the folder; absent where the chat has none. */
   folder?: ChatFolderChoice
-  /** What is to open there, until the Project section has taken it (null). */
+  /** The palette asks for the branch, until the Project section has taken it. */
   branchAsked?: boolean
   onBranchAsked?: (asked: boolean) => void
   /** Stop listing a pull request in this chat's panel (`repo#number`). */
@@ -2447,6 +2447,9 @@ const SectionMover = createContext<
   ((id: string, target: ReorderTarget) => void) | null
 >(null)
 
+/** How long the branch's control may take to draw what the caret goes to. */
+const BRANCH_COMES_MS = 2000
+
 /**
  * "Change branch" from the palette: the caret goes to the branch's control. An
  * ask made while the section is folded or out of sight waits.
@@ -2472,11 +2475,24 @@ function BranchAsk({
         frame = requestAnimationFrame(take)
         return
       }
-      onTakenRef.current()
-      focusProjectControl(anchor.current?.closest('section') ?? null)
+      // Its control may still be reading the branches.
+      const found = focusProjectControl(
+        anchor.current?.closest('section') ?? null,
+      )
+      if (found || performance.now() > until) onTakenRef.current()
+      else frame = requestAnimationFrame(take)
     }
+    const until = performance.now() + BRANCH_COMES_MS
     take()
-    return () => cancelAnimationFrame(frame)
+    // Whoever goes on by hand meanwhile keeps the place they went to.
+    const leave = () => onTakenRef.current()
+    document.addEventListener('keydown', leave, true)
+    document.addEventListener('pointerdown', leave, true)
+    return () => {
+      cancelAnimationFrame(frame)
+      document.removeEventListener('keydown', leave, true)
+      document.removeEventListener('pointerdown', leave, true)
+    }
   }, [asked, anchor])
   return null
 }

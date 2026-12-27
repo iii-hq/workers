@@ -938,8 +938,7 @@
 }
 
 /* Two chats side by side: only icons are left, so they close up, and the
-   model gives its chevron for its name. The folder is in the Context pane,
-   one click away. */
+   model gives its chevron for its name. */
 @container (max-width: 30rem) {
   .composer-shell .composer-desktop-toolbar > * {
     gap: 0;
