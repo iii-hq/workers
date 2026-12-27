@@ -658,6 +658,11 @@ async fn a_chat_says_what_only_the_person_can_do_while_it_waits_for_that() {
     let old = json!({ "session_id": "old", "what": "Unlock the phone", "entries": ["observer:x"],
         "since_ms": 1 });
     let mark = |chat: &str| ("harness_needs_person".to_string(), chat.to_string());
+    // Deleted there, a row is `null`.
+    let is_kept = |chat: &str| {
+        let rows = rows.lock().unwrap();
+        rows.get(&mark(chat)).is_some_and(|row| !row.is_null())
+    };
     rows.lock().unwrap().insert(mark("old"), old);
     // And one that is still waited for.
     let observe = |chat: &str, id: &str| {
@@ -702,7 +707,7 @@ async fn a_chat_says_what_only_the_person_can_do_while_it_waits_for_that() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     // Its row, not the list: "old" can still be the one that hasn't been read back.
-    while rows.lock().unwrap().contains_key(&mark("old")) {
+    while is_kept("old") {
         assert!(Instant::now() < deadline, "what is over is still kept");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -738,7 +743,7 @@ async fn a_chat_says_what_only_the_person_can_do_while_it_waits_for_that() {
     // The wait is over.
     client.stop("s", "observer:o1", false).await.unwrap();
     gone("s").await;
-    assert!(!rows.lock().unwrap().contains_key(&mark("s")));
+    assert!(!is_kept("s"));
 
     // The agent takes it back.
     observe("s", "o2");
