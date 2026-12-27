@@ -3,8 +3,8 @@
 //! The agent is a stand-in harness that ends each turn with what the scenario
 //! says; cron, the harness and session-manager are the real ones. The same
 //! sentence, "Nothing to report.", makes a run quiet, does not while a
-//! sub-agent of the chat still works, and does again once that one is done. A
-//! finding is never quiet. A run whose time is up while its agent asks a
+//! sub-agent of the chat still works or when it ended during the run, and does
+//! again in the run after. A finding is never quiet. A run whose time is up while its agent asks a
 //! person says that this is what it waited for.
 
 use serde_json::{Value, json};
@@ -62,7 +62,13 @@ pub(super) fn scenario() -> ScenarioFixture {
     ));
     steps.push(sub_agent_is("at_work", "working"));
     steps.extend(run("nothing_yet", NOTHING));
-    steps.push(sub_agent_is("done", "done"));
+    // It ends first, and what it found hasn't reached the agent yet.
+    steps.extend([
+        Step::run_reaches(SCHEDULE, CODE),
+        sub_agent_is("done", "done"),
+        Step::turn_completes(CODE, NOTHING),
+        Step::run_ends("nothing_known_yet", SCHEDULE),
+    ]);
     steps.extend(run("nothing_after_all", NOTHING));
     steps.extend(run("finding", FOUND));
     steps.extend([
@@ -79,8 +85,8 @@ pub(super) fn scenario() -> ScenarioFixture {
     Scenario::new(
         ID,
         "quiet-schedule",
-        "A saved schedule's run is quiet when its agent found nothing and no sub-agent still \
-         works, and says so when it waited for a person.",
+        "A saved schedule's run is quiet when its agent found nothing and no sub-agent \
+         worked, and says so when it waited for a person.",
         ScenarioDriver::Direct,
         Model::scripted("fixture-model"),
     )
@@ -103,7 +109,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     )
     .other_harness_steps(steps)
     // Cron first looks at a turn after five seconds, so each run takes as long.
-    .scenario_timeout_ms(90_000)
+    .scenario_timeout_ms(100_000)
     .verify(verify)
     .build()
 }
@@ -116,6 +122,7 @@ fn verify(run: &RunEvidence) -> anyhow::Result<()> {
     for (label, quiet) in [
         ("nothing", true),
         ("nothing_yet", false),
+        ("nothing_known_yet", false),
         ("nothing_after_all", true),
         ("finding", false),
     ] {
@@ -141,7 +148,7 @@ fn verify(run: &RunEvidence) -> anyhow::Result<()> {
         .map(|turn: &Value| message_text(&turn["message"]))
         .collect();
     anyhow::ensure!(
-        given.len() == 5
+        given.len() == 6
             && (given.iter()).all(|text| text.starts_with(PROMPT) && text.contains(NOTHING)),
         "{CODE} was given {given:?}"
     );

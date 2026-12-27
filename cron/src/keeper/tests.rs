@@ -1107,9 +1107,9 @@ async fn a_quiet_run_is_said_to_be_one_in_the_history_and_the_event() {
         world.serves(function, Duration::ZERO, Ok(turn.clone()));
     }
     world.serves(
-        "harness::metrics",
+        "session::list",
         Duration::ZERO,
-        Ok(json!({ "complete": true })),
+        Ok(json!({ "sessions": [] })),
     );
     let says = |role: &str, text: &str| json!({ "message": { "role": role, "content": [{ "type": "text", "text": text }] } });
     let chat = json!({ "messages": [
