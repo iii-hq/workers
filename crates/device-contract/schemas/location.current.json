@@ -11,7 +11,6 @@
   "private": false,
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "additionalProperties": false,
     "properties": {
       "max_age_ms": {
         "description": "Take a measurement no older than this, in milliseconds. Left out, the device measures now.",

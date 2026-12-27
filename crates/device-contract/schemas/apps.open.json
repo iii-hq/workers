@@ -1,9 +1,10 @@
 {
   "ability": "apps",
-  "description": "Opens an app or a link on this device, in front of whatever is shown there.",
+  "description": "Opens an app or a web link on this device, in front of whatever is shown there. It opens nothing else and does nothing in it.",
   "error_codes": [
     "DEVICE_LOCKED",
     "APP_NOT_IN_FRONT",
+    "LINK_NOT_ALLOWED",
     "NOT_AVAILABLE"
   ],
   "function_id": "apps::open",
@@ -15,7 +16,7 @@
     "oneOf": [
       {
         "additionalProperties": false,
-        "description": "The app's own id on this system: a package on Android, a bundle id on a Mac. An iPhone or iPad opens no app by its id and answers `NOT_AVAILABLE`: use a `url` the app answers to.",
+        "description": "The app's own id on this system: a package on Android, a bundle id on a Mac. An iPhone or iPad opens no app by its id and answers `NOT_AVAILABLE`: use a web link the app answers to.",
         "properties": {
           "app": {
             "type": "string"
@@ -28,7 +29,7 @@
       },
       {
         "additionalProperties": false,
-        "description": "Opened as if the person had tapped it.",
+        "description": "An `http` or `https` link, opened as if the person had tapped it. Any other is refused with `LINK_NOT_ALLOWED`: a link of an app's own can make it send, buy or delete without another tap.",
         "properties": {
           "url": {
             "type": "string"
