@@ -657,6 +657,29 @@ describe('dictated words', () => {
     expect(editor().getText()).toBe(is[1])
   })
 
+  // Prevents: the same slip at the end of a word: a phrase nobody said lights
+  // up, and one that was said goes dark.
+  it.each([
+    ['last', 0, 't'],
+    ['first', 1, 'b'],
+  ])('are dictated again with their %s letter', async (_, at, letter) => {
+    const slip = async (text: string, heard: string) => {
+      await say(text, heard)
+      const from = at || editor().state.doc.content.size - 2
+      await act(async () =>
+        editor().view.dispatch(editor().state.tr.delete(from, from + 1)),
+      )
+      if (at) await caretTo(at)
+      await type(letter)
+      expect(editor().getText()).toBe(text)
+      return lit()
+    }
+    await render()
+    expect(await slip('babysit', 'maybe sit')).toEqual([])
+    await emptyDraft()
+    expect(await slip('baby sit', 'baby sit')).toEqual(['baby sit'])
+  })
+
   // Prevents: a slip of the finger that is put right makes the word typed.
   it('are typed only while a letter of theirs is another one', async () => {
     await render()
@@ -846,6 +869,24 @@ describe('a draft that comes back', () => {
       expect(lit()).toEqual(['baby sit'])
       await press('Enter')
       expect(onEditQueued.mock.lastCall?.[1].skills).toEqual(['babysit-pr'])
+    })
+
+    // Prevents: a phrase nobody said, or one that was taken back, comes along
+    // because the message was opened before the list of skills was there.
+    it.each([
+      ['babysit this', [], []],
+      ['baby sit this', ['babysit-pr'], ['baby sit']],
+    ])('waits for the list with %s', async (text, skills, is) => {
+      resetSkillPhrasesForTests()
+      let arrive = (_: SkillEntry[]) => {}
+      listed.mockReturnValue(new Promise((resolve) => (arrive = resolve)))
+      await open(text, skills)
+      expect(lit()).toEqual([])
+      await act(async () => arrive(SKILLS))
+      expect(lit()).toEqual(is)
+      await caretTo(text.length + 1)
+      await press('ArrowDown')
+      expect(onReleaseQueued).toHaveBeenCalledWith('q1')
     })
 
     it('still has out what was taken back before', async () => {

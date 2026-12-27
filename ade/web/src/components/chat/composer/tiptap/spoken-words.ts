@@ -91,6 +91,18 @@ export function moveRanges<T extends TextRange>(
     .filter((range) => range.end > range.start)
 }
 
+/** A word whose first or last letter was taken away, once the text has it as it
+ *  was written again. */
+function whole(word: Spoken, text: string): Spoken {
+  const { start, end, written } = word
+  if (end - start >= written.length) return word
+  for (let from = end - written.length; from <= start; from += 1) {
+    if (from >= 0 && text.startsWith(written, from))
+      return { ...word, start: from, end: from + written.length }
+  }
+  return word
+}
+
 /** `spoken` after a change that made the draft `text`. `moved`: words that the
  *  same edit took out or wrote anew, and that are looked for in what it put in. */
 export function followSpoken(
@@ -99,7 +111,7 @@ export function followSpoken(
   text: string,
   moved: readonly Spoken[] = [],
 ): Spoken[] {
-  const kept = moveRanges(spoken, change)
+  const kept = moveRanges(spoken, change).map((word) => whole(word, text))
   if (moved.length === 0) return kept
   const left = [...moved]
   const place = { start: change.start, end: change.newEnd }
