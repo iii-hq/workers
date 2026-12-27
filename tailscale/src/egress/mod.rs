@@ -36,7 +36,7 @@ use tokio::process::Command;
 use tokio::task::JoinHandle;
 
 use self::config::RouteConfig;
-use self::decide::{OnlineSince, choose, parse_status};
+use self::decide::{OnlineSince, Status, choose, parse_status};
 use self::gate::{Gate, Upstream};
 use self::listeners::{Kind, Listeners, Listening};
 use crate::api::EngineCall;
