@@ -774,11 +774,12 @@ impl NeedsYou {
     }
 
     /// A live `on-pending-created`: set the item unless its resolved event
-    /// came first (within [`RESOLVED_MEMORY_MS`]).
+    /// came first (within [`RESOLVED_MEMORY_MS`]). One held after that is another
+    /// call: a model can use an id again.
     pub(crate) fn approval_created(&self, item: Item, now_ms: i64) -> Vec<NeedsYouEvent> {
         let mut index = self.index();
         index.forget_resolved(now_ms);
-        if index.resolved.contains_key(&item.id) {
+        if index.resolved_after(&item) {
             index.trees.remove(&item.id);
             return Vec::new();
         }
@@ -829,7 +830,9 @@ impl NeedsYou {
         let mut events = Vec::new();
         for id in ids {
             if index.touched.get(&id).is_some_and(|at| *at > started)
-                || (index.resolved.contains_key(&id) && pending.contains_key(&id))
+                || pending
+                    .get(&id)
+                    .is_some_and(|item| index.resolved_after(item))
             {
                 continue;
             }
@@ -843,6 +846,12 @@ impl NeedsYou {
 }
 
 impl Index {
+    /// Whether the call of `item` was resolved since it was held.
+    fn resolved_after(&self, item: &Item) -> bool {
+        let resolved_at = self.resolved.get(&item.id);
+        resolved_at.is_some_and(|resolved_at| item.since_ms <= *resolved_at)
+    }
+
     /// Drop the resolved approvals older than [`RESOLVED_MEMORY_MS`]: a
     /// created event or a gate listing after that is the truth again.
     fn forget_resolved(&mut self, now_ms: i64) {

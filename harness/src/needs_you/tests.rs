@@ -396,6 +396,28 @@ fn a_reconcile_leaves_what_live_events_changed_since_it_started() {
     assert_eq!(ids(&index), ["ny_q_1_s.q"]);
 }
 
+// Prevents: a call that waits for a yes nobody sees, because the model gave it the id of
+// one that was resolved a moment ago.
+#[test]
+fn a_new_call_with_the_id_of_a_resolved_one_is_shown() {
+    let id = approval_item_id("s", "call_0");
+    let again = || Item {
+        since_ms: 1_001,
+        ..held("call_0")
+    };
+    let index = NeedsYou::starting_at(0);
+    index.approval_resolved(&id, 1_000);
+    assert_eq!(index.approval_created(again(), 1_002).len(), 1);
+
+    // Its event was lost, and the gate lists it.
+    let index = NeedsYou::starting_at(0);
+    index.approval_resolved(&id, 1_000);
+    let listed = BTreeMap::from([(id.clone(), again())]);
+    let events = index.reconcile_approvals(index.generation(), listed, true, 1_002);
+    assert_eq!(events.len(), 1);
+    assert_eq!(ids(&index), [id]);
+}
+
 // Prevents: a call the gate still holds hidden for good because its
 // resolved event once came first: the memory of a resolved call lasts
 // RESOLVED_MEMORY_MS, in every lookup, not only until the next resolve.
