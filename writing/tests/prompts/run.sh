@@ -99,7 +99,7 @@ for name in with without; do
 done
 
 failed() { # failed NAME: how often each case of that run failed
-  sed -n 's/.*FAILED \([^:]*\): .*/- \1/p' "$work/$name.txt" | sort | uniq -c | sed 's/^ *\([0-9]*\) - \(.*\)/- \2: \1 of 3 failed/'
+  sed -n 's/.*FAILED \([^:]*\): .*/- \1/p' "$work/$1.txt" | sort | uniq -c | sed 's/^ *\([0-9]*\) - \(.*\)/- \2: \1 of 3 failed/'
 }
 {
   echo '## The writing prompts with a real model'
