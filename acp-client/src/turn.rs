@@ -2244,7 +2244,8 @@ impl Turn {
                 match method == elicitation::METHOD {
                     true => self.question(&live.process.rpc, id, params).await,
                     false => {
-                        live.asked.complete(&mut params, &live.cwd);
+                        let home = live.home();
+                        live.asked.complete(&mut params, &home);
                         let (rpc, folder) = (&live.process.rpc, live.folder.as_ref());
                         self.permission(rpc, folder, &mut live.named, id, params)
                             .await
