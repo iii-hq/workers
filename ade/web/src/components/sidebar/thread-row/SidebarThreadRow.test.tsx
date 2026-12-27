@@ -181,12 +181,12 @@ describe('the other variants', () => {
   it('does not name the project under its header', () => {
     draw({ underProject: true, pullRequestBadge: <b>12</b> })
     expect(host.textContent).not.toContain('acme-web')
-    expect(line('title')).toContain('Port the parser')
-    expect(line('title')).toContain('5m')
+    expect(line('top')).toBe('5m')
+    expect(line('middle')).toBe('Port the parser')
     expect(line('bottom')).toBe('12')
   })
 
-  it('has one line, whatever the layout says, with the status in words', () => {
+  it('has one line, whatever the layout says', () => {
     draw({
       variant: 'folder',
       pullRequestBadge: <b>12</b>,
