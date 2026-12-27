@@ -1,3 +1,4 @@
+use iii_processes::start_token;
 use once_cell::sync::Lazy;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -92,6 +93,9 @@ pub struct JobSignals {
     pub asked_to_end: AtomicBool,
     /// It was a person who asked.
     pub by_person: AtomicBool,
+    /// Tells the job's process from a later one with its number
+    /// (`iii_processes::start_token`).
+    start: Option<u64>,
 }
 
 impl JobSignals {
@@ -100,6 +104,14 @@ impl JobSignals {
     pub fn was_asked_to_end(&self, by_person: bool) {
         self.by_person.store(by_person, Ordering::Relaxed);
         self.asked_to_end.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether `pid`, which the job's process got, still stands for the job: it is
+    /// that process, or nobody has the number. Then the group may still have what
+    /// the process left behind, since no other one gets the number before the group
+    /// is empty.
+    fn still_has(&self, pid: u32) -> bool {
+        start_token(pid).is_none_or(|now| self.start == Some(now))
     }
 }
 
@@ -129,14 +141,19 @@ static KILL_SIGNALS: Lazy<std::sync::Mutex<HashMap<String, Arc<JobSignals>>>> =
 /// Register (or replace) a host bg job's kill-signal channel and return it for
 /// the drain task to await, with the requests to end it. The task drops those as
 /// soon as the command has ended. Called once at spawn, before the drain task
-/// starts.
-pub fn register_kill_signal(id: &str) -> (Arc<JobSignals>, mpsc::UnboundedReceiver<EndRequest>) {
+/// starts, with the `start_token` of the job's process: it can't have been reaped
+/// yet, so the number is still its own.
+pub fn register_kill_signal(
+    id: &str,
+    start: Option<u64>,
+) -> (Arc<JobSignals>, mpsc::UnboundedReceiver<EndRequest>) {
     let (end, end_requests) = mpsc::unbounded_channel();
     let signals = Arc::new(JobSignals {
         kill: tokio::sync::Notify::new(),
         end,
         asked_to_end: AtomicBool::new(false),
         by_person: AtomicBool::new(false),
+        start,
     });
     KILL_SIGNALS
         .lock()
@@ -391,13 +408,16 @@ pub async fn running_owned_by(session_ids: &[String]) -> Vec<String> {
 }
 
 /// The running jobs with a process on this host: its pid, which leads a session
-/// and group of its own, the job's id and its owner.
+/// and group of its own, the job's id and its owner. Not one whose output is still
+/// collected when its pid is another process's by now.
 pub async fn running_on_host() -> Vec<(u32, String, Option<String>)> {
     let mut out = Vec::new();
     for (id, handle) in snapshot().await {
         let h = handle.lock().await;
         if h.record.status == JobStatus::Running
             && let Some(pid) = h.host_pid
+            // Not registered yet: it was started just now.
+            && kill_signal_for(&id).is_none_or(|signals| signals.still_has(pid))
         {
             out.push((pid, id, h.owner_session_id.clone()));
         }
@@ -425,15 +445,16 @@ pub struct Unfinished {
     _held: OwnedMutexGuard<JobHandle>,
 }
 
-/// Job `id`, when its process leads or led group `group` and its record isn't
-/// finished. For who signals the group itself, to say so in the record.
+/// Job `id`, when its process leads or led group `group`, the group is still that
+/// one and the job's record isn't finished. For who signals the group itself, to say so in the record.
 pub async fn unfinished(id: &str, group: u32) -> Option<Unfinished> {
     let held = get(id).await?.lock_owned().await;
     if held.record.status != JobStatus::Running || held.host_pid != Some(group) {
         return None;
     }
+    let signals = kill_signal_for(id).filter(|signals| signals.still_has(group))?;
     Some(Unfinished {
-        signals: kill_signal_for(id)?,
+        signals,
         _held: held,
     })
 }

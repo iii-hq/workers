@@ -759,6 +759,57 @@ async fn a_job_that_ended_by_itself_was_stopped_by_nobody() {
     assert_eq!(record.stopped_by, None);
 }
 
+/// A job's command has ended, its output is still collected, and its number is
+/// another program's by now.
+#[tokio::test]
+async fn a_server_that_got_a_jobs_number_is_not_the_jobs() {
+    let bench = Bench::new().await;
+    let (mut hand, report) = by_hand(&bench, true);
+    let server = running(&written(&report).await);
+    let start = iii_processes::start_token(server.pid).unwrap();
+    let job = "job-whose-number-was-given-away";
+    let handle = jobs::JobHandle {
+        record: jobs::JobRecord {
+            id: job.to_string(),
+            argv: vec!["sh".to_string()],
+            started_at_ms: jobs::now_ms(),
+            finished_at_ms: None,
+            status: JobStatus::Running,
+            exit_code: None,
+            stdout: String::new(),
+            stderr: String::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+            stopped_by: None,
+        },
+        finalized: false,
+        child: None,
+        host_pid: Some(server.pid),
+        owner_session_id: Some("a".to_string()),
+    };
+    let reserved = jobs::try_reserve_and_insert(handle, usize::MAX).await;
+    let (signals, requests) = jobs::register_kill_signal(job, Some(start - 1));
+    // As when the command has ended.
+    drop(requests);
+
+    let found = bench.at(server.port).await.unwrap();
+    // One who read the list before still names the job.
+    let credited = jobs::unfinished(job, server.pid).await.is_some();
+    let stopped = bench.click(&found.id, true).await;
+    if runs(server.pid) {
+        end_now(server.pid);
+    }
+    hand.wait().unwrap();
+    jobs::unregister_kill_signal(job);
+    jobs::JOBS.map.lock().await.remove(job);
+    drop(reserved);
+
+    assert_eq!(found.job_id, None);
+    assert!(!credited);
+    assert_eq!(stopped, Ok(StopState::Stopped));
+    assert!(!signals.asked_to_end.load(Ordering::Relaxed));
+}
+
 /// The first answer to a new observer, and a change: both wait for a round in
 /// which they can be sent, and what is shown moves on meanwhile.
 #[tokio::test]
