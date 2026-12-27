@@ -86,8 +86,9 @@ const REUSE_WITHIN: Duration = Duration::from_secs(30);
 const PROBE_AFTER: Duration = Duration::from_secs(20);
 const PROBE_EVERY: Duration = Duration::from_secs(10);
 const PROBES: u32 = 3;
-/// What was sent and stays unconfirmed for this long ends the connection, too
-/// (Linux: without it a request on a dead one waits a quarter of an hour).
+/// A connection to the API ends, too, when what was sent stays unconfirmed for
+/// this long: the probes are only for one that waits. Linux only; without it a
+/// request on a dead connection waits a quarter of an hour there.
 #[cfg(target_os = "linux")]
 const UNCONFIRMED: Duration = Duration::from_secs(60);
 /// An event larger than this is dropped from the parser, which bounds its memory.
@@ -649,16 +650,16 @@ async fn dial(addr: impl ToSocketAddrs) -> std::io::Result<TcpStream> {
     if let Err(error) = socket.set_tcp_keepalive(&probes) {
         tracing::debug!("no keep-alive on a connection: {error}");
     }
-    #[cfg(target_os = "linux")]
-    if let Err(error) = socket.set_tcp_user_timeout(Some(UNCONFIRMED)) {
-        tracing::debug!("no limit for unconfirmed data on a connection: {error}");
-    }
     Ok(tcp)
 }
 
 async fn connect_upstream(upstream: &Upstream) -> anyhow::Result<TlsStream<TcpStream>> {
     let connected = async {
         let tcp = dial(upstream.addr.as_str()).await?;
+        #[cfg(target_os = "linux")]
+        if let Err(error) = SockRef::from(&tcp).set_tcp_user_timeout(Some(UNCONFIRMED)) {
+            tracing::debug!("no limit for unconfirmed data on a connection: {error}");
+        }
         TlsConnector::from(upstream.tls.clone())
             .connect(upstream.name.clone(), tcp)
             .await
@@ -1851,9 +1852,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_connection_that_went_silent_is_noticed() {
-        let listener = TcpListener::bind((LOCAL, 0)).await.unwrap();
-        let tcp = dial(listener.local_addr().unwrap()).await.unwrap();
-        let socket = SockRef::from(&tcp);
+        let dir = tempfile::tempdir().unwrap();
+        let upstream = test_upstream(dir.path()).await;
+        let tls = connect_upstream(&upstream).await.unwrap();
+        let socket = SockRef::from(tls.get_ref().0);
         assert!(socket.keepalive().unwrap());
         assert_eq!(socket.tcp_keepalive_time().unwrap(), PROBE_AFTER);
         #[cfg(target_os = "linux")]
