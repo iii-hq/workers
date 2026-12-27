@@ -16,6 +16,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+use super::create::CreateResponse;
 use crate::fs::error::FsError;
 
 pub const GET_FN_ID: &str = "shell::worktree::setup::get";
@@ -95,6 +96,9 @@ pub struct Snapshot {
     /// Why it failed, in the words of the call's own error.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// What the call answered, for a page that was reloaded meanwhile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<CreateResponse>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -203,6 +207,7 @@ impl Setups {
                     step(CHECKOUT, "Check out files"),
                 ],
                 error: None,
+                answer: None,
             },
             cancel,
             ended: watch::channel(false).0,
@@ -389,17 +394,18 @@ impl Setup {
         }
     }
 
-    /// The call's end, with the words of its error.
-    pub fn end(self, outcome: Result<(), &str>) {
+    /// The call's end, with its answer or the words of its error.
+    pub fn end(self, outcome: Result<&CreateResponse, &str>) {
         let now = now_ms();
         let phase = match outcome {
-            Ok(()) => Phase::Done,
+            Ok(_) => Phase::Done,
             Err(_) if self.is_cancelled() => Phase::Cancelled,
             Err(_) => Phase::Failed,
         };
         self.change(|snapshot| {
             snapshot.phase = phase;
             snapshot.ended_at_ms = Some(now);
+            snapshot.answer = outcome.ok().cloned();
             if phase == Phase::Failed {
                 snapshot.error = outcome.err().map(str::to_string);
             }
@@ -464,7 +470,8 @@ pub fn register(iii: &IIIClient) -> Arc<Setups> {
         .description(
             "Console-only: how far the worktree is that shell::worktree::create makes for the \
              `setup` id given there. Returns { setup }: { id, revision, phase, started_at_ms, \
-             ended_at_ms?, branch?, base?, path?, steps, error? }, or null for an unknown one. \
+             ended_at_ms?, branch?, base?, path?, steps, error?, answer? }, or null for an unknown \
+             one; `answer` is what the call itself answered. \
              Each step has { id, label, status, started_at_ms?, ended_at_ms?, percent?, detail? }.",
         )
         .metadata(internal()),

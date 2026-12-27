@@ -48,7 +48,7 @@ fn yes() -> bool {
     true
 }
 
-#[derive(Debug, Serialize, JsonSchema, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 pub struct CreateResponse {
     /// The worktree's folder.
     pub path: String,
@@ -175,7 +175,7 @@ pub async fn create(
         if made.is_err() && setup.is_cancelled() {
             made = Err(cancelled());
         }
-        setup.end(made.as_ref().map(|_| ()).map_err(|e| e.message.as_str()));
+        setup.end(made.as_ref().map_err(|e| e.message.as_str()));
     }
     made
 }

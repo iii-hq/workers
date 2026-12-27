@@ -53,6 +53,18 @@ async fn make(
     create(req, Arc::new(cfg), Some(setup)).await
 }
 
+fn answer() -> CreateResponse {
+    CreateResponse {
+        path: "/w/repo.a".into(),
+        folder: "/w/repo.a".into(),
+        branch: "a".into(),
+        created: true,
+        base: None,
+        commit: None,
+        note: None,
+    }
+}
+
 fn step(snapshot: &Snapshot, id: &str) -> Step {
     let found = snapshot.steps.iter().find(|step| step.id == id);
     found.unwrap().clone()
@@ -97,6 +109,7 @@ async fn each_step_is_told_and_what_it_made() {
         assert!(step.started_at_ms <= step.ended_at_ms, "{step:?}");
         assert!(step.ended_at_ms <= told.ended_at_ms, "{step:?}");
     }
+    assert_eq!(told.answer, Some(made));
     assert!(all.get("another").is_none());
 }
 
@@ -126,6 +139,7 @@ async fn a_failure_says_why_and_which_step_it_was() {
     let told = all.get("chat").unwrap();
     assert_eq!(told.phase, Phase::Failed);
     assert_eq!(told.error.as_deref(), Some(error.message.as_str()));
+    assert_eq!(told.answer, None);
     assert_eq!(step(&told, CHECKOUT).status, Status::Pending);
 }
 
@@ -203,11 +217,11 @@ async fn only_the_last_ones_are_kept_and_none_that_runs_goes() {
     let all = Setups::new(None);
     let running = all.begin("running").unwrap();
     for n in 0..KEPT + 5 {
-        all.begin(&format!("{n}")).unwrap().end(Ok(()));
+        all.begin(&format!("{n}")).unwrap().end(Ok(&answer()));
     }
     assert!(all.get("4").is_none() && all.get("5").is_some());
     assert_eq!(all.get("running").unwrap().phase, Phase::Running);
-    running.end(Ok(()));
+    running.end(Ok(&answer()));
     assert_eq!(all.lock().len(), KEPT);
 }
 
@@ -223,7 +237,7 @@ async fn the_end_of_one_try_is_not_the_end_of_the_next() {
     let told = all.get("chat").unwrap();
     assert_eq!((told.phase, told.error.as_deref()), (Phase::Running, None));
     assert_eq!(step(&told, FETCH).status, Status::Pending);
-    second.end(Ok(()));
+    second.end(Ok(&answer()));
     assert_eq!(all.get("chat").unwrap().phase, Phase::Done);
 }
 

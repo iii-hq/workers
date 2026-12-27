@@ -383,9 +383,9 @@ It answers `{ path, folder, branch, created, base?, commit?, note? }`. `folder` 
 
 **Following it.** A fetch and a checkout can take minutes. With a `setup` id, a page shows how far the call is and can stop it. `shell::worktree::setup::get { id }` answers `{ setup }`, also after a reload; `shell::worktree::setup::on-changed` is called with the same object while it moves on, at most every ~100 ms (filter on `input.id`):
 
-`{ id, revision, phase, started_at_ms, ended_at_ms?, branch?, base?, path?, steps, error? }`
+`{ id, revision, phase, started_at_ms, ended_at_ms?, branch?, base?, path?, steps, error?, answer? }`
 
-`phase` is `running`, `done`, `failed` or `cancelled`, and `revision` goes up with every change. Each step is `{ id, label, status, started_at_ms?, ended_at_ms?, percent?, detail? }`: `fetch` and `checkout` today. Show whatever steps there are by their `label`. `status` is `pending`, `running`, `done`, `skipped`, `warning` (done, but not as asked for, such as an unreachable remote) or `failed`. `percent` is git's own, of the files it writes, and gone while a hook runs after them.
+`phase` is `running`, `done`, `failed` or `cancelled`, and `revision` goes up with every change. A `done` one has what the call answered as `answer`, for a page that was reloaded in between. Each step is `{ id, label, status, started_at_ms?, ended_at_ms?, percent?, detail? }`: `fetch` and `checkout` today. Show whatever steps there are by their `label`. `status` is `pending`, `running`, `done`, `skipped`, `warning` (done, but not as asked for, such as an unreachable remote) or `failed`. `percent` is git's own, of the files it writes, and gone while a hook runs after them.
 
 `shell::worktree::setup::cancel { id }` stops it and answers `{ cancelled, setup }` once the folder and the branch the call made are gone (a base branch it has fetched stays fetched); the call itself fails with `S225`. A branch that existed before stays. One that had ended already stays as it is, with `cancelled: false`. An id that is still running is refused for a second worktree. Setups are kept in memory, the last 50 after their end.
 
