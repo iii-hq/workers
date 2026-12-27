@@ -8,12 +8,14 @@
 //! - [`turns`] hears from every turn that starts or ends.
 //! - [`run`](mod@run) starts what is due, as `harness::retry` does.
 //! - [`control`] is what a person does about a wait.
+//! - [`check`](mod@check) says whether a chat could run now.
 //!
 //! Where two could write one record (a press while the chat carries on), each
 //! write is a compare-and-set, so one of them wins and the record says which.
 //! As with [`crate::locks`], that is for one harness process.
 
 mod account;
+mod check;
 mod control;
 mod decide;
 mod run;
@@ -28,6 +30,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use account::{GONE, TryAccount, may_start_on, try_account};
+pub use check::{CheckRequest, CheckResponse, NotReady, check};
 pub use control::{
     CarryOnRequest, DontWaitRequest, LimitsListRequest, LimitsListResponse, WaitingForLimit,
     carry_on, dont_wait, list,
@@ -42,6 +45,11 @@ pub const LIST_ID: &str = "harness::usage-limits::list";
 pub const LIST_DESC: &str = "Internal control-plane: the chats that stand at their provider's usage limit, \
      { waits: [...] }, or only the one named (`session_id`). Each says until when it waits, or why it \
      does not carry on by itself. A chat leaves the list when an answer gets through.";
+pub const CHECK_ID: &str = "harness::usage-limits::check";
+pub const CHECK_DESC: &str = "Internal control-plane: whether a message sent now would meet a usage limit the \
+     harness knows of. For a chat, `session_id`; for a new one, `provider` and `model`, with `harness` \
+     and `account` where it has them. `{ ready: true }`, also when nothing is known, or `{ ready: false, \
+     reason, until_ms?, provider_named }`: ask again then. Starts and changes nothing.";
 pub const CARRY_ON_ID: &str = "harness::usage-limits::carry-on";
 pub const CARRY_ON_DESC: &str = "Internal control-plane: a chat that stands at a usage limit carries on by itself \
      when the limit is back (`resets_at_ms`), whatever the setting says. `turn_id` is the failed turn \

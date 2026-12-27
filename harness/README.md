@@ -2168,13 +2168,22 @@ carries on with every client closed, and all of them say the same.
 | Function | Request | Response |
 |---|---|---|
 | `harness::usage-limits::list` | `{ session_id? }` | `{ waits: [wait] }` |
+| `harness::usage-limits::check` | `{ session_id }`, or `{ provider, model, harness?, account? }` | `{ ready, reason?, until_ms?, provider_named?, provider?, account? }` |
 | `harness::usage-limits::carry-on` | `{ session_id, turn_id }` | the wait, `waiting` by `person` |
 | `harness::usage-limits::dont-wait` | `{ session_id }` | the wait, `off`, or `null` |
 
-All three are internal, and agents are denied them. A wait is `{ session_id,
+All four are internal, and agents are denied them. A wait is `{ session_id,
 turn_id, harness?, provider?, model?, account?, window?, since_ms,
 resets_at_ms?, state, by, due_at_ms?, step?, trying?, last_tried_at_ms?,
 can_carry_on }`; `harness::usage-limits::on-changed` carries it on every change.
+
+`check` says whether a message sent now would meet a limit the harness knows
+of, so that a schedule doesn't run into it. A chat goes by its own wait. A new
+chat (`provider` and `model`) goes by the other chats that hit the limit with
+the same model, harness and account, as long as the time the provider named is
+ahead. `ready: true` also stands for "nothing known" and is no promise. With
+`ready: false`, ask again at `until_ms`; without one, nobody knows the time.
+`reason` is `limit` so far: treat one you don't know as not ready.
 
 - **`waiting`**: the chat carries on at `due_at_ms`, once, as `harness::retry`
   runs a failed turn again: no second message, and what was written stays. `by`

@@ -4,6 +4,9 @@
 
 ### Added
 
+- **Whoever starts chats by the clock can ask first.** `harness::usage-limits::check`
+  (internal) says whether a chat, or a new one with a given model, would run into a
+  usage limit the harness knows of, and when to ask again.
 - **A chat at its usage limit carries on by itself.** With the new Chat setting
   `limits.carry_on` (`harness::chat-settings`, off by default), a chat whose
   answer hit its provider's usage limit waits until the limit is back and then
