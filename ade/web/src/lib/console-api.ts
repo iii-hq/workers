@@ -15,7 +15,6 @@ import sharedUiClasses from '@iii-dev/console-ui/ui-classes'
 import { lazy } from 'react'
 import { DirectoryPicker } from '@/components/chat/DirectoryPicker'
 import { ModelPicker } from '@/components/chat/ModelPicker'
-import { ProjectDot as ProjectFolder } from '@/components/projects/ProjectDot'
 import { SecretKeyField } from '@/components/secrets/SecretKeyField'
 import {
   Avatar as ShadcnAvatar,
@@ -163,7 +162,6 @@ import { Input } from '@/components/ui/Input'
 import { Kbd } from '@/components/ui/Kbd'
 import { KeyCombo } from '@/components/ui/KeyCombo'
 import { List, ListGroup, ListGroupLabel, ListItem } from '@/components/ui/List'
-import { LiveBadge } from '@/components/ui/LiveBadge'
 import { LiveRegion } from '@/components/ui/LiveRegion'
 import { MarkdownPreview } from '@/components/ui/MarkdownPreview'
 import { SegmentedControl } from '@/components/ui/ModeToggle'
@@ -186,6 +184,8 @@ import {
 } from '@/components/ui/Settings'
 import { SettingsDeck } from '@/components/ui/SettingsDeck'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { LiveBadge } from '@/components/ui/LiveBadge'
+import { ProjectDot as ProjectFolder } from '@/components/projects/ProjectDot'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import {
@@ -223,10 +223,8 @@ import { WorkerConfigurationDialog } from '@/pages/Workers/components/WorkerConf
 import { WorkerConfigurationPanel } from '@/pages/Workers/components/WorkerConfigurationPanel'
 import type { ConsoleApi, ExtensionIii } from '@/types/injectable-ui'
 
-/* The shared terminal carries the Ghostty engine, so it loads lazily: a
-   static import would pull the engine into the console's first-visit bundle.
-   Worker pages reach it through `components.SharedTerminal`, which is undefined
-   on an older console — they fall back to their own terminal there. */
+/* It carries the terminal engine, so it comes with the first terminal that is
+   shown; a static import would put the engine into every first visit. */
 const SharedTerminal = lazy(() =>
   import('@/components/ui/terminal').then((module) => ({
     default: module.SharedTerminal,

@@ -20,17 +20,20 @@ Ghostty project publishes a built artifact, compare against these.
 
 ## The adapter
 
-Ported from T3's `@t3tools/terminal-ghostty` (`packages/terminal-ghostty/src`):
-`core.ts`, `surface.ts`, `renderer.ts`, `runtime.ts`, `links.ts`, `keyCodes.ts`,
-`host.ts`. iii adaptations: the `?url` WASM imports become iii module assets
-(loaded by `host.importModule` only when a terminal is first shown, never in
-`page.js`), and T3's `@t3tools/shared` helpers (keybindings, keyboard layout,
-link detection) are vendored or mapped to iii's own. `surface.ts` takes the asset
-loader as an option and no longer reads the clipboard on the paste shortcut;
-`links.ts` uses `.sort` for ES2023's `.toSorted`. `surface.ts` also gains an
-optional `onScroll` option, fired from its own `scrollViewport`/`scrollToBottom`,
-so a host shows a "jump to bottom" affordance without polling — not in T3's
-adapter.
+`src/` is T3 Code's `packages/terminal-ghostty/src` at commit
+`65724f4a03df1a436826866855f44e2f082834e8` (https://github.com/pingdotgg/t3code),
+with the tests from `apps/web/src/terminal/ghostty` and
+`apps/web/src/terminal-links.test.ts`. To bring in later changes, merge them file
+by file with that commit as the base (`git merge-file`), and write the new commit
+here. What differs:
+
+- `runtime.ts` and `surface.ts` take the function that loads the WebAssembly as an
+  option (`loadAsset`); T3 imports it by URL. The font comes from `../vendor`.
+- `src/shared/` holds what the adapter needs from T3's `@t3tools/shared`.
+- `surface.ts` doesn't read the clipboard on the paste shortcut.
+- `surface.ts` has an `onScroll` option, called when the viewport moves by its own
+  scrolling, so that a page can show "jump to latest" without polling.
+- ES2023's `toReversed` and ES2024's `Promise.withResolvers` are written out.
 
 ## The font
 

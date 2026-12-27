@@ -1,38 +1,34 @@
 # Shared terminal
 
-One terminal for every place iii shows one — the IDE, tmux, the agent terminals
-and the sign-in window — on the Ghostty VT engine (libghostty), as decided on
-25 December 2026. It replaces the four separate xterm set-ups.
+One terminal for the places iii shows one, on the Ghostty VT engine
+(libghostty). The IDE uses it; tmux, the agent terminals and the sign-in window
+follow, one at a time.
 
-It runs in the console (`ade/web/src/components/ui`) and reaches worker pages as a
-shared component through `ade/web/src/lib/console-api.ts`, registered by name in
-`packages/console-ui` (`component-names.mjs`, `index.d.ts`). So the engine and its
-WASM are loaded once, by the console, never bundled into each worker page.
+- `SharedTerminal.tsx` is the component: it starts the engine, keeps output that
+  arrives before it, follows the app's theme, and falls back to xterm.
+- `backend.ts` is what the component drives; the engine's surface and
+  `xterm-fallback.ts` both implement it.
+- `src/` is T3 Code's adapter, kept close to the original so that its fixes can
+  be merged in. [PROVENANCE.md](PROVENANCE.md) says from which commit and what
+  differs. `vendor/` holds the engine and the symbols font, [NOTICE](NOTICE)
+  their licences; `ade/web/notice.ts` puts both into `/NOTICE.txt`.
 
-**Status:** the engine, T3's adapter (`src/`, kept diffable) and the
-`SharedTerminal` component are here ([PROVENANCE.md](PROVENANCE.md),
-[NOTICE](NOTICE)). No page uses it yet. The xterm fallback and the IDE adoption
-follow. The `packages/console-ui` name and type ride the next shared console-ui
-push.
+Worker pages get it as `components.SharedTerminal` from `@iii-dev/console-ui`. It
+is undefined on a console from before it, so a page keeps its own terminal for
+that case (`ide/ui/src/page/terminal-view.ts`).
+
+## When it loads
+
+`ade/web/src/lib/console-api.ts` registers it with `lazy()`: the code comes with
+the first terminal that is shown, the WebAssembly with its mount. Never import it
+statically from a module that is always loaded.
 
 ## What a program in the terminal cannot do
 
-Stricter than T3, and to be kept when `src/` is synced again:
+Stricter than T3, and to be kept when `src/` is brought up to date:
 
 - **Links** open only on the user's click and only as http or https
   (`openableLink` in `SharedTerminal.tsx`). T3 also opens files.
 - **The clipboard** is never read. T3's `surface.ts` calls
   `navigator.clipboard.readText` on the paste shortcut; that block is taken out.
   Paste is the browser's own paste event. OSC 52 neither reads nor writes.
-
-## How the WASM loads
-
-Only when a terminal is first **shown**, through `host.importModule` as a module
-asset — never in `page.js`, never when iii or a worker page starts (agreed with
-the opening-budget owner). A hidden terminal must not load it. Each worker that
-ships the terminal carries a build-time guard: an assert over esbuild's
-`metafile` that `page.js`'s inputs contain none of the terminal package's files
-(an inlined WASM has no filename, so the check is on the build list, not names).
-
-A browser whose WASM cannot start falls back to today's xterm, with one line
-saying so.

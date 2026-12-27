@@ -1,0 +1,112 @@
+import {
+  components,
+  type SharedTerminalHandle,
+  type SharedTerminalProps,
+} from '@iii-dev/console-ui'
+import { type ComponentType, createElement, Suspense } from 'react'
+import { createRoot } from 'react-dom/client'
+
+/**
+ * What a session drives, whichever engine draws it: the console's shared
+ * terminal where the console has one, the pane's own xterm otherwise.
+ */
+export interface TerminalView {
+  /** Output for the screen. The viewport follows it only from the bottom. */
+  write(data: Uint8Array): void
+  /** Clears screen and scrollback, for a replay that starts over. */
+  reset(): void
+  focus(): void
+  scrollToBottom(): void
+  setFontSize(size: number): void
+}
+
+type SharedTerminalComponent = ComponentType<SharedTerminalProps>
+
+/**
+ * The console's shared terminal, or null on a console from before it. Read from
+ * the `components` record: a named import would fail to load on that console.
+ */
+export function sharedTerminalComponent(): SharedTerminalComponent | null {
+  const { SharedTerminal } = components as {
+    SharedTerminal?: SharedTerminalComponent
+  }
+  return SharedTerminal ?? null
+}
+
+interface SharedViewOptions {
+  Shared: SharedTerminalComponent
+  container: HTMLDivElement
+  fontSize: number
+  onInput: (data: Uint8Array) => void
+  onResize: (cols: number, rows: number) => void
+  onAtBottom: (atBottom: boolean) => void
+  /** The terminal takes output from now on; it keeps it until it can draw. */
+  onReady: (view: TerminalView) => void
+  /** It could not be drawn at all, neither on its engine nor on its fallback. */
+  onFailed: (error: unknown) => void
+}
+
+/**
+ * Mounts the shared terminal in a React root of its own inside `container`, so
+ * a session starts and ends it the way it does an xterm.
+ */
+export function createSharedView(options: SharedViewOptions): {
+  dispose: () => void
+} {
+  const element = document.createElement('div')
+  element.className = 'shui-xterm-host'
+  options.container.appendChild(element)
+  const root = createRoot(element, {
+    onUncaughtError: (error) => {
+      if (!disposed) options.onFailed(error)
+    },
+  })
+  let handle: SharedTerminalHandle | null = null
+  let disposed = false
+
+  const attach = (next: SharedTerminalHandle | null) => {
+    if (!next || handle || disposed) return
+    handle = next
+    next.onData(options.onInput)
+    next.onScroll(() => options.onAtBottom(next.isAtBottom()))
+    options.onReady({
+      write: (data) => {
+        const following = next.isAtBottom()
+        next.write(data)
+        if (following) next.scrollToBottom()
+      },
+      reset: () => next.reset(),
+      focus: () => next.focus(),
+      scrollToBottom: () => next.scrollToBottom(),
+      setFontSize: render,
+    })
+  }
+
+  function render(fontSize: number) {
+    if (disposed) return
+    root.render(
+      createElement(
+        Suspense,
+        { fallback: null },
+        createElement(options.Shared, {
+          ref: attach,
+          fontSize,
+          onResize: options.onResize,
+        }),
+      ),
+    )
+  }
+  render(options.fontSize)
+
+  return {
+    dispose: () => {
+      if (disposed) return
+      disposed = true
+      handle?.dispose()
+      element.remove()
+      // The pane ends it from an effect, while React is still committing, and
+      // React refuses to unmount another root right then.
+      queueMicrotask(() => root.unmount())
+    },
+  }
+}

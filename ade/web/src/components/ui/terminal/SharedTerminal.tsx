@@ -128,6 +128,8 @@ const SCROLLBAR = {
  * engine with it. The WebAssembly itself is fetched on the first mount, and the
  * xterm fallback is a separate chunk fetched only if the engine fails.
  *
+ * Where neither starts it throws while rendering, for an error boundary.
+ *
  * The clipboard is never read, in either backend (T3's engine reads it on the
  * paste shortcut, and the xterm fallback loads no clipboard addon) nor for a
  * program that asks with OSC 52. Copying a selection and the browser's own
@@ -142,6 +144,7 @@ export function SharedTerminal({
 }: SharedTerminalProps) {
   const mountRef = useRef<HTMLDivElement>(null)
   const [backend, setBackend] = useState<TerminalBackend | null>(null)
+  const [failure, setFailure] = useState<{ error: unknown } | null>(null)
   const backendRef = useRef<TerminalBackend | null>(null)
   const teardownRef = useRef<(() => void) | null>(null)
   const disposedRef = useRef(false)
@@ -251,10 +254,12 @@ export function SharedTerminal({
       setBackend(next)
     }
 
-    const giveUp = () => {
+    const giveUp = (error: unknown) => {
+      if (ended) return
       teardown()
       disposedRef.current = true
       pendingRef.current.output = []
+      setFailure({ error })
     }
 
     const openLink = (text: string) => {
@@ -314,8 +319,8 @@ export function SharedTerminal({
               canOpenLink: (text) => openableLink(text) !== null,
               openLink,
             })
-          } catch {
-            giveUp()
+          } catch (fallbackError) {
+            giveUp(fallbackError)
             return
           }
           adopt(fallback)
@@ -346,6 +351,9 @@ export function SharedTerminal({
     const family = getComputedStyle(mountRef.current).fontFamily
     backend?.setFont({ family, size: fontSize })
   }, [backend, fontSize])
+
+  // Neither engine started: the caller's error boundary takes over.
+  if (failure) throw failure.error
 
   return (
     <div

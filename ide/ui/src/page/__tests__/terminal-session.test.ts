@@ -11,7 +11,6 @@ vi.mock('react', () => ({
 
 vi.mock('@iii-dev/console-ui', () => ({ components: {} }))
 
-import { loadRecoverableTerminalLeases, removeRecoverableTerminalLease } from '../terminal-leases'
 import {
   closeTerminalConnection,
   connectTerminalSession,
@@ -29,6 +28,10 @@ import {
   terminalPaneMeasurable,
   useTerminalSession,
 } from '../terminal-session'
+import {
+  loadRecoverableTerminalLeases,
+  removeRecoverableTerminalLease,
+} from '../terminal-leases'
 
 describe('terminal session state', () => {
   it('exports the per-pane session controller hook', () => {
@@ -36,7 +39,9 @@ describe('terminal session state', () => {
   })
 
   it('uses a reload-stable lease key for the legacy terminal', () => {
-    expect(legacyTerminalStorageKey('/repo')).toBe('iii::shell-ui::terminal-leases::legacy::/repo')
+    expect(legacyTerminalStorageKey('/repo')).toBe(
+      'iii::shell-ui::terminal-leases::legacy::/repo',
+    )
   })
 
   it('clamps xterm dimensions to the backend PTY boundary', () => {
@@ -48,7 +53,8 @@ describe('terminal session state', () => {
   })
 
   it('sizes a terminal only from a pane that is on screen', () => {
-    const pane = (width: number, height: number) => ({ getBoundingClientRect: () => ({ width, height }) }) as Element
+    const pane = (width: number, height: number) =>
+      ({ getBoundingClientRect: () => ({ width, height }) }) as Element
     // A pane in a hidden panel or tab: a font size change or a heartbeat
     // must leave its PTY alone.
     expect(terminalPaneMeasurable(pane(0, 0))).toBe(false)
@@ -64,7 +70,9 @@ describe('terminal session state', () => {
 
   it('fences a pending connection after the pane remounts', () => {
     const requestIds = ['request-1', 'request-2']
-    const coordinator = createTerminalConnectionCoordinator(() => requestIds.shift() ?? 'request-3')
+    const coordinator = createTerminalConnectionCoordinator(
+      () => requestIds.shift() ?? 'request-3',
+    )
     const oldMount = coordinator.begin()
     const newMount = coordinator.begin()
 
@@ -76,11 +84,14 @@ describe('terminal session state', () => {
   })
 
   it('transitions from connecting to ready', () => {
-    const state = reduceTerminalSessionState(createTerminalSessionState('/repo'), {
-      type: 'connected',
-      sessionId: 'session-1',
-      cwd: '/repo',
-    })
+    const state = reduceTerminalSessionState(
+      createTerminalSessionState('/repo'),
+      {
+        type: 'connected',
+        sessionId: 'session-1',
+        cwd: '/repo',
+      },
+    )
 
     expect(state).toEqual({
       status: 'ready',
@@ -92,10 +103,13 @@ describe('terminal session state', () => {
   })
 
   it('transitions from connecting to disconnected', () => {
-    const state = reduceTerminalSessionState(createTerminalSessionState('/repo'), {
-      type: 'disconnected',
-      error: 'terminal session does not exist',
-    })
+    const state = reduceTerminalSessionState(
+      createTerminalSessionState('/repo'),
+      {
+        type: 'disconnected',
+        error: 'terminal session does not exist',
+      },
+    )
 
     expect(state.status).toBe('disconnected')
     expect(state.error).toBe('terminal session does not exist')
@@ -103,11 +117,14 @@ describe('terminal session state', () => {
   })
 
   it('transitions from ready to exited', () => {
-    const ready = reduceTerminalSessionState(createTerminalSessionState('/repo'), {
-      type: 'connected',
-      sessionId: 'session-1',
-      cwd: '/repo',
-    })
+    const ready = reduceTerminalSessionState(
+      createTerminalSessionState('/repo'),
+      {
+        type: 'connected',
+        sessionId: 'session-1',
+        cwd: '/repo',
+      },
+    )
     const exited = reduceTerminalSessionState(ready, {
       type: 'exited',
       error: null,
@@ -118,11 +135,16 @@ describe('terminal session state', () => {
   })
 
   it('records a replay truncation notice', () => {
-    const state = reduceTerminalSessionState(createTerminalSessionState('/repo'), {
-      type: 'replay-truncated',
-    })
+    const state = reduceTerminalSessionState(
+      createTerminalSessionState('/repo'),
+      {
+        type: 'replay-truncated',
+      },
+    )
 
-    expect(state.notice).toBe('\r\n[terminal output truncated; showing retained output]\r\n')
+    expect(state.notice).toBe(
+      '\r\n[terminal output truncated; showing retained output]\r\n',
+    )
   })
 
   it('replaces the pane lease after restart', () => {
@@ -210,7 +232,10 @@ describe('reclaimTerminalLease', () => {
       },
     })
 
-    expect(calls.map((call) => call.id)).toEqual(['shell::pty::attach', 'shell::pty::close'])
+    expect(calls.map((call) => call.id)).toEqual([
+      'shell::pty::attach',
+      'shell::pty::close',
+    ])
     // Only the access key is wanted: nothing is replayed to be thrown away.
     expect(calls[0]?.payload.after_sequence).toBe(Number.MAX_SAFE_INTEGER)
     expect(calls[1]?.payload.access_key).toBe('rotated-access')
@@ -645,15 +670,21 @@ describe('detachTerminalSessionForUnmount', () => {
     }
     const storageKey = 'unavailable-storage'
 
-    await detachTerminalSessionForUnmount(host, router, storageKey, 'pane-1', {
-      sessionId: 'session-1',
-      accessKey: 'access-1',
-      reconnectToken: 'reconnect-1',
-      lastSequence: 7,
-      unsubscribe: () => {
-        unsubscribed = true
+    await detachTerminalSessionForUnmount(
+      host,
+      router,
+      storageKey,
+      'pane-1',
+      {
+        sessionId: 'session-1',
+        accessKey: 'access-1',
+        reconnectToken: 'reconnect-1',
+        lastSequence: 7,
+        unsubscribe: () => {
+          unsubscribed = true
+        },
       },
-    })
+    )
 
     expect(unsubscribed).toBe(true)
     expect(calls).toEqual([

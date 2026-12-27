@@ -102,10 +102,14 @@ export function createXtermFallback(
       terminal.resize(grid.cols, grid.rows)
       return
     }
+    // In a hidden panel the addon reads the CSS size "100%" as 100px, and the
+    // program would redraw at a few columns.
+    const { width, height } = host.getBoundingClientRect()
+    if (width < 40 || height < 24) return
     try {
       fit.fit()
     } catch {
-      // A hidden or unmeasured host: the next resize observes the real size.
+      // Not measured yet: the next resize observes the real size.
     }
   }
   const observer = new ResizeObserver(apply)

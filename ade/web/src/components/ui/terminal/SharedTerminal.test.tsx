@@ -239,6 +239,21 @@ describe('SharedTerminal', () => {
     expect(fallback.backend.write).toHaveBeenLastCalledWith('after')
   })
 
+  it('throws for the error boundary when xterm does not start either', async () => {
+    const uncaught = vi.fn()
+    act(() => root.unmount())
+    root = createRoot(container, { onUncaughtError: uncaught })
+    mount()
+    const error = new Error('no canvas')
+    fallback.create.mockImplementation(() => {
+      throw error
+    })
+    await surfaces[0].fail(new Error('no WebAssembly'))
+    await settle()
+    expect(uncaught.mock.calls[0]?.[0]).toBe(error)
+    expect(container.childElementCount).toBe(0)
+  })
+
   it('routes scroll and reset to the backend, and holds them until it is there', async () => {
     const terminal = mount()
     // Before a backend: at the bottom by default, reset drops kept output.

@@ -24,14 +24,21 @@ vi.mock('@iii-dev/console-ui', () => ({
 const roots = vi.hoisted(() => ({
   rendered: [] as unknown[],
   unmounts: 0,
+  fail: null as ((error: unknown) => void) | null,
 }))
 vi.mock('react-dom/client', () => ({
-  createRoot: () => ({
-    render: (element: unknown) => roots.rendered.push(element),
-    unmount: () => {
-      roots.unmounts += 1
-    },
-  }),
+  createRoot: (
+    _element: unknown,
+    options: { onUncaughtError: (error: unknown) => void },
+  ) => {
+    roots.fail = options.onUncaughtError
+    return {
+      render: (element: unknown) => roots.rendered.push(element),
+      unmount: () => {
+        roots.unmounts += 1
+      },
+    }
+  },
 }))
 
 interface SharedHandle {
@@ -82,6 +89,7 @@ beforeEach(async () => {
   shared.props = null
   roots.rendered = []
   roots.unmounts = 0
+  roots.fail = null
   vi.doMock('react', async (original) => {
     const { hooks } = await import('./bare-hooks')
     return {
@@ -193,5 +201,30 @@ describe('a console that publishes the shared terminal', () => {
     handle.isAtBottom.mockReturnValue(false)
     onScroll()
     expect(pane.result.atBottom).toBe(false)
+  })
+
+  it('changes the type without mounting another terminal', () => {
+    mountPane()
+    const handle = fakeHandle(true)
+    capturedRef()(handle)
+    // The size it was mounted with may be old by the time it is ready.
+    const element = roots.rendered.at(-1) as {
+      props: { children: { props: { fontSize: number } } }
+    }
+    expect(element.props.children.props.fontSize).toBe(13)
+    expect(roots.unmounts).toBe(0)
+  })
+
+  it('draws with its own xterm once the shared terminal cannot be drawn', async () => {
+    const { importModule } = mountPane()
+    const handle = fakeHandle(true)
+    capturedRef()(handle)
+    expect(importModule).not.toHaveBeenCalled()
+
+    roots.fail?.(new Error('Failed to fetch dynamically imported module'))
+    expect(importModule).toHaveBeenCalledExactlyOnceWith('ide/xterm.js')
+    expect(handle.dispose).toHaveBeenCalledOnce()
+    await Promise.resolve()
+    expect(roots.unmounts).toBe(1)
   })
 })
