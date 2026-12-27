@@ -81,11 +81,10 @@ async fn let_go(
         held_queue::release(deps, session_id, Release::Edited(entry_id), asked_at).await?;
     if !released.is_empty()
         && !held_queue::held_by_a_stop(deps, session_id, asked_at, &released).await?
+        && let Err(error) = go_on(deps, session_id, entry_id, &released).await
     {
-        if let Err(error) = go_on(deps, session_id, entry_id, &released).await {
-            held_queue::hold_again(deps, released).await;
-            return Err(error);
-        }
+        held_queue::hold_again(deps, released).await;
+        return Err(error);
     }
     let rows = list_queued(&deps.iii, session_id, timeout).await?;
     Ok(rows.iter().any(|row| row.entry_id == entry_id && row.held))
