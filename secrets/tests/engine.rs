@@ -220,6 +220,7 @@ async fn console_stores_router_resolves_others_are_refused() {
     let read = json!({"ref":reference,"for":{"command":"npm"}});
     let resolved = invoke(&router, ids::RESOLVE, read.clone()).await.unwrap();
     assert_eq!(resolved["value"], VALUE);
+    assert_eq!(resolved["once"], true);
     let used = invoke(&router, ids::RESOLVE, read).await.unwrap_err();
     assert_eq!(remote_code(used), "SECRET_USED");
     let request = json!({"request_id":"engine-request-0001"});

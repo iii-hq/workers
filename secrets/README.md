@@ -267,7 +267,8 @@ resolves that reference, and the value is gone:
   A reader that loses the answer cannot ask again.
 - **Open text.** A field with `open: true` holds something that is not secret,
   such as a user name: `secrets::resolve` answers `open: true` with it, and
-  leaves `open` out for everything else.
+  leaves `open` out for everything else. With every one-use value it answers
+  `once: true`, so that a reader can tell it from a saved secret.
 - **For a time.** `expires_in_s` is 1 to 86400 seconds, 3600 by default. After
   that the answer is `SECRET_EXPIRED` and the value is erased, at the next
   start if the worker was off.

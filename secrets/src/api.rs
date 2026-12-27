@@ -366,6 +366,9 @@ pub struct ListResponse {
 pub struct ResolveResponse {
     pub name: String,
     pub value: SecretString,
+    /// `true` for a one-use value; left out for a saved secret.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub once: bool,
     /// `true` for a one-use value saved as `open`; left out for any other.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub open: bool,
@@ -628,6 +631,7 @@ mod tests {
         let resolved = ResolveResponse {
             name: "A".into(),
             value: "sk-very-secret-value-1234".into(),
+            once: false,
             open: false,
         };
         for printed in [format!("{set:?}"), format!("{resolved:#?}")] {
@@ -641,19 +645,24 @@ mod tests {
     }
 
     #[test]
-    fn only_an_open_value_is_answered_with_open() {
-        let answer = |open| {
+    fn a_value_is_answered_with_once_and_open_only_where_it_is() {
+        let answer = |once, open| {
             serde_json::to_value(ResolveResponse {
                 name: "A".into(),
                 value: "v".into(),
+                once,
                 open,
             })
             .unwrap()
         };
-        assert_eq!(answer(false), json!({"name": "A", "value": "v"}));
+        assert_eq!(answer(false, false), json!({"name": "A", "value": "v"}));
         assert_eq!(
-            answer(true),
-            json!({"name": "A", "value": "v", "open": true})
+            answer(true, false),
+            json!({"name": "A", "value": "v", "once": true})
+        );
+        assert_eq!(
+            answer(true, true),
+            json!({"name": "A", "value": "v", "once": true, "open": true})
         );
         let schema = serde_json::to_value(schemars::schema_for!(ResolveResponse)).unwrap();
         assert_eq!(schema["required"], json!(["name", "value"]));

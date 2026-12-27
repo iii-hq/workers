@@ -493,6 +493,7 @@ async fn resolve(ctx: Arc<Ctx>, request: ResolveRequest) -> Result<ResolveRespon
     Ok(ResolveResponse {
         name: name.to_owned(),
         value,
+        once: false,
         open: false,
     })
 }
@@ -518,6 +519,7 @@ async fn resolve_once(
     Ok(ResolveResponse {
         name: id.to_owned(),
         value: taken.value,
+        once: true,
         open: taken.open,
     })
 }
