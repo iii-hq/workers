@@ -120,7 +120,16 @@ export function UseView({
         <Button type="button" variant="outline" onClick={onClose}>
           {takes ? 'Close' : 'Not now'}
         </Button>
-        <Button type="button" disabled={takes} onClick={() => void take()}>
+        <Button
+          type="button"
+          disabled={takes}
+          data-agent-confirm={W.letsChatsUse(
+            name,
+            version.version,
+            version.address,
+          )}
+          onClick={() => void take()}
+        >
           {W.takeLabel(version.version, now)}
         </Button>
       </Actions>

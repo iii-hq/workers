@@ -80,7 +80,7 @@ export function unsigned(name: string): string {
   return `macOS finds no signature on ${name}, so nobody vouches for who made it. It hasn’t started yet. Without an answer the install ends after 15 minutes.`
 }
 export const START_ANYWAY = 'Start it anyway'
-/** What two buttons do, for whoever presses them for the person (`data-agent-confirm`). */
+/** What three buttons do, for whoever presses them for the person (`data-agent-confirm`). */
 export function startsUnsigned(name: string): string {
   return `Starts ${name}, which nobody has signed`
 }
@@ -90,6 +90,13 @@ export function installs(
   address: string | undefined,
 ): string {
   return `Installs ${name} ${version}${address ? ` from ${address}` : ''}`
+}
+export function letsChatsUse(
+  name: string,
+  version: string,
+  address: string,
+): string {
+  return `Lets chats use ${name} ${version} from ${address}`
 }
 export const DONT_START = 'Don’t start it'
 

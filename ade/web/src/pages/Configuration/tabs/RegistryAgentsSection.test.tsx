@@ -242,6 +242,9 @@ describe('adding an agent', () => {
     const uses = [...document.querySelectorAll('[role=dialog] button')].find(
       (b) => b.textContent === 'Use it in chats',
     ) as HTMLElement
+    expect(uses.dataset.agentConfirm).toBe(
+      'Lets chats use ONE 1.3.0 from https://example.com/one-1.3.0.tar.gz',
+    )
     await act(async () => uses.click())
     await settle(50)
     expect(called('seen')).toEqual([{ id: 'one', fingerprint: 'of-1.3.0' }])
