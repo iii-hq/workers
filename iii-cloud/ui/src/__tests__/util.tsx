@@ -29,9 +29,9 @@ export const PRESS_PUBLISH = (it: string) =>
 /** The same press while "Do it for me" works on the environment: the request goes to its agent. */
 export const TO_AUTO = {
   production: (env: string) =>
-    `This goes to the agent already working on ${env}. It asks for your OK as any chat here does. Nothing goes live.`,
+    `This goes to the agent already working on ${env}. It pushes what it changes to a branch of its own without asking. Nothing goes live.`,
   other: (env: string) =>
-    `This goes to the agent already working on ${env}. It asks for your OK as any chat here does, and deploys when the check passes.`,
+    `This goes to the agent already working on ${env}. It pushes what it changes to a branch of its own without asking, and deploys when the check passes.`,
 }
 /** The same status with "Do it for me" at work on this environment. */
 export const withAuto = (s: Status, envId: string, state: AgentRun['state'] = 'working'): Status => ({

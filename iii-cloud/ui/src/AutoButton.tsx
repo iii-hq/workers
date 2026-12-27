@@ -9,7 +9,7 @@ import { retryPayload } from './CheckStage'
 import { handOff, openUnsent, publish } from './handoff'
 import { hubOf, useActions } from './hub'
 import { NextButton, OnItButton, useNext } from './miniState'
-import { agentOn, recommendedMode, unsent } from './model'
+import { agentOn, autoAllows, recommendedMode, unsent } from './model'
 import type { AutoMode, Check, Status } from './types'
 
 const CHOICES: Record<AutoMode, { label: string; what: string }> = {
@@ -94,7 +94,7 @@ function AskAuto({ host, status }: { host: Host; status: Status }) {
     const from = await withCheck(host, status, actions)
     if (!from) return
     // The click path: the chat opens in front with the message ready, so the person picks the model and sends it.
-    void handOff(host, from, 'auto', undefined, undefined, undefined, { mode })
+    void handOff(host, from, 'auto', undefined, undefined, undefined, { mode, pressed: true })
   }
   return (
     <>
@@ -105,7 +105,7 @@ function AskAuto({ host, status }: { host: Host; status: Status }) {
       <Dialog open={asking} onOpenChange={setAsking}>
         <DialogContent>
           <DialogTitle>How far should your agent go?</DialogTitle>
-          <DialogDescription>It takes this environment from its latest check to a deploy.</DialogDescription>
+          <DialogDescription>{autoAllows(status)}</DialogDescription>
           {order.map((mode) => (
             <div key={mode} className="iii-cloud-auto-choice">
               <Button

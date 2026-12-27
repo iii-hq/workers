@@ -1045,7 +1045,7 @@ const goesToAuto = (s: Status, kind: HandoffKind, envId: string | undefined): bo
  * What the press of a fix of this environment lets it do, said beside the button (`PressNote`). Outside production no
  * pull request is opened; an environment that is not known counts as production, as in the worker (`leave.rs`). iii
  * cloud says the same beside "Fix on <machine>" (`reachWords`). What goes to the automatic agent is under that button's
- * words, not these: it asks as any chat, and deploys what is not production (`auto::deploy`). While a message waits to
+ * words, not these (`autoAllows`): it deploys what is not production (`auto::deploy`). While a message waits to
  * be sent, the button only leads to it.
  */
 export const pressAllows = (s: Status, kind: HandoffKind, envId = s.project?.environment?.id): string => {
@@ -1053,13 +1053,17 @@ export const pressAllows = (s: Status, kind: HandoffKind, envId = s.project?.env
   if (draftFirst(s, kind) && (s.agent?.environment_id ?? p?.environment?.id) === envId) return SEND_IT
   const env = p?.environments.find((e) => e.id === envId) ?? (p?.environment?.id === envId ? p?.environment : null)
   if (goesToAuto(s, kind, envId))
-    return `This goes to the agent already working on ${env?.name ?? 'this environment'}. It asks for your OK as any chat here does${env?.production === false ? ', and deploys when the check passes.' : '. Nothing goes live.'}`
+    return `This goes to the agent already working on ${env?.name ?? 'this environment'}. It pushes what it changes to a branch of its own without asking${env?.production === false ? ', and deploys when the check passes.' : '. Nothing goes live.'}`
   const sends =
     env?.production === false
       ? ' and pushes it to a branch of its own'
       : ', pushes it to a branch of its own and opens the pull request'
   return `Your agent edits a copy of your code, runs it on this machine${sends}, without asking. Your CI runs on that push. Nothing goes live.`
 }
+
+/** The same in the question of "Do it for me": the whole way, to a deploy that production leaves to the person. */
+export const autoAllows = (s: Status): string =>
+  `Your agent takes ${s.project?.environment?.name ?? 'this environment'} to a deploy without asking: it works in a copy of your code, pushes your commits and its changes to a branch of its own and ${s.project?.environment?.production === false ? 'deploys when the check passes' : 'opens the pull request. You deploy it'}.`
 
 /** The same beside "Publish with your agent", which is only of production. `it`: the commits that go. */
 export const publishAllows = (it: string): string =>

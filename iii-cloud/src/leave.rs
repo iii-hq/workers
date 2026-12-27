@@ -1,4 +1,4 @@
-//! What a fix does with no OK of the person's, once they pressed "Fix with your agent" on this
+//! What a fix does with no OK of the person's, once they pressed "Fix with your agent" or "Do it for me" on this
 //! machine or "Fix on <machine>" in iii cloud: it changes the files of its own copy, and sends them
 //! to its own branch with its pull request. "Ask to check it again", of a fix that was ready, is a press
 //! too, until the new check is made, and so is what the person writes to its agent. `approval-gate` asks
@@ -399,7 +399,7 @@ fn at_work(ctx: &Ctx, call: &HandoffAllowsRequest) -> Option<String> {
     let fixes = |h: &&Handoff| {
         let kind = matches!(
             h.kind,
-            HandoffKind::DeployFix | HandoffKind::LiveFix | HandoffKind::Ready
+            HandoffKind::DeployFix | HandoffKind::LiveFix | HandoffKind::Ready | HandoffKind::Auto
         );
         kind && h.agent.session_id.as_ref() == Some(chat) && (goes_on(h) || !has_ended(h))
     };
@@ -524,13 +524,13 @@ async fn fix_of(ctx: &Arc<Ctx>, call: &HandoffAllowsRequest) -> Option<String> {
     Some(id)
 }
 
-/// A fix of one of the two buttons, which has not ended. "The whole way" (`auto`) is another button, with
-/// other words beside it; and "Fix on <machine>" fixes what is deployed: commits of the person's own that
-/// never left their folder (`ready`) are theirs to send.
+/// A fix of one of the buttons, which has not ended. "Do it for me" (`auto`) goes to a deploy, so its press covers
+/// the sending on the way there (D-378). "Fix on <machine>" fixes what is deployed: commits of the person's own
+/// that never left their folder (`ready`) are theirs to send, and so is the whole way.
 fn goes_on(h: &Handoff) -> bool {
     let its_button = match h.kind {
         HandoffKind::DeployFix | HandoffKind::LiveFix => h.leave.from != AskedFrom::Unknown,
-        HandoffKind::Ready => h.leave.from == AskedFrom::Machine,
+        HandoffKind::Ready | HandoffKind::Auto => h.leave.from == AskedFrom::Machine,
         _ => false,
     };
     its_button && !h.leave.over

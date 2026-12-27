@@ -598,9 +598,9 @@ they refuse the function, nothing is recorded. Every other call goes on asking.
 
 ## What a fix does without asking
 
-One press of "Fix with your agent" on this machine, or of "Fix on <machine>" in iii cloud, is the OK for everything up to
-an open pull request. An environment that is not production gets none: there the fix ends on its own branch, checked, and
-you deploy it on the page. Two kinds of call then go on without asking:
+One press of "Fix with your agent" or "Do it for me" on this machine, or of "Fix on <machine>" in iii cloud, is the OK for
+everything up to an open pull request. An environment that is not production gets none: there the fix ends on its own
+branch, checked, and you deploy it on the page ("Do it for me" deploys it, as its button says). Two kinds of call then go on without asking:
 
 - creating, changing, moving and deleting files of the fix's own copy of the code (`coder::create-file`,
   `coder::update-file`, `coder::move`, `coder::delete-file`);
@@ -635,8 +635,8 @@ These always ask:
 - sending, once the person said no to a sending or to its pull request, or when somebody nobody can name wrote in the
   chat since the press: a message with no key of its own, which no client of the person's sends. What the harness writes
   there by itself (its skills changed, an event) is told by its origin, never by its text;
-- "The whole way", which has other words beside its button. A problem of the check that the person hands over while it
-  works goes to it, and the button says so: outside production it deploys;
+- "Do it for me" that no press of the page began. A problem of the check that the person hands over while it works goes to
+  it, and the button says so: outside production it deploys;
 - a fix nobody pressed for (the page starts one by itself after a failed check, or an agent asked for it).
 
 **What the person writes to the agent** changes nothing of it: a message in the chat, an answer in their own words, words

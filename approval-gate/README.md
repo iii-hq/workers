@@ -175,8 +175,8 @@ leaves the folder and keeps its own list of protected files. To be asked
 about one of these reads, list its function in `always_ask`.
 
 **What a fix the person began does not ask**, when nothing above decided the
-call and it does not only read. The press of "Fix with your agent" on this
-machine, or of "Fix on <machine>" in iii cloud, is the OK for everything up to
+call and it does not only read. The press of "Fix with your agent" or
+"Do it for me" on this machine, or of "Fix on <machine>" in iii cloud, is the OK for everything up to
 an open pull request. Two kinds of call are asked about, in the conversation's
 own namespace:
 

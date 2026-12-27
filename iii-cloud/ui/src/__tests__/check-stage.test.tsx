@@ -402,7 +402,8 @@ describe('Your agent', () => {
       await stage(withAuto(withProduction(s, env, production), env), marker)
       const beside = btn('Send to your agent')?.parentElement?.textContent
       expect(beside).toContain(words)
-      expect(beside).not.toContain('without asking')
+      // Not the words of a fix of its own.
+      expect(beside).not.toContain('Your agent edits a copy')
     }
   })
 

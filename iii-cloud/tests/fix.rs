@@ -2907,7 +2907,7 @@ async fn do_it_for_me_waits_for_the_person_once_it_is_ready() {
         (told.commits.len(), names),
         (0, vec!["Get the offers ready"])
     );
-    // What it may do with no OK is what it was: nothing.
+    // No press of the page began it: it asks for all it does.
     let call = json!({ "session_id": "chat-1", "function_id": "iii-cloud::handoff::push",
         "arguments": { "handoff_id": asked.id }, "turn_id": "t1" });
     let allows = iii_cloud::leave::allows(&w.h.ctx, serde_json::from_value(call).unwrap());
@@ -2915,6 +2915,11 @@ async fn do_it_for_me_waits_for_the_person_once_it_is_ready() {
     // Pressed again, it goes on where it was left.
     let again = w.ask(the_whole_way()).await;
     assert_eq!((&again.id, again.reused), (&asked.id, true));
+    assert_eq!(w.handoff().leave.from, AskedFrom::Unknown);
+    // On the page, that is the person's OK for the way there (D-378).
+    let pressed = w.press(the_whole_way()).await;
+    assert_eq!((&pressed.id, pressed.reused), (&asked.id, true));
+    assert_eq!(w.handoff().leave.from, AskedFrom::Machine);
     // Live, it is over: the next one is another, in a chat of its own (D-211).
     w.is(AgentPhase::Done).await;
     w.h.ctx.store.update(|s| {
@@ -10504,19 +10509,16 @@ async fn a_sending_that_cannot_be_read_is_told_so(button: AskedFrom) {
     assert_eq!(edit.unwrap().unreadable, None);
 }
 
-/// Another button, with other words beside it.
+/// D-378: under "1 commit on main isn't on test", "Do it for me" stopped for an OK to send that very commit. What is
+/// asked with other buttons, with no such words beside them, still asks.
 #[tokio::test]
-async fn the_whole_way_asks_as_before() {
+async fn the_press_covers_what_is_said_beside_its_button() {
     let w = fix_of_the_button().await;
-    for kind in [HandoffKind::Ready, HandoffKind::LiveFix] {
+    for kind in [HandoffKind::Ready, HandoffKind::LiveFix, HandoffKind::Auto] {
         w.h.ctx.store.update(|s| s.handoffs[0].kind = kind);
-        assert!(w.may_edit().await, "{kind:?}");
+        assert!(w.may_edit().await && w.may_send().await, "{kind:?}");
     }
-    for kind in [
-        HandoffKind::Auto,
-        HandoffKind::Import,
-        HandoffKind::PullRequest,
-    ] {
+    for kind in [HandoffKind::Import, HandoffKind::PullRequest] {
         w.h.ctx.store.update(|s| s.handoffs[0].kind = kind);
         assert!(!w.may_edit().await && !w.may_send().await, "{kind:?}");
     }

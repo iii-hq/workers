@@ -775,6 +775,10 @@ describe('the environment page', () => {
     // The compose file picked when the environment was added is the one checked, then dropped.
     hubOf(h.host).setPickedManifest(ENV.id, 'api/worker-compose.staging.yaml')
     await click(btn('Do it for me'))
+    // What the press is the OK for, before it (D-378).
+    expect(el.querySelector('[role=dialog]')?.textContent).toContain(
+      'Your agent takes test to a deploy without asking: it works in a copy of your code, pushes your commits and its changes to a branch of its own and deploys when the check passes.',
+    )
     await click([...el.querySelectorAll('button')].find((b) => b.textContent?.startsWith('Just test the deploy')))
     await settle()
     const ids = h.calls.map((c) => c.id)
@@ -789,6 +793,7 @@ describe('the environment page', () => {
     expect(h.calls.find((c) => c.id === 'iii-cloud::handoff')?.payload).toMatchObject({
       kind: 'auto',
       check_id: 'ck-first',
+      pressed: true,
     })
   })
 
