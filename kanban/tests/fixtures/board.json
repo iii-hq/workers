@@ -226,13 +226,7 @@
    ],
    "total": 94
   },
-  {
-   "id": "canceled",
-   "label": "Canceled",
-   "stage": "canceled",
-   "tickets": [],
-   "total": 0
-  }
+  {"id":"canceled","label":"Canceled","stage":"canceled","tickets":[],"total":0}
  ],
  "data_path_resolved": "/var/lib/kanban",
  "default_status": "backlog",
@@ -242,13 +236,7 @@
  "milestones": [
   {
    "completed_at": 1796130600000,
-   "counts": {
-    "doing": 0,
-    "done": 14,
-    "review": 0,
-    "todo": 0,
-    "total": 14
-   },
+   "counts": {"doing":0,"done":14,"review":0,"todo":0,"total":14},
    "due": 1796169599999,
    "for_you": 0,
    "id": "rp",
@@ -263,13 +251,7 @@
   },
   {
    "completed_at": null,
-   "counts": {
-    "doing": 3,
-    "done": 7,
-    "review": 1,
-    "todo": 1,
-    "total": 12
-   },
+   "counts": {"doing":3,"done":7,"review":1,"todo":1,"total":12},
    "due": 1797811199999,
    "for_you": 1,
    "id": "sp",
@@ -284,13 +266,7 @@
   },
   {
    "completed_at": null,
-   "counts": {
-    "doing": 2,
-    "done": 4,
-    "review": 1,
-    "todo": 3,
-    "total": 10
-   },
+   "counts": {"doing":2,"done":4,"review":1,"todo":3,"total":10},
    "due": 1798675199999,
    "for_you": 2,
    "id": "sa",
@@ -305,13 +281,7 @@
   },
   {
    "completed_at": null,
-   "counts": {
-    "doing": 0,
-    "done": 0,
-    "review": 1,
-    "todo": 8,
-    "total": 9
-   },
+   "counts": {"doing":0,"done":0,"review":1,"todo":8,"total":9},
    "due": 1799193599999,
    "for_you": 1,
    "id": "ga",
@@ -326,13 +296,7 @@
   },
   {
    "completed_at": 1796649000000,
-   "counts": {
-    "doing": 0,
-    "done": 13,
-    "review": 0,
-    "todo": 0,
-    "total": 13
-   },
+   "counts": {"doing":0,"done":13,"review":0,"todo":0,"total":13},
    "due": 1796515199999,
    "for_you": 0,
    "id": "wb",
@@ -347,13 +311,7 @@
   },
   {
    "completed_at": null,
-   "counts": {
-    "doing": 0,
-    "done": 6,
-    "review": 1,
-    "todo": 9,
-    "total": 16
-   },
+   "counts": {"doing":0,"done":6,"review":1,"todo":9,"total":16},
    "due": 1798070399999,
    "for_you": 1,
    "id": "rb",
@@ -368,13 +326,7 @@
   },
   {
    "completed_at": null,
-   "counts": {
-    "doing": 0,
-    "done": 0,
-    "review": 0,
-    "todo": 14,
-    "total": 14
-   },
+   "counts": {"doing":0,"done":0,"review":0,"todo":14,"total":14},
    "due": 1799798399999,
    "for_you": 0,
    "id": "so",
@@ -389,13 +341,7 @@
   },
   {
    "completed_at": null,
-   "counts": {
-    "doing": 0,
-    "done": 0,
-    "review": 0,
-    "todo": 7,
-    "total": 7
-   },
+   "counts": {"doing":0,"done":0,"review":0,"todo":7,"total":7},
    "due": 1800662399999,
    "for_you": 0,
    "id": "cu",
@@ -410,13 +356,7 @@
   },
   {
    "completed_at": 1795871400000,
-   "counts": {
-    "doing": 0,
-    "done": 18,
-    "review": 0,
-    "todo": 0,
-    "total": 18
-   },
+   "counts": {"doing":0,"done":18,"review":0,"todo":0,"total":18},
    "due": 1795910399999,
    "for_you": 0,
    "id": "fr",
@@ -431,13 +371,7 @@
   },
   {
    "completed_at": 1797081000000,
-   "counts": {
-    "doing": 0,
-    "done": 14,
-    "review": 0,
-    "todo": 0,
-    "total": 14
-   },
+   "counts": {"doing":0,"done":14,"review":0,"todo":0,"total":14},
    "due": 1797119999999,
    "for_you": 0,
    "id": "ac",
@@ -452,13 +386,7 @@
   },
   {
    "completed_at": null,
-   "counts": {
-    "doing": 1,
-    "done": 3,
-    "review": 0,
-    "todo": 7,
-    "total": 11
-   },
+   "counts": {"doing":1,"done":3,"review":0,"todo":7,"total":11},
    "due": 1798070399999,
    "for_you": 0,
    "id": "ld",
@@ -473,13 +401,7 @@
   },
   {
    "completed_at": null,
-   "counts": {
-    "doing": 0,
-    "done": 4,
-    "review": 0,
-    "todo": 5,
-    "total": 9
-   },
+   "counts": {"doing":0,"done":4,"review":0,"todo":5,"total":9},
    "due": 1798415999999,
    "for_you": 0,
    "id": "ix",
@@ -494,13 +416,7 @@
   },
   {
    "completed_at": null,
-   "counts": {
-    "doing": 0,
-    "done": 0,
-    "review": 0,
-    "todo": 10,
-    "total": 10
-   },
+   "counts": {"doing":0,"done":0,"review":0,"todo":10,"total":10},
    "due": 1799971199999,
    "for_you": 0,
    "id": "rk",
@@ -515,13 +431,7 @@
   },
   {
    "completed_at": null,
-   "counts": {
-    "doing": 0,
-    "done": 0,
-    "review": 0,
-    "todo": 7,
-    "total": 7
-   },
+   "counts": {"doing":0,"done":0,"review":0,"todo":7,"total":7},
    "due": 1801267199999,
    "for_you": 0,
    "id": "op",
@@ -535,24 +445,12 @@
    "state": "planned"
   }
  ],
- "priorities": [
-  "low",
-  "medium",
-  "high",
-  "urgent"
- ],
+ "priorities": ["low","medium","high","urgent"],
  "projects": [
   {
    "archived_at": null,
    "color": "purple",
-   "counts": {
-    "backlog": 27,
-    "canceled": 0,
-    "done": 19,
-    "in_progress": 0,
-    "in_review": 1,
-    "todo": 3
-   },
+   "counts": {"backlog":27,"canceled":0,"done":19,"in_progress":0,"in_review":1,"todo":3},
    "created_at": "2026-10-31T09:00:00.000Z",
    "description": "",
    "done": 19,
@@ -568,14 +466,7 @@
   {
    "archived_at": null,
    "color": null,
-   "counts": {
-    "backlog": 4,
-    "canceled": 0,
-    "done": 12,
-    "in_progress": 1,
-    "in_review": 0,
-    "todo": 3
-   },
+   "counts": {"backlog":4,"canceled":0,"done":12,"in_progress":1,"in_review":0,"todo":3},
    "created_at": "2026-11-07T09:00:00.000Z",
    "description": "",
    "done": 12,
@@ -591,14 +482,7 @@
   {
    "archived_at": null,
    "color": "teal",
-   "counts": {
-    "backlog": 4,
-    "canceled": 0,
-    "done": 35,
-    "in_progress": 1,
-    "in_review": 0,
-    "todo": 3
-   },
+   "counts": {"backlog":4,"canceled":0,"done":35,"in_progress":1,"in_review":0,"todo":3},
    "created_at": "2026-11-03T09:00:00.000Z",
    "description": "",
    "done": 35,
@@ -614,14 +498,7 @@
   {
    "archived_at": null,
    "color": "rose",
-   "counts": {
-    "backlog": 22,
-    "canceled": 0,
-    "done": 4,
-    "in_progress": 0,
-    "in_review": 0,
-    "todo": 0
-   },
+   "counts": {"backlog":22,"canceled":0,"done":4,"in_progress":0,"in_review":0,"todo":0},
    "created_at": "2026-11-05T09:00:00.000Z",
    "description": "",
    "done": 4,
@@ -637,14 +514,7 @@
   {
    "archived_at": null,
    "color": "blue",
-   "counts": {
-    "backlog": 6,
-    "canceled": 0,
-    "done": 24,
-    "in_progress": 4,
-    "in_review": 3,
-    "todo": 7
-   },
+   "counts": {"backlog":6,"canceled":0,"done":24,"in_progress":4,"in_review":3,"todo":7},
    "created_at": "2026-10-26T09:00:00.000Z",
    "description": "Deliveries a receiver can trust, and a page that says what happened to each one.",
    "done": 24,

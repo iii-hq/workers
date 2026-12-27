@@ -139,10 +139,7 @@
    },
    "ticket": {
     "assignee": "backend-engineer",
-    "criteria": {
-     "met": 4,
-     "total": 5
-    },
+    "criteria": {"met":4,"total":5},
     "id": "ticket-58",
     "key": "KAN-58",
     "priority": "high",
@@ -161,10 +158,7 @@
    "question": null,
    "ticket": {
     "assignee": "frontend-engineer",
-    "criteria": {
-     "met": 6,
-     "total": 6
-    },
+    "criteria": {"met":6,"total":6},
     "id": "ticket-61",
     "key": "KAN-61",
     "priority": "medium",
@@ -195,10 +189,7 @@
    },
    "ticket": {
     "assignee": "qa-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-77",
     "key": "KAN-77",
     "priority": "medium",
@@ -217,10 +208,7 @@
    "question": null,
    "ticket": {
     "assignee": "user",
-    "criteria": {
-     "met": 1,
-     "total": 3
-    },
+    "criteria": {"met":1,"total":3},
     "id": "ticket-72",
     "key": "KAN-72",
     "priority": "medium",
@@ -232,51 +220,19 @@
    "who": "product-manager"
   }
  ],
- "left_out": {
-  "for_you": 0,
-  "projects": 0,
-  "working": 0
- },
+ "left_out": {"for_you":0,"projects":0,"working":0},
  "now": 1797344760000,
  "projects": [
   {
-   "agents": {
-    "limit": 4,
-    "working": 5
-   },
+   "agents": {"limit":4,"working":5},
    "color": "blue",
-   "counts": {
-    "doing": 4,
-    "done": 24,
-    "review": 3,
-    "todo": 13,
-    "total": 44
-   },
-   "days": [
-    2,
-    1,
-    1,
-    0,
-    0,
-    0,
-    1,
-    2,
-    1,
-    1,
-    0,
-    0,
-    1,
-    0
-   ],
+   "counts": {"doing":4,"done":24,"review":3,"todo":13,"total":44},
+   "days": [2,1,1,0,0,0,1,2,1,1,0,0,1,0],
    "due": 1799193599999,
    "for_you": 3,
    "id": "webhooks",
    "kind": "work",
-   "lands": {
-    "at": 1799539199999,
-    "high": 1799107199999,
-    "low": 1800143999999
-   },
+   "lands": {"at":1799539199999,"high":1799107199999,"low":1800143999999},
    "lead": "product-manager",
    "milestones": [
     {
@@ -346,65 +302,20 @@
    ],
    "name": "Webhooks v2",
    "order_at": "2026-10-26T09:00:00.000Z",
-   "pace": {
-    "before": 4.0,
-    "per_week": 5.0
-   },
-   "state": {
-    "code": "late",
-    "days": 4,
-    "quiet_days": null,
-    "why": null
-   },
-   "weeks": [
-    0,
-    0,
-    0,
-    4,
-    5,
-    5,
-    5,
-    5
-   ]
+   "pace": {"before":4.0,"per_week":5.0},
+   "state": {"code":"late","days":4,"quiet_days":null,"why":null},
+   "weeks": [0,0,0,4,5,5,5,5]
   },
   {
-   "agents": {
-    "limit": 2,
-    "working": 0
-   },
+   "agents": {"limit":2,"working":0},
    "color": "purple",
-   "counts": {
-    "doing": 0,
-    "done": 19,
-    "review": 1,
-    "todo": 30,
-    "total": 50
-   },
-   "days": [
-    1,
-    0,
-    1,
-    1,
-    1,
-    1,
-    0,
-    1,
-    1,
-    1,
-    1,
-    1,
-    1,
-    0
-   ],
+   "counts": {"doing":0,"done":19,"review":1,"todo":30,"total":50},
+   "days": [1,0,1,1,1,1,0,1,1,1,1,1,1,0],
    "due": 1800662399999,
    "for_you": 1,
    "id": "billing",
    "kind": "work",
-   "lands": {
-    "at": 1801353599999,
-    "high": 1800575999999,
-    "low": 1802303999999
-   },
+   "lands": {"at":1801353599999,"high":1800575999999,"low":1802303999999},
    "lead": "product-manager",
    "milestones": [
     {
@@ -474,65 +385,20 @@
    ],
    "name": "Billing migration",
    "order_at": "2026-10-31T09:00:00.000Z",
-   "pace": {
-    "before": null,
-    "per_week": 4.8
-   },
-   "state": {
-    "code": "late",
-    "days": 8,
-    "quiet_days": null,
-    "why": null
-   },
-   "weeks": [
-    0,
-    0,
-    0,
-    0,
-    5,
-    3,
-    5,
-    6
-   ]
+   "pace": {"before":null,"per_week":4.8},
+   "state": {"code":"late","days":8,"quiet_days":null,"why":null},
+   "weeks": [0,0,0,0,5,3,5,6]
   },
   {
-   "agents": {
-    "limit": null,
-    "working": 0
-   },
+   "agents": {"limit":null,"working":0},
    "color": "teal",
-   "counts": {
-    "doing": 1,
-    "done": 35,
-    "review": 0,
-    "todo": 7,
-    "total": 43
-   },
-   "days": [
-    1,
-    2,
-    1,
-    2,
-    1,
-    1,
-    1,
-    1,
-    1,
-    1,
-    2,
-    1,
-    1,
-    1
-   ],
+   "counts": {"doing":1,"done":35,"review":0,"todo":7,"total":43},
+   "days": [1,2,1,2,1,1,1,1,1,1,2,1,1,1],
    "due": 1798070399999,
    "for_you": 0,
    "id": "mobile",
    "kind": "work",
-   "lands": {
-    "at": 1797983999999,
-    "high": 1797897599999,
-    "low": 1798156799999
-   },
+   "lands": {"at":1797983999999,"high":1797897599999,"low":1798156799999},
    "lead": "product-manager",
    "milestones": [
     {
@@ -586,56 +452,15 @@
    ],
    "name": "Mobile onboarding",
    "order_at": "2026-11-03T09:00:00.000Z",
-   "pace": {
-    "before": 3.0,
-    "per_week": 8.0
-   },
-   "state": {
-    "code": "early",
-    "days": 1,
-    "quiet_days": null,
-    "why": null
-   },
-   "weeks": [
-    0,
-    0,
-    0,
-    3,
-    8,
-    7,
-    9,
-    8
-   ]
+   "pace": {"before":3.0,"per_week":8.0},
+   "state": {"code":"early","days":1,"quiet_days":null,"why":null},
+   "weeks": [0,0,0,3,8,7,9,8]
   },
   {
-   "agents": {
-    "limit": null,
-    "working": 0
-   },
+   "agents": {"limit":null,"working":0},
    "color": "rose",
-   "counts": {
-    "doing": 0,
-    "done": 4,
-    "review": 0,
-    "todo": 22,
-    "total": 26
-   },
-   "days": [
-    0,
-    0,
-    0,
-    0,
-    0,
-    1,
-    1,
-    1,
-    1,
-    0,
-    0,
-    0,
-    0,
-    0
-   ],
+   "counts": {"doing":0,"done":4,"review":0,"todo":22,"total":26},
+   "days": [0,0,0,0,0,1,1,1,1,0,0,0,0,0],
    "due": 1801267199999,
    "for_you": 0,
    "id": "search",
@@ -694,89 +519,27 @@
    ],
    "name": "Search v2",
    "order_at": "2026-11-05T09:00:00.000Z",
-   "pace": {
-    "before": null,
-    "per_week": 3.1
-   },
-   "state": {
-    "code": "quiet",
-    "days": null,
-    "quiet_days": 5,
-    "why": null
-   },
-   "weeks": [
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    2,
-    2
-   ]
+   "pace": {"before":null,"per_week":3.1},
+   "state": {"code":"quiet","days":null,"quiet_days":5,"why":null},
+   "weeks": [0,0,0,0,0,0,2,2]
   },
   {
-   "agents": {
-    "limit": null,
-    "working": 0
-   },
+   "agents": {"limit":null,"working":0},
    "color": null,
-   "counts": {
-    "doing": 1,
-    "done": 12,
-    "review": 0,
-    "todo": 7,
-    "total": 20
-   },
-   "days": [
-    0,
-    1,
-    0,
-    1,
-    1,
-    0,
-    1,
-    0,
-    1,
-    0,
-    0,
-    1,
-    0,
-    0
-   ],
+   "counts": {"doing":1,"done":12,"review":0,"todo":7,"total":20},
+   "days": [0,1,0,1,1,0,1,0,1,0,0,1,0,0],
    "due": null,
    "for_you": 0,
    "id": "docs",
    "kind": "work",
-   "lands": {
-    "at": 1799798399999,
-    "high": 1799279999999,
-    "low": 1800403199999
-   },
+   "lands": {"at":1799798399999,"high":1799279999999,"low":1800403199999},
    "lead": "product-manager",
    "milestones": [],
    "name": "Docs site",
    "order_at": "2026-11-07T09:00:00.000Z",
-   "pace": {
-    "before": 3.1,
-    "per_week": 2.0
-   },
-   "state": {
-    "code": "none",
-    "days": null,
-    "quiet_days": null,
-    "why": "no_milestones"
-   },
-   "weeks": [
-    0,
-    0,
-    1,
-    3,
-    1,
-    1,
-    4,
-    2
-   ]
+   "pace": {"before":3.1,"per_week":2.0},
+   "state": {"code":"none","days":null,"quiet_days":null,"why":"no_milestones"},
+   "weeks": [0,0,1,3,1,1,4,2]
   }
  ],
  "recent": [
@@ -787,10 +550,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "backend-engineer",
-    "criteria": {
-     "met": 4,
-     "total": 5
-    },
+    "criteria": {"met":4,"total":5},
     "id": "ticket-58",
     "key": "KAN-58",
     "priority": "high",
@@ -807,10 +567,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "backend-engineer",
-    "criteria": {
-     "met": 4,
-     "total": 5
-    },
+    "criteria": {"met":4,"total":5},
     "id": "ticket-58",
     "key": "KAN-58",
     "priority": "high",
@@ -827,10 +584,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "qa-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-69",
     "key": "KAN-69",
     "priority": "medium",
@@ -847,10 +601,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "frontend-engineer",
-    "criteria": {
-     "met": 6,
-     "total": 6
-    },
+    "criteria": {"met":6,"total":6},
     "id": "ticket-61",
     "key": "KAN-61",
     "priority": "medium",
@@ -867,10 +618,7 @@
    "project_id": "billing",
    "ticket": {
     "assignee": "qa-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-77",
     "key": "KAN-77",
     "priority": "medium",
@@ -887,10 +635,7 @@
    "project_id": "mobile",
    "ticket": {
     "assignee": "frontend-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-169",
     "key": "KAN-169",
     "priority": "medium",
@@ -907,10 +652,7 @@
    "project_id": "billing",
    "ticket": {
     "assignee": "qa-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-77",
     "key": "KAN-77",
     "priority": "medium",
@@ -927,10 +669,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "backend-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-56",
     "key": "KAN-56",
     "priority": "medium",
@@ -947,10 +686,7 @@
    "project_id": "mobile",
    "ticket": {
     "assignee": "frontend-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-168",
     "key": "KAN-168",
     "priority": "medium",
@@ -967,10 +703,7 @@
    "project_id": "billing",
    "ticket": {
     "assignee": "backend-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-103",
     "key": "KAN-103",
     "priority": "medium",
@@ -987,10 +720,7 @@
    "project_id": "mobile",
    "ticket": {
     "assignee": "frontend-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-167",
     "key": "KAN-167",
     "priority": "medium",
@@ -1007,10 +737,7 @@
    "project_id": "billing",
    "ticket": {
     "assignee": "qa-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-102",
     "key": "KAN-102",
     "priority": "medium",
@@ -1027,10 +754,7 @@
    "project_id": "docs",
    "ticket": {
     "assignee": "product-manager",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-12",
     "key": "KAN-12",
     "priority": "medium",
@@ -1040,17 +764,7 @@
    },
    "who": "product-manager"
   },
-  {
-   "at": 1797081000000,
-   "kind": "milestone",
-   "milestone": {
-    "id": "ac",
-    "name": "Accounts"
-   },
-   "project_id": "mobile",
-   "ticket": null,
-   "who": "user"
-  },
+  {"at":1797081000000,"kind":"milestone","milestone":{"id":"ac","name":"Accounts"},"project_id":"mobile","ticket":null,"who":"user"},
   {
    "at": 1797074520000,
    "kind": "done",
@@ -1058,10 +772,7 @@
    "project_id": "mobile",
    "ticket": {
     "assignee": "frontend-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-166",
     "key": "KAN-166",
     "priority": "medium",
@@ -1078,10 +789,7 @@
    "project_id": "billing",
    "ticket": {
     "assignee": "backend-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-101",
     "key": "KAN-101",
     "priority": "medium",
@@ -1098,10 +806,7 @@
    "project_id": "mobile",
    "ticket": {
     "assignee": "frontend-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-165",
     "key": "KAN-165",
     "priority": "medium",
@@ -1118,10 +823,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "backend-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-55",
     "key": "KAN-55",
     "priority": "medium",
@@ -1138,10 +840,7 @@
    "project_id": "billing",
    "ticket": {
     "assignee": "qa-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-100",
     "key": "KAN-100",
     "priority": "medium",
@@ -1158,10 +857,7 @@
    "project_id": "mobile",
    "ticket": {
     "assignee": "frontend-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-164",
     "key": "KAN-164",
     "priority": "medium",
@@ -1176,20 +872,13 @@
   {
    "doing": "Writing the overlap test",
    "milestone_id": "sp",
-   "plan": {
-    "doing": "Writing the overlap test",
-    "done": 3,
-    "total": 6
-   },
+   "plan": {"doing":"Writing the overlap test","done":3,"total":6},
    "project_id": "webhooks",
    "session_id": "demo-rotate-keys",
    "since": 1797344520000,
    "ticket": {
     "assignee": "backend-engineer",
-    "criteria": {
-     "met": 2,
-     "total": 4
-    },
+    "criteria": {"met":2,"total":4},
     "id": "ticket-62",
     "key": "KAN-62",
     "priority": "high",
@@ -1202,20 +891,13 @@
   {
    "doing": "Running the tests, 61 of 96",
    "milestone_id": "sp",
-   "plan": {
-    "doing": "Running the tests, 61 of 96",
-    "done": 4,
-    "total": 6
-   },
+   "plan": {"doing":"Running the tests, 61 of 96","done":4,"total":6},
    "project_id": "webhooks",
    "session_id": "demo-node-sdk",
    "since": 1797344100000,
    "ticket": {
     "assignee": "frontend-engineer",
-    "criteria": {
-     "met": 4,
-     "total": 5
-    },
+    "criteria": {"met":4,"total":5},
     "id": "ticket-64",
     "key": "KAN-64",
     "priority": "medium",
@@ -1228,20 +910,13 @@
   {
    "doing": "Writing the header page",
    "milestone_id": "sp",
-   "plan": {
-    "doing": "Writing the header page",
-    "done": 1,
-    "total": 4
-   },
+   "plan": {"doing":"Writing the header page","done":1,"total":4},
    "project_id": "webhooks",
    "session_id": "demo-header-page",
    "since": 1797344640000,
    "ticket": {
     "assignee": "product-manager",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-66",
     "key": "KAN-66",
     "priority": "medium",
@@ -1254,20 +929,13 @@
   {
    "doing": "Trying 40 broken payloads",
    "milestone_id": "sa",
-   "plan": {
-    "doing": "Trying 40 broken payloads",
-    "done": 2,
-    "total": 5
-   },
+   "plan": {"doing":"Trying 40 broken payloads","done":2,"total":5},
    "project_id": "webhooks",
    "session_id": "demo-attack-endpoint",
    "since": 1797343200000,
    "ticket": {
     "assignee": "qa-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-70",
     "key": "KAN-70",
     "priority": "high",
@@ -1280,20 +948,13 @@
   {
    "doing": "Checking it in three time zones",
    "milestone_id": null,
-   "plan": {
-    "doing": "Checking it in three time zones",
-    "done": 3,
-    "total": 4
-   },
+   "plan": {"doing":"Checking it in three time zones","done":3,"total":4},
    "project_id": "webhooks",
    "session_id": "demo-time-zone",
    "since": 1797344340000,
    "ticket": {
     "assignee": "qa-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-69",
     "key": "KAN-69",
     "priority": "medium",

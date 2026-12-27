@@ -38,46 +38,7 @@
    44.0,
    44.0
   ],
-  "done": [
-   0,
-   0,
-   0,
-   1,
-   2,
-   3,
-   3,
-   3,
-   3,
-   4,
-   5,
-   6,
-   7,
-   7,
-   7,
-   7,
-   9,
-   11,
-   12,
-   13,
-   13,
-   13,
-   13,
-   14,
-   16,
-   17,
-   18,
-   18,
-   18,
-   18,
-   19,
-   21,
-   22,
-   23,
-   23,
-   23,
-   24,
-   24
-  ],
+  "done": [0,0,0,1,2,3,3,3,3,4,5,6,7,7,7,7,9,11,12,13,13,13,13,14,16,17,18,18,18,18,19,21,22,23,23,23,24,24],
   "from": 1794096000000,
   "high": [
    24.0,
@@ -155,46 +116,7 @@
    43.4,
    44.0
   ],
-  "scope": [
-   4,
-   5,
-   6,
-   7,
-   7,
-   7,
-   7,
-   9,
-   11,
-   12,
-   13,
-   13,
-   13,
-   13,
-   14,
-   16,
-   17,
-   18,
-   18,
-   21,
-   22,
-   25,
-   28,
-   29,
-   31,
-   32,
-   34,
-   37,
-   44,
-   44,
-   44,
-   44,
-   44,
-   44,
-   44,
-   44,
-   44,
-   44
-  ]
+  "scope": [4,5,6,7,7,7,7,9,11,12,13,13,13,13,14,16,17,18,18,21,22,25,28,29,31,32,34,37,44,44,44,44,44,44,44,44,44,44]
  },
  "done": {
   "by_day": [
@@ -336,10 +258,7 @@
    },
    "ticket": {
     "assignee": "backend-engineer",
-    "criteria": {
-     "met": 4,
-     "total": 5
-    },
+    "criteria": {"met":4,"total":5},
     "id": "ticket-58",
     "key": "KAN-58",
     "priority": "high",
@@ -358,10 +277,7 @@
    "question": null,
    "ticket": {
     "assignee": "frontend-engineer",
-    "criteria": {
-     "met": 6,
-     "total": 6
-    },
+    "criteria": {"met":6,"total":6},
     "id": "ticket-61",
     "key": "KAN-61",
     "priority": "medium",
@@ -380,10 +296,7 @@
    "question": null,
    "ticket": {
     "assignee": "user",
-    "criteria": {
-     "met": 1,
-     "total": 3
-    },
+    "criteria": {"met":1,"total":3},
     "id": "ticket-72",
     "key": "KAN-72",
     "priority": "medium",
@@ -395,51 +308,19 @@
    "who": "product-manager"
   }
  ],
- "left_out": {
-  "for_you": 0,
-  "projects": 0,
-  "working": 0
- },
+ "left_out": {"for_you":0,"projects":0,"working":0},
  "now": 1797344760000,
  "projects": [
   {
-   "agents": {
-    "limit": 4,
-    "working": 5
-   },
+   "agents": {"limit":4,"working":5},
    "color": "blue",
-   "counts": {
-    "doing": 4,
-    "done": 24,
-    "review": 3,
-    "todo": 13,
-    "total": 44
-   },
-   "days": [
-    2,
-    1,
-    1,
-    0,
-    0,
-    0,
-    1,
-    2,
-    1,
-    1,
-    0,
-    0,
-    1,
-    0
-   ],
+   "counts": {"doing":4,"done":24,"review":3,"todo":13,"total":44},
+   "days": [2,1,1,0,0,0,1,2,1,1,0,0,1,0],
    "due": 1799193599999,
    "for_you": 3,
    "id": "webhooks",
    "kind": "work",
-   "lands": {
-    "at": 1799539199999,
-    "high": 1799107199999,
-    "low": 1800143999999
-   },
+   "lands": {"at":1799539199999,"high":1799107199999,"low":1800143999999},
    "lead": "product-manager",
    "milestones": [
     {
@@ -509,26 +390,9 @@
    ],
    "name": "Webhooks v2",
    "order_at": "2026-10-26T09:00:00.000Z",
-   "pace": {
-    "before": 4.0,
-    "per_week": 5.0
-   },
-   "state": {
-    "code": "late",
-    "days": 4,
-    "quiet_days": null,
-    "why": null
-   },
-   "weeks": [
-    0,
-    0,
-    0,
-    4,
-    5,
-    5,
-    5,
-    5
-   ]
+   "pace": {"before":4.0,"per_week":5.0},
+   "state": {"code":"late","days":4,"quiet_days":null,"why":null},
+   "weeks": [0,0,0,4,5,5,5,5]
   }
  ],
  "recent": [
@@ -539,10 +403,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "backend-engineer",
-    "criteria": {
-     "met": 4,
-     "total": 5
-    },
+    "criteria": {"met":4,"total":5},
     "id": "ticket-58",
     "key": "KAN-58",
     "priority": "high",
@@ -559,10 +420,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "backend-engineer",
-    "criteria": {
-     "met": 4,
-     "total": 5
-    },
+    "criteria": {"met":4,"total":5},
     "id": "ticket-58",
     "key": "KAN-58",
     "priority": "high",
@@ -579,10 +437,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "qa-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-69",
     "key": "KAN-69",
     "priority": "medium",
@@ -599,10 +454,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "frontend-engineer",
-    "criteria": {
-     "met": 6,
-     "total": 6
-    },
+    "criteria": {"met":6,"total":6},
     "id": "ticket-61",
     "key": "KAN-61",
     "priority": "medium",
@@ -619,10 +471,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "backend-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-56",
     "key": "KAN-56",
     "priority": "medium",
@@ -639,10 +488,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "backend-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-55",
     "key": "KAN-55",
     "priority": "medium",
@@ -659,10 +505,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "frontend-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-51",
     "key": "KAN-51",
     "priority": "medium",
@@ -679,10 +522,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "backend-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-52",
     "key": "KAN-52",
     "priority": "medium",
@@ -699,10 +539,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "backend-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-50",
     "key": "KAN-50",
     "priority": "medium",
@@ -719,10 +556,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "backend-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-48",
     "key": "KAN-48",
     "priority": "medium",
@@ -739,10 +573,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "frontend-engineer",
-    "criteria": {
-     "met": 4,
-     "total": 5
-    },
+    "criteria": {"met":4,"total":5},
     "id": "ticket-64",
     "key": "KAN-64",
     "priority": "medium",
@@ -759,10 +590,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "backend-engineer",
-    "criteria": {
-     "met": 2,
-     "total": 4
-    },
+    "criteria": {"met":2,"total":4},
     "id": "ticket-62",
     "key": "KAN-62",
     "priority": "high",
@@ -779,10 +607,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "qa-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-70",
     "key": "KAN-70",
     "priority": "high",
@@ -799,10 +624,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "frontend-engineer",
-    "criteria": {
-     "met": 6,
-     "total": 6
-    },
+    "criteria": {"met":6,"total":6},
     "id": "ticket-61",
     "key": "KAN-61",
     "priority": "medium",
@@ -819,10 +641,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "qa-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-69",
     "key": "KAN-69",
     "priority": "medium",
@@ -839,10 +658,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "backend-engineer",
-    "criteria": {
-     "met": 4,
-     "total": 5
-    },
+    "criteria": {"met":4,"total":5},
     "id": "ticket-58",
     "key": "KAN-58",
     "priority": "high",
@@ -859,10 +675,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "product-manager",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-66",
     "key": "KAN-66",
     "priority": "medium",
@@ -879,10 +692,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "backend-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-56",
     "key": "KAN-56",
     "priority": "medium",
@@ -899,10 +709,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "backend-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-71",
     "key": "KAN-71",
     "priority": "medium",
@@ -919,10 +726,7 @@
    "project_id": "webhooks",
    "ticket": {
     "assignee": "backend-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-67",
     "key": "KAN-67",
     "priority": "medium",
@@ -937,20 +741,13 @@
   {
    "doing": "Writing the overlap test",
    "milestone_id": "sp",
-   "plan": {
-    "doing": "Writing the overlap test",
-    "done": 3,
-    "total": 6
-   },
+   "plan": {"doing":"Writing the overlap test","done":3,"total":6},
    "project_id": "webhooks",
    "session_id": "demo-rotate-keys",
    "since": 1797344520000,
    "ticket": {
     "assignee": "backend-engineer",
-    "criteria": {
-     "met": 2,
-     "total": 4
-    },
+    "criteria": {"met":2,"total":4},
     "id": "ticket-62",
     "key": "KAN-62",
     "priority": "high",
@@ -963,20 +760,13 @@
   {
    "doing": "Running the tests, 61 of 96",
    "milestone_id": "sp",
-   "plan": {
-    "doing": "Running the tests, 61 of 96",
-    "done": 4,
-    "total": 6
-   },
+   "plan": {"doing":"Running the tests, 61 of 96","done":4,"total":6},
    "project_id": "webhooks",
    "session_id": "demo-node-sdk",
    "since": 1797344100000,
    "ticket": {
     "assignee": "frontend-engineer",
-    "criteria": {
-     "met": 4,
-     "total": 5
-    },
+    "criteria": {"met":4,"total":5},
     "id": "ticket-64",
     "key": "KAN-64",
     "priority": "medium",
@@ -989,20 +779,13 @@
   {
    "doing": "Writing the header page",
    "milestone_id": "sp",
-   "plan": {
-    "doing": "Writing the header page",
-    "done": 1,
-    "total": 4
-   },
+   "plan": {"doing":"Writing the header page","done":1,"total":4},
    "project_id": "webhooks",
    "session_id": "demo-header-page",
    "since": 1797344640000,
    "ticket": {
     "assignee": "product-manager",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-66",
     "key": "KAN-66",
     "priority": "medium",
@@ -1015,20 +798,13 @@
   {
    "doing": "Trying 40 broken payloads",
    "milestone_id": "sa",
-   "plan": {
-    "doing": "Trying 40 broken payloads",
-    "done": 2,
-    "total": 5
-   },
+   "plan": {"doing":"Trying 40 broken payloads","done":2,"total":5},
    "project_id": "webhooks",
    "session_id": "demo-attack-endpoint",
    "since": 1797343200000,
    "ticket": {
     "assignee": "qa-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-70",
     "key": "KAN-70",
     "priority": "high",
@@ -1041,20 +817,13 @@
   {
    "doing": "Checking it in three time zones",
    "milestone_id": null,
-   "plan": {
-    "doing": "Checking it in three time zones",
-    "done": 3,
-    "total": 4
-   },
+   "plan": {"doing":"Checking it in three time zones","done":3,"total":4},
    "project_id": "webhooks",
    "session_id": "demo-time-zone",
    "since": 1797344340000,
    "ticket": {
     "assignee": "qa-engineer",
-    "criteria": {
-     "met": 0,
-     "total": 0
-    },
+    "criteria": {"met":0,"total":0},
     "id": "ticket-69",
     "key": "KAN-69",
     "priority": "medium",
