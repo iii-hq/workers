@@ -71,7 +71,9 @@ let container: HTMLDivElement
 let root: Root
 let queries: QueryClient
 
-const settle = () => act(async () => void (await vi.dynamicImportSettled()))
+/** Calls answer, and the query client tells the page in a timer of its own. */
+const settle = () =>
+  act(async () => void (await new Promise((done) => setTimeout(done, 20))))
 const button = (name: string) =>
   [...container.querySelectorAll('button')].find(
     (item) => (item.getAttribute('aria-label') ?? item.textContent) === name,
@@ -87,7 +89,10 @@ const press = async (name: string) => {
 /** What the page does when the engine reports a change. */
 const readAgainNow = () =>
   queries.invalidateQueries({ queryKey: configurationKeys.rawValue('demo') })
-const readAgain = () => act(readAgainNow)
+const readAgain = async () => {
+  await act(readAgainNow)
+  await settle()
+}
 const editNow = (patch: Record<string, unknown>) =>
   form.onChange({ ...(form.value as object), ...patch } as never)
 const edit = (patch: Record<string, unknown>) => act(() => editNow(patch))
@@ -221,13 +226,15 @@ describe('WorkerEditor when the entry changes while it is open', () => {
   })
 
   it('shows a value that went back to what the page had read first', async () => {
-    edit({ mode: 'mine' })
+    edit({ limit: 5 })
     engine.value = { ...engine.value, limit: 9 }
+    // Save reads past the query cache, which still holds 3.
     await press('Save changes')
-    expect(form.value).toMatchObject({ limit: 9 })
-    engine.value = { limit: 3, mode: 'fast', api_key: 'one' }
+    expect(notice()?.textContent).toContain('9')
+    engine.value = { ...engine.value, limit: 3 }
     await readAgain()
-    expect(form.value).toMatchObject({ limit: 3, mode: 'fast' })
+    expect(notice()?.textContent).toContain('3')
+    expect(notice()?.textContent).not.toContain('9')
   })
 
   it('moves the keyboard on to Save after the last choice', async () => {

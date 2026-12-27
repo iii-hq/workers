@@ -31,6 +31,7 @@ export function ConflictNotice({
   return (
     <section
       aria-label="Settings changed elsewhere"
+      data-conflicts
       className="max-h-64 overflow-y-auto overscroll-contain py-1"
     >
       <p role="alert" className="text-sm leading-5 text-foreground">
@@ -118,7 +119,7 @@ function focusAfterChoice(pressed: HTMLElement) {
   const bar = pressed.closest('[data-save-bar]')
   requestAnimationFrame(() => {
     if (pressed.isConnected) return
-    const next = bar?.querySelector<HTMLElement>('section button')
+    const next = bar?.querySelector<HTMLElement>('[data-conflicts] button')
     const save = bar?.querySelector<HTMLElement>('[data-save]')
     ;(next ?? save)?.focus()
   })

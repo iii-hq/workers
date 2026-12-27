@@ -153,7 +153,8 @@ export function WorkerEditor({
     const changed = !jsonEqual(latestStored.current, valueQuery.data)
     rebase(valueQuery.data)
     if (changed) {
-      setStatus((cur) => (cur.kind === 'saving' ? cur : { kind: 'idle' }))
+      // A failed save keeps its message: this read says nothing about it.
+      setStatus((cur) => (cur.kind === 'saved' ? { kind: 'idle' } : cur))
     }
   }, [rebase, valueQuery.data, valueQuery.dataUpdatedAt])
 
