@@ -27,6 +27,8 @@ let root: Root
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  // Lexical measures the caret to scroll it into view; jsdom has no layout.
+  Range.prototype.getBoundingClientRect = () => new DOMRect()
   vi.stubGlobal('matchMedia', (query: string) => ({
     matches: query === '(pointer: coarse)',
     addEventListener: () => {},
@@ -43,6 +45,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   container.remove()
+  Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect')
   vi.unstubAllGlobals()
 })
 
