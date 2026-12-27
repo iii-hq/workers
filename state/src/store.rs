@@ -197,7 +197,7 @@ fn decode_index(encoded: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-fn index_file_name(index: &str) -> String {
+pub(crate) fn index_file_name(index: &str) -> String {
     format!("{}.{}", encode_index(index), KEY_FILE_EXTENSION)
 }
 
