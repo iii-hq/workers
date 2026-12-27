@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use iii_sdk::IIIClient;
@@ -45,12 +45,14 @@ pub(super) async fn look(cfg: &Config, id: &str, open: usize) -> Duration {
 pub(super) fn observed(args: impl Iterator<Item = OnChangeArgs>) -> BTreeSet<String> {
     let ids = args.flat_map(|args| args.ids.unwrap_or_default());
     let ids: BTreeSet<String> = ids.map(|id| id.to_ascii_lowercase()).collect();
-    if ids.len() > MOST_OPEN {
-        tracing::warn!(
-            "{} items are open, and {MOST_OPEN} are looked at",
-            ids.len()
-        );
+    // Once, and not each time that they are looked up.
+    static SAID: AtomicBool = AtomicBool::new(false);
+    let too_many = ids.len() > MOST_OPEN;
+    if too_many && !SAID.load(Ordering::Relaxed) {
+        let open = ids.len();
+        tracing::warn!("{open} items are open, and {MOST_OPEN} are looked at");
     }
+    SAID.store(too_many, Ordering::Relaxed);
     ids.into_iter().take(MOST_OPEN).collect()
 }
 
@@ -100,6 +102,13 @@ impl Clocks {
                 self.running.insert(id, tokio::spawn(clock));
             }
         }
+        // A clock has its door as long as it runs.
+        self.doors.retain(|_, door| Arc::strong_count(door) > 1);
+    }
+
+    #[cfg(test)]
+    pub fn hosts(&self) -> usize {
+        self.doors.len()
     }
 }
 

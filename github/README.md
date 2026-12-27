@@ -1069,8 +1069,8 @@ reads once when somebody does again.
   ids, 100 at once: with more, each has its turn less often. Not told are a new
   one or a comment among more than 100 that changed between two looks, when no
   list shows it, and most comments on something closed.
-- **Who begins to observe** is told what a list or an item that was given out in
-  the last two minutes does not have, also when the others heard it already. So
+- **Who begins to observe** is told what an item that was given out in the last
+  two minutes does not have, or a list that was, or that is still kept, also when the others heard it already. So
   nothing is lost between a page's read and its observer, or when a tab comes
   back and gets what was kept. Of a list with a filter nobody can say that: it is
   called without `items`, and the page reads once more.
@@ -1110,7 +1110,7 @@ item takes 30 points: 60 while checks run, or while its newest commit has no
 check, and up to 120 while GitHub also works out whether that one can go in. An open list takes 30, and 60
 with more than 100 open. Of a list with checks that run it is 1 or 2 points
 more each time for each 25 such rows, also for one that never ends. What nobody observes
-takes none. Without `kinds` it is all twice.
+takes none. Without `kinds` a list is looked at twice, once for each kind.
 
 **At the limit.** The last tenth of the points is left to what a person does. A
 list then answers what it last knew, with `late` saying since when and, in

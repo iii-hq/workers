@@ -968,8 +968,9 @@ pub(crate) enum Asks {
     /// asking again is not: that leaves the last of the hour's points alone.
     Page(Duration),
     /// The same, because it was told of a change a moment ago. That is nothing a
-    /// person does, however long ago it was read.
-    Told(Duration),
+    /// person does, however long ago it was read. `fresh`: it says that it is, and
+    /// is believed while there are points to spare.
+    Told { after: Duration, fresh: bool },
     /// This worker by itself, for whoever has it open. It never opens anything.
     Look(Duration),
 }
@@ -985,22 +986,28 @@ pub(crate) async fn whole(
     // GitHub takes a name in any letter case.
     let of = json!([repo.lower().full(), number, before]);
     let account = who::account(cfg, host).await?;
-    let look = matches!(asks, Asks::Look(_));
+    let by_itself = matches!(asks, Asks::Told { .. } | Asks::Look(_));
     let mut within = match asks {
         Asks::Call => None,
         Asks::Now => Some(FRESH_EVERY),
-        Asks::Page(after) | Asks::Told(after) | Asks::Look(after) => Some(after),
+        Asks::Page(after) | Asks::Told { after, .. } | Asks::Look(after) => Some(after),
     };
     let old = match asks {
         Asks::Call | Asks::Now => None,
-        Asks::Page(_) | Asks::Told(_) | Asks::Look(_) => {
-            KEPT.last(&who::question(&account, &of)).await
+        Asks::Page(_) | Asks::Told { .. } | Asks::Look(_) => {
+            KEPT.before(&who::question(&account, &of)).await
         }
     };
-    if look && old.is_none() {
-        limit::spare(cfg, host, &account.key)?;
+    let is_forgotten = old.as_ref().is_none_or(|(_, _, written)| *written);
+    if by_itself
+        && is_forgotten
+        && let Err(e) = limit::spare(cfg, host, &account.key)
+    {
+        // An old answer says that it is one.
+        let late = old.and_then(|(old, ..)| old.instead_of(&e));
+        return late.ok_or(e);
     }
-    if let Some((old, age)) = old
+    if let Some((old, age, false)) = old
         && let Some(after) = within
     {
         // A watch has looked at it since, on gh's own host.
@@ -1024,6 +1031,11 @@ pub(crate) async fn whole(
         if moved {
             within = Some(FRESH_EVERY);
         }
+    }
+    if matches!(asks, Asks::Told { fresh: true, .. })
+        && limit::spare(cfg, host, &account.key).is_ok()
+    {
+        within = Some(FRESH_EVERY);
     }
     answered_within(&KEPT, cfg, host, &of, within, || async {
         let answer = asked(|ask| {

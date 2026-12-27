@@ -13,7 +13,7 @@ use super::given::{self, MOST, News};
 use super::open::{AT_ONCE, Clocks, MOST_OPEN, look, observed};
 use super::read::read;
 use super::read_tests::PULL;
-use super::tests::{later, reset, spent};
+use super::tests::{later, plenty, reset, spent};
 use crate::configuration::config_cell;
 use crate::reads::demo::{Day, asked};
 
@@ -270,7 +270,7 @@ async fn a_look_leaves_the_last_tenth_alone() {
     assert!(wait > crate::reads::item::OPEN, "it goes slower: {wait:?}");
     let before = spent(&day);
     later(wait).await;
-    let wait = look(&day.cfg, PULL, 1).await;
+    look(&day.cfg, PULL, 1).await;
     assert_eq!(spent(&day), before, "GitHub was asked");
     assert_eq!(told(&mut news), [[PULL]], "that it waits");
     opened(&day, "issue:github.com/acme/shop#478").await;
@@ -281,7 +281,7 @@ async fn a_look_leaves_the_last_tenth_alone() {
     assert_eq!(spent(&day), before);
     // The hour is over.
     day.change(|state| state["rate"]["remaining"] = json!(4990));
-    later(wait + MINUTE).await;
+    later(MINUTE * 41).await;
     look(&day.cfg, PULL, 1).await;
     assert_eq!(told(&mut news), [[PULL]]);
     assert!(opened(&day, PULL).await.late.is_none());
@@ -417,6 +417,138 @@ async fn a_repository_open_under_two_names_does_not_ring_itself() {
     assert!(told(&mut news).is_empty(), "nothing happened");
 }
 
+/// #482 is open, and its last answer says that only a fiftieth of the hour's
+/// points is left. How long that answer stands.
+async fn at_the_limit(day: &Day) -> Duration {
+    given::follow(&[PULL.to_string()].into_iter().collect());
+    let reset = reset();
+    day.change(|state| {
+        state["rate"] = json!({ "limit": 5000, "remaining": 100, "resetAt": reset });
+    });
+    later(DUE).await;
+    look(&day.cfg, PULL, 1).await
+}
+
+/// Something else was written or told since, so the kept answer is no longer
+/// good. That is no reason to ask at the limit: whoever has it open gets it as
+/// the old one that it is.
+#[tokio::test]
+async fn a_forgotten_answer_spends_nothing_at_the_last_tenth() {
+    let day = Day::new().await;
+    opened(&day, PULL).await;
+    let mut news = given::news();
+    let wait = at_the_limit(&day).await;
+    let before = spent(&day);
+    crate::reads::item::KEPT.forget();
+    later(wait).await;
+    look(&day.cfg, PULL, 1).await;
+    assert_eq!(spent(&day), before, "the look asked");
+    given::heard(&news.try_recv().unwrap().event(), true);
+    for fresh in [false, true] {
+        let request = json!({ "id": PULL, "fresh": fresh });
+        let got = read(&day.cfg, &asked(request)).await.unwrap();
+        assert!(got.late.is_some(), "it says until when");
+    }
+    assert_eq!(spent(&day), before, "the page asked");
+    assert!(told(&mut news).is_empty(), "it goes round");
+}
+
+/// Somebody presses a button. What came of it is worth a point at the limit too.
+#[tokio::test]
+async fn a_page_sees_its_own_write_at_the_last_tenth() {
+    let day = Day::new().await;
+    opened(&day, PULL).await;
+    at_the_limit(&day).await;
+    let before = spent(&day).0;
+    day.change(|state| item(state, 482)["title"] = json!("Other"));
+    let event = json!({ "event_id": "1", "at": "2026-12-18T17:26:00Z", "items": [PULL], "by": "worker",
+        "places": [{ "host": "github.com", "scope": "acme/shop" }] });
+    crate::reads::forget();
+    given::heard(&asked(event), false);
+    let got = opened(&day, PULL).await;
+    assert!(got.late.is_none());
+    assert_eq!(got.item.title, "Other");
+    assert_eq!(spent(&day).0, before + 1);
+}
+
+/// A change is told of one that nobody has open. Whoever opens it right then is
+/// a person all the same.
+#[tokio::test]
+async fn opening_one_goes_on_at_the_limit_whatever_was_told() {
+    let day = Day::new().await;
+    opened(&day, PULL).await;
+    let wait = at_the_limit(&day).await;
+    given::follow(&std::collections::BTreeSet::new());
+    later(wait).await;
+    let event = json!({ "event_id": "1", "at": "2026-12-18T17:26:00Z", "items": [PULL], "by": "service",
+        "places": [{ "host": "github.com", "scope": "acme/shop" }] });
+    given::heard(&asked(event), true);
+    assert!(opened(&day, PULL).await.late.is_none());
+}
+
+/// Somebody presses "refresh" a moment after a change was told, and there are
+/// points enough.
+#[tokio::test]
+async fn whoever_wants_it_now_gets_it_now() {
+    let day = Day::new().await;
+    opened(&day, PULL).await;
+    given::follow(&[PULL.to_string()].into_iter().collect());
+    let event = json!({ "event_id": "1", "at": "2026-12-18T17:26:00Z", "items": [PULL], "by": "service",
+        "places": [{ "host": "github.com", "scope": "acme/shop" }] });
+    given::heard(&asked(event), true);
+    day.change(|state| item(state, 482)["title"] = json!("Other"));
+    later(Duration::from_secs(3)).await;
+    assert_ne!(opened(&day, PULL).await.item.title, "Other", "it is kept");
+    let fresh = json!({ "id": PULL, "fresh": true });
+    let got = read(&day.cfg, &asked(fresh)).await.unwrap();
+    assert_eq!(got.item.title, "Other");
+}
+
+/// Another login has points, or the computer slept until the hour was over. It
+/// was to wait for another half an hour.
+#[tokio::test]
+async fn a_limit_that_ends_early_is_noticed_within_a_minute() {
+    let day = Day::new().await;
+    opened(&day, PULL).await;
+    let mut news = given::news();
+    let wait = at_the_limit(&day).await;
+    let before = spent(&day);
+    later(wait).await;
+    let wait = look(&day.cfg, PULL, 1).await;
+    assert!(wait < MINUTE + Duration::from_secs(1), "{wait:?}");
+    assert_eq!(told(&mut news), [[PULL]]);
+    looks(&day, PULL, MINUTE * 3).await;
+    assert_eq!(spent(&day), before, "GitHub was asked");
+    assert!(told(&mut news).is_empty(), "it is known");
+    plenty(&day);
+    look(&day.cfg, PULL, 1).await;
+    assert_eq!(told(&mut news), [[PULL]]);
+    assert!(opened(&day, PULL).await.late.is_none());
+}
+
+/// Hosts come and go with the items that are open.
+#[tokio::test]
+async fn a_host_that_nothing_is_open_of_is_forgotten() {
+    let day = Day::new().await;
+    let mut clocks = Clocks::new(config_cell(day.cfg.clone()));
+    let on = |host: u64| {
+        [format!("issue:h{host}.test/acme/shop#1")]
+            .into_iter()
+            .collect()
+    };
+    // None of these clocks gets as far as asking anybody.
+    for host in 0..20 {
+        clocks.follow(on(host));
+    }
+    assert!(clocks.hosts() > 0);
+    clocks.follow(std::collections::BTreeSet::new());
+    for _ in 0..3 {
+        tokio::task::yield_now().await;
+    }
+    clocks.follow(std::collections::BTreeSet::new());
+    assert_eq!(clocks.hosts(), 0);
+}
+
 /// The page asks as for a person each time that it is told. At the last tenth
 /// that would bring a new answer, which is told, and an old one again after it.
 #[tokio::test]
@@ -424,12 +556,7 @@ async fn at_the_last_tenth_a_page_that_was_told_spends_nothing() {
     let day = Day::new().await;
     opened(&day, PULL).await;
     let mut news = given::news();
-    let reset = reset();
-    day.change(|state| {
-        state["rate"] = json!({ "limit": 5000, "remaining": 100, "resetAt": reset });
-    });
-    later(DUE).await;
-    let wait = look(&day.cfg, PULL, 1).await;
+    let wait = at_the_limit(&day).await;
     let before = spent(&day);
     later(wait).await;
     look(&day.cfg, PULL, 1).await;

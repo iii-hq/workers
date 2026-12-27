@@ -39,6 +39,13 @@ pub(super) async fn later(by: Duration) {
 
 pub(super) const TWO_MINUTES: Duration = Duration::from_secs(120);
 
+/// There are points again, sooner than GitHub had said.
+pub(super) fn plenty(day: &Day) {
+    let rate = json!({ "limit": 5000, "remaining": 4990, "resetAt": reset() });
+    day.change(|state| state["rate"] = rate.clone());
+    crate::reads::limit::saw(&day.cfg, None, &json!({ "rateLimit": rate }));
+}
+
 /// When the hour starts over, in GitHub's words: 40 minutes from now.
 pub(super) fn reset() -> String {
     let at = Utc::now() + TimeDelta::minutes(40);

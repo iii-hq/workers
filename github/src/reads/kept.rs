@@ -111,6 +111,12 @@ impl<T> Kept<T> {
     /// The answer to `question` and how old it is, if it may still stand in and
     /// nothing was written since.
     pub async fn last(&self, question: &str) -> Option<(Got<T>, Duration)> {
+        let (got, age, written) = self.before(question).await?;
+        (!written).then_some((got, age))
+    }
+
+    /// The same, also when something was written since: that it was, is the last.
+    pub async fn before(&self, question: &str) -> Option<(Got<T>, Duration, bool)> {
         let slot = {
             let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
             slots.get(question).map(|(slot, _)| slot.clone())
@@ -120,7 +126,7 @@ impl<T> Kept<T> {
         let since = *self.since.lock().unwrap_or_else(|e| e.into_inner());
         let written = since.is_some_and(|since| since > got.asked);
         let age = at.elapsed();
-        (age < STANDS_IN && !written).then(|| (got.clone(), age))
+        (age < STANDS_IN).then(|| (got.clone(), age, written))
     }
 
     fn slot(&self, question: &str) -> Arc<tokio::sync::Mutex<Slot<T>>> {

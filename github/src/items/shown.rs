@@ -65,8 +65,9 @@ struct List {
     /// How often that was told, and still it failed; and when it may be again.
     rang: u32,
     from: Instant,
-    /// When it was given out last.
+    /// When it was given out last, and until when whoever asks still gets it.
     out: Instant,
+    kept: Instant,
 }
 
 static SHOWN: Mutex<Vec<List>> = Mutex::new(Vec::new());
@@ -107,7 +108,13 @@ impl List {
             rang: 0,
             from: now,
             out: now,
+            kept: now,
         }
+    }
+
+    /// Whether somebody who comes now can have it: they just got it, or get it now.
+    fn is_out(&self) -> bool {
+        self.out.elapsed() < JUST || (self.newest && Instant::now() < self.kept)
     }
 
     /// Whether the look is over some of the same.
@@ -152,6 +159,7 @@ pub(super) fn gave(
     let rows = Look::of(host, false, got, &ask.repos, checks);
     keep(List {
         rows: Some(Arc::new(rows)),
+        kept: Instant::now() + got.value.left(got),
         ..List::new(ask, host, got.asked)
     });
 }
@@ -203,8 +211,16 @@ fn keep(mut list: List) {
 pub(super) fn follow(args: &[OnChangeArgs]) {
     shown().retain(|list| {
         let is_observed = || args.iter().any(|args| list.is_observed(args));
-        list.out.elapsed() < JUST || (list.newest && is_observed())
+        list.is_out() || (list.newest && is_observed())
     });
+}
+
+/// The rows of these lists, for what a look does not know yet.
+pub(super) fn rows(source: &str, kind: Kind) -> Vec<Arc<Look>> {
+    let shown = shown();
+    let lists = shown.iter();
+    let lists = lists.filter(|list| list.source == source && list.kind == kind);
+    lists.filter_map(|list| list.rows.clone()).collect()
 }
 
 /// Whether a page got a list of these places just now, and it was a good one.
@@ -216,7 +232,7 @@ pub(super) fn just_gave(source: &str, kind: Kind, places: &[At]) -> bool {
             places => list.places.iter().any(|at| places.iter().any(|p| p.is(at))),
         };
         let about = list.source == source && list.kind == kind && there;
-        about && list.rows.is_some() && list.out.elapsed() < JUST
+        about && list.rows.is_some() && list.is_out()
     })
 }
 
@@ -264,7 +280,7 @@ pub(super) fn missed(source: &str, kind: Kind, now: &Look, arrived: bool, back: 
         if !about || list.asked >= now.asked {
             continue;
         }
-        let late = arrived && list.out.elapsed() < JUST;
+        let late = arrived && list.is_out();
         if let Some(had) = list.rows.clone() {
             if late && list.plain {
                 let news = news(std::slice::from_ref(&had), now, kind);

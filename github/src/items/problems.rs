@@ -1,7 +1,12 @@
 //! What went wrong, in the words of the format and for a person.
 
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::Duration;
+
 use chrono::{DateTime, SecondsFormat, Utc};
 use iii_sdk::errors::Error;
+use tokio::time::Instant;
 
 use super::format::{Problem, ProblemCode};
 use crate::config::Config;
@@ -49,6 +54,22 @@ impl ProblemCode {
             _ => Self::Unavailable,
         }
     }
+}
+
+/// A host that is silent is said this often, however often it is asked.
+const EVERY: Duration = Duration::from_secs(10 * 60);
+
+/// Whether this was not said of this source a moment ago. There is a source for
+/// each host that is configured, and few codes.
+fn is_news(source: &str, code: &str) -> bool {
+    static SAID: LazyLock<Mutex<HashMap<(String, String), Instant>>> =
+        LazyLock::new(Mutex::default);
+    let mut said = SAID.lock().unwrap_or_else(PoisonError::into_inner);
+    said.retain(|_, at| at.elapsed() < EVERY);
+    let about = (source.to_string(), code.to_string());
+    let is_new = !said.contains_key(&about);
+    said.entry(about).or_insert_with(Instant::now);
+    is_new
 }
 
 /// Where something was asked: what a problem names.
@@ -137,7 +158,7 @@ impl Problem {
             (ProblemCode::RateLimited, None) => "GitHub allows no more for the moment.".into(),
             (ProblemCode::Timeout, _) => "GitHub took too long to answer.".into(),
             (ProblemCode::Unavailable, _) => {
-                if !first.is_empty() {
+                if !first.is_empty() && is_news(&asked.source, code) {
                     tracing::warn!(code, "GitHub could not be read: {first}");
                 }
                 "GitHub could not be read just now.".into()
@@ -167,4 +188,23 @@ impl Problem {
 
 pub(crate) fn moment(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An outage in the night: the worker asks for each open item every minute.
+    #[tokio::test(start_paused = true)]
+    async fn an_outage_is_said_once_in_ten_minutes() {
+        let mut said = 0;
+        for _ in 0..60 {
+            for _item in 0..20 {
+                said += u32::from(is_news("github:night.test", "offline"));
+            }
+            tokio::time::advance(Duration::from_secs(60)).await;
+        }
+        assert_eq!(said, 6);
+        assert!(is_news("github:other.test", "offline"));
+    }
 }

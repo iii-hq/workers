@@ -16,6 +16,7 @@ use tokio::time::Instant;
 
 use super::ask::{Ask, Index};
 use super::format::{Checks, Kind, id_of};
+use super::given::AGAIN;
 use super::me::{Host, hosts};
 use super::names;
 use super::on_change::{At, By, ItemsChanged, LEAST, OnChangeArgs, noticed};
@@ -27,9 +28,9 @@ use super::shown;
 use crate::config::Config;
 use crate::reads::facts::{some, text};
 use crate::reads::gh::{Repo, failure};
+use crate::reads::item;
 use crate::reads::kept::{Got, Order};
 use crate::reads::who::digest;
-use crate::reads::{item, limit};
 use crate::repo::is_name;
 
 /// One question: what is open of a kind, in these repositories of a host, or
@@ -258,7 +259,7 @@ impl Look {
         }
     }
 
-    /// Takes over from the looks before it what GitHub works out again.
+    /// Takes over from what was read before it what GitHub works out again.
     fn settle(&mut self, before: &[Arc<Look>]) {
         let mut before: Vec<&Arc<Look>> = before.iter().collect();
         before.retain(|look| look.asked < self.asked);
@@ -375,7 +376,9 @@ impl Question {
         }
         let (looks, late, wait) = match found {
             Ok(mut look) => {
-                look.settle(&once);
+                // The first look knows no word yet, and a page can.
+                let pages = shown::rows(&self.host.source(), self.kind);
+                look.settle(&[&once[..], &pages[..]].concat());
                 let news = news(&once, &look, self.kind);
                 if !news.is_empty() {
                     super::forget_before(look.asked);
@@ -392,7 +395,9 @@ impl Question {
             }
             Err(e) => {
                 tracing::debug!(error = %e, "a look for the lists on screen failed");
-                (once, true, limit::pause(cfg, self.host.told.as_deref()))
+                // Not as long as the limit says: it can be over sooner, and until
+                // then this asks GitHub nothing.
+                (once, true, AGAIN)
             }
         };
         Known {
@@ -529,7 +534,7 @@ impl Looks {
             // is known of it stays until it answers.
             let own = Host::unnamed().source();
             hosts.retain(|host| host.source() != own);
-            most = limit::pause(cfg, None);
+            most = AGAIN;
             let due = Instant::now() + most;
             let stays = earlier.iter().filter(|known| known.about.0 == own);
             let stays = stays.map(|known| Known {

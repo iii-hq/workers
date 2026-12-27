@@ -306,7 +306,10 @@ pub(super) async fn look(cfg: &Config, id: &str) -> Result<ReadResponse, Error> 
 async fn given_out(cfg: &Config, r: &ReadRequest, asks: Asks) -> Result<ReadResponse, Error> {
     let to_page = !matches!(asks, Asks::Look(_));
     let asks = if to_page && given::was_told(&r.id) {
-        Asks::Told(KEEPS_UP)
+        Asks::Told {
+            after: KEEPS_UP,
+            fresh: asks == Asks::Now,
+        }
     } else {
         asks
     };

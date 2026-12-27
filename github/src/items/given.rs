@@ -14,7 +14,7 @@ use tokio::time::Instant;
 
 use super::address::address;
 use super::format::MergeState;
-use super::on_change::{ItemsChanged, concerns};
+use super::on_change::{By, ItemsChanged, concerns};
 use super::read::ReadResponse;
 use super::shown::JUST;
 use crate::reads::kept::Order;
@@ -85,7 +85,10 @@ impl Given {
         // The limit ends when it ends, and so does an outage.
         let open = if self.costs && !self.late { open } else { 0 };
         let crowd = u32::try_from(open.max(MOST)).unwrap_or(u32::MAX);
-        Some(self.at? + self.stands.saturating_mul(crowd) / MOST as u32 + SLACK)
+        // And that can be sooner than it said: somebody else signs in.
+        let most = if self.late { AGAIN } else { Duration::MAX };
+        let stands = self.stands.min(most);
+        Some(self.at? + stands.saturating_mul(crowd) / MOST as u32 + SLACK)
     }
 }
 
@@ -184,11 +187,16 @@ fn plain(value: &mut Value) {
 /// An event goes out. Whoever reads because of it gets nothing from before it, so
 /// that is where comparing goes on from: the same is not told once more. Not so
 /// when it is `only_open`, which comes from comparing here.
+///
+/// Whoever has it open and reads because GitHub had a change is no person who
+/// wants it. After a write somebody does want it, down to the last point.
 pub(super) fn heard(event: &ItemsChanged, only_open: bool) {
     let mut given = given();
-    let about = given.items.iter_mut().filter(|(id, _)| concerns(id, event));
-    for (_, known) in about {
-        known.told = Some(Instant::now());
+    let All { items, open } = &mut *given;
+    let about = items.iter_mut().filter(|(id, _)| concerns(id, event));
+    for (id, known) in about {
+        let by_itself = event.by == By::Service && open.contains(id);
+        known.told = by_itself.then(Instant::now);
         if !only_open {
             // Who is just about to observe has not heard it.
             known.older = known.older.max(known.out.take());

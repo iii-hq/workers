@@ -20,7 +20,7 @@ use super::looks::Looks;
 use super::on_change::{At, By, Checks, ItemsChanged, OnChangeArgs, gather};
 use super::read_tests::PULL;
 use super::seen;
-use super::tests::{TWO_MINUTES, later, listed, reset, spent};
+use super::tests::{TWO_MINUTES, later, listed, plenty, reset, spent};
 use crate::config::Config;
 use crate::reads::demo::{Day, asked};
 use crate::reads::item::{self, Asks};
@@ -630,6 +630,98 @@ async fn a_list_with_a_filter_is_read_again_when_its_page_is_back() {
     later(PACE).await;
     let (events, _) = round(&mut looks, &day.cfg, &shop).await;
     assert!(events.is_empty(), "once");
+}
+
+/// With fewer points left a list is kept for four minutes. The tab is back after
+/// three, observes first, and would get the one of before. Whether another window
+/// had something else on screen meanwhile is all the same.
+#[tokio::test]
+async fn a_tab_that_comes_back_late_hears_of_a_list_that_is_still_kept() {
+    let docs = json!([{ "host": "github.com", "scope": "acme/docs" }]);
+    let docs = args(docs, json!(["pull_request"]));
+    for another in [false, true] {
+        let day = Day::new().await;
+        listed(&day, json!({ "kind": "issue" })).await.unwrap();
+        let reset = reset();
+        day.change(|state| {
+            state["rate"] = json!({ "limit": 5000, "remaining": 1500, "resetAt": reset });
+        });
+        let filters = json!({ "checks": "failed" });
+        let request =
+            json!({ "kind": "pull_request", "places": ["acme/shop"], "filters": filters });
+        let list = || listed(&day, request.clone());
+        let mut looks = Looks::default();
+        let mut open = Vec::new();
+        if another {
+            open.push(docs.clone());
+            look(&mut looks, &day, &open).await;
+        }
+        assert!(!has(&list().await.unwrap(), "#470"));
+        day.change(|state| {
+            let failed = item(state, 482)["checks"].clone();
+            item(state, 470)["checks"] = failed;
+        });
+        later(Duration::from_secs(150)).await;
+        if another {
+            look(&mut looks, &day, &open).await;
+        }
+        later(Duration::from_secs(30)).await;
+        let before = spent(&day).0;
+        open.push(shop("pull_request"));
+        let (told, mut events) = unbounded_channel();
+        looks
+            .round(&Arc::new(day.cfg.clone()), &open, &told, true)
+            .await;
+        let events: Vec<ItemsChanged> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        assert!(is_again(&events), "{another}: {events:?}");
+        assert!(has(&list().await.unwrap(), "#470"), "{another}");
+        // The look, the list once more, and the checks of its two rows.
+        assert_eq!(spent(&day).0, before + 3, "{another}");
+        list().await.unwrap();
+        assert_eq!(spent(&day).0, before + 3, "{another}: once");
+    }
+}
+
+/// The base moves between a page's list and the first look, so that nobody knows
+/// what can go in. The page has the word of before.
+#[tokio::test]
+async fn a_conflict_is_told_though_the_first_look_did_not_know() {
+    let day = Day::new().await;
+    let shop = [shop("pull_request")];
+    let request = json!({ "kind": "pull_request", "places": ["acme/shop"] });
+    listed(&day, request).await.unwrap();
+    day.change(|state| state["unsettled"] = json!(99));
+    let mut looks = Looks::default();
+    assert!(look(&mut looks, &day, &shop).await.is_empty());
+    day.change(|state| {
+        state["unsettled"] = json!(0);
+        item(state, 482)["conflicts"] = json!(true);
+    });
+    later(PACE).await;
+    assert_eq!(look(&mut looks, &day, &shop).await, [PULL]);
+}
+
+/// Another login has points, or the computer slept until the hour was over.
+#[tokio::test]
+async fn a_list_notices_within_a_minute_that_the_limit_ended_early() {
+    let day = Day::new().await;
+    let shop = [shop("pull_request")];
+    let mut looks = Looks::default();
+    look(&mut looks, &day, &shop).await;
+    let reset = reset();
+    day.change(|state| {
+        state["rate"] = json!({ "limit": 5000, "remaining": 500, "resetAt": reset });
+    });
+    later(PACE).await;
+    let (_, wait) = round(&mut looks, &day.cfg, &shop).await;
+    later(wait).await;
+    let (events, wait) = round(&mut looks, &day.cfg, &shop).await;
+    assert!(is_again(&events), "{events:?}");
+    assert!(wait <= Duration::from_secs(60), "{wait:?}");
+    plenty(&day);
+    later(wait).await;
+    let (events, _) = round(&mut looks, &day.cfg, &shop).await;
+    assert!(is_again(&events), "{events:?}");
 }
 
 /// Another page observed already and was told, while this one had read its list
