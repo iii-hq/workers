@@ -1,0 +1,183 @@
+import {
+  Check,
+  Copy,
+  FileCode,
+  FileSpreadsheet,
+  FileText,
+  MessageSquareText,
+} from '@iii-workers/icons'
+import {
+  type ComponentProps,
+  type RefObject,
+  useContext,
+  useRef,
+  useState,
+} from 'react'
+import { Button } from '@/components/shadcn/button'
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+} from '@/components/shadcn/dropdown-menu'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
+import { ChatMenuContent, ChatMenuItem } from '@/components/ui/ChatMenu'
+import { MermaidStreamingContext } from '@/components/ui/MermaidDiagram'
+import { Table, TableViewport } from '@/components/ui/Table'
+import { copyHtmlToClipboard, copyTextToClipboard } from '@/lib/clipboard'
+import {
+  tableToChatText,
+  tableToCsv,
+  tableToHtml,
+  tableToMarkdown,
+} from '@/lib/table-copy'
+import { cn } from '@/lib/utils'
+
+/**
+ * A table in rendered Markdown, with a button under its last column that
+ * copies it. After T3 Code's `MarkdownTable.tsx` (see ade/NOTICE).
+ *
+ * The card's border and corners sit on the viewport, which stays the
+ * column's width, so all four edges show while a wide table scrolls under
+ * them. Inside, the table grows with its content (`inline-block
+ * min-w-full`) rather than losing its last columns; cells wrap their text
+ * at a bounded width, so one long column cannot crowd out the others.
+ */
+export function MarkdownTable({ className, ...rest }: ComponentProps<'table'>) {
+  const table = useRef<HTMLTableElement>(null)
+  const writing = useContext(MermaidStreamingContext)
+  return (
+    // The margin below holds the button, while a reply is written too, so
+    // nothing moves when it appears.
+    <div
+      data-markdown-table=""
+      className="group/table relative mt-4 mb-7 pointer-coarse:mb-11"
+    >
+      <TableViewport
+        variant="framed"
+        // A keyboard stop: Safari focuses no scroll container on its own.
+        tabIndex={0}
+      >
+        <div
+          data-slot="table-frame"
+          className="inline-block min-w-full align-top"
+        >
+          <Table
+            density="compact"
+            inset
+            variant="data"
+            className={className}
+            {...rest}
+            ref={table}
+          />
+        </div>
+      </TableViewport>
+      {writing ? null : <CopyTableButton table={table} />}
+    </div>
+  )
+}
+
+const FORMATS = [
+  {
+    label: 'Copy as Markdown',
+    Icon: FileText,
+    copy: (table: HTMLTableElement) =>
+      copyTextToClipboard(tableToMarkdown(table)),
+  },
+  {
+    label: 'Copy as CSV',
+    Icon: FileSpreadsheet,
+    copy: (table: HTMLTableElement) => copyTextToClipboard(tableToCsv(table)),
+  },
+  {
+    label: 'Copy as HTML',
+    Icon: FileCode,
+    // Mail and documents paste the table, a text field its markup.
+    copy: (table: HTMLTableElement) => {
+      const html = tableToHtml(table)
+      return copyHtmlToClipboard(html, html)
+    },
+  },
+  {
+    label: 'Copy for chat apps',
+    Icon: MessageSquareText,
+    copy: (table: HTMLTableElement) => {
+      const { html, text } = tableToChatText(table)
+      return copyHtmlToClipboard(html, text)
+    },
+  },
+]
+
+function CopyTableButton({
+  table,
+}: {
+  table: RefObject<HTMLTableElement | null>
+}) {
+  const [open, setOpen] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const label = copied ? 'Copied' : 'Copy table'
+
+  const run = async (copy: (table: HTMLTableElement) => Promise<boolean>) => {
+    const ok = table.current !== null && (await copy(table.current))
+    if (ok) {
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1200)
+    } else {
+      // The click closed the menu; what went wrong is said in it.
+      setFailed(true)
+      setOpen(true)
+    }
+  }
+
+  return (
+    // The padding, not a gap, so the pointer never leaves the table on its way
+    // down. Under a finger it is the button's 44px reach that clears the cells.
+    <div
+      className={cn(
+        'absolute top-full right-0 pt-0.5 transition-opacity select-none pointer-coarse:pt-2.5',
+        !open &&
+          !copied &&
+          'opacity-0 group-focus-within/table:opacity-100 group-hover/table:opacity-100 pointer-coarse:opacity-100',
+      )}
+    >
+      <DropdownMenu
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next)
+          if (next) setFailed(false)
+        }}
+      >
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <DropdownMenuTrigger
+                render={<Button type="button" variant="quiet" size="icon-xs" />}
+                aria-label={label}
+              >
+                {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
+              </DropdownMenuTrigger>
+            }
+          />
+          <TooltipContent side="top">{label}</TooltipContent>
+        </Tooltip>
+        <ChatMenuContent align="end" className="min-w-52">
+          {failed ? (
+            <p role="alert" className="max-w-52 px-2 py-1.5 text-xs text-alert">
+              Could not copy the table. Try again, or select it and copy the
+              selection.
+            </p>
+          ) : null}
+          {FORMATS.map(({ label, Icon, copy }) => (
+            <ChatMenuItem key={label} onClick={() => void run(copy)}>
+              <Icon aria-hidden />
+              {label}
+            </ChatMenuItem>
+          ))}
+        </ChatMenuContent>
+      </DropdownMenu>
+    </div>
+  )
+}

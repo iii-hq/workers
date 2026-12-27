@@ -20,6 +20,10 @@
 
 ### Added
 
+- **A table in a reply can be copied.** Point at it (or reach it with the keyboard; on a touch screen
+  the button is always there) and a button under its last column copies it as Markdown, CSV or HTML,
+  or as aligned text for chat apps. Links, code, mentions and pictures keep their meaning, and a CSV
+  cell a spreadsheet would run as a formula arrives as text. Works in worker pages' Markdown too.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
