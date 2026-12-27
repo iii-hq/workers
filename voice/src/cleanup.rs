@@ -12,14 +12,18 @@
 //! an empty composer. So does a reply with a difference that
 //! [`crate::rewrite`] cannot explain, and one that was cut by its limit.
 
+use std::collections::BTreeSet;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use futures::FutureExt;
 use futures::future::{BoxFuture, Shared};
+use iii_sdk::CallAction;
 use iii_sdk::CallRequest;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
+use tokio::runtime::Handle;
 
 use crate::agreed::Agreed;
 use crate::choices::{bare, owner_of};
@@ -120,7 +124,7 @@ impl Tidier {
     }
 
     /// As the router takes it.
-    fn model(&self) -> String {
+    pub(crate) fn model(&self) -> String {
         match self.id.is_empty() {
             true => self.model.clone(),
             false => format!("{}::{}", self.id, self.model),
@@ -180,6 +184,16 @@ struct Asked {
 }
 
 impl Asked {
+    /// `provider::model`, however it came.
+    fn name(&self) -> String {
+        match &self.provider {
+            Some(id) if !self.model.starts_with(&format!("{id}::")) => {
+                format!("{id}::{}", self.model)
+            }
+            _ => self.model.clone(),
+        }
+    }
+
     fn put_in(&self, payload: &mut Value) {
         if let Some(provider) = &self.provider {
             payload["provider"] = json!(provider);
@@ -198,6 +212,26 @@ impl Leave {
             }
         }
         false
+    }
+
+    /// Whether a message may go to `who`, and what `who` made of one come back
+    /// to who asks.
+    pub(crate) async fn lets_have(&self, who: &Tidier) -> Result<(), Problem> {
+        // Nothing leaves, whoever calls.
+        if who.local {
+            return Ok(());
+        }
+        if self.is_by_a_step().await {
+            return Err(Problem::message_stays_on_the_engine());
+        }
+        if !self.agreed.to(&who.id) {
+            let service = Service {
+                name: who.name.clone(),
+                ..Service::of(&who.id)
+            };
+            return Err(Problem::not_agreed_to_summarize(service));
+        }
+        Ok(())
     }
 
     /// The same, without waiting for an answer.
@@ -260,6 +294,227 @@ impl Leave {
     }
 }
 
+/// One question to one chat model, without tools: what [`polish`] asks, and who
+/// summarizes a message.
+pub(crate) struct Question<'a> {
+    pub system: String,
+    pub text: &'a str,
+    pub max_output_tokens: u64,
+}
+
+/// The models that refused a question without thinking, so that the next one
+/// asks them for a little at once. A catalogue may say that they can do without.
+static MUST_THINK: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// What a little thinking may take of a model's output, beside the answer.
+const ROOM_TO_THINK: u64 = 2_048;
+
+/// What `asked` answers within `remaining`, and the model that did as its
+/// provider named it. Without thinking, which only takes time here; a model
+/// that refuses that is asked once more, with little.
+async fn answer(
+    iii: &IIIClient,
+    asked: &Asked,
+    question: Question<'_>,
+    remaining: Duration,
+) -> Result<(String, String), NoAnswer> {
+    let started = std::time::Instant::now();
+    let must_think = || MUST_THINK.lock().unwrap_or_else(PoisonError::into_inner);
+    let name = asked.name();
+    if must_think().contains(&name) {
+        return answer_with(iii, asked, &question, remaining, true).await;
+    }
+    let refused = match answer_with(iii, asked, &question, remaining, false).await {
+        Ok(answered) => return Ok(answered),
+        Err(refused) => refused,
+    };
+    let left = remaining.saturating_sub(started.elapsed());
+    if !refused.must_think {
+        return Err(refused);
+    }
+    if left.is_zero() {
+        return Err(NoAnswer::late(refused.why));
+    }
+    tracing::info!(model = %asked.model, "it does not answer without thinking; asking again");
+    let answered = answer_with(iii, asked, &question, left, true).await;
+    if answered.is_ok() {
+        must_think().insert(name);
+    }
+    answered
+}
+
+/// Why there is no answer.
+#[derive(Default)]
+pub(crate) struct NoAnswer {
+    pub why: String,
+    /// The time was over.
+    pub late: bool,
+    /// The model does not answer with thinking turned off.
+    must_think: bool,
+}
+
+impl NoAnswer {
+    pub fn late(why: String) -> Self {
+        Self {
+            why,
+            late: true,
+            ..Self::default()
+        }
+    }
+}
+
+impl From<String> for NoAnswer {
+    fn from(why: String) -> Self {
+        Self {
+            why,
+            ..Self::default()
+        }
+    }
+}
+
+/// Whether a provider's `error` is of the setting that turns thinking off. By
+/// the name of its field: an error may repeat what was dictated, where the word
+/// alone says nothing.
+fn is_of_thinking_off(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    let named = [
+        "thinking.type",
+        "thinking_level",
+        "reasoning.effort",
+        "reasoning_effort",
+    ];
+    let refused = ["not supported", "not support", "unsupported"];
+    named.iter().any(|field| error.contains(field)) && refused.iter().any(|no| error.contains(no))
+}
+
+/// A question that llm-router has. It goes on when nobody waits for it, and who
+/// charges does too, so it is taken back when this goes without an answer.
+struct Asking<'a> {
+    iii: &'a IIIClient,
+    id: Option<String>,
+}
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        let (Some(id), Ok(runtime)) = (self.id.take(), Handle::try_current()) else {
+            return;
+        };
+        let iii = self.iii.clone();
+        runtime.spawn(async move {
+            let request = CallRequest {
+                function_id: "router::abort".into(),
+                payload: json!({ "request_id": id }),
+                action: Some(CallAction::Void),
+                timeout_ms: None,
+            };
+            if let Err(error) = iii.call(request).await {
+                tracing::debug!(%error, "a question that nobody waits for goes on");
+            }
+        });
+    }
+}
+
+async fn answer_with(
+    iii: &IIIClient,
+    asked: &Asked,
+    question: &Question<'_>,
+    remaining: Duration,
+    thinks: bool,
+) -> Result<(String, String), NoAnswer> {
+    let (level, room) = match thinks {
+        true => ("low", ROOM_TO_THINK),
+        false => ("off", 0),
+    };
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut payload = json!({
+        "request_id": id,
+        "model": asked.model,
+        "system_prompt": question.system,
+        "messages": [{
+            "role": "user",
+            "content": [{ "type": "text", "text": question.text }],
+            "timestamp": crate::session::now_ms(),
+        }],
+        "thinking_level": level,
+        "max_output_tokens": question.max_output_tokens + room,
+    });
+    asked.put_in(&mut payload);
+    let mut asking = Asking { iii, id: Some(id) };
+    let reply = iii
+        .call(CallRequest {
+            function_id: "router::complete".into(),
+            payload,
+            action: None,
+            timeout_ms: Some(remaining.as_millis() as u64),
+        })
+        .await;
+    if !matches!(reply, Err(Error::Timeout)) {
+        asking.id = None;
+    }
+    let reply = reply.map_err(|e| NoAnswer {
+        must_think: matches!(&e, Error::Remote { message, .. } if is_of_thinking_off(message)),
+        late: matches!(e, Error::Timeout),
+        why: failed(&e),
+    })?;
+    let message = &reply["message"];
+    if let Some(why) = provider_error(message) {
+        let said = message["error_message"].as_str().unwrap_or_default();
+        let must_think = message["stop_reason"] == "error" && is_of_thinking_off(said);
+        return Err(NoAnswer {
+            why,
+            must_think,
+            ..NoAnswer::default()
+        });
+    }
+    let text = extract_text(&content_text(message.get("content")));
+    let model = match (message["provider"].as_str(), message["model"].as_str()) {
+        (Some(provider), Some(model)) if !provider.is_empty() => format!("{provider}::{model}"),
+        _ => asked.model.clone(),
+    };
+    Ok((text, model))
+}
+
+/// Who answers a [`Question`], once it is known that it may have it.
+pub(crate) struct Chosen {
+    asked: Asked,
+    pub who: Tidier,
+}
+
+impl Chosen {
+    /// `pinned`, and nobody in its place: the router is told its provider, and
+    /// refuses when that one is not there.
+    pub async fn of(iii: &IIIClient, pinned: &str, leave: &Leave) -> Result<Self, String> {
+        let listed = router::providers(iii).await.unwrap_or_default();
+        let who = Tidier::among(iii, &listed, pinned).await;
+        let who = who.filter(|it| !it.id.is_empty()).ok_or_else(|| {
+            format!("nobody can tell whose model {pinned} is; name it as provider::model")
+        })?;
+        leave.lets_have(&who).await?;
+        Ok(Self {
+            asked: Asked {
+                model: who.model(),
+                provider: Some(who.id.clone()),
+                local_only: who.local,
+            },
+            who,
+        })
+    }
+
+    pub async fn answer(
+        &self,
+        iii: &IIIClient,
+        question: Question<'_>,
+        remaining: Duration,
+    ) -> Result<(String, String), NoAnswer> {
+        let (text, model) = answer(iii, &self.asked, question, remaining).await?;
+        // Another one's words are not what the person chose.
+        if model.split_once("::").map(|(id, _)| id) != Some(self.who.id.as_str()) {
+            return Err(format!("the router asked {model} in its place").into());
+        }
+        Ok((text, model))
+    }
+}
+
 /// The cleaned text and the model that produced it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Polished {
@@ -287,39 +542,16 @@ pub async fn polish(
     let remaining = budget
         .checked_sub(started.elapsed())
         .ok_or_else(|| "clean-up timed out resolving a model".to_string())?;
-    let mut payload = json!({
-        "model": asked.model,
-        "system_prompt": with_hints(system_prompt(&cfg.stt.cleanup.instructions), hints),
-        "messages": [{
-            "role": "user",
-            "content": [{ "type": "text", "text": raw }],
-            "timestamp": crate::session::now_ms(),
-        }],
-        "thinking_level": "off",
-        "max_output_tokens": max_output_tokens(raw),
-    });
-    asked.put_in(&mut payload);
-    let reply = iii
-        .call(CallRequest {
-            function_id: "router::complete".into(),
-            payload,
-            action: None,
-            timeout_ms: Some(remaining.as_millis() as u64),
-        })
-        .await
-        .map_err(|e| failed(&e))?;
-    let message = &reply["message"];
-    if let Some(error) = provider_error(message) {
-        return Err(error);
-    }
-    let text = extract_text(&content_text(message.get("content")));
+    let question = Question {
+        system: with_hints(system_prompt(&cfg.stt.cleanup.instructions), hints),
+        text: raw,
+        max_output_tokens: max_output_tokens(raw),
+    };
+    let answered = answer(iii, &asked, question, remaining).await;
+    let (text, model) = answered.map_err(|none| none.why)?;
     let text = accept(raw, &text, hints).ok_or_else(|| {
         "the model's reply does not look like a clean-up of the transcript".to_string()
     })?;
-    let model = match (message["provider"].as_str(), message["model"].as_str()) {
-        (Some(provider), Some(model)) if !provider.is_empty() => format!("{provider}::{model}"),
-        _ => asked.model,
-    };
     Ok(Polished { text, model })
 }
 
@@ -456,9 +688,26 @@ fn failed(err: &Error) -> String {
     }
 }
 
+/// How providers name a model that would not answer, or whose answer was taken
+/// away half way. The router calls that an end like any other, and the text
+/// beside it is an apology or a piece.
+const WOULD_NOT: [&str; 7] = [
+    "refusal",
+    "content_filter",
+    "safety",
+    "prohibited_content",
+    "blocklist",
+    "recitation",
+    "spii",
+];
+
 /// Why a reply is not a whole one, if it is not. The provider's message is
 /// left out: it may repeat the transcript too.
 fn provider_error(message: &Value) -> Option<String> {
+    let native = message["native_stop_reason"].as_str().unwrap_or_default();
+    if WOULD_NOT.iter().any(|it| native.eq_ignore_ascii_case(it)) {
+        return Some("the model would not answer".into());
+    }
     let kind = || message["error_kind"].as_str().unwrap_or("unknown");
     match message["stop_reason"].as_str()? {
         "error" => Some(format!("router::complete: provider error {}", kind())),
@@ -481,6 +730,42 @@ fn describe(err: &Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_apology_is_no_answer() {
+        let message = |native: Value| {
+            json!({ "stop_reason": "end", "native_stop_reason": native,
+                    "content": [{ "type": "text", "text": "I can't help with that." }] })
+        };
+        for native in ["refusal", "content_filter", "SAFETY"] {
+            assert!(
+                provider_error(&message(json!(native))).is_some(),
+                "{native}"
+            );
+        }
+        for native in [json!("end_turn"), json!("stop"), Value::Null] {
+            assert_eq!(provider_error(&message(native)), None);
+        }
+    }
+
+    #[test]
+    fn only_a_refusal_of_thinking_off_is_asked_again() {
+        for error in [
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"\"thinking.type.disabled\" is not supported for this model. Use \"thinking.type.adaptive\" and to minimize thinking, set \"output_config.effort\" to \"low\"."}}"#,
+            "Unsupported value: 'reasoning.effort' does not support 'none' with this model.",
+        ] {
+            assert!(is_of_thinking_off(error), "{error}");
+        }
+        for error in [
+            "",
+            "Overloaded",
+            "This model is not supported.",
+            "I was thinking it is not supported",
+            "thinking.type.adaptive needs a budget",
+        ] {
+            assert!(!is_of_thinking_off(error), "{error}");
+        }
+    }
 
     #[test]
     fn an_error_does_not_repeat_the_transcript() {

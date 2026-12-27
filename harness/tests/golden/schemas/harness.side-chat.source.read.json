@@ -1,0 +1,54 @@
+{
+  "function_id": "harness::side-chat::source::read",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "from": {
+        "default": 0,
+        "description": "The byte to read on from, when a former answer said there is more.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "id": {
+        "description": "The message's number, as the outline or a search gives it (`#41`).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "title": "SourceReadRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "next": {
+        "description": "Where to read on from, when the message goes on.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "text": {
+        "type": "string"
+      },
+      "who": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "text",
+      "who"
+    ],
+    "title": "SourceReadResponse",
+    "type": "object"
+  }
+}
