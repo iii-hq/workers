@@ -993,7 +993,7 @@ export function MessageList({
   /**
    * Center a mounted row. A far or upward landing jumps: the smooth path would
    * cross rows mounting above it, each one correcting the offset and cancelling
-   * the glide.
+   * the glide. `settling` only places the row: a jump alone starts a hold.
    */
   const landingRef = useRef<{
     node: HTMLElement
@@ -1026,15 +1026,15 @@ export function MessageList({
       }
       const from = container.scrollTop
       writeScrollTop(container, target)
-      const landing = settling ? landingRef.current : null
-      if (!landing) {
-        landingRef.current = {
-          node,
-          until: performance.now() + JUMP_LANDING_MS,
-          pageComes: false,
-        }
+      const until = performance.now() + JUMP_LANDING_MS
+      const landing = landingRef.current
+      if (!settling) {
+        landingRef.current = { node, until, pageComes: false }
+      } else if (landing?.node !== node) {
+        // Another row is being placed: two would pull at the list.
+        landingRef.current = null
       } else if (Math.abs(container.scrollTop - from) >= 1) {
-        landing.until = performance.now() + JUMP_LANDING_MS
+        landing.until = until
       }
     },
     [writeScrollTop],
