@@ -82,7 +82,8 @@ async fn get_shows_the_settings_default() {
     assert_eq!(
         view,
         json!({"rev": 0, "options": [mode("auto")], "chosen": false, "asks": false,
-            "auto_allow": true, "auto_allow_level": true, "mode_follows": false})
+            "auto_allow": true, "auto_allow_level": true, "mode_follows": false,
+            "rules_follow": false})
     );
 
     let s = boot(json!({}), json!({}), fast_run()).await;
@@ -173,7 +174,8 @@ async fn a_picked_mode_asks() {
     assert_eq!(
         view,
         json!({"rev": 1, "options": [mode("default")], "chosen": true, "asks": true,
-            "auto_allow": false, "auto_allow_level": false, "mode_follows": false})
+            "auto_allow": false, "auto_allow_level": false, "mode_follows": false,
+            "rules_follow": false})
     );
     let stored = s.host.state_value(SCOPE, "s1").unwrap();
     assert_eq!(
@@ -259,7 +261,8 @@ async fn reset_goes_back_to_the_settings() {
     assert_eq!(
         view,
         json!({"rev": 2, "options": [mode("default")], "chosen": false, "asks": false,
-            "auto_allow": false, "auto_allow_level": false, "mode_follows": false})
+            "auto_allow": false, "auto_allow_level": false, "mode_follows": false,
+            "rules_follow": false})
     );
     let stored = s.host.state_value(SCOPE, "s1").unwrap();
     assert_eq!((&stored["rev"], &stored["values"]), (&json!(2), &json!({})));
