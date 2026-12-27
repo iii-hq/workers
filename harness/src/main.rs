@@ -261,6 +261,14 @@ async fn main() -> Result<()> {
         let deps = deps.clone();
         tokio::spawn(async move { harness::file_ledger::migrate(&deps).await });
     }
+    // How linked items stand moves out of the chats' metadata, where an earlier
+    // version kept it. Non-blocking.
+    {
+        let deps = deps.clone();
+        tokio::spawn(async move {
+            harness::linked_items::standing::move_out_of_metadata(&deps).await;
+        });
+    }
     // Orphaned-turn recovery: a `Running` turn whose step never reached the
     // queue (enqueue failed during an outage) is re-enqueued so it resumes
     // or observes its stop instead of wedging the session. One pass after

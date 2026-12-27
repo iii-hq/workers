@@ -12,7 +12,7 @@ use crate::deps::Deps;
 
 impl LinkedItem {
     /// Whether it says more than what names it.
-    fn says_more(&self) -> bool {
+    pub(super) fn says_more(&self) -> bool {
         self.title.is_some()
             || self.state.is_some()
             || self.checks.is_some()

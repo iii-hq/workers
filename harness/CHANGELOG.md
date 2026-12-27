@@ -14,8 +14,11 @@
 - **Linked items show how they stand now.** The harness asks the worker an item
   belongs to, `<provider>::linked-items::read`, for its title, state, checks and
   stack: after it was linked, after a turn of the chat ended, and when somebody
-  opens the chat's context and the last reading is older than two minutes. Only
-  what changed is stored. Any worker can offer that function. An item takes a
+  opens the chat's context and the last reading is older than two minutes. A
+  reading is kept in a record of the harness's own, and `harness::links` answers
+  it with the links. `harness::links::standing` (internal) answers up to 200
+  chats at once, and `harness::links::on-changed` says which chats and items to
+  ask about again. Any worker can offer that function. An item takes a
   `stack` `{ id, size, position? }`, also from `harness::link`. An agent is told
   title, state, checks and stack only when it could call that function itself
   without a person; the same goes for the state of a pull request in

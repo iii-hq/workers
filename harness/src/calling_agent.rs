@@ -30,6 +30,10 @@ impl CallingAgent {
         })
     }
 
+    pub(crate) fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
     /// Whether it could make this call now without asking a person.
     pub(crate) async fn could_call(
         &self,

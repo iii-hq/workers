@@ -6,8 +6,9 @@
 //! `tests/golden/linked-items-read.json` are what both sides agree on.
 //!
 //! Read in the background after items were linked, after a turn of the chat's
-//! tree ended, and when somebody looks at the chat: never by a timer. Only
-//! what changed is stored, and the chat's metadata event tells it on.
+//! tree ended, and when somebody looks at the chat: never by a timer. The
+//! answers go into the harness's own record ([`super::standing`]), whose event
+//! says what changed.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -18,11 +19,12 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
 use super::item::{self, ItemChecks, ItemStack, ItemState, LinkedItem, StateCategory};
-use super::{Links, MAX_PER_CALL, change, holder};
+use super::{Links, MAX_PER_CALL, change, holder, standing};
 use crate::deps::Deps;
 use crate::description::one_line;
 use crate::discovery::FunctionsSnapshot;
 use crate::error::HarnessError;
+use crate::types::message::AgentMessage;
 
 /// What a worker's reader is called, after the worker's own name.
 const READER: &str = "::linked-items::read";
@@ -227,7 +229,7 @@ pub(super) async fn read(
     Ok(())
 }
 
-/// Ask one worker for its items of a chat and store what changed, with one
+/// Ask one worker for its items of a chat and store the answers, with one
 /// write: one such reading at a time, and one for all who asked before it
 /// began.
 async fn read_with(
@@ -247,8 +249,9 @@ async fn read_with(
     let Some(metadata) = deps.session().await.metadata_of(chat).await? else {
         return Ok(());
     };
-    let items: Vec<LinkedItem> = Links::read(&metadata)
-        .items
+    let links = standing::load(deps, chat, &metadata).await?;
+    let items: Vec<LinkedItem> = links
+        .whole()
         .into_iter()
         .filter(|item| {
             reader_of(&item.provider).as_deref() == Some(reader)
@@ -271,12 +274,7 @@ async fn read_with(
             let Some(answer) = answers.iter().find(|answer| answer.id == before.id) else {
                 continue;
             };
-            let now = answer.on(before, &mut faults);
-            if now != *before {
-                news.push((before.clone(), now));
-            } else if deps.linked_readings.is_current(chat, before, begun) {
-                deps.linked_readings.note(&key, before, asked);
-            }
+            news.push((before.clone(), answer.on(before, &mut faults)));
         }
     }
     // The log tells what is not taken, and what the login may not see; nothing
@@ -297,7 +295,7 @@ async fn read_with(
     }
     let (_, _, taken) = change(deps, chat, |chat, links| {
         news.retain(|(before, _)| deps.linked_readings.is_current(chat, before, begun));
-        Ok(links.renew(news))
+        Ok(links.renew(news, AgentMessage::now_ms()))
     })
     .await?;
     // Only what is stored rests: anything else is asked for again.
@@ -458,22 +456,20 @@ pub(super) fn taken(response: &Value, asked: &[Value], faults: &mut Vec<String>)
 }
 
 impl Links {
-    /// Put in what was read: each item as it was before the reading, and as
-    /// it is now. One that is not as it was any more stays: it was unlinked,
-    /// or a caller said something newer, which asked for a reading of its own.
-    /// Answers with those that were taken.
-    fn renew(&mut self, news: Vec<(LinkedItem, LinkedItem)>) -> Vec<LinkedItem> {
+    /// Put in what was read at `read_at_ms`: each item as it was before the
+    /// reading, and as it is now. One that is not as it was any more stays: it
+    /// was unlinked, or a caller said something newer, which asked for a
+    /// reading of its own. Answers with those that were taken.
+    fn renew(&mut self, news: Vec<(LinkedItem, LinkedItem)>, read_at_ms: i64) -> Vec<LinkedItem> {
+        let whole = self.whole();
         let mut taken = Vec::new();
         for (before, now) in news {
-            let Some(at) = self.items.iter().position(|known| *known == before) else {
+            if !whole.contains(&before) {
                 continue;
-            };
-            self.items[at] = now.clone();
-            if self.fits() {
-                taken.push(now);
-            } else {
-                self.items[at] = before;
             }
+            let read = now.clone().take_standing(true, read_at_ms);
+            self.standings.extend(read.map(|it| (now.id.clone(), it)));
+            taken.push(now);
         }
         taken
     }
