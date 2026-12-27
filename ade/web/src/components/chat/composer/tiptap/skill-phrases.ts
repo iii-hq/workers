@@ -11,7 +11,7 @@ import { Step, StepMap, StepResult } from '@tiptap/pm/transform'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import { COMPOSER_TOKEN_NODE } from '@/lib/composer-editor/tokens'
 import { isPasteTransaction } from '@/lib/composer-editor/undo-grouping'
-import type { TextRange } from '@/lib/phrase-words'
+import { type TextRange, WORD } from '@/lib/phrase-words'
 import { sentencesOf } from '@/lib/skill-meaning'
 import {
   onSkillPhrases,
@@ -295,24 +295,33 @@ function replacedBy(
   return { start, oldEnd: newEnd - longer, newEnd }
 }
 
-/** `foreign` after a change, and with what it put in when that is, too. */
-function follow(
-  foreign: readonly Foreign[],
+/** `ranges` after a change, without what it put in. */
+function splitBy<T extends TextRange>(
   { start, oldEnd, newEnd }: Change,
-  whose?: Pick<Foreign, 'waited'>,
-): Foreign[] {
+  ranges: readonly T[],
+): T[] {
   const shift = newEnd - oldEnd
-  return [
-    ...foreign.flatMap((range) => [
+  return ranges
+    .flatMap((range) => [
       { ...range, end: Math.min(range.end, start) },
       {
         ...range,
         start: Math.max(range.start, oldEnd) + shift,
         end: range.end + shift,
       },
-    ]),
-    ...(whose ? [{ ...whose, start, end: newEnd }] : []),
-  ].filter((range) => range.end > range.start)
+    ])
+    .filter((range) => range.end > range.start)
+}
+
+/** `foreign` after a change, and with what it put in when that is, too. */
+function follow(
+  foreign: readonly Foreign[],
+  change: Change,
+  whose?: Pick<Foreign, 'waited'>,
+): Foreign[] {
+  const { start, newEnd: end } = change
+  const kept = splitBy(change, foreign)
+  return whose && end > start ? [...kept, { ...whose, start, end }] : kept
 }
 
 /** Whose the new words are when they stand for `touched`, which may be none. */
@@ -367,7 +376,8 @@ function carryOn(
     touched.push(...touchedBy(change, foreign))
     const whose = isTyped || isIme ? undefined : whoseIs(touched)
     foreign = follow(foreign, change, isInsert ? {} : whose)
-    meant = moveRanges(meant, change)
+    // Typed words belong to the sentence they are typed into, pasted ones don't.
+    meant = isInsert ? splitBy(change, meant) : moveRanges(meant, change)
     moved.push(...touchedBy(change, spoken))
     const again = isInsert || isTyped ? [] : moved
     spoken = followSpoken(spoken, change, text, again)
@@ -408,10 +418,29 @@ export function ownAsDictated(
   const { lines, text } = linesOf(view.state.doc)
   const start = inText(lines, from)
   const end = inText(lines, to)
+  // A taken sentence that the old words were, or were in, has the new ones.
+  const shift = text.length - chosen.text.length
+  const oldEnd = end - shift
+  const hasWords = (from: number, to: number) =>
+    WORD.test(chosen.text.slice(from, to))
+  const taken = touchedBy({ start, oldEnd, newEnd: end }, chosen.meant)
+    .filter(
+      (one) =>
+        one.taken && !hasWords(start, one.start) && !hasWords(one.end, oldEnd),
+    )
+    .map((one) => ({
+      ...one,
+      start: Math.min(one.start, start),
+      end: text.slice(0, Math.max(one.end, oldEnd) + shift).trimEnd().length,
+    }))
+  const others = known.meant.filter(
+    (one) =>
+      !taken.some((each) => one.start < each.end && one.end > each.start),
+  )
   const kept = {
     foreign: follow(known.foreign, { start, oldEnd: end, newEnd: end }),
     spoken: dictate(known.spoken, text, { start, end }, heard),
-    meant: known.meant,
+    meant: [...others, ...taken],
     off: chosen.off,
     picked: chosen.picked,
   }
@@ -425,6 +454,7 @@ interface Remembered extends Pick<Kept, 'off' | 'picked'> {
   foreign: (Foreign | undefined)[]
   spoken: (Spoken | undefined)[]
   meant: (Meant | undefined)[]
+  sentWith: Sent | null
 }
 
 /** Drafts left a moment ago (another chat, a message that was sent and
@@ -446,7 +476,7 @@ export function rememberDraft(
 ): void {
   const known = Key.getState(state)
   if (chat === undefined || !known || isBlank(known.text)) return
-  const { text, foreign, spoken, meant, off, picked } = known
+  const { text, foreign, spoken, meant, off, picked, sentWith } = known
   const key = keyOf(chat, text)
   const byLetter = <T extends TextRange>(ranges: readonly T[]) => {
     const at = new Array<T | undefined>(text.length)
@@ -460,6 +490,7 @@ export function rememberDraft(
     meant: byLetter(meant),
     off,
     picked,
+    sentWith,
   })
   for (const oldest of remembered.keys()) {
     if (remembered.size <= REMEMBERED) break
@@ -487,24 +518,30 @@ export function recallDraft(chat: string | undefined, view: EditorView): void {
     })
     return ranges
   }
-  const { foreign, spoken, meant, off, picked } = kept
-  tell(view, {
-    foreign: placed(foreign),
-    spoken: placed(spoken),
-    meant: placed(meant),
-    off,
-    picked,
-  })
+  const { foreign, spoken, meant, off, picked, sentWith } = kept
+  openWith(
+    view,
+    {
+      foreign: placed(foreign),
+      spoken: placed(spoken),
+      meant: placed(meant),
+      off,
+      picked,
+    },
+    sentWith,
+  )
 }
 
 /** The draft just opened is a message of the person's that waits, and went
  *  with `skills`: the choice they made holds. */
 export function openAsOwn(view: EditorView, skills: readonly string[]): void {
   const { doc } = view.state
-  const kept = asOpened(linesOf(doc).text, skills)
-  const sentWith = { doc, skills }
+  openWith(view, asOpened(linesOf(doc).text, skills), { doc, skills })
+}
+
+function openWith(view: EditorView, kept: Kept, sentWith: Sent | null): void {
   tell(view, kept, kept, { sentWith })
-  if (skillPhrases().skills.size > 0) chooseAsSent(view, sentWith)
+  if (sentWith && skillPhrases().skills.size > 0) chooseAsSent(view, sentWith)
 }
 
 const asOpened = (text: string, skills: readonly string[]): Kept => ({
@@ -537,13 +574,11 @@ function chooseAsSent(view: EditorView, { doc, skills }: Sent): void {
   const off = [...going].filter((id) => !skills.includes(id))
 
   const chosen = <T extends Trail[number]>(draft: T): T => {
+    const picked = new Set(
+      [...draft.picked].filter((id) => !meant.includes(id)),
+    )
     const left = draft.foreign.filter((range) => range.waited)
-    if (left.length === 0) return draft
-    // Which sentence it was, nobody remembers: all that is left stands for it.
-    const all = {
-      start: Math.min(...left.map((range) => range.start)),
-      end: Math.max(...left.map((range) => range.end)),
-    }
+    if (left.length === 0) return { ...draft, picked }
     return {
       ...draft,
       spoken: isDictated
@@ -552,12 +587,19 @@ function chooseAsSent(view: EditorView, { doc, skills }: Sent): void {
             draft.spoken,
           )
         : draft.spoken,
+      // Which sentence it was, nobody remembers: all that is left stands for it.
       meant:
         meant.length > 0
-          ? [{ ...all, skills: meant, text: '', taken: true }]
+          ? left.map(({ start, end }) => ({
+              start,
+              end,
+              skills: meant,
+              text: '',
+              taken: true,
+            }))
           : [],
       off: new Set([...draft.off, ...off]),
-      picked: new Set([...draft.picked].filter((id) => !meant.includes(id))),
+      picked,
     }
   }
   const now = chosen(known)
@@ -674,9 +716,11 @@ function litByMeaning(
       return lines
         .filter((line) => !line.silent)
         .flatMap((line) =>
-          within(line, [one]).map((part) =>
-            besides(line.pos + part.start, line.pos + part.end, phrases),
-          ),
+          within(line, [one])
+            .filter(({ start, end }) => WORD.test(line.text.slice(start, end)))
+            .map((part) =>
+              besides(line.pos + part.start, line.pos + part.end, phrases),
+            ),
         )
         .filter(({ from, to }) => to > from)
         .map((place) => ({ ...place, skills, going: skills, meant: one }))
@@ -945,6 +989,15 @@ export function choicesChanged(state: EditorState): boolean {
   return !same(off, opened.off) || !same(picked, opened.picked)
 }
 
+function isAllLeft({ foreign, text }: PhraseState, { doc }: Sent): boolean {
+  const letters = (words: string) => words.replace(/[\s\uFFFC]/g, '')
+  const left = foreign
+    .filter((range) => range.waited)
+    .sort((a, b) => a.start - b.start)
+    .map(({ start, end }) => text.slice(start, end))
+  return letters(left.join('')) === letters(linesOf(doc).text)
+}
+
 const NO_SKILLS: ReadonlySet<string> = new Set()
 export function skillsTakenBack(state: EditorState): ReadonlySet<string> {
   return Key.getState(state)?.off ?? NO_SKILLS
@@ -954,12 +1007,14 @@ export function skillsTakenBack(state: EditorState): ReadonlySet<string> {
  * The skills that go along with the draft as it stands, each once. Only of
  * words that are lit on the page: while an IME still writes a word, ProseMirror
  * draws nothing in it. A message that waited keeps its own until the list of
- * skills is there to light them.
+ * skills is there to light them, while all of its old text is left.
  */
 export function skillsOfDraft({ state, dom }: EditorView): string[] {
   const known = Key.getState(state)
-  const isLeft = known?.foreign.some((range) => range.waited)
-  const unseen = (isLeft && known?.sentWith?.skills) || []
+  const unseen =
+    known?.sentWith && isAllLeft(known, known.sentWith)
+      ? known.sentWith.skills
+      : []
   const drawn = litPhrases(state).filter(({ from }) =>
     dom.querySelector(`[data-skill-phrase="${from}"]`),
   )

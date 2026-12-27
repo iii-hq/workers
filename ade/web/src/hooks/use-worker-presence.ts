@@ -95,6 +95,7 @@ export function useWorkerPresence({
     if (!enabled) {
       setLoading(false)
       setPresent(true)
+      setFailed(false)
       return
     }
     let cancelled = false

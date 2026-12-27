@@ -903,6 +903,22 @@ describe('a draft that comes back', () => {
       })
     })
 
+    // Prevents: a skill nobody sees goes along though its words were deleted.
+    it.each([
+      ['the list is there', () => {}],
+      ['the phrases are on', () => saveSkillPhrasesOn(false)],
+    ])('drops a skill with its words before %s', async (_, set) => {
+      resetSkillPhrasesForTests()
+      listed.mockReturnValue(new Promise(() => {}))
+      set()
+      await open('Fix it, babysit this', ['babysit-pr'])
+      await act(async () => {
+        editor().view.dispatch(editor().state.tr.delete(7, 21))
+      })
+      await press('Enter')
+      expect(onEditQueued.mock.lastCall?.[1].skills).toBeUndefined()
+    })
+
     // Prevents: a skill stays although its words were gone before the list came.
     it('drops a skill with its words, also before the list', async () => {
       resetSkillPhrasesForTests()

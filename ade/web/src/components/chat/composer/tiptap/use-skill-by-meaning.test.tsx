@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { SkillEntry } from '@/lib/backend/directory-prompts'
 import { insertIntoComposer } from '@/lib/composer-insert'
-import { holdComposerPlace } from '@/lib/composer-place'
+import { holdComposerPlace, type PlacedWords } from '@/lib/composer-place'
 import {
   resetSkillMeaningForTests,
   saveSkillMeaningOn,
@@ -611,7 +611,86 @@ it('waits for the list of skills, and asks then', async () => {
   expect(lit()).toEqual([`${CI}?`])
 })
 
+// Prevents: a look at another chat before the list of skills is there, and the
+// skill the message was sent with is gone.
+it('keeps the skill through another chat when the list comes late', async () => {
+  resetSkillPhrasesForTests()
+  await close(await openQueued(CI, ['babysit-pr']))
+  await open({ sessionId: 'a', initialText: CI })
+  await act(async () => seedSkillPhrasesForTests(SKILLS))
+  expect(lit()).toEqual([CI])
+  expect((await send()).skills).toEqual(['babysit-pr'])
+})
+
+// Prevents: the old text is gone, and a new phrase of its skill goes along
+// though nobody took that offer.
+it('only offers a phrase once the message it went with is gone', async () => {
+  resetSkillPhrasesForTests()
+  await openQueued(CI, ['tidy'])
+  await type(' Tidy up')
+  await act(async () => {
+    editor().view.dispatch(editor().state.tr.delete(1, CI.length + 2))
+  })
+  await act(async () => seedSkillPhrasesForTests(SKILLS))
+  expect(lit()).toEqual(['Tidy up?'])
+})
+
+// Prevents: "As I said it" writes the sentence anew, and its skill is lost.
+it.each(['', 'please '])(
+  'stays taken in another wording, after "%s"',
+  async (typed) => {
+    says[typed + CI] = ['babysit-pr', 0.9]
+    await open()
+    await type(typed)
+    const placed: PlacedWords[] = []
+    await act(async () => {
+      holdComposerPlace(field())?.insert(CI, {
+        heard: CI,
+        placed: (words) => placed.push(words),
+      })
+    })
+    await rest()
+    await press('Tab')
+    expect(lit()).toEqual([typed + CI])
+    const other = 'Say so once the CI is through'
+    await act(async () => void placed[0].replace(other))
+    expect(lit()).toEqual([typed + other])
+    expect((await send()).skills).toEqual(['babysit-pr'])
+  },
+)
+
 describe('an offer that was taken is for its sentence alone', () => {
+  // Prevents: pasted words keep a skill that was taken for the person's own.
+  it('and not for what is pasted into it', async () => {
+    const pasted = ', he wrote,'
+    await open()
+    await type(CI)
+    await rest()
+    await press('Tab')
+    await caretTo(5)
+    await act(async () => {
+      const event = Object.assign(
+        new Event('paste', { bubbles: true, cancelable: true }),
+        {
+          clipboardData: {
+            files: [],
+            getData: (kind: string) => (kind === 'text/plain' ? pasted : ''),
+          },
+        },
+      )
+      field().dispatchEvent(event)
+    })
+    expect(lit()).toEqual(['tell', ' me when CI is done'])
+    await act(async () => {
+      const { tr, doc } = editor().state
+      const end = doc.content.size - 1
+      editor().view.dispatch(tr.delete(5 + pasted.length, end).delete(1, 5))
+    })
+    expect(editor().getText()).toBe(pasted)
+    expect(lit()).toEqual([])
+    expect((await send()).skills).toBeUndefined()
+  })
+
   // Prevents: the sentence is deleted, and the next one that means the same
   // skill takes it along though nobody took that offer.
   it('ends with it, and a new sentence is a new offer', async () => {
