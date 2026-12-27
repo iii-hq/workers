@@ -53,8 +53,8 @@ pub const UPDATE_DESC: &str = "Internal control-plane: change a chat project (a 
      Claude Code (codex, ...), and a family left out keeps its own; \
      autocompact and skip_permissions are checked as on create (bad_setting, bad_tokens); an update \
      without skip_permissions, or with skip_permissions: null, keeps it (as for autocompact); \
-     icon is { kind: \"emoji\", emoji }, { kind: \"symbol\", name }, { kind: \"picture\", data } or \
-     { kind: \"none\" } (bad_icon otherwise); \
+     icon is { kind: \"emoji\", emoji }, { kind: \"symbol\", name }, { kind: \"picture\", data }, \
+     { kind: \"letters\", text }, { kind: \"folder\" } or { kind: \"none\" } (bad_icon otherwise); \
      bring_existing applies to the folders added in this call. \
      Answers { project, moved }.";
 pub const ICON_ID: &str = "harness::projects::icon";
@@ -190,8 +190,10 @@ pub struct ProjectUpdateRequest {
     pub skip_permissions: Option<Value>,
     /// Its icon: `{kind: "emoji", emoji}`, `{kind: "symbol", name}`,
     /// `{kind: "picture", data}` with a PNG, JPEG or WebP of at most 48 KB as
-    /// a data URL, or `{kind: "none"}`. Anything else is `bad_icon`. Left
-    /// out, the stored icon stays.
+    /// a data URL, `{kind: "letters", text}` with one or two letters or
+    /// digits, `{kind: "folder"}` for only the coloured folder, or `{kind:
+    /// "none"}` for the automatic one. Anything else is `bad_icon`. Left out,
+    /// the stored icon stays.
     #[serde(default)]
     #[schemars(with = "Option<Map<String, Value>>")]
     pub icon: Option<Value>,

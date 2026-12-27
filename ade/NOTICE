@@ -35,11 +35,17 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 The project icon picker is T3 Code's too, under the same license (commit
-d43d9ad183ea79ce10ec74cb86e14270cdf854f7), without its letters, its colour
-list and its translations: web/src/components/projects/ProjectIcon.tsx
+d43d9ad183ea79ce10ec74cb86e14270cdf854f7), without its colour list and its
+translations: web/src/components/projects/ProjectIcon.tsx
 (ProjectFavicon.tsx), web/src/components/projects/ProjectIconPickerDialog.tsx
 (the file of the same name) and web/src/lib/project-icon-options.ts
 (projectIconOptions.ts). The symbols it offers are this repository's own icons.
+A project's letters are T3 Code's as well (commit
+8fb9f6273b833ca7644292281049bc3e554ec811), in the project's colour:
+web/src/components/projects/ProjectMonogram.tsx (the file of the same name),
+web/src/components/projects/ProjectLettersPane.tsx (from
+ProjectIconPickerDialog.tsx) and web/src/lib/project-monogram.ts with its tests
+(projectMonogram.ts, isValidProjectMonogram of projectIconOptions.ts).
 
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at

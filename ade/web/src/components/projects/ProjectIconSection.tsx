@@ -13,8 +13,9 @@ import {
 
 /**
  * The project dialog's "Icon": what stands for the project now, a picker to
- * change it and "Only the colour" to take it away. The dialog keeps the pick
- * and sends it with its other fields.
+ * change it, "Only the colour" for the plain folder and "Automatic" to take
+ * the choice away. The dialog keeps the pick and sends it with its other
+ * fields.
  */
 export function ProjectIconSection({
   project,
@@ -35,7 +36,8 @@ export function ProjectIconSection({
   const id = useId()
   const [picking, setPicking] = useState(false)
   const current = picked ?? project.icon
-  const hasIcon = current !== undefined && current.kind !== 'none'
+  const chosen = current !== undefined && current.kind !== 'none'
+  const pickable = kinds.filter((kind) => kind !== 'folder')
   return (
     <fieldset
       data-project-icon-row=""
@@ -48,11 +50,20 @@ export function ProjectIconSection({
         <span className="min-w-0 flex-1 truncate text-sm text-ink-faint">
           {projectIconName(current)}
         </span>
-        {hasIcon ? (
+        {chosen ? (
           <Button
             type="button"
             variant="quiet"
             onClick={() => onPick({ kind: 'none' })}
+          >
+            Automatic
+          </Button>
+        ) : null}
+        {kinds.includes('folder') && current?.kind !== 'folder' ? (
+          <Button
+            type="button"
+            variant="quiet"
+            onClick={() => onPick({ kind: 'folder' })}
           >
             Only the colour
           </Button>
@@ -73,7 +84,7 @@ export function ProjectIconSection({
       <ProjectIconPickerDialog
         project={project}
         picked={picked}
-        kinds={kinds}
+        kinds={pickable}
         open={picking}
         onOpenChange={setPicking}
         onSelect={onPick}

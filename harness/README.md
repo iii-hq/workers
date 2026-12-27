@@ -1443,11 +1443,13 @@ it does not know.
 | `harness::projects::delete` | `{ id }` | `{ released }` |
 | `harness::projects::assign` | `{ session_ids, project: <id> \| "none" }` | `{ updated }` |
 
-A project's `icon` is `{ kind: "emoji", emoji }`, `{ kind: "symbol", name }`
-(drawn in the project's colour) or a picture; without one a project is the
-folder in its colour. `update` takes a picture as `{ kind: "picture", data }`,
-a PNG, JPEG or WebP of at most 48 KB as a data URL, and `{ kind: "none" }`
-takes the icon away. The list answers a picture as `{ kind: "picture",
+A project's `icon` is what a person chose: `{ kind: "emoji", emoji }`,
+`{ kind: "symbol", name }` or `{ kind: "letters", text }` (one or two letters
+or digits), both drawn in the project's colour, `{ kind: "folder" }` (only the
+folder in its colour) or a picture. A project without one shows the icon in its
+repository, else letters from its name, which is the client's work. `update`
+takes a picture as `{ kind: "picture", data }`, a PNG, JPEG or WebP of at most
+48 KB as a data URL, and `{ kind: "none" }` takes the choice away. The list answers a picture as `{ kind: "picture",
 version }` without its bytes, which `harness::projects::icon` gives. A client
 offers the kinds in `icon_kinds`: a harness without it drops an icon silently.
 An older harness keeps the icons of a newer one, but lists pictures whole.

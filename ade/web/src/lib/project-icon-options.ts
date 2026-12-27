@@ -2,7 +2,8 @@
  * What the project icon picker offers: T3 Code's sections and emojis
  * (`projectIconOptions.ts`).
  * The symbols are this console's own set, so an icon it lacks is left out,
- * and T3's letters, colours and translations are too.
+ * and T3's colours and translations are too. Its letters are in
+ * `project-monogram.ts`.
  *
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see `ade/NOTICE`.
  */

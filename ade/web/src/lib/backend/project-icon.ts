@@ -1,29 +1,40 @@
 /**
- * A project's icon (`harness::projects::*`): an emoji, a symbol in the
- * project's colour, or a picture. A project without one is the folder in its
- * colour.
+ * A project's icon as a person set it (`harness::projects::*`): an emoji, a
+ * symbol or letters in the project's colour, a picture, or only the coloured
+ * folder. A project without one gets letters from its name.
  *
  * The list names a picture by its version only. Its bytes come from
  * `harness::projects::icon`, asked for once per project and version and kept
  * for as long as the tab is open: one is at most 48 KB.
  */
 import { getIiiClient } from '@/lib/iii-client'
+import { projectLetters } from '@/lib/project-monogram'
 
 export const PROJECTS_ICON_FUNCTION_ID = 'harness::projects::icon'
 
-export const PROJECT_ICON_KINDS = ['symbol', 'emoji', 'picture'] as const
+export const PROJECT_ICON_KINDS = [
+  'symbol',
+  'emoji',
+  'letters',
+  'picture',
+  'folder',
+] as const
 export type ProjectIconKind = (typeof PROJECT_ICON_KINDS)[number]
 
 /** An icon as the list answers it. */
 export type ProjectIconValue =
   | { kind: 'emoji'; emoji: string }
   | { kind: 'symbol'; name: string }
+  | { kind: 'letters'; text: string }
+  | { kind: 'folder' }
   | { kind: 'picture'; version: string }
 
-/** An icon as an update sends it; `none` takes it away. */
+/** An icon as an update sends it; `none` takes the person's choice away. */
 export type ProjectIconWrite =
   | { kind: 'emoji'; emoji: string }
   | { kind: 'symbol'; name: string }
+  | { kind: 'letters'; text: string }
+  | { kind: 'folder' }
   | { kind: 'picture'; data: string }
   | { kind: 'none' }
 
@@ -49,6 +60,12 @@ export function parseProjectIcon(raw: unknown): ProjectIconValue | undefined {
       const name = text(record.name)
       return name ? { kind: 'symbol', name } : undefined
     }
+    case 'letters': {
+      const letters = projectLetters(text(record.text) ?? '')
+      return letters ? { kind: 'letters', text: letters } : undefined
+    }
+    case 'folder':
+      return { kind: 'folder' }
     case 'picture': {
       const version = text(record.version)
       return version ? { kind: 'picture', version } : undefined
@@ -127,7 +144,7 @@ export async function loadProjectPicture(
     asked.delete(key)
     for (const listener of listeners) listener()
   } catch {
-    // The coloured folder stays until then.
+    // The letters stay until then.
     const wait = setTimeout(
       () => {
         waits.delete(wait)

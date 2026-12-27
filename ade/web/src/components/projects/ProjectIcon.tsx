@@ -1,7 +1,7 @@
 /*
- * A project's icon, drawn the way T3 Code draws one (`ProjectFavicon.tsx`),
- * without its letters and its own colours: a project with no icon is the
- * folder in its colour.
+ * A project's icon, drawn the way T3 Code draws one (`ProjectFavicon.tsx`), in
+ * the project's own colour: what a person set, else letters from its name.
+ * The coloured folder is only there where a person chose it.
  *
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see `ade/NOTICE`.
  */
@@ -22,29 +22,34 @@ import {
 } from '@/lib/backend/project-icon'
 import type { ChatProject, ProjectColor } from '@/lib/backend/projects'
 import { projectSymbol } from '@/lib/project-icon-options'
+import { projectMonogram } from '@/lib/project-monogram'
 import { cn } from '@/lib/utils'
 import { ProjectDot } from './ProjectDot'
+import { ProjectMonogram } from './ProjectMonogram'
 
 type Size = 'dot' | 'swatch'
 
 const BOX: Record<Size, string> = { dot: 'size-4', swatch: 'size-5' }
 
-/** A project's mark: its own icon, else the folder in its colour. */
+type IconProject = Pick<ChatProject, 'id' | 'name' | 'color' | 'icon'>
+
+/** A project's mark: the icon a person set, else letters from its name. */
 export function ProjectIcon({
   project,
   size = 'dot',
   className,
 }: {
-  project: Pick<ChatProject, 'id' | 'color' | 'icon'>
+  project: IconProject
   size?: Size
   className?: string
 }) {
-  const { icon, color } = project
+  const { icon, name, color } = project
   if (icon?.kind === 'picture') {
     return (
       <StoredPicture
         projectId={project.id}
         version={icon.version}
+        name={name}
         color={color}
         size={size}
         className={className}
@@ -54,6 +59,7 @@ export function ProjectIcon({
   return (
     <ProjectIconGlyph
       icon={icon}
+      name={name}
       color={color}
       size={size}
       className={className}
@@ -67,25 +73,33 @@ export function ProjectIconPreview({
   picked,
   size,
 }: {
-  project: Pick<ChatProject, 'id' | 'color' | 'icon'>
+  project: IconProject
   picked?: ProjectIconWrite
   size?: Size
 }) {
-  return picked ? (
-    <ProjectIconGlyph icon={picked} color={project.color} size={size} />
-  ) : (
-    <ProjectIcon project={project} size={size} />
+  if (!picked) return <ProjectIcon project={project} size={size} />
+  if (picked.kind === 'none')
+    return <ProjectIcon project={{ ...project, icon: undefined }} size={size} />
+  return (
+    <ProjectIconGlyph
+      icon={picked}
+      name={project.name}
+      color={project.color}
+      size={size}
+    />
   )
 }
 
-/** An icon that is all there, as the picker and the dialog hold it. */
+/** An icon that is all there; letters from the name for what can't be drawn. */
 export function ProjectIconGlyph({
   icon,
+  name,
   color,
   size = 'dot',
   className,
 }: {
   icon?: ProjectIconWrite
+  name: string
   color: ProjectColor
   size?: Size
   className?: string
@@ -133,29 +147,47 @@ export function ProjectIconGlyph({
     return (
       <Picture
         src={icon.data}
+        name={name}
         color={color}
         size={size}
         className={className}
       />
     )
   }
-  return <ProjectDot color={color} size={size} className={className} />
+  if (icon?.kind === 'folder')
+    return <ProjectDot color={color} size={size} className={className} />
+  return (
+    <ProjectMonogram
+      text={icon?.kind === 'letters' ? icon.text : projectMonogram(name)}
+      color={color}
+      className={cn(BOX[size], className)}
+    />
+  )
 }
 
 function Picture({
   src,
+  name,
   color,
   size,
   className,
 }: {
   src: string
+  name: string
   color: ProjectColor
   size: Size
   className?: string
 }) {
   const [failed, setFailed] = useState<string | null>(null)
   if (failed === src)
-    return <ProjectDot color={color} size={size} className={className} />
+    return (
+      <ProjectIconGlyph
+        name={name}
+        color={color}
+        size={size}
+        className={className}
+      />
+    )
   return (
     <img
       src={src}
@@ -172,12 +204,14 @@ function Picture({
 function StoredPicture({
   projectId,
   version,
+  name,
   color,
   size,
   className,
 }: {
   projectId: string
   version: string
+  name: string
   color: ProjectColor
   size: Size
   className?: string
@@ -196,9 +230,9 @@ function StoredPicture({
   return (
     <span ref={frame} className={cn('inline-flex shrink-0', className)}>
       {data ? (
-        <Picture src={data} color={color} size={size} />
+        <Picture src={data} name={name} color={color} size={size} />
       ) : (
-        <ProjectDot color={color} size={size} />
+        <ProjectIconGlyph name={name} color={color} size={size} />
       )}
     </span>
   )

@@ -4,11 +4,12 @@
 
 ### Added
 
-- **A project can have an icon of its own:** an emoji, a symbol in the project's
-  colour, or a picture (PNG, JPEG or WebP, up to 48 KB), set with
-  `harness::projects::update { icon }`. `harness::projects::list` answers it, a
-  picture by its `version` only, and `icon_kinds`; the new, internal
-  `harness::projects::icon` answers the picture.
+- **A project can have an icon of its own:** an emoji, a symbol or one or two
+  letters in the project's colour, a picture (PNG, JPEG or WebP, up to 48 KB),
+  or only the coloured folder, set with `harness::projects::update { icon }`;
+  `{ kind: "none" }` leaves it to the client again. `harness::projects::list`
+  answers it, a picture by its `version` only, and `icon_kinds`; the new,
+  internal `harness::projects::icon` answers the picture.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that

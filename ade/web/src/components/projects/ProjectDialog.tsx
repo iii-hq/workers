@@ -56,7 +56,7 @@ import {
   ProjectAutocompactSection,
 } from './ProjectAutocompactSection'
 import { ProjectDot } from './ProjectDot'
-import { ProjectIconPreview } from './ProjectIcon'
+import { ProjectIconGlyph, ProjectIconPreview } from './ProjectIcon'
 import { ProjectIconSection } from './ProjectIconSection'
 import { ProjectSkipPermissionsSection } from './ProjectSkipPermissionsSection'
 
@@ -453,9 +453,11 @@ export function ProjectDialog({
               <span className="pointer-events-none absolute top-1/2 left-3 inline-flex -translate-y-1/2">
                 {project ? (
                   <ProjectIconPreview
-                    project={{ ...project, color }}
+                    project={{ ...project, name, color }}
                     picked={icon}
                   />
+                ) : name.trim() ? (
+                  <ProjectIconGlyph name={name} color={color} />
                 ) : (
                   <ProjectDot color={color} />
                 )}

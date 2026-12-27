@@ -36,17 +36,46 @@ afterEach(() => {
 const draw = (node: ReactNode) => act(async () => root.render(node))
 const project = (icon?: ProjectIconValue) => ({
   id: 'prj_1',
+  name: 'acme-web',
   color: 'teal' as const,
   icon,
 })
 const folders = () => host.querySelectorAll('[data-project-color="teal"]')
+const letters = () =>
+  [...host.querySelectorAll('[data-project-icon="letters"]')].map(
+    (mark) => mark.textContent,
+  )
 const pictures = () => host.querySelectorAll('img')
 
 describe('ProjectIcon', () => {
-  it('is the coloured folder without an icon', async () => {
+  it("is letters from the name, in the project's colour, without an icon", async () => {
     await draw(<ProjectIcon project={project()} className="mt-1" />)
+    expect(letters()).toEqual(['AW'])
+    const mark = host.querySelector('[data-project-icon="letters"]')
+    expect(mark?.classList).toContain('mt-1')
+    expect(mark?.getAttribute('aria-hidden')).toBe('true')
+    expect(
+      host
+        .querySelector<SVGElement>('.project-letters')
+        ?.style.getPropertyValue('--project-letters'),
+    ).toBe('var(--color-project-teal-bottom)')
+    expect(engine.call).not.toHaveBeenCalled()
+  })
+
+  it('draws the letters a person chose', async () => {
+    await draw(
+      <ProjectIcon project={project({ kind: 'letters', text: 'X' })} />,
+    )
+    expect(letters()).toEqual(['X'])
+  })
+
+  it('is the coloured folder where a person chose it', async () => {
+    await draw(
+      <ProjectIcon project={project({ kind: 'folder' })} className="mt-1" />,
+    )
     expect(folders()).toHaveLength(1)
     expect(folders()[0].classList).toContain('mt-1')
+    expect(letters()).toEqual([])
   })
 
   it('draws an emoji', async () => {
@@ -69,14 +98,14 @@ describe('ProjectIcon', () => {
     ).toBe('var(--color-project-teal-bottom)')
   })
 
-  it("is the folder for a symbol this console doesn't know", async () => {
+  it("is letters for a symbol this console doesn't know", async () => {
     await draw(
       <ProjectIcon project={project({ kind: 'symbol', name: 'no-such' })} />,
     )
-    expect(folders()).toHaveLength(1)
+    expect(letters()).toEqual(['AW'])
   })
 
-  it('shows the folder, then the picture, asked for once by two places', async () => {
+  it('shows letters, then the picture, asked for once by two places', async () => {
     let answer: (value: unknown) => void = () => {}
     engine.call.mockReturnValue(
       new Promise((resolve) => {
@@ -90,9 +119,9 @@ describe('ProjectIcon', () => {
         <ProjectIcon project={project(icon)} />
       </>,
     )
-    expect(folders()).toHaveLength(2)
+    expect(letters()).toEqual(['AW', 'AW'])
     await act(async () => answer({ version: 'v1', data: PNG }))
-    expect(folders()).toHaveLength(0)
+    expect(letters()).toEqual([])
     expect([...pictures()].map((img) => img.getAttribute('src'))).toEqual([
       PNG,
       PNG,
@@ -144,7 +173,7 @@ describe('ProjectIcon', () => {
       )
       expect(engine.call).toHaveBeenCalledTimes(1)
       await act(() => vi.advanceTimersByTimeAsync(2_000))
-      expect(folders()).toHaveLength(2)
+      expect(letters()).toHaveLength(2)
       await act(() => vi.advanceTimersByTimeAsync(4_000))
       expect(pictures()).toHaveLength(2)
       expect(engine.call).toHaveBeenCalledTimes(3)
@@ -168,20 +197,24 @@ describe('ProjectIcon', () => {
     }
   })
 
-  it('stays the folder when the picture fails', async () => {
+  it('stays letters when the picture fails', async () => {
     engine.call.mockRejectedValue(new Error('gone'))
     await draw(
       <ProjectIcon project={project({ kind: 'picture', version: 'v1' })} />,
     )
-    expect(folders()).toHaveLength(1)
+    expect(letters()).toEqual(['AW'])
     // Bytes that are no picture after all.
     await draw(
-      <ProjectIconGlyph icon={{ kind: 'picture', data: PNG }} color="teal" />,
+      <ProjectIconGlyph
+        icon={{ kind: 'picture', data: PNG }}
+        name="acme"
+        color="teal"
+      />,
     )
     await act(async () => {
       pictures()[0].dispatchEvent(new Event('error'))
     })
     expect(pictures()).toHaveLength(0)
-    expect(folders()).toHaveLength(1)
+    expect(letters()).toEqual(['AE'])
   })
 })

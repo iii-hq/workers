@@ -1,8 +1,8 @@
 /*
  * T3 Code's project icon picker (`ProjectIconPickerDialog.tsx`) on this
- * console's parts: symbols in the project's colour, emojis and, instead of
- * T3's letters, a picture from a file. T3's colour list is left out, since a
- * project has its colour already.
+ * console's parts: symbols and letters in the project's colour, emojis and a
+ * picture from a file. T3's colour list is left out, since a project has its
+ * colour already.
  *
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see `ade/NOTICE`.
  */
@@ -44,8 +44,10 @@ import {
   projectSymbol,
 } from '@/lib/project-icon-options'
 import { PICTURE_ACCEPT, projectPictureFrom } from '@/lib/project-icon-picture'
+import { projectLetters, projectMonogram } from '@/lib/project-monogram'
 import { cn } from '@/lib/utils'
 import { ProjectIconPreview } from './ProjectIcon'
+import { ProjectLettersPane } from './ProjectLettersPane'
 
 const DEFAULT_ICON = 'code'
 const OPTION_CLASS_NAME =
@@ -54,16 +56,21 @@ const SELECTED_OPTION_CLASS_NAME =
   'bg-surface-selected ring-1 ring-inset ring-border'
 const GRID_CLASS_NAME = 'flex flex-wrap gap-0.5'
 
-const MODE_LABELS: Record<ProjectIconKind, string> = {
+/** The kinds with a tab; the plain folder is a button beside the picker's. */
+export type ProjectIconMode = Exclude<ProjectIconKind, 'folder'>
+
+const MODE_LABELS: Record<ProjectIconMode, string> = {
   symbol: 'Symbols',
   emoji: 'Emoji',
+  letters: 'Letters',
   picture: 'Picture',
 }
 
 export interface ProjectIconDraft {
-  readonly mode: ProjectIconKind
+  readonly mode: ProjectIconMode
   readonly iconName: string
   readonly emoji: string
+  readonly letters: string
   /** A picture picked here; the stored one's bytes are not in the draft. */
   readonly picture: string | null
 }
@@ -73,19 +80,20 @@ export type CurrentProjectIcon = ProjectIconValue | ProjectIconWrite | undefined
 
 export function initialProjectIconDraft(
   current: CurrentProjectIcon,
-  kinds: readonly ProjectIconKind[],
+  kinds: readonly ProjectIconMode[],
+  name: string,
 ): ProjectIconDraft {
-  const mode = current && current.kind !== 'none' ? current.kind : kinds[0]
   return {
-    mode: kinds.includes(mode) ? mode : kinds[0],
+    mode: kinds.find((kind) => kind === current?.kind) ?? kinds[0],
     iconName: current?.kind === 'symbol' ? current.name : DEFAULT_ICON,
     emoji: current?.kind === 'emoji' ? current.emoji : '💻',
+    letters: current?.kind === 'letters' ? current.text : projectMonogram(name),
     picture:
       current?.kind === 'picture' && 'data' in current ? current.data : null,
   }
 }
 
-/** Null while the emoji is not one yet, or no picture is picked. */
+/** Null while the emoji or the letters are none yet, or no picture is picked. */
 export function projectIconFromDraft(
   draft: ProjectIconDraft,
 ): ProjectIconWrite | null {
@@ -93,6 +101,10 @@ export function projectIconFromDraft(
   if (draft.mode === 'emoji') {
     const emoji = firstEmoji(draft.emoji)
     return emoji ? { kind: 'emoji', emoji } : null
+  }
+  if (draft.mode === 'letters') {
+    const text = projectLetters(draft.letters)
+    return text ? { kind: 'letters', text } : null
   }
   return draft.picture ? { kind: 'picture', data: draft.picture } : null
 }
@@ -348,7 +360,7 @@ export interface ProjectIconPickerDialogProps {
   /** Picked before and not saved yet. */
   readonly picked?: ProjectIconWrite
   /** What the harness takes; at least one. */
-  readonly kinds: readonly ProjectIconKind[]
+  readonly kinds: readonly ProjectIconMode[]
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
   readonly onSelect: (icon: ProjectIconWrite) => void
@@ -376,7 +388,7 @@ function ProjectIconPickerBody({
   readPicture = projectPictureFrom,
 }: ProjectIconPickerDialogProps) {
   const [draft, setDraft] = useState(() =>
-    initialProjectIconDraft(picked ?? project.icon, kinds),
+    initialProjectIconDraft(picked ?? project.icon, kinds, project.name),
   )
   // Emptying the custom emoji box falls back to the grid pick. It lives here, not in
   // EmojiPane, because the pane remounts on every tab switch.
@@ -392,13 +404,19 @@ function ProjectIconPickerBody({
     onSelect(icon)
     close()
   }
+  const saveOnEnter = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter' || event.repeat || event.nativeEvent.isComposing)
+      return
+    event.preventDefault()
+    save()
+  }
 
   return (
     <>
       <DialogHeader>
         <DialogTitle>Choose project icon</DialogTitle>
         <DialogDescription>
-          It takes the folder's place wherever the project is shown.
+          It stands for the project wherever the project is shown.
         </DialogDescription>
       </DialogHeader>
       {/* On a short screen this part scrolls, and the buttons stay in sight. */}
@@ -436,16 +454,13 @@ function ProjectIconPickerBody({
             pickedEmoji={pickedEmoji}
             onDraftChange={setDraft}
             onPickedEmojiChange={setPickedEmoji}
-            onKeyDown={(event) => {
-              if (
-                event.key !== 'Enter' ||
-                event.repeat ||
-                event.nativeEvent.isComposing
-              )
-                return
-              event.preventDefault()
-              save()
-            }}
+            onKeyDown={saveOnEnter}
+          />
+        ) : draft.mode === 'letters' ? (
+          <ProjectLettersPane
+            letters={draft.letters}
+            onLettersChange={(letters) => setDraft({ ...draft, letters })}
+            onKeyDown={saveOnEnter}
           />
         ) : (
           <PicturePane
@@ -473,9 +488,13 @@ export function projectIconName(icon: CurrentProjectIcon): string {
       return `Emoji ${icon.emoji}`
     case 'symbol':
       return iconLabel(icon.name)
+    case 'letters':
+      return `Letters ${icon.text}`
     case 'picture':
       return 'Picture'
-    default:
+    case 'folder':
       return 'Only the colour'
+    default:
+      return 'Automatic'
   }
 }

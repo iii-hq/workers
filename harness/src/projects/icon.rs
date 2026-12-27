@@ -1,22 +1,39 @@
-//! A project's icon, as a person sets it: an emoji, a symbol in the project's
-//! colour, or a picture. A project without one is the folder in its colour.
+//! A project's icon, as a person sets it: an emoji, a symbol or one or two
+//! letters in the project's colour, a picture, or only the folder in its
+//! colour. For a project without one the client picks: the icon in its
+//! repository, else letters from its name.
 //!
 //! A picture is kept in the store itself, small, so it outlives the file it
 //! came from. The list names only its version: the bytes would otherwise go
 //! out with every list, also to the agents that read it. Clients fetch them
 //! once per version with `harness::projects::icon`.
 
+use std::sync::LazyLock;
+
+use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::error::HarnessError;
 
 /// The kinds this harness takes, for a client to look at before it offers one.
-pub const KINDS: [&str; 3] = ["emoji", "symbol", "picture"];
+pub const KINDS: [&str; 5] = ["emoji", "symbol", "picture", "letters", "folder"];
 /// A picture's data URL, in bytes. 128 by 128 pixels take a few thousand.
 pub const MAX_PICTURE_BYTES: usize = 48 * 1024;
 const MAX_EMOJI_BYTES: usize = 64;
 const MAX_SYMBOL_CHARS: usize = 40;
+/// Two letters, each with all its signs.
+const MAX_LETTERS_CHARS: usize = 32;
+/// One or two letters or digits with their signs. A letter right after a sign
+/// can be a part of the one before it ("क्ष" is one), which takes a table to
+/// tell: it counts as one here, and the console counts exactly.
+static LETTERS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:[\p{L}\p{N}](?:[\p{M}\x{200C}\x{200D}]+[\p{L}\p{N}])*",
+        r"[\p{M}\x{200C}\x{200D}]*){1,2}$",
+    ))
+    .expect("static pattern")
+});
 /// How the base64 of each format begins: what the bytes are, whatever the
 /// media type beside them says.
 const PICTURES: [(&str, &str); 3] = [
@@ -39,7 +56,14 @@ pub fn validate(icon: &Value) -> Result<Value, HarnessError> {
         }
         "symbol" => Err(bad("Choose a symbol by its name.")),
         "picture" => picture(text("data")),
-        _ => Err(bad("An icon is an emoji, a symbol or a picture.")),
+        "letters" if is_letters(text("text")) => {
+            Ok(json!({ "kind": "letters", "text": text("text") }))
+        }
+        "letters" => Err(bad("Type one or two letters or numbers.")),
+        "folder" => Ok(json!({ "kind": "folder" })),
+        _ => Err(bad(
+            "An icon is an emoji, a symbol, a picture, letters or the folder.",
+        )),
     }
 }
 
@@ -112,13 +136,17 @@ fn is_letter(c: char) -> bool {
 }
 
 /// A symbol's name in the clients' icon set (`folder-code`). One a client
-/// doesn't know is drawn as the folder.
+/// doesn't know is drawn as if the project had no icon.
 fn is_symbol(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_SYMBOL_CHARS
         && name
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+fn is_letters(text: &str) -> bool {
+    text.chars().count() <= MAX_LETTERS_CHARS && LETTERS.is_match(text)
 }
 
 fn bad(message: &str) -> HarnessError {
@@ -149,6 +177,28 @@ mod tests {
         }
         let symbol = json!({ "kind": "symbol", "name": "folder-code" });
         assert_eq!(validate(&symbol).unwrap(), symbol);
+        for text in [
+            "A",
+            "AW",
+            "W2",
+            "ß",
+            "É",
+            "e\u{301}A",
+            "健",
+            "क्षे",
+            "สน",
+            "น้ท",
+            "ខ្ម",
+        ] {
+            let icon = json!({ "kind": "letters", "text": text });
+            assert_eq!(validate(&icon).unwrap(), icon, "{text}");
+        }
+        let folder = json!({ "kind": "folder", "color": "teal" });
+        assert_eq!(validate(&folder).unwrap(), json!({ "kind": "folder" }));
+        assert_eq!(
+            shown(&json!({ "kind": "folder" })),
+            json!({ "kind": "folder" })
+        );
         assert_eq!(validate(&json!({ "kind": "none" })).unwrap(), Value::Null);
     }
 
@@ -167,6 +217,16 @@ mod tests {
             json!({ "kind": "emoji", "emoji": "🦆".repeat(17) }),
             json!({ "kind": "symbol", "name": "../x" }),
             json!({ "kind": "symbol", "name": "" }),
+            json!({ "kind": "letters" }),
+            json!({ "kind": "letters", "text": "" }),
+            json!({ "kind": "letters", "text": "ABC" }),
+            json!({ "kind": "letters", "text": "A B" }),
+            json!({ "kind": "letters", "text": "A\n" }),
+            json!({ "kind": "letters", "text": "A-" }),
+            json!({ "kind": "letters", "text": "🦆" }),
+            json!({ "kind": "letters", "text": "健康顾" }),
+            json!({ "kind": "letters", "text": "\u{301}" }),
+            json!({ "kind": "letters", "text": format!("A{}", "\u{301}".repeat(32)) }),
             json!({ "kind": "picture" }),
             json!({ "kind": "picture", "data": "https://example.com/logo.png" }),
             json!({ "kind": "picture", "data": "data:image/svg+xml;base64,PHN2Zz4=" }),

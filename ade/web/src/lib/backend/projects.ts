@@ -135,7 +135,7 @@ export interface ChatProject {
    * `parseProjectSkipPermissions`; absent is `inherit`, malformed is `off`).
    */
   skip_permissions?: unknown
-  /** Its own icon; absent is the folder in its colour. */
+  /** The icon a person set; absent is the automatic one. */
   icon?: ProjectIconValue
 }
 

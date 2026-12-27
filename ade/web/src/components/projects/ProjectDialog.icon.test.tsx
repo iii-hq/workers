@@ -125,7 +125,8 @@ describe('the Icon row of Edit project', () => {
 
   it('saves a symbol', async () => {
     await render(acme)
-    expect(row()?.textContent).toContain('Only the colour')
+    expect(row()?.textContent).toContain('Automatic')
+    expect(button('Automatic')).toBeUndefined()
     await click('Choose icon')
     await click('Rocket')
     expect(button('Rocket').getAttribute('aria-pressed')).toBe('true')
@@ -155,6 +156,26 @@ describe('the Icon row of Edit project', () => {
     ])
   })
 
+  it('offers the letters of the name, and saves only one or two', async () => {
+    await render(acme)
+    await click('Choose icon')
+    await click('Letters')
+    const field = document.querySelector<HTMLInputElement>(
+      'input[aria-describedby$="-hint"]',
+    ) as HTMLInputElement
+    expect(field.value).toBe('AE')
+    await type(field, 'abc')
+    expect(field.getAttribute('aria-invalid')).toBe('true')
+    expect(button('Use icon').disabled).toBe(true)
+    await type(field, 'x1')
+    await click('Use icon')
+    expect(row()?.textContent).toContain('Letters X1')
+    await click('Save')
+    expect(updates()).toEqual([
+      { id: 'prj_acme', icon: { kind: 'letters', text: 'X1' } },
+    ])
+  })
+
   it('saves a picture, and says when a file is none', async () => {
     await render(acme)
     await click('Choose icon')
@@ -176,18 +197,32 @@ describe('the Icon row of Edit project', () => {
     ])
   })
 
-  it('takes the icon away', async () => {
+  it('goes back to the automatic icon', async () => {
     await render({ ...acme, icon: { kind: 'symbol', name: 'rocket' } })
-    await click('Only the colour')
-    expect(button('Only the colour')).toBeUndefined()
+    await click('Automatic')
+    expect(button('Automatic')).toBeUndefined()
+    expect(
+      row()?.querySelector('[data-project-icon="letters"]')?.textContent,
+    ).toBe('AE')
     await click('Save')
     expect(updates()).toEqual([{ id: 'prj_acme', icon: { kind: 'none' } }])
+  })
+
+  it('takes only the coloured folder', async () => {
+    await render(acme)
+    await click('Only the colour')
+    expect(button('Only the colour')).toBeUndefined()
+    expect(row()?.querySelector('[data-project-color="blue"]')).not.toBeNull()
+    await click('Save')
+    expect(updates()).toEqual([{ id: 'prj_acme', icon: { kind: 'folder' } }])
   })
 
   it('offers only the kinds the harness takes', async () => {
     await render(acme, ['emoji'])
     await click('Choose icon')
     expect(button('Symbols')).toBeUndefined()
+    expect(button('Letters')).toBeUndefined()
+    expect(button('Only the colour')).toBeUndefined()
     expect(button('Rocket').textContent).toBe('🚀')
   })
 
@@ -196,7 +231,7 @@ describe('the Icon row of Edit project', () => {
     engine.call.mockRejectedValue(
       new Error('{"code":"bad_icon","message":"Choose one emoji."}'),
     )
-    await click('Only the colour')
+    await click('Automatic')
     await click('Save')
     expect(row()?.querySelector('[role="alert"]')?.textContent).toBe(
       'Choose one emoji.',

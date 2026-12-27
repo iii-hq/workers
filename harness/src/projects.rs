@@ -94,9 +94,11 @@ pub struct Project {
     #[serde(default = "crate::skip_permissions::default_project_setting")]
     #[schemars(with = "Map<String, Value>")]
     pub skip_permissions: Value,
-    /// Its icon: `{kind: "emoji", emoji}`, `{kind: "symbol", name}` (drawn in
-    /// `color`) or `{kind: "picture", version}`, whose bytes
-    /// `harness::projects::icon` answers. Absent: the folder in `color`.
+    /// The icon a person set: `{kind: "emoji", emoji}`, `{kind: "symbol",
+    /// name}` or `{kind: "letters", text}` (both drawn in `color`), `{kind:
+    /// "folder"}` (the folder in `color`) or `{kind: "picture", version}`,
+    /// whose bytes `harness::projects::icon` answers. Absent: automatic, the
+    /// icon in its repository, else letters from its name.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     #[schemars(with = "Option<Map<String, Value>>")]
     pub icon: Value,
@@ -497,7 +499,7 @@ pub struct ProjectPatch {
     pub accounts: Option<BTreeMap<String, Value>>,
     pub autocompact: Option<Value>,
     pub skip_permissions: Option<Value>,
-    /// `{kind: "none"}` takes the icon away.
+    /// `{kind: "none"}` takes the person's choice away.
     pub icon: Option<Value>,
 }
 

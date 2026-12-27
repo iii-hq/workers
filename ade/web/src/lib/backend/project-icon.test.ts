@@ -33,6 +33,11 @@ describe('reading an icon', () => {
       { kind: 'picture', version: 'ab12', data: PNG },
       { kind: 'picture', version: 'ab12' },
     ],
+    [
+      { kind: 'letters', text: 'AW' },
+      { kind: 'letters', text: 'AW' },
+    ],
+    [{ kind: 'folder', color: 'teal' }, { kind: 'folder' }],
   ])('keeps %j', (raw, icon) => {
     expect(parseProjectIcon(raw)).toEqual(icon)
     expect(parseProject({ id: 'p', icon: raw })?.icon).toEqual(icon)
@@ -47,6 +52,9 @@ describe('reading an icon', () => {
     [{ kind: 'emoji', emoji: 'x'.repeat(65) }],
     [{ kind: 'symbol', name: 3 }],
     [{ kind: 'picture', data: PNG }],
+    [{ kind: 'letters' }],
+    [{ kind: 'letters', text: 'ABC' }],
+    [{ kind: 'letters', text: '<b>' }],
   ])('has none in %j', (raw) => {
     expect(parseProjectIcon(raw)).toBeUndefined()
     expect(parseProject({ id: 'p', icon: raw })).not.toHaveProperty('icon')
