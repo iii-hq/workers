@@ -14,7 +14,7 @@ use crate::reads::gh::Repo;
 use crate::reads::who;
 
 pub const SOURCES_ID: &str = "github::items::sources";
-pub const SOURCES_DESC: &str = "Read-only. The GitHub accounts whose pull requests and issues github::items::list can list, one for each host, with the filters and orders it takes. One that cannot be read is there with its `problem`, such as not_signed_in with where to sign in.";
+pub const SOURCES_DESC: &str = "Read-only. The GitHub accounts whose pull requests and issues github::items::list can list, one for each host, with the filters and orders it takes. One that cannot be read is there with its `problem`, such as not_signed_in with where to sign in. `watches`: an item and a list need no timer while github::items::on-change is observed.";
 
 /// The names of [`Filters`](super::search::Filters).
 const FILTERS: [&str; 8] = [
@@ -36,6 +36,19 @@ pub struct SourcesRequest {}
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct SourcesResponse {
     pub sources: Vec<Source>,
+    /// What this worker looks at by itself while github::items::on-change is
+    /// observed: a page needs no timer for it.
+    pub watches: Vec<Watched>,
+}
+
+/// What a page has on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Watched {
+    /// Those that its observer names in `ids`.
+    Item,
+    /// Of the `places` that its observer names, or of what concerns the account.
+    List,
 }
 
 /// An account on a host.
@@ -93,7 +106,10 @@ pub(crate) async fn sources(cfg: &Config) -> Result<SourcesResponse, Error> {
             problem: me.err().map(|e| Problem::of(cfg, &asked, &e, None)),
         });
     }
-    Ok(SourcesResponse { sources })
+    Ok(SourcesResponse {
+        sources,
+        watches: vec![Watched::Item, Watched::List],
+    })
 }
 
 /// Which sources are asked.

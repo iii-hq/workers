@@ -35,7 +35,7 @@ pub mod store;
 #[cfg(test)]
 mod tests;
 pub mod types;
-mod wiring;
+pub(crate) mod wiring;
 pub use types::*;
 pub(crate) use wiring::WATCH_DESCRIPTION;
 pub use wiring::{WEBHOOK_CONSUMER_GROUP, queue_observer_id, register};

@@ -340,7 +340,8 @@
             }
           }
         },
-        "problems": { "type": "array", "items": { "$ref": "#/definitions/problem" } }
+        "problems": { "type": "array", "items": { "$ref": "#/definitions/problem" } },
+        "watches": { "type": "array", "items": { "type": "string", "enum": ["item", "list"] } }
       }
     },
     "list_request": {
@@ -620,6 +621,7 @@
       "description": "What an observer of `on-change` chooses.",
       "type": "object",
       "properties": {
+        "ids": { "type": "array", "items": { "$ref": "#/definitions/text" } },
         "places": { "type": "array", "items": { "$ref": "#/definitions/place" } },
         "kinds": { "type": "array", "items": { "$ref": "#/definitions/kind" } }
       }

@@ -207,6 +207,11 @@ pub(crate) fn read_answer(mut body: Value) -> Result<Answer, Error> {
             missing.push((n, problem()));
             continue;
         }
+        // One of several by their ids that is deleted: it is null there, and the
+        // others are as good as ever.
+        if code == "not_found" && error["path"][0] == "nodes" && body["data"]["nodes"].is_array() {
+            continue;
+        }
         let partial = matches!(code, "missing_scope" | "saml" | "forbidden");
         if !partial || body["data"].is_null() {
             return Err(failure(code, message));
@@ -555,6 +560,20 @@ mod tests {
         let places: Vec<_> = answer.kept_back.iter().map(|(at, _)| *at).collect();
         assert_eq!(places, [Some(1), None]);
         assert_eq!(answer.problems.len(), 1);
+    }
+
+    /// Asked for several by their ids, and one is deleted.
+    #[test]
+    fn one_that_is_gone_keeps_back_none_of_the_others() {
+        let gone = json!({ "type": "NOT_FOUND", "path": ["nodes", 1], "message": "Could not resolve to a node" });
+        let answer = read_answer(
+            json!({ "data": { "nodes": [{ "id": "a" }, null] }, "errors": [gone.clone()] }),
+        );
+        let answer = answer.unwrap();
+        assert_eq!(answer.data["nodes"][0]["id"], "a");
+        assert!(answer.problems.is_empty());
+        let nothing = read_answer(json!({ "data": { "nodes": null }, "errors": [gone] }));
+        assert_eq!(code(nothing.unwrap_err()), "not_found");
     }
 
     #[test]

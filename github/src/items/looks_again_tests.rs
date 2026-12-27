@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::list::list;
 use super::looks::Looks;
-use super::on_change_tests::{ALONE, args, look, shop};
+use super::on_change_tests::{PACE, args, look, shop};
 use super::tests::{TWO_MINUTES, later, spent};
 use crate::reads::demo::{Day, asked};
 
@@ -25,13 +25,13 @@ async fn what_was_closed_is_asked_for_until_there_is_an_answer() {
         let items = state["items"].as_array_mut().unwrap();
         let mut pull = items.iter().find(|i| i["number"] == 58).unwrap().clone();
         pull["updatedAt"] = json!("2026-12-18T17:20:00Z");
-        items.extend((0..60).map(|n| {
+        items.extend((0..120).map(|n| {
             let mut pull = pull.clone();
             pull["number"] = json!(2000 + n);
             pull
         }));
     });
-    later(ALONE).await;
+    later(PACE).await;
     look(&mut looks, &day, &both).await;
     // #463 was never on that page. It is closed, and so are the many.
     day.change(|state| {
@@ -48,15 +48,15 @@ async fn what_was_closed_is_asked_for_until_there_is_an_answer() {
     });
     let gone = "pull_request:github.com/acme/shop#463".to_string();
     for _ in 0..2 {
-        later(ALONE).await;
+        later(PACE).await;
         let told = look(&mut looks, &day, &both).await;
         assert!(!told.contains(&gone), "nobody can know it yet");
     }
     day.change(|state| state["fails_on"] = Value::Null);
-    later(ALONE).await;
+    later(PACE).await;
     assert!(look(&mut looks, &day, &both).await.contains(&gone));
     // Now there is nothing left to ask for.
-    later(ALONE).await;
+    later(PACE).await;
     let before = spent(&day).0;
     assert!(look(&mut looks, &day, &both).await.is_empty(), "told once");
     assert_eq!(spent(&day).0, before + 1);
@@ -76,7 +76,7 @@ async fn an_older_answer_hides_nothing_that_is_known() {
         });
     };
     let listed = async |kind: &str| {
-        let request = json!({ "kind": kind, "places": ["acme/shop", "acme/docs"] });
+        let request = json!({ "kind": kind, "places": ["acme/shop", "acme/docs"], "limit": 100 });
         list(&cfg, &asked(request)).await.unwrap()
     };
     // It becomes the day with the first question.
@@ -88,6 +88,8 @@ async fn an_older_answer_hides_nothing_that_is_known() {
     let both = [shop("pull_request"), args(docs, json!(["pull_request"]))];
     let mut looks = Looks::default();
     later(Duration::from_secs(10)).await;
+    // No page has that list: else it would be told that #463 is open again.
+    super::shown::clear();
     assert!(look(&mut looks, &day, &both[..1]).await.is_empty());
     later(Duration::from_secs(20)).await;
     let before = spent(&day).0;

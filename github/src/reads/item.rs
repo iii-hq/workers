@@ -957,24 +957,51 @@ pub(crate) static KEPT: LazyLock<Kept<Whole>> = LazyLock::new(Kept::new);
 /// that was read before that is opened anew.
 pub(crate) const OPEN: Duration = Duration::from_secs(16 * 60);
 
-/// `keeps_up`: for a page that has it open, how old the answer may be. Opening
-/// it is something a person does, and asking again is not: that leaves the last
-/// of the hour's points alone, unless it is `fresh`.
+/// Who asks for one, and how old the answer may be for them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asks {
+    /// A call: as old as the one who read it said.
+    Call,
+    /// Somebody who wants it now, down to the last point.
+    Now,
+    /// A page that has it open. Opening it is something a person does, and
+    /// asking again is not: that leaves the last of the hour's points alone.
+    Page(Duration),
+    /// The same, because it was told of a change a moment ago. That is nothing a
+    /// person does, however long ago it was read.
+    Told(Duration),
+    /// This worker by itself, for whoever has it open. It never opens anything.
+    Look(Duration),
+}
+
 pub(crate) async fn whole(
     cfg: &Config,
     repo: &Repo,
     number: u64,
     before: Option<&str>,
-    fresh: bool,
-    keeps_up: Option<Duration>,
+    asks: Asks,
 ) -> Result<Got<Whole>, Error> {
     let host = repo.host.as_deref();
     // GitHub takes a name in any letter case.
     let of = json!([repo.lower().full(), number, before]);
     let account = who::account(cfg, host).await?;
-    let mut within = if fresh { Some(FRESH_EVERY) } else { keeps_up };
-    if let Some(after) = keeps_up.filter(|_| !fresh)
-        && let Some((old, age)) = KEPT.last(&who::question(&account, &of)).await
+    let look = matches!(asks, Asks::Look(_));
+    let mut within = match asks {
+        Asks::Call => None,
+        Asks::Now => Some(FRESH_EVERY),
+        Asks::Page(after) | Asks::Told(after) | Asks::Look(after) => Some(after),
+    };
+    let old = match asks {
+        Asks::Call | Asks::Now => None,
+        Asks::Page(_) | Asks::Told(_) | Asks::Look(_) => {
+            KEPT.last(&who::question(&account, &of)).await
+        }
+    };
+    if look && old.is_none() {
+        limit::spare(cfg, host, &account.key)?;
+    }
+    if let Some((old, age)) = old
+        && let Some(after) = within
     {
         // A watch has looked at it since, on gh's own host.
         let looked = match host {
@@ -988,7 +1015,7 @@ pub(crate) async fn whole(
         };
         // Whoever opens one that nobody had open gets a new answer.
         if (moved || age >= after)
-            && age < OPEN
+            && (age < OPEN || !matches!(asks, Asks::Page(_)))
             && let Err(e) = limit::spare(cfg, host, &account.key)
             && let Some(late) = old.instead_of(&e)
         {
@@ -1034,8 +1061,12 @@ pub(crate) async fn whole(
 
 pub(crate) async fn item(cfg: &Config, r: &ItemRequest) -> Result<ItemResponse, Error> {
     let repo = Repo::from(&r.repo);
-    let fresh = r.fresh == Some(true);
-    let got = whole(cfg, &repo, r.number, r.before.as_deref(), fresh, None).await?;
+    let asks = if r.fresh == Some(true) {
+        Asks::Now
+    } else {
+        Asks::Call
+    };
+    let got = whole(cfg, &repo, r.number, r.before.as_deref(), asks).await?;
     Ok(ItemResponse {
         read_at: got.read_at(),
         late: got.late,

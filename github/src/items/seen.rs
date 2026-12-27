@@ -15,7 +15,7 @@ use tokio::time::Instant;
 
 use super::change::{self, Change};
 use super::format::Kind;
-use super::rows::newest_commit;
+use super::rows::{merges, newest_commit};
 use crate::reads::facts::nodes;
 use crate::reads::who::digest;
 
@@ -40,7 +40,11 @@ static SEEN: LazyLock<Mutex<Items>> = LazyLock::new(Mutex::default);
 #[derive(PartialEq, Eq)]
 struct Stamp {
     item: String,
-    /// Of the first hundred checks, which both read.
+    /// Whether it can go in, as GitHub knew it last: that it works it out again is
+    /// no news.
+    merges: Option<String>,
+    /// Of the first hundred checks, which both read, and of its place in a merge
+    /// queue: these move by themselves.
     checks: String,
 }
 
@@ -51,8 +55,7 @@ fn stamp(node: &Value) -> Stamp {
         "stateReason",
         "headRefOid",
         "isDraft",
-        "mergeable",
-        "mergeStateStatus",
+        "autoMergeRequest",
     ];
     let mut item: Vec<String> = plain.iter().map(|field| node[field].to_string()).collect();
     item.push(crate::reads::facts::state(node));
@@ -66,10 +69,14 @@ fn stamp(node: &Value) -> Stamp {
     ];
     let checks = nodes(contexts(node)).iter();
     let checks = checks.flat_map(|check| fields.iter().map(move |field| check[field].to_string()));
-    let checks: Vec<String> = checks.collect();
+    let entry = &node["mergeQueueEntry"];
+    let queue = [&node["isInMergeQueue"], &entry["position"], &entry["state"]];
+    let queue = queue.iter().map(|field| field.to_string());
+    let checks: Vec<String> = checks.chain(queue).collect();
     let of = |all: &[String]| digest(&all.iter().map(String::as_str).collect::<Vec<_>>());
     Stamp {
         item: of(&item),
+        merges: merges(node),
         checks: of(&checks),
     }
 }
@@ -82,7 +89,7 @@ fn contexts(node: &Value) -> &Value {
 /// happened after that is not in the answer.
 pub(crate) fn looked(repo: &str, kind: Kind, number: u64, node: &Value, at: DateTime<Utc>) {
     let key = (repo.to_ascii_lowercase(), number);
-    let now = Seen {
+    let mut now = Seen {
         stamp: stamp(node),
         at,
         looked: Instant::now(),
@@ -91,8 +98,16 @@ pub(crate) fn looked(repo: &str, kind: Kind, number: u64, node: &Value, at: Date
     if seen.len() >= MANY {
         seen.retain(|_, s| s.looked.elapsed() < HOLDS);
     }
+    if now.stamp.merges.is_none() {
+        now.stamp.merges = seen
+            .get(&key)
+            .and_then(|before| before.stamp.merges.clone());
+    }
     let moved = seen.get(&key).filter(|before| before.stamp != now.stamp);
-    let checks = moved.map(|before| before.stamp.item == now.stamp.item);
+    let checks = moved.map(|before| {
+        let (was, now) = (&before.stamp, &now.stamp);
+        was.item == now.item && was.merges == now.merges
+    });
     seen.insert(key, now);
     drop(seen);
     if let Some(checks) = checks {
@@ -113,13 +128,16 @@ pub(crate) fn since(repo: &str, number: u64, node: &Value, read_at: DateTime<Utc
     let seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
     let known = seen.get(&(repo.to_ascii_lowercase(), number));
     let known = known.filter(|s| s.at > read_at && s.looked.elapsed() < HOLDS);
-    // Only a page has the numbers of the checks past the first hundred, and the
-    // place in a merge queue, which moves without a change to the item.
-    let more =
-        contexts(node)["totalCount"].as_u64().unwrap_or(0) > 100 || node["isInMergeQueue"] == true;
+    // Only a page has the numbers of the checks past the first hundred.
+    let more = contexts(node)["totalCount"].as_u64().unwrap_or(0) > 100;
+    let page = stamp(node);
+    let is_other = |s: &Seen| {
+        let merges = s.stamp.merges.is_some() && s.stamp.merges != page.merges;
+        merges || s.stamp.item != page.item || s.stamp.checks != page.checks
+    };
     match known {
         None => Since::Unknown,
-        Some(s) if s.stamp != stamp(node) => Since::Moved,
+        Some(s) if is_other(s) => Since::Moved,
         Some(_) if more => Since::Unknown,
         Some(s) => Since::Same(s.at),
     }
@@ -173,7 +191,16 @@ mod tests {
         assert!(matches!(since(&many, read_at), Since::Unknown));
         let mut queued = page.clone();
         queued["isInMergeQueue"] = json!(true);
-        assert!(matches!(since(&queued, read_at), Since::Unknown));
+        assert!(matches!(since(&queued, read_at), Since::Moved));
+        let mut auto = page.clone();
+        auto["autoMergeRequest"] = json!({ "mergeMethod": "SQUASH" });
+        assert!(matches!(since(&auto, read_at), Since::Moved));
+        // The page has an old word, and GitHub works out a new one.
+        let mut unsettled = watch.clone();
+        unsettled["mergeable"] = json!("UNKNOWN");
+        looked("seen/repo", pull, 1, &unsettled, asked_at);
+        assert!(matches!(since(&page, read_at), Since::Same(_)));
+        assert!(matches!(since(&unsettled, read_at), Since::Moved));
         // A check began.
         looked("seen/repo", pull, 1, &both("IN_PROGRESS").0, asked_at);
         assert!(matches!(since(&page, read_at), Since::Moved));
@@ -192,6 +219,11 @@ mod tests {
         look(&both("QUEUED").0);
         look(&both("QUEUED").0);
         assert!(told().is_empty());
+        let mut unsettled = both("QUEUED").0;
+        unsettled["mergeStateStatus"] = json!("UNKNOWN");
+        look(&unsettled);
+        look(&both("QUEUED").0);
+        assert!(told().is_empty(), "GitHub works it out again");
         look(&both("IN_PROGRESS").0);
         assert_eq!(told(), [true]);
         let mut said = both("COMPLETED").0;

@@ -435,7 +435,7 @@ refuses fine-grained tokens and those of a GitHub App. `notifications` in
 |---|---|---|---|
 | `github::on-called` | none; filter on `input.function_id`, `input.repo`, `input.ok`, `input.wrote` | iii delivers each call to every observer whose filters match, fire-and-forget | `{ function_id, args_summary, repo, ok, wrote, duration_ms, result_summary, kind, result_preview, timestamp }` |
 | `github::on-notification` | none; filter on `input.repo`, `input.type`, `input.number`, `input.reason` | Custom: to each observer whose filters match, until its target has answered. See [above](#what-concerns-the-signed-in-account) | `{ event_id, thread_id, repo, type, number, reason, updated_at, items, omitted_items }` |
-| `github::items::on-change` | `{ places?: [{ host, scope }], kinds? }` | iii delivers each call to every observer whose args match, fire-and-forget. See [above](#lists-for-a-page) | `{ event_id, at, items, places, by }` |
+| `github::items::on-change` | `{ ids?, places?: [{ host, scope }], kinds? }` | iii delivers each call to every observer whose args match, fire-and-forget. See [above](#lists-for-a-page) | `{ event_id, at, items, places, by }` |
 | `github::pr::on-event` | `{ notifications?, watch_id?, repo?, number?, categories? }` | Custom: each notification goes to the one observer it is for, and its target's result acks it | the full event, or a compact event or digest per the observer's notification policy, each with `items` |
 | `github::issue::on-event` | `{ notifications?, watch_id?, repo?, number? }` | As `github::pr::on-event` | `{ event_id, watch_id, repo, number, items, omitted_items?, final_event, stopped_because? }`, whatever the policy |
 
@@ -943,7 +943,7 @@ every worker with such items answers, so the page needs to know none of them:
 
 | Function | Asks | Answers |
 |---|---|---|
-| `github::items::sources` | `{}` | The accounts, one for each host: gh's own, and those in `allowed_hosts`. One that is not signed in is there with its `problem` |
+| `github::items::sources` | `{}` | The accounts, one for each host: gh's own, and those in `allowed_hosts`. One that is not signed in is there with its `problem`. `watches` names what needs no timer: `item` and `list` |
 | `github::items::list` | `{ kind, sources?, places?, mine?, state?, filters?, search?, sort?, cursor?, limit?, fresh? }` | Pull requests or issues over any repositories, a page at a time, with what could not be read in `problems` |
 | `github::items::read` | `{ id, account?, before?, fresh? }` | One of them whole: its text, conversation, checks and reviewers, what is missing in `unread`, and in `can` what the login can do with it now |
 | `github::items::files` | `{ id, head_sha?, commit?, after?, path?, patches?, fresh? }` | What a pull request changes, or one `commit` of it: 300 files at a time with the marks of the login, and the threads as `read` has them. `path` and `patches` add the patches |
@@ -1017,15 +1017,20 @@ mentioned there, always with `more`: an app is in no such list. What the lists
 had in them is offered for an hour, and no longer than the login can see the
 repository.
 
-**When to read again.** Observe `github::items::on-change`, with the
-repositories and kinds that the page shows, or without `places` for what
-concerns the account:
+**When to read again.** The worker has the clock, and a page needs none. Observe
+`github::items::on-change` first and then read, with the `ids` of what is open,
+and with the repositories and kinds of the lists on screen, or without `places`
+for what concerns the account:
 
 ```typescript
 iii.observe(
   {
     function_id: 'github::items::on-change',
-    args: { places: [{ host: 'github.com', scope: 'acme/shop' }], kinds: ['pull_request'] },
+    args: {
+      ids: ['pull_request:github.com/acme/shop#482'],
+      places: [{ host: 'github.com', scope: 'acme/shop' }],
+      kinds: ['pull_request'],
+    },
   },
   'shop-page::refresh',
 )
@@ -1033,17 +1038,54 @@ iii.observe(
 
 It names the items by their `id`. A write through this worker calls it at once.
 One to a comment names an issue and a pull request of that number: GitHub numbers
-them together, and the call doesn't say which it is.
-What happens on GitHub itself it notices within two minutes where it shares the
-question of an open list, and else within four. It shares the one of a list that
-names the same repositories, or none, and nothing else: no filter, `mine`,
-state, search, order or `limit`. Name the `kinds`: without them both are looked
-at. It looks only while something observes it. It sees what is open and what
-stops being open; a comment on something closed is told only sometimes. When more
-than 50 changed between two looks, the oldest of those are not told. When a chat
-watches an item whose checks run, what they do is told every two minutes at most,
-for all watched items together. A repository that was renamed is in `places` by
-both names. Whoever reads again after an event gets nothing from before it.
+them together, and the call doesn't say which it is. It looks only while
+something observes it, so a page ends its observer while nobody sees it, and
+reads once when somebody does again.
+
+- **Read without `fresh` when it is called.** `fresh` is for a person who presses
+  something. Whoever reads after an event gets nothing from before it, and all
+  windows get the one answer.
+- **`ids`: what is open.** Each is read again when `refresh_after_ms` of its last
+  answer is over: every minute while its checks run or GitHub works out whether
+  it can go in, every two while nothing does, every 15 once it is merged or
+  closed. It is the read of `github::items::read`, once for all who have it
+  open. When the answer is another one than the last that anybody was given,
+  whoever has it in `ids` is told: checks, the queue, auto-merge, a conflict, a
+  review, a comment, the title, the state. That GitHub works out again whether it
+  can go in is no change; the next word is, when it is another one. With `ids`
+  alone no list is heard of, only what is about these, or doesn't say what it is
+  about. One observer names 50 at most; with more, or with one that is no
+  `id`, it is refused. When more than 20 are open in all, each waits longer, so
+  that together they take about a quarter of the hour's points; 200 are looked at
+  at all, and four of a host at once.
+- **`places` and `kinds`: the lists.** The worker looks every two minutes, which
+  is the list's own `refresh_after_ms`. It shares the question of a list that
+  names the same repositories, or none, with a `limit` of 100 and nothing else:
+  no filter, `mine`, state, search or order. Name the `kinds`: without them both are looked
+  at. It sees what is open and what stops being open, a conflict and a move in
+  the merge queue too, and of the rows that a list has shown how many checks are
+  done. A look has the 100 that were updated last, over all observers of a host
+  and kind. The open ones that a list shows beyond those are asked for by their
+  ids, 100 at once: with more, each has its turn less often. Not told are a new
+  one or a comment among more than 100 that changed between two looks, when no
+  list shows it, and most comments on something closed.
+- **Who begins to observe** is told what a list or an item that was given out in
+  the last two minutes does not have, also when the others heard it already. So
+  nothing is lost between a page's read and its observer, or when a tab comes
+  back and gets what was kept. Of a list with a filter nobody can say that: it is
+  called without `items`, and the page reads once more.
+- **Checks alone** are told to a list every two minutes at most, for all items
+  together, also when a chat watches them more often. Whoever has the item open
+  hears of them at the item's own pace, every minute: that is one item to read
+  again, and not a list.
+- **When GitHub stops answering, or the last tenth of the points is reached,** it
+  is called once, and once more when GitHub answers again. A list whose own
+  question goes on failing is told less and less often, at last every 15
+  minutes. `items` is empty then
+  for a list. Read again: the answer says `late`, or no longer.
+
+A repository that was renamed is in `places` by both names. Whoever reads again
+after an event gets nothing from before it, and an event can come twice.
 
 It is not a watch and takes no news from a chat that has one; a page must not
 observe `github::pr::on-event` or `github::on-notification` in its place.
@@ -1055,16 +1097,20 @@ again it takes 1, and 1 or 2 more for each 25 pull requests that changed or
 whose checks run: up to 8 for a page of 100. Those with a failed check are read
 again every ten minutes. `refresh_after_ms` says when asking makes sense: every
 two minutes, longer as the points go. All windows that ask for the same list
-share one answer, also while checks run. An item is 1 point, and
-`github::items::read` asks for one at most once a minute however many have it
-open, unless `fresh` is set, something was written, or a change was seen.
+share one answer, also while checks run. An item is 1 point, and 2 while its
+newest commit has no check. `github::items::read` asks for one at most once a
+minute however many have it open, and so does the look of `on-change`, unless `fresh` is set, something was written, or a change was seen.
 `github::item` shares that read, and asks again after five seconds. While a chat
 watches the item, the looks of the watch tell whether it changed, and an open
 page reads it itself only every ten minutes, or as soon as it did. With more than
 100 checks it goes on reading every minute: a look compares the first 100. A list
 with other filters, or another `mine`, state, search, order or `limit`, is a
-question of its own. With more than 50 open, `on-change` takes 1 point more every
-four minutes, for what was closed.
+question of its own. In an hour in which nothing happens an open
+item takes 30 points: 60 while checks run, or while its newest commit has no
+check, and up to 120 while GitHub also works out whether that one can go in. An open list takes 30, and 60
+with more than 100 open. Of a list with checks that run it is 1 point more each
+time for each 25 such rows, also for one that never ends. What nobody observes
+takes none. Without `kinds` it is all twice.
 
 **At the limit.** The last tenth of the points is left to what a person does. A
 list then answers what it last knew, with `late` saying since when and, in
@@ -1073,7 +1119,8 @@ the same in `problems`: it is never just an empty one. GitHub's secondary limit,
 for too much at once, brings a pause of a minute and is named as what it is.
 Opening an item goes on to the last point, as every write does; only bringing
 one that is open up to date stops. An item that was read in the last quarter of
-an hour counts as open.
+an hour counts as open. The looks of `on-change` stop there as well, and never
+open one anew.
 
 **When something fails.** `sources`, `list` and `choices` answer also when
 nothing could be read: `problems` then says until when to wait, or where to sign

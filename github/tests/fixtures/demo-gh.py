@@ -927,8 +927,9 @@ def carry_out(graph, query, variables, host='github.com'):
 
     def repository(owner, name):
         # One that has another name now is found by the old one too, and the search does not know that.
-        name = graph.s.get('renamed', {}).get(name.lower(), name)
-        r = graph.repo(name) if owner == 'acme' else None
+        # It takes either in any letter case.
+        name = graph.s.get('renamed', {}).get(name.lower(), name.lower())
+        r = graph.repo(name) if owner.lower() == 'acme' else None
         if r is None:
             errors.append({'type': 'NOT_FOUND', 'path': list(trail), 'message': f"Could not resolve to a Repository with the name '{owner}/{name}'."})
             return None
@@ -988,6 +989,9 @@ def carry_out(graph, query, variables, host='github.com'):
         graph.s['unsettled'] = max(0, graph.s.get('unsettled', 0) - 1)
         parts = [i.split('_') for i in ids]
         found = [graph.find(repo, int(number), 'pr' if kind == 'PR' else 'issue') for kind, repo, number in parts]
+        for n, i in enumerate(found):
+            if i is None:
+                errors.append({'type': 'NOT_FOUND', 'path': ['nodes', n], 'message': f"Could not resolve to a node with the global id of '{ids[n]}'"})
         return [i and graph.item(i) for i in found]
     top = {
         '__call__': True, 'viewer': {**PEOPLE[graph.s['login']], 'url': f"https://{host}/{graph.s['login']}", 'repositoriesContributedTo': lambda: sorted((graph.repo(r) for r in graph.s['repos']), key=lambda r: r['pushedAt'], reverse=True)},

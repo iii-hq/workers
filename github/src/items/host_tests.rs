@@ -211,6 +211,7 @@ async fn a_host_is_known_by_the_name_it_gives_itself() {
 async fn what_was_meant_for_one_host_is_not_told_to_the_next() {
     let day = Day::new().await;
     let ask = |name: Option<&str>| Ask {
+        rest: Vec::new(),
         request: asked(json!({ "kind": "pull_request" })),
         host: Host {
             told: None,

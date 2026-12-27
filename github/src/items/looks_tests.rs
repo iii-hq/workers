@@ -10,7 +10,11 @@ fn look(scopes: &[&str], rows: &[(&str, &str, u64, &str)]) -> Look {
             scope: scope.to_string(),
             number: *number,
             updated: updated.to_string(),
+            open: true,
             stamp: updated.to_string(),
+            merges: None,
+            unsettled: false,
+            checks: None,
         };
         (id.to_string(), row)
     });
@@ -21,6 +25,7 @@ fn look(scopes: &[&str], rows: &[(&str, &str, u64, &str)]) -> Look {
         scopes: scopes.iter().map(|scope| scope.to_string()).collect(),
         rows: rows.collect(),
         more: false,
+        rest: Vec::new(),
         wait: Duration::ZERO,
     }
 }

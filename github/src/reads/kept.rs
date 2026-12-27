@@ -73,6 +73,8 @@ impl<T> Got<T> {
 
 struct Slot<T> {
     answer: Option<(Got<T>, Instant, Duration)>,
+    /// When it arrived. It is as old as when it was asked for.
+    came: Option<Instant>,
     /// The last failure, and until when it is not tried again.
     failed: Option<(Problem, Instant)>,
 }
@@ -132,6 +134,7 @@ impl<T> Kept<T> {
         let empty = || {
             let slot = Slot {
                 answer: None,
+                came: None,
                 failed: None,
             };
             (Arc::new(tokio::sync::Mutex::new(slot)), Instant::now())
@@ -174,8 +177,12 @@ impl<T> Kept<T> {
         let since = *self.since.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((got, at, new_for)) = &slot.answer {
             let written = since.is_some_and(|since| since > got.asked);
-            let new_for = within.unwrap_or(*new_for);
-            if !written && asked.saturating_duration_since(*at) < new_for {
+            let is_new = asked.saturating_duration_since(*at) < within.unwrap_or(*new_for);
+            // GitHub can take longer to answer than a page to ask again because
+            // of what the answer brought.
+            let came = slot.came.map(|came| asked.saturating_duration_since(came));
+            let just_came = within.is_some() && came.is_some_and(|ago| ago < FRESH_EVERY);
+            if !written && (is_new || just_came) {
                 return Ok(got.clone());
             }
         }
@@ -195,6 +202,7 @@ impl<T> Kept<T> {
                     late: None,
                 };
                 slot.answer = Some((got.clone(), now, new_for));
+                slot.came = Some(Instant::now());
                 slot.failed = None;
                 Ok(got)
             }
@@ -272,6 +280,26 @@ mod tests {
         tokio::time::advance(Duration::from_millis(5)).await;
         kept.forget();
         assert_eq!(*kept.get("q", false, read).await.unwrap().value, 4);
+    }
+
+    /// A page hears of a change and asks to be sure, and GitHub takes two seconds
+    /// for each answer: it is the one that brought the change.
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_that_took_long_is_shared_when_it_has_just_come() {
+        let kept = Kept::new();
+        let reads = AtomicU32::new(0);
+        let slow = || async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            Ok((reads.fetch_add(1, Ordering::SeqCst), NEW))
+        };
+        kept.get("q", true, slow).await.unwrap();
+        tokio::time::advance(Duration::from_millis(300)).await;
+        assert_eq!(*kept.get("q", true, slow).await.unwrap().value, 0);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert_eq!(*kept.get("q", true, slow).await.unwrap().value, 1);
+        // Something was written since.
+        kept.forget();
+        assert_eq!(*kept.get("q", true, slow).await.unwrap().value, 2);
     }
 
     /// GitHub had answered before the write, and the answer arrived after it.

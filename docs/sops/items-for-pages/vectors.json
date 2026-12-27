@@ -100,6 +100,13 @@
       "take": true,
       "breaks": "schema"
     },
+    {
+      "name": "something to watch that no page knows",
+      "in": "sources",
+      "at": "/watches",
+      "put": ["files"],
+      "breaks": "schema"
+    },
     { "name": "an event without its places", "in": "on_change", "at": "/places", "take": true, "breaks": "schema" },
     {
       "name": "the title in place of the id",
@@ -309,6 +316,8 @@
         { "code": "not_signed_in", "message": "Sign in to Jira again.", "sign_in_url": "https://id.atlassian.com" }
       ]
     },
+    { "name": "a worker that looks at items alone", "in": "sources", "at": "/watches", "put": ["item"] },
+    { "name": "a worker that has no clock", "in": "sources", "at": "/watches", "put": [] },
     { "name": "a change that does not say of what", "in": "on_change", "at": "/items", "put": [] },
     {
       "name": "a merge of GitLab: a way to merge with its own input, a field that starts with a value, and what else happens",
@@ -635,6 +644,78 @@
         "event": { "items": [], "places": [] },
         "args": { "places": [{ "host": "github.com", "scope": "acme/shop" }] },
         "hears": true
+      },
+      {
+        "name": "the item it has open",
+        "event": {
+          "items": ["pull_request:github.com/acme/shop#482"],
+          "places": [{ "host": "github.com", "scope": "acme/shop" }]
+        },
+        "args": { "ids": ["issue:github.com/acme/docs#7", "pull_request:github.com/acme/shop#482"] },
+        "hears": true
+      },
+      {
+        "name": "another item, and it has no list",
+        "event": {
+          "items": ["pull_request:github.com/acme/shop#470"],
+          "places": [{ "host": "github.com", "scope": "acme/shop" }]
+        },
+        "args": { "ids": ["pull_request:github.com/acme/shop#482"] },
+        "hears": false
+      },
+      {
+        "name": "the issue of the same number",
+        "event": {
+          "items": ["issue:github.com/acme/shop#482"],
+          "places": [{ "host": "github.com", "scope": "acme/shop" }]
+        },
+        "args": { "ids": ["pull_request:github.com/acme/shop#482"] },
+        "hears": false
+      },
+      {
+        "name": "another item, and it has a list of that place too",
+        "event": {
+          "items": ["pull_request:github.com/acme/shop#470"],
+          "places": [{ "host": "github.com", "scope": "acme/shop" }]
+        },
+        "args": {
+          "ids": ["pull_request:github.com/acme/shop#482"],
+          "places": [{ "host": "github.com", "scope": "acme/shop" }]
+        },
+        "hears": true
+      },
+      {
+        "name": "the item it has open, and its list is of another place",
+        "event": {
+          "items": ["pull_request:github.com/acme/shop#482"],
+          "places": [{ "host": "github.com", "scope": "acme/shop" }]
+        },
+        "args": {
+          "ids": ["pull_request:github.com/acme/shop#482"],
+          "places": [{ "host": "github.com", "scope": "acme/docs" }]
+        },
+        "hears": true
+      },
+      {
+        "name": "the item it has open, by the name its place had before",
+        "event": {
+          "items": ["pull_request:github.com/acme/shop#482"],
+          "places": [{ "host": "github.com", "scope": "acme/shop" }, { "host": "github.com", "scope": "acme/old-shop" }]
+        },
+        "args": { "ids": ["pull_request:github.com/acme/old-shop#482"] },
+        "hears": true
+      },
+      {
+        "name": "a write that does not say which item, where one is open",
+        "event": { "items": [], "places": [{ "host": "github.com", "scope": "acme/shop" }] },
+        "args": { "ids": ["pull_request:github.com/acme/shop#482"] },
+        "hears": true
+      },
+      {
+        "name": "the same elsewhere",
+        "event": { "items": [], "places": [{ "host": "github.com", "scope": "acme/docs" }] },
+        "args": { "ids": ["pull_request:github.com/acme/shop#482"] },
+        "hears": false
       }
     ]
   },

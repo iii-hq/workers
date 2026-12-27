@@ -24,6 +24,7 @@ use super::parts::{Parts, parts};
 use super::problems::{Asked, moment, unless_wrong};
 use super::rows::row;
 use super::search::{Cursor, ListRequest, Part, Search};
+use super::shown;
 use super::sources::{Chosen, chosen};
 use crate::config::Config;
 use crate::reads::gh::{self, Rate, failure};
@@ -108,6 +109,7 @@ async fn of_chosen(
         repos,
         searches,
         places,
+        rest: Vec::new(),
     });
     let mut answers = read(cfg, asks).await?;
     answers.sort_by_key(|(n, _)| *n);
@@ -210,7 +212,11 @@ async fn assemble(
         let (me, got) = match &answer.read {
             Ok(read) => read,
             Err(e) => {
-                problems.push(Problem::of(cfg, asked, e, None));
+                let problem = Problem::of(cfg, asked, e, None);
+                if problem.code.passes() {
+                    shown::gave_none(&answer.ask);
+                }
+                problems.push(problem);
                 soon(&mut wait, limit::pause(cfg, host));
                 continue;
             }
@@ -240,6 +246,10 @@ async fn assemble(
             failed,
             oldest,
         } = parts(cfg, host, me, r, &nodes, got.late.is_some()).await;
+        let failed = failed.map(|e| Problem::of(cfg, asked, &e, None));
+        // What does not pass by itself is over when somebody does something.
+        let owed = got.late.is_some() || failed.as_ref().is_some_and(|p| p.code.passes());
+        shown::gave(&answer.ask, &me.host, got, &known, owed);
         for (n, p) in own {
             let id = p.node["id"].as_str().unwrap_or_default();
             let parts = known.get(id).map(|parts| &**parts);
@@ -257,8 +267,8 @@ async fn assemble(
                 }));
                 soon(&mut wait, limit::pause(cfg, host));
             }
-            (None, Some(e)) => {
-                problems.push(Problem::of(cfg, asked, &e, None));
+            (None, Some(problem)) => {
+                problems.push(problem);
                 soon(&mut wait, limit::pause(cfg, host));
             }
             (None, None) => {

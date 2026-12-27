@@ -56,13 +56,17 @@ there, empty when there is nothing in it.
 ## Sources
 
 `sources` takes nothing and answers one entry for each account and host:
-`{ sources: [{ id, provider, name, host, account?, me?, kinds, states, filters, sorts, views?, problem? }], problems? }`
+`{ sources: [{ id, provider, name, host, account?, me?, kinds, states, filters, sorts, views?, problem? }], problems?, watches? }`
 
 - `me` is the `id` that this account has as a person, as in `author`,
   `assignees` and `who`. A page compares with it to find what is the person's
   own. `account` can be another name, the one of the sign-in.
 - An account that cannot be read is there with its `problem`, never left out.
   Where nobody knows its hosts then, it is in `problems` instead.
+- `watches` says what the worker looks at by itself while `on-change` is
+  observed: `item`, `list`, or both. A page has no timer for those. For what is
+  missing there, and with a worker that has no `watches`, it asks again after
+  `refresh_after_ms`.
 
 ## List
 
@@ -97,7 +101,7 @@ Answer: `{ items, next?, total?, problems, unsupported, read_at, late?, refresh_
 | Say in `problems` when the service ends a list before all of it came. | The last page looks like the end otherwise. |
 | Take a place by the name it had before too, where the service still knows that one. | A renamed place is an empty list otherwise. |
 | Name a filter that a source cannot apply in `unsupported`, and leave its rows out. | Rows that do not fit look like ones that do. |
-| Say in `refresh_after_ms` when asking again makes sense, longer as the service's limit runs low. | The worker knows the limit. The page asks no sooner, and not at all while nobody looks. |
+| Say in `refresh_after_ms` when asking again makes sense, longer as the service's limit runs low. | The worker knows the limit, and looks at this pace itself for what `watches` names. For the rest the page asks no sooner, and not at all while nobody looks. |
 | Keep the expensive parts out of a row. | A list is read again and again. |
 
 ## Read
@@ -245,19 +249,65 @@ A file is `{ path, was?, status, additions?, deletions?, patch?, no_patch?, url?
 
 ## A change
 
-`on-change` takes `{ places?: [{ host, scope }], kinds? }` and is called with
-`{ event_id, at, items: [id], places: [{ host, scope }], by }`.
+`on-change` takes `{ ids?, places?: [{ host, scope }], kinds? }` and is called
+with `{ event_id, at, items: [id], places: [{ host, scope }], by }`. The worker
+has the clock, and the page none.
 
 - Call it right after a write through the worker (`by: worker`), and when the
   worker notices a change itself (`by: service`).
-- Look at the service only while something observes it, with one question for
-  all places, and no more often than every two minutes.
-- It carries ids. A page waits a moment for more of them, and reads once.
+- `ids` are the items somebody has open. Read each again when the
+  `refresh_after_ms` of the answer that `read` gave is over: once however many
+  observe it, and through the same kept answer, so that a page's read and the
+  worker's are one request.
+- Compare it with the last answer that was given out for the item, whoever asked
+  for it, and not with the worker's own last look. Then a change between a
+  page's read and its observer is told, and so is one that another window's
+  read brought. Anything a page shows counts: checks, the queue, auto-merge, a
+  conflict, a review, a comment, the title, the state. The times of reading and
+  `refresh_after_ms` do not.
+- The same for lists: the first look after somebody begins to observe is
+  compared with the lists that pages were just given, not only with the look
+  before. A tab that was hidden can get the list that was kept, and the first
+  look then has a change that the list has not. Where a list can't be compared,
+  such as one with a filter, call once so that it is read again. Do both also
+  for an observer that comes right after the others were told.
+- An observer with `ids` alone hears of those only. With `places` or `kinds`
+  too it hears of both, and without any of the three of all lists. An observer
+  that names more than 50, or one that is no `id`, is refused, with words that
+  say where to take one from. With many open in all, read each less often, so
+  that together they keep to a share of the service's limit; but not later than
+  usual once a limit or an outage is over. One that was moved
+  is told by its old `id` and by its new one.
+- "Not known" is no news. A service works out again whether something can be
+  merged each time that its base moves: compare with the last word that was
+  known. Only an answer that showed "not known" on a page is owed the next one.
+- Look at the service only while something observes it. For lists with one
+  question for all places, at the pace of the list's own `refresh_after_ms`, and
+  at everything a row shows: also at what moves without the service's own time
+  of the last change, such as a conflict, the queue, or how many checks are done.
+- One question has only so many rows, and a busy place fills them. Ask for the
+  others that lists have on screen by their ids, and say what is still not seen.
+- What the worker sees of an open item it can tell to those who have it in their
+  `ids` alone. The lists hear of it from their own look.
+- When the service stops answering, or its limit is near, call once, so that a
+  page can show `late` and until when. When it answers again, call once more:
+  also when only a page's own read had failed, and the worker's looks had not.
+  Where that goes on failing, tell it less and less often.
+- It carries ids. A page waits a moment for more of them, and reads once, without
+  `fresh`: that is for a person, and goes below the last tenth. The worker sees
+  to it that nobody gets an answer from before the event, and that all windows
+  get the same one. With
+  `items` empty it reads whatever it has of those `places`, and without `places`
+  all.
+- A page observes first and then reads, ends its observer while nobody sees it,
+  and reads once when somebody does again. It also reads once after the
+  connection was gone, and after the worker was.
 - An observer that comes or goes costs no other one a change, although they
   share one question. Neither does a server that is silent for a while.
 - Whoever is told reads again, and must not get what was kept from before.
 - Checks begin and end all the time. When nothing else of an item changed, tell
-  them together, every two minutes at most.
+  the lists together, every two minutes at most. Whoever has that item open
+  hears of it when it was read, which is every minute while they run.
 - A place that was renamed is in `places` by both names, so that whoever knows
   the old one hears of it.
 - It is not a [watch](events-and-watches.md). A page must never observe a
@@ -280,12 +330,12 @@ Not every SDK passes the code of an error on.
 
 Keep what was read in the worker, not in a page. The same question from five
 windows is one request, also while checks run, and `on-change` uses what a list
-has just read. A watch may go on reading for itself: it must not lose anything
+or a `read` has just read. A watch may go on reading for itself: it must not lose anything
 because a page has read less than the watch has to tell.
 
 Leave the last tenth of the service's limit to what a person does: opening an
-item and every write may use it, lists and refreshes stop there and answer
-`late`.
+item and every write may use it. Lists, refreshes and the worker's own looks
+stop there, and what is asked for is answered `late`.
 
 ## Test it
 
@@ -311,8 +361,10 @@ Leave out a case only for what the service doesn't have, and say so beside it.
 
 And by the worker's own tests:
 
-- Count the requests of a page that is open for an hour while nothing happens,
-  against a stand-in for the service.
+- Count the requests of an hour in which nothing happens, against a stand-in for
+  the service: with an item open, with a list open, with either at the limit, and
+  with nobody who observes.
+- Change an item after a page has read it and before it is observed: it is told.
 - At the limit a list has its rows, and says until when it waits.
 - One place that fails leaves the others in the list, and is named.
 - An item is in a list once, also when two searches or two accounts find it.

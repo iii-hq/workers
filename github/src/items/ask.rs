@@ -28,6 +28,8 @@ pub(super) struct Index {
     pub streams: Vec<Stream>,
     /// What GitHub calls each repository that was asked for by name.
     places: Vec<Option<String>>,
+    /// The rows that were asked for by id, in that order.
+    pub rest: Vec<Value>,
     pub problems: Vec<(Option<usize>, gh::Problem)>,
     pub stands: Duration,
 }
@@ -54,11 +56,14 @@ pub(super) struct Ask {
     pub repos: Vec<gh::Repo>,
     pub searches: Vec<Search>,
     pub places: Vec<Place>,
+    /// Beside them these rows, by GitHub's id. A page asks for none.
+    pub rest: Vec<String>,
 }
 
 /// One request for so many searches, and for whether so many repositories are
-/// there: a search leaves out the ones it cannot see without a word.
-pub(crate) fn query(kind: Kind, searches: usize, places: usize, host: &str) -> String {
+/// there: a search leaves out the ones it cannot see without a word. `rest`: and
+/// for rows by their ids.
+pub(crate) fn query(kind: Kind, searches: usize, places: usize, host: &str, rest: bool) -> String {
     let (row, on) = match kind {
         Kind::PullRequest => ("PullRow", "PullRequest"),
         Kind::Issue => ("IssueRow", "Issue"),
@@ -80,6 +85,10 @@ pub(crate) fn query(kind: Kind, searches: usize, places: usize, host: &str) -> S
         fields.push_str(&format!(
             "  r{i}: repository(owner: $o{i}, name: $n{i}) {{ nameWithOwner }}\n"
         ));
+    }
+    if rest {
+        vars.push("$ids: [ID!]!".into());
+        fields.push_str(&format!("  nodes(ids: $ids) {{ id ...{row}{rollup} }}\n"));
     }
     with_fragments(
         format!(
@@ -112,11 +121,14 @@ impl Ask {
             vars.insert(format!("o{i}"), json!(repo.owner));
             vars.insert(format!("n{i}"), json!(repo.name));
         }
+        if !self.rest.is_empty() {
+            vars.insert("ids".into(), json!(self.rest));
+        }
         Value::Object(vars)
     }
 
     /// What its answer is kept under. GitHub takes a name in any letter case.
-    fn question(&self) -> Result<Value, Error> {
+    pub fn question(&self) -> Result<Value, Error> {
         let repos: Vec<gh::Repo> = self.repos.iter().map(gh::Repo::lower).collect();
         let searches = self.request.searches(&repos)?;
         Ok(json!([
@@ -143,6 +155,7 @@ impl Ask {
             login: text(&data["viewer"]["login"]),
             streams,
             places,
+            rest: data["nodes"].as_array().cloned().unwrap_or_default(),
             problems: missing.chain(problems.map(|p| (None, p))).collect(),
             stands: Duration::from_millis(Rate::list_refresh_ms(rate.as_ref(), Utc::now())),
         }
@@ -153,7 +166,13 @@ impl Ask {
         let searches = self.request.searches(&names::now(&me.host, &self.repos))?;
         let vars = self.variables(&searches, &self.repos);
         let open = self.open().count();
-        let query = query(self.request.kind, open, self.repos.len(), &me.host);
+        let query = query(
+            self.request.kind,
+            open,
+            self.repos.len(),
+            &me.host,
+            !self.rest.is_empty(),
+        );
         let answer = graphql(cfg, host, &query, vars).await;
         Ok(self.index(&limit::noted(cfg, host, answer).await?))
     }

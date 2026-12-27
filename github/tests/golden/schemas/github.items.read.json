@@ -1440,7 +1440,7 @@
         "type": "string"
       },
       "refresh_after_ms": {
-        "description": "Ask again after this many milliseconds, and not while nobody looks.",
+        "description": "When it is read again: github::items::on-change, observed with this `id`, is called when something changed by then. Without observing it, ask again after this many milliseconds, and not while nobody looks.",
         "format": "uint64",
         "minimum": 0.0,
         "type": "integer"

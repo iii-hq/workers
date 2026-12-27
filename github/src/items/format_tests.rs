@@ -18,7 +18,7 @@ use super::format::{Kind, id_of};
 use super::list::LIST_ID;
 use super::looks::Looks;
 use super::on_change::{ItemsChanged, OnChangeArgs, event};
-use super::on_change_tests::{ALONE, shop};
+use super::on_change_tests::{PACE, shop};
 use super::read::ReadRequest;
 use super::read_tests::PULL;
 use super::sources::sources;
@@ -59,14 +59,15 @@ async fn real_answers_hold_and_wrong_ones_do_not() {
     let (told, mut seen) = unbounded_channel();
     let (cfg, args_of) = (Arc::new(day.cfg.clone()), [shop("pull_request")]);
     let mut looks = Looks::default();
-    looks.round(&cfg, &args_of, &told).await;
+    looks.round(&cfg, &args_of, &told, true).await;
+    while seen.try_recv().is_ok() {}
     day.change(|state| {
         let items = state["items"].as_array_mut().unwrap();
         let pull = items.iter_mut().find(|i| i["number"] == 463).unwrap();
         pull["state"] = json!("MERGED");
     });
-    later(ALONE).await;
-    looks.round(&cfg, &args_of, &told).await;
+    later(PACE).await;
+    looks.round(&cfg, &args_of, &told, false).await;
     let of_github = value(seen.try_recv().unwrap());
     assert_eq!(of_github["by"], "service");
     tells_right_from_wrong("on_change", &of_github);

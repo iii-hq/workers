@@ -5,6 +5,10 @@
 //! They share one reader: however many windows ask for the same list, GitHub
 //! is asked once. What only keeps a page up to date stops at the last tenth of
 //! the login's hourly points and gives its last answer ([`crate::reads::limit`]).
+//!
+//! The worker has the clock, and the page none: while `on-change` is observed,
+//! [`open`] reads the items that somebody has open when they are due, and
+//! [`looks`] the lists.
 
 mod address;
 #[cfg(all(test, unix))]
@@ -23,6 +27,7 @@ mod choices_tests;
 pub mod format;
 #[cfg(all(test, unix))]
 mod format_tests;
+pub(crate) mod given;
 #[cfg(all(test, unix))]
 mod host_tests;
 mod known;
@@ -38,6 +43,9 @@ pub mod on_change;
 mod on_change_tests;
 #[cfg(all(test, unix))]
 mod on_tests;
+mod open;
+#[cfg(all(test, unix))]
+mod open_tests;
 mod parts;
 mod problems;
 pub mod read;
@@ -47,6 +55,7 @@ pub(crate) mod rows;
 mod said;
 pub mod search;
 pub(crate) mod seen;
+pub(crate) mod shown;
 pub mod sources;
 pub mod talk;
 #[cfg(all(test, unix))]
@@ -154,12 +163,22 @@ pub(crate) fn documents() -> Vec<(&'static str, String)> {
     let host = "github.com";
     vec![
         ("items me", me::ME_QUERY.into()),
-        ("items list", ask::query(Kind::PullRequest, 3, 0, host)),
+        (
+            "items list",
+            ask::query(Kind::PullRequest, 3, 0, host, false),
+        ),
         (
             "items list, elsewhere",
-            ask::query(Kind::PullRequest, 1, 2, "ghe.example.com"),
+            ask::query(Kind::PullRequest, 1, 2, "ghe.example.com", false),
         ),
-        ("items list, issues", ask::query(Kind::Issue, 2, 1, host)),
+        (
+            "items list, issues",
+            ask::query(Kind::Issue, 2, 1, host, false),
+        ),
+        (
+            "items list, and rows",
+            ask::query(Kind::PullRequest, 1, 1, host, true),
+        ),
         ("items parts", parts::query(Kind::PullRequest)),
         ("items parts, issues", parts::query(Kind::Issue)),
         (

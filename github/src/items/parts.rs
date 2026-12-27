@@ -11,7 +11,7 @@ use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use super::format::Kind;
+use super::format::{Checks, Kind};
 use super::me::Me;
 use super::rows::{FIELDS, PARTS, checks_in, stamp};
 use super::search::ListRequest;
@@ -114,6 +114,19 @@ impl Known {
         };
         self.stamp == stamp(row) && self.read.elapsed() < long
     }
+}
+
+/// Those of `rows` that a list has shown, and whose checks ran or had failed
+/// then, each with what they were. Of these the row alone doesn't say when a check moves. One that no list
+/// has read is nobody's to read again.
+pub(super) fn moving<'a>(me: &Me, rows: &[&'a Value]) -> Vec<(&'a Value, Checks)> {
+    let known = known();
+    let all = rows.iter().filter_map(|row| {
+        let id = some(&row["id"])?;
+        let checks = checks_in(&known.get(&(me.key.clone(), id))?.node);
+        (checks.running > 0 || checks.failed > 0).then_some((*row, checks))
+    });
+    all.collect()
 }
 
 /// The parts of `rows`, which `r` found. `late`: GitHub gave no new answer for

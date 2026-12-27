@@ -25,6 +25,11 @@ impl ProblemCode {
         }
     }
 
+    /// It is over without anybody doing something about it.
+    pub(super) fn passes(self) -> bool {
+        matches!(self, Self::RateLimited | Self::Timeout | Self::Unavailable)
+    }
+
     /// From the words of the other reads and of gh itself.
     fn of(code: &str) -> Self {
         match code {

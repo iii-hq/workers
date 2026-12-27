@@ -1,5 +1,5 @@
 {
-  "description": "Read-only. The GitHub accounts whose pull requests and issues github::items::list can list, one for each host, with the filters and orders it takes. One that cannot be read is there with its `problem`, such as not_signed_in with where to sign in.",
+  "description": "Read-only. The GitHub accounts whose pull requests and issues github::items::list can list, one for each host, with the filters and orders it takes. One that cannot be read is there with its `problem`, such as not_signed_in with where to sign in. `watches`: an item and a list need no timer while github::items::on-change is observed.",
   "function_id": "github::items::sources",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -180,6 +180,25 @@
           "states"
         ],
         "type": "object"
+      },
+      "Watched": {
+        "description": "What a page has on screen.",
+        "oneOf": [
+          {
+            "description": "Those that its observer names in `ids`.",
+            "enum": [
+              "item"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Of the `places` that its observer names, or of what concerns the account.",
+            "enum": [
+              "list"
+            ],
+            "type": "string"
+          }
+        ]
       }
     },
     "description": "`github::items::sources` response.",
@@ -189,10 +208,18 @@
           "$ref": "#/definitions/Source"
         },
         "type": "array"
+      },
+      "watches": {
+        "description": "What this worker looks at by itself while github::items::on-change is observed: a page needs no timer for it.",
+        "items": {
+          "$ref": "#/definitions/Watched"
+        },
+        "type": "array"
       }
     },
     "required": [
-      "sources"
+      "sources",
+      "watches"
     ],
     "title": "SourcesResponse",
     "type": "object"

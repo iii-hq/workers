@@ -13,6 +13,7 @@ use serde_json::Value;
 use super::address::find;
 use super::can::{Action, can, is_archived, no_review, silenced};
 use super::format::*;
+use super::given;
 use super::me::{Me, forget, owns};
 use super::problems::{Asked, invalid};
 use super::rows::{newest_commit, row, state_of};
@@ -20,8 +21,8 @@ use super::talk::{Room, Talk, Text, person, talk};
 use crate::config::Config;
 use crate::reads::facts::{self, id, last_runs, nodes, some, text};
 use crate::reads::gh::Repo;
-use crate::reads::item::{Tie, Whole, whole};
-use crate::reads::kept::Got;
+use crate::reads::item::{Asks, Tie, Whole, whole};
+use crate::reads::kept::{Got, Order};
 use crate::reads::limit;
 use crate::reads::who;
 
@@ -89,7 +90,9 @@ pub struct ReadResponse {
     pub read_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub late: Option<Late>,
-    /// Ask again after this many milliseconds, and not while nobody looks.
+    /// When it is read again: github::items::on-change, observed with this `id`,
+    /// is called when something changed by then. Without observing it, ask again
+    /// after this many milliseconds, and not while nobody looks.
     pub refresh_after_ms: u64,
 }
 
@@ -277,10 +280,55 @@ fn unread(node: &Value, rollup: &Value, problems: bool) -> Vec<String> {
 }
 
 pub(crate) async fn read(cfg: &Config, r: &ReadRequest) -> Result<ReadResponse, Error> {
+    let asks = if r.fresh == Some(true) {
+        Asks::Now
+    } else {
+        Asks::Page(KEEPS_UP)
+    };
+    given_out(cfg, r, asks).await
+}
+
+/// The same read, by the worker itself for whoever has it open. It leaves the
+/// last tenth of the hour's points alone.
+pub(super) async fn look(cfg: &Config, id: &str) -> Result<ReadResponse, Error> {
+    let request = ReadRequest {
+        id: id.to_string(),
+        account: None,
+        before: None,
+        fresh: None,
+    };
+    given_out(cfg, &request, Asks::Look(KEEPS_UP)).await
+}
+
+/// The answer, compared with the last one of this item. An older part of the
+/// conversation says nothing of how it stands, and neither does a refusal of the
+/// account that was named.
+async fn given_out(cfg: &Config, r: &ReadRequest, asks: Asks) -> Result<ReadResponse, Error> {
+    let to_page = !matches!(asks, Asks::Look(_));
+    let asks = if to_page && given::was_told(&r.id) {
+        Asks::Told(KEEPS_UP)
+    } else {
+        asks
+    };
+    let got = answered(cfg, r, asks).await;
+    if r.before.is_none() {
+        match &got {
+            Ok((answer, asked)) => given::gave(&r.id, answer, *asked, to_page),
+            Err(e) if r.account.is_none() => given::refused(&r.id, e, to_page),
+            Err(_) => {}
+        }
+    }
+    got.map(|(answer, _)| answer)
+}
+
+async fn answered(
+    cfg: &Config,
+    r: &ReadRequest,
+    asks: Asks,
+) -> Result<(ReadResponse, Order), Error> {
     let (host, repo, number) = find(cfg, &r.id).await?;
     let told = host.told.as_deref();
     let before = r.before.as_deref();
-    let fresh = r.fresh == Some(true);
     for _ in 0..2 {
         let who = host.me(cfg).await;
         let asked = host.asked(who.as_ref().ok().map(|me| &**me));
@@ -292,12 +340,13 @@ pub(crate) async fn read(cfg: &Config, r: &ReadRequest) -> Result<ReadResponse, 
             )));
         }
         let place = format!("{}/{}#{number}", repo.owner, repo.name);
-        let got = whole(cfg, &repo, number, before, fresh, Some(KEEPS_UP)).await;
+        let got = whole(cfg, &repo, number, before, asks).await;
         let got = got.map_err(|e| Problem::of(cfg, &asked, &e, Some(&place)).into_error())?;
         let login = &got.value.answer.viewer.login;
         let mine = owns(cfg, told, &me, login, got.asked).await;
         if mine.map_err(|e| Problem::of(cfg, &asked, &e, Some(&place)).into_error())? {
-            return answer(cfg, &asked, &me, &repo, number, &got);
+            let answer = answer(cfg, &asked, &me, &repo, number, &got)?;
+            return Ok((answer, got.asked));
         }
         // gh signed in as somebody else in between, or they have another name
         // on GitHub now. What one can do is not told as another's.

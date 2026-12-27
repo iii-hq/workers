@@ -10,7 +10,7 @@ use crate::reads::gh::Repo;
 use crate::repo::is_name;
 
 /// Host, repository and number of an id, as they are written there.
-fn address(item: &str) -> Option<(&str, Repo, u64)> {
+pub(super) fn address(item: &str) -> Option<(&str, Repo, u64)> {
     let (_, address) = item
         .split_once(':')
         .filter(|(kind, _)| matches!(*kind, "pull_request" | "issue"))?;

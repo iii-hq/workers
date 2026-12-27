@@ -88,6 +88,33 @@ pub(super) fn stamp(node: &Value) -> String {
     [of("updatedAt"), of("headRefOid"), rollup(node)].join(" ")
 }
 
+/// All that a row shows of its plain fields, but for [`merges`]. GitHub moves no
+/// `updatedAt` when the merge queue goes on, or it is to go in by itself.
+pub(super) fn shown(node: &Value) -> String {
+    let more = [
+        "state",
+        "issueState",
+        "stateReason",
+        "title",
+        "isDraft",
+        "isInMergeQueue",
+        "reviewDecision",
+        "autoMergeRequest",
+        "mergeQueueEntry",
+    ];
+    let more = more.iter().map(|field| node[field].to_string());
+    let all: Vec<String> = std::iter::once(stamp(node)).chain(more).collect();
+    all.join(" ")
+}
+
+/// Whether it can go in, in GitHub's words. Nothing while it works that out,
+/// which it does anew each time that the base branch moves.
+pub(super) fn merges(node: &Value) -> Option<String> {
+    let words = [&node["mergeable"], &node["mergeStateStatus"]];
+    let known = words.iter().all(|word| *word != "UNKNOWN");
+    known.then(|| format!("{} {}", words[0], words[1]))
+}
+
 pub(super) fn person(node: &Value) -> Person {
     let login = node["login"].as_str().unwrap_or("ghost");
     let app = node["__typename"] == "Bot";

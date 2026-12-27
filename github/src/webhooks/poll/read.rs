@@ -29,6 +29,7 @@ pub(super) const TOO_MANY_CHECKS: &str =
 /// A run that waits for approval has no checks yet: only its suite shows it.
 const WATCHED: &str = "fragment Watched on PullRequest {
   number title url state isDraft merged updatedAt headRefOid mergeable mergeStateStatus
+  autoMergeRequest { mergeMethod } isInMergeQueue mergeQueueEntry { position state }
   author { ...By }
   commits(last: 1) { nodes { commit { oid
     statusCheckRollup { contexts(first: 100) { ...Contexts } }

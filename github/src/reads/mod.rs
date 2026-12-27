@@ -310,6 +310,8 @@ pub(crate) mod demo {
     impl Day {
         pub async fn new() -> Self {
             let one = ONE.lock().await;
+            crate::items::given::clear();
+            crate::items::shown::clear();
             let dir = tempfile::tempdir().unwrap();
             let state = dir.path().join("state.json");
             std::fs::write(&state, r#"{"now":"2026-12-18T17:26:00Z"}"#).unwrap();
