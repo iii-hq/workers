@@ -31,39 +31,28 @@ function Preview({ theme, mode }: { theme: Theme; mode: Mode }) {
         : guardPalette(mode, theme[mode] ?? {}, drawn).palette,
     [theme, mode, drawn],
   )
-  const fill = (color: string): CSSProperties => ({ backgroundColor: color })
   return (
     <span
       aria-hidden
-      className="flex h-16 w-full overflow-hidden rounded-md"
-      style={fill(colors.background)}
+      className="flex h-16 w-full overflow-hidden rounded-md bg-(--preview-page)"
+      style={
+        {
+          '--preview-page': colors.background,
+          '--preview-side': colors.sidebar,
+          '--preview-words': colors.foreground,
+          '--preview-quiet': colors['muted-foreground'],
+          '--preview-button': colors.primary,
+        } as CSSProperties
+      }
     >
-      <span
-        className="flex w-1/4 flex-col gap-1.5 p-1.5"
-        style={fill(colors.sidebar)}
-      >
-        <span
-          className="h-1 rounded-full opacity-60"
-          style={fill(colors.foreground)}
-        />
-        <span
-          className="h-1 w-2/3 rounded-full opacity-40"
-          style={fill(colors.foreground)}
-        />
+      <span className="flex w-1/4 flex-col gap-1.5 bg-(--preview-side) p-1.5">
+        <span className="h-1 rounded-full bg-(--preview-words) opacity-60" />
+        <span className="h-1 w-2/3 rounded-full bg-(--preview-words) opacity-40" />
       </span>
       <span className="flex flex-1 flex-col gap-1.5 p-2">
-        <span
-          className="h-1 w-3/4 rounded-full"
-          style={fill(colors.foreground)}
-        />
-        <span
-          className="h-1 w-1/2 rounded-full"
-          style={fill(colors['muted-foreground'])}
-        />
-        <span
-          className="mt-auto h-3 w-8 self-end rounded-sm"
-          style={fill(colors.primary)}
-        />
+        <span className="h-1 w-3/4 rounded-full bg-(--preview-words)" />
+        <span className="h-1 w-1/2 rounded-full bg-(--preview-quiet)" />
+        <span className="mt-auto h-3 w-8 self-end rounded-sm bg-(--preview-button)" />
       </span>
     </span>
   )
