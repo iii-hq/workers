@@ -218,10 +218,10 @@ export function MicButton({
 
 /**
  * Hand finished dictation over. Like Wispr Flow it is typed into the field
- * you were in (`target`, captured when dictation began, else whatever has
- * focus now): the IDE's editor or terminal, a search box. The chat composer,
- * or no field at all, goes through `host.chat.compose`; the clipboard is the
- * last resort.
+ * you were in (`target`, captured when dictation began; whatever has focus now
+ * where nobody looked then, or the field is gone): the IDE's editor or terminal,
+ * a search box. The chat composer, or no field (`null`), goes through
+ * `host.chat.compose`; the clipboard is the last resort.
  */
 export async function deliverTranscript(
   host: { chat?: { compose?: (draft: { text?: string }) => void } },
@@ -233,7 +233,8 @@ export async function deliverTranscript(
   // This dictation is over: the next one records how it starts.
   const touch = dictationStartedByTouch()
   setDictationStartedByTouch(false)
-  const field = target?.isConnected ? target : editableTarget(deepActiveElement())
+  // Without a field it is for the message box, also when a search has the focus by now.
+  const field = target === null || target?.isConnected ? target : editableTarget(deepActiveElement())
   if (field && !isChatComposer(field) && typeInto(field, text)) {
     onTyped?.('field', field)
     return 'field'

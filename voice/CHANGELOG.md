@@ -158,6 +158,13 @@
 - **The question before a talk in a conversation itself says what is sent of what is
   typed there**: the answer, and not the message. It is spoken only where the
   message joined what was asked aloud.
+- **Escape while dictating ends the recording and nothing else.** It stopped the
+  running agent, and the microphone stayed open. An open dialog or menu still
+  takes the key first.
+- **A running recording is always in sight,** with its own Finish and Discard,
+  also when another page or a dialog covers its chat.
+- **Finish and Discard of a recording no longer lose a tap.** They cancelled the press,
+  and WebKit then sends no click.
 - **The clean-up works with a model that must think.** Some refuse a question
   without thinking, though their provider lists them as able to: they are asked
   once more, with little, and at once from then on.
