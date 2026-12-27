@@ -439,6 +439,9 @@ export function DirectoryPicker({
   const select = useCallback(
     (dir: string) => {
       onChange(dir)
+      // The row that was picked lost the focus while it was being checked, so
+      // closing would leave it nowhere.
+      triggerRef.current?.focus()
       setOpen(false)
       setBrowseOpen(false)
       onSelect?.()
@@ -665,7 +668,7 @@ export function DirectoryPicker({
                 onClick={() => (open ? setOpen(false) : openPanel())}
                 className={cn(
                   triggerAppearance === 'inline'
-                    ? 'relative inline-flex min-w-0 max-w-full items-baseline rounded-sm px-0.5 font-inter font-medium text-ink underline-offset-4 hover:underline aria-expanded:underline pointer-coarse:min-h-11 pointer-coarse:items-center'
+                    ? 'relative inline-flex min-w-0 max-w-full items-baseline rounded-sm font-inter font-medium text-ink underline-offset-4 hover:underline aria-expanded:underline pointer-coarse:min-h-11 pointer-coarse:items-center'
                     : triggerAppearance === 'chip'
                       ? // A ghost dropdown button: the folder and name read as the
                         // dialog's scope, the caret says it is a choice.
