@@ -42,7 +42,6 @@
   `harness::on-turn-started` carries `entry_id` on another harness's turn. In a
   conversation with limits iii is told that a card, not words, takes the yes. No agent
   calls `voice::talk::*`.
-  person knows: `unheld: true`.
 - **Pull requests, issues and tickets are linked to a chat.** `harness::link`,
   `harness::unlink` and `harness::links` for one chat, `harness::linked-chats`
   for one item. An address of GitHub, GitLab, Bitbucket, Forgejo, Gitea, Jira or
