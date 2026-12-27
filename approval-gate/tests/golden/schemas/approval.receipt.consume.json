@@ -1,9 +1,9 @@
 {
-  "description": "Ask, from inside a function, whether a person allowed exactly this call through approval::resolve: takes the single-use receipt for these session, function, namespace and arguments (compared by sha256 of canonical JSON) and answers approved: true once, with who allowed it. Only an allow by a caller that an entry of the gate's deciders other than * names counts. Grants, mode full, allow rules and policy allows leave no receipt.",
+  "description": "Ask, from inside a function, whether a connection the gate's deciders name allowed exactly this call through approval::resolve: takes the single-use receipt for these session, function, namespace and arguments (compared by sha256 of canonical JSON) and answers approved: true once, with that connection's name. A connection chooses its own name, so this is no proof that a person allowed it. An allow by a caller only * admits does not count. Grants, mode full, allow rules and policy allows leave no receipt.",
   "function_id": "approval::receipt::consume",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "description": "Take the receipt a person's allow left for exactly this call, once.",
+    "description": "Take the receipt an allow through `approval::resolve` left for exactly this call, once.",
     "properties": {
       "arguments": {
         "description": "The arguments the function received, whole. Compared by their `sha256` digest over canonical JSON."
@@ -49,11 +49,11 @@
     },
     "properties": {
       "approved": {
-        "description": "True only when a person allowed exactly this call and this consume is the first to take its receipt.",
+        "description": "True only when a connection `deciders` names allowed exactly this call and this consume is the first to take its receipt.",
         "type": "boolean"
       },
       "decided_at": {
-        "description": "When the person allowed it, ms epoch. Present when `approved`.",
+        "description": "When it was allowed, ms epoch. Present when `approved`.",
         "format": "int64",
         "type": [
           "integer",
@@ -76,7 +76,7 @@
             "type": "null"
           }
         ],
-        "description": "Why not, when not `approved`: `no_allow` (no person's allow of this function in this session is in flight), `used` (an earlier consume took the receipt for these arguments in this namespace while its release still runs; after the release ends the answer is `no_allow`), `arguments_changed` (a person allowed this function in this session with other arguments) or `decider_not_named` (this call was allowed, by a caller that only `*` in the gate's `deciders` admits: name it there)."
+        "description": "Why not, when not `approved`: `no_allow` (no allow of this function in this session is in flight), `used` (an earlier consume took the receipt for these arguments in this namespace while its release still runs; after the release ends the answer is `no_allow`), `arguments_changed` (this function was allowed in this session with other arguments) or `decider_not_named` (this call was allowed, by a caller that only `*` in the gate's `deciders` admits: name it there)."
       }
     },
     "required": [

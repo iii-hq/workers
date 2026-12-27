@@ -606,7 +606,8 @@ pub struct ClearSettingsResponse {
     pub cleared: bool,
 }
 
-/// Take the receipt a person's allow left for exactly this call, once.
+/// Take the receipt an allow through `approval::resolve` left for exactly
+/// this call, once.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct ConsumeReceiptRequest {
     /// The session the call runs in (the harness's `__harness_session`
@@ -624,10 +625,10 @@ pub struct ConsumeReceiptRequest {
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct ConsumeReceiptResponse {
-    /// True only when a person allowed exactly this call and this consume is
-    /// the first to take its receipt.
+    /// True only when a connection `deciders` names allowed exactly this call
+    /// and this consume is the first to take its receipt.
     pub approved: bool,
-    /// When the person allowed it, ms epoch. Present when `approved`.
+    /// When it was allowed, ms epoch. Present when `approved`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decided_at: Option<i64>,
     /// The caller that recorded the allow, by the name the engine stamps
@@ -635,12 +636,12 @@ pub struct ConsumeReceiptResponse {
     /// `approved`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decided_by: Option<String>,
-    /// Why not, when not `approved`: `no_allow` (no person's allow of this
+    /// Why not, when not `approved`: `no_allow` (no allow of this
     /// function in this session is in flight), `used` (an earlier consume
     /// took the receipt for these arguments in this namespace while its
     /// release still runs; after the release ends the answer is `no_allow`),
-    /// `arguments_changed` (a person allowed this function in this session
-    /// with other arguments) or `decider_not_named` (this call was allowed,
+    /// `arguments_changed` (this function was allowed in this session with
+    /// other arguments) or `decider_not_named` (this call was allowed,
     /// by a caller that only `*` in the gate's `deciders` admits: name it
     /// there).
     #[serde(skip_serializing_if = "Option::is_none")]
