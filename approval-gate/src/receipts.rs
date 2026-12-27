@@ -8,8 +8,8 @@
 //! function runs during that harness call. The function, if it wants to know
 //! that exactly these arguments were allowed, calls
 //! `approval::receipt::consume`, which takes the receipt away; a second consume
-//! finds nothing. Grants, mode `full`, `allow` rules and a policy `allow` issue
-//! none.
+//! finds nothing. Grants, mode `full`, `allow` rules, a policy `allow` and
+//! `approval::let-through` issue none.
 //!
 //! Receipts live in this worker's memory ([`ReceiptStore`]), never in the
 //! state worker: a receipt lives for one harness call inside one `resolve`,

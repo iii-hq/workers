@@ -1,5 +1,5 @@
 {
-  "description": "Ask, from inside a function, whether a connection the gate's deciders name allowed exactly this call through approval::resolve: takes the single-use receipt for these session, function, namespace and arguments (compared by sha256 of canonical JSON) and answers approved: true once, with that connection's name. A connection chooses its own name, so this is no proof that a person allowed it. An allow by a caller only * admits does not count. Grants, mode full, allow rules and policy allows leave no receipt.",
+  "description": "Ask, from inside a function, whether a connection the gate's deciders name allowed exactly this call through approval::resolve: takes the single-use receipt for these session, function, namespace and arguments (compared by sha256 of canonical JSON) and answers approved: true once, with that connection's name. A connection chooses its own name, so this is no proof that a person allowed it. An allow by a caller only * admits does not count. Grants, mode full, allow rules, policy allows and calls left to the session's own limits leave no receipt.",
   "function_id": "approval::receipt::consume",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

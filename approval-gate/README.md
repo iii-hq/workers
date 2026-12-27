@@ -16,10 +16,10 @@ worker:
    `filesystem_access` hold, so the raw rejection does not reach the model.
    See [Folder-access grant watch](#folder-access-grant-watch) below.
 3. **The decision plane** — `approval::resolve` plus the per-session settings
-   RPCs (`set_mode`, `add_always_allow`, `approve_always`, …). Human/console
-   only. An `allow` leaves a single-use receipt the released function can take
-   with `approval::receipt::consume`, once `deciders` names who allows
-   (see [Approval receipts](#approval-receipts)).
+   RPCs (`set_mode`, `add_always_allow`, `approve_always`, …). Only for a caller
+   `deciders` names. An `allow` leaves a single-use receipt the released function
+   can take with `approval::receipt::consume`, once an entry other than `*` names
+   who allows (see [Approval receipts](#approval-receipts)).
 4. **The pending inbox** — an **ephemeral** index of held calls
    (`approval::list-pending` / `approval::get-pending`) plus two event
    functions (`approval::on-pending-created` /
@@ -408,14 +408,17 @@ from deciding. Where one runs, name only connections it cannot use.
 can change another way: `configuration::set` on this worker's entry (mode
 defaults, rules, `always_ask`, `deciders` itself) and `state::set` on the
 settings scope (mode, grants). Keep those away from workers you do not trust as
-you would a decider.
+you would a decider. In a session where `approval::let-through` was said, what
+asks is up to the harness's own limits, which `deciders` does not cover either.
 
 Once `deciders` is narrowed, any client that decides for a person needs its
 connection's name in it: the `telegram-bot` worker's buttons call
 `approval::resolve` and `approval::approve-always`, and get
 `approval/not_a_decider` unless the list names that worker. `harness-tui`
-connects under a new name each time (`harness-tui-<id>`), which only `*`
-admits, so it cannot decide once the list is narrowed.
+connects under a new name each time (`harness-tui-<id>`), and so do the iii
+apps (`ide-android-<id>`, `ide-apple-<id>`, `iii-desktop-<id>`). A prefix entry
+ends in `:`, so only `*` admits those, and they cannot decide once the list is
+narrowed.
 
 ## Approval receipts
 
@@ -478,8 +481,9 @@ message sent as someone.
   issues its own receipt, so two allowed calls with identical arguments in one
   session are never answered `true` more than twice. When their releases
   overlap, one may take the other's receipt, also when a named decider allowed
-  only one of them, and the other is refused if the
-  first release ends before it asks. A call from `harness`, `mcp-server` or an
+  only one of them, and the other is refused if the first release ends before
+  it asks. An identical call that a grant, mode `full` or the session's limits
+  let through while that release runs can take it too. A call from `harness`, `mcp-server` or an
   observer delivery answers `no_allow` and takes nothing; any other caller can spend a receipt (and so refuse a
   call), never make one.
 - **The digest.** Taken at hold of the whole arguments as the gate saw them,

@@ -729,6 +729,8 @@ mod tests {
                     .await
                     .is_object()
             );
+            let settings = state_get(&stack.iii, crate::settings::SETTINGS_SCOPE, "s_1").await;
+            assert!(settings.is_null(), "{settings}");
 
             // The test client may decide.
             let decided = crate::testkit::call(&stack.iii, "approval::resolve", allow)

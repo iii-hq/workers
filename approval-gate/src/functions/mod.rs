@@ -75,7 +75,7 @@ pub const EVALUATE_ID: &str = "approval::evaluate";
 pub const EVALUATE_DESC: &str = "Report what approval::gate WOULD decide for a function id (allow / deny / needs_approval) without deciding it: no pending record, no writes. Called by the harness before an agent observes a function with an ordinary function as the target, since an observer's target runs outside any turn and cannot ask a human.";
 
 pub const CONSUME_RECEIPT_ID: &str = "approval::receipt::consume";
-pub const CONSUME_RECEIPT_DESC: &str = "Ask, from inside a function, whether a connection the gate's deciders name allowed exactly this call through approval::resolve: takes the single-use receipt for these session, function, namespace and arguments (compared by sha256 of canonical JSON) and answers approved: true once, with that connection's name. A connection chooses its own name, so this is no proof that a person allowed it. An allow by a caller only * admits does not count. Grants, mode full, allow rules and policy allows leave no receipt.";
+pub const CONSUME_RECEIPT_DESC: &str = "Ask, from inside a function, whether a connection the gate's deciders name allowed exactly this call through approval::resolve: takes the single-use receipt for these session, function, namespace and arguments (compared by sha256 of canonical JSON) and answers approved: true once, with that connection's name. A connection chooses its own name, so this is no proof that a person allowed it. An allow by a caller only * admits does not count. Grants, mode full, allow rules, policy allows and calls left to the session's own limits leave no receipt.";
 
 pub const GET_SETTINGS_ID: &str = "approval::get-settings";
 pub const GET_SETTINGS_DESC: &str = "Read the session's effective settings (stored record or configuration defaults); never writes.";
@@ -436,7 +436,7 @@ mod tests {
 
     /// Prevents: a function meant for a person alone that `deciders` does not
     /// guard. One described as only for a decider is in `DECISION_IDS`, and
-    /// none is left to the description alone.
+    /// none still says "Human/console-only", as they did before the list.
     #[test]
     fn every_function_for_a_person_asks_who_decides() {
         for spec in catalog() {

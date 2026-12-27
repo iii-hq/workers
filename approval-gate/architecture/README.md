@@ -29,7 +29,7 @@ that answers `continue` / `deny` / `hold` from a per-session permission model
 (mode + two allow-lists) with an inline config-`rules` fallback and an
 optional policy function for calls no rule matched, under a deployment
 floor no mode lifts (`never`, `always_ask`); a decision
-plane (`approval::resolve` + settings RPCs, human/console-only), where an
+plane (`approval::resolve` + settings RPCs, only for a caller `deciders` names), where an
 allow leaves a single-use receipt the released function can take
 (`approval::receipt::consume`), once `deciders` names who allows; and an
 **ephemeral** pending inbox (state scope `approval_pending`, two event
