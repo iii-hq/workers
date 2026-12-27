@@ -75,6 +75,7 @@ import {
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
+import { MessageDeviceRows } from './MessageDeviceRows'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 
 // Provider credentials + settings live in the llm-router configuration entry.
@@ -524,6 +525,7 @@ export function ConsoleSettingsTab({
               }
             />
           ) : null}
+          <MessageDeviceRows />
           <SettingsRow
             id={GENERAL_ANCHOR.sendKey}
             label="Send messages with"

@@ -26,6 +26,7 @@ import { parseSnapshotAutocompact } from '@/lib/autocompact'
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
+import { thisDevice } from '@/lib/sent-from'
 import { newMessageId, newSessionId } from '@/lib/session-id'
 import { fetchTranscript, fetchTranscriptRange } from '@/lib/sessions/api'
 import { type ModelId, SPEED_STANDARD, THINKING_LOWEST } from '@/types/chat'
@@ -299,6 +300,7 @@ async function buildSendRequest(
       ...(providerOptions ? { provider_options: providerOptions } : {}),
       ...(reasoning ? { reasoning } : {}),
       metadata: buildTurnMetadata(sessionId, messageId, opts?.workingDir),
+      from: thisDevice(),
     },
   }
 }
@@ -327,6 +329,7 @@ export function buildLockedSendRequest(
     session: { metadata: { surface: 'console' } },
     options: {
       metadata: { session_id: sessionId, message_id: messageId },
+      from: thisDevice(),
     },
   }
 }
@@ -756,6 +759,8 @@ async function realEditQueued(
       opts?.attachedImages ?? [],
       opts?.attachedFiles ?? [],
     ),
+    // The words are this device's now.
+    from: thisDevice(),
   })
 }
 

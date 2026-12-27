@@ -174,6 +174,18 @@ fn what_was_said_aloud_is_known_by_the_harnesss_own_words() {
     assert!(harness.contains(&head), "{head}");
 }
 
+// Prevents: the line about the person's device shown as their words.
+#[test]
+fn the_line_about_the_device_is_known_by_the_harnesss_own_words() {
+    let harness = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../harness/src/sent_from.rs"
+    ));
+    let head = format!("const HEAD: &str = \"{SENT_FROM}");
+    assert!(harness.contains(&head), "{head}");
+    assert_eq!(strip_iii(&format!("{SENT_FROM}\"Studio Mac\".]")), "");
+}
+
 #[test]
 fn the_note_and_the_earlier_conversation_are_stripped() {
     let d = Duration::from_secs(600);

@@ -7,6 +7,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **The line about the person's device is not their words.** The harness tells an agent beside a
+  message which device it was written on; a chat that goes on from the agent's own session leaves
+  that line out.
 - **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
   harness says a conversation asks the person first (`limited`), the built-in
   `codex` runs in `workspace-write` or `read-only`, where a command has no network;

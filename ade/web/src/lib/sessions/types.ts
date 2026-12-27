@@ -138,6 +138,8 @@ export type TranscriptItem = {
   message?: AgentMessage
   custom?: { custom_type: string; data: unknown }
   origin?: Record<string, unknown>
+  /** The device and app a person wrote it on, as their client said. */
+  from?: unknown
   elided?: boolean
 }
 
@@ -171,6 +173,7 @@ export type MessageAddedEvent = {
   message?: AgentMessage
   custom?: { custom_type: string; data: unknown }
   origin?: Record<string, unknown>
+  from?: unknown
   timestamp: number
 }
 

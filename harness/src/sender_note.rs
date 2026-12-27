@@ -41,7 +41,7 @@ pub fn note(sender: &Sender) -> Option<String> {
 
 /// `text` on one line of at most `max` characters, without what could close
 /// the line's brackets or quotes, open a tag, or hide from a reader.
-fn plain(text: &str, max: usize) -> String {
+pub(crate) fn plain(text: &str, max: usize) -> String {
     let safe: String = text
         .chars()
         .map(|c| match c {
@@ -98,13 +98,14 @@ fn starts_with_command(message: &AgentMessage) -> bool {
     }
 }
 
-/// The assembled `messages` without the lines this module added for
-/// `entries`: what pre-generate hooks get. They look for the user's words in
+/// The assembled `messages` without the lines this module and
+/// [`crate::sent_from`] added for `entries`: what pre-generate hooks get. They look for the user's words in
 /// them (memory's query, mentions, named functions), and the line is none.
 pub fn without<'a>(messages: &'a [Value], entries: &[LoadedEntry]) -> Cow<'a, [Value]> {
     let notes: HashSet<String> = entries
         .iter()
         .filter_map(|entry| note(entry.sender.as_ref()?))
+        .chain(crate::sent_from::lines(entries))
         .collect();
     if notes.is_empty() {
         return Cow::Borrowed(messages);

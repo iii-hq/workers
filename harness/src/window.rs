@@ -241,7 +241,8 @@ fn move_anchor(list: &[(String, AgentMessage)]) -> Option<usize> {
 }
 
 /// Build the window of `session_id` (a message another chat sent opens with
-/// the line that says so, [`crate::sender_note`]): every message entry (and replayed notice)
+/// the line that says so, [`crate::sender_note`], and the first from another
+/// device with one that names it, [`crate::sent_from`]): every message entry (and replayed notice)
 /// in log order, `file` references rewritten as `<attachment>` blocks that
 /// name `session::read-attachment` for this session, every persisted [`MESSAGE_ORDER`] applied —
 /// the order the model saw them in — then cut at `tail_start` (compaction
@@ -354,6 +355,8 @@ pub fn build(
     if let Some(order) = &new_order {
         apply_order(&mut list, order);
     }
+    // In the order the model reads them.
+    crate::sent_from::mark(&mut list, entries);
     Window {
         candidate: list,
         new_order,
@@ -462,6 +465,7 @@ mod tests {
             custom: None,
             origin: None,
             sender: None,
+            from: None,
         }
     }
 
@@ -510,6 +514,7 @@ mod tests {
             }),
             origin: None,
             sender: None,
+            from: None,
         }
     }
 

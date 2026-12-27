@@ -149,6 +149,13 @@ pub struct SendOptions {
     /// question of the agent: that takes a tap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<crate::side_chat::voice::SpokenMessage>,
+    /// The device and app the person wrote this message on, so that the agent
+    /// knows what "here" means: `{ device: { name, form }, system, app }`, each
+    /// optional. Told to the model when it changes. The client's own word, so
+    /// nothing is allowed because of it; dropped when another chat sent the
+    /// message and while the Chat setting `tell_device` is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<crate::sent_from::SentFrom>,
     /// Only in a side chat of another harness's conversation: the person's
     /// yes to the provider whose model consults that conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -967,6 +974,8 @@ async fn start_with_delivery_lock(
     )? {
         return Ok(outcome);
     }
+    let said_from = req.options.as_ref().and_then(|o| o.from.as_ref());
+    let from = crate::sent_from::of_send(&cfg, said_from, sender);
     let voice = req
         .options
         .as_ref()
@@ -1394,6 +1403,7 @@ async fn start_with_delivery_lock(
                 entry_id: entry_id.as_deref(),
                 origin: None,
                 sender,
+                from: from.as_ref(),
                 lineage: &TurnLineage::default(),
                 caller_holds_session_lock: caller_holds_target_session_lock,
                 skills_explicit: req
@@ -1525,6 +1535,7 @@ pub async fn inject(
             entry_id,
             origin,
             sender: None,
+            from: None,
             lineage: &TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
@@ -1670,6 +1681,9 @@ pub struct EditQueuedRequest {
     pub entry_id: String,
     /// The replacement user message text.
     pub message: MessageInput,
+    /// The device it was edited on, as `options.from` of `harness::send`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<crate::sent_from::SentFrom>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -1681,7 +1695,8 @@ pub struct EditQueuedResponse {
 /// Edit a still-parked queued message IN PLACE — the console's "edit queued
 /// message" preserving its delivery position. Replaces the row's `message`
 /// while keeping the same internal id, `entry_id`, `queued_at`, and `origin`
-/// (not `sender`: agents cannot edit, so the words are now the person's),
+/// (not `sender`: agents cannot edit, so the words are now the person's; nor
+/// `from`: they are written where the edit was),
 /// so re-writing the same state key leaves the message where it was in the
 /// queue order (unlike remove + re-queue, which moves it to the tail). Emits
 /// `harness::on-message-queued` so other clients refetch the new content.
@@ -1704,6 +1719,7 @@ pub async fn edit_queued(
     };
     let original = std::mem::replace(&mut row.message, normalize_message(req.message)?);
     row.sender = None;
+    row.from = crate::sent_from::of_send(&*deps.cfg().await, req.from.as_ref(), None);
     crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
     crate::hooks::recall::edit_direct(
         deps,
@@ -1891,6 +1907,7 @@ async fn try_enqueue(
         entry_id: entry_id.clone(),
         origin: d.origin.cloned(),
         sender: d.sender.cloned(),
+        from: d.from.cloned(),
         channel: Some(d.channel),
         written_at: None,
         turn_opts: None,
@@ -2126,6 +2143,8 @@ pub(crate) struct Delivery<'a> {
     pub origin: Option<&'a Value>,
     /// The chat whose agent sent it ([`crate::calling_chat`]).
     pub sender: Option<&'a Sender>,
+    /// The device a person wrote it on ([`crate::sent_from`]).
+    pub from: Option<&'a crate::sent_from::SentFrom>,
     pub lineage: &'a TurnLineage,
     pub caller_holds_session_lock: bool,
     pub skills_explicit: bool,
@@ -2260,7 +2279,9 @@ pub(crate) async fn deliver(
                 }
                 let session = deps.session().await;
                 let append = || {
-                    session.append_from(session_id, d.message, d.entry_id, None, d.origin, d.sender)
+                    session.append_from(
+                        session_id, d.message, d.entry_id, None, d.origin, d.sender, d.from,
+                    )
                 };
                 let appended = if d.skills_explicit {
                     append_explicit_after_terminal_rebase(&mut options, previous.as_ref(), append)
@@ -2283,7 +2304,9 @@ pub(crate) async fn deliver(
     let appended = deps
         .session()
         .await
-        .append_from(session_id, d.message, d.entry_id, None, d.origin, d.sender)
+        .append_from(
+            session_id, d.message, d.entry_id, None, d.origin, d.sender, d.from,
+        )
         .await?;
     drop(topology);
     // Every whole-record seed/merge writer uses the turn loop's session lock.
@@ -4387,6 +4410,7 @@ mod tests {
                 entry_id: entry.into(),
                 origin: None,
                 sender: None,
+                from: None,
                 channel: None,
                 written_at: None,
                 turn_opts: None,
@@ -4410,6 +4434,7 @@ mod tests {
                 entry_id: entry.into(),
                 origin: None,
                 sender: None,
+                from: None,
                 channel: None,
                 written_at: None,
                 turn_opts: None,
@@ -4454,6 +4479,7 @@ mod tests {
             entry_id: "e_idem_msg-1".into(),
             origin: Some(serde_json::json!({ "reaction": true })),
             sender: None,
+            from: None,
             channel: Some(DeliveryChannel::Direct),
             written_at: None,
             turn_opts: None,

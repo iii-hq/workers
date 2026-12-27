@@ -11,6 +11,7 @@
 
 import type { FileBlock } from '@/lib/attachments/store'
 import type { IiiClient } from '@/lib/iii-client'
+import type { SentFrom } from '@/lib/sent-from'
 
 /** Reasoning effort the harness forwards to the router. */
 export type HarnessThinkingLevel =
@@ -65,6 +66,8 @@ export interface HarnessSendOptions {
   skills?: string[]
   /** Tracing passthrough (session_id / message_id propagate as baggage). */
   metadata?: Record<string, unknown>
+  /** The device and app this message is written on. An older harness ignores it. */
+  from?: SentFrom
 }
 
 /** Session create/ensure options applied when the send materialises it. */

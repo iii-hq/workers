@@ -168,6 +168,11 @@
   color: var(--color-ink-faint);
 }
 
+/* The device it was written on, left of the copy. */
+.chat-user-from {
+  right: 48px;
+}
+
 @media (hover: hover) and (pointer: fine) {
   .chat-user-copy:hover {
     color: var(--color-ink);

@@ -269,10 +269,39 @@ async fn a_message_a_person_edits_in_the_queue_is_theirs() {
         session_id: "s".into(),
         entry_id: ids::idem_user_entry_id("k"),
         message: MessageInput::Text("No, keep it".into()),
+        from: None,
     };
     assert!(edit_queued(&stack.deps, edit).await.unwrap().updated);
     assert_eq!(stack.drain("s").await, 1);
     assert_eq!(sender_of(&stack, "s", "No, keep it"), Value::Null);
+}
+
+/// The device a person wrote on is on the queued row and on the entry; an edit
+/// is written on the editor's. Another chat's message has none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_keeps_the_device_it_was_written_on() {
+    let stack = stack().await;
+    stack.reset("s", TurnStatus::Running).await;
+    let device = |name: &str| json!({ "device": { "name": name }, "app": "iii Mobile" });
+    let send = |key: &str| {
+        let mut req = request("s", key, Some(key), None);
+        let from = serde_json::from_value(device("Phone")).unwrap();
+        req.options.get_or_insert_default().from = Some(from);
+        req
+    };
+    for key in ["kept", "edited"] {
+        Box::pin(handle(&stack.deps, send(key))).await.unwrap();
+    }
+    send_as(&stack, call_of("other", OWN), send("theirs")).await;
+    let edit = json!({ "session_id": "s", "entry_id": ids::idem_user_entry_id("edited"),
+        "message": "new words", "from": device("Studio Mac") });
+    let edit = serde_json::from_value(edit).unwrap();
+    assert!(edit_queued(&stack.deps, edit).await.unwrap().updated);
+    assert_eq!(stack.drain("s").await, 3);
+    let from = |key: &str| entry(&stack, &ids::idem_user_entry_id(key))["from"].clone();
+    assert_eq!(from("kept"), device("Phone"));
+    assert_eq!(from("edited"), device("Studio Mac"));
+    assert_eq!(from("theirs"), Value::Null);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

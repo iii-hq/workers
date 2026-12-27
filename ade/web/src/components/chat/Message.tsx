@@ -79,6 +79,7 @@ import { ModelIdentityMeta, modelIdentityTitle } from './ModelIdentity'
 import { ModelMark } from './ModelMark'
 import { formatModelLabel, providerName } from './model-picker-presentation'
 import { ReplyHarnessContext } from './reply-harness'
+import { SentFromMark } from './SentFromMark'
 import { SystemNotice } from './SystemNotice'
 import { ThoughtMessage } from './ThoughtMessage'
 import { UploadStatus } from './UploadStatus'
@@ -715,6 +716,7 @@ function UserMessage({
                 </Markdown>
               ) : null}
             </div>
+            {message.from ? <SentFromMark from={message.from} /> : null}
             {/* The copy affordance rides the bubble's top-right edge and
  shows on hover; the bubble's shape already says who spoke. */}
             <Tooltip>

@@ -3693,6 +3693,7 @@ async fn drain_rows(
                 None,
                 row.origin.as_ref(),
                 row.sender.as_ref(),
+                row.from.as_ref(),
             )
             .await?;
         // The retry of a dropped message whose send nobody confirmed is what
@@ -9130,6 +9131,7 @@ mod tests {
             entry_id: "e".into(),
             origin: None,
             sender: None,
+            from: None,
             channel: None,
             written_at: None,
             turn_opts: None,

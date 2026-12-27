@@ -1,8 +1,10 @@
-//! Who sent a message, when it did not come from a person at this chat.
+//! Who sent a message, when it did not come from a person at this chat, and
+//! which device a person wrote it on.
 //!
-//! A field of its own on the entry, never part of `origin`: any `origin`
+//! Fields of their own on the entry, never part of `origin`: any `origin`
 //! marks a message as nobody's own words (search, the harness's memory,
-//! titles and hand-off read it that way), and a sender must not.
+//! titles and hand-off read it that way), and neither of these is one. They are
+//! two, because a message with a sender is not the words of the person here.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -24,6 +26,35 @@ pub struct MessageSender {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// What other kinds carry.
+    #[serde(flatten)]
+    pub other: JsonMap,
+}
+
+/// The device and app a person wrote a message on, as their client said. Kept
+/// as written; whoever shows it or tells a model of it bounds it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SentFrom {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<SentFromDevice>,
+    /// Its operating system: `macOS`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
+    /// The app it was written in: `iii in Chrome`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// What a later writer adds.
+    #[serde(flatten)]
+    pub other: JsonMap,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SentFromDevice {
+    /// What the person calls it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// `computer`, `phone`, `tablet` or the client's own word.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<String>,
     #[serde(flatten)]
     pub other: JsonMap,
 }

@@ -25,9 +25,20 @@ pub struct LoadedEntry {
     /// `origin`: such a message still counts as one sent to the chat.
     #[serde(default)]
     pub sender: Option<crate::calling_chat::Sender>,
+    /// The device a person wrote it on, as their client said.
+    #[serde(default)]
+    pub from: Option<crate::sent_from::SentFrom>,
     /// The writer-supplied origin: absent on a person's message, `notification: true` on an observer's notification or child report, `{turn_id}` on an agent worker's own writes.
     #[serde(default)]
     pub origin: Option<Value>,
+}
+
+/// A stored message with what its entry says of where it came from.
+#[derive(Debug, Clone)]
+pub struct SentMessage {
+    pub message: AgentMessage,
+    pub sender: Option<crate::calling_chat::Sender>,
+    pub from: Option<crate::sent_from::SentFrom>,
 }
 
 /// How much of each message [`SessionClient::messages_from`] asks for.
@@ -794,12 +805,13 @@ impl SessionClient {
         parent_id: Option<&str>,
         origin: Option<&Value>,
     ) -> Result<String, HarnessError> {
-        self.append_from(session_id, message, entry_id, parent_id, origin, None)
+        self.append_from(session_id, message, entry_id, parent_id, origin, None, None)
             .await
     }
 
-    /// [`Self::append`] of a message `sender` sent. An older session-manager
-    /// drops the field.
+    /// [`Self::append`] of a message `sender` sent, or that was written on the
+    /// device `from`. An older session-manager drops the fields.
+    #[allow(clippy::too_many_arguments)]
     pub async fn append_from(
         &self,
         session_id: &str,
@@ -808,6 +820,7 @@ impl SessionClient {
         parent_id: Option<&str>,
         origin: Option<&Value>,
         sender: Option<&crate::calling_chat::Sender>,
+        from: Option<&crate::sent_from::SentFrom>,
     ) -> Result<String, HarnessError> {
         let mut payload = json!({
             "session_id": session_id,
@@ -824,6 +837,9 @@ impl SessionClient {
         }
         if let Some(sender) = sender {
             payload["sender"] = json!(sender);
+        }
+        if let Some(from) = from {
+            payload["from"] = json!(from);
         }
         let resp = self.call("session::append", payload).await?;
         resp.get("entry_id")
@@ -925,13 +941,13 @@ impl SessionClient {
     }
 
     /// The message stored as `entry_id`, image bytes included, with who sent
-    /// it when that is known: `None` when the session or the entry is unknown,
+    /// it and the device it was written on when that is known: `None` when the session or the entry is unknown,
     /// or the entry is not a message.
     pub async fn sent_message(
         &self,
         session_id: &str,
         entry_id: &str,
-    ) -> Result<Option<(AgentMessage, Option<crate::calling_chat::Sender>)>, HarnessError> {
+    ) -> Result<Option<SentMessage>, HarnessError> {
         let resp = self
             .call(
                 "session::get-message",
@@ -941,7 +957,12 @@ impl SessionClient {
         let entry = &resp["entry"];
         let message = serde_json::from_value(entry["message"].clone()).ok();
         let sender = serde_json::from_value(entry["sender"].clone()).ok();
-        Ok(message.map(|message| (message, sender)))
+        let from = serde_json::from_value(entry["from"].clone()).ok();
+        Ok(message.map(|message| SentMessage {
+            message,
+            sender,
+            from,
+        }))
     }
 
     /// An entry's revision (0 when it is gone): every `update_message` moves it.
