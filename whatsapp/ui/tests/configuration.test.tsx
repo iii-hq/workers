@@ -24,13 +24,21 @@ const cleanups: Array<() => void> = []
 async function render(initial: ConfigStatus) {
   let backend = initial
   const call = vi.fn(async () => backend)
-  const host = { iii: { call, on: () => () => {}, observe: () => () => {}, browserId: 'test' } } as unknown as Host
+  const observers: Array<{ source: { function_id: string }; target: string }> = []
+  const handlers = new Map<string, () => void>()
+  const host = { iii: {
+    call, browserId: 'test',
+    on: (id: string, handler: () => void) => { handlers.set(`${id}::test`, handler); return () => handlers.delete(`${id}::test`) },
+    observe: (source: { function_id: string }, target: string) => { observers.push({ source, target }); return () => {} },
+  } } as unknown as Host
+  /** The worker has taken over a configuration. */
+  const tell = () => act(async () => { for (const { source, target } of observers) if (source.function_id === 'whatsapp::on-config-applied') handlers.get(target)?.() })
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
   await act(async () => root.render(<RuntimeStatus host={host} quietWhenApplied />))
   cleanups.push(() => { act(() => root.unmount()); container.remove() })
-  return { container, call, setBackend(next: ConfigStatus) { backend = next } }
+  return { container, call, tell, setBackend(next: ConfigStatus) { backend = next } }
 }
 
 afterEach(() => {
@@ -72,7 +80,31 @@ describe('configuration environment overrides', () => {
     vi.useFakeTimers()
     const view = await render({ ...applied, environment_overrides: overrides })
     view.setBackend(applied)
+    // No timer: only the worker's word.
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000) })
+    expect(view.call).toHaveBeenCalledTimes(1)
+    await view.tell()
+    expect(view.container.textContent).toBe('')
+  })
+
+  // Prevents: a worker that was away for a moment, and a page that says so for good.
+  it('asks again by itself only after a read that failed', async () => {
+    vi.useFakeTimers()
+    const view = await render(applied)
+    view.call.mockRejectedValueOnce(new Error('Worker unavailable'))
+    await view.tell()
+    expect(view.container.textContent).toContain('Worker unavailable')
     await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
+    expect(view.container.textContent).toBe('')
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000) })
+    expect(view.call).toHaveBeenCalledTimes(3)
+  })
+
+  // Prevents: a laptop that slept through the worker's word.
+  it('reads again when the person comes back', async () => {
+    const view = await render({ ...applied, environment_overrides: overrides })
+    view.setBackend(applied)
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
     expect(view.container.textContent).toBe('')
   })
 })
