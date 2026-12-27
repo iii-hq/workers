@@ -149,7 +149,7 @@ export const TicketCard = memo(function TicketCard({
             </IconAction>
           </span>
         ) : null}
-        <AssigneeName agents={agents} id={ticket.assignee} />
+        <AssigneeName agents={agents} id={ticket.assignee} owner={ticket.assignee_owner} />
       </div>
       <div className="tw:flex tw:items-start tw:gap-2">
         <StatusMenu

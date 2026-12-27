@@ -1,7 +1,6 @@
-import type { Host, PageCommand, SecretKeyFieldProps } from '@iii-dev/console-ui'
-import type { ComponentType } from 'react'
+import type { Host, PageCommand } from '@iii-dev/console-ui'
 import { BoardPage } from './src/board'
-import { createKanbanConfigForm } from './src/overlays'
+import { KanbanConfigForm } from './src/overlays'
 import { ReleasesPage } from './src/releases'
 import {
   createKanbanObserverRenderer,
@@ -16,6 +15,7 @@ import {
   RELEASES_PAGE_ID,
   TICKET_PAGE_ID,
 } from './src/shared'
+import { watchNotices } from './src/team/inbox'
 import { TicketPage } from './src/ticket'
 
 export default function setup(host: Host) {
@@ -63,12 +63,11 @@ export default function setup(host: Host) {
     host.commands?.register(PROJECTS_PAGE_ID, rows(PROJECTS_PAGE_ID, 'project'))
   }
 
-  // The Console's shared key field, on Consoles that have it: the team board's token goes to the secrets worker.
-  const secretField = host.components?.SecretKeyField as ComponentType<SecretKeyFieldProps> | undefined
-  host.configForms.register(COLUMNS_CONFIGURATION_ID, createKanbanConfigForm(secretField))
+  host.configForms.register(COLUMNS_CONFIGURATION_ID, KanbanConfigForm)
   host.functionCalls.register(createTicketRenderer(host))
   host.functionCalls.register(createPlanRenderer(host))
   host.observerRenderers?.register(createKanbanObserverRenderer(host))
   // `@kanban(id="…")` chat mentions preview as the ticket card.
   host.mentions?.registerRenderer(createTicketMentionRenderer(host))
+  watchNotices(host)
 }

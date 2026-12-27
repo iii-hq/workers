@@ -72,6 +72,7 @@ import {
   type ReleaseView,
   type TicketSummary,
 } from './shared'
+import { BoardSwitcher, withBoards } from './team/boards'
 import { Empty, Notice } from './ui/feedback'
 import { ColumnStatusIcon } from './ui/glyphs'
 import { IconAction } from './ui/icon-action'
@@ -84,7 +85,7 @@ const STATUS_TITLE = {
   released: 'Derived: marked as released',
 } as const
 
-export function ReleasesPage({
+export const ReleasesPage = withBoards(function ReleasesPage({
   host,
   onRequestClose,
   panelContext,
@@ -175,7 +176,9 @@ export function ReleasesPage({
       icon={<Milestone size={16} />}
       onClose={onRequestClose}
       title="Releases"
-    />
+    >
+      <BoardSwitcher />
+    </PageHeader>
   )
 
   let body: ReactNode
@@ -336,7 +339,7 @@ export function ReleasesPage({
       <LiveRegion announcement={announcement} />
     </PageShell>
   )
-}
+})
 
 /* ── one row of the list ──────────────────────────────────────────────── */
 

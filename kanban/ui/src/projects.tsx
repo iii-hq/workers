@@ -32,6 +32,7 @@ import {
   Plus,
   RotateCcw,
   Tag,
+  Users,
 } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { Callout, Crumbs, FolderGlyph, LeadPicker, Prop, Section, TonePicker } from './plan/parts'
@@ -59,6 +60,7 @@ import {
   RELEASES_PAGE_ID,
   type TicketSummary,
 } from './shared'
+import { useBoards } from './team/boards'
 import { assigneeName } from './ui/avatar'
 import { Empty, Notice } from './ui/feedback'
 import { IconAction } from './ui/icon-action'
@@ -331,6 +333,7 @@ function ProjectDetail({
   onOpenBoard: (project: string, layout?: 'list') => void
   onOpenTicket: (key: string) => void
 }) {
+  const boards = useBoards()
   const { confirm, dialog } = useConfirm()
   const archived = project.status === 'archived'
   const [busy, setBusy] = useState(false)
@@ -489,6 +492,12 @@ function ProjectDetail({
                     <Pencil size={16} />
                     Rename…
                   </ShadcnDropdownMenuItem>
+                  {boards?.share && !archived ? (
+                    <ShadcnDropdownMenuItem onClick={() => boards.share?.({ name: project.name, project: project.id })}>
+                      <Users size={16} />
+                      Move to the team board…
+                    </ShadcnDropdownMenuItem>
+                  ) : null}
                   {archived ? (
                     <ShadcnDropdownMenuItem disabled={busy} onClick={() => void restore()}>
                       <RotateCcw size={16} />

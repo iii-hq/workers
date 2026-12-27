@@ -60,20 +60,21 @@ export function LeadPicker({
   quiet?: boolean
   disabled?: boolean
 }) {
-  const known = new Map(agents.map((agent) => [agent.id, agent.name]))
-  const name = (id: string) => (id === 'user' ? 'User' : (known.get(id) ?? humanize(id)))
+  const known = new Map([['user', 'User'], ...agents.map((agent) => [agent.id, agent.name] as [string, string])])
+  const name = (id: string) => known.get(id) ?? humanize(id)
   const options: PickerOption[] = [
     { value: '', label: 'No lead' },
-    ...[...agents]
+    ...agents
+      .filter((agent) => !agent.gone || agent.id === value)
       .sort((a, b) => a.name.localeCompare(b.name))
       .map((agent) => ({
         value: agent.id,
         label: agent.name,
-        description: 'Agent',
+        description: agent.person ? 'Person' : 'Agent',
       })),
-    { value: 'user', label: 'User', description: 'Person' },
+    ...(agents.some((agent) => agent.id === 'user') ? [] : [{ value: 'user', label: 'User', description: 'Person' }]),
     // A lead whose profile is gone still shows as what it is.
-    ...(value && value !== 'user' && !known.has(value) ? [{ value, label: name(value) }] : []),
+    ...(value && !known.has(value) ? [{ value, label: name(value) }] : []),
   ]
   const trigger = quiet ? (
     <ShadcnButton

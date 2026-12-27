@@ -170,10 +170,15 @@ export function useAgents(host: Host): AgentProfile[] {
 
 /** Lead choices: every agent profile, and the person at the console. */
 export function agentOptions(agents: AgentProfile[], current?: string | null) {
-  const options = [
-    ...agents.map((agent) => ({ value: agent.id, label: agent.name, description: 'Agent profile' })),
-    { value: 'user', label: 'User', description: 'Person' },
-  ]
+  const options = agents
+    .filter((agent) => !agent.gone)
+    .map((agent) => ({
+      value: agent.id,
+      label: agent.name,
+      description: agent.person ? 'Person' : 'Agent profile',
+    }))
+  if (!options.some((option) => option.value === 'user'))
+    options.push({ value: 'user', label: 'User', description: 'Person' })
   // A lead whose profile is gone still shows as what it is.
   if (current && !options.some((option) => option.value === current))
     options.push({ value: current, label: current, description: '' })

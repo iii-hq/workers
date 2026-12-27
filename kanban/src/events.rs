@@ -652,6 +652,10 @@ fn config_event() -> Value {
     json!({ "event": CONFIG_EVENT, "at": crate::board::now() })
 }
 
+pub fn is_config(change: &Value) -> bool {
+    change["event"] == CONFIG_EVENT
+}
+
 /// Tell the `kanban::on-change` observers that select no ticket that the
 /// configuration changed.
 pub async fn emit_config_updated(iii: &IIIClient) {

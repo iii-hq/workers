@@ -606,6 +606,11 @@ async fn open(ctx: &Arc<Ctx>, link: &Arc<Link>, client: &Arc<IIIClient>) -> Resu
         RegisterFunction::new_async(move |change: Value| {
             let (local, from) = (local.clone(), from.clone());
             async move {
+                // People, columns or prefixes may be others: a hello tells,
+                // to a machine that was removed as well.
+                if events::is_config(&change) {
+                    from.doubt.notify_one();
+                }
                 events::relay(&local, change, &from.user().unwrap_or_default()).await;
                 Ok::<Value, Error>(json!({ "ok": true }))
             }
@@ -687,8 +692,13 @@ async fn keep_connected(ctx: &Arc<Ctx>, link: &Arc<Link>) {
             host = link.host(),
             "kanban lost the team board; connecting again"
         );
+        let known = why.is_some();
         link.state
             .send_replace(why.map_or(State::Connecting, State::Down));
+        if known {
+            // The next attempt fails for the same reason, and tells nobody.
+            events::emit_config_updated(&ctx.iii).await;
+        }
         link.set_client(None);
         session.client.shutdown_async().await;
     }

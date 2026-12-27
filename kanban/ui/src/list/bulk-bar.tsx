@@ -10,7 +10,7 @@ import {
   type ReleaseView,
   type TicketSummary,
 } from '../shared'
-import { assigneeName } from '../ui/avatar'
+import { assigneeName, assigneeRows } from '../ui/avatar'
 import { PriorityIcon, StatusIcon } from '../ui/glyphs'
 import { IconAction } from '../ui/icon-action'
 import { OptionMenu } from '../ui/option-menu'
@@ -135,9 +135,7 @@ export function BulkBar({
   }))
   const assigneeOpts: PickerOption[] = [
     { value: '', label: 'Unassigned' },
-    ...[...agents]
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map((agent) => ({ value: agent.id, label: agent.name })),
+    ...assigneeRows(agents),
     ...strayAssignees.map((id) => ({ value: id, label: assigneeName(id, agents) })),
   ]
   // Released releases and archived projects are not offered: the board does not move tickets into them from here.

@@ -11,7 +11,7 @@ import {
   textSelection,
 } from '../question-rules'
 import { type AgentProfile, api, type Comment } from '../shared'
-import { assigneeName } from '../ui/avatar'
+import { signedName } from '../ui/avatar'
 import { Notice } from '../ui/feedback'
 
 type Attempt = { answers: StructuredAnswer[] } | { dismissed: true }
@@ -92,7 +92,7 @@ export function QuestionCard({
     }
   }
 
-  const author = assigneeName(comment.recorded_by ?? comment.author, agents)
+  const author = signedName(comment.recorded_by ?? comment.author, comment.owner, agents)
   const askedAt = new Date(question.asked_at).toISOString()
   const sentText =
     attempt &&
@@ -121,7 +121,6 @@ export function QuestionCard({
         <time className="kb-question__meta" dateTime={askedAt} title={new Date(question.asked_at).toLocaleString()}>
           {formatRelative(askedAt)}
         </time>
-        {question.asked_on ? <span className="kb-question__meta">on {question.asked_on}’s machine</span> : null}
         {question.about?.blocks.length ? (
           <span className="kb-question__meta">blocks {question.about.blocks.length}</span>
         ) : null}

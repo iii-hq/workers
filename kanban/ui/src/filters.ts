@@ -49,6 +49,13 @@ export const EMPTY_FILTERS: Filters = {
 
 export const ALL_VIEW: SavedView = { id: 'all', name: 'All tickets', filters: EMPTY_FILTERS }
 
+/** On a board with other people. */
+export const MINE_VIEW: SavedView = {
+  id: 'mine',
+  name: 'Assigned to me',
+  filters: { ...EMPTY_FILTERS, assignees: ['user'] },
+}
+
 export const UPDATED_WINDOWS: { id: UpdatedWindow; label: string; short: string }[] = [
   { id: 'any', label: 'Any time', short: '' },
   { id: 'visit', label: 'Since your last visit', short: 'since last visit' },
@@ -234,7 +241,11 @@ export function coerceViews(value: unknown): SavedView[] {
   return value
     .filter(
       (v) =>
-        v && typeof v === 'object' && typeof v.id === 'string' && typeof v.name === 'string' && v.id !== ALL_VIEW.id,
+        v &&
+        typeof v === 'object' &&
+        typeof v.id === 'string' &&
+        typeof v.name === 'string' &&
+        ![ALL_VIEW.id, MINE_VIEW.id].includes(v.id),
     )
     .filter((v) => !seen.has(v.id) && seen.add(v.id))
     .map((v) => ({ id: v.id, name: v.name, filters: coerceFilters(v.filters) }))

@@ -431,7 +431,7 @@ export function SubtasksSection({
                 <span className="kb-row__title">{child.title}</span>
                 <span className="kb-row__meta">
                   <PriorityIcon priorities={priorities} priority={child.priority} />
-                  <AssigneeName agents={agents} id={child.assignee} />
+                  <AssigneeName agents={agents} id={child.assignee} owner={child.assignee_owner} />
                 </span>
               </button>
               <span className="kb-row__action">

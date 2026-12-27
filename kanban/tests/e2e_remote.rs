@@ -742,17 +742,41 @@ async fn a_pasted_invite_joins_and_removing_somebody_works_at_once() {
         .await;
     ana.connected().await;
 
+    // A page that nobody touches says so as well: it reads when it is told to.
+    let page: Received = Arc::default();
+    let (iii, shown) = (ana.caller.clone(), page.clone());
+    ana.caller.register_function(
+        "e2e::page",
+        RegisterFunction::new_async(move |_: Value| {
+            let (iii, shown) = (iii.clone(), shown.clone());
+            async move {
+                let info = call_on(&iii, "kanban::config::info", json!({})).await?;
+                shown.lock().unwrap().push(info["remote"].clone());
+                Ok::<_, Error>(json!({ "ok": true }))
+            }
+        }),
+    );
+    let observer = ana.caller.observe(
+        Source::function(ON_CHANGE_FN).args(json!({ "events": ["config.updated"] })),
+        "e2e::page",
+    );
+    observer.ready().await.unwrap();
     server
         .call("kanban::member::remove", json!({ "who": "ana" }))
         .await;
+    let asked = Instant::now();
+    ana.until("the page says why", async || {
+        let shown = page.lock().unwrap();
+        shown
+            .last()
+            .is_some_and(|remote| remote["code"] == NOT_A_MEMBER)
+    })
+    .await;
+    assert!(asked.elapsed() < Duration::from_secs(5), "at once");
     let refused = ana
         .refused("kanban::ticket::get", json!({ "id": "TEAM-1" }))
         .await;
     assert_eq!(code(&refused), NOT_A_MEMBER);
-    ana.until("the page says why", async || {
-        ana.info().await["remote"]["code"] == NOT_A_MEMBER
-    })
-    .await;
 
     for machine in [ana, bruno, server] {
         machine.stop().await;

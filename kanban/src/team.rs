@@ -337,12 +337,14 @@ impl Team {
         let team = ctx.members.roster();
         let change = events::pushed(change, releases);
         for (machine, sink) in seats {
-            // Removed since its last hello.
-            let Some(member) = team.by_machine(&machine) else {
-                continue;
-            };
             let mut payload = change.clone();
-            Names::new(&member.name, &team).answer(&mut payload);
+            match team.by_machine(&machine) {
+                Some(member) => Names::new(&member.name, &team).answer(&mut payload),
+                // Removed since its last hello: it hears that something is
+                // new, which makes it say hello and learn that, and no more.
+                None if events::is_config(&payload) => {}
+                None => continue,
+            }
             let call = CallRequest {
                 function_id: sink,
                 payload,
@@ -350,7 +352,7 @@ impl Team {
                 timeout_ms: None,
             };
             if let Err(error) = ctx.iii.call(call).await {
-                tracing::warn!(member = member.name, %error, "kanban change not sent");
+                tracing::warn!(machine, %error, "kanban change not sent");
             }
         }
     }

@@ -156,6 +156,8 @@ pub struct Brief {
     pub status: String,
     pub priority: String,
     pub assignee: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee_owner: Option<String>,
     pub deleted_at: Option<String>,
     pub project_id: Option<String>,
     pub release_id: Option<String>,
@@ -171,6 +173,7 @@ pub fn relation_brief(ticket: &Ticket) -> Brief {
         status: ticket.status.clone(),
         priority: ticket.priority.clone(),
         assignee: ticket.assignee.clone(),
+        assignee_owner: ticket.assignee_owner.clone(),
         deleted_at: ticket.deleted_at.clone(),
         project_id: ticket.project_id.clone(),
         release_id: ticket.release_id.clone(),
@@ -1214,10 +1217,21 @@ pub fn update_ticket(
         }
         if let Some(assignee) = &patch.assignee {
             let assignee = assignee.as_deref().and_then(|value| trimmed(Some(value)));
-            apply("assignee", json!(ticket.assignee), json!(assignee));
-            if ticket.assignee != assignee {
-                ticket.assignee_owner = assignee.as_deref().and_then(owner_of);
+            let owner = assignee.as_deref().and_then(owner_of);
+            // Ana's tech-lead is not Bruno's: the same id can be another agent.
+            if ticket.assignee == assignee && ticket.assignee_owner != owner {
+                let who = |owner: &Option<String>| {
+                    signed(assignee.as_deref().unwrap_or_default(), owner.as_deref())
+                };
+                apply(
+                    "assignee",
+                    json!(who(&ticket.assignee_owner)),
+                    json!(who(&owner)),
+                );
+            } else {
+                apply("assignee", json!(ticket.assignee), json!(assignee));
             }
+            ticket.assignee_owner = owner;
             ticket.assignee = assignee;
         }
         if let Some(status) = &patch.status {
@@ -1328,6 +1342,7 @@ fn end_claim(ticket: &mut Ticket, context: &BoardContext) {
         context.is_closed(&ticket.status)
             || context.position(&ticket.status) < context.position(&claim.status)
             || ticket.assignee.as_deref() != Some(&claim.by)
+            || ticket.assignee_owner != claim.owner
     });
     if over {
         ticket.claim = None;
