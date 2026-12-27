@@ -193,6 +193,19 @@ pub fn catalog() -> Vec<FunctionSpec> {
             crate::side_chat::consult::talk::SpokenEntryRequest,
             crate::side_chat::consult::talk::TakeBackResponse,
         >(crate::side_chat::consult::talk::TAKE_BACK_ID),
+        // chat-harnesses Part 9
+        spec::<crate::limits::check::CheckRequest, crate::limits::check::CheckResponse>(
+            crate::limits::check::CHECK_ID,
+        ),
+        spec::<crate::limits::check::SessionRequest, crate::limits::check::GetResponse>(
+            crate::limits::check::GET_ID,
+        ),
+        spec::<crate::limits::check::SessionRequest, crate::limits::check::ForgetResponse>(
+            crate::limits::check::FORGET_ID,
+        ),
+        spec::<crate::limits::check::AlwaysRequest, crate::limits::check::GetResponse>(
+            crate::limits::check::ALWAYS_ID,
+        ),
         // chat-projects phase 4
         spec::<crate::accounts::RetryRequest, crate::accounts::RetryResponse>(
             crate::accounts::RETRY_ID,
