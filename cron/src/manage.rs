@@ -71,24 +71,28 @@ pub const DELETE_DESCRIPTION: &str = "Delete a saved schedule and its history: {
      goes on.";
 
 pub const RUN_DESCRIPTION: &str = "Run a saved schedule now, whether or not it is paused: { id } -> { run }, as soon as the run \
-     starts. Read how it went with cron::runs::list. ALREADY_RUNNING while a run is in progress.";
+     starts. Read how it went with cron::runs::list. ALREADY_RUNNING while a run is in progress. \
+     One that waits for its model's usage limit starts all the same, and waits no more once that \
+     run got through.";
 
 pub const RUNS_LIST_DESCRIPTION: &str = "What a schedule did, the newest first: { id, limit?, before? } -> { id, origin, owner, \
      totals?, hours?, runs, before? }. A run has status 'running' | 'ok' | 'failed' | 'blocked' | \
      'interrupted' | 'skipped' | 'missed', with error when it did not go well, quiet: true \
-     when its agent found nothing to report, and skipped_by when somebody asked to skip it; its id is its trace's. A schedule that fires more than once a minute counts its good runs in hours. For \
+     when its agent found nothing to report, and skipped_by when somebody asked to skip it, waited_for: 'limit' when its model was at its \
+     usage limit (count fires, until the last one); its id is its trace's. A schedule that fires more than once a minute counts its good runs in hours. For \
      one in code or from a chat, runs are the ticks sent since the worker started (status \
      'sent'): they do not say how it went.";
 
 pub const ON_RUN_DESCRIPTION: &str = "A run of a saved schedule started, ended, or was skipped or missed: { schedule_id, run: { id, \
-     status, scheduled_at?, started_at?, took_ms?, quiet?, late?, count?, until?, on_request? } }. One without \
+     status, scheduled_at?, started_at?, took_ms?, quiet?, late?, count?, until?, on_request?, \
+     waited_for? } }. One without \
      scheduled_at was asked for by hand. Anybody may observe it, so it does not say the \
      schedule's name, why a run failed or the chat it went to: read those with \
      cron::schedules::get and cron::runs::list. Only the cron worker calls it.";
 
 pub const ON_SCHEDULE_CHANGED_DESCRIPTION: &str = "A schedule was made, changed or deleted: { change: 'created' | 'updated' | 'paused' | \
-     'resumed' | 'skipped' | 'unskipped' | 'deleted', id, revision?, enabled?, next_at?, \
-     skipped_at? }, or { change: 'ready' } once the saved ones were read. Anybody may observe it, so it does not say the rest: read it with \
+     'resumed' | 'skipped' | 'unskipped' | 'waits' | 'deleted', id, revision?, enabled?, next_at?, \
+     skipped_at? }, 'waits' when it begins or stops to wait for its model, or waits otherwise, or { change: 'ready' } once the saved ones were read. Anybody may observe it, so it does not say the rest: read it with \
      cron::schedules::get. Only the cron worker calls it.";
 
 const DEFAULT_RUNS: usize = 50;

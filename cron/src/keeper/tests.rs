@@ -13,6 +13,7 @@ use crate::bus::Answer;
 use crate::definition::{FunctionWork, Work};
 
 mod skip;
+mod waits;
 
 #[derive(Clone, Copy, PartialEq)]
 enum StateIs {
@@ -314,6 +315,9 @@ fn patience() -> Patience {
     Patience {
         grace: TimeDelta::seconds(4),
         starting: Duration::from_millis(600),
+        after: TimeDelta::milliseconds(50),
+        apart: TimeDelta::milliseconds(400),
+        look: TimeDelta::milliseconds(200),
     }
 }
 

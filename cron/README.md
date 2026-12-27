@@ -178,7 +178,7 @@ iii call cron::schedules::create --json '{
 | `cron::schedules::pause { id }`, `resume { id }` | `{ schedule, durable }`. What passes while it is paused is not missed. |
 | `cron::schedules::skip { id, scheduled_at, undo? }` | `{ schedule, durable }`. The next fire, the one at `scheduled_at`, [does not run](#saved-schedules); with `undo`, it does after all. |
 | `cron::schedules::delete { id }` | `{ deleted, id }`. Its history goes too; a run in progress goes on. |
-| `cron::schedules::run { id }` | `{ run }`, as soon as the run starts. Paused or not. |
+| `cron::schedules::run { id }` | `{ run }`, as soon as the run starts. Paused or not, and also while it [waits for its model](#a-model-at-its-usage-limit). |
 | `cron::schedules::get { id }` | `{ schedule, durable? }`, with the target's `input`, which `list` leaves out. |
 | `cron::runs::list { id, limit?, before? }` | `{ id, origin, owner, totals?, hours?, runs, before? }`, the newest first. |
 
@@ -210,7 +210,7 @@ Every code but `OUTCOME_UNKNOWN` means nothing was changed: the request is check
 | `failed` | The target answered with an error, was not there, or took longer than `timeout_ms`. `error` says which, in up to 300 characters. |
 | `blocked` | An agent made the schedule and may not make that call any more. Nothing was called. |
 | `interrupted` | This worker, the engine, the target's worker or the harness stopped before the answer. The target may have done its work or not. `error` says which. |
-| `skipped` | The fire came while the run before it was in progress; or somebody asked for it not to run, `skipped_by: { name?, session_id? }`. |
+| `skipped` | The fire came while the run before it was in progress; or somebody asked for it not to run, `skipped_by: { name?, session_id? }`; or its [model was at its usage limit](#a-model-at-its-usage-limit), `waited_for: "limit"`, one entry for `count` fires until `until`. |
 | `missed` | Nothing could run it. One entry stands for `count` fires, from `scheduled_at` until `until`. |
 
 **Records.** What State has is checked as a new schedule is, each time it is
@@ -281,8 +281,8 @@ could say so is taken for a durable one when it accepts a durable write.
 
 | Event | When | What it carries |
 |---|---|---|
-| `cron::on-run` | A run starts or ends, or a fire is skipped or missed. | `{ schedule_id, run: { id, status, scheduled_at?, started_at?, took_ms?, quiet?, late?, count?, until?, on_request? } }`. One without `scheduled_at` was asked for by hand; a `skipped` one with `on_request` was skipped by [`skip`](#saved-schedules). |
-| `cron::on-schedule-changed` | A schedule is made, changed or deleted, its next fire is `skipped` or `unskipped`, an observer of `cron::on-tick` comes or goes, or the saved ones were read (`ready`). | `{ change, id?, revision?, enabled?, next_at?, skipped_at? }` |
+| `cron::on-run` | A run starts or ends, or a fire is skipped or missed. | `{ schedule_id, run: { id, status, scheduled_at?, started_at?, took_ms?, quiet?, late?, count?, until?, on_request?, waited_for? } }`. One without `scheduled_at` was asked for by hand; a `skipped` one with `on_request` was skipped by [`skip`](#saved-schedules), one with `waited_for` because [its model could not work](#a-model-at-its-usage-limit). |
+| `cron::on-schedule-changed` | A schedule is made, changed or deleted, its next fire is `skipped` or `unskipped`, it [`waits`](#a-model-at-its-usage-limit) (it begins or stops to, or waits otherwise than before), an observer of `cron::on-tick` comes or goes, or the saved ones were read (`ready`). | `{ change, id?, revision?, enabled?, next_at?, skipped_at? }` |
 
 Anybody may observe them, an agent too ("tell me when the backup fails"), so
 they carry ids, times and states only. Details are read, not pushed: the name
@@ -318,9 +318,9 @@ fields, changes included, which answer with the schedule:
 
 | Of | What stays |
 |---|---|
-| A schedule | `id`, `origin`, `name` (not a chat's, which is its title), `owner.kind`, `target.function_id` and `target.namespace`, or `target: { agent: {} }`, `expression`, `timezone`, `description`, `per_day`, `enabled`, `running`, `running_ids`, `next_at`, `skipped_at`, `since`, `ends_at`, `fires`, `fired`, `failed`, `dropped`, `filtered`, `revision`, `missed`, `overlap`, `timeout_ms`, `last`, `last_failed`; of a `broken` one only that it is |
-| A run | `id`, `status`, `scheduled_at`, `started_at`, `took_ms`, `quiet`, `late`, `count`, `until` |
-| Its fires | `fires`, `band`, `known_from`, and of each mark `id`, `at`, `status`, `count`, `until` |
+| A schedule | `id`, `origin`, `name` (not a chat's, which is its title), `owner.kind`, `target.function_id` and `target.namespace`, or `target: { agent: {} }`, `expression`, `timezone`, `description`, `per_day`, `enabled`, `running`, `running_ids`, `next_at`, `skipped_at`, `since`, `ends_at`, `fires`, `fired`, `failed`, `dropped`, `filtered`, `revision`, `missed`, `overlap`, `timeout_ms`, `last`, `last_failed`, and of `waiting` its `reason` and `until`; of a `broken` one only that it is |
+| A run | `id`, `status`, `scheduled_at`, `started_at`, `took_ms`, `quiet`, `late`, `count`, `until`, `waited_for` |
+| Its fires | `fires`, `band`, `known_from`, and of each mark `id`, `at`, `status`, `count`, `until`, `waited_for` |
 
 So the input or the prompt, who made it, why a run failed, the chat it went to
 and who skipped one are for the agent's own schedules, and for everybody who
@@ -424,6 +424,62 @@ planned and what time it is, on the schedule's clock. The agent of "remind me at
 sent as it is: words after a command are part of it. How long a prompt then waits
 in the queue of a busy chat is not known when it is sent, and not said.
 
+### A model at its usage limit
+
+A run that starts an agent starts only when its model can answer. Before each
+one cron asks the harness which chats stand at a usage limit
+(`harness::usage-limits::list`). Is the limit the run's own, nothing is sent and
+no chat is made: the schedule waits, says so in its `waiting`, and makes **one**
+run once the limit is back, for the latest of the times that passed. The history
+has one `skipped` entry with `waited_for: "limit"` for the others. To its agent
+that run is an ordinary one: it hears nothing of the wait.
+
+| `waiting` | Description |
+|---|---|
+| `reason` | `limit`: the usage limit. |
+| `since` | The first time that did not run. |
+| `until` | When it goes on, or tries again. |
+| `provider_named` | Whether the provider said that the limit is back at `until`. |
+| `passed` | How many times have passed. |
+
+**The limit is its own** when the chat it writes to stands at it (with
+`each_run: "new_chat"`, the chat of its last run or one in progress), unless the
+schedule names another model by now. A chat somebody chose that waits to carry on
+does that first, whatever model the schedule names. It is also its own when any
+chat of the same harness met it on the same provider and model, `target.agent.model`
+names both (`provider::model`), and the provider said until when. Does such a
+chat name an account, the run may go on another that has room, and it starts. So
+it does when nobody can say, with a harness that does not know
+`harness::usage-limits::list`, for instance. A schedule that calls a function has
+no model and asks nobody.
+
+**When it goes on.** Ten seconds after `until`, so that the chats that wait for
+the same limit carry on first, and three seconds after each schedule that has
+waited longer. It asks again before it starts. Is the limit still used up, a new
+time from the provider counts; without one it looks after 2, 5, 15, 30 and then
+every 60 minutes, and starts an hour after the limit was last met, since only a
+try can tell then. While a schedule waits it looks once a minute, so one lifted
+early is noticed within that.
+
+| What happens meanwhile | What becomes of the wait |
+|---|---|
+| `cron::schedules::run` | The run starts at once and asks nothing. Is it `ok`, the wait is over and nothing is owed. Otherwise the schedule waits on. |
+| `pause` | It is over, and nothing is owed after a `resume`. |
+| `expires_at` passes, or `max_fires` is used up | It is over. The run it owes counts as one of `max_fires`, and is not made after the end. |
+| Another target | It looks at once. |
+| Other times | It still owes the run. |
+| A restart | It waits until the same time, and still owes one run, whatever `missed` says. With `run_once` that one also makes up for what passed while nothing ran. |
+
+**A run that meets the limit** on its way goes on as the same run when the
+harness carries its chat on (`waiting_for_limit` in `harness::status`), and that
+time does not count for its `timeout_ms`. Fires meanwhile are `skipped` as during
+any run; with `overlap: "queue"` they do not pile up behind it but wait together,
+and one run is made for them.
+
+**An older cron worker** does not read the runs of a schedule that waits. It lists
+that one as `broken` and does not run it; a newer one goes on from there. What
+waits for nothing is read by both.
+
 ### A run that fails before its agent starts
 
 A prompt is for its run. When the run is `failed` before its agent has started on
@@ -480,7 +536,9 @@ schedules, durable? }`, the next to fire first:
 A saved one also has `last?` (its latest run), `last_failed?` (the latest that
 went wrong, however many went well since), `fired`, `running` (how many are in
 progress) and their `running_ids?`, `skipped_at?` (the time `skip` keeps from
-running: `next_at` is the one after it), `skipped_by?` (who asked, `{ name, session_id? }`, an agent's with its chat), `revision`,
+running: `next_at` is the one after it), `skipped_by?` (who asked, `{ name, session_id? }`, an agent's with its chat), `waiting?` (`{ reason,
+since, until?, provider_named, passed }`, while its
+[model is at its limit](#a-model-at-its-usage-limit)), `revision`,
 `missed`, `overlap`, `timeout_ms`, `max_fires?`, `expires_at?`, `authority?`,
 `created_by`, `created_at` and `updated_at`.
 
@@ -498,7 +556,7 @@ Behind now, a saved schedule's are the runs it made, as far as its history goes:
 before `known_from`, when the window reaches further, nothing is known. One that
 fires more than once a minute is known by the hour, and its bands stop where it
 was paused or missed fires. `runs: [{ id, at, status, count?, until?,
-skipped_by? }]` has those of any status but `ok`.
+skipped_by?, waited_for? }]` has those of any status but `ok`.
 
 `cron::schedules::preview { expression, timezone?, count?, except?,
 viewer_timezone? }` answers `{ clock, fires, description, per_day, clashes }`:
