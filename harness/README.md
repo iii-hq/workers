@@ -1619,17 +1619,20 @@ and after how many days without use a worktree is removed (a whole number from
 1 to 365; `null`, the default: never). It is stored in `harness-chat` and
 always in the answer, like `claude_code`.
 
-**Old worktrees.** With `tidy_after_days` set, the harness has the `ide`
-worker clean up each repository the projects' folders are in, once a day, with
-the pending sweep's cron run (`sweep_expression`; one that runs less often
-cleans up less often). `shell::worktree::sweep` names the worktrees that worker
-made, last used longer ago than that, with nothing to lose. The harness then
-removes each by itself (`shell::worktree::remove`), right after another look at
-the chats, as one can come back meanwhile. The folders still in use stay
-whatever their age: of every session that is not archived, sub-agents and side
-chats included, of every running turn, and the projects' own. A chat archived in
-the last 24 hours still counts as open. A chat that works in a folder above the
-worktrees (the home folder, say) keeps none of them.
+**Old worktrees.** With `tidy_after_days` set, the harness has the `ide` worker
+clean up each repository the projects' folders are in, once a day, with the
+pending sweep's cron run (`sweep_expression`; one that runs less often cleans
+up less often). `shell::worktree::sweep` names the worktrees that worker made,
+last used longer ago than that, with nothing to lose. The harness then removes
+each by itself (`shell::worktree::remove`), right after another look at the
+chats and the projects, as one can come back meanwhile. A worktree also stays
+that day when a session got a message or another change in the last two minutes
+and runs no turn: that turn may be about to start, in a folder nobody knows
+yet. The folders still in use stay whatever their age: of every session that is
+not archived, sub-agents and side chats included, of every running turn, and
+the projects' own. A chat archived in the last 24 hours still counts as open. A
+chat that works in a folder above the worktrees (the home folder, say) keeps
+none of them.
 
 When the sessions or the turns can't be read whole, nothing more is removed.
 One turn is enough that another version of the harness wrote and that names no

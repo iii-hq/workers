@@ -231,7 +231,7 @@ async fn a_turn_that_began_after_the_first_look_counts() {
 
     // A message came: its turn is read again, wherever its session says it is.
     yard.answer("session::list", list(2));
-    let used = in_use(deps, &mut turns, NOW, None).await.unwrap();
+    let used = in_use(deps, &mut turns, NOW, None).await.unwrap().folders;
     assert!(used.contains("/w/shop.chat-6"), "{used:?}");
     // One came here too, and its turn is not stored yet.
     assert!(used.contains("/w/shop.chat-4"), "{used:?}");
@@ -239,8 +239,51 @@ async fn a_turn_that_began_after_the_first_look_counts() {
     assert!(used.contains("/w/shop.chat-5"), "{used:?}");
     // The chats in a worktree are asked in any case, right before it goes.
     let worktree = Some("/w/shop.chat-3");
-    let used = in_use(deps, &mut turns, NOW, worktree).await.unwrap();
+    let used = in_use(deps, &mut turns, NOW, worktree)
+        .await
+        .unwrap()
+        .folders;
     assert!(used.contains("/w/shop.chat-3"), "{used:?}");
+}
+
+// Prevents: a worktree that goes while a message is on its way into it. The
+// message is there, its turn is not stored, and its session names another folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_goes_while_a_message_waits_for_its_turn() {
+    let yard = Yard::new().await;
+    let list = |updated_at: i64| {
+        let mut asked = session("open", "/w/shop.chat-1", json!({}));
+        asked["updated_at"] = json!(updated_at);
+        json!({ "sessions": [asked] })
+    };
+    yard.answer("session::list", list(AgentMessage::now_ms()));
+    let report = yard.run(NOW).await;
+    assert_eq!((report.removed, report.error), (0, None));
+    assert_eq!(report.kept.get("in use"), Some(&2));
+    assert!(yard.stack.calls(REMOVE_FN).is_empty());
+
+    // Its turn is stored by now, and says where it works.
+    yard.running("open", "/w/shop.chat-1").await;
+    assert_eq!(yard.run(NOW + EVERY_MS).await.removed, 1);
+}
+
+// Prevents: a project's folder removed because it became one after the
+// clean-up had read the projects.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worktree_that_became_a_projects_folder_stays() {
+    let yard = Yard::new().await;
+    let deps = &yard.stack.deps;
+    let projects = deps.cfg().await.projects_file_path.clone();
+    let mut turns = LocalTurns::read(deps).await.unwrap();
+    let mut used = async |worktree: &str| {
+        used_by_now(deps, &projects, &mut turns, NOW, worktree)
+            .await
+            .unwrap()
+    };
+    assert!(!used("/w/shop.chat-2").await);
+    yard.project("late", &["/w/shop.chat-2/web"]).await;
+    assert!(used("/w/shop.chat-2").await);
+    assert!(!used("/w/shop.chat-3").await);
 }
 
 #[test]

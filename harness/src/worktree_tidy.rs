@@ -37,6 +37,9 @@ const HOUR_MS: i64 = 60 * 60 * 1000;
 /// A chat archived in the last day still counts as open: the person may take
 /// it back.
 const ARCHIVED_GRACE_MS: i64 = 24 * HOUR_MS;
+/// How long a message can be there before its turn is stored, with much room.
+/// Until then nobody can tell which folder it runs in.
+const UNSTORED_MS: i64 = 2 * 60 * 1000;
 /// The least time between two clean-ups. Under a day, so that a daily run
 /// which comes a little early is not left out.
 const EVERY_MS: i64 = 22 * HOUR_MS;
@@ -276,8 +279,7 @@ async fn tidy(deps: &Deps, days: u16, now: i64, report: &mut Report) -> Result<(
     if !claim(deps, &cfg.projects_file_path, now, timeout_ms).await? {
         return Ok(());
     }
-    let projects = deps.projects.list(&cfg.projects_file_path).await?.projects;
-    let folders: BTreeSet<String> = projects.into_iter().flat_map(|p| p.folders).collect();
+    let folders = project_folders(deps, &cfg.projects_file_path).await?;
     // The person can turn it off, or ask for other days, while it runs.
     let still_wanted = async || deps.cfg().await.worktrees.tidy_after_days == Some(days);
     let mut turns = LocalTurns::read(deps).await?;
@@ -285,7 +287,7 @@ async fn tidy(deps: &Deps, days: u16, now: i64, report: &mut Report) -> Result<(
         if !still_wanted().await {
             return Ok(());
         }
-        let chats = in_use(deps, &mut turns, now, None).await?;
+        let chats = in_use(deps, &mut turns, now, None).await?.folders;
         // A project's folder can be a worktree itself.
         let used: BTreeSet<&String> = chats.union(&folders).collect();
         let request = json!({ "path": main, "in_use": used, "unused_days": days, "dry_run": true });
@@ -312,9 +314,7 @@ async fn tidy(deps: &Deps, days: u16, now: i64, report: &mut Report) -> Result<(
             report.keep(&kept.why);
         }
         for Unused { path } in &swept.removed {
-            // Taken out of the archive since, say.
-            let chats = in_use(deps, &mut turns, now, Some(path)).await?;
-            if chats.union(&folders).any(|used| is_inside(used, path)) {
+            if used_by_now(deps, &cfg.projects_file_path, &mut turns, now, path).await? {
                 report.keep("it is in use");
                 continue;
             }
@@ -342,6 +342,30 @@ async fn tidy(deps: &Deps, days: u16, now: i64, report: &mut Report) -> Result<(
         }
     }
     Ok(())
+}
+
+/// The folders of all projects.
+async fn project_folders(
+    deps: &Deps,
+    projects_file: &str,
+) -> Result<BTreeSet<String>, HarnessError> {
+    let projects = deps.projects.list(projects_file).await?.projects;
+    Ok(projects.into_iter().flat_map(|p| p.folders).collect())
+}
+
+/// The last look before `worktree` goes. Somebody can have taken a chat out of
+/// the archive since, sent a message, or added the worktree to a project.
+async fn used_by_now(
+    deps: &Deps,
+    projects_file: &str,
+    turns: &mut LocalTurns,
+    now: i64,
+    worktree: &str,
+) -> Result<bool, HarnessError> {
+    let folders = project_folders(deps, projects_file).await?;
+    let chats = in_use(deps, turns, now, Some(worktree)).await?;
+    let mut used = chats.folders.union(&folders);
+    Ok(chats.unknown || used.any(|used| is_inside(used, worktree)))
 }
 
 /// Why the IDE worker does not remove a worktree: something would be lost.
@@ -420,9 +444,16 @@ async fn repositories(
     Ok(found)
 }
 
-/// Every folder a chat works in: of each session that is not archived, its
-/// sub-agents and side chats included, and of each running turn. An error when
-/// one of the lists can't be read whole.
+struct InUse {
+    /// Every folder a chat works in: of each session that is not archived, its
+    /// sub-agents and side chats included, and of each running turn.
+    folders: BTreeSet<String>,
+    /// A session got something just now and runs no turn: that can be a message
+    /// whose turn is about to be stored, in a folder of its own.
+    unknown: bool,
+}
+
+/// Where the chats work. An error when one of the lists can't be read whole.
 /// `turns` can be from a while ago, and is brought up to date here; the turns of
 /// other harnesses are one call, so they come last. `worktree` is the one that is
 /// about to go.
@@ -431,11 +462,19 @@ async fn in_use(
     turns: &mut LocalTurns,
     now: i64,
     worktree: Option<&str>,
-) -> Result<BTreeSet<String>, HarnessError> {
+) -> Result<InUse, HarnessError> {
     let timeout_ms = deps.cfg().await.session_timeout_ms;
     let sessions = deps.session().await.list_summaries(None).await?;
     turns.refresh(deps, &sessions, worktree).await?;
     let mut others = foreign_turns(deps, timeout_ms).await?;
+    let runs = |id: &str| {
+        let here = turns.turns.get(id).is_some_and(|turn| turn.running);
+        here || others.iter().any(|t| t.running && t.session_id == id)
+    };
+    let lately = AgentMessage::now_ms() - UNSTORED_MS;
+    let unknown = sessions
+        .iter()
+        .any(|session| session.updated_at > lately && !runs(&session.session_id));
     // A message is there before its turn is stored: whoever got one may work.
     let woken = sessions.iter().filter(|session| turns.changed(session));
     others.extend(woken.map(|session| LastTurn {
@@ -444,7 +483,10 @@ async fn in_use(
         folder: None,
     }));
     let turns: Vec<&LastTurn> = turns.turns.values().chain(&others).collect();
-    Ok(folders_in_use(&sessions, &turns, now))
+    Ok(InUse {
+        folders: folders_in_use(&sessions, &turns, now),
+        unknown,
+    })
 }
 
 fn folders_in_use(sessions: &[SessionSummary], turns: &[&LastTurn], now: i64) -> BTreeSet<String> {
