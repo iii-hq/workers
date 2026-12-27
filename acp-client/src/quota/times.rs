@@ -107,7 +107,7 @@ pub(super) fn codex_ms(sentence: &str, now: SystemTime) -> Option<u64> {
 #[cfg(unix)]
 fn today(now: SystemTime) -> Option<(i32, i32, i32)> {
     let seconds = now.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs();
-    let seconds = libc::time_t::try_from(seconds).ok()?;
+    let seconds = seconds.try_into().ok()?;
     // SAFETY: `tm` is plain data, for which zeros are valid, and both pointers live.
     let day = unsafe {
         let mut day: libc::tm = std::mem::zeroed();

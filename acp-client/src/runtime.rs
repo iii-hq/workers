@@ -105,6 +105,18 @@ pub struct SessionRow {
     /// Absent: the agent's own (`~/.codex`), as every row before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<String>,
+    /// For a retry of the last turn. Absent in a row from before retries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message: Option<LastMessage>,
+}
+
+/// The last message a turn started with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LastMessage {
+    pub entry_id: String,
+    /// The agent wrote something after it, or took in another one behind it:
+    /// it has the message.
+    pub taken: bool,
 }
 
 impl SessionRow {
@@ -123,6 +135,7 @@ impl SessionRow {
             adopted: false,
             note_in_system: false,
             home: None,
+            last_message: None,
             ..self
         }
     }
@@ -175,10 +188,14 @@ pub struct TurnRequest {
     pub turn_id: String,
     /// The harness the session runs in, `acp-<key>`.
     pub harness: String,
-    /// The user message, as the transcript holds it.
+    /// The user message, as the transcript holds it; none with `retry`.
+    #[serde(default)]
     pub message: Value,
     #[serde(default)]
     pub user_entry_id: String,
+    /// Runs the conversation's failed last turn again.
+    #[serde(default)]
+    pub retry: bool,
     pub model: Option<String>,
     pub provider: Option<String>,
     pub thinking_level: Option<String>,
@@ -543,7 +560,11 @@ impl Manager {
                 entry.harness_id()
             ));
         }
+        if req.message.is_null() && !req.retry {
+            return Err("This turn has no message.".to_string());
+        }
         let (session_id, turn_id) = (req.session_id.clone(), req.turn_id.clone());
+        let message = (!req.retry).then(|| req.user_entry_id.clone());
         let (conv, replaced) = self.runs.conversation(&session_id, key)?;
         let (events, events_rx) = mpsc::unbounded_channel();
         // The task waits for its row, so the slot is claimed before the
@@ -611,6 +632,14 @@ impl Manager {
                 assistant_entry_id: None,
                 question_id: None,
                 report: None,
+                last_message: match message {
+                    Some(entry_id) => Some(LastMessage {
+                        entry_id,
+                        taken: false,
+                    })
+                    .filter(|last| !last.entry_id.is_empty()),
+                    None => row.last_message,
+                },
                 ..row
             };
             save_row(host, &row).await.map(|()| row)
