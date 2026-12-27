@@ -158,7 +158,18 @@ const LATE: TimeDelta = TimeDelta::minutes(5);
 /// is: iii's own agent is not told which day "today" is. For when it was
 /// planned, when that was another minute: "remind me at 16:00" two days later
 /// is another message. A command stays as it is: words after it are its own.
-fn prompt(agent: &AgentWork, definition: &Definition, scheduled_at: i64, now: i64) -> String {
+///
+/// A quiet one is told how to say that there was nothing.
+pub fn prompt(agent: &AgentWork, definition: &Definition, scheduled_at: i64, now: i64) -> String {
+    let prompt = at_its_time(agent, definition, scheduled_at, now);
+    if agent.quiet {
+        quiet::asked(&prompt)
+    } else {
+        prompt
+    }
+}
+
+fn at_its_time(agent: &AgentWork, definition: &Definition, scheduled_at: i64, now: i64) -> String {
     let planned = DateTime::from_timestamp_millis(scheduled_at);
     let (Some(planned), Some(now)) = (planned, DateTime::from_timestamp_millis(now)) else {
         return agent.prompt.clone();
@@ -281,10 +292,7 @@ impl Firing<'_> {
             return Outcome::Failed("the schedule has no chat".to_string());
         };
         let asked_at = Utc::now().timestamp_millis();
-        let mut prompt = prompt(agent, self.definition, self.scheduled_at, asked_at);
-        if agent.quiet {
-            prompt = quiet::asked(&prompt);
-        }
+        let prompt = prompt(agent, self.definition, self.scheduled_at, asked_at);
         // Without an `idempotency_key`: the harness takes a send with one for a
         // person's own message, which answers what the chat is asking. A run
         // is sent once.
@@ -1113,7 +1121,10 @@ mod tests {
         // One that did not ask for it hears of every answer.
         let harness = answering(json!({}), &done, nothing());
         assert_eq!(run(&harness, &schedule(None, None)).await, Outcome::Ok);
-        assert_eq!(harness.sent()["message"], "Look at the failed runs");
+        assert_eq!(
+            harness.sent_but_for_the_time()["message"],
+            "Look at the failed runs"
+        );
         // What goes wrong is never quiet.
         let failed = json!({ "status": "failed", "turn_id": "t-1", "result_error": "no credit" });
         let harness = answering(json!({}), &failed, nothing());
