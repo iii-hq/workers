@@ -161,6 +161,76 @@ impl Worker {
     }
 }
 
+/// Replies that broke off in the middle. When Claude Code asks for one again
+/// by itself, the next try has an id of its own and says it all from the start.
+/// Claude Code keeps only that one (seen on 2.1.358: a line `api_error` between
+/// them, and nothing of the first), so the Chat does, too.
+#[derive(Debug, Default)]
+pub struct Cut {
+    /// Those of the last request, with whether the Chat shows them.
+    broken: Vec<(String, Arc<AtomicBool>)>,
+    /// Claude Code said that it asks again.
+    again: bool,
+    /// Those that go as soon as the next try says something.
+    replaced: Vec<(String, Arc<AtomicBool>)>,
+}
+
+impl Cut {
+    fn off(&mut self, message: String, shown: Arc<AtomicBool>) {
+        self.broken.push((message, shown));
+    }
+
+    /// Claude Code writes that a request failed and that it tries again.
+    pub fn asked_again(&mut self) {
+        self.again = true;
+    }
+
+    /// The next reply begins, and what Claude Code wrote before it was read.
+    /// One it did not ask for again stays: cut off by a Stop or a message.
+    pub fn next_reply(&mut self) {
+        let broken = std::mem::take(&mut self.broken);
+        if std::mem::take(&mut self.again) {
+            self.replaced.extend(broken);
+        }
+    }
+}
+
+/// Whether the person reads something in it: a thought alone replaces nothing.
+fn says_something(content: &[Value]) -> bool {
+    let said = |block: &Value| match block["type"].as_str() {
+        Some("text") => block["text"].as_str().is_some_and(|t| !t.trim().is_empty()),
+        Some("function_call") => true,
+        _ => false,
+    };
+    content.iter().any(said)
+}
+
+impl Worker {
+    /// Takes the tries out of the Chat that `content`, of the reply to the same
+    /// request, replaces. Emptied, an entry shows nothing.
+    pub(crate) async fn replace_cut(&self, id: &str, content: &[Value]) {
+        if !says_something(content) {
+            return;
+        }
+        let replaced = self.with(id, |s| std::mem::take(&mut s.cut.replaced));
+        for (message, shown) in replaced.unwrap_or_default() {
+            if !shown.load(Ordering::SeqCst) {
+                continue;
+            }
+            tracing::info!(session = %id, "Claude Code asked again for a reply that broke off: the first try goes");
+            let mut payload = json!({
+                "session_id": id, "entry_id": format!("cc_{message}"), "content": [],
+                "stop_reason": "end", "timestamp": now_ms(),
+            });
+            let origin = self.origin_of(id);
+            if !origin.is_null() {
+                payload["origin"] = origin;
+            }
+            self.write("session::update-message", payload).await;
+        }
+    }
+}
+
 enum Block {
     Text(String),
     Thinking(String),
@@ -307,6 +377,7 @@ fn on_event(w: &Arc<Worker>, id: &str, st: &mut Stream, e: &Value) -> bool {
             if let Some(chain) = w.with(id, |s| s.chain.clone()) {
                 chain.push(Box::pin(async move {
                     me.catch_up(&sid).await;
+                    me.with(&sid, |s| s.cut.next_reply());
                     // Claude Code answers with no prompt from the Chat or the terminal: a turn of its own.
                     // A message from another session opens it itself.
                     me.wait_for_peer(&sid).await;
@@ -415,6 +486,9 @@ fn flush(w: &Arc<Worker>, id: &str, st: &Stream, ctx: &crate::cli::labels::Label
     };
     let model = st.model.clone().unwrap_or_else(|| "claude".into());
     let appended = st.appended.clone();
+    if last && st.aborted && st.stop.is_none() {
+        w.with(id, |s| s.cut.off(msg_id.clone(), appended.clone()));
+    }
     let (me, sid) = (w.clone(), id.to_string());
     let Some(chain) = w.with(id, |s| s.chain.clone()) else {
         return;
@@ -423,6 +497,7 @@ fn flush(w: &Arc<Worker>, id: &str, st: &Stream, ctx: &crate::cli::labels::Label
         if content.is_empty() && !appended.load(Ordering::SeqCst) {
             return;
         }
+        me.replace_cut(&sid, &content).await;
         let entry_id = format!("cc_{msg_id}");
         let origin = me.origin_of(&sid);
         if !appended.swap(true, Ordering::SeqCst) {
@@ -451,4 +526,106 @@ fn flush(w: &Arc<Worker>, id: &str, st: &Stream, ctx: &crate::cli::labels::Label
             me.write("session::update-message", payload).await;
         }
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::sess::Sess;
+    use crate::cli::worker::tests_support;
+
+    fn worker(dir: &std::path::Path) -> Arc<Worker> {
+        let w = tests_support::worker(dir);
+        tests_support::record_calls(&w);
+        w.world()
+            .sessions
+            .insert("s1".into(), Sess::new("s1", "/tmp"));
+        w
+    }
+
+    /// One reply as the API streams it, `whole` or broken off after `text`.
+    async fn reply(w: &Arc<Worker>, message: &str, text: &str, whole: bool) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let block = |mut event: Value| {
+            event["index"] = json!(0);
+            SinkMsg::Event(event)
+        };
+        let _ = tx.send(SinkMsg::Event(
+            json!({ "type": "message_start", "message": { "id": message, "model": "m" } }),
+        ));
+        let _ = tx.send(block(
+            json!({ "type": "content_block_start", "content_block": { "type": "text", "text": "" } }),
+        ));
+        let _ = tx.send(block(
+            json!({ "type": "content_block_delta", "delta": { "type": "text_delta", "text": text } }),
+        ));
+        let _ = tx.send(match whole {
+            true => SinkMsg::Event(json!({ "type": "message_stop" })),
+            false => SinkMsg::End(true),
+        });
+        run_sink(w.clone(), "s1".into(), rx).await;
+        // What was queued is written.
+        let chain = w.with("s1", |s| s.chain.clone()).unwrap();
+        chain.push(Box::pin(async {})).await.unwrap();
+    }
+
+    /// What the Chat shows of `message` in the end.
+    fn shown(w: &Arc<Worker>, message: &str) -> Value {
+        let entry = format!("cc_{message}");
+        let last = tests_support::calls(w)
+            .into_iter()
+            .rfind(|(_, payload)| payload["entry_id"] == entry);
+        let (function, mut payload) = last.expect("it was written");
+        match function.as_str() {
+            "session::append" => payload["message"]["content"].take(),
+            _ => payload["content"].take(),
+        }
+    }
+
+    async fn retries(w: &Arc<Worker>) {
+        let line = json!({ "type": "system", "subtype": "api_error", "level": "error" });
+        w.on_system("s1", &line).await;
+    }
+
+    // Prevents: the beginning of an answer twice in the Chat, once ending in the
+    // middle of a sentence.
+    #[tokio::test]
+    async fn the_next_try_replaces_a_reply_that_broke_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        reply(&w, "m1", "Rye needs", false).await;
+        retries(&w).await;
+        // A try that says nothing yet leaves the Chat as it is.
+        reply(&w, "m2", " ", false).await;
+        assert_eq!(shown(&w, "m1")[0]["text"], "Rye needs");
+        retries(&w).await;
+        reply(&w, "m3", "Rye needs a day.", true).await;
+        for gone in ["m1", "m2"] {
+            assert_eq!(shown(&w, gone), json!([]), "{gone}");
+        }
+        assert_eq!(shown(&w, "m3")[0]["text"], "Rye needs a day.");
+    }
+
+    // Prevents: half an answer lost after a Stop, or once Claude Code gave up.
+    #[tokio::test]
+    async fn a_reply_nobody_asks_for_again_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        reply(&w, "m1", "Rye needs", false).await;
+        reply(&w, "m2", "Spelt, then.", true).await;
+        // A later request that fails says nothing of the first.
+        retries(&w).await;
+        reply(&w, "m3", "Done.", true).await;
+        assert_eq!(shown(&w, "m1")[0]["text"], "Rye needs");
+        assert_eq!(shown(&w, "m2")[0]["text"], "Spelt, then.");
+
+        w.with("s1", |s| {
+            s.turn = Some(crate::cli::sess::Turn::new("t1", 1))
+        });
+        reply(&w, "m4", "Barley", false).await;
+        retries(&w).await;
+        w.end_turn("s1", "failed", json!({}), false).await;
+        reply(&w, "m5", "Hello.", true).await;
+        assert_eq!(shown(&w, "m4")[0]["text"], "Barley");
+    }
 }

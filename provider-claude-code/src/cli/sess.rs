@@ -420,6 +420,8 @@ pub struct Sess {
     pub calls: BoundedMap<String, String>,
     /// Model messages the stream proxy wrote; the transcript fills in only what it missed.
     pub streamed: BoundedSet<String>,
+    /// Replies that broke off, and whether Claude Code asks for them again.
+    pub cut: crate::cli::stream::Cut,
     pub chain: Chain,
     /// Question cards waiting for the person, oldest first.
     pub asks: Vec<(String, Pending)>,
@@ -627,6 +629,7 @@ impl Sess {
             messages: BoundedMap::new(200),
             calls: BoundedMap::new(2_000),
             streamed: BoundedSet::new(500),
+            cut: Default::default(),
             chain: Chain::new(),
             asks: Vec::new(),
             waking: false,

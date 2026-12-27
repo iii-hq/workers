@@ -140,6 +140,12 @@
 
 ### Fixed
 
+- **A reply that broke off and was asked for again stands in the Chat once.**
+  When the connection to the API breaks in the middle of a reply, Claude Code
+  asks again by itself and keeps only the new one. The Chat kept both: the
+  beginning twice, the first ending in the middle of a sentence. The first now
+  goes as soon as the next one says something. Half a reply after a Stop, a
+  message sent into it, or Claude Code's last try stays.
 - **A message to a continued conversation is no longer left unsent.** When
   Claude Code had to be continued (after a restart of the computer, say), the
   message could be typed before Claude Code read its input: it stood in the
