@@ -173,7 +173,12 @@ struct Group {
 impl Group {
     /// Whether anybody still runs in it.
     async fn still_runs(&mut self) -> bool {
-        let now = Look::at(self.number).await;
+        let mut now = Look::at(self.number).await;
+        if now.members.is_empty() {
+            // The processes are read one by one: one that started another and ended
+            // meanwhile can hide both.
+            now = Look::at(self.number).await;
+        }
         let goes_on = now.goes_on_from(&self.last);
         if goes_on {
             self.last = now;

@@ -284,11 +284,14 @@ impl Servers {
             if told.as_ref().is_some_and(|told| same(told, &answer)) {
                 continue;
             }
-            if self.send(&answer, json!({ "all": all })).await {
-                *told = Some(answer);
+            let sent = self.send(&answer, json!({ "all": all })).await;
+            if sent {
                 // It reached the new ones as well.
                 now.waiting.retain(|(_, wants_all)| *wants_all != all);
             }
+            // After one that failed, not even the answer from before is sure to be
+            // what everybody has: a new observer may have got this one by itself.
+            *told = sent.then_some(answer);
         }
         for (observer_id, all) in std::mem::take(&mut now.waiting) {
             let answer = now.shown.answer(all);

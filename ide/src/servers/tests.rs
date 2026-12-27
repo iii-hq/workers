@@ -766,6 +766,48 @@ async fn an_answer_that_couldnt_be_sent_is_sent_later() {
     assert_eq!(in_the_end, Some((false, true)));
 }
 
+/// Somebody who came in between may have got the change by itself.
+#[tokio::test]
+async fn after_a_failed_answer_the_one_before_it_is_sent_again() {
+    let bench = Bench::new().await;
+    let servers = &bench.servers;
+    let (stays_job, stays) = bench.job("a", "127.0.0.1:0", &[]).await;
+    let stays = running(&stays);
+    let for_all = || {
+        let sent = servers.sent();
+        let mut calls = sent.iter().filter(|(to, _)| *to == json!({ "all": false }));
+        let count = calls.clone().count();
+        (count, calls.next_back().map(|(_, it)| it.servers.len()))
+    };
+    servers.observe_for_test(true);
+    servers.look().await;
+    let before = for_all();
+
+    servers.cant_send_for_test(true);
+    let (goes_job, goes) = bench.job("a", "127.0.0.1:0", &[]).await;
+    let goes = running(&goes);
+    servers.look().await;
+    end_now(goes.pid);
+    until("the other one has ended", || !runs(goes.pid)).await;
+    // Missing twice: now it is as it was.
+    servers.look().await;
+    servers.look().await;
+    servers.cant_send_for_test(false);
+    servers.look().await;
+    let after = for_all();
+    servers.look().await;
+    let once = for_all();
+
+    end_now(stays.pid);
+    for job in [stays_job, goes_job] {
+        finished(&job).await;
+        jobs::JOBS.map.lock().await.remove(&job);
+    }
+    assert_eq!(before, (1, Some(1)));
+    assert_eq!(after, (2, Some(1)));
+    assert_eq!(once, after);
+}
+
 /// Which chat an agent calls from is the harness's word, in the metadata of
 /// the call. Every refusal leaves the server running.
 #[tokio::test]
