@@ -519,4 +519,7 @@ fn how_a_link_ended_is_told_without_the_services_words() {
     assert!(!problem.to_string().contains("sk-1"));
     let end = link_end(Err("boom".into()), service());
     assert_eq!(end.problem.unwrap().code, "talk_lost");
+    // What the engine sent was wrong: their connection was fine.
+    let end = link_end(Err("provider/invalid_input: a text".into()), service());
+    assert_eq!(end.problem.unwrap().code, "talk_broke");
 }

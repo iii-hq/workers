@@ -76,6 +76,7 @@ export const HARNESSES: readonly HarnessEntry[] = [
   harness('acp-kimi', 'Kimi Code'),
   harness('acp-kiro', 'Kiro CLI'),
   harness('acp-minimax', 'MiniMax Code'),
+  harness('acp-muse', 'Muse Code'),
   harness('acp-pi', 'pi'),
   harness('acp-qoder', 'Qoder CLI'),
   harness('acp-qwen', 'Qwen Code'),
