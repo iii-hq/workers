@@ -344,9 +344,9 @@ describe('a chat moved to a project', () => {
 
   it('goes back to the last project it really was in', async () => {
     await move('a')
-    await sent[0].answer()
     await move('b')
     await move('c')
+    await sent[0].answer()
     await sent[1].answer(new Error('no'))
     await sent[2].answer(new Error('no'))
     expect(project()).toBe('a')

@@ -202,11 +202,13 @@ describe('a chat dragged to another project', () => {
 
   it('still changes its place among the chats of its own project', async () => {
     render()
-    await drag(row('a2'), row('a1'))
+    // Nothing has a height here, so it lands behind the one it is let go on.
+    await drag(row('a1'), row('a2'))
     expect(engine.calls).toEqual([])
-    expect(
-      JSON.stringify(Object.values({ ...localStorage })).includes('a2'),
-    ).toBe(true)
+    const { rowOrder } = JSON.parse(
+      localStorage.getItem(CHAT_LIST_ARRANGEMENT_KEY) ?? '{}',
+    )
+    expect(rowOrder['chat-project:acme']).toEqual(['a2', 'a1'])
   })
 
   it('leaves its group too, and one undo takes both back', async () => {
