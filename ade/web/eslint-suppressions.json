@@ -119,11 +119,6 @@
       "count": 3
     }
   },
-  "src/components/chat/EmptyState.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
   "src/components/chat/FolderBrowser.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 7

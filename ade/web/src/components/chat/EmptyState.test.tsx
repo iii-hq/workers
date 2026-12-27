@@ -1,26 +1,118 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
-import { EmptyState } from './EmptyState'
+import { describe, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { EmptyState, type EmptyStateProps } from './EmptyState'
+
+vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
 describe('EmptyState', () => {
-  it('introduces the task without another project or profile selector', () => {
-    const html = renderToStaticMarkup(
-      <EmptyState variant="ready" workingDir="/workspace/console" />,
+  const shown = (props: Partial<EmptyStateProps>) =>
+    renderToStaticMarkup(
+      <TooltipProvider>
+        <EmptyState variant="ready" {...props} />
+      </TooltipProvider>,
     )
-    expect(html).toContain('What would you like to build?')
-    expect(html).toContain(
-      'Explore your project, fix an issue, or start something new.',
+
+  it('asks about the project, whose name opens the picker', () => {
+    const html = shown({
+      workingDir: '/workspace/shop',
+      onWorkingDirChange: () => {},
+    })
+    expect(html).toContain('What should we build in')
+    expect(html).toContain('What should we build?')
+    expect(html).toMatch(/<button[^>]*aria-label="shop"/)
+  })
+
+  it('names the project without a picker while folders cannot be listed', () => {
+    const html = shown({ workingDir: '/workspace/shop' })
+    expect(html).toContain('>shop<')
+    expect(html).not.toContain('<button')
+  })
+
+  it('asks something else without a project, and still offers one', () => {
+    const html = shown({
+      workingDir: null,
+      onWorkingDirChange: () => {},
+      workingDirNoProject: { selected: true, onSelect: () => {} },
+    })
+    expect(html).toContain('What should we work on?')
+    expect(html).toContain('No project')
+    expect(html).not.toContain('What should we build')
+  })
+
+  it('says nothing about a missing project while its folder is looked up', () => {
+    const html = shown({ workingDir: null, workingDirPending: true })
+    expect(html).toContain('What should we build?')
+    expect(html).not.toContain('What should we work on?')
+    expect(html).not.toContain('or start without')
+  })
+
+  it('asks nothing in a chat that only happens to be empty', () => {
+    const html = shown({ workingDir: '/workspace/shop', welcome: false })
+    expect(html).toContain('No messages yet.')
+    expect(html).not.toContain('What should we')
+  })
+
+  it('starts without a project in one click, and the focus goes to the picker', () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const onSelect = vi.fn()
+    act(() =>
+      root.render(
+        <TooltipProvider>
+          <EmptyState
+            variant="ready"
+            workingDir="/workspace/shop"
+            onWorkingDirChange={() => {}}
+            workingDirNoProject={{ selected: false, onSelect }}
+          />
+        </TooltipProvider>,
+      ),
     )
-    expect(html).not.toContain('session setup')
-    expect(html).not.toContain('working directory')
-    expect(html).not.toContain('Configure an agent manually')
+    const [picker, without] = host.querySelectorAll('button')
+    expect(without.textContent).toBe('or start without a project')
+    act(() => without.click())
+    expect(onSelect).toHaveBeenCalledOnce()
+    expect(document.activeElement).toBe(picker)
+    act(() => root.unmount())
+    host.remove()
+  })
+
+  it('keeps the picker, and the focus on it, when the project changes', () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const draw = (workingDir: string | null) =>
+      act(() =>
+        root.render(
+          <TooltipProvider>
+            <EmptyState
+              variant="ready"
+              workingDir={workingDir}
+              onWorkingDirChange={() => {}}
+            />
+          </TooltipProvider>,
+        ),
+      )
+    draw(null)
+    const button = host.querySelector('button')
+    button?.focus()
+    draw('/workspace/shop')
+    expect(host.querySelector('button')).toBe(button)
+    expect(document.activeElement).toBe(button)
+    act(() => root.unmount())
+    host.remove()
   })
 
   it('keeps provider setup available when there is no model', () => {
     const html = renderToStaticMarkup(<EmptyState variant="no-provider" />)
     expect(html).toContain('Connect a model')
     expect(html).toContain('Set up a model')
-    expect(html).not.toContain('What would you like to build?')
+    expect(html).not.toContain('What should we')
   })
 
   it('offers a start and an update for a harness that is declared but stopped', () => {

@@ -1799,9 +1799,8 @@ export function Composer({
           </div>
         </div>
       </div>
-      {/* The prompts stay mounted while a draft exists — faded and inert —
- because the welcome stack is centred: unmounting them on the first
- keystroke would shrink the stack and drop the composer mid-type. */}
+      {/* The prompts stay mounted while a draft exists, faded and inert:
+          clearing the draft brings them back where they were. */}
       {showSuggestions && !inputDisabled && !isStreaming ? (
         <StarterPrompts
           dormant={hasText || attachments.length > 0}
