@@ -1,0 +1,180 @@
+import { describe, expect, it } from 'vitest'
+import type { WorkerSource } from '../api/queries'
+import type { ItemRow } from '../types'
+import { rowStatus } from './row-status'
+import { groupRows, narrowRows, sortRows } from './rows'
+
+const row = (key: string, more: Partial<ItemRow> = {}): ItemRow => ({
+  worker: 'harbor',
+  id: `pull_request:git.example.com/quay/tide#${key}`,
+  kind: 'pull_request',
+  provider: 'made-up',
+  host: 'git.example.com',
+  scope: 'quay/tide',
+  key,
+  label: `#${key}`,
+  url: `https://git.example.com/quay/tide/pull/${key}`,
+  title: `Change ${key}`,
+  state: { category: 'open' },
+  created_at: '2026-12-01T10:00:00Z',
+  updated_at: `2026-12-0${key[0]}T10:00:00Z`,
+  account: 'mira',
+  ...more,
+})
+const person = (id: string) => ({ id, name: id })
+const passed = { total: 2, passed: 2, failed: 0, running: 0 }
+const failed = { total: 2, passed: 1, failed: 1, running: 0 }
+const running = { total: 2, passed: 1, failed: 0, running: 1 }
+const keys = (rows: ItemRow[]) => rows.map(({ key }) => key)
+
+describe('groups', () => {
+  const rows = [
+    row('1', { author: person('bo') }),
+    row('2', {
+      author: person('Mira'),
+      review: { state: 'waiting', wants_me: true },
+    }),
+    row('3', {
+      author: person('bo'),
+      review: { state: 'waiting', wants_me: true },
+    }),
+    row('4', { author: person('bo'), assignees: [person('mira')] }),
+  ]
+
+  it('has each row once, and what I wrote first', () => {
+    expect(
+      groupRows('pull_request', rows, [
+        {
+          worker: 'harbor',
+          host: 'git.example.com',
+          me: 'mira',
+        } as WorkerSource,
+      ]).map(({ label, rows }) => [label, ...keys(rows)]),
+    ).toEqual([
+      ['Written by me', '2'],
+      ['Waiting for my review', '3'],
+      ['Assigned to me', '4'],
+      ['Others', '1'],
+    ])
+  })
+
+  it('knows me by the source, not by the name of the sign-in, and not when there are two', () => {
+    const source = (me: string) =>
+      ({
+        worker: 'harbor',
+        host: 'git.example.com',
+        account: `${me} at work`,
+        me,
+      }) as WorkerSource
+    const mine = [row('1', { account: null, author: person('mira') })]
+    const first = (sources: WorkerSource[]) =>
+      groupRows('pull_request', mine, sources)[0].key
+    expect(first([source('mira')])).toBe('authored')
+    expect(first([source('mira'), source('bo')])).toBe('others')
+  })
+})
+
+describe('the one word of a row', () => {
+  it('says the most pressing thing', () => {
+    // Everything at once; each step takes the most pressing one away.
+    const all: Partial<ItemRow> = {
+      state: { category: 'draft' },
+      checks: failed,
+      merge: { state: 'conflict' },
+      review: { state: 'changes_requested', wants_me: true },
+    }
+    const steps: Partial<ItemRow>[] = [
+      {},
+      { checks: running },
+      { merge: { state: 'unknown' } },
+      { review: { state: 'waiting', wants_me: true } },
+      { state: { category: 'open' } },
+      { review: { state: 'waiting' } },
+      { checks: passed },
+      { review: { state: 'approved' } },
+      { review: { state: 'none' } },
+      { checks: null },
+      { state: { category: 'merged' }, checks: failed },
+    ]
+    let now = all
+    const said = steps.map((step) => {
+      now = { ...now, ...step }
+      return rowStatus(row('1', now))?.label ?? null
+    })
+    expect(said).toEqual([
+      'Checks failing',
+      'Has conflicts',
+      'Changes requested',
+      'Draft',
+      'Your review',
+      'Checks running',
+      'Review required',
+      'Ready to merge',
+      'Checks passing',
+      null,
+      null,
+    ])
+  })
+
+  it('calls nothing ready that the service holds back', () => {
+    expect(
+      rowStatus(
+        row('1', {
+          checks: passed,
+          review: { state: 'approved' },
+          merge: { state: 'blocked' },
+        }),
+      )?.label,
+    ).toBe('Approved')
+  })
+})
+
+describe('order', () => {
+  const size = (additions: number) => ({ additions, deletions: 0, files: 1 })
+
+  it('puts what can be merged first, then the small ones', () => {
+    const rows = [
+      row('1', { merge: { state: 'conflict' } }),
+      row('2', { checks: passed, size: size(90) }),
+      row('3', { checks: passed, review: { state: 'approved' } }),
+      row('4', { checks: passed, size: size(5) }),
+      row('5'),
+    ]
+    expect(keys(sortRows(rows, 'ready', false))).toEqual([
+      '3',
+      '4',
+      '2',
+      '5',
+      '1',
+    ])
+  })
+
+  it('puts a row of unknown size last, whichever way it goes', () => {
+    const rows = [
+      row('1'),
+      row('2', { size: size(5) }),
+      row('3', { size: size(9) }),
+    ]
+    expect(keys(sortRows(rows, 'largest', false))).toEqual(['3', '2', '1'])
+    expect(keys(sortRows(rows, 'smallest', false))).toEqual(['2', '3', '1'])
+  })
+
+  it('puts the best match first while somebody searches', () => {
+    const rows = [
+      row('1', { title: 'Lamps' }),
+      row('2', { title: 'High water in the harbour' }),
+      row('3', { title: 'Harbour lamps' }),
+    ]
+    expect(keys(sortRows(rows, 'ready', false, 'harbour lamps'))).toEqual([
+      '3',
+      '2',
+      '1',
+    ])
+  })
+})
+
+it('narrows the rows at hand while the services search', () => {
+  const rows = [row('1', { title: 'Low tide' }), row('2', { title: 'Lamps' })]
+  expect(keys(narrowRows(rows, 'low'))).toEqual(['1'])
+  expect(keys(narrowRows(rows, ''))).toEqual(['1', '2'])
+})

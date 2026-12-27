@@ -110,7 +110,8 @@ export interface PanelOpenRequest<T extends JsonValue = JsonValue> {
 
 /** A workspace screen placed from this browser, in the tab on screen. */
 export interface ScreenOpenRequest {
-  /** `traces`, `workers`, `chat`, `chat:<session-id>`, or `ext:<page-id>`. */
+  /** `traces`, `workers`, `pull-requests`, `issues`, `chat`,
+   * `chat:<session-id>`, or `ext:<page-id>`. */
   screen: string
   /** Screen the new column goes beside; a named one is looked for in every
    *  tab, the one on screen first. Defaults to chat. */

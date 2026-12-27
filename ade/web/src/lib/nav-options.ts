@@ -9,5 +9,7 @@ export function buildViewOptions(): { value: View; label: string }[] {
   return [
     { value: 'traces', label: 'traces' },
     { value: 'workers', label: 'workers' },
+    { value: 'pull-requests', label: 'pull requests' },
+    { value: 'issues', label: 'issues' },
   ]
 }
