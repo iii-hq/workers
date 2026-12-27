@@ -20,6 +20,7 @@ use crate::functions::harnesses::{BACKGROUND_SUFFIXES, III, TURN_SUFFIX};
 const JOB_FINISHED: &str = "shell::on-job-finished";
 const SESSION_JOBS: &str = "shell::list-session-jobs";
 const SERVERS: &str = "shell::servers::list";
+const STATUS_CHANGED: &str = "session::on-status-changed";
 
 /// Reading is for a screen that waits: a worker this slow is not asked longer.
 const READ_TIMEOUT_MS: u64 = 5_000;
@@ -96,12 +97,21 @@ pub(super) struct Running {
 
 impl Running {
     /// `ended`: sub-agents that nothing else names any more. What they left running
-    /// goes on in this chat's name.
-    pub async fn read(deps: &Deps, session_id: &str, ended: Vec<&str>) -> Self {
+    /// goes on in this chat's name. `own`: the sub-agents another harness's agent runs
+    /// itself.
+    pub async fn read(
+        deps: &Deps,
+        session_id: &str,
+        ended: Vec<&str>,
+        own: BTreeSet<String>,
+    ) -> Self {
         let sessions: Vec<&str> = std::iter::once(session_id)
             .chain(ended.iter().copied())
             .collect();
         let reading = deps.ears.reading(session_id);
+        if !own.is_empty() {
+            listen(deps, None, STATUS_CHANGED.into(), None);
+        }
         let (shells, background, servers) = tokio::join!(
             shell_jobs(deps, &sessions),
             background_of(deps, session_id),
@@ -119,7 +129,8 @@ impl Running {
         }
         running.background = running.keep(Part::Commands, background);
         let ids = running.jobs.iter().map(|(_, job)| job.job_id.clone());
-        reading.found(ids.collect(), !running.background.is_empty());
+        let ends_heard = ids.chain(own).collect();
+        reading.found(ends_heard, !running.background.is_empty());
         running.servers = running.keep(Part::Servers, servers);
         let servers_change =
             running.may_have_a_server_later() || running.outlived(session_id).next().is_some();

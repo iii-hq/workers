@@ -221,7 +221,14 @@ pub async fn list(deps: &Deps, req: ListRequest) -> Result<ListResponse, Harness
     };
     let ended = children.iter().map(|child| &*child.session_id);
     let ended = ended.filter(|id| !listed(id)).collect();
-    let mut running = Running::read(deps, session_id, ended).await;
+    // An agent's own: its worker runs them, and the harness hears only their status.
+    let is_own = |item: &&Entry| {
+        let mut own = children.iter().filter(|child| child.read_only);
+        own.any(|child| item.session_id.as_deref() == Some(&*child.session_id))
+    };
+    let own = items.iter().filter(is_own);
+    let own = own.filter_map(|item| item.session_id.clone()).collect();
+    let mut running = Running::read(deps, session_id, ended, own).await;
     for (part, error) in running.unread.drain(..) {
         read(part, error);
     }
