@@ -72,7 +72,7 @@ async fn ask<T: DeserializeOwned>(
             Error::Remote { code, .. } if code.eq_ignore_ascii_case("function_not_found") => coded(
                 UNAVAILABLE,
                 format!(
-                    "the worker identity-{provider} is not running here; add it (`iii call compose::add worker=identity-{provider}`) or start it"
+                    "no worker here answers {function_id}; add or start the one that vouches for {provider} accounts"
                 ),
             ),
             // Its message could quote what it was asked.

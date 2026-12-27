@@ -515,7 +515,7 @@ async fn an_invite_is_not_lost_and_a_removed_member_is_out() {
 
     // Nowhere to keep the token: the invite is still good afterwards.
     let refused = ana.ask("identity::join", json!({ "invite": invite })).await;
-    assert_eq!(code(refused), "IDENTITY_UNAVAILABLE");
+    assert_eq!(code(refused), "CANNOT_KEEP_TOKEN");
     ana.start_secrets().await;
     ana.get("identity::join", json!({ "invite": invite })).await;
     let used = bruno

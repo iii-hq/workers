@@ -132,6 +132,7 @@ and is kept nowhere else.
 | `SIGN_IN_REQUIRED` | The person has to sign in with the provider |
 | `IDENTITY_UNAVAILABLE` | Nobody can say now; the same call may work later |
 | `INVITE_REFUSED` | The invite was used, taken back or is older than a week |
+| `CANNOT_KEEP_TOKEN` | The `secrets` worker of this machine is missing or cannot open its vault; the message says what to do, and the invite is not used |
 | `NOT_ALLOWED` | Only an admin, or only a worker in `token_consumers`, may |
 
 ## Add a provider

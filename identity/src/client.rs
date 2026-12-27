@@ -20,6 +20,10 @@ use crate::team::{CODE_PREFIX, INVITE};
 /// This machine is not on that team, or not any more.
 pub const NOT_JOINED: &str = "NOT_JOINED";
 
+/// The secrets worker of this machine cannot keep a token: the person has to
+/// repair or add it.
+pub const CANNOT_KEEP: &str = "CANNOT_KEEP_TOKEN";
+
 const REGISTER_WAIT: Duration = Duration::from_secs(10);
 const CALL_TIMEOUT_MS: u64 = 15_000;
 const SECRET_TIMEOUT_MS: u64 = 10_000;
@@ -131,13 +135,35 @@ fn me() -> String {
         .unwrap_or_else(|| "identity".into())
 }
 
+/// Whether the secrets worker can take a token now. A vault that never held
+/// anything can: its first value makes the key.
 pub async fn can_keep_tokens(iii: &IIIClient) -> Result<(), Error> {
-    secrets(iii, "status", json!({})).await.map(drop).map_err(|_| {
+    let status = secrets(iii, "status", json!({})).await.map_err(|_| {
         coded(
-            UNAVAILABLE,
+            CANNOT_KEEP,
             "the secrets worker keeps this machine's token, and does not answer; add it (`iii call compose::add worker=secrets`) and join again",
         )
-    })
+    })?;
+    match cannot_open(&status["key"]) {
+        None => Ok(()),
+        Some(why) => Err(coded(CANNOT_KEEP, why)),
+    }
+}
+
+/// What the person has to do about the vault's key, from `secrets::status`.
+fn cannot_open(key: &Value) -> Option<String> {
+    let reason = key["reason"].as_str();
+    // A secrets worker that says nothing of its key says no when it is asked to store.
+    if key["ok"] != false || reason == Some("no_master_key") {
+        return None;
+    }
+    let reason = reason.unwrap_or("the key does not open the vault");
+    let fix = key["fix"].as_str().map_or(String::new(), |fix| {
+        format!("; run this where the engine runs: {fix}")
+    });
+    Some(format!(
+        "the secrets worker cannot keep this machine's token ({reason}); see `iii call secrets::status` and join again{fix}"
+    ))
 }
 
 /// Keep a token in the vault, readable by this worker alone. Answers the
@@ -160,11 +186,11 @@ pub async fn keep_token(iii: &IIIClient, server: &str, token: &str) -> Result<St
     match kept {
         Ok(answer) if answer["swapped"] == true => Ok(name),
         Ok(_) => Err(coded(
-            UNAVAILABLE,
+            CANNOT_KEEP,
             "the secrets worker did not keep this machine's token",
         )),
         Err(error) => Err(coded(
-            UNAVAILABLE,
+            CANNOT_KEEP,
             format!("cannot keep this machine's token: {}", why(&error)),
         )),
     }
@@ -356,6 +382,25 @@ mod tests {
         for other in ["", "wss://h", "idi_1f", "wss://h#1f", "https://h#idi_1f"] {
             assert!(parse_invite(other).is_err(), "{other:?}");
         }
+    }
+
+    #[test]
+    fn a_vault_that_cannot_take_a_token_says_what_to_do() {
+        for good in [
+            json!({ "ok": true }),
+            json!({ "ok": false, "reason": "no_master_key" }),
+            Value::Null,
+        ] {
+            assert_eq!(cannot_open(&good), None, "{good}");
+        }
+        let why =
+            cannot_open(&json!({ "ok": false, "reason": "inside_project", "fix": "mkdir k" }));
+        let why = why.unwrap();
+        assert!(
+            why.contains("inside_project") && why.ends_with("mkdir k"),
+            "{why}"
+        );
+        assert!(cannot_open(&json!({ "ok": false })).is_some());
     }
 
     #[test]
