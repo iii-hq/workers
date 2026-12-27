@@ -50,9 +50,10 @@ async fn say(stack: &Stack, text: &str) {
     let reply = json!({ "entry_id": format!("e_{turn}_0"), "message": { "role": "assistant",
         "content": [{ "type": "text", "text": format!("On {text}") }], "stop_reason": "end",
         "model": "m", "provider": "p", "timestamp": 1 } });
-    let mut data = stack.data.lock().unwrap();
-    data.messages.get_mut("s1").unwrap().push(reply);
-    drop(data);
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.messages.get_mut("s1").unwrap().push(reply);
+    }
     let end = json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" });
     let end = crate::functions::ext_turn::report(&stack.deps, report_req(end));
     assert!(end.await.unwrap().ok);
