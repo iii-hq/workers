@@ -686,6 +686,13 @@
             ],
             "description": "What goes there: a text when it is missing."
           },
+          "removes": {
+            "description": "What is named there is taken away. Not there for the others.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "required": {
             "type": "boolean"
           },
