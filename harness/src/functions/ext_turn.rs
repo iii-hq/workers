@@ -2295,6 +2295,9 @@ pub(crate) async fn stop_within(
     };
     // Again: the turn may only have started during the wait.
     note();
+    // It may be a try of a usage limit. The wait ends with it, as in iii's loop:
+    // what the person writes from now on is not held for that limit.
+    Box::pin(crate::limit_wait::stopped(deps, session_id, None)).await;
     // Before the turn hears of it. The person wants it to stop, whatever becomes of
     // the queue.
     if let Err(error) = crate::held_queue::hold_all(deps, session_id, asked_at).await {

@@ -217,6 +217,28 @@ async fn a_wait_that_ends_without_an_answer_leaves_the_queue_paused() {
     }
 }
 
+// Prevents: what the person writes after stopping a try held for the limit they no
+// longer wait for, with nothing that ever starts it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_after_stopping_a_try_goes_on_with_the_queue() {
+    let stack = hit_with_a_queue().await;
+    let turn = carries_on(&stack).await;
+    crate::functions::stop::handle(&stack.deps, stop_req(None))
+        .await
+        .unwrap();
+    assert_ne!(state(&stack).await, Some(WaitState::Waiting));
+    assert_eq!(rows(&stack).await, held(&BOTH, HeldFor::Stop));
+
+    // Its agent has not stopped yet.
+    says(&stack, "instead").await;
+    end(&stack, "s1", &turn, json!({ "status": "cancelled" })).await;
+
+    // As after any Stop: their next message takes what waited along, before it.
+    assert_eq!(started_with(&stack)[2], BOTH[0]);
+    let left = [(BOTH[1].to_string(), None), ("e_idem_instead".into(), None)];
+    assert_eq!(rows(&stack).await, left);
+}
+
 // Prevents: a chat that gave up and then sends what came meanwhile into the
 // limit it gave up on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -2142,13 +2142,14 @@ the person writes is tried at once, ahead of the queue. An answer that gets
 through lets the queue go on. When the wait ends without one (`dont-wait`,
 `harness::stop`, the setting, `gave_up`, `late`, another account), the messages
 stay held as after a Stop, until `harness::resume_queued` or the person's next
-message; so do those of a client that shows held messages after a restart. A
-chat that does not wait goes on with its queue as after any failed turn.
+message. A restart holds the messages of a client that shows held ones the same
+way: the chat still carries on by itself, and they wait for the person. A chat
+that does not wait goes on with its queue as after any failed turn.
 
 What joins the queue of a waiting iii chat is read with the options of its last
 turn. A send that names another folder, a folder boundary, a budget ledger or
-skills the turn does not have is refused, and `harness::spawn` gives a waiting sub-agent no new
-task (`child_waits_for_limit`).
+skills the turn does not have is refused, and `harness::spawn` gives a waiting
+sub-agent no new task (`child_waits_for_limit`).
 
 The clock on the wall counts, at least once a minute, so a time that passed
 while the computer slept or the harness was down is noticed. Several chats due
@@ -2159,8 +2160,9 @@ failed `/compact` makes no wait and changes none.
 the failed turn of a chat that carries on by itself: when it starts next, and
 whether the provider named that time or it is a `step`. Whoever follows a run
 goes on following it then. Without the field, the failure is the end. It is
-written before `harness::on-turn-completed` and a moment after the turn's
-record: a poller that finds a new `llm.usage_limit` without it reads once more.
+written before `harness::on-turn-completed`: in iii's loop before the turn's
+record, in another harness a moment after it, so a poller that finds a new
+`llm.usage_limit` there without it reads once more.
 
 A sub-agent waits like any chat. Its parent is not told of a failure while it
 waits, and hears once: the result, or the failure when it no longer waits. A
