@@ -20,6 +20,8 @@
 
 ### Added
 
+- **⌘K finds projects.** Type a project's name or folder; Enter starts a chat in it, in the folder
+  used last there. The filter "Projects" shows them alone.
 - **"Add project" is a page of the command palette.** It makes a project from a name, a folder on
   the engine's computer, a Git address, or a repository of yours at a connected service. The
   sidebar, ⌘O, the palette, a new chat's list of projects, Settings and the page without projects
