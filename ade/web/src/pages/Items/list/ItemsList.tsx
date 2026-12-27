@@ -1,25 +1,33 @@
 // From T3 Code (MIT), see ade/NOTICE.
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { useRelativeClock } from '@/hooks/use-relative-clock'
 import { lookAgain } from '../api/fresh'
+import { askedFor, isOn } from '../api/places'
 import type { WorkerSource } from '../api/queries'
 import { useItemList } from '../api/use-item-list'
 import type { ItemKind, ItemRow, Problem } from '../types'
 import { EmptyList, ListGhost } from './EmptyList'
+import { placesToChoose } from './FiltersMenu'
 import { ItemGroups } from './ItemGroups'
 import { useKeptView } from './kept'
 import { ListToolbar } from './ListToolbar'
+import { PlacePicker } from './PlacePicker'
 import { ProblemStrip } from './ProblemStrip'
-import { groupRows, narrowRows, sortRows } from './rows'
+import { parseQuery } from './query'
+import { type Group, groupRows, narrowRows, sortRows } from './rows'
+import { NOTHING_SEEN, remember } from './seen'
 import { useSettled } from './use-settled'
 import {
   cleared,
+  filtersOf,
   isNarrowed,
+  mineOf,
+  needsPlaces,
   requestOf,
   sortsLoadedRows,
-  wordsOf,
 } from './view'
 import {
   emptyReason,
@@ -34,6 +42,7 @@ export function ItemsList({
   workers,
   sources,
   sourceProblems,
+  readsSources = false,
   visible,
   onSelect,
 }: {
@@ -42,34 +51,50 @@ export function ItemsList({
   sources: readonly WorkerSource[]
   /** The workers whose accounts couldn't be read. */
   sourceProblems: readonly (Problem & { worker: string })[]
+  /** The accounts aren't all here yet. */
+  readsSources?: boolean
   visible: boolean
   onSelect: (row: ItemRow) => void
 }) {
   const queries = useQueryClient()
   const [view, setView] = useKeptView(kind)
-  const text = wordsOf(view)
+  const typed = parseQuery(view.query, kind)
   const { source } = view
   const asked = source
     ? sources.filter(
         ({ worker, id }) => worker === source.worker && id === source.id,
       )
     : sources
-  const askedWorkers = source ? [source.worker] : workers
+  const askedWorkers = askedFor(
+    source ? [source.worker] : workers,
+    asked,
+    view.places,
+  )
+  const waitsForSources = readsSources && view.places.length > 0
+  const notAsked = readsSources
+    ? []
+    : view.places.filter((place) => !asked.some((one) => isOn(one, place)))
 
   // The rows at hand are narrowed while somebody types; the services are
   // asked once the words stand still.
   const query = useSettled(view.query, 250)
+  const choosesPlaces = needsPlaces(view, typed)
   const list = useItemList(
-    requestOf(kind, { ...view, query }),
+    requestOf(kind, { ...view, query }, parseQuery(query, kind)),
     askedWorkers,
     visible,
   )
   const { pages, isLoadingMore, moreFailed, hasMore, loadMore } = list
   const isAnswered = !list.isPlaceholderData && query === view.query
 
+  const [seen, setSeen] = useState(NOTHING_SEEN)
+  const remembered = remember(seen, list.rows)
+  if (remembered !== seen) setSeen(remembered)
+
   const now = useRelativeClock(0)
   useDateTimeFormat()
-  // When a worker's list fails as well, that says enough.
+  // Without its accounts the filters can't say what a worker takes. When its
+  // list fails as well, that says enough.
   const problems = [
     ...list.problems,
     ...sourceProblems.filter(
@@ -77,12 +102,40 @@ export function ItemsList({
     ),
   ]
   const lines = problemLines(asked, { problems, late: list.late }, now)
-  const left = unsupportedLines(list.unsupported, sources)
+  const left = [
+    ...(notAsked.length > 0
+      ? [
+          `Not looked at: ${notAsked.map(({ host, scope }) => `${scope} (${host})`).join(', ')}. None of the accounts asked is there.`,
+        ]
+      : []),
+    ...unsupportedLines(list.unsupported, sources),
+    ...(typed.dropped.length > 0
+      ? [`Not used, this list has no filter for it: ${typed.dropped.join(' ')}`]
+      : []),
+  ]
 
-  const rows = isAnswered ? list.rows : narrowRows(list.rows, text)
-  const groups = groupRows(kind, rows, sources).map((group) => ({
+  const rows = isAnswered
+    ? list.rows
+    : narrowRows(list.rows, {
+        state: view.state,
+        places: view.places,
+        filters: filtersOf(view, typed),
+        text: typed.text,
+      })
+  const mine = mineOf(view, typed)
+  const isGrouped = mine === 'any' || mine === 'all'
+  const groups: Group[] = (
+    isGrouped
+      ? groupRows(kind, rows, sources)
+      : [{ key: 'only', rows } as Group]
+  ).map((group) => ({
     ...group,
-    rows: sortRows(group.rows, view.sort, group.key === 'authored', text),
+    rows: sortRows(
+      group.rows,
+      view.sort,
+      group.key === 'authored' || (group.key === 'only' && mine === 'author'),
+      typed.text,
+    ),
   }))
 
   const showService =
@@ -104,7 +157,11 @@ export function ItemsList({
         <ListToolbar
           kind={kind}
           view={view}
+          typed={typed}
+          seen={remembered}
+          workers={askedWorkers}
           sources={sources}
+          asked={asked}
           onChange={setView}
         />
         <ProblemStrip lines={lines} />
@@ -115,11 +172,18 @@ export function ItemsList({
         ))}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto pt-2 pb-6">
-        {rows.length > 0 ? (
+        {choosesPlaces ? (
+          <PlacePicker
+            kind={kind}
+            places={placesToChoose(remembered, asked, [])}
+            onChoose={(places) => setView({ ...view, places })}
+            onBack={() => setView({ ...view, mine: 'any' })}
+          />
+        ) : rows.length > 0 ? (
           <>
             <ItemGroups
               groups={groups}
-              text={text}
+              text={typed.text}
               serviceOf={serviceOf}
               onSelect={onSelect}
             />
@@ -151,17 +215,23 @@ export function ItemsList({
               </div>
             ) : null}
           </>
-        ) : list.isPending || !isAnswered ? (
+        ) : waitsForSources || list.isPending || !isAnswered ? (
           <ListGhost
             caption={
-              text ? `Searching for “${text}”` : `Loading ${nounOf(kind)}`
+              typed.text
+                ? `Searching for “${typed.text}”`
+                : `Loading ${nounOf(kind)}`
             }
           />
         ) : (
           <EmptyList
             kind={kind}
-            reason={emptyReason(pages, lines.length, isNarrowed(view))}
-            query={text}
+            reason={emptyReason(
+              pages,
+              lines.length + notAsked.length,
+              isNarrowed(view),
+            )}
+            query={typed.text}
             onClear={clear}
             onLoadMore={hasMore && !isLoadingMore ? loadMore : undefined}
             onRetry={() => {

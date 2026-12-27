@@ -55,10 +55,11 @@ let accounts: ReturnType<typeof useItemSources>
 let first: ListAnswer
 let sources: object[]
 const WORKERS = ['a']
+const ASKED = [{ worker: 'a' }]
 function List() {
   useItemsChange('pull_request', WORKERS, true)
   accounts = useItemSources('pull_request', WORKERS, true)
-  list = useItemList({ kind: 'pull_request' }, WORKERS, true)
+  list = useItemList({ kind: 'pull_request' }, ASKED, true)
   return null
 }
 const asked = (name = 'list') =>
@@ -362,7 +363,7 @@ it('reads later pages again when a change names no item', async () => {
 
 it('goes on with a worker that was away at first', async () => {
   let isAway = true
-  const TWO = ['a', 'b']
+  const TWO = [{ worker: 'a' }, { worker: 'b' }]
   const Two = () => {
     list = useItemList({ kind: 'pull_request' }, TWO, true)
     return null
@@ -400,7 +401,11 @@ it('goes on with a worker that was away at first', async () => {
 
 it('carries no rows over to another worker’s source with the same id', async () => {
   const One = ({ worker }: { worker: string }) => {
-    list = useItemList({ kind: 'pull_request', sources: ['1'] }, [worker], true)
+    list = useItemList(
+      { kind: 'pull_request', sources: ['1'] },
+      [{ worker }],
+      true,
+    )
     return null
   }
   const showOf = async (worker: string) => {

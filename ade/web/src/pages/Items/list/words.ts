@@ -1,5 +1,6 @@
 import { formatDateTime } from '@iii-dev/console-ui/format'
 import { type ListPage, type MergedList, problemKey } from '../api/merge-lists'
+import type { Place } from '../api/places'
 import type { WorkerSource } from '../api/queries'
 import type { ItemKind, Problem } from '../types'
 
@@ -135,6 +136,15 @@ export const unsupportedLines = (
     )
     return `${serviceOf(worker, its)} can’t filter by ${names}, so its rows are left out.`
   })
+
+/** With its host where another one of them has the same name. */
+export const placeName = (place: Place, all: readonly Place[]) =>
+  all.some(
+    ({ host, scope }) =>
+      scope.toLowerCase() === place.scope.toLowerCase() && host !== place.host,
+  )
+    ? `${place.scope} (${place.host})`
+    : place.scope
 
 const NOUNS: Record<ItemKind, string> = {
   pull_request: 'pull requests',

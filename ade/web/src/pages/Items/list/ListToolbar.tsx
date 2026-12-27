@@ -10,10 +10,15 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/DropdownMenu'
 import { SearchField } from '@/components/ui/SearchField'
+import type { Asked } from '../api/places'
 import type { WorkerSource } from '../api/queries'
 import type { ItemKind } from '../types'
+import { FiltersMenu } from './FiltersMenu'
 import { MenuText, RadioRows } from './MenuParts'
 import { ALL, SORTS } from './options'
+import type { ParsedQuery } from './query'
+import { SavedViewsMenu } from './SavedViewsMenu'
+import type { Seen } from './seen'
 import type { View } from './view'
 import { nounOf, sourceName } from './words'
 
@@ -23,12 +28,21 @@ const keyOf = ({ worker, id }: { worker: string; id: string }) =>
 export function ListToolbar({
   kind,
   view,
+  typed,
+  seen,
+  workers,
   sources,
+  asked,
   onChange,
 }: {
   kind: ItemKind
   view: View
+  typed: ParsedQuery
+  seen: Seen
+  workers: readonly Asked[]
   sources: readonly WorkerSource[]
+  /** The sources the list asks now. */
+  asked: readonly WorkerSource[]
   onChange: (view: View) => void
 }) {
   const sort =
@@ -57,10 +71,21 @@ export function ListToolbar({
             <RadioRows
               value={view.sort}
               options={SORTS[kind]}
+              sources={asked}
               onChange={(next) => onChange({ ...view, sort: next })}
             />
           </DropdownMenuContent>
         </DropdownMenu>
+        <FiltersMenu
+          kind={kind}
+          view={view}
+          typed={typed}
+          seen={seen}
+          workers={workers}
+          sources={asked}
+          onChange={onChange}
+        />
+        <SavedViewsMenu kind={kind} view={view} onApply={onChange} />
         {/* One that is gone can still be the chosen one. */}
         {sources.length > 1 || view.source ? (
           <DropdownMenu>

@@ -1,13 +1,21 @@
 // From T3 Code (MIT), see ade/NOTICE.
+import { type Place, samePlace } from '../api/places'
 import type { WorkerSource } from '../api/queries'
-import type { CheckCounts, ItemKind, ItemRow, Person } from '../types'
+import type {
+  CheckCounts,
+  ItemFilters,
+  ItemKind,
+  ItemRow,
+  Person,
+  StateFilter,
+} from '../types'
 import type { ListSort } from './view'
 
 export type GroupKey = 'authored' | 'review' | 'assigned' | 'others'
 
 export interface Group {
-  key: GroupKey
-  label: string
+  key: GroupKey | 'only'
+  label?: string
   rows: ItemRow[]
 }
 
@@ -175,6 +183,53 @@ export function matchScore(row: ItemRow, text: string): number {
   return FOUND_ELSEWHERE
 }
 
-/** The rows at hand that fit, until the services have answered the words. */
-export const narrowRows = (rows: readonly ItemRow[], text: string) =>
-  rows.filter((row) => text === '' || matchScore(row, text) > FOUND_ELSEWHERE)
+const inState = (row: ItemRow, state: StateFilter) =>
+  state === 'all' ||
+  row.state.category === state ||
+  (state === 'open' && row.state.category === 'draft')
+
+/**
+ * The rows at hand that fit, until the services have answered the new
+ * question. What a row doesn't say doesn't speak against it.
+ */
+export function narrowRows(
+  rows: readonly ItemRow[],
+  {
+    state,
+    places,
+    filters,
+    text,
+  }: {
+    state: StateFilter
+    places: readonly Place[]
+    filters: ItemFilters
+    text: string
+  },
+): ItemRow[] {
+  const is = (person: Person | null | undefined, id: string | undefined) =>
+    id === undefined || !person || same(person.id, id) || same(person.name, id)
+  return rows.filter((row) => {
+    const has = (name: string) =>
+      !!row.labels?.some((label) => same(label.name, name))
+    const checks = checksState(row.checks)
+    return (
+      inState(row, state) &&
+      (places.length === 0 || places.some((place) => samePlace(place, row))) &&
+      is(row.author, filters.author) &&
+      (!row.assignees ||
+        filters.assignee === undefined ||
+        row.assignees.some((person) => is(person, filters.assignee))) &&
+      (!row.labels || (filters.labels ?? []).every(has)) &&
+      !filters.not_labels?.some(has) &&
+      (filters.draft === undefined ||
+        (row.state.category === 'draft') === filters.draft) &&
+      (!row.review ||
+        filters.review === undefined ||
+        row.review.state === filters.review) &&
+      (checks === null ||
+        filters.checks === undefined ||
+        checks === filters.checks) &&
+      (text === '' || matchScore(row, text) > FOUND_ELSEWHERE)
+    )
+  })
+}
