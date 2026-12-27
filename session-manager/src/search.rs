@@ -38,6 +38,7 @@ use std::sync::Arc;
 use schemars::JsonSchema;
 use serde::Serialize;
 use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
 
 use crate::types::{AgentMessage, ContentBlock, JsonMap, SessionEntry, metadata_matches};
 
@@ -118,10 +119,19 @@ fn spellings(lower: &str) -> Option<Box<Spellings>> {
 }
 
 /// `lower` without accents, whether they are part of a letter or follow it, as
-/// in file names from a Mac.
+/// in file names from a Mac. Only of Latin and Greek letters: elsewhere such a
+/// mark makes another letter, as in Russian `и` and `й`.
 fn plain(lower: &str) -> String {
     let mut out = String::with_capacity(lower.len());
-    for ch in lower.nfd().filter(|&ch| !is_accent(ch)) {
+    let mut letter = ' ';
+    for ch in lower.nfd() {
+        if is_accent(ch) {
+            if letter >= '\u{400}' {
+                out.push(ch);
+            }
+            continue;
+        }
+        letter = ch;
         match ch {
             'ß' => out.push_str("ss"),
             'æ' => out.push_str("ae"),
@@ -132,7 +142,7 @@ fn plain(lower: &str) -> String {
             _ => out.push(ch),
         }
     }
-    // Korean syllables were taken apart too.
+    // Letters of other scripts were taken apart too.
     out.nfc().collect()
 }
 
@@ -157,7 +167,8 @@ impl Word {
         }
     }
 
-    /// How this query word matches `word`, by the closest of their spellings.
+    /// How this query word matches `word`, by the closest of their spellings. A
+    /// typo counts only as they are written: `user` is one letter from `uber`.
     fn finds(&self, word: &str, other: Option<&Spellings>) -> Option<Strength> {
         let as_written = strength(&self.lower, word);
         let own = self.spellings.as_deref();
@@ -167,10 +178,11 @@ impl Word {
         let own_plain = own.map_or(self.lower.as_str(), |own| &own.plain);
         let other_plain = other.map_or(word, |other| &other.plain);
         let spelled_out = |of: Option<&Spellings>| of.and_then(|of| of.umlauts.clone());
-        as_written
-            .max(strength(own_plain, other_plain))
+        strength(own_plain, other_plain)
             .max(spelled_out(own).and_then(|own| strength(&own, other_plain)))
             .max(spelled_out(other).and_then(|other| strength(own_plain, &other)))
+            .filter(|spelled| *spelled >= Strength::Prefix)
+            .max(as_written)
     }
 }
 
@@ -384,8 +396,8 @@ impl SearchDocBuilder {
 
 /// `text` with each Markdown link as its words alone: `see [the
 /// plan](https://x.y/1)` reads `see the plan`. A chat shows no more of it, and
-/// a search for `github` would find every chat with a link. Code keeps its
-/// brackets, and an address that stands there itself stays.
+/// a search for `github` would find every chat with a link. A picture keeps its
+/// file name, code its brackets, and an address that stands there itself stays.
 fn without_addresses(text: &str) -> Cow<'_, str> {
     if !text.contains("](") {
         return Cow::Borrowed(text);
@@ -393,26 +405,34 @@ fn without_addresses(text: &str) -> Cow<'_, str> {
     let mut hidden: Vec<Range<usize>> = Vec::new();
     // The mark and length of the code block a line is in.
     let mut fence: Option<(char, usize)> = None;
+    // Where the paragraph began: a link may go on over a line's end.
+    let mut paragraph = 0;
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
-        let inner = line.trim_start_matches([' ', '\t', '>']);
+        let inner = after_markers(line);
         let mark = inner.chars().next().filter(|ch| ['`', '~'].contains(ch));
         let run = mark.map_or(0, |mark| inner.chars().take_while(|&ch| ch == mark).count());
+        let mut is_code = fence.is_some();
         match (fence, mark) {
             (Some(open), Some(mark)) => {
                 if mark == open.0 && run >= open.1 && inner[run..].trim().is_empty() {
                     fence = None;
                 }
             }
-            (Some(_), None) => {}
             // "```a```" is code within a line.
             (None, Some(mark)) if run >= 3 && !(mark == '`' && inner[run..].contains('`')) => {
                 fence = Some((mark, run));
+                is_code = true;
             }
-            (None, _) => hide_addresses(line, offset, &mut hidden),
+            _ => {}
+        }
+        if is_code || line.trim().is_empty() {
+            hide_addresses(&text[paragraph..offset], paragraph, &mut hidden);
+            paragraph = offset + line.len();
         }
         offset += line.len();
     }
+    hide_addresses(&text[paragraph..], paragraph, &mut hidden);
     hidden.sort_unstable_by_key(|range| range.start);
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
@@ -424,10 +444,30 @@ fn without_addresses(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// Adds to `hidden` what a chat doesn't show of the links in `line`, which
-/// starts at `offset`: the brackets and the address.
-fn hide_addresses(line: &str, offset: usize, hidden: &mut Vec<Range<usize>>) {
-    let bytes = line.as_bytes();
+/// `line` without what a quote or a list puts before its words.
+fn after_markers(line: &str) -> &str {
+    let mut inner = line.trim_start_matches([' ', '\t', '>']);
+    loop {
+        let number = inner.trim_start_matches(|ch: char| ch.is_ascii_digit());
+        let marks: &[char] = if number.len() < inner.len() {
+            &['.', ')']
+        } else {
+            &['-', '*', '+']
+        };
+        match number.strip_prefix(marks) {
+            Some(rest) if rest.starts_with([' ', '\t']) => {
+                inner = rest.trim_start_matches([' ', '\t', '>']);
+            }
+            _ => return inner,
+        }
+    }
+}
+
+/// Adds to `hidden` what a chat doesn't show of the links in `text`, which
+/// starts at `offset`: the brackets and the address, and of a picture the way
+/// to its file.
+fn hide_addresses(text: &str, offset: usize, hidden: &mut Vec<Range<usize>>) {
+    let bytes = text.as_bytes();
     let mut labels: Vec<usize> = Vec::new();
     let mut at = 0;
     while at < bytes.len() {
@@ -443,15 +483,26 @@ fn hide_addresses(line: &str, offset: usize, hidden: &mut Vec<Range<usize>>) {
             }
             b']' => {
                 let label = labels.pop();
-                let address = address_len(&line[at + 1..]);
+                let address = label.and_then(|_| address_len(&text[at + 1..]));
                 let (Some(label), Some(address)) = (label, address) else {
                     at += 1;
                     continue;
                 };
-                let picture = label > 0 && bytes[label - 1] == b'!';
-                hidden.push(offset + label - usize::from(picture)..offset + label + 1);
-                hidden.push(offset + at..offset + at + 1 + address);
-                at += 1 + address;
+                let end = at + 1 + address;
+                if label > 0 && bytes[label - 1] == b'!' {
+                    hidden.push(offset + label - 1..offset + label + 1);
+                    hidden.push(offset + at..offset + at + 1);
+                    let inner = &text[at + 2..end - 1];
+                    let file = match inner.rfind('/') {
+                        _ if inner.trim_start().starts_with("data:") => inner.len(),
+                        slash => slash.map_or(0, |slash| slash + 1),
+                    };
+                    hidden.push(offset + at + 2..offset + at + 2 + file);
+                } else {
+                    hidden.push(offset + label..offset + label + 1);
+                    hidden.push(offset + at..offset + end);
+                }
+                at = end;
             }
             _ => at += 1,
         }
@@ -484,7 +535,11 @@ const MAX_ADDRESS: usize = 4096;
 fn address_len(rest: &str) -> Option<usize> {
     let inner = rest.strip_prefix('(')?.trim_start();
     let end = if inner.starts_with('<') {
-        inner.find('>')? + 1
+        inner
+            .bytes()
+            .take(MAX_ADDRESS)
+            .position(|byte| byte == b'>')?
+            + 1
     } else {
         let mut depth = 0usize;
         inner.bytes().take(MAX_ADDRESS).position(|byte| {
@@ -508,7 +563,7 @@ fn address_len(rest: &str) -> Option<usize> {
 /// Ranking tiers, best first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tier {
-    /// The title holds the query as typed (case-insensitive).
+    /// The title holds the query as typed, but for case and accents.
     TitlePhrase = 0,
     /// Every word starts a title word.
     TitleWords = 1,
@@ -606,7 +661,7 @@ impl Query {
         self.terms
             .iter()
             .map(|term| term.lower.as_str())
-            .filter(|term| is_unspaced(term))
+            .filter(|term| term.contains(is_unspaced))
             .filter_map(|term| word.find(term).map(|start| start..start + term.len()))
             .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
             .unwrap_or(0..word.len())
@@ -856,7 +911,7 @@ fn strength(term: &str, word: &str) -> Option<Strength> {
     if word.starts_with(term) {
         return Some(Strength::Prefix);
     }
-    if !term.is_ascii() && word.contains(term) && is_unspaced(term) {
+    if !term.is_ascii() && word.contains(term) && term.contains(is_unspaced) {
         return Some(Strength::Prefix);
     }
     // Cheap rejections before any allocation: this runs once per
@@ -920,34 +975,42 @@ fn within(a: &[char], b: &[char], budget: usize) -> bool {
     prev[m] <= budget
 }
 
-/// Whether `text` has letters of a script written without spaces: Thai,
-/// Japanese, Chinese. There a word stands anywhere in a run of text.
-fn is_unspaced(text: &str) -> bool {
-    text.chars().any(|ch| {
-        matches!(ch,
-            '\u{e00}'..='\u{e7f}'
-            | '\u{3040}'..='\u{30ff}'
-            | '\u{3400}'..='\u{4dbf}'
-            | '\u{4e00}'..='\u{9fff}'
-            | '\u{f900}'..='\u{faff}'
-            | '\u{20000}'..='\u{3ffff}')
-    })
+/// Whether `ch` is of a script written without spaces: Thai, Japanese,
+/// Chinese. There a word stands anywhere in a run of text.
+fn is_unspaced(ch: char) -> bool {
+    matches!(ch,
+        '\u{e00}'..='\u{e7f}'
+        | '\u{3040}'..='\u{30ff}'
+        | '\u{3400}'..='\u{4dbf}'
+        | '\u{4e00}'..='\u{9fff}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{20000}'..='\u{3ffff}')
 }
 
 /// Byte spans of the words in `text`: runs of alphanumeric characters, with
-/// the accents that follow a letter.
+/// the marks that follow a letter (accents, Thai tones). One ends too where a
+/// script without spaces meets another: `把README更新` is three.
 fn words(text: &str) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
-    let mut start = None;
+    // Where it began, and whether its script is one without spaces.
+    let mut word: Option<(usize, bool)> = None;
     for (at, ch) in text.char_indices() {
-        if ch.is_alphanumeric() || (start.is_some() && is_accent(ch)) {
-            start.get_or_insert(at);
-        } else if let Some(s) = start.take() {
-            spans.push((s, at));
+        if word.is_some() && is_combining_mark(ch) {
+            continue;
+        }
+        let goes_on = ch.is_alphanumeric();
+        if let Some((start, unspaced)) = word
+            && (!goes_on || is_unspaced(ch) != unspaced)
+        {
+            spans.push((start, at));
+            word = None;
+        }
+        if goes_on {
+            word.get_or_insert((at, is_unspaced(ch)));
         }
     }
-    if let Some(s) = start {
-        spans.push((s, text.len()));
+    if let Some((start, _)) = word {
+        spans.push((start, text.len()));
     }
     spans
 }
@@ -1234,6 +1297,17 @@ mod tests {
         }
         // "ue" is an umlaut only where one is written.
         assert_eq!(found("due", "durch"), None);
+        // No typo counts across spellings.
+        for (asked, said) in [
+            ("user", "über"),
+            ("über", "user"),
+            ("tür", "terminal"),
+            ("fuel", "für"),
+        ] {
+            assert_eq!(found(asked, said), None, "{asked} in {said}");
+        }
+        // Another letter in Russian, not an accent.
+        assert_eq!(found("мои", "мой"), None);
         let title = match_doc(&query("ueber uns"), "Über uns", &SearchDoc::default()).unwrap();
         assert_eq!(title.tier, Tier::TitleWords);
         let title = match_doc(&query("uber uns"), "Über uns", &SearchDoc::default()).unwrap();
@@ -1246,6 +1320,12 @@ mod tests {
         assert_eq!(found("搜索", "请修复搜索结果。"), hit("搜索"));
         assert_eq!(found("検索", "🚀 この検索を直す"), hit("検索"));
         assert_eq!(found("搜索", "请修复结果"), None);
+        assert_eq!(found("readme", "把README更新一下"), hit("README"));
+        // Thai with its tone marks, and Japanese as a Mac writes a file name.
+        assert_eq!(found("น้ำ", "ดื่มน้ำ"), hit("น้ำ"));
+        assert_eq!(found("น้ำ", "นาำ"), None);
+        let decomposed = "デバッグ";
+        assert_eq!(found("デバッグ", decomposed), hit(decomposed));
         // Korean has spaces: a word is found by its start, not inside another.
         assert_eq!(found("검색", "검색을 고쳐"), hit("검색을"));
         assert_eq!(found("색을", "검색을 고쳐"), None);
@@ -1623,9 +1703,11 @@ mod tests {
     fn only_what_a_chat_does_not_show_is_left_out() {
         for (text, shown) in [
             ("[PR](https://x.y)s", "PRs"),
-            ("a ![diagram](/tmp/a.png) b", "a diagram b"),
+            ("a ![diagram](/tmp/a.png) b", "a diagram(a.png) b"),
+            ("![x](data:image/png;base64,iVBOR/w0KG)", "x()"),
+            ("[the\nplan](https://x.y/1) b", "the\nplan b"),
             ("[[1]](https://x.y/a_(b)) c", "[1] c"),
-            ("[![build](a.svg)](https://x.y)", "build"),
+            ("[![build](a.svg)](https://x.y)", "build(a.svg)"),
             ("[a](<b c>) [d]( e 'f' )", "a d"),
             ("> - [é](/ü) ö", "> - é ö"),
         ] {
@@ -1642,6 +1724,9 @@ mod tests {
             "[a](b",
             "a](b)",
             "[a]\n(b)",
+            "[a\n\nb](c)",
+            "1. ```js\n   run[name](event)\n   ```",
+            "- ~~~\n  run[name](event)",
         ] {
             assert_eq!(without_addresses(shown_as_written), shown_as_written);
         }

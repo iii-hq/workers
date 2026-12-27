@@ -216,9 +216,9 @@ root.
 `session::search` finds chats by what was said in them: every query word
 must land in the session's title or the text of its user/assistant messages
 (function calls, their results and thinking are not indexed, and a Markdown
-link counts by its words, not by the address behind them), as a whole
-word, a word's start, or a typo away (one edit from four letters, two from
-eight, first letter fixed). Hits rank title matches first, then a message
+link counts by its words, not by the address behind them, a picture by its
+description and file name), as a whole word, a word's start, or a typo away
+(one edit from four letters, two from eight, first letter fixed). Hits rank title matches first, then a message
 holding the words as a phrase, then a message holding them all, then looser
 matches, newest first within each; each carries the title's matched ranges
 and, for a message match, a snippet of the best message with its matched
@@ -226,7 +226,8 @@ words marked (UTF-16 ranges). `kinds` defaults to `["user"]`; `roots: true`
 leaves sub-agents out. A number never matches with a typo. Accents don't
 count (`cafe` finds `café` and the other way round), an umlaut may be spelled
 out (`ueber` finds `über`), and a word in Chinese, Japanese or Thai is found
-anywhere in a run of text. A query is at most 256 characters and 16 words;
+anywhere in a run of text, and only it is marked there. A typo doesn't count
+together with another spelling. A query is at most 256 characters and 16 words;
 longer is `session/invalid_request`. The per-session text is cached and
 rebuilt when the session's `updated_at` or `message_count` moves or this
 instance writes to its transcript.
