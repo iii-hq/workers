@@ -57,9 +57,8 @@ fn safe_name(name: &str) -> String {
     format!("{stem}{extension}")
 }
 
-/// How an attachment is named in the prompt and in the Chat: its name on one
-/// line, else what it is.
-fn shown_name(name: Option<&str>, what: &str) -> String {
+/// An attachment's name on one line, else what it is.
+fn one_line(name: Option<&str>, what: &str) -> String {
     let line = name
         .unwrap_or_default()
         .split_whitespace()
@@ -68,8 +67,13 @@ fn shown_name(name: Option<&str>, what: &str) -> String {
     if line.is_empty() {
         what.to_string()
     } else {
-        line.chars().take(80).collect()
+        line
     }
+}
+
+/// How an attachment that could not be saved is named in the Chat.
+fn shown_name(name: Option<&str>, what: &str) -> String {
+    one_line(name, what).chars().take(80).collect()
 }
 
 /// The Chat's notice for attachments that could not be saved.
@@ -205,7 +209,7 @@ fn attached(content: &[Value]) -> (Vec<Attachment<'_>>, Vec<Option<usize>>) {
     }
     for index in 0..found.len() {
         let a = &found[index];
-        let name = shown_name(a.name, if a.is_picture { "image" } else { "file" });
+        let name = one_line(a.name, if a.is_picture { "image" } else { "file" });
         found[index].label = own_name(&name, &found[..index]);
     }
     (found, at)
@@ -675,6 +679,9 @@ mod tests {
                 "file-2"
             ]
         );
+        // As long as the chip shows it, with its ending.
+        let long = format!("{}.png", "i".repeat(100));
+        assert_eq!(own(&[&long]), [long.as_str()]);
         assert_eq!(
             own(&["i.png", "i-2.png", "i.png"]),
             ["i.png", "i-2.png", "i-3.png"]
