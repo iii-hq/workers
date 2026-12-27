@@ -57,6 +57,9 @@
 - **A new chat says which pull requests wait for you.** With the `github` worker: one whose checks
   failed, one with changes asked for, a question to you, a review asked of you. One row for each
   reason, only of the chosen project and the one it was forked from. It opens the chat it is linked to, else its page.
+- **A new chat suggests how iii can help,** from what you really do: a chat that stopped at a usage
+  limit and can go on, or a schedule for what you asked by hand on three different days. One
+  suggestion at most, last. The words you repeat are kept in this browser only.
 - **A chat with something unsent in its composer says so in the list,** with a pen and a light
   yellow tint. The open chat isn't marked. The X on its row empties the composer, files too, with
   five seconds to undo.

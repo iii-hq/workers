@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
+import { useClockValue } from '@/hooks/use-clock-value'
 import { useUnsentRows } from '@/hooks/use-unsent-rows'
+import { askedAgain, useAllAsked } from '@/lib/asked-again'
 import type { NeedItem } from '@/lib/backend/needs-you'
 import { type GitSummary, readGitSummary } from '@/lib/chat-aside'
 import { getIiiClient } from '@/lib/iii-client'
@@ -12,9 +14,11 @@ import {
 } from '@/lib/new-chat-pulls'
 import {
   changesRow,
+  goOnRows,
   type LeftOffRow,
   type NewChatRow,
   newChatRows,
+  type SuggestedRow,
   shortHash,
   waitingRows,
 } from '@/lib/new-chat-rows'
@@ -128,6 +132,28 @@ export function useNewChatRows(
     ),
   )
   const pulls = usePulls(folder)
+  const asked = useAllAsked()
+  // The minute, so that a limit is seen to be over without drawing each second.
+  const minute = Number(
+    useClockValue((now) => String(Math.floor(now / 60_000))),
+  )
+  const suggested = useMemo(
+    (): SuggestedRow[] => [
+      ...goOnRows(conversations, inSight, minute * 60_000),
+      ...askedAgain(asked, folder, minute * 60_000).map(
+        ({ key, words, days }): SuggestedRow => ({
+          group: 'suggested',
+          kind: 'schedule',
+          key: `schedule:${key}`,
+          title: words,
+          at: 0,
+          words,
+          days,
+        }),
+      ),
+    ],
+    [conversations, inSight, minute, asked, folder],
+  )
   const unsent = useUnsentRows(conversations, chatId)
   return useMemo(() => {
     const leftOff: LeftOffRow[] = []
@@ -149,9 +175,23 @@ export function useNewChatRows(
       if (linked && inSight.has(linked)) return []
       return [linked ? { ...pull, chatId: linked } : pull]
     })
-    return newChatRows(waitingRows(facts), leftOff, putAway, undefined, {
-      rows,
-      hasMore: pulls.hasMore,
-    })
-  }, [facts, conversations, inSight, chatId, changes, unsent, putAway, pulls])
+    return newChatRows(
+      waitingRows(facts),
+      leftOff,
+      putAway,
+      undefined,
+      { rows, hasMore: pulls.hasMore },
+      suggested,
+    )
+  }, [
+    facts,
+    conversations,
+    inSight,
+    chatId,
+    changes,
+    unsent,
+    putAway,
+    pulls,
+    suggested,
+  ])
 }

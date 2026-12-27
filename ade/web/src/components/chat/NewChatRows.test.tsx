@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { NewChatFacts } from '@/hooks/use-new-chat-rows'
+import { rememberAsked, schedulePrompt } from '@/lib/asked-again'
 import { forgetPulls } from '@/lib/new-chat-pulls'
 import { shortHash } from '@/lib/new-chat-rows'
 import type { Conversation } from '@/types/chat'
@@ -233,6 +234,53 @@ it('finds the pull requests later when git could not be asked at first', async (
   engine.noGit = false
   await act(async () => window.dispatchEvent(new Event('focus')))
   expect(kinds()).toEqual(['pull-review', 'changes'])
+})
+
+it('offers a schedule for what was asked again and again, and only fills it in', async () => {
+  const text = 'Sum up the open invoices'
+  const ask = (days: number, sent = text) =>
+    rememberAsked(
+      { text: sent, folder: null, typed: true, withFiles: false },
+      Date.now() - days * 86_400_000,
+    )
+  for (const day of [3, 2, 1]) ask(day)
+  await draw([chat('quiet')])
+  expect(kinds()).toEqual(['schedule'])
+  expect(rows()[0].textContent).toContain('3 days')
+  await act(async () => rows()[0].click())
+  expect(onFill).toHaveBeenCalledWith(schedulePrompt(text))
+  expect(onOpenChat).not.toHaveBeenCalled()
+  // The person adds how often and sends it: nothing is left to offer.
+  await act(async () => ask(0, `${schedulePrompt(text)}, on Mondays`))
+  expect(rows()).toEqual([])
+})
+
+it('says that a chat can go on', async () => {
+  const over = Date.now() - 3_600_000
+  await draw([
+    chat('limited', {
+      status: 'error',
+      statusFailure: { code: 'llm.usage_limit', resetsAtMs: over },
+    }),
+  ])
+  expect(kinds()).toEqual(['go-on'])
+  await act(async () => rows()[0].click())
+  expect(onOpenChat).toHaveBeenCalledWith('limited')
+})
+
+it('puts a schedule away without telling the engine its words', async () => {
+  const text = 'Sum up the open invoices'
+  for (const day of [3, 2, 1]) {
+    rememberAsked(
+      { text, folder: null, typed: true, withFiles: false },
+      Date.now() - day * 86_400_000,
+    )
+  }
+  await draw([chat('quiet')])
+  await putAway(text)
+  expect(rows()).toEqual([])
+  expect(engine.updates).toHaveLength(1)
+  expect(JSON.stringify(engine.updates)).not.toContain('invoices')
 })
 
 it('draws a title as text', async () => {

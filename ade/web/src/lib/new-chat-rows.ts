@@ -8,6 +8,7 @@ import type { NeedItem } from '@/lib/backend/needs-you'
 import { isAwaitingAnswer } from '@/lib/chat-activity'
 import { type GitSummary, isSideChat } from '@/lib/chat-aside'
 import { rowActivity } from '@/lib/chat-row-activity'
+import { isLimited } from '@/lib/status-failure'
 import type { Conversation } from '@/types/chat'
 
 type WaitingKind =
@@ -59,7 +60,21 @@ export interface PullRow {
   others?: string
 }
 
-export type NewChatRow = WaitingRow | PullRow | LeftOffRow
+/** How iii can help, from what the person really does. */
+export interface SuggestedRow {
+  group: 'suggested'
+  kind: 'go-on' | 'schedule'
+  key: string
+  title: string
+  at: number
+  /** `go-on`: the chat, where Resume stands. */
+  chatId?: string
+  /** `schedule`: the person's own words, and on how many days. */
+  words?: string
+  days?: number
+}
+
+export type NewChatRow = WaitingRow | PullRow | LeftOffRow | SuggestedRow
 
 /**
  * The keys of what was put away, and when, so the ones put away longest ago
@@ -178,6 +193,40 @@ export function waitingRows({
   return found.sort(compareWaiting)
 }
 
+/** A limit that goes on by itself does so right away; this is for the rest. */
+const GOES_ON_BY_ITSELF_MS = 5 * 60_000
+/** After a week nobody means to go on. */
+const TOO_LATE_MS = 7 * 86_400_000
+
+/** Chats that stopped at a usage limit which is over: they can go on. */
+export function goOnRows(
+  conversations: readonly Conversation[],
+  inSight: ReadonlySet<string>,
+  now: number,
+): SuggestedRow[] {
+  return conversations
+    .flatMap((chat): SuggestedRow[] => {
+      const over = chat.statusFailure?.resetsAtMs
+      if (!isLimited(chat) || over === undefined) return []
+      if (chat.parentId || chat.draft || chat.kind === 'e2e') return []
+      if (chat.kind === 'automation' || isSideChat(chat)) return []
+      if (inSight.has(chat.id)) return []
+      const since = now - over
+      if (since < GOES_ON_BY_ITSELF_MS || since > TOO_LATE_MS) return []
+      return [
+        {
+          group: 'suggested',
+          kind: 'go-on',
+          key: `go-on:${shortHash(chat.id)}:${over}`,
+          chatId: chat.id,
+          title: chat.title,
+          at: over,
+        },
+      ]
+    })
+    .sort((a, b) => b.at - a.at || a.key.localeCompare(b.key))
+}
+
 /** By kind, then the newest first; the id keeps equal ones in one order. */
 function compareWaiting(a: WaitingRow, b: WaitingRow): number {
   return (
@@ -201,6 +250,7 @@ export function newChatRows(
     rows: [],
     hasMore: false,
   },
+  suggested: readonly SuggestedRow[] = [],
 ): { rows: NewChatRow[]; more: number } {
   const chats = new Set<string>()
   const open = waiting.filter((row) => {
@@ -225,8 +275,12 @@ export function newChatRows(
       ? [...open, ...asked]
       : [...open.slice(0, at), ...asked, ...open.slice(at)]
   const left = leftOff.filter((row) => !(row.key in putAway))
+  // One at most, and only where the others leave room.
+  const help = suggested
+    .filter((row) => !(row.key in putAway) && !chats.has(row.chatId ?? ''))
+    .slice(0, 1)
   return {
-    rows: [...waits, ...left].slice(0, limit),
+    rows: [...waits, ...left, ...help].slice(0, limit),
     // Chats alone: the list has them, and has no pull requests.
     more: waits.slice(limit).filter((row) => 'rootId' in row).length,
   }

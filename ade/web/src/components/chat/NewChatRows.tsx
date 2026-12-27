@@ -5,6 +5,7 @@ import { Pressable } from '@/components/ui/Pressable'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { useClockValue } from '@/hooks/use-clock-value'
 import { type NewChatFacts, useNewChatRows } from '@/hooks/use-new-chat-rows'
+import { schedulePrompt } from '@/lib/asked-again'
 import type { NewChatRow } from '@/lib/new-chat-rows'
 import { putRowAway } from '@/lib/put-away'
 import { shortAge } from '@/lib/short-age'
@@ -21,6 +22,8 @@ const WORDS = {
   'pull-reply': { says: 'Waits for your answer', tone: 'warn' },
   'pull-review': { says: 'Asks for your review', tone: 'warn' },
   unsent: { says: 'Not sent', tone: 'ghost' },
+  'go-on': { says: 'Can go on', tone: 'ok' },
+  schedule: { says: 'Make it a schedule?', tone: 'ghost' },
 } as const
 
 const MANY = 999
@@ -42,6 +45,7 @@ function Age({ at }: { at: number }) {
 const GROUPS = [
   { group: 'waiting', heading: 'Waiting for you' },
   { group: 'left-off', heading: 'Where you left off' },
+  { group: 'suggested', heading: 'Suggestion' },
 ] as const
 
 interface NewChatRowsProps {
@@ -89,7 +93,7 @@ export function NewChatRows({
   return (
     <section
       ref={list}
-      aria-label="Waiting for you, and where you left off"
+      aria-label="What waits for you, and what can come next"
       data-dormant={dormant || undefined}
       inert={dormant}
       className="new-chat-rows mt-4 flex flex-col gap-3 font-inter text-sm transition-opacity duration-150 data-dormant:opacity-0"
@@ -115,7 +119,9 @@ export function NewChatRows({
                         if (row.chatId) onOpenChat(row.chatId)
                         else if ('url' in row)
                           window.open(row.url, '_blank', 'noopener,noreferrer')
-                        else onFill(REVIEW_CHANGES_PROMPT)
+                        else if (row.group === 'suggested' && row.words) {
+                          onFill(schedulePrompt(row.words))
+                        } else onFill(REVIEW_CHANGES_PROMPT)
                       }}
                     >
                       <StatusDot tone={tone} />
@@ -128,6 +134,9 @@ export function NewChatRows({
                       </span>
                       {'others' in row && row.others ? (
                         <span className="shrink-0 text-xs text-ink-ghost">{`${row.others} more`}</span>
+                      ) : null}
+                      {'days' in row && row.days ? (
+                        <span className="shrink-0 text-xs text-ink-ghost">{`${row.days} days`}</span>
                       ) : null}
                       {row.at > 0 ? (
                         <span className="shrink-0 text-xs text-ink-ghost tabular-nums">

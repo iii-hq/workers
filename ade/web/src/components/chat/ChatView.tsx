@@ -58,6 +58,7 @@ import { useSideChatParent } from '@/hooks/use-side-chat-parent'
 import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
 import { useWorktreeBinding } from '@/hooks/use-worktree-binding'
 import { useWorktreeEvents } from '@/hooks/use-worktree-events'
+import { type FirstMessage, rememberAsked } from '@/lib/asked-again'
 import { expandAttachments } from '@/lib/attachments'
 import type { DraftAttachmentChange } from '@/lib/attachments/draft-attachments'
 import {
@@ -2606,6 +2607,11 @@ export function ChatView({
       conversationsCtx?.setDraftText(conversation.id, text)
     },
     [conversationsCtx, conversation.id],
+  )
+  const noteFirstMessage = useCallback(
+    (sent: Omit<FirstMessage, 'folder'>) =>
+      rememberAsked({ ...sent, folder: conversation.workingDir ?? null }),
+    [conversation.workingDir],
   )
   const claimComposerSend = useCallback(
     () => claimDraftSend(conversation.id),
@@ -5501,6 +5507,7 @@ export function ChatView({
                 holdSubmit={sessionHydrating}
                 heldSends={heldSendsRef}
                 claimDraftSend={claimComposerSend}
+                onSentByHand={welcome ? noteFirstMessage : undefined}
                 autoFocus={
                   (composerGeneration > 0 &&
                   refilled.generation === composerGeneration

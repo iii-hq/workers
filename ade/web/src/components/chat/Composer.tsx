@@ -389,6 +389,14 @@ interface ComposerProps {
    * that text.
    */
   claimDraftSend?: () => string | undefined
+  /** The person sent this themselves, with Enter or the button; told before
+   *  `onSubmit`, which gets every message. */
+  onSentByHand?: (sent: {
+    text: string
+    /** They wrote in the box: the page did not put all of it there. */
+    typed: boolean
+    withFiles: boolean
+  }) => void
   /** Placeholder while `blocked` is true. */
   blockedPlaceholder?: string
   /**
@@ -646,6 +654,7 @@ export function Composer({
   holdSubmit,
   heldSends,
   claimDraftSend,
+  onSentByHand,
   blockedPlaceholder = 'chat unavailable…',
   idlePlaceholder = GENERIC_COMPOSER_PLACEHOLDER,
   inputLabel,
@@ -970,6 +979,38 @@ export function Composer({
     onTextChange,
     updateAttachments,
   ])
+
+  // Whether the person wrote in this box, or the page alone put words there.
+  const typedRef = useRef(false)
+  useEffect(() => {
+    const box = shell.current
+    if (!box) return
+    const typed = (event: Event) => {
+      const kind = event instanceof InputEvent ? event.inputType : 'paste'
+      if (/^(paste|insert(?!Paragraph|LineBreak))/.test(kind))
+        typedRef.current = true
+    }
+    box.addEventListener('beforeinput', typed, true)
+    box.addEventListener('paste', typed, true)
+    return () => {
+      box.removeEventListener('beforeinput', typed, true)
+      box.removeEventListener('paste', typed, true)
+    }
+  }, [])
+
+  /** Enter and the button: the person's own hand, unlike the sends below. */
+  const submitByHand = useCallback(() => {
+    const text = textRef.current.trim()
+    if (text && browseId === null && !submitDisabled) {
+      onSentByHand?.({
+        text,
+        typed: typedRef.current,
+        withFiles: attachments.length > 0,
+      })
+      typedRef.current = false
+    }
+    handleSubmit()
+  }, [browseId, submitDisabled, onSentByHand, handleSubmit, attachments.length])
 
   // A draft whose send was decided before the chat opened goes the moment
   // the composer can send it — with a model, or the send would be refused
@@ -1447,7 +1488,7 @@ export function Composer({
               whileTap={reduceMotion ? undefined : 'pressed'}
               variants={actionPressVariants}
               transition={actionPressSpring}
-              onClick={handleSubmit}
+              onClick={submitByHand}
               disabled={submitDisabled}
               aria-label={isStreaming ? 'queue message' : 'send message'}
               className={cn(
@@ -1473,10 +1514,12 @@ export function Composer({
         onChange={(text) => {
           textRef.current = text
           setHasText(text.trim().length > 0)
+          // Emptied again: what comes next can be the page's.
+          if (!text.trim()) typedRef.current = false
           if (browseIdRef.current === null) onTextChange?.(text)
           if (pendingSubmitRef.current !== text) pendingSubmitRef.current = null
         }}
-        onSubmit={handleSubmit}
+        onSubmit={submitByHand}
         clearToken={clearToken}
         placeholder={
           blocked
@@ -1514,6 +1557,8 @@ export function Composer({
   const dormant = hasText || attachments.length > 0
   const fillFromSuggestion = (prompt: string) => {
     if (textRef.current.trim()) return
+    // What was typed before is gone: these words are the page's.
+    typedRef.current = false
     const target = lexicalEditorRef.current
     // Commit the content before focus adds a history-merge tag,
     // which the editor's draft-change listener deliberately skips.

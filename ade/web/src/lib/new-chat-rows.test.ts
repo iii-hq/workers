@@ -3,6 +3,7 @@ import type { NeedItem } from '@/lib/backend/needs-you'
 import type { Conversation } from '@/types/chat'
 import {
   changesRow,
+  goOnRows,
   hasUsedChats,
   joinPutAway,
   type LeftOffRow,
@@ -10,6 +11,7 @@ import {
   newChatRows,
   type PullRow,
   parsePutAway,
+  type SuggestedRow,
   waitingRows,
 } from './new-chat-rows'
 
@@ -260,6 +262,30 @@ describe('the rows that show', () => {
     expect(shown({}, 2).more).toBe(1)
   })
 
+  it('offers one suggestion at most, last, and only where there is room', () => {
+    const help = (key: string): SuggestedRow => ({
+      group: 'suggested',
+      kind: 'schedule',
+      key,
+      title: key,
+      at: 0,
+    })
+    const shown = (putAway = {}, limit = 4) =>
+      newChatRows(four.slice(0, 2), [changes], putAway, limit, undefined, [
+        help('s1'),
+        help('s2'),
+      ]).rows.map((row) => (row.group === 'suggested' ? row.key : row.kind))
+    expect(shown()).toEqual(['question', 'question', 'changes', 's1'])
+    expect(shown({ s1: 1 }).at(-1)).toBe('s2')
+    expect(shown({}, 3)).not.toContain('s1')
+    // A chat that has a row already gets no second one.
+    const goesOn = { ...help('go'), kind: 'go-on' as const, chatId: 'a' }
+    const { rows } = newChatRows(four.slice(0, 2), [], {}, 4, undefined, [
+      goesOn,
+    ])
+    expect(rows).toHaveLength(2)
+  })
+
   it('is not brought back by a rename', () => {
     const before = chat('a', { ...asks, statusChangedAt: 5 })
     const renamed = {
@@ -317,6 +343,45 @@ describe('uncommitted changes', () => {
     expect(changesRow('/work/shop', git(2))?.key).not.toBe(key)
     expect(key).not.toContain('shop')
   })
+})
+
+it('says that a chat can go on once its limit is over, not while it does so itself', () => {
+  const NOW = 1_000_000_000
+  const MINUTE = 60_000
+  const limited = (
+    id: string,
+    over: number,
+    more: Partial<Conversation> = {},
+  ) =>
+    chat(id, {
+      ...failed,
+      statusFailure: { code: 'llm.usage_limit', resetsAtMs: NOW - over },
+      ...more,
+    })
+  const rows = goOnRows(
+    [
+      limited('an-hour-ago', 60 * MINUTE),
+      limited('ten-minutes-ago', 10 * MINUTE),
+      limited('just-now', MINUTE),
+      limited('not-yet', -MINUTE),
+      limited('weeks-ago', 20 * 24 * 60 * MINUTE),
+      limited('child', 10 * MINUTE, { parentId: 'an-hour-ago' }),
+      limited('run', 10 * MINUTE, { kind: 'automation' }),
+      limited('open', 10 * MINUTE),
+      limited('works', 10 * MINUTE, { status: 'working' }),
+      chat('another-failure', {
+        ...failed,
+        statusFailure: { code: 'x', resetsAtMs: 1 },
+      }),
+      chat('no-time', {
+        ...failed,
+        statusFailure: { code: 'llm.usage_limit' },
+      }),
+    ],
+    new Set(['open']),
+    NOW,
+  )
+  expect(seen(rows)).toEqual(['go-on ten-minutes-ago', 'go-on an-hour-ago'])
 })
 
 it('knows somebody new from somebody who has used iii', () => {
