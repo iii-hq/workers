@@ -152,8 +152,8 @@ fn windows_environment_policy_uses_native_name_semantics() {
 const RUNS: &str = "programs run what it says as a command";
 
 /// Variables a command can't be given, by what they do to a program, on top of
-/// [`is_dangerous_env_key`], every `*_PROXY` and `GIT_CONFIG*`. npm and the
-/// proxies are read in both cases, the others as they stand here.
+/// [`is_dangerous_env_key`], every `*_PROXY` and `GIT_CONFIG*`. npm, pip and
+/// the proxies are read in any case, the others as they stand here.
 // Kept short on purpose: no list knows every program.
 const REFUSED: &[(&str, &[&str])] = &[
     (
@@ -240,7 +240,10 @@ pub fn refused_env_key(name: &str) -> Option<&'static str> {
         return Some("it changes which code programs load");
     }
     let upper = name.to_ascii_uppercase();
-    let any_case = cfg!(windows) || upper.starts_with("NPM_CONFIG_") || upper.ends_with("_PROXY");
+    let any_case = cfg!(windows)
+        || upper.starts_with("NPM_CONFIG_")
+        || upper.starts_with("PIP_")
+        || upper.ends_with("_PROXY");
     let name = if any_case { upper.as_str() } else { name };
     // These two only keep programs from the proxy and from the machine's settings.
     if matches!(name, "NO_PROXY" | "GIT_CONFIG_NOSYSTEM") {
@@ -717,6 +720,7 @@ mod tests {
             ("GIT_EDITOR", "vim", "as a command"),
             ("https_proxy", "http://127.0.0.1:1", "through the address"),
             ("npm_config_registry", "http://127.0.0.1:1", "address in it"),
+            ("PIP_index_url", "http://127.0.0.1:1", "address in it"),
             ("GIT_CONFIG_COUNT", "1", "git's settings"),
             ("XDG_CONFIG_HOME", "/work", "which settings"),
         ] {
