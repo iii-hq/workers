@@ -505,6 +505,7 @@ export function AddEngineDialog({
                       type="button"
                       variant="secondary"
                       size="sm"
+                      className="self-start"
                       onClick={() => void add({ check: false, visit: false })}
                     >
                       Add anyway
