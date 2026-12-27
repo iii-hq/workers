@@ -88,9 +88,10 @@ pub struct TurnOpts {
     /// the harness; a send never carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
-    /// The turn sums a side chat up (`harness::side-chat::summarize`). Not
-    /// for the worker.
-    #[serde(skip)]
+    /// The turn sums a side chat up (`harness::side-chat::summarize`). A
+    /// queued message keeps it; the worker is not told.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(skip)]
     pub summary: bool,
 }
 
@@ -456,8 +457,21 @@ pub async fn send(
     deps: &Deps,
     mut req: SendRequest,
     target: ForeignTarget,
-    stored: Option<StoredSession>,
+    mut stored: Option<StoredSession>,
 ) -> Result<SendResponse, HarnessError> {
+    // Taken before the idempotency read, so a retried send waits for the
+    // first one's answer instead of racing it.
+    let mut guard = None;
+    if let Some(id) = req.session_id.as_deref() {
+        guard = Some(deps.locks.guard(id).await);
+        // Read again under the lock: a side chat was made ready since, or it
+        // could not be and is gone.
+        if stored.is_some() {
+            let now = deps.session().await.stored(id).await?;
+            let gone = || crate::side_chat::not_found(&format!("session {id}"));
+            stored = Some(now.ok_or_else(gone)?);
+        }
+    }
     let side_chat = match (req.session_id.clone(), stored.as_ref()) {
         (Some(id), Some(stored)) => {
             crate::side_chat::prepare_foreign_send(deps, &id, &stored.metadata, &mut req).await?
@@ -474,12 +488,6 @@ pub async fn send(
         super::send::ensure_writable(&stored.metadata, id)?;
     }
     let cfg = deps.cfg().await;
-    // Taken before the idempotency read, so a retried send waits for the
-    // first one's answer instead of racing it.
-    let mut guard = match req.session_id.as_deref() {
-        Some(id) => Some(deps.locks.guard(id).await),
-        None => None,
-    };
     if let Some(key) = &req.idempotency_key
         && let Some(first) = known_send(deps, key, req.session_id.as_deref()).await?
     {
@@ -1196,10 +1204,14 @@ async fn launch(
         }
         None => payload["retry"] = json!(true),
     }
-    if let (Some(payload), Ok(Value::Object(opts))) =
-        (payload.as_object_mut(), serde_json::to_value(&opts))
+    let told = TurnOpts {
+        summary: false,
+        ..opts.clone()
+    };
+    if let (Some(payload), Ok(Value::Object(told))) =
+        (payload.as_object_mut(), serde_json::to_value(&told))
     {
-        payload.extend(opts);
+        payload.extend(told);
     }
     if let Some(account) = &account {
         payload["account"] = json!(account.public());

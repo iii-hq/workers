@@ -302,8 +302,8 @@ impl SideChatLock {
     }
 
     /// The lock of a side chat in another harness: what the conversation's
-    /// last turn there ran on, else (a chat continued from elsewhere, with no
-    /// turn yet) what its session names.
+    /// last turn there ran on. What that turn's message didn't name, or with no
+    /// turn yet (a chat continued from elsewhere), is what the session names.
     fn from_foreign(
         session_id: &str,
         parent: &SessionSummary,
@@ -316,10 +316,17 @@ impl SideChatLock {
                 Some((provider, model)) => (Some(provider.to_string()), model.to_string()),
                 None => (None, key.to_string()),
             });
-        let (provider, model) = match last {
-            Some(last) => (last.provider.clone(), last.model.clone()),
-            None => named.map_or((None, None), |(provider, model)| (provider, Some(model))),
-        };
+        let ran_on = last.and_then(|last| Some((last.provider.clone(), last.model.clone()?)));
+        // The session's effort is its own model's: another may not have it.
+        let same = ran_on.as_ref().is_none_or(|(_, ran)| {
+            let named = named.as_ref();
+            named.is_some_and(|(_, named)| named == ran)
+        });
+        let named_level = parent.meta_str("thinking_level").filter(|_| same);
+        let thinking_level = last
+            .and_then(|last| last.thinking_level)
+            .or_else(|| serde_json::from_value(json!(named_level?)).ok());
+        let (provider, model) = ran_on.or(named).unwrap_or_default();
         let root = last.and_then(|last| last.cwd.clone()).or_else(|| {
             let scope = parent.metadata.as_ref()?.get(FS_SCOPE_KEY)?;
             Some(scope.get(FS_SCOPE_ROOT_KEY)?.as_str()?.to_string())
@@ -328,9 +335,9 @@ impl SideChatLock {
             session_id: session_id.to_string(),
             parent_session_id: parent.session_id.clone(),
             parent_entry_id,
-            model: model.unwrap_or_default(),
+            model,
             provider,
-            thinking_level: last.and_then(|last| last.thinking_level),
+            thinking_level,
             provider_options: None,
             // `Fallback`: only what was left while no worker held the accounts.
             account: last
@@ -898,6 +905,8 @@ pub async fn open(
         },
     };
     let (side_chat_id, copied) = copy_session(deps, parent_id, &entry_id, TITLE, None).await?;
+    // The copy is announced before it is ready: a message sent into it waits.
+    let _until_ready = deps.locks.guard(&side_chat_id).await;
     let tagged = tag(
         deps,
         &session,
