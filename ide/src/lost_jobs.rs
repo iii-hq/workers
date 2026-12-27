@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
@@ -28,6 +29,8 @@ const LOCK_WITHIN: Duration = Duration::from_secs(5);
 /// The session worker can start after this one.
 const TELL_AGAIN: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 5 });
 const TELL_TRIES: usize = 60;
+/// The extension of a file that is still being written.
+const HALF: &str = "tmp";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Entry {
@@ -40,6 +43,10 @@ struct Entry {
     /// The worker ended it with itself.
     #[serde(default)]
     ended: bool,
+    /// The line its chat gets about it, written down before that is sent. Jobs told in one
+    /// line have the same, so what a worker that ends in between leaves is not told again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    line: Option<String>,
 }
 
 /// A job that was running when the last worker went.
@@ -110,8 +117,16 @@ impl Store {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        let mut lost: Vec<Lost> = fs::read_dir(dir)?
+        let left: Vec<PathBuf> = fs::read_dir(dir)?
             .filter_map(|file| Some(file.ok()?.path()))
+            .collect();
+        // Cut off before it took its place.
+        let unfinished = left
+            .iter()
+            .filter(|path| path.extension() == Some(HALF.as_ref()));
+        unfinished.for_each(|path| remove(path));
+        let mut lost: Vec<Lost> = left
+            .into_iter()
             .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
             .filter_map(read)
             .collect();
@@ -141,9 +156,10 @@ impl Store {
             started_at_ms: record.started_at_ms,
             group,
             ended: false,
+            line: None,
         };
         let path = self.dir.join(format!("{}.json", uuid::Uuid::new_v4()));
-        write(&path, &entry);
+        warn(&entry, write(&path, &entry));
         self.files().insert(entry.job_id.clone(), (path, entry));
     }
 
@@ -152,22 +168,26 @@ impl Store {
             return;
         };
         if record.stopped_by == Some(StoppedBy::Restart) {
-            return write(
-                &path,
-                &Entry {
-                    ended: true,
-                    ..entry
-                },
-            );
+            let entry = Entry {
+                ended: true,
+                ..entry
+            };
+            return warn(&entry, write(&path, &entry));
         }
         remove(&path);
     }
 }
 
-fn write(path: &Path, entry: &Entry) {
-    let written = serde_json::to_vec(entry)
-        .map_err(std::io::Error::from)
-        .and_then(|bytes| fs::write(path, bytes));
+/// Whole or not at all: a file that is there already stays until the new one is.
+fn write(path: &Path, entry: &Entry) -> std::io::Result<()> {
+    let half = path.with_extension(HALF);
+    let mut file = File::create(&half)?;
+    file.write_all(&serde_json::to_vec(entry)?)?;
+    file.sync_all()?;
+    fs::rename(&half, path)
+}
+
+fn warn(entry: &Entry, written: std::io::Result<()>) {
     if let Err(error) = written {
         tracing::warn!(job_id = %entry.job_id, %error, "a restart would lose this job without a word");
     }
@@ -242,24 +262,31 @@ fn record(lost: &Lost) -> JobRecord {
 /// Writes one line into each chat that lost a command, and forgets the jobs after it. What
 /// could not be said is tried again at the next start.
 pub async fn tell(calls: Arc<dyn CallFwd>, lost: Vec<Lost>) {
-    let mut chats: BTreeMap<String, Vec<Lost>> = BTreeMap::new();
+    // What an earlier start has said, and could not forget, is a line of its own.
+    let mut chats: BTreeMap<(String, Option<String>), Vec<Lost>> = BTreeMap::new();
     for lost in lost {
-        let chat = chats.entry(lost.entry.session_id.clone()).or_default();
-        chat.push(lost);
+        let line = (lost.entry.session_id.clone(), lost.entry.line.clone());
+        chats.entry(line).or_default().push(lost);
     }
     for attempt in 1..=TELL_TRIES {
         let mut again = BTreeMap::new();
-        for (session_id, lost) in chats {
-            let told = calls
-                .call("session::append", line(&session_id, &lost))
-                .await;
-            match told {
+        for ((session_id, said), mut lost) in chats {
+            let entry_id = match name_line(&mut lost) {
+                Ok(entry_id) => entry_id,
+                Err(error) => {
+                    tracing::warn!(%session_id, %error, "a line about lost commands waits until it can be written down");
+                    again.insert((session_id, said), lost);
+                    continue;
+                }
+            };
+            let line = line(&session_id, &entry_id, &lost);
+            match calls.call("session::append", line).await {
                 // Deleted since: there is nobody to tell.
                 Err(error) if !error.to_string().contains("session/not_found") => {
                     if attempt == TELL_TRIES {
                         tracing::warn!(%session_id, %error, "could not say which commands a restart lost");
                     }
-                    again.insert(session_id, lost);
+                    again.insert((session_id, Some(entry_id)), lost);
                 }
                 _ => lost.iter().for_each(|lost| remove(&lost.path)),
             }
@@ -272,13 +299,33 @@ pub async fn tell(calls: Arc<dyn CallFwd>, lost: Vec<Lost>) {
     }
 }
 
-/// The entry for `session_id`, with the same id each time it is tried.
-fn line(session_id: &str, lost: &[Lost]) -> serde_json::Value {
+/// The entry id of the one line about `lost`, the same each time it is tried, also after
+/// another restart.
+fn name_line(lost: &mut [Lost]) -> std::io::Result<String> {
+    let said = lost.first().and_then(|lost| lost.entry.line.clone());
+    if let Some(entry_id) = said {
+        return Ok(entry_id);
+    }
     let first = lost.first().and_then(|lost| lost.path.file_stem());
     let id = first.unwrap_or_default().to_string_lossy();
+    let entry_id = format!("e_lost_{id}");
+    for lost in lost.iter() {
+        let entry = Entry {
+            line: Some(entry_id.clone()),
+            ..lost.entry.clone()
+        };
+        write(&lost.path, &entry)?;
+    }
+    for lost in lost {
+        lost.entry.line = Some(entry_id.clone());
+    }
+    Ok(entry_id)
+}
+
+fn line(session_id: &str, entry_id: &str, lost: &[Lost]) -> serde_json::Value {
     json!({
         "session_id": session_id,
-        "entry_id": format!("e_lost_{id}"),
+        "entry_id": entry_id,
         "custom": {
             "custom_type": "notice",
             "data": { "reason": "command_lost", "message": words(lost) },

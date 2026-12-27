@@ -318,10 +318,14 @@ pub(crate) async fn spawn_host_job(
         // Finalize-once: an external killer (shell::kill / shutdown sweep) may
         // have already flipped status to Killed and stamped finished_at_ms. Never
         // downgrade a terminal status, and never clobber that kill-time timestamp.
+        // Also one that `shell::kill` had marked by then: its chat hears of the restart.
+        if killed_by_request
+            && signals.by_restart.load(Ordering::Relaxed)
+            && h.record.stopped_by.is_none()
+        {
+            h.record.stopped_by = Some(jobs::StoppedBy::Restart);
+        }
         if h.record.status == JobStatus::Running {
-            if killed_by_request && signals.by_restart.load(Ordering::Relaxed) {
-                h.record.stopped_by = Some(jobs::StoppedBy::Restart);
-            }
             h.record.status = if kill_reason.is_some() || killed_by_request || asked_to_end {
                 JobStatus::Killed
             } else {

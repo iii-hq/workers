@@ -143,6 +143,41 @@ async fn it_is_said_once_however_often_it_is_tried() {
     }
 }
 
+// Prevents: a second line for one of two jobs that were told together, when the worker ends
+// after it has forgotten the first of them.
+#[tokio::test]
+async fn what_was_told_together_stays_one_line_over_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = Store::open(dir.path()).await.unwrap();
+    for id in ["one", "two"] {
+        store.started(&job(id, &["make"], JobStatus::Running), "a", None);
+    }
+    drop(store);
+    let (store, mut lost) = Store::open(dir.path()).await.unwrap();
+    let said = name_line(&mut lost).unwrap();
+    // It was sent, and the worker ended here.
+    remove(&lost[0].path);
+    store.started(&job("three", &["npm"], JobStatus::Running), "a", None);
+    drop(store);
+    // Cut off as it was written: the job's own file is still whole.
+    fs::write(lost[1].path.with_extension(HALF), "{").unwrap();
+
+    let (_store, lost) = Store::open(dir.path()).await.unwrap();
+    let sessions = Arc::new(Sessions::default());
+    tell(sessions.clone(), lost).await;
+
+    let asked = sessions.asked.lock().unwrap();
+    let ids: Vec<&str> = asked
+        .iter()
+        .map(|a| a["entry_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(ids.iter().filter(|id| **id == said).count(), 1);
+    let fresh = asked.iter().find(|a| a["entry_id"] != *said).unwrap();
+    assert!(message(fresh).contains("npm") && !message(fresh).contains("make"));
+    assert_eq!(files(dir.path()), 0);
+}
+
 // Prevents: an agent that waits for the job never hearing of it, and `shell::status`
 // saying that there is no such job.
 #[tokio::test]
@@ -233,6 +268,7 @@ fn several_are_named_in_one_sentence() {
             started_at_ms: 1,
             group: None,
             ended: false,
+            line: None,
         },
         fate,
     };

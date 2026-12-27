@@ -1414,14 +1414,16 @@ impl Tracker {
         }
     }
 
-    /// What runs, then the newest ended, `ended` of them.
+    /// What runs or has an end its chat was not told of, then the newest ended, `ended`
+    /// of them.
     fn kept(&self, ended: usize) -> Vec<&Item> {
-        let mut done: Vec<&Item> = self.items.iter().filter(|i| !i.state.is_live()).collect();
+        let stays = |item: &Item| item.state.is_live() || item.unsaid.is_some();
+        let mut done: Vec<&Item> = self.items.iter().filter(|i| !stays(i)).collect();
         done.sort_by_key(|i| std::cmp::Reverse(i.ended_at_ms.unwrap_or(i.started_at_ms)));
         let keep: Vec<&str> = done.iter().take(ended).map(|i| i.id.as_str()).collect();
         self.items
             .iter()
-            .filter(|i| i.state.is_live() || keep.contains(&i.id.as_str()))
+            .filter(|i| stays(i) || keep.contains(&i.id.as_str()))
             .collect()
     }
 
