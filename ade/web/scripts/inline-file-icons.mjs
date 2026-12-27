@@ -24,7 +24,7 @@ const KEEP = new Set([
 ])
 
 /** Files people name that the IDE set has no mark for, and the nearest one. */
-const NEAREST = { ipynb: 'python', epub: 'document', mmd: 'image' }
+const NEAREST = { ipynb: 'python', epub: 'document', mmd: 'image', mermaid: 'image' }
 
 function readConst(name) {
   const match = new RegExp(`export const ${name}[^=]*= ([^\\n]+)`).exec(source)
