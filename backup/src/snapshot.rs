@@ -23,7 +23,7 @@ pub const STORES: [&str; 2] = ["state", "queue"];
 pub fn stores(host: &Host) -> Result<Vec<String>> {
     let mut held = Vec::new();
     for name in STORES {
-        if host.omit_stores.iter().any(|omit| omit == name) {
+        if host.omits(name) {
             continue;
         }
         ensure!(

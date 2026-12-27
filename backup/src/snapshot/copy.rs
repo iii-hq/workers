@@ -71,6 +71,9 @@ fn skip(relative: &Path, live: Option<&Host>) -> bool {
         if relative.starts_with("queue") || relative.starts_with("state") {
             return true;
         }
+        if relative.starts_with("storage") && host.omits("storage") {
+            return true;
+        }
         if let Ok(bucket) = relative.strip_prefix(OBJECTS) {
             return host
                 .omit_buckets

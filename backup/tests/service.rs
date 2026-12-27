@@ -80,6 +80,8 @@ struct Fixture {
     vault: &'static str,
     /// What the storage worker lists, if it runs, and its settings.
     storage: Option<(Value, Value)>,
+    /// The workers Compose lists, if it runs.
+    declared: Option<Vec<&'static str>>,
     /// More of the worker's environment.
     env: Vec<(&'static str, String)>,
     /// The settings entry as the worker last registered it.
@@ -112,6 +114,7 @@ impl Fixture {
             prepare: None,
             vault: "data/secrets/vault.json",
             storage: None,
+            declared: Some(vec!["backup"]),
             env: vec![],
             entry: None,
         };
@@ -161,6 +164,8 @@ impl Fixture {
             // Relative to the project.
             .env("BACKUP_RESTIC", "../restic/restic")
             .env("BACKUP_DESTINATIONS", json!([S3, SFTP]).to_string())
+            .env("III_COMPOSE_FILE", self.project("worker-compose.yaml"))
+            .env("III_COMPOSE_NAMESPACE", "daemon")
             .env("OTEL_ENABLED", "false")
             .env(
                 "III_URL",
@@ -243,6 +248,15 @@ impl Fixture {
                 Some((list, _)) => list.clone(),
                 None => MISSING.into(),
             },
+            "compose::status" => {
+                assert_eq!(data["file"], json!(self.project("worker-compose.yaml")));
+                self.declared.as_ref().map_or(MISSING.into(), |names| {
+                    let list = names
+                        .iter()
+                        .map(|name| json!({"container":name,"state":"stopped"}));
+                    json!({"containers":list.collect::<Vec<_>>()})
+                })
+            }
             "configuration::get" if data["id"] == "its-entry" => {
                 json!({"value":self.storage.as_ref().unwrap().1})
             }
@@ -585,6 +599,29 @@ async fn objects_kept_outside_the_copied_folder_are_refused_or_left_out() {
             );
         }
     }
+    // It is down, or nobody knows whether the project has one.
+    fixture.storage = None;
+    for declared in [Some(vec!["backup", "storage"]), None] {
+        fixture.declared = declared;
+        assert_eq!(
+            fixture.call(&mut worker, "backup::run").await,
+            Err("STORAGE_NOT_RUNNING".into())
+        );
+    }
+    // It has one, under another name.
+    fixture.declared = Some(vec!["backup", "objects"]);
+    let compose = fixture.project("worker-compose.yaml");
+    let before = fs::read_to_string(&compose).unwrap();
+    fs::write(
+        &compose,
+        "containers: {objects: {worker: package://storage}}",
+    )
+    .unwrap();
+    assert_eq!(
+        fixture.call(&mut worker, "backup::prepare").await,
+        Err("STORAGE_NOT_RUNNING".into())
+    );
+    fs::write(&compose, before).unwrap();
     // An older one does not say where its settings are.
     fixture.storage = Some((json!({"buckets":[docs]}), Value::Null));
     assert_eq!(
@@ -613,6 +650,18 @@ async fn objects_kept_outside_the_copied_folder_are_refused_or_left_out() {
     fixture.env = vec![("BACKUP_OMIT_BUCKETS", json!(["files"]).to_string())];
     let mut worker = fixture.start().await;
     fixture.call(&mut worker, "backup::run").await.unwrap();
+    worker.terminate();
+
+    // Left out as a whole, it needs no answer.
+    fixture.storage = None;
+    fixture.env = vec![("BACKUP_OMIT_STORES", json!(["storage"]).to_string())];
+    let mut worker = fixture.start().await;
+    let done = fixture.call(&mut worker, "backup::run").await.unwrap();
+    let copy = fixture
+        .restic("snapshots")
+        .join(done["snapshot"].as_str().unwrap())
+        .join("project/data");
+    assert!(copy.join("secrets").is_dir() && !copy.join("storage").exists());
 }
 
 #[tokio::test]

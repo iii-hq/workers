@@ -157,7 +157,7 @@ pub struct Host {
     pub approved: Vec<String>,
     pub prepare: Option<PathBuf>,
     pub omit_buckets: Vec<String>,
-    /// Of `state` and `queue`, those that keep nothing in the project.
+    /// Of `state`, `queue` and `storage`, those whose data is left out.
     pub omit_stores: Vec<String>,
 }
 impl Host {
@@ -204,10 +204,10 @@ impl Host {
         ensure!(
             host.omit_stores
                 .iter()
-                .all(|name| snapshot::STORES.contains(&name.as_str())),
+                .all(|name| name == "storage" || snapshot::STORES.contains(&name.as_str())),
             fault(
                 "HOST_SETUP",
-                "BACKUP_OMIT_STORES may hold `state` and `queue`"
+                "BACKUP_OMIT_STORES may hold `state`, `queue` and `storage`"
             )
         );
         for name in &host.omit_buckets {
@@ -225,6 +225,10 @@ impl Host {
             fault("HOST_SETUP", "BACKUP_HOME must be an absolute path")
         );
         Ok(host)
+    }
+
+    pub fn omits(&self, store: &str) -> bool {
+        self.omit_stores.iter().any(|omit| omit == store)
     }
 
     pub fn repository(&self, setting: &Settings) -> Result<String> {

@@ -129,20 +129,29 @@ impl World {
         })
     }
 
-    fn backup(&self) -> Process {
+    /// The worker as Compose starts it, for the project that `file` declares.
+    fn backup_of(&self, file: &Path) -> Process {
         self.start(
             "backup",
-            &mut self.command(env!("CARGO_BIN_EXE_backup"), "project"),
+            self.command(env!("CARGO_BIN_EXE_backup"), "project")
+                .env("III_COMPOSE_FILE", file)
+                .env("III_COMPOSE_NAMESPACE", "daemon"),
         )
     }
 
+    fn backup(&self) -> Process {
+        self.backup_of(&self.path("project/worker-compose.yaml"))
+    }
+
     fn logs(&self) -> String {
-        ["engine", "secrets", "cron", "state", "storage", "backup"]
-            .map(|name| {
-                let text = fs::read_to_string(self.path(&format!("{name}.log")));
-                format!("== {name}\n{}", text.unwrap_or_default())
-            })
-            .concat()
+        [
+            "engine", "compose", "secrets", "cron", "state", "storage", "backup",
+        ]
+        .map(|name| {
+            let text = fs::read_to_string(self.path(&format!("{name}.log")));
+            format!("== {name}\n{}", text.unwrap_or_default())
+        })
+        .concat()
     }
 }
 
@@ -254,7 +263,17 @@ impl Drop for Logs {
 async fn recovery(world: Arc<World>) {
     let _logs = Logs(world.clone());
     let project = world.path("project");
-    fs::write(project.join("worker-compose.yaml"), "containers: {}\n").unwrap();
+    // Compose lists these workers. The test starts them itself.
+    let declare = |file: &Path, names: &[&str]| {
+        let list = names.iter().map(|name| {
+            format!("  {name}:\n    worker: path://.\n    scripts:\n      run: \"true\"\n")
+        });
+        let text = format!("containers:\n{}", list.collect::<String>());
+        fs::write(file, text).unwrap();
+    };
+    declare(&project.join("worker-compose.yaml"), &["backup", "state"]);
+    let with_storage = world.path("engine/worker-compose.yaml");
+    declare(&with_storage, &["backup", "storage"]);
     fs::write(project.join("data/queue/current"), "queue-1").unwrap();
     let live = Connection::open(project.join("data/app.db")).unwrap();
     live.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t(n); INSERT INTO t VALUES (41);")
@@ -284,6 +303,40 @@ async fn recovery(world: Arc<World>) {
         &mut world.command(binary("III_SECRETS_BIN"), "project"),
     );
     until(&iii, "secrets::list", |_| true).await;
+    let mut compose = world.command(binary("III_ENGINE_BIN"), "project");
+    compose.args(["compose", "--namespace", "daemon"]);
+    let _compose = world.start("compose", &mut compose);
+
+    // `storage` does not run yet. That is fine if Compose says that the project
+    // has none, and until Compose answers nobody can say.
+    let worker = world.backup();
+    until(&iii, "backup::status", |_| true).await;
+    let begin = Instant::now();
+    loop {
+        let refused = call(&iii, "backup::run", json!({})).await.unwrap_err();
+        if refused.code() == Some("EXTERNAL_STORE_REQUIRED") {
+            break;
+        }
+        assert_eq!(refused.code(), Some("STORAGE_NOT_RUNNING"), "{refused}");
+        assert!(begin.elapsed() < Duration::from_secs(60), "no Compose");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    worker.terminate();
+
+    // Not if Compose lists one.
+    let ask = CallRequest {
+        function_id: "compose::status".into(),
+        payload: json!({"file":&with_storage}),
+        action: None,
+        timeout_ms: Some(30_000),
+    };
+    let listed = iii.call(ask.namespace("daemon")).await.unwrap();
+    assert_eq!(listed["containers"][1]["container"], "storage");
+    let worker = world.backup_of(&with_storage);
+    until(&iii, "backup::status", |_| true).await;
+    let refused = call(&iii, "backup::run", json!({})).await.unwrap_err();
+    assert_eq!(refused.code(), Some("STORAGE_NOT_RUNNING"), "{refused}");
+    worker.terminate();
     let [state, storage] = world.data_workers(&project);
     until(&iii, "state::list_groups", |_| true).await;
     until(&iii, "storage::listBuckets", |_| true).await;
