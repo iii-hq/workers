@@ -7,11 +7,15 @@ import type { ChatBackend } from '@/lib/backend'
 import {
   backgroundNotices,
   dismissBackgroundNotice,
+  noticeKey,
 } from '@/lib/background-notices'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
-import type { startInBackground } from '@/lib/start-in-background'
+import type {
+  BackgroundStart,
+  startInBackground,
+} from '@/lib/start-in-background'
 import type { Conversation } from '@/types/chat'
-import type { ComposerSubmitPayload } from './composer/host'
+import type { ComposerSubmitPayload, SeveralModels } from './composer/host'
 
 const mocks = vi.hoisted(() => ({
   models: [{ id: 'openai::one', label: 'one' }],
@@ -32,6 +36,7 @@ const mocks = vi.hoisted(() => ({
   composer: null as null | {
     onSubmit?: (payload: ComposerSubmitPayload) => void
     onSubmitInBackground?: (payload: ComposerSubmitPayload) => void
+    severalModels?: SeveralModels
   },
 }))
 vi.mock('@/lib/iii-client', () => ({
@@ -39,7 +44,8 @@ vi.mock('@/lib/iii-client', () => ({
     call: async () => Promise.reject(new Error('no engine in tests')),
   }),
 }))
-vi.mock('@/lib/start-in-background', () => ({
+vi.mock('@/lib/start-in-background', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   startInBackground: mocks.start,
 }))
 vi.mock('@/lib/working-dir', async (importOriginal) => ({
@@ -171,7 +177,8 @@ async function show(conversation: Conversation) {
   })
 }
 afterEach(async () => {
-  for (const { chatId } of backgroundNotices()) dismissBackgroundNotice(chatId)
+  for (const notice of backgroundNotices())
+    dismissBackgroundNotice(noticeKey(notice))
   await act(async () => root.unmount())
   host.remove()
   setChatCapabilitiesForTests(null)
@@ -286,4 +293,64 @@ it('hands on the model in sight, also from a chat that has started', async () =>
   expect(mocks.next).toHaveBeenCalledWith(
     expect.objectContaining({ model: 'openai::one' }),
   )
+})
+
+it('asks every chosen model with Enter, and stays where it is', async () => {
+  const pick = (harness: string, model: string) => ({
+    harness,
+    model,
+    thinkingLevel: 'default',
+  })
+  await act(async () =>
+    mocks.composer?.severalModels?.onChange([
+      pick('iii', 'openai::one'),
+      pick('acp-made', 'acp-made::two'),
+    ]),
+  )
+  expect(mocks.composer?.severalModels?.choices).toHaveLength(2)
+  const starts: BackgroundStart[] = [
+    { chatId: 'c-1', state: 'started', notices: ['a file was not read'] },
+    { chatId: 'c-2', state: 'draft', reason: 'signed out', notices: [] },
+  ]
+  mocks.start.mockImplementation(async (_message, _chats, { onStart }) => {
+    for (const [at, start] of starts.entries()) onStart?.(start, at)
+    return starts
+  })
+  await act(async () => mocks.composer?.onSubmit?.(go))
+  const [message, chats] = mocks.start.mock.calls[0]
+  expect(message).toEqual(go)
+  expect(
+    chats.map(({ harness, model, workingDir }) => [harness, model, workingDir]),
+  ).toEqual([
+    ['iii', 'openai::one', '/w/acme'],
+    ['acp-made', 'acp-made::two', '/w/acme'],
+  ])
+  expect(mocks.stream).not.toHaveBeenCalled()
+  expect(mocks.next).not.toHaveBeenCalled()
+  expect(mocks.append.mock.calls.map(([id]) => id)).toEqual(['c-1', 'c-2'])
+  // The next question goes to the chat's own model again.
+  expect(mocks.composer?.severalModels?.choices).toBeNull()
+})
+
+it('offers several models only before the first message', async () => {
+  expect(mocks.composer?.severalModels).toBeDefined()
+  await show({ ...draft, draft: false })
+  expect(mocks.composer?.severalModels).toBeUndefined()
+})
+
+it('asks one model where a profile sets it', async () => {
+  const choice = { harness: 'iii', thinkingLevel: 'default' }
+  await act(async () =>
+    mocks.composer?.severalModels?.onChange([
+      { ...choice, model: 'openai::one' },
+      { ...choice, model: 'openai::two' },
+    ]),
+  )
+  const profile = { id: 'fixed', name: 'Fixed', model: 'openai::one' }
+  await show({ ...draft, agentProfile: profile })
+  expect(mocks.composer?.severalModels).toBeUndefined()
+  await act(async () => mocks.composer?.onSubmit?.(go))
+  expect(mocks.start).not.toHaveBeenCalled()
+  await show(draft)
+  await act(async () => mocks.composer?.severalModels?.onChange(null))
 })

@@ -34,6 +34,12 @@ it('says where the chat works, and what the worker had to say', () => {
     'this chat works in its own worktree /w/acme.chat-1/web, on branch chat-1, from origin/main.',
   )
   expect(
+    worktreeNotice({
+      ...made,
+      base: 'b44b6ea035816aabac42ef1d925c8029817baeca',
+    }),
+  ).toMatch(/, from b44b6ea035\.$/)
+  expect(
     worktreeNotice({ ...made, note: 'origin could not be reached.' }),
   ).toMatch(/origin could not be reached\.$/)
 })

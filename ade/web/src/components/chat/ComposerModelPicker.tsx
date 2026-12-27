@@ -37,6 +37,7 @@ export function ComposerModelPicker({
   harnesses,
   lockedReason,
   switching,
+  several,
   pausedReason,
   capabilities,
   disabled,
@@ -69,6 +70,7 @@ export function ComposerModelPicker({
       choice={harnesses}
       lockedReason={lockedReason}
       switching={switching}
+      several={several}
       pausedReason={pausedReason}
       openRequest={openRequest}
       openQuery={openQuery}

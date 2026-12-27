@@ -42,6 +42,7 @@ import type { FunctionEntry } from '@/lib/functions'
 import type { HarnessCapabilities } from '@/lib/harnesses'
 import type { MentionSearchContext } from '@/lib/mentions/types'
 import type { ProviderListEntry } from '@/lib/models-catalog'
+import type { ModelChoice } from '@/lib/several-models'
 import type {
   Attachment,
   ModelId,
@@ -144,6 +145,14 @@ export interface ComposerModelsHost {
   lockedReason?: string | null
   /** A picked model is being checked: the picker stays open and takes nothing. */
   switching?: boolean
+  /** Asking several models at once; absent where the message goes to one. */
+  several?: SeveralModels
+}
+
+export interface SeveralModels {
+  /** Two or more; null while it is the chat's own model only. */
+  choices: readonly ModelChoice[] | null
+  onChange: (next: readonly ModelChoice[] | null) => void
 }
 
 /**

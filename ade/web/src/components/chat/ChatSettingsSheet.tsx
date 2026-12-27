@@ -35,6 +35,7 @@ import { agentOptionsLabel } from './agent-options/AgentOptionsMenu'
 import { AgentOptionsPanel } from './agent-options/AgentOptionsPanel'
 import type { AgentOptionsHandle } from './agent-options/use-agent-options'
 import { BankPickerPanel } from './BankPicker'
+import type { SeveralModels } from './composer/host'
 import { DirectoryPicker, type WorktreePickerOptions } from './DirectoryPicker'
 import { ModelIdentityMeta } from './ModelIdentity'
 import { ModelPickerPanel } from './ModelPicker'
@@ -78,6 +79,7 @@ interface ChatSettingsSheetProps {
   modelLockedReason?: string | null
   /** See `ComposerModelsHost.switching`. */
   modelSwitching?: boolean
+  severalModels?: SeveralModels
   /** The harness's own providers; absent for iii's, which are set up here. */
   modelProviders?: ProviderListEntry[]
   showReasoningEffort?: boolean
@@ -176,6 +178,7 @@ export function ChatSettingsSheet({
   harnessChoice,
   modelLockedReason,
   modelSwitching,
+  severalModels,
   modelProviders,
   showReasoningEffort,
   catalogLoading,
@@ -400,6 +403,7 @@ export function ChatSettingsSheet({
                 (modelOff ? 'The model can’t be changed right now.' : null)
               }
               switching={modelSwitching}
+              several={severalModels}
               thinkingLevel={thinkingLevel}
               onChange={(next, effort) => {
                 const result = onModelChange(next, effort)

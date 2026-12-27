@@ -28,6 +28,7 @@ import {
   getTriggerDisplayModelName,
 } from './providerIconUtils'
 import { SteadyLabel, steadyAnchor } from './steady-anchor'
+import type { ChosenModel } from './types'
 
 // viewport: phone chrome — the sm and max-sm utilities here are the console's
 // phone-vs-desktop presentation (sheet width, stacked columns, 16px text), not
@@ -51,6 +52,8 @@ export interface ProviderModelPickerProps
   triggerSuffix?: ReactNode
   /** Names the suffix for the tooltip and screen readers. */
   triggerDetail?: string | null
+  /** The models that are asked together, in place of the one. */
+  several?: ReadonlyArray<ChosenModel>
   /** Another number starts the list afresh, on `initialQuery`. */
   openedAt?: number
   /** Why the model is set for this chat; the picker still opens to look. */
@@ -67,6 +70,7 @@ export function ProviderModelPicker({
   modelLogo,
   triggerSuffix,
   triggerDetail,
+  several,
   openedAt = 0,
   lockedReason,
   ...picker
@@ -103,19 +107,40 @@ export function ProviderModelPicker({
       .get(picker.activeInstanceId)
       ?.find((option) => option.slug === picker.model) ??
     retainedModelWhileProviderLocked(activeEntry, picker.model)
+  const names = several?.map(({ name }) => name)
+  // As T3 Code has it: two by name, the rest by number.
+  const severalLabel =
+    names &&
+    [
+      ...names.slice(0, 2),
+      ...(names.length > 2 ? [`${names.length - 2} more`] : []),
+    ].join(', ')
   const title =
     triggerLabel ??
+    severalLabel ??
     (selectedModel
       ? getTriggerDisplayModelName(selectedModel)
       : picker.model || 'Choose model')
   const unavailable =
-    triggerLabel === undefined && selectedModel?.isUnavailable === true
+    triggerLabel === undefined &&
+    !several &&
+    selectedModel?.isUnavailable === true
   const fullName =
-    triggerLabel ?? (selectedModel ? getDisplayModelName(selectedModel) : title)
+    triggerLabel ??
+    names?.join(', ') ??
+    (selectedModel ? getDisplayModelName(selectedModel) : title)
+  // One mark for each harness, however many of its models are asked.
+  const marks = several
+    ? [...new Map(several.map(({ entry }) => [entry.id, entry])).values()]
+    : activeEntry
+      ? [activeEntry.harness]
+      : []
   const description = [
     `${fullName}${unavailable ? ' (Unavailable)' : ''}`,
     triggerDetail,
-    activeEntry?.displayName,
+    several
+      ? marks.map(({ name }) => name).join(', ')
+      : activeEntry?.displayName,
     lockedReason,
   ].filter(Boolean)
 
@@ -159,18 +184,25 @@ export function ProviderModelPicker({
         }
       >
         <span className="flex min-w-0 flex-1 items-center gap-1.5">
-          {activeEntry && triggerLabel === undefined ? (
+          {marks.length > 0 && triggerLabel === undefined ? (
             // Narrow composers show the model's logo in its place.
             <span data-model-picker-trigger-icon className="contents">
-              <HarnessMark
-                harness={activeEntry.harness}
-                className="mx-0! size-4"
-              />
+              {marks.slice(0, 3).map((harness) => (
+                <HarnessMark
+                  key={harness.id}
+                  harness={harness}
+                  className="mx-0! size-4"
+                />
+              ))}
             </span>
           ) : null}
           {modelLogo && triggerLabel === undefined ? (
             <span data-model-picker-name-logo className="hidden">
-              {modelLogo}
+              {several ? (
+                <span className="text-xs tabular-nums">×{several.length}</span>
+              ) : (
+                modelLogo
+              )}
             </span>
           ) : null}
           {/* Long names such as "Fusion (Claude Opus 5.5 Medium + SWE-2 High)" would push the composer. */}

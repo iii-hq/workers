@@ -22,6 +22,7 @@ import {
   toggleStar,
   usePinnedModels,
 } from '@/lib/pinned-models'
+import { toggleModel } from '@/lib/several-models'
 import { playUiSound } from '@/lib/ui-sounds'
 import { GENERAL_ANCHOR } from '@/pages/Configuration/lib/general-settings-index'
 import { openGeneralSettingsRow } from '@/pages/Configuration/lib/reveal-general-row'
@@ -33,9 +34,10 @@ import {
   type SpeedLevel,
   type ThinkingLevel,
 } from '@/types/chat'
+import type { SeveralModels } from '../composer/host'
 import { HarnessMark } from '../HarnessMark'
 import { ModelMark } from '../ModelMark'
-import { providerForModel } from '../model-picker-presentation'
+import { modelNameFromId, providerForModel } from '../model-picker-presentation'
 import { ComposerEffortColumn } from './ComposerEffortColumn'
 import { ComposerPickerFooter } from './ComposerPickerFooter'
 import type { DockedModelPickerProps } from './DockedModelPicker'
@@ -61,7 +63,8 @@ import { providerInstanceEntry } from './lib/instances'
 import type { ModelPick } from './lib/picker-props'
 import type { ProviderOptionSelection } from './lib/types'
 import { PickerNote } from './PickerNote'
-import type { HarnessChoice, ModelPickerAutomatic } from './types'
+import { SeveralModelsColumn } from './SeveralModelsColumn'
+import type { ChosenModel, HarnessChoice, ModelPickerAutomatic } from './types'
 
 export interface PickerBridgeInput {
   value: ModelId | null
@@ -99,6 +102,8 @@ export interface PickerBridgeInput {
   /** Where a provider is added, when not in the Providers dialog. */
   onAddProvider?: () => void
   loading?: boolean
+  /** Asking several models at once, where the host can. */
+  several?: SeveralModels
 }
 
 const DEFAULT_EFFORT: ThinkingLevel = 'default'
@@ -126,6 +131,8 @@ export function usePickerBridge(
   logo: React.ReactNode
   suffix: React.ReactNode
   detail: string | null
+  /** The models that are asked together; absent for one. */
+  several?: ReadonlyArray<ChosenModel>
 } {
   const {
     value,
@@ -141,6 +148,7 @@ export function usePickerBridge(
     switching = false,
     showProviderConfiguration = true,
     loading = false,
+    several,
   } = input
   const ctx = useConversationsCtxOptional()
   const stored = usePinnedModels()
@@ -353,6 +361,67 @@ export function usePickerBridge(
     else apply()
   }
 
+  // Without a model of its own in the chat there is nothing to add one to.
+  const canAskSeveral =
+    several !== undefined && value !== null && own.capabilities.model
+  const toggle = (instanceId: string, slug: string) => {
+    if (!several || !value) return
+    // An agent that runs what it is set to has no model to name.
+    if (slug === OWN_MODEL || slug === AUTOMATIC_MODEL) {
+      several.onChange(null)
+      pick(instanceId, slug)
+      return
+    }
+    playUiSound('switch')
+    const next = toggleModel(
+      several.choices ?? [
+        {
+          harness,
+          model: value,
+          thinkingLevel,
+          speed,
+          ...(input.modelOptions?.length
+            ? { modelOptions: [...input.modelOptions] }
+            : {}),
+        },
+      ],
+      {
+        harness: instanceId,
+        model: slug,
+        thinkingLevel: startOf(instanceId, slug),
+      },
+    )
+    several.onChange(next.length > 1 ? next : null)
+    // One is left, and it is the chat's from here on.
+    const [last] = next
+    if (next.length === 1 && (last.harness !== harness || last.model !== value))
+      pick(last.harness, last.model)
+  }
+  const selected = canAskSeveral ? several.choices : null
+  const chosen = selected?.map((choice) => {
+    const entry = entries.find(({ id }) => id === choice.harness)
+    const model = modelOptionsByInstance
+      .get(choice.harness)
+      ?.find((one) => one.slug === choice.model)
+    const effort = descriptorsOf(
+      optionOf(choice.harness, choice.model),
+      true,
+    ).find(isEffort)
+    return {
+      harness: choice.harness,
+      model: choice.model,
+      entry: entry ?? ownEntry(choice.harness, undefined),
+      name: model?.name ?? modelNameFromId(choice.model),
+      // "Default (Medium)" would leave no room for the name.
+      level:
+        effort?.type === 'select'
+          ? effort.options
+              .find(({ id }) => id === choice.thinkingLevel)
+              ?.label.replace(/^Default \((.+)\)$/, '$1')
+          : undefined,
+    }
+  })
+
   const addProvider =
     input.onAddProvider ?? (() => requestModelLibrary({ view: 'add-provider' }))
   const canConfigure = showProviderConfiguration && ctx !== null
@@ -394,8 +463,9 @@ export function usePickerBridge(
 
   return {
     logo,
-    suffix,
-    detail,
+    suffix: chosen ? null : suffix,
+    detail: chosen ? null : detail,
+    several: chosen,
     picker: {
       activeInstanceId: harness,
       model,
@@ -436,7 +506,19 @@ export function usePickerBridge(
           ? providerReason(listOf(entry).providers, slug)
           : null
       },
-      onInstanceModelChange: pick,
+      onInstanceModelChange: (instanceId, slug) => {
+        several?.onChange(null)
+        pick(instanceId, slug)
+      },
+      ...(canAskSeveral
+        ? {
+            onToggleModel: toggle,
+            selectedModels: chosen?.map((one) => ({
+              instanceId: one.harness,
+              model: one.model,
+            })),
+          }
+        : {}),
       ...(choice || canConfigure
         ? {
             onOpenProviderSetup: (instanceId: string) => {
@@ -478,12 +560,14 @@ export function usePickerBridge(
         </>
       ),
       optionsDisabled: fixed,
-      ...(showReasoningEffort
-        ? {
-            effortColumn: <ComposerEffortColumn traits={traits} />,
-            footer: <ComposerPickerFooter traits={traits} />,
-          }
-        : {}),
+      ...(chosen
+        ? { effortColumn: <SeveralModelsColumn models={chosen} /> }
+        : showReasoningEffort
+          ? {
+              effortColumn: <ComposerEffortColumn traits={traits} />,
+              footer: <ComposerPickerFooter traits={traits} />,
+            }
+          : {}),
     },
   }
 }

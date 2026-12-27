@@ -73,7 +73,7 @@ export function ModelPicker({
   const anchorRef = useRef<HTMLSpanElement>(null)
   const pickerDisabled = disabled || (loading && !choice)
   const lockedReason = input.lockedReason ?? pausedReason
-  const { picker, logo, suffix, detail } = usePickerBridge(
+  const { picker, logo, suffix, detail, several } = usePickerBridge(
     { ...input, lockedReason },
     { open, onClose: () => setOpen(false) },
   )
@@ -162,12 +162,17 @@ export function ModelPicker({
         modelLogo={logo}
         triggerSuffix={suffix}
         triggerDetail={detail}
+        several={several}
         triggerClassName={cn(
           triggerAppearance === 'default' && 'h-9 w-full flex-1 px-3',
           triggerClassName,
         )}
       />
-      {triggerAppearance === 'subtle' && value && provider.id && !ownsModel ? (
+      {triggerAppearance === 'subtle' &&
+      value &&
+      provider.id &&
+      !ownsModel &&
+      !several ? (
         <ModelDetailsPopover
           modelId={value}
           modelLabel={

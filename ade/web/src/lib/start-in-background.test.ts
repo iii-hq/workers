@@ -13,6 +13,10 @@ const mocks = vi.hoisted(() => ({
   addAlwaysAllow: vi.fn(async () => ({})),
   activateWorkingDir: vi.fn(),
   onConnection: vi.fn(),
+  copyAgentOptions: vi.fn(async () => {}),
+}))
+vi.mock('@/lib/copy-agent-options', () => ({
+  copyAgentOptions: mocks.copyAgentOptions,
 }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({
@@ -58,6 +62,7 @@ import type { ChatProject } from './backend/projects'
 import {
   backgroundNotices,
   dismissBackgroundNotice,
+  noticeKey,
 } from './background-notices'
 import { isChatStarting, stopChatStart } from './chat-start'
 import { composerRefills } from './composer-refills'
@@ -71,6 +76,7 @@ import {
   releaseMessage,
   takeHeldMessage,
 } from './held-message'
+import { askSeveral, setSeveralModels, severalModels } from './several-models'
 import {
   type BackgroundDeps,
   draftLike,
@@ -690,5 +696,201 @@ describe('a message that a reload left on its way', () => {
     expect(await takeHeldMessage('b', async () => undefined)).toMatchObject({
       unsure: true,
     })
+  })
+})
+
+describe('one question to several models', () => {
+  const choices = [
+    { harness: 'iii', model: 'a::one', thinkingLevel: 'high' },
+    { harness: 'acp-made', model: 'b::two', thinkingLevel: 'low' },
+  ] as const
+  const ask = (from: Conversation) =>
+    askSeveral(message, from, choices, () => true, deps)
+  const told = () =>
+    backgroundNotices().map(({ chatId, reason, several }) => ({
+      chatId,
+      reason,
+      several,
+    }))
+  beforeEach(() => {
+    for (const notice of backgroundNotices())
+      dismissBackgroundNotice(noticeKey(notice))
+  })
+
+  it('makes a chat for each, in its own worktree, and leaves this one free', async () => {
+    const from = chat()
+    setSeveralModels(from.id, choices)
+    await ask(from)
+    expect(mocks.startChatsTogether).toHaveBeenCalledTimes(1)
+    expect(
+      send.mock.calls.map(([words, model, options]) => [
+        words,
+        model,
+        options?.harness,
+        options?.workingDir,
+        options?.attachedFiles?.length,
+      ]),
+    ).toEqual([
+      ['fix the build', 'a::one', 'iii', '/w/acme.chat-1', 1],
+      ['fix the build', 'b::two', 'acp-made', '/w/acme.chat-2', 1],
+    ])
+    expect(list.map(({ id }) => id)).not.toContain(from.id)
+    expect(severalModels(from.id)).toBeNull()
+    expect(texts.size).toBe(0)
+    expect(heldMessages()).toEqual([])
+    expect(told()).toEqual([
+      { chatId: list[0].id, several: { of: 2, started: 2 }, reason: undefined },
+    ])
+  })
+
+  it('starts none without a worktree each: message and models are back in the box', async () => {
+    mocks.startChatsTogether.mockRejectedValue(
+      new Error('this folder is in no git repository'),
+    )
+    const from = chat()
+    setSeveralModels(from.id, choices)
+    await ask(from)
+    expect(send).not.toHaveBeenCalled()
+    expect(list).toEqual([])
+    expect(texts.get(from.id)).toBe('fix the build')
+    expect(files.get(from.id)).toHaveLength(1)
+    expect(severalModels(from.id)).toEqual(choices)
+    expect(heldMessages()).toEqual([])
+    expect(told()).toMatchObject([
+      { chatId: from.id, reason: expect.stringContaining('git repository') },
+    ])
+  })
+
+  it('goes on with the others when one is refused, which keeps the message', async () => {
+    send.mockImplementation(async (_text, model) => {
+      if (model === 'b::two') throw new Error('signed out')
+    })
+    await ask(chat())
+    const [good, bad] = list
+    expect(texts.get(good.id)).toBeUndefined()
+    expect(texts.get(bad.id)).toBe('fix the build')
+    expect(told()).toMatchObject([
+      { chatId: bad.id, reason: expect.stringContaining('signed out') },
+      { chatId: good.id, several: { of: 2, started: 1 } },
+    ])
+  })
+
+  it.each([
+    ['no project', { noProject: true }],
+    ['a folder it keeps', { keepFolder: true }],
+  ])('makes no worktrees elsewhere for a chat with %s', async (_, own) => {
+    const from = chat(own)
+    await ask(from)
+    expect(mocks.startChatsTogether).not.toHaveBeenCalled()
+    expect(texts.get(from.id)).toBe('fix the build')
+    expect(told()[0].reason).toBeDefined()
+  })
+
+  it('gives every chat the mode of this one, also before the page has read it', async () => {
+    const from = chat()
+    // The default for new chats is full; this one was set to manual.
+    mocks.getApprovalSettings.mockImplementation(async (id: string) =>
+      id === from.id
+        ? { mode: 'manual', mode_set_at: 5 }
+        : { mode: 'full', mode_set_at: 0 },
+    )
+    deps.permissionMode = 'stored'
+    await ask(from)
+    expect(send).toHaveBeenCalledTimes(2)
+    // What each one was set to last, before its message went out.
+    const modes = new Map(mocks.setApprovalMode.mock.calls as never)
+    expect(list.map(({ id }) => modes.get(id))).toEqual(['manual', 'manual'])
+  })
+
+  it('starts none while nobody can say in which mode', async () => {
+    const from = chat()
+    mocks.getApprovalSettings.mockRejectedValue(new Error('gate is gone'))
+    deps.permissionMode = 'stored'
+    await ask(from)
+    expect(send).not.toHaveBeenCalled()
+    expect(mocks.startChatsTogether).not.toHaveBeenCalled()
+    expect(texts.get(from.id)).toBe('fix the build')
+    expect(told()[0].reason).toBe('gate is gone')
+  })
+
+  it('says no more that it failed once it is sent again', async () => {
+    mocks.startChatsTogether.mockRejectedValueOnce(new Error('disk full'))
+    const from = chat()
+    await ask(from)
+    expect(backgroundNotices().map(noticeKey)).toEqual([from.id])
+    await ask(from)
+    expect(told()).toMatchObject([{ several: { of: 2, started: 2 } }])
+  })
+
+  it('tells of git only where git is the reason', async () => {
+    mocks.startChatsTogether.mockRejectedValue(new Error('disk full'))
+    await ask(chat())
+    expect(told()[0].reason).toBe('disk full')
+  })
+
+  it('says at once that one was refused, while another still waits', async () => {
+    let answer = () => {}
+    send.mockImplementation(async (_text, model) => {
+      if (model === 'b::two') throw new Error('signed out')
+      await new Promise<void>((resolve) => {
+        answer = resolve
+      })
+    })
+    const asking = ask(chat())
+    await vi.waitFor(() =>
+      expect(told()).toMatchObject([
+        { reason: expect.stringContaining('signed out') },
+      ]),
+    )
+    answer()
+    await asking
+    expect(told().at(-1)?.several).toEqual({ of: 2, started: 1 })
+  })
+
+  it('keeps the notices of two questions in a row apart', async () => {
+    mocks.startChatsTogether.mockRejectedValueOnce(new Error('disk full'))
+    const from = chat()
+    await Promise.all([ask(from), ask(from)])
+    expect(told()).toHaveLength(2)
+    expect(told()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ reason: 'disk full' }),
+        expect.objectContaining({ several: { of: 2, started: 2 } }),
+      ]),
+    )
+  })
+
+  it('takes along what was set for every agent among them, before anything starts', async () => {
+    deps.keepsOptions = ({ harness }) => harness !== 'iii'
+    const from = chat({ harness: 'iii' })
+    await ask(from)
+    expect(mocks.copyAgentOptions.mock.calls).toEqual([
+      [
+        expect.objectContaining({ id: from.id, harness: 'acp-made' }),
+        [expect.objectContaining({ id: list[1].id, model: 'b::two' })],
+      ],
+    ])
+    vi.clearAllMocks()
+    mocks.copyAgentOptions.mockRejectedValueOnce(new Error('no answer'))
+    await ask(chat({ harness: 'iii' }))
+    expect(mocks.startChatsTogether).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('a reload finds the message while the worktrees are being made', async () => {
+    let made = (_: unknown[]) => {}
+    mocks.startChatsTogether.mockReturnValue(
+      new Promise((resolve) => {
+        made = resolve
+      }),
+    )
+    const from = chat()
+    const asking = ask(from)
+    expect(heldMessages().map(({ text }) => text)).toEqual(['fix the build'])
+    expect(heldMessages()[0].chatId).not.toBe(from.id)
+    expect(told()).toMatchObject([{ chatId: from.id, several: { of: 2 } }])
+    made([place(1), place(2)])
+    await asking
+    expect(heldMessages()).toEqual([])
   })
 })

@@ -92,7 +92,9 @@ export interface CreatedWorktree {
 
 /** The line in the chat that says where it works. */
 export function worktreeNotice(made: CreatedWorktree): string {
-  const from = made.base ? `, from ${made.base}` : ''
+  // Several chats on one question start from a commit, which is long.
+  const base = made.base?.replace(/^([0-9a-f]{10})[0-9a-f]{30}$/, '$1')
+  const from = base ? `, from ${base}` : ''
   const said = [
     `this chat works in its own worktree ${made.folder}, on branch ${made.branch}${from}.`,
   ]

@@ -24,3 +24,11 @@ export function useKeepsOptions(harness: string, answers: boolean): boolean {
   }, [answers, harness])
   return answers || kept
 }
+
+/** The same for a chat that isn't open: `answering` are those that say so now. */
+export function keepsOptions(
+  harness: string,
+  answering: readonly string[],
+): boolean {
+  return answering.includes(harness) || keepers.has(harness)
+}

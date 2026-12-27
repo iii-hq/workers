@@ -27,3 +27,13 @@ export interface ModelPickerAutomatic {
   label: string
   onSelect: () => void
 }
+
+/** One of several models that are asked together. */
+export interface ChosenModel {
+  harness: string
+  model: ModelId
+  entry: HarnessEntry
+  name: string
+  /** The effort it starts at; absent for a model without levels. */
+  level?: string
+}

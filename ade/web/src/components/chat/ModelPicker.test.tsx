@@ -12,6 +12,7 @@ import type { ProviderListEntry } from '@/lib/models-catalog'
 import { loadPinnedModels, savePinnedModels } from '@/lib/pinned-models'
 import { loadLastModel } from '@/lib/storage'
 import type { ModelOption } from '@/types/chat'
+import type { SeveralModels } from './composer/host'
 import {
   ModelPicker,
   ModelPickerPanel,
@@ -346,16 +347,20 @@ describe('opened by a request', () => {
     expect(onChange).toHaveBeenCalledWith(SOL.id, 'default')
   })
 
-  it('marks the first match, not the chat’s model further down', async () => {
-    await render({ value: SOL.id, openRequest: 0 })
-    await render({ value: SOL.id, openRequest: 1, openQuery: 'openai' })
-    const [first] = rows()
-    expect(first).not.toBe(SOL.id)
-    expect(rows()).toContain(SOL.id)
-    expect(get(row(first ?? '')).hasAttribute('data-highlighted')).toBe(true)
-    await enter()
-    expect(onChange).toHaveBeenCalledWith(first, 'default')
-  })
+  it.each([undefined, { choices: null, onChange: () => {} }])(
+    'marks the first match, not the chat’s model further down',
+    async (several) => {
+      const chat = { value: SOL.id, several }
+      await render({ ...chat, openRequest: 0 })
+      await render({ ...chat, openRequest: 1, openQuery: 'openai' })
+      const [first] = rows()
+      expect(first).not.toBe(SOL.id)
+      expect(rows()).toContain(SOL.id)
+      expect(get(row(first ?? '')).hasAttribute('data-highlighted')).toBe(true)
+      await enter()
+      expect(onChange).toHaveBeenCalledWith(first, 'default')
+    },
+  )
 
   it('opens on the list without words, and says when nothing matches', async () => {
     await render({ openRequest: 0 })
@@ -695,5 +700,93 @@ describe('effort and speed', () => {
     })
     await press()
     expect(onSpeed).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('several models at once', () => {
+  const several = (choices: SeveralModels['choices'] = null) => ({
+    choices,
+    onChange: vi.fn<SeveralModels['onChange']>(),
+  })
+  const LUNA_AND_SOL = [LUNA, SOL].map(({ id }) => ({
+    harness: 'iii',
+    model: id,
+    thinkingLevel: 'default',
+  }))
+  const click = (id: string, shiftKey: boolean) =>
+    act(async () => {
+      get(`[data-model-option="${id}"]`).dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey }),
+      )
+    })
+
+  it('adds a model with Shift, beside the chat’s own with its level', async () => {
+    const host = several()
+    await render({ several: host, thinkingLevel: 'high', choice: ONLY_III })
+    await act(async () => trigger().click())
+    await click(SOL.id, true)
+    expect(onChange).not.toHaveBeenCalled()
+    expect(host.onChange).toHaveBeenCalledWith([
+      expect.objectContaining({ model: LUNA.id, thinkingLevel: 'high' }),
+      expect.objectContaining({ model: SOL.id, thinkingLevel: 'default' }),
+    ])
+  })
+
+  it('goes back to one with a plain click', async () => {
+    const host = several(LUNA_AND_SOL)
+    await render({ several: host, choice: ONLY_III })
+    await act(async () => trigger().click())
+    await click(OPUS.id, false)
+    expect(host.onChange).toHaveBeenCalledWith(null)
+    expect(onChange).toHaveBeenCalledWith(OPUS.id, 'default')
+  })
+
+  it('leaves the other one to the chat when its own is taken out', async () => {
+    const host = several(LUNA_AND_SOL)
+    await render({ several: host, choice: ONLY_III })
+    await act(async () => trigger().click())
+    await click(LUNA.id, true)
+    expect(host.onChange).toHaveBeenCalledWith(null)
+    expect(onChange).toHaveBeenCalledWith(SOL.id, 'default')
+  })
+
+  it('names them on the button and lists them beside the models', async () => {
+    const three = [
+      ...LUNA_AND_SOL,
+      { harness: 'iii', model: OPUS.id, thinkingLevel: 'default' },
+    ]
+    three[1] = { ...three[1], thinkingLevel: 'high' }
+    await render({ several: several(three), choice: ONLY_III })
+    expect(get('[data-model-picker-name]').textContent).toBe(
+      'Luna, Sol, 1 more',
+    )
+    expect(trigger().getAttribute('aria-label')).toContain('Luna, Sol, Opus')
+    await act(async () => trigger().click())
+    const list = get('[aria-label="Models that are asked"]')
+    expect([...list.children].map((row) => row.textContent)).toEqual([
+      'LunaDefault',
+      'SolHigh',
+      'Opus',
+    ])
+  })
+
+  it('keeps the choice when Right is pressed in the search', async () => {
+    const host = several(LUNA_AND_SOL)
+    await render({ several: host, choice: ONLY_III })
+    await act(async () => trigger().click())
+    await act(async () => {
+      get('[role="dialog"] input').dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      )
+    })
+    expect(host.onChange).not.toHaveBeenCalled()
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('takes Shift as nothing special where only one can be asked', async () => {
+    await render({ choice: ONLY_III })
+    await act(async () => trigger().click())
+    await click(SOL.id, true)
+    expect(onChange).toHaveBeenCalledWith(SOL.id, 'default')
   })
 })

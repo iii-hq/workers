@@ -10,6 +10,10 @@
   the list. It keeps its size, searches all harnesses and works by keyboard alone. It says what a
   switch of harness does to the chat before you click, and why something can't be changed. The
   separate harness button is gone.
+- **One question to several models.** In a new chat, Shift-click models in the picker, or press
+  Shift+Enter on them. Sending starts a chat for each, in a git worktree of its own from the same
+  commit, and the box is free for the next question. Without a git repository none starts and the
+  message stays. If one is refused, the others go on, and that one keeps the message as its draft.
 - **"Manage models" is gone.** What is left of it is **Providers**: who serves iii's models, their
   settings and adding one. It opens from the picker's +, Settings and ⌘K. A model you never use can be
   hidden from the picker in its provider's settings, or for another harness in Settings › Harnesses. xAI's notice about its

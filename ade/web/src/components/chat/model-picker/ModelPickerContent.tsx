@@ -392,7 +392,9 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
         multiple={onToggleModel !== undefined}
         value={
           onToggleModel
-            ? [...selectedModelKeys]
+            ? isAsked
+              ? []
+              : [...selectedModelKeys]
             : isAsked
               ? null
               : activeModelKey
@@ -403,10 +405,12 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
             modelListRef.current?.scrollIndexIntoView(details.index)
         }}
         onValueChange={(value, details) => {
-          const key = Array.isArray(value)
-            ? (value.find((item) => !selectedModelKeys.has(item)) ??
-              [...selectedModelKeys].find((item) => !value.includes(item)))
-            : value
+          const key = !Array.isArray(value)
+            ? value
+            : isAsked
+              ? value[0]
+              : (value.find((item) => !selectedModelKeys.has(item)) ??
+                [...selectedModelKeys].find((item) => !value.includes(item)))
           if (typeof key === 'string')
             activate(
               key,

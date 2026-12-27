@@ -77,7 +77,10 @@ export function DockedModelPicker({
       {...(effortColumn
         ? {
             docked: true,
-            onFocusEffort: () => void focusEffort(rootRef, 'any'),
+            // The list of several models has nothing to go to.
+            ...(picker.selectedModels
+              ? {}
+              : { onFocusEffort: () => void focusEffort(rootRef, 'any') }),
           }
         : {})}
       onInstanceModelChange={(instanceId, slug) => {

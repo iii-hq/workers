@@ -378,6 +378,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           harnessChoice={models.harnesses}
           modelLockedReason={models.lockedReason ?? modelPaused}
           modelSwitching={models.switching}
+          severalModels={models.several}
           modelProviders={models.providers}
           showReasoningEffort={capabilities.effort}
           catalogLoading={models.loading}

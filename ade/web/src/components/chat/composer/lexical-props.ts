@@ -62,6 +62,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     harnessChoice: models.harnesses,
     modelLockedReason: models.lockedReason,
     modelSwitching: models.switching,
+    severalModels: models.several,
 
     functionEntries: commands.functions,
     mentionContext: commands.mentionContext,

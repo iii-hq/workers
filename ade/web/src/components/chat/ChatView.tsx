@@ -210,12 +210,21 @@ import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
 import {
+  askSeveral,
+  setSeveralModels,
+  useSeveralModels,
+  withOwn,
+} from '@/lib/several-models'
+import {
   expandSlashInvocations,
   loadedSkillIds,
   parseCompactCommand,
   slashChip,
 } from '@/lib/slash-commands'
-import { startInBackground } from '@/lib/start-in-background'
+import {
+  type BackgroundStart,
+  startInBackground,
+} from '@/lib/start-in-background'
 import { loadLastModel, saveNewChatNoProject } from '@/lib/storage'
 import { onThinkingLevelChangeRequest } from '@/lib/thinking-level-request'
 import {
@@ -304,7 +313,10 @@ import {
   optionChanges,
   useAgentOptions,
 } from './agent-options/use-agent-options'
-import { useKeepsOptions } from './agent-options/use-keeps-options'
+import {
+  keepsOptions as agentKeeps,
+  useKeepsOptions,
+} from './agent-options/use-keeps-options'
 import {
   actionRequiredText,
   approvedAlwaysText,
@@ -413,6 +425,7 @@ function isAbortError(err: unknown): boolean {
 
 /** As with a send from an open chat: files upload before it goes out. */
 const startAwake = withScreenWakeLock(startInBackground)
+const askSeveralAwake = withScreenWakeLock(askSeveral)
 
 function makeSystemNotice(
   content: string,
@@ -4239,8 +4252,111 @@ export function ChatView({
   const permissionMode = approvalEnabled
     ? (approvalSettings.mode ?? 'stored')
     : null
+  // What a chat that was started from here should say itself.
+  const tellBackgroundStart = useCallback(
+    ({ chatId, state, reason, unsure, notices }: BackgroundStart) => {
+      if (state === 'deleted') return
+      for (const text of notices)
+        onAppendMessage(chatId, makeSystemNotice(text, 'warn'))
+      if (reason !== undefined)
+        onAppendMessage(
+          chatId,
+          makeSystemNotice(
+            `${unsure ? 'the message may have been sent' : 'nothing was sent'}: ${reason}`,
+            'error',
+          ),
+        )
+    },
+    [onAppendMessage],
+  )
+  const severalChosen = useSeveralModels(conversation.id)
+  const canAskSeveral =
+    onOpenNextChat !== undefined &&
+    conversation.draft === true &&
+    !side &&
+    !readOnly &&
+    !conversation.parentId &&
+    // Its profile's model would answer in every one of them.
+    !modelLocked &&
+    conversationsCtx !== null &&
+    backend.queueMessage !== undefined
+  const severalNow = useMemo(
+    () =>
+      severalChosen && effectiveModel
+        ? withOwn(severalChosen, {
+            harness: harnessId,
+            model: effectiveModel,
+            thinkingLevel,
+            speed,
+            modelOptions: conversation.modelOptions,
+          })
+        : severalChosen,
+    [
+      severalChosen,
+      harnessId,
+      effectiveModel,
+      thinkingLevel,
+      speed,
+      conversation.modelOptions,
+    ],
+  )
+  /** False when this chat asks one model, or the text is a command. */
+  const submitToSeveral = useCallback(
+    (payload: ComposerSubmitPayload): boolean => {
+      const send = backend.queueMessage
+      if (!canAskSeveral || !severalNow || !conversationsCtx || !send)
+        return false
+      const { harness, compact } = harnessSendRef.current
+      if (compact && parseCompactCommand(payload.text)) return false
+      void askSeveralAwake(
+        payload,
+        { ...conversationNowRef.current, harness: harnessId },
+        severalNow,
+        (id) =>
+          harnessCatalog.harnesses.find((entry) => entry.id === id)
+            ?.capabilities.profiles ?? id === DEFAULT_HARNESS_ID,
+        {
+          chats: conversationsCtx,
+          send,
+          hasMessage: backend.hasMessage,
+          modelOf: ({ harness: runner = harnessId, model }) =>
+            (runner === harnessId
+              ? modelOptions.find((option) => option.id === model)
+              : undefined) ??
+            (model && chatCaps.harnessModels
+              ? readHarnessModel(runner, model)
+              : undefined),
+          harnessOf: (chat) => (harness ? chat.harness : undefined),
+          keepsOptions: (chat) =>
+            agentKeeps(chat.harness ?? harnessId, chatCaps.optionHarnesses),
+          permissionMode,
+          onStart: tellBackgroundStart,
+        },
+      )
+      return true
+    },
+    [
+      canAskSeveral,
+      severalNow,
+      conversationsCtx,
+      backend,
+      harnessCatalog,
+      harnessId,
+      modelOptions,
+      chatCaps.harnessModels,
+      chatCaps.optionHarnesses,
+      permissionMode,
+      tellBackgroundStart,
+    ],
+  )
+  const submitFromComposer = useCallback(
+    (payload: ComposerSubmitPayload) =>
+      submitToSeveral(payload) ? undefined : handleSubmit(payload),
+    [submitToSeveral, handleSubmit],
+  )
   const submitInBackground = useCallback(
     (payload: ComposerSubmitPayload) => {
+      if (submitToSeveral(payload)) return
       const from = conversationNowRef.current
       const chat = { ...from, model: effectiveModel ?? from.model }
       const command =
@@ -4275,16 +4391,7 @@ export function ChatView({
         permissionMode,
       }).then(([start]) => {
         if (start.state === 'deleted') return
-        for (const text of start.notices)
-          onAppendMessage(chat.id, makeSystemNotice(text, 'warn'))
-        if (start.reason !== undefined)
-          onAppendMessage(
-            chat.id,
-            makeSystemNotice(
-              `${start.unsure ? 'the message may have been sent' : 'nothing was sent'}: ${start.reason}`,
-              'error',
-            ),
-          )
+        tellBackgroundStart(start)
         noticeBackgroundStart({
           chatId: chat.id,
           title: payload.text,
@@ -4306,7 +4413,8 @@ export function ChatView({
       harnessId,
       agentKeepsOptions,
       permissionMode,
-      onAppendMessage,
+      submitToSeveral,
+      tellBackgroundStart,
     ],
   )
 
@@ -5502,6 +5610,12 @@ export function ChatView({
       harnesses: harnessChoice,
       lockedReason: profileLock,
       switching: modelSwitch.checking,
+      several: canAskSeveral
+        ? {
+            choices: severalNow,
+            onChange: (next) => setSeveralModels(conversation.id, next),
+          }
+        : undefined,
     },
     commands: { functions: functionEntries, mentionContext },
     files: {
@@ -5521,7 +5635,7 @@ export function ChatView({
       },
     },
     send: {
-      submit: handleSubmit,
+      submit: submitFromComposer,
       submitInBackground:
         onOpenNextChat && !side && !readOnly && !conversation.parentId
           ? submitInBackground
