@@ -55,7 +55,7 @@ static LISTS: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// Commands that print the address of one pull request, which is the branch's
 /// own when they name none. A `view` prints whatever it is asked for.
-static SHOWS: LazyLock<Regex> = LazyLock::new(|| {
+pub(super) static SHOWS: LazyLock<Regex> = LazyLock::new(|| {
     regex(&format!(
         r"\b(?:gh\s+{REPO}pr\s+{REPO}(?:(?P<view>view)|edit|comment)|glab\s+{REPO}mr\s+{REPO}(?:(?P<show>view|show)|update|note|comment|merge|accept|close|reopen))(?:\s|$)"
     ))
@@ -399,18 +399,23 @@ fn carried(script: &str) -> Vec<(Range<usize>, Carried)> {
 
 /// The commands a script runs, without the text it carries.
 pub(super) fn code_of(script: &str) -> String {
+    code_with(script, |_| "''".into())
+}
+
+/// The same, with `kept` of each text in its place.
+pub(super) fn code_with(script: &str, kept: impl Fn(&str) -> String) -> String {
     let mut code = String::with_capacity(script.len());
     let mut at = 0;
     for (range, kind) in carried(script) {
         code.push_str(&script[at..range.start]);
         at = range.end;
-        code.push_str(match kind {
+        match kind {
             // The line goes on.
-            Carried::Escape if &script[range.clone()] == "\\\n" => " ",
-            Carried::Escape => &script[range],
-            Carried::Text => "''",
-            Carried::Heredoc { .. } => "",
-        });
+            Carried::Escape if &script[range.clone()] == "\\\n" => code.push(' '),
+            Carried::Escape => code.push_str(&script[range]),
+            Carried::Text => code.push_str(&kept(&script[range])),
+            Carried::Heredoc { .. } => {}
+        }
     }
     code.push_str(&script[at..]);
     code

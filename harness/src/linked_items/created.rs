@@ -17,8 +17,9 @@ use iii_sdk::errors::Error;
 use iii_sdk::{Capture, RegisterFunction, Source};
 use serde_json::{Value, json};
 
+use super::ended::{End, may_have_failed};
 use super::item::LinkedItem;
-use super::{change, ended, refresh, shell};
+use super::{change, refresh, shell};
 use crate::clients::session::SessionClient;
 use crate::deps::Deps;
 use crate::description::one_line;
@@ -129,7 +130,8 @@ pub(crate) fn created_in(result: &Value, command: Option<&str>) -> Vec<LinkedIte
             printed(&command, job)
         }
         (AGENT_EXECUTE | CLAUDE_CODE_BASH | PI_BASH, Some(command)) => {
-            shell::created_by(command, &text_of(result), "")
+            // These say of a command that failed that the call did: see above.
+            opened(command, End::Well, &text_of(result), "")
         }
         _ => Vec::new(),
     }
@@ -138,14 +140,23 @@ pub(crate) fn created_in(result: &Value, command: Option<&str>) -> Vec<LinkedIte
 /// What `command` opened, by its two streams and the code it ended with: none
 /// when it was killed.
 fn printed(command: &str, ended: &Value) -> Vec<LinkedItem> {
-    let code = ended.get("exit_code");
-    let killed = code.is_some_and(Value::is_null);
-    let failed = killed || code.and_then(Value::as_i64).is_some_and(|code| code != 0);
-    if failed && ended::may_have_failed(command, killed) {
+    let end = match ended.get("exit_code") {
+        Some(Value::Null) => End::Killed,
+        Some(code) if code.as_i64() != Some(0) => End::Badly,
+        _ => End::Well,
+    };
+    let of = |stream: &str| ended[stream].as_str().unwrap_or_default();
+    opened(command, end, of("stdout"), of("stderr"))
+}
+
+/// The pull requests in `output` that `command` opened, and nothing else
+/// printed.
+fn opened(command: &str, end: End, output: &str, errors: &str) -> Vec<LinkedItem> {
+    let created = shell::created_by(command, output, errors);
+    if created.is_empty() || may_have_failed(command, end) {
         return Vec::new();
     }
-    let of = |stream: &str| ended[stream].as_str().unwrap_or_default();
-    shell::created_by(command, of("stdout"), of("stderr"))
+    created
 }
 
 /// The one pull request that the result of a [`CREATE_FUNCTIONS`] call names,

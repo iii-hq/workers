@@ -1384,21 +1384,26 @@ command was the last, as in `cat body.md; gh pr create --body-file body.md`, the
 script stops at errors (`set -e`), or it was killed. It is linked all the same
 when the create command is in no pipe, other commands come after it, and none of
 the script would have printed an address had the create command failed, as in
-`git push && gh pr create && gh pr checks`. Two cases are not told apart, and an
-address that something else in the script printed on a line of its own is
-linked: the create command failed for another reason than that one exists and
-the script went on, as in `cat body.md; gh pr create --body-file body.md; git
-status`; or the script hides how it ended, as in `cat body.md; gh pr create
---body-file body.md | tail -1`, or with `|| true` after it. So does `gh pr
-create --fill 2>&1 | tail -1`, which can also cut off the line in which `gh`
-says that the pull request already exists. With more addresses than create
-commands, or a command beside it that lists pull requests, none is linked.
-Neither is one a script or an alias opened, one whose address went to a file or
-a variable, or one opened by a command inside double quotes (`echo "$(gh pr
-create)"`). The rule is T3 Code's (see [NOTICE](NOTICE)). It reads the results
-in the transcript, so no call or turn waits for it. When a link can't be made,
-say because the chat has as many as it may, the harness's log warns of it once
-an hour for each chat. `harness::context-items` calls the same ones `created`.
+`git push && gh pr create && gh pr checks`. A script can also hide how its
+create command ended: with a pipe (`| tail -1`), with `|| true`, or by going on
+after it. Then nothing is linked when another of its commands shows text from
+elsewhere: `cat`, `head`, `tail`, `less`, `bat`, `grep`, `rg`, `sed`, `awk` or
+`jq` of a file, `git log`, `git show` or `git diff`, `curl` or `wget`, another
+command of `gh` or `glab`, or an `echo` or `printf` of what a variable or a
+command has. So `cat body.md; gh pr create --body-file body.md; git status`
+links nothing, and `npm test; gh pr create --fill; git status` does. Not told
+apart is `gh pr create --fill 2>&1 | tail -1` on a branch that has its pull
+request already: the pipe hides the error and cuts off the line that says so,
+and that one is linked. So is an address that any other program, such as `npm
+test`, prints on a line of its own beside a create command that failed unseen.
+With more addresses than create commands, or a command beside it that lists pull
+requests, none is linked. Neither is one a script or an alias opened, one whose
+address went to a file or a variable, or one opened by a command inside double
+quotes (`echo "$(gh pr create)"`). The rule is T3 Code's (see [NOTICE](NOTICE)).
+It reads the results in the transcript, so no call or turn waits for it. When a
+link can't be made, say because the chat has as many as it may, the harness's
+log warns of it once an hour for each chat. `harness::context-items` calls the
+same ones `created`.
 
 `harness::link-card` is something else: the one kanban card a run works on.
 
