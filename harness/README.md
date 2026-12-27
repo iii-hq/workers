@@ -2472,8 +2472,11 @@ one is refused with `invalid_request`.
   keeps those of the ledger, with `title: null`.
 - `complete` is false when the window starts before the ledger's first day
   (usage from before harness 1.15 is not in it, nor rows dropped after 400
-  days), a provider left a cost unreported (counted 0), or a ledger row could
-  not be read.
+  days), a provider or another harness left a cost unreported (counted 0), or a
+  ledger row could not be read. It says nothing of tokens another harness
+  doesn't report: that turn has a cost and 0 tokens, nor of what its agent used
+  after a conversation's last turn. Turns other harnesses ran
+  before the harness version that counts them are not in it either.
 - Titles are read with one `session::list` of the newest root sessions (up to
   500); a conversation not among them, deleted or older, has `title: null`.
 
@@ -2486,7 +2489,9 @@ subagents: { sessions, count?, cost_usd } }`. A sub-agent's generation goes
 to its root's row and to `subagents`, which lists the first 50 sub-agent
 sessions (each once) and past them counts one per turn of a sub-agent not
 listed; a root turn adds one `turns` when it ends, under the model it ran on;
-a failed generation with no usage adds nothing. A row takes its root's
+a failed generation with no usage adds nothing. A turn another harness runs is
+added when it ends, with what its worker reported, under `<harness>::<model>`;
+one with no reported cost counts in `cost_unreported`. A row takes its root's
 side-chat mark and project when it is made. Rows older than 400 days are
 dropped: the first write of each UTC day lists the scope's keys.
 
@@ -2683,12 +2688,16 @@ call the agent's `adopt`).
 These internal functions serve the owning worker:
 
 - `harness::turn::report { session_id, turn_id, kind, status?, reason?,
-  result_error?, error_kind?, context?, failure?, undelivered? }`: `progress`
+  result_error?, error_kind?, context?, failure?, undelivered?, usage? }`: `progress`
   keeps the context window, `completed` ends the turn once and starts the
   next queued message. A failed end's `failure { code, retryable, details? }`
   is what `harness::status` answers as the turn's `failure`; `undelivered:
   true` says the worker failed before it handed the message to its agent, so
-  `harness::retry` hands it over again.
+  `harness::retry` hands it over again. `usage { model?, input?, output?,
+  cache_read?, cache_write?, reasoning?, cost_usd? }` is what the turn used, its
+  agent's sub-agents included where the agent counts them, for the
+  [daily ledger](#usage-over-a-window): `input` without the cached part, and only
+  what the agent says.
   A turn that is not the session's running one answers
   `{ ok: false, stale: true }`; the worker then stops the agent and writes
   nothing more.

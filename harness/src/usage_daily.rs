@@ -23,6 +23,8 @@
 //! * A generation whose cost the provider did not report adds 0 and is
 //!   counted in the model's `cost_unreported`; the answer is then not
 //!   `complete`. A failed generation with no usage at all adds nothing.
+//! * A turn another harness runs (Codex, say) is added when it ends, with what
+//!   its worker reported, under `<harness>::<model>`.
 //! * `side_chat` and `project_id` are the root's when the row is made. The
 //!   answer prefers what the session says when it is read (a side chat kept
 //!   as a conversation, a conversation moved to another project).
@@ -48,6 +50,7 @@ use serde_json::Value;
 use crate::clients::session::SessionSummary;
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::functions::ext_turn::{ExtTurnRecord, ReportedUsage};
 use crate::types::event::Usage;
 use crate::types::message::{AgentMessage, AssistantMessage};
 use crate::types::turn::TurnRecord;
@@ -351,20 +354,20 @@ fn is_root(record: &TurnRecord) -> bool {
     record.depth == 0 && record.parent.is_none() && record.display_parent_session_id.is_none()
 }
 
-async fn root_of(deps: &Deps, record: &TurnRecord) -> Result<String, HarnessError> {
-    if is_root(record) {
-        return Ok(record.session_id.clone());
+async fn root_of(deps: &Deps, session_id: &str, is_root: bool) -> Result<String, HarnessError> {
+    if is_root {
+        return Ok(session_id.to_string());
     }
     if let Some(root) = roots()
         .lock()
         .ok()
-        .and_then(|mut roots| roots.get(&record.session_id))
+        .and_then(|mut roots| roots.get(session_id))
     {
         return Ok(root);
     }
-    let root = crate::functions::metrics::resolve_root(deps, &record.session_id).await?;
+    let root = crate::functions::metrics::resolve_root(deps, session_id).await?;
     if let Ok(mut roots) = roots().lock() {
-        roots.insert(record.session_id.clone(), root.clone());
+        roots.insert(session_id.to_string(), root.clone());
     }
     Ok(root)
 }
@@ -460,7 +463,7 @@ pub async fn record_generation(
         return;
     }
     let written = async {
-        let root = root_of(deps, record).await?;
+        let root = root_of(deps, &record.session_id, is_root(record)).await?;
         let provider = if message.provider.is_empty() {
             record.options.provider.as_deref().unwrap_or_default()
         } else {
@@ -511,6 +514,39 @@ pub async fn record_turn(deps: &Deps, record: &TurnRecord) {
     .await;
     if let Err(error) = written {
         tracing::warn!(session_id = %record.session_id, %error, "daily usage turn not recorded");
+    }
+}
+
+/// Add a turn another harness ran, ended now, to its root's row of today,
+/// under that harness and the model it ran on, as its messages name them. One
+/// whose worker reported no cost counts as a cost not reported. Best effort.
+pub async fn record_foreign_turn(
+    deps: &Deps,
+    record: &ExtTurnRecord,
+    usage: Option<&ReportedUsage>,
+) {
+    let model = usage
+        .and_then(|usage| usage.model.as_deref())
+        .or(record.model.as_deref())
+        .filter(|model| !model.is_empty())
+        .unwrap_or("unknown");
+    let key = model_key(&record.harness, model);
+    let is_root = record.parent_session_id.is_none();
+    let written = async {
+        let root = root_of(deps, &record.session_id, is_root).await?;
+        let subagent = (root != record.session_id).then_some(record.session_id.as_str());
+        update_row(deps, &root, |row| {
+            let counters = usage.map(|usage| &usage.counters);
+            row.add_generation_of_turn(&key, counters, subagent, true);
+            if is_root {
+                row.add_turn(&key);
+            }
+        })
+        .await
+    }
+    .await;
+    if let Err(error) = written {
+        tracing::warn!(session_id = %record.session_id, %error, "daily usage of another harness's turn not recorded");
     }
 }
 
