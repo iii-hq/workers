@@ -623,7 +623,7 @@ function argsPreview(input: unknown): string | null {
 }
 
 /**
- * What an agent or a worker wrote. The bar beside it shows where it ends: a
+ * What a worker wrote. The bar beside it shows where it ends: a
  * quotation mark could be part of the text.
  */
 function TheirWords({ children }: { children: string }) {
