@@ -21,11 +21,23 @@ export function isRichPreviewPath(path: string): boolean {
 /** Files whose text says little to a person: they open as their preview, and
     the source is one click away. */
 export function opensAsPreview(path: string): boolean {
-  return isDelimitedPath(path)
+  return isDelimitedPath(path) || isMermaidPath(path)
 }
 
 function isDelimitedPath(path: string): boolean {
   return /\.(?:csv|tsv)$/i.test(path)
+}
+
+function isMermaidPath(path: string): boolean {
+  return /\.(?:mmd|mermaid)$/i.test(path)
+}
+
+/** The file as the code block the console draws. The fence is longer than any
+    row of backticks in the file, so nothing in it can end the block. */
+function mermaidBlock(contents: string): string {
+  const longest = Math.max(2, ...Array.from(contents.matchAll(/`+/g), ([row]) => row.length))
+  const fence = '`'.repeat(longest + 1)
+  return `${fence}mermaid\n${contents}\n${fence}`
 }
 
 export function isHtmlPath(path: string): boolean {
@@ -62,6 +74,13 @@ export function richPreviewNode(file: PreviewFile): React.ReactNode | null {
   const { path, contents } = file
   const lower = path.toLowerCase()
   if (isDelimitedPath(lower)) return <DelimitedPreview {...file} />
+  if (isMermaidPath(lower)) {
+    return (
+      <article className="shui-markdown-preview">
+        <Markdown>{mermaidBlock(contents)}</Markdown>
+      </article>
+    )
+  }
   if (isHtmlPath(lower)) {
     const limits = htmlPreviewLimits(contents)
     return (
