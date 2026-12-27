@@ -48,6 +48,7 @@ the live list.
 | `provider::elevenlabs::transcribe_live` | `{model?, audio, sample_rate?, partials, language?}` | the same, without segments |
 | `provider::elevenlabs::speak` | `{model?, text, voice?, format?, language?, speed?, words?, voice_settings?}` | `{model, audio_base64, mime, voice, duration_secs?, words?[{text, start, end}], characters_billed?}` |
 | `provider::elevenlabs::voices` | `{model?, language?, search?}` | `{voices[{id, name, languages[], gender?, description?, preview_url?, own?, category?}], searched?, more?}` |
+| `provider::elevenlabs::accents` | `{models?}` | `{accents[{tag, words}], told[]}` |
 | `provider::elevenlabs::check` | `{spend?}` | `{checks[{id, name, state, says, how?, proof?}], credits?{left, limit, resets_at_ms?}, manage_url, sample?{audio_base64, mime}}` |
 | `provider::elevenlabs::refresh_models` | `{}` | `{ok, count}` |
 
@@ -75,11 +76,23 @@ the live list.
   bus has no other way to take back a sentence that has ended.
 - `voice` is a voice id or the name of a voice on the account (`George`,
   `Sarah`); names resolve through `GET /v1/voices`. Omitted, George speaks.
+- `voice_settings` is ElevenLabs' own (`stability`, `similarity_boost`, `style`,
+  `speed`, `use_speaker_boost`) and one of this worker: `accent`, a country to
+  read with, such as `pt-BR`. On a model that reads audio tags (v3 and later) the
+  text goes out with `[Brazilian Portuguese accent]` before it, which nobody
+  hears, which is not among the `words`, and which **ElevenLabs charges for**. It
+  is left out when `language` is another one, on the other models, which would
+  read it aloud, and when the voice is itself from there: that is asked once,
+  `GET /v1/voices/{id}`, and kept for ten minutes. A region in `language` asks for
+  no accent.
+- `accents` says which countries there are, and which of `models` are told. It
+  calls nobody.
 - `voices` lists the account's voices, the person's own and cloned ones
   (`own`, `category`) among them, from `GET /v2/voices`: up to 1,000, then
   `more: true`, and `search` looks through all of them. `preview_url` is a
   recorded sample and spends no credits. Names and descriptions come as one
-  line, 80 and 300 characters at most. A gateway without the `v2` list
+  line, 80 and 300 characters at most. The first of `languages` is where the
+  voice is from (`pt-BR`), when ElevenLabs says it. A gateway without the `v2` list
   answers through `GET /v1/voices`. The key needs ElevenLabs' permission to
   read voices.
 - `check` asks ElevenLabs what the key may do, one line each: `signs_in`,

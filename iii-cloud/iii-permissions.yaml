@@ -61,6 +61,7 @@ rules:
   - '!iii-cloud::on-change'
   - '!iii-cloud::on-config-change'
   - '!iii-cloud::ui-content'
+  - '!iii-cloud::native-ui'
   # Person-only (owner decision, 26/11): deploy, approve, merge, and every
   # write to iii cloud (variables, secrets, settings, rollback).
   - '!iii-cloud::deploy'
