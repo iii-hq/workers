@@ -4,6 +4,10 @@
 
 mod support;
 
+#[cfg(unix)]
+use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use acp_client::config::RawConfig;
@@ -2214,6 +2218,50 @@ fn sent(s: &Started) -> Vec<(String, Value)> {
         )
     })
     .collect()
+}
+
+/// The mode is set before the earlier messages and the message's files are
+/// fetched, which can take a while.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_chat_that_asks_more_before_the_message_is_out_sends_nothing() {
+    for (was, now, goes) in [
+        ("full", "manual", false),
+        ("full", "auto", false),
+        ("manual", "full", true),
+        ("full", "full", true),
+    ] {
+        let [(switch, ..), _] = autopilot_forms();
+        let (_dir, entry) = as_program("kiro-cli");
+        let s = following(kiro(&switch), entry, was).await;
+        let late = Arc::new(AtomicBool::new(false));
+        let fetched = late.clone();
+        s.host.answer_with("harness::handoff::render", move |_| {
+            fetched.store(true, Ordering::SeqCst);
+            Ok(Value::Null)
+        });
+        s.host.answer_with(GATE, move |_| {
+            let mode = if late.load(Ordering::SeqCst) {
+                now
+            } else {
+                was
+            };
+            Ok(json!({"settings": {"mode": mode}, "source": "stored"}))
+        });
+        let end = run(&s, "s1", "t1").await;
+        let prompts = || logged(&s, "session/prompt").len();
+        assert_eq!(prompts(), usize::from(goes), "{was}, {now}");
+        if !goes {
+            assert_eq!(end["status"], "failed");
+            let why = end["reason"].to_string();
+            assert!(why.contains("didn't get the message"), "{end}");
+        }
+        assert_eq!(run(&s, "s1", "t2").await["status"], "completed");
+        assert_eq!(prompts(), usize::from(goes) + 1, "{was}, {now}");
+        let last = sent(&s).pop().map(|(_, value)| value);
+        let wanted = if now == "full" { "on" } else { "off" };
+        assert_eq!(last.unwrap_or(json!("on")), wanted, "{was}, {now}");
+    }
 }
 
 #[cfg(unix)]
