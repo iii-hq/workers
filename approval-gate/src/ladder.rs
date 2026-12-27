@@ -1892,6 +1892,17 @@ pub(crate) mod tests {
         args: &Value,
         p: &FakePolicy,
     ) -> Outcome {
+        in_limits_as(cfg, s, function_id, args, p, Asker::Gate).await
+    }
+
+    async fn in_limits_as(
+        cfg: &WorkerConfig,
+        s: &ApprovalSettings,
+        function_id: &str,
+        args: &Value,
+        p: &FakePolicy,
+        asker: Asker,
+    ) -> Outcome {
         let call = CallView {
             session_id: "s_1",
             function_id,
@@ -1900,7 +1911,7 @@ pub(crate) mod tests {
             arguments: args,
             limited: true,
         };
-        decide(cfg, s, &call, p, Asker::Gate).await
+        decide(cfg, s, &call, p, asker).await
     }
 
     /// Two have to say it: the person, once, and the harness, of every call.
@@ -1938,6 +1949,11 @@ pub(crate) mod tests {
             assert!(matches!(outcome, Outcome::Hold(HoldCause::Unjudged { .. })));
             let outcome = in_limits(&cfg, &s, "home::look", &args, &silent).await;
             assert_eq!(outcome, Outcome::Allow, "not listed");
+            // A probe's arguments are not the call's, so the policy's allow
+            // does not hand it on to the limits.
+            let probed =
+                in_limits_as(&cfg, &s, "web::fetch", &args, &allowing(), Asker::Probe).await;
+            assert_eq!(probed, Outcome::Hold(HoldCause::PolicyAllowedProbe));
         }
     }
 
