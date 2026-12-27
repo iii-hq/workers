@@ -1,0 +1,544 @@
+//! What an undo brings back besides contents: links, permissions, and files that only
+//! the trees around the turn know of.
+
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+
+use super::tests::{git_in, log_in, turn_hook};
+use super::*;
+
+struct Work {
+    dir: tempfile::TempDir,
+    root: PathBuf,
+    log: Arc<TurnLog>,
+}
+
+impl Work {
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("work");
+        fs::create_dir_all(root.join("deep")).unwrap();
+        fs::create_dir_all(dir.path().join("outside")).unwrap();
+        let root = fs::canonicalize(root).unwrap();
+        assert!(git_in(&root, &["init", "-q"]).await.is_some(), "needs git");
+        let log = log_in(dir.path());
+        Self { dir, root, log }
+    }
+
+    fn at(&self, rel: &str) -> PathBuf {
+        self.root.join(rel)
+    }
+
+    fn outside(&self, rel: &str) -> PathBuf {
+        self.dir.path().join("outside").join(rel)
+    }
+
+    fn write(&self, rel: &str, body: &str) {
+        fs::write(self.at(rel), body).unwrap();
+    }
+
+    /// One call of a session's agent in `root`, which does `work`.
+    async fn call(
+        &self,
+        session: &str,
+        root: &str,
+        function: &str,
+        path: &Path,
+        work: impl FnOnce(),
+    ) {
+        let input = || HookInput {
+            call: Some(HookCall {
+                id: "c".into(),
+                function_id: function.into(),
+                arguments: serde_json::json!({ "files": [{ "path": path }] }),
+            }),
+            ..turn_hook(session, "t", root)
+        };
+        self.log.on_pre_call(input()).await;
+        work();
+        self.log.on_post_call(input()).await;
+    }
+
+    fn root(&self) -> String {
+        self.root.to_string_lossy().into_owned()
+    }
+
+    async fn begin(&self, turn: &str) {
+        self.log.on_turn_started("s", turn).await.unwrap();
+        self.log
+            .on_pre_turn(turn_hook("s", turn, &self.root()))
+            .await;
+    }
+
+    async fn end(&self, turn: &str) {
+        self.log
+            .on_post_turn(turn_hook("s", turn, &self.root()))
+            .await;
+        self.log.on_turn_completed("s", turn).await.unwrap();
+    }
+
+    async fn saw(&self, seen: &[(&str, &'static str)]) {
+        let seen = seen
+            .iter()
+            .map(|(rel, kind)| (self.at(rel).to_string_lossy().into_owned(), *kind))
+            .collect();
+        self.log.fold_observed("s", "t", &self.root(), seen).await;
+    }
+
+    /// A turn whose one command does `work`, of which the watch tells `seen`.
+    async fn turn(&self, work: impl FnOnce(), seen: &[(&str, &'static str)]) {
+        self.begin("t").await;
+        self.call("s", &self.root(), "shell::exec", Path::new(""), work)
+            .await;
+        self.saw(seen).await;
+        self.end("t").await;
+    }
+
+    async fn undo(&self, only: Option<&[String]>) -> RevertOutput {
+        // The gate it has in the worker.
+        let config = crate::code::config::CoderConfig {
+            base_paths: vec![self.root.clone()],
+            ..Default::default()
+        };
+        let resolver = crate::code::path::PathResolver::new(&config).unwrap();
+        let allow = |path: &str| match resolver.deny_only(path) {
+            Ok(_) => Ok(()),
+            Err(error) => Err(crate::code::error::err_to_string(error)),
+        };
+        self.log.revert("s", "t", only, &allow).await.unwrap()
+    }
+
+    /// The files the turn lists, by their path in the root.
+    async fn listed(&self) -> Vec<(String, String)> {
+        let record = self.log.load("s").await.unwrap();
+        let files = record.turns[0].files.iter();
+        let mut listed: Vec<_> = files
+            .map(|file| {
+                let rel = Path::new(&file.path).strip_prefix(&self.root).unwrap();
+                (rel.to_string_lossy().into_owned(), file.kind.clone())
+            })
+            .collect();
+        listed.sort();
+        listed
+    }
+}
+
+fn mode(path: &Path) -> u32 {
+    fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn leads_to(link: &Path) -> String {
+    let to = fs::read_link(link).expect("a link");
+    to.to_string_lossy().into_owned()
+}
+
+fn relink(to: &str, link: &Path) {
+    fs::remove_file(link).unwrap();
+    symlink(to, link).unwrap();
+}
+
+#[tokio::test]
+async fn links_come_back_as_links() {
+    let work = Work::new().await;
+    work.write("a.txt", "a\n");
+    work.write("b.txt", "b\n");
+    for (to, link) in [("a.txt", "link"), ("a.txt", "gone"), ("deep", "folder")] {
+        symlink(to, work.at(link)).unwrap();
+    }
+    let act = || {
+        relink("b.txt", &work.at("link"));
+        fs::remove_file(work.at("gone")).unwrap();
+        // The watch says nothing of a link that leads to a folder.
+        relink("nowhere", &work.at("folder"));
+        symlink("nowhere", work.at("made")).unwrap();
+    };
+    let seen = [
+        ("link", "modified"),
+        ("gone", "deleted"),
+        ("made", "created"),
+    ];
+    work.turn(act, &seen).await;
+
+    let out = work.undo(None).await;
+    assert_eq!(leads_to(&work.at("link")), "a.txt");
+    assert_eq!(out.failed, 0, "{:?}", out.results);
+    assert_eq!(leads_to(&work.at("gone")), "a.txt");
+    assert_eq!(leads_to(&work.at("folder")), "deep");
+    assert!(fs::symlink_metadata(work.at("made")).is_err());
+    assert_eq!(fs::read_to_string(work.at("b.txt")).unwrap(), "b\n");
+}
+
+#[tokio::test]
+async fn a_script_runs_again_and_a_text_does_not() {
+    let work = Work::new().await;
+    for (name, before) in [
+        ("run.sh", 0o755),
+        ("edited.sh", 0o750),
+        ("gone.sh", 0o755),
+        ("text", 0o640),
+        ("untouched.sh", 0o755),
+    ] {
+        work.write(name, "#!/bin/sh\n");
+        set_mode(&work.at(name), before);
+    }
+    let act = || {
+        set_mode(&work.at("run.sh"), 0o644);
+        work.write("edited.sh", "#!/bin/sh\necho\n");
+        fs::remove_file(work.at("gone.sh")).unwrap();
+        set_mode(&work.at("text"), 0o740);
+    };
+    work.turn(act, &[("edited.sh", "modified"), ("gone.sh", "deleted")])
+        .await;
+    // Nobody but the trees told of the two that only changed in this.
+    let listed = work.listed().await;
+    let modified = |rel: &str| (rel.to_string(), "modified".to_string());
+    assert_eq!(listed.len(), 4, "{listed:?}");
+    assert!(listed.contains(&modified("run.sh")) && listed.contains(&modified("text")));
+
+    let out = work.undo(None).await;
+    assert_eq!(out.failed, 0, "{:?}", out.results);
+    assert_eq!(mode(&work.at("run.sh")), 0o755);
+    assert_eq!(mode(&work.at("edited.sh")), 0o750);
+    assert_eq!(mode(&work.at("gone.sh")) & 0o100, 0o100);
+    assert_eq!(mode(&work.at("text")), 0o640);
+}
+
+#[tokio::test]
+async fn an_undo_never_writes_through_a_link() {
+    let work = Work::new().await;
+    work.write("same.txt", "same\n");
+    work.write("plain.txt", "mine\n");
+    work.write("deep/kept.txt", "kept\n");
+    symlink("same.txt", work.at("link")).unwrap();
+    fs::write(work.outside("theirs.txt"), "theirs\n").unwrap();
+    let act = || {
+        let theirs = work.outside("theirs.txt");
+        relink(theirs.to_str().unwrap(), &work.at("link"));
+        relink(theirs.to_str().unwrap(), &work.at("plain.txt"));
+        // A folder, too.
+        fs::remove_dir_all(work.at("deep")).unwrap();
+        symlink(work.outside(""), work.at("deep")).unwrap();
+    };
+    let seen = [
+        ("link", "modified"),
+        ("plain.txt", "modified"),
+        ("deep/kept.txt", "deleted"),
+    ];
+    work.turn(act, &seen).await;
+    let outside = || {
+        let names = fs::read_dir(work.outside("")).unwrap();
+        let names: Vec<_> = names.map(|entry| entry.unwrap().file_name()).collect();
+        let theirs = fs::read_to_string(work.outside("theirs.txt")).unwrap();
+        (names, theirs)
+    };
+    let before = outside();
+
+    // Asked for alone, its folder is still a link: it says so and leaves it.
+    let kept = work.at("deep/kept.txt").to_string_lossy().into_owned();
+    let out = work.undo(Some(&[kept])).await;
+    assert_eq!((out.reverted, out.failed), (0, 1), "{:?}", out.results);
+    assert!(out.results[0].error.as_ref().unwrap().contains("is a link"));
+    assert_eq!(outside(), before);
+
+    let out = work.undo(None).await;
+    assert_eq!(out.failed, 1, "{:?}", out.results);
+    assert_eq!(leads_to(&work.at("link")), "same.txt");
+    assert!(
+        !fs::symlink_metadata(work.at("plain.txt"))
+            .unwrap()
+            .is_symlink()
+    );
+    assert_eq!(fs::read_to_string(work.at("plain.txt")).unwrap(), "mine\n");
+    assert_eq!(outside(), before);
+    // The link is in the way of what was in the folder. Without it, that comes back.
+    fs::remove_file(work.at("deep")).unwrap();
+    let out = work.undo(None).await;
+    assert_eq!(out.failed, 0, "{:?}", out.results);
+    assert_eq!(
+        fs::read_to_string(work.at("deep/kept.txt")).unwrap(),
+        "kept\n"
+    );
+    assert_eq!(outside(), before);
+}
+
+/// The same where nobody took photos, and where the folder is named by a link to it.
+#[tokio::test]
+async fn an_undo_without_trees_never_writes_through_a_new_link() {
+    for trees in [false, true] {
+        let work = Work::new().await;
+        work.write("deep/f.txt", "old\n");
+        let alias = work.dir.path().join("alias");
+        symlink(&work.root, &alias).unwrap();
+        let root = alias.to_string_lossy().into_owned();
+        // A link is from before when its time says so.
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        work.log.on_turn_started("s", "t").await.unwrap();
+        if trees {
+            work.log.on_pre_turn(turn_hook("s", "t", &root)).await;
+        }
+        // A link's time comes from a clock that lags a little.
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let file = alias.join("deep/f.txt");
+        let edit = || fs::write(&file, "new\n").unwrap();
+        work.call("s", &root, "coder::update-file", &file, edit)
+            .await;
+        let aside = || {
+            fs::rename(work.at("deep"), work.at("aside")).unwrap();
+            symlink(work.outside(""), work.at("deep")).unwrap();
+        };
+        work.call("s", &root, "shell::exec", Path::new(""), aside)
+            .await;
+        if trees {
+            work.log.on_post_turn(turn_hook("s", "t", &root)).await;
+        }
+
+        let out = work.undo(None).await;
+        let error = out.results[0].error.clone().unwrap_or_default();
+        assert!(
+            error.contains("is a link now"),
+            "{trees}: {:?}",
+            out.results
+        );
+        assert!(!work.outside("f.txt").exists());
+
+        fs::remove_file(work.at("deep")).unwrap();
+        fs::rename(work.at("aside"), work.at("deep")).unwrap();
+        let out = work.undo(None).await;
+        assert_eq!(out.failed, 0, "{trees}: {:?}", out.results);
+        assert_eq!(fs::read_to_string(work.at("deep/f.txt")).unwrap(), "old\n");
+    }
+}
+
+/// A folder that was a link before the turn is the workspace's own arrangement, also
+/// when the turn took that link away.
+#[tokio::test]
+async fn a_file_behind_an_old_link_comes_back() {
+    for removed in [false, true] {
+        let work = Work::new().await;
+        fs::write(work.outside("shared.txt"), "old\n").unwrap();
+        symlink(work.outside(""), work.at("shared")).unwrap();
+        work.begin("t").await;
+        let file = work.at("shared/shared.txt");
+        let edit = || fs::write(&file, "new\n").unwrap();
+        let root = work.root();
+        work.call("s", &root, "coder::update-file", &file, edit)
+            .await;
+        if removed {
+            let unlink = || fs::remove_file(work.at("shared")).unwrap();
+            work.call("s", &root, "shell::exec", Path::new(""), unlink)
+                .await;
+            work.saw(&[("shared", "deleted")]).await;
+        }
+        work.end("t").await;
+
+        let out = work.undo(None).await;
+        assert_eq!(out.failed, 0, "{removed}: {:?}", out.results);
+        let shared = fs::read_to_string(work.outside("shared.txt")).unwrap();
+        assert_eq!(shared, "old\n", "{removed}");
+        assert!(
+            fs::symlink_metadata(work.at("shared"))
+                .unwrap()
+                .is_symlink()
+        );
+    }
+}
+
+/// A link keeps its age when its folder moves: what was a plain file isn't behind it.
+#[tokio::test]
+async fn an_undo_never_writes_through_an_old_link_the_turn_moved() {
+    let work = Work::new().await;
+    fs::create_dir_all(work.at("deep/sub")).unwrap();
+    work.write("deep/sub/f.txt", "old\n");
+    fs::create_dir(work.at("other")).unwrap();
+    symlink(work.outside(""), work.at("other/sub")).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let act = || {
+        fs::remove_dir_all(work.at("deep")).unwrap();
+        fs::rename(work.at("other"), work.at("deep")).unwrap();
+    };
+    work.turn(act, &[("deep/sub/f.txt", "deleted")]).await;
+
+    let out = work.undo(None).await;
+    assert_eq!((out.reverted, out.failed), (0, 1), "{:?}", out.results);
+    assert!(!work.outside("f.txt").exists());
+}
+
+/// Written through a link that was there: the link is as it was, and what it leads to
+/// isn't the turn's file.
+#[tokio::test]
+async fn an_edit_through_an_old_link_is_said_not_undone() {
+    let work = Work::new().await;
+    fs::write(work.outside("theirs.txt"), "old\n").unwrap();
+    symlink(work.outside("theirs.txt"), work.at("link")).unwrap();
+    work.begin("t").await;
+    let link = work.at("link");
+    let edit = || fs::write(&link, "new\n").unwrap();
+    work.call("s", &work.root(), "coder::update-file", &link, edit)
+        .await;
+    work.end("t").await;
+
+    let out = work.undo(None).await;
+    assert_eq!((out.reverted, out.failed), (0, 1), "{:?}", out.results);
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+
+    // Within the folder it is undone, as the watch told of it.
+    let work = Work::new().await;
+    work.write("AGENTS.md", "old\n");
+    symlink("AGENTS.md", work.at("CLAUDE.md")).unwrap();
+    work.begin("t").await;
+    let link = work.at("CLAUDE.md");
+    let edit = || fs::write(&link, "new\n").unwrap();
+    work.call("s", &work.root(), "coder::update-file", &link, edit)
+        .await;
+    work.saw(&[("AGENTS.md", "modified")]).await;
+    work.end("t").await;
+
+    let out = work.undo(None).await;
+    assert_eq!(out.failed, 0, "{:?}", out.results);
+    assert_eq!(leads_to(&link), "AGENTS.md");
+    assert_eq!(fs::read_to_string(&link).unwrap(), "old\n");
+}
+
+#[tokio::test]
+async fn a_link_comes_back_where_a_folder_is_now() {
+    let work = Work::new().await;
+    symlink("deep", work.at("folder")).unwrap();
+    let act = || {
+        fs::remove_file(work.at("folder")).unwrap();
+        fs::create_dir(work.at("folder")).unwrap();
+        work.write("folder/new.txt", "new\n");
+    };
+    let seen = [("folder", "deleted"), ("folder/new.txt", "created")];
+    work.turn(act, &seen).await;
+
+    let out = work.undo(None).await;
+    assert_eq!(out.failed, 0, "{:?}", out.results);
+    assert_eq!(leads_to(&work.at("folder")), "deep");
+}
+
+/// Made by a command, then edited by a tool, which saw it there: it is the turn's.
+#[tokio::test]
+async fn a_file_the_turn_made_and_edited_goes() {
+    let work = Work::new().await;
+    work.begin("t").await;
+    let (root, file) = (work.root(), work.at("made.py"));
+    let make = || work.write("made.py", "1\n");
+    work.call("s", &root, "shell::exec", Path::new(""), make)
+        .await;
+    let edit = || work.write("made.py", "2\n");
+    work.call("s", &root, "coder::update-file", &file, edit)
+        .await;
+    work.end("t").await;
+
+    let out = work.undo(None).await;
+    assert_eq!(out.failed, 0, "{:?}", out.results);
+    assert!(!file.exists());
+}
+
+/// The turn changed the permission and nothing else: what is written there later stays.
+#[tokio::test]
+async fn undoing_a_permission_leaves_the_text_alone() {
+    let work = Work::new().await;
+    work.write("run.sh", "old\n");
+    work.turn(|| set_mode(&work.at("run.sh"), 0o755), &[]).await;
+    work.write("run.sh", "mine\n");
+
+    let out = work.undo(None).await;
+    assert_eq!(out.failed, 0, "{:?}", out.results);
+    assert_eq!(fs::read_to_string(work.at("run.sh")).unwrap(), "mine\n");
+    assert_eq!(mode(&work.at("run.sh")) & 0o111, 0);
+
+    fs::remove_file(work.at("run.sh")).unwrap();
+    let out = work.undo(None).await;
+    assert_eq!((out.reverted, out.failed), (0, 1), "{:?}", out.results);
+    assert!(!work.at("run.sh").exists());
+}
+
+#[tokio::test]
+async fn a_file_the_turn_only_changed_is_never_deleted() {
+    let work = Work::new().await;
+    // Two that hold the same, and one in a repository of its own, with and
+    // without a commit: a tree holds none of its files.
+    work.write("one.txt", "same\n");
+    work.write("two.txt", "same\n");
+    let mut inner = Vec::new();
+    for (repo, commits) in [("inner", true), ("fresh", false)] {
+        fs::create_dir(work.at(repo)).unwrap();
+        fs::write(work.at(repo).join("f.txt"), "old\n").unwrap();
+        let at = work.at(repo);
+        assert!(git_in(&at, &["init", "-q"]).await.is_some());
+        if commits {
+            assert!(git_in(&at, &["add", "-A"]).await.is_some());
+            let commit = ["-c", "commit.gpgsign=false", "commit", "-q", "-m", "x"];
+            assert!(git_in(&at, &commit).await.is_some());
+        }
+        inner.push(at.join("f.txt"));
+    }
+    let act = || {
+        work.write("one.txt", "1\n");
+        work.write("two.txt", "2\n");
+        for file in &inner {
+            fs::write(file, "new\n").unwrap();
+        }
+    };
+    let seen = ["one.txt", "two.txt", "inner/f.txt", "fresh/f.txt"].map(|rel| (rel, "modified"));
+    work.turn(act, &seen).await;
+
+    let out = work.undo(None).await;
+    assert_eq!((out.reverted, out.failed), (2, 2), "{:?}", out.results);
+    for rel in ["one.txt", "two.txt"] {
+        assert_eq!(fs::read_to_string(work.at(rel)).unwrap(), "same\n", "{rel}");
+    }
+    for file in &inner {
+        assert_eq!(fs::read_to_string(file).unwrap(), "new\n", "{file:?}");
+    }
+}
+
+/// The trees show the whole folder: what somebody else did there isn't the turn's.
+#[tokio::test]
+async fn a_permission_somebody_else_changed_is_not_the_turns() {
+    let change = |work: &Work| set_mode(&work.at("run.sh"), 0o755);
+    let new = async || {
+        let work = Work::new().await;
+        work.write("run.sh", "#!/bin/sh\n");
+        work.begin("t").await;
+        work
+    };
+
+    // A turn that only wrote an answer.
+    let work = new().await;
+    change(&work);
+    work.end("t").await;
+    assert!(work.listed().await.is_empty());
+
+    // Another chat worked in the folder too, or in one of its own.
+    for (elsewhere, listed) in [(false, 0), (true, 1)] {
+        let work = new().await;
+        let theirs = match elsewhere {
+            false => work.root(),
+            true => work.outside("").to_string_lossy().into_owned(),
+        };
+        let nothing = Path::new("");
+        work.call("other", &theirs, "shell::exec", nothing, || {})
+            .await;
+        let act = || change(&work);
+        work.call("s", &work.root(), "shell::exec", nothing, act)
+            .await;
+        work.end("t").await;
+        assert_eq!(work.listed().await.len(), listed, "elsewhere: {elsewhere}");
+    }
+
+    // A sub-agent that ends after the turn takes the photo again.
+    let work = new().await;
+    let nothing = Path::new("");
+    work.call("s", &work.root(), "shell::exec", nothing, || {})
+        .await;
+    work.end("t").await;
+    change(&work);
+    work.end("t").await;
+    assert!(work.listed().await.is_empty());
+}

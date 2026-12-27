@@ -2452,6 +2452,9 @@ impl TurnLog {
     }
 }
 
+#[cfg(all(test, unix))]
+mod revert_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2479,7 +2482,7 @@ mod tests {
         assert_eq!(parent.session_id.as_deref(), Some("p-1"));
     }
 
-    fn log_in(dir: &Path) -> Arc<TurnLog> {
+    pub(super) fn log_in(dir: &Path) -> Arc<TurnLog> {
         Arc::new(TurnLog::new(
             TurnStore::new(dir.join("turns"), 1024 * 1024).with_snapshot_min_free_bytes(0),
         ))
@@ -2731,7 +2734,7 @@ mod tests {
         assert_eq!(record.turns[0].turn_id, "t3");
     }
 
-    fn turn_hook(session: &str, turn: &str, root: &str) -> HookInput {
+    pub(super) fn turn_hook(session: &str, turn: &str, root: &str) -> HookInput {
         HookInput {
             metadata: Some(json!({ "fs_scope": { "root": root } })),
             call: None,
@@ -2812,7 +2815,7 @@ mod tests {
     }
 
     /// git in `root`, with the developer's own config out of the way.
-    async fn git_in(root: &Path, args: &[&str]) -> Option<String> {
+    pub(super) async fn git_in(root: &Path, args: &[&str]) -> Option<String> {
         let out = tokio::process::Command::new("git")
             .current_dir(root)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
