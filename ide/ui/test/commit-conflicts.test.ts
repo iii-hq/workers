@@ -23,15 +23,18 @@ const conflicting = (...args: string[]) => {
   const out = spawnSync('git', args, { cwd: repo, env, encoding: 'utf8' })
   expect(out.stdout).toContain('CONFLICT')
 }
-const commitPaths = (paths: string[], options: { amend?: boolean; root?: string } = {}) =>
+const commitPaths = (paths: string[], options: { amend?: boolean; root?: string; author?: string } = {}) =>
   gitCommitChanges(host, options.root ?? repo, {
     message: 'from the box',
     paths,
     amend: options.amend ?? false,
     signOff: false,
     noVerify: false,
-    author: '',
+    author: options.author ?? '',
   })
+/** A commit git refuses once everything is staged: nobody goes by that name. */
+const refused = (paths: string[], root?: string) =>
+  expect(commitPaths(paths, { author: 'nobody', root })).rejects.toThrow()
 /** The panel's rows, as `path:status`, a `!` before one in conflict. */
 async function rows(): Promise<string[]> {
   const state = await gitComparison(host, repo, 'uncommitted')
@@ -377,6 +380,79 @@ describe('a revert', () => {
     await commitPaths(['a.txt', 'b.txt'])
     expect(status()).toBe('')
     expect(head('b.txt')).toContain('base')
+  })
+})
+
+describe('a commit git refuses', () => {
+  const index = () => sh(repo, 'ls-files', '-s')
+
+  it('leaves half-staged, new and deleted files as they were', async () => {
+    write('a.txt', 'staged half\n')
+    sh(repo, 'add', 'a.txt')
+    write('a.txt', 'staged half\nand the rest\n')
+    write('new.txt', 'new\n')
+    write('sub/[new].txt', 'new\n')
+    rmSync(join(repo, 'gone.txt'))
+    const before = [index(), status()]
+    await refused(['a.txt', 'new.txt', 'sub/[new].txt', 'gone.txt'])
+    expect([index(), status()]).toEqual(before)
+    await refused(['[new].txt'], join(repo, 'sub'))
+    expect([index(), status()]).toEqual(before)
+
+    await commitPaths(['a.txt', 'new.txt', 'gone.txt'])
+    expect(head('a.txt')).toBe('staged half\nand the rest')
+    expect(status()).toBe('?? sub/[new].txt')
+  })
+
+  it('leaves a file that became a folder, and a folder that became a file', async () => {
+    rmSync(join(repo, 'a.txt'))
+    mkdirSync(join(repo, 'a.txt'))
+    write('a.txt/inside', 'new\n')
+    rmSync(join(repo, 'sub'), { recursive: true })
+    write('sub', 'a file now\n')
+    const before = [index(), status()]
+    // Ticked together git refuses them itself; the new one alone it takes.
+    await expect(commitPaths(['a.txt', 'a.txt/inside', 'sub', 'sub/s.txt'])).rejects.toThrow()
+    expect([index(), status()]).toEqual(before)
+    await refused(['a.txt/inside'])
+    expect([index(), status()]).toEqual(before)
+  })
+
+  it('leaves what a sparse checkout keeps off the disk', async () => {
+    sh(repo, 'update-index', '--skip-worktree', 'sub/s.txt')
+    rmSync(join(repo, 'sub/s.txt'))
+    write('new.txt', 'new\n')
+    await refused(['new.txt', 'sub/s.txt'])
+    expect(status()).toBe('?? new.txt')
+    expect(sh(repo, 'ls-files', '-t', 'sub/s.txt')).toBe('S sub/s.txt')
+  })
+
+  it('leaves a conflict open, after a stash and in a merge', async () => {
+    stashConflict()
+    write('a.txt', 'both\n')
+    const stashed = [index(), status()]
+    await refused(['a.txt', 'b.txt'])
+    expect([index(), status()]).toEqual(stashed)
+    sh(repo, 'reset', '-q', '--hard')
+    sh(repo, 'stash', 'drop')
+
+    mergeConflict()
+    write('a.txt', 'main\n')
+    const merging = [index(), status()]
+    await refused(await everything())
+    expect([index(), status()]).toEqual(merging)
+    await commitPaths(await everything())
+    expect(status()).toBe('')
+  })
+
+  it.each(['sha1', 'sha256'])('works before the first commit (%s)', async (format) => {
+    const empty = join(dir, 'empty')
+    sh(dir, 'init', '-q', '-b', 'main', `--object-format=${format}`, empty)
+    writeFileSync(join(empty, 'first.txt'), 'first\n')
+    await refused(['first.txt'], empty)
+    expect(sh(empty, 'status', '--porcelain')).toBe('?? first.txt')
+    await commitPaths(['first.txt'], { root: empty })
+    expect(sh(empty, 'status', '--porcelain')).toBe('')
   })
 })
 

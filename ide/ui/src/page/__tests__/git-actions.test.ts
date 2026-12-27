@@ -257,13 +257,17 @@ describe('stashPushArgs', () => {
 })
 
 /** What a commit of `a.ts` reads first: nothing unmerged, no merge,
-    cherry-pick or revert under way, and git knows the file. */
+    cherry-pick or revert under way, git knows the file, and it is not in the
+    index yet. */
 const noConflict = () => [
   reply(),
   reply({ exit_code: 1 }),
   reply({ exit_code: 1 }),
   reply({ exit_code: 1 }),
   reply({ stdout: 'a.ts\0' }),
+  reply({ stdout: '\n' }),
+  reply(),
+  reply({ stdout: 'abc1234\n' }),
 ]
 
 describe('index lock failures', () => {
@@ -308,12 +312,14 @@ describe('retrying a held index lock', () => {
     const { host, calls } = hostWith(
       ...noConflict(),
       ...Array.from({ length: LOCK_RETRY_DELAYS_MS.length + 1 }, locked),
+      reply({ stdout: 'abc1234\n' }), // HEAD has not moved
+      reply(), // and nothing was staged: there is nothing to put back
     )
     const done = gitCommitChanges(host, '/r', commit)
     const outcome = expect(done).rejects.toThrow('kept this repository locked')
     await vi.runAllTimersAsync()
     await outcome
-    expect(calls).toHaveLength(noConflict().length + LOCK_RETRY_DELAYS_MS.length + 1)
+    expect(calls).toHaveLength(noConflict().length + LOCK_RETRY_DELAYS_MS.length + 3)
   })
 
   it('stashes again only while no new stash entry exists', async () => {

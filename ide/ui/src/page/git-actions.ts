@@ -7,6 +7,7 @@ import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { coderDelete, coderReadFile, coderWriteFile, joinPath } from './coder'
 import { type CommitPlan, commitPlan } from './commit-conflicts'
+import { commitStaging } from './commit-staging'
 import type { GitChange, GitFileStatus } from './git'
 import { isMissingFileError } from './load-error'
 import { basename } from './paths'
@@ -270,13 +271,24 @@ export function commitCommands(
 }
 
 /** Run a commit request; returns the new short sha. Files in conflict are
-    checked first: `git add` would mark them resolved as they are. */
+    checked first: `git add` would mark them resolved as they are. A commit
+    git refuses leaves the index as it was. */
 export async function gitCommitChanges(host: Host, root: string, request: CommitRequest): Promise<string> {
   commitCommands(request) // an empty message or selection fails before git is asked
   const plan = await commitPlan(host, root, request.paths, request.amend)
-  for (const args of commitCommands(request, plan)) {
-    // Hooks may run a formatter or the test suite: give them the long cap.
-    await run(host, root, args, `git ${args[0]}`, 120_000)
+  const staging = await commitStaging(host, root, plan)
+  try {
+    for (const args of commitCommands(request, { ...plan, stage: staging.stage })) {
+      // Hooks may run a formatter or the test suite: give them the long cap.
+      await run(host, root, args, `git ${args[0]}`, 120_000)
+    }
+  } catch (refused) {
+    try {
+      await staging.putBack()
+    } catch (error) {
+      throw new Error(`${errorMessage(refused)} (and the ticked files may still be staged: ${errorMessage(error)})`)
+    }
+    throw refused
   }
   const out = await run(host, root, ['rev-parse', '--short', 'HEAD'], 'git rev-parse')
   return out.stdout.trim()

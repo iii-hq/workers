@@ -272,6 +272,11 @@
 
 ### Fixed
 
+- **A refused commit leaves the staging as it was.** Commit in Source Control
+  staged the ticked files first. When git then refused the commit, they
+  stayed staged whole: what was staged by halves in a terminal was lost as
+  such, and a conflict counted as resolved. It now stages only what git has
+  to be told about, and takes that back.
 - **Source Control commits no conflict markers and can finish a merge.** A
   file that a stash, a merge or a rebase left in conflict looked like any
   other change and was ticked, so Commit staged it with its `<<<<<<<` lines
