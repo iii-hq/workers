@@ -150,7 +150,14 @@ it('is read again only for what a ring does not say', () => {
   expect(readAgainIn(list(['commands', 'servers']), 0, false)).toBe(300_000)
 })
 
-it('an answer is read as it is, and what is none is left out', () => {
+// Prevents: a chat that seems to wait for nothing, because the answer said something else.
+it('an answer that is no list is a reading that failed', () => {
+  for (const answer of [null, {}, { items: 'none' }])
+    expect(() => parseWaitingList(answer, 1)).toThrow('no list')
+  expect(parseWaitingList({ items: [] }, 1).unknown).toEqual([])
+})
+
+it('an answer is read as it is, and a row nobody can read is said', () => {
   const list = parseWaitingList(
     {
       waiting: true,
@@ -173,11 +180,16 @@ it('an answer is read as it is, and what is none is left out', () => {
     1_000,
   )
   expect(list.skewMs).toBe(500)
-  expect(list.unknown).toEqual(['commands'])
+  expect(list.unknown).toEqual(['commands', 'unreadable'])
+  expect(uncheckedWords(list.unknown, false)).toBe(
+    "Couldn't check part of the list",
+  )
+  // Asking again soon would bring the same.
+  const again = { ...list, entries: [], unknown: ['unreadable'] }
+  expect(readAgainIn(again, 0, false)).toBe(300_000)
   expect(list.entries).toEqual([
     entry({ id: 'command:b1', title: undefined, sinceMs: 3, askFirst: true }),
   ])
-  expect(parseWaitingList(null, 1).entries).toEqual([])
 })
 
 it('what could not be checked is said', () => {

@@ -43,11 +43,16 @@ const time = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) ? value : undefined
 const STATES: readonly unknown[] = ['waiting', 'running', 'needs_you', 'stuck']
 
+/** Rows of the list that say something this page doesn't know. */
+const UNREADABLE = 'unreadable'
+
 /** The harness's answer, asked for at `askedAtMs`: it looks at its clock first
- *  and may take seconds to ask the others. A row that is none is left out. */
+ *  and may take seconds to ask the others. One without a list is a reading that
+ *  failed; a row nobody can read here is in `unknown`. */
 export function parseWaitingList(raw: unknown, askedAtMs: number): WaitingList {
   const answer = (raw ?? {}) as Record<string, unknown>
-  const items = Array.isArray(answer.items) ? answer.items : []
+  const { items } = answer
+  if (!Array.isArray(items)) throw new Error('the answer has no list')
   const entries = items.flatMap((item): WaitingEntry[] => {
     const row = (item ?? {}) as Record<string, unknown>
     const [id, kind] = [text(row.id), text(row.kind)]
@@ -67,11 +72,13 @@ export function parseWaitingList(raw: unknown, askedAtMs: number): WaitingList {
       },
     ]
   })
-  const unknown = Array.isArray(answer.unknown) ? answer.unknown : []
+  const parts: unknown[] = Array.isArray(answer.unknown) ? answer.unknown : []
+  const unknown = parts.filter((part) => typeof part === 'string')
+  if (entries.length < items.length) unknown.push(UNREADABLE)
   const now = time(answer.now_ms)
   return {
     entries,
-    unknown: unknown.filter((part): part is string => typeof part === 'string'),
+    unknown,
     skewMs: now === undefined ? 0 : now - askedAtMs,
     turnStartedMs: time(answer.turn_started_ms),
   }
@@ -101,8 +108,10 @@ export function readAgainIn(
     const left = untilMs + OVERDUE_MS + 1_000 - now
     return left > 0 ? left : OVERDUE_AGAIN_MS
   })
-  // Whoever could not answer may be back. Without a shell at all nobody will be.
-  if (uncheckedWords(list.unknown, lostCommands)) due.push(30_000)
+  // Whoever could not answer may be back. Without a shell at all nobody will be,
+  // and a row this page can't read stays one.
+  const mayBeBack = list.unknown.filter((part) => part !== UNREADABLE)
+  if (uncheckedWords(mayBeBack, lostCommands)) due.push(30_000)
   else if (list.unknown.length > 0) due.push(5 * 60_000)
   return due.length > 0 ? Math.max(1_000, Math.min(...due)) : null
 }
@@ -266,6 +275,7 @@ export function uncheckedWords(
     lostCommands && unknown.includes('commands') ? 'background commands' : null,
     unknown.includes('subagents') ? 'sub-agents' : null,
     unknown.includes('observers') ? 'what it observes' : null,
+    unknown.includes(UNREADABLE) ? 'part of the list' : null,
   ].filter((part) => part !== null)
   return parts.length > 0 ? `Couldn't check ${parts.join(' and ')}` : null
 }
