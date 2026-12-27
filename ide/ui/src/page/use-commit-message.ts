@@ -75,7 +75,8 @@ export function useCommitMessage(host: Host, root: string | null, conversationId
         const [changes, subjects, scope] = await Promise.all([
           describeChanges(host, root, entries),
           gitRecentSubjects(host, root),
-          writingScope(host, root),
+          // A model set for commit messages writes alone, without these settings.
+          config?.model ? undefined : writingScope(host, root),
         ])
         const out = await host.iii.call<GeneratedMessage>(
           'shell::scm::commit-message',
@@ -93,7 +94,7 @@ export function useCommitMessage(host: Host, root: string | null, conversationId
         return null
       }
     },
-    [host, root, fallbackModel],
+    [host, root, fallbackModel, config],
   )
 
   /** Stop waiting: a late answer is dropped. */

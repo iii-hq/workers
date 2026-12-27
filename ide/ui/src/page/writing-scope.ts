@@ -3,6 +3,7 @@
    repository, from general to specific. */
 
 import type { Host } from '@iii-dev/console-ui'
+import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { READ_ONLY } from './git'
 import { git } from './git-actions'
 import { isInside } from './worktrees'
@@ -46,40 +47,64 @@ export function inMainCheckout(root: string, paths: string): string | null {
 
 const TIMEOUT_MS = 5_000
 
-async function projectScope(host: Host, root: string): Promise<string[]> {
-  const [listed, paths] = await Promise.all([
-    host.iii.call<{ version?: number; projects: Project[] }>(
+/** A setting that may count can't be passed over in silence: it can name
+    another model, and the text would go to the wrong one. */
+const unread = (what: string, cause: string) =>
+  new Error(`Nothing was sent to a model, because ${what} can't be read and may have Writing settings of its own. Try again. (${cause})`)
+
+async function listProjects(host: Host): Promise<Project[]> {
+  try {
+    const listed = await host.iii.call<{ version?: number; projects: Project[] }>(
       'harness::projects::list',
       { version: 2 },
       { timeoutMs: TIMEOUT_MS },
-    ),
-    git(
-      host,
-      root,
-      [READ_ONLY, 'rev-parse', '--show-toplevel', '--absolute-git-dir', '--path-format=absolute', '--git-common-dir'],
-      TIMEOUT_MS,
-    ),
+    )
+    // A harness from before projects answers with plain folders.
+    return listed.version === 2 ? listed.projects : []
+  } catch (error: unknown) {
+    // Without a harness there are no projects.
+    if (errorCode(error) === 'function_not_found') return []
+    throw unread("this folder's project", errorMessage(error))
+  }
+}
+
+async function projectScope(host: Host, root: string): Promise<string[]> {
+  const projects = await listProjects(host)
+  if (projects.length === 0) return []
+  const own = projectAt(projects, root)
+  if (own !== null) return [`project:${own}`]
+  const paths = await read(host, root, "this folder's project", [
+    'rev-parse',
+    '--show-toplevel',
+    '--absolute-git-dir',
+    '--path-format=absolute',
+    '--git-common-dir',
   ])
-  // A harness from before projects answers with plain folders.
-  if (listed.version !== 2) return []
-  const main = paths.exit_code === 0 ? inMainCheckout(root, paths.stdout) : null
-  const id = projectAt(listed.projects, root) ?? (main === null ? null : projectAt(listed.projects, main))
+  const main = inMainCheckout(root, paths.stdout)
+  const id = main === null ? null : projectAt(projects, main)
   return id === null ? [] : [`project:${id}`]
 }
 
 async function repositoryScope(host: Host, root: string): Promise<string[]> {
-  const out = await git(host, root, [READ_ONLY, 'remote', 'get-url', 'origin'], TIMEOUT_MS)
-  const repository = out.exit_code === 0 ? repositoryOf(out.stdout.trim()) : null
+  // It ends with 1 when there is no such remote.
+  const out = await read(host, root, "this folder's repository", ['config', '--get', 'remote.origin.url'], [0, 1])
+  const repository = repositoryOf(out.stdout.trim())
   return repository === null ? [] : [`repo:${repository}`]
 }
 
-/** What can't be read is left out: the text is then written by the more
-    general settings, as without a project. */
+async function read(host: Host, root: string, what: string, args: string[], fine: readonly number[] = [0]) {
+  const out = await git(host, root, [READ_ONLY, ...args], TIMEOUT_MS).catch((error: unknown) => {
+    throw unread(what, errorMessage(error))
+  })
+  if (out.exit_code === null || !fine.includes(out.exit_code)) {
+    throw unread(what, out.timed_out ? 'git took too long' : `git ended with ${out.exit_code}`)
+  }
+  return out
+}
+
+/** Empty only where there is no project and no repository. When that can't be
+    said, it fails with a sentence for the person. */
 export async function writingScope(host: Host, root: string): Promise<string[]> {
-  const nothing = (): string[] => []
-  const found = await Promise.all([
-    projectScope(host, root).catch(nothing),
-    repositoryScope(host, root).catch(nothing),
-  ])
+  const found = await Promise.all([projectScope(host, root), repositoryScope(host, root)])
   return found.flat()
 }
