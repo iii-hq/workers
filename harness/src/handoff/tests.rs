@@ -238,7 +238,7 @@ fn an_answer_that_broke_off_says_so_without_the_error() {
 // Prevents: a sign-in error or a crash of one agent read by the next as its words.
 #[test]
 fn what_an_acp_agent_failed_on_is_no_part_of_its_answer() {
-    let failed = |id: &str, turn: &str, said: &[&str]| {
+    let failed = |id: &str, said: &[&str]| {
         let blocks: Vec<Value> = said
             .iter()
             .map(|text| json!({"type": "text", "text": text}))
@@ -248,20 +248,19 @@ fn what_an_acp_agent_failed_on_is_no_part_of_its_answer() {
             panic!("an answer");
         };
         message.stop_reason = StopReason::Error;
-        answer.origin = Some(json!({"turn_id": turn}));
         answer
     };
-    let mut refusal = custom(
+    // As session-manager answers it: without an origin.
+    let refusal = custom(
         "e6",
         "notice",
         json!({"reason": "refusal", "message": "Refused."}),
     );
-    refusal.origin = Some(json!({"turn_id": "t3"}));
     let entries = [
         person("e1", "go"),
-        failed("e2", "t1", &["Codex isn't signed in."]),
-        failed("e3", "t2", &["The first ha", "codex exited (code 1)."]),
-        failed("e5", "t3", &["I can't help with that."]),
+        failed("e2", &["Codex isn't signed in."]),
+        failed("e3", &["The first ha", "codex exited (code 1)."]),
+        failed("e5", &["I can't help with that."]),
         refusal,
         person("e7", "next"),
     ];
@@ -275,7 +274,7 @@ fn what_an_acp_agent_failed_on_is_no_part_of_its_answer() {
 }
 
 #[test]
-fn an_answer_at_its_length_limit_says_so_and_a_refusal_is_whole() {
+fn an_answer_that_ended_early_says_so_and_a_refusal_is_whole() {
     let ended = |stop_reason| {
         let mut answer = assistant("e2", "p", json!([{"type": "text", "text": "No"}]));
         let Some(AgentMessage::Assistant(message)) = &mut answer.message else {
@@ -285,11 +284,11 @@ fn an_answer_at_its_length_limit_says_so_and_a_refusal_is_whole() {
         let entries = [person("e1", "go"), answer, person("e3", "next")];
         text(&entries, "e3", &HashMap::new())
     };
-    let long = ended(StopReason::Length);
-    assert!(
-        long.contains("e2 (cut off before it was complete)\nNo"),
-        "{long}"
-    );
+    for early in [StopReason::Length, StopReason::Aborted] {
+        let half = ended(early);
+        let said = "e2 (cut off before it was complete)\nNo";
+        assert!(half.contains(said), "{half}");
+    }
     let refusal = ended(StopReason::Error);
     assert!(refusal.contains("[assistant p] e2\nNo"), "{refusal}");
 }

@@ -211,15 +211,11 @@ pub fn render_entries(
     Some(Handoff { text, omitted })
 }
 
-/// The turn an agent worker's own write belongs to.
-fn turn_of(entry: &LoadedEntry) -> Option<&str> {
-    entry.origin.as_ref()?["turn_id"].as_str()
-}
-
 /// Where an ACP agent's answer says why it failed: `acp-client` adds that as
 /// the last text of an answer it closes with `error` (`Mapper::finish` and
 /// `close_reply` there). It closes a refusal so too, which has no such text but
-/// a notice with the reason `refusal`.
+/// a notice with the reason `refusal` behind it. One from before that notice
+/// (acp-client 0.2.1 and older) loses its last text here.
 fn failure_of(assistant: &AssistantMessage) -> Option<usize> {
     if assistant.stop_reason != StopReason::Error || !assistant.provider.starts_with("acp-") {
         return None;
@@ -244,14 +240,19 @@ fn items(
             _ => None,
         })
         .collect();
-    let refused: HashSet<&str> = entries
-        .iter()
-        .filter(|entry| {
-            let notice = entry.custom.as_ref();
-            notice.is_some_and(|custom| custom.data["reason"] == "refusal")
-        })
-        .filter_map(turn_of)
-        .collect();
+    // The answers a notice behind them calls a refusal. By their place:
+    // session-manager gives no origin for a notice, and a fork new ids.
+    let mut refusals = HashSet::new();
+    let mut answer = None;
+    for entry in entries {
+        if let Some(AgentMessage::Assistant(_)) = &entry.message {
+            answer = Some(entry.entry_id.as_str());
+        }
+        let notice = entry.custom.as_ref();
+        if notice.is_some_and(|custom| custom.data["reason"] == "refusal") {
+            refusals.extend(answer);
+        }
+    }
     let mut items = Vec::new();
     for entry in entries
         .iter()
@@ -286,8 +287,7 @@ fn items(
             }
             (Some(AgentMessage::Assistant(assistant)), _) if !assistant.streaming => {
                 let provider = &assistant.provider;
-                let is_refusal = turn_of(entry).is_some_and(|turn| refused.contains(turn));
-                let failure = failure_of(assistant).filter(|_| !is_refusal);
+                let failure = failure_of(assistant).filter(|_| !refusals.contains(id.as_str()));
                 let body = match failure {
                     Some(at) => ContentBlock::join_text(
                         &[&assistant.content[..at], &assistant.content[at + 1..]].concat(),
@@ -300,7 +300,7 @@ fn items(
                     // `Error` too, and is whole: it has no message.
                     let broke_off = failure.is_some() || assistant.error_message.is_some();
                     let cut_off = match assistant.stop_reason {
-                        StopReason::Length => CUT_OFF,
+                        StopReason::Length | StopReason::Aborted => CUT_OFF,
                         StopReason::Error if broke_off => CUT_OFF,
                         _ => "",
                     };
