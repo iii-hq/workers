@@ -17,6 +17,7 @@ import {
   type LexicalNode,
   type NodeKey,
   type PointType,
+  type RangeSelection,
   type SerializedLexicalNode,
   type Spread,
 } from 'lexical'
@@ -185,21 +186,23 @@ export function $insertWorkerMention(
 ): void {
   // During a drop Lexical reads the browser's selection, which may have left
   // the editor with the drag; the caret it had before still counts.
-  let selection = $getSelection() ?? $getPreviousSelection()?.clone() ?? null
+  const last = $getSelection() ?? $getPreviousSelection()?.clone()
+  let selection: RangeSelection
   if (
-    $isRangeSelection(selection) &&
-    !$isCodeNode(selection.focus.getNode().getTopLevelElement())
+    $isRangeSelection(last) &&
+    !$isCodeNode(last.focus.getNode().getTopLevelElement())
   ) {
-    $setSelection(selection)
-    const { anchor, focus } = selection
+    $setSelection(last)
+    selection = last
+    const { anchor, focus } = last
     const [start, end] = selection.isBackward()
       ? [focus, anchor]
       : [anchor, focus]
     start.set(end.key, end.offset, end.type)
   } else {
-    const last = $getRoot().getLastChild()
-    const paragraph = $isParagraphNode(last) ? last : $createParagraphNode()
-    if (paragraph !== last) $getRoot().append(paragraph)
+    const end = $getRoot().getLastChild()
+    const paragraph = $isParagraphNode(end) ? end : $createParagraphNode()
+    if (paragraph !== end) $getRoot().append(paragraph)
     selection = paragraph.selectEnd()
   }
   const mention = $createWorkerMentionNode(provider, mentionId)

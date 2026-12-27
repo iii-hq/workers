@@ -34,6 +34,7 @@ import {
 import { DotMatrix } from '@/components/ui/DotMatrix'
 import { Pressable } from '@/components/ui/Pressable'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import { type ChatProject, NO_PROJECT } from '@/lib/backend/projects'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { startChatDrag } from '@/lib/chat-drag'
@@ -206,6 +207,8 @@ export function ConversationRow({
       : draft.title.trim() && draft.title.trim() !== conversation.title
         ? onRename(draft.title.trim())
         : undefined
+  // A long press on a phone opens or scrolls, and has no chat beside the list.
+  const touch = useMediaQuery('(pointer: coarse)')
   const handleDragStart = (event: DragEvent<HTMLDivElement>) => {
     // React also brings up drags begun in the row's own dialog and menu.
     if (event.target !== event.currentTarget) return
@@ -240,7 +243,7 @@ export function ConversationRow({
       data-attention={attention || undefined}
       data-dragging={reorder?.dragging || undefined}
       data-drop={reorder?.dropEdge}
-      draggable={!renaming}
+      draggable={!renaming && (reorder !== undefined || !touch)}
       onDragStart={handleDragStart}
       onDragOver={reorder?.onDragOver}
       onDrop={reorder?.onDrop}
