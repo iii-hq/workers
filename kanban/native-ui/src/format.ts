@@ -26,6 +26,13 @@ export function shortDate(day: string | null | undefined): string | null {
   return match && month ? `${month} ${Number(match[3])}` : null
 }
 
+/**
+ * An action of a menu that chooses one of several: the one it is now has the host's mark, and only that one. A phone
+ * writes the mark where the hint is ("On", and "Off" for a false one), so the two never go together.
+ */
+export const mark = (now: boolean, hint?: string): { checked?: true; hint?: string } =>
+  now ? { checked: true } : hint ? { hint } : {}
+
 export function statusLabel(columns: readonly Column[], status: string): string {
   return columns.find((c) => c.id === status)?.label ?? status
 }

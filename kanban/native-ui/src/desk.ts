@@ -34,7 +34,7 @@ import { answersOf, EMPTY_PICK, endOf, endWords, type Pick } from './asks'
 import { allRows, subtaskStats, type WriteKind } from './board'
 import { scene } from './derived'
 import { type Around, follow } from './follow'
-import { cut, plural, priorityLabel, shareText, statusLabel } from './format'
+import { cut, mark, priorityLabel, shareText, statusLabel } from './format'
 import { type Item, type TicketLink, ticketItems } from './items'
 import { type LinkedTicket, TICKET_HREF } from './links'
 import { faceHue } from './look'
@@ -425,7 +425,7 @@ export function createDesk(key: string) {
     const cols = columns()
     const choice = await iii.ui.actionMenu(anchor, {
       title: `Move ${t.key} to`,
-      actions: cols.map((c) => ({ label: c.label, checked: c.id === t.status })),
+      actions: cols.map((c) => ({ label: c.label, ...mark(c.id === t.status) })),
     })
     const column = cols[choice]
     if (column && column.id !== t.status && editable()) await move(column.id)
@@ -438,7 +438,7 @@ export function createDesk(key: string) {
     const values = priorities.includes(t.priority) ? priorities : [...priorities, t.priority]
     const choice = await iii.ui.actionMenu(anchor, {
       title: 'Priority',
-      actions: values.map((p) => ({ label: priorityLabel(p), checked: p === t.priority })),
+      actions: values.map((p) => ({ label: priorityLabel(p), ...mark(p === t.priority) })),
     })
     const priority = values[choice]
     if (priority && priority !== t.priority) await patch({ priority })
@@ -708,7 +708,7 @@ export function createDesk(key: string) {
       const answers = answersOf(ask.items, picksOf(ask))
       const given = answers.filter((a) => !a.skipped)
       const words = given.map((a) => a.other ?? a.choice ?? (a.choices ?? []).join(', '))
-      return say(ask, answers, given.length > 1 ? plural(given.length, 'answer') : cut(words[0] ?? '', 60))
+      return say(ask, answers, cut(words.join('; '), 60))
     },
     letDecide: (ask: OpenAsk) => say(ask, null, 'let it decide'),
     keepWords,

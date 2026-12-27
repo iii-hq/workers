@@ -36,7 +36,7 @@ import { look, opened, setLook, view } from '../choices'
 import { names, personOf, rowBase, rowContext, scene, shownRows } from '../derived'
 import { createFeeder } from '../feed'
 import { type Filters, matches, type UpdatedWindow } from '../filters'
-import { plural, projectHue } from '../format'
+import { mark, plural, projectHue } from '../format'
 import {
   inColumn,
   isShown,
@@ -143,7 +143,7 @@ async function chooseShow(): Promise<void> {
     title: 'Show',
     actions: ids.map((id) => {
       const words = showWords(id, columns)
-      return { label: words.charAt(0).toUpperCase() + words.slice(1), checked: id === show() }
+      return { label: words.charAt(0).toUpperCase() + words.slice(1), ...mark(id === show()) }
     }),
   })
   if (ids[choice]) setLook({ show: ids[choice] })
@@ -162,8 +162,10 @@ async function chooseWho(): Promise<void> {
     title: 'With',
     actions: ids.map((id) => ({
       label: word(id),
-      hint: id !== null && counts.get(id) ? String(counts.get(id)) : undefined,
-      checked: id === null ? !assignees.length : assignees.includes(id),
+      ...mark(
+        id === null ? !assignees.length : assignees.includes(id),
+        id !== null && counts.get(id) ? String(counts.get(id)) : undefined,
+      ),
     })),
   })
   const id = ids[choice]
@@ -175,7 +177,7 @@ async function chooseOrder(): Promise<void> {
     title: 'In the order of',
     actions: ORDERS.map((o) => ({
       label: o.label.charAt(0).toUpperCase() + o.label.slice(1),
-      checked: o.id === look().by,
+      ...mark(o.id === look().by),
     })),
   })
   if (ORDERS[choice]) setLook({ by: ORDERS[choice].id })

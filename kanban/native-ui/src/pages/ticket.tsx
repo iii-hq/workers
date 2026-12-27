@@ -344,7 +344,10 @@ const When = (props: { said: string; at: string }) => (
   </Row>
 )
 const Born = (props: { ticket: Ticket }) => (
-  <When said={`Created by ${nameOf(props.ticket.created_by)}`} at={props.ticket.created_at} />
+  <When
+    said={`Created by ${props.ticket.created_by === 'user' ? 'you' : nameOf(props.ticket.created_by)}`}
+    at={props.ticket.created_at}
+  />
 )
 
 function About(props: { desk: Desk }) {

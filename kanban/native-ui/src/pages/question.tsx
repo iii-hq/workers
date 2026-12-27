@@ -9,6 +9,7 @@
 import {
   Button,
   Card,
+  Checkbox,
   Column,
   createSignal,
   For,
@@ -19,13 +20,12 @@ import {
   Spinner,
   Text,
   TextField,
-  Timestamp,
 } from '@iii-dev/native-ui'
 import type { AskItem, AskOption } from '../api'
 import { EMPTY_PICK, isAnswered, lead } from '../asks'
 import type { Desk, Question } from '../desk'
 import { plural } from '../format'
-import { isRoomy } from '../ui'
+import { Ago, isRoomy } from '../ui'
 import { refused, sending, WRITE_TO_IT } from '../waiting'
 
 export function QuestionCard(props: { question: Question; desk: Desk }) {
@@ -72,13 +72,7 @@ export function QuestionCard(props: { question: Question; desk: Desk }) {
           <Text role="small" tone="secondary" maxLines={1} weight={1}>
             {`${props.question.who} asks`}
           </Text>
-          <Timestamp
-            at={ask().asked_at || null}
-            style="relative"
-            role="small"
-            tone="muted"
-            visible={ask().asked_at > 0}
-          />
+          <Ago at={ask().asked_at || null} visible={ask().asked_at > 0} />
         </Row>
         <For each={ask().items}>
           {(item, i) => (
@@ -101,7 +95,8 @@ export function QuestionCard(props: { question: Question; desk: Desk }) {
             </Text>
           )}
         </Show>
-        <Row gap={8}>
+        {/* With the largest letters they don't fit side by side. */}
+        <Row gap={8} wrap>
           <Show when={!single()}>
             <Button
               testTag="send-answers"
@@ -193,7 +188,7 @@ function Asked(props: {
               option={option}
               // Several are chosen before they go: the mark says which.
               chosen={!props.single && pick().options.includes(option.label)}
-              box={props.single ? '' : props.item.multi ? 'square' : 'circle'}
+              pick={props.single ? '' : props.item.multi ? 'many' : 'one'}
               going={props.single && going() === option.label}
               onPress={() => choose(option)}
             />
@@ -245,7 +240,8 @@ function Option(props: {
   testTag: string
   option: AskOption
   chosen: boolean
-  box: '' | 'square' | 'circle'
+  /** How it is chosen before the answers go together; empty when a touch answers. */
+  pick: '' | 'one' | 'many'
   going: boolean
   onPress: () => void
 }) {
@@ -264,12 +260,12 @@ function Option(props: {
       onPress={props.onPress}
     >
       <Row gap={12}>
-        <Show when={props.box}>
-          <Icon
-            name={props.chosen ? (props.box === 'square' ? 'square-check' : 'circle-check') : props.box}
-            size={18}
-            tone={props.chosen ? 'accent' : 'muted'}
-          />
+        <Show when={props.pick === 'one'}>
+          <Icon name={props.chosen ? 'circle-check' : 'circle'} size={18} tone={props.chosen ? 'accent' : 'muted'} />
+        </Show>
+        <Show when={props.pick === 'many'}>
+          {/* Not an icon: the hosts draw `square` filled, which reads as chosen. */}
+          <Checkbox text="" a11yLabel={props.option.label} checked={props.chosen} onChange={() => props.onPress()} />
         </Show>
         <Show
           when={isRoomy()}

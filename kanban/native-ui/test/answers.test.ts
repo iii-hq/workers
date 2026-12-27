@@ -322,6 +322,13 @@ describe('the question on its ticket', () => {
     await host.press('option-1-0')
     await host.press('option-1-2')
     expect(sent(host)).toEqual([])
+    // Several can be chosen in boxes of the host, which show the ones that are.
+    const boxes = host.findAll({ type: 'Checkbox' }, { within: host.find('question').id })
+    expect(boxes.map((b) => [b.props?.a11yLabel, !!b.props?.checked])).toEqual([
+      ['Docs', true],
+      ['Email', false],
+      ['Chat', true],
+    ])
     expect(host.prop('option-0-0', 'selected')).not.toBe(true)
     expect(host.prop('option-0-1', 'selected')).toBe(true)
     expect(host.prop('send-answers', 'text')).toBe('Send 2 answers, skip the rest')
@@ -336,6 +343,7 @@ describe('the question on its ticket', () => {
       { header: 'Where', choices: ['Docs', 'Chat'] },
       { header: 'Name', skipped: true },
     ])
+    expect(host.prop('ended', 'text')).toBe('You answered: 30 days; Docs, Chat')
   })
 
   it('one taken back while it is read says so, in its place, and keeps nothing to touch', async () => {

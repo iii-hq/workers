@@ -165,15 +165,14 @@ export function RootPage() {
             enabled={!!meta()}
             onPress={() => setSearching(!searching())}
           />
-          <Button
+          <IconButton
             testTag="choose"
             visible={!isWide() && shows('list') && !!meta()}
-            small
-            kind="outline"
+            icon="square-check"
+            label={listKeys.choosing() ? 'Stop choosing' : 'Choose tickets'}
+            active={listKeys.choosing()}
             onPress={() => listKeys.choose()}
-          >
-            {listKeys.choosing() ? 'Done' : 'Choose'}
-          </Button>
+          />
           <Button
             testTag="new-ticket-wide"
             visible={isWide()}
@@ -328,7 +327,7 @@ function ProjectButton() {
   let anchor: NodeRef | undefined
   const choose = () => void tell(() => chooseProject(anchor ?? null))
   // What the header's buttons leave: they are of a fixed size, the name is not (nor are the person's letters).
-  const most = () => (isWide() ? Math.min(360, room() * 0.3) : room() - 230)
+  const most = () => (isWide() ? Math.min(360, room() * 0.3) : room() - 190)
   const long = () => 60 + projectName().length * 12 > most()
   return (
     <Row gap={8} width={long() ? most() : undefined}>

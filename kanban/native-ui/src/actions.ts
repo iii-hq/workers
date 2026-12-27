@@ -5,7 +5,7 @@ import { kanban, type Summary, type Ticket } from './api'
 import { quickAnswers } from './asks'
 import { allRows } from './board'
 import { setLane, setOpened } from './choices'
-import { plural, priorityLabel, shareText } from './format'
+import { mark, plural, priorityLabel, shareText } from './format'
 import { pick, pickAgent } from './pages/pick'
 import type { TicketRow } from './rows'
 import {
@@ -90,12 +90,11 @@ export async function chooseProject(anchor: NodeRef | null): Promise<void> {
   const choice = await iii.ui.actionMenu(anchor, {
     title: 'Project',
     actions: [
-      { label: 'All projects', icon: 'layers', checked: !filters().projects.length },
+      { label: 'All projects', icon: 'layers', ...mark(!filters().projects.length) },
       ...first.map((p) => ({
         label: p.name,
         icon: 'folder',
-        checked: p.id === now,
-        hint: open(p) > 0 ? `${open(p)} open` : undefined,
+        ...mark(p.id === now, open(p) > 0 ? `${open(p)} open` : undefined),
       })),
       ...(more ? [{ label: 'More projects…', icon: 'search' }] : []),
     ],
@@ -158,7 +157,7 @@ async function chooseColumn(title: string, current: string | null): Promise<stri
   const columns = meta()?.columns ?? []
   const to = await iii.ui.actionMenu(null, {
     title,
-    actions: columns.map((c) => ({ label: c.label, checked: c.id === current })),
+    actions: columns.map((c) => ({ label: c.label, ...mark(c.id === current) })),
   })
   return columns[to]?.id ?? null
 }
@@ -227,7 +226,7 @@ export async function setPriority(rows: readonly Summary[]): Promise<Summary[] |
   const current = shared(rows, (t) => t.priority)
   const choice = await iii.ui.actionMenu(null, {
     title: `Priority of ${what(rows)}`,
-    actions: priorities.map((p) => ({ label: priorityLabel(p), checked: p === current })),
+    actions: priorities.map((p) => ({ label: priorityLabel(p), ...mark(p === current) })),
   })
   const priority = priorities[choice]
   if (!priority || priority === current) return null

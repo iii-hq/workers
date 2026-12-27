@@ -32,15 +32,13 @@ describe('the header', () => {
     answers.menus.push('Webhooks v2')
     await host.press('project')
     await host.settle()
-    // The projects with something open, the one on screen checked; an archived one isn't offered.
-    expect(host.menus.at(-1)).toMatchObject({
-      title: 'Project',
-      actions: [
-        { label: 'All projects', checked: true },
-        { label: 'Webhooks v2', hint: '1 open', checked: false },
-        { label: 'Docs site', hint: '1 open', checked: false },
-      ],
-    })
+    // The projects with something open, the one on screen checked; an archived one isn't offered. The others aren't
+    // `checked: false`: a phone writes that as "Off".
+    expect(host.menus.at(-1)?.actions).toEqual([
+      { label: 'All projects', icon: 'layers', checked: true },
+      { label: 'Webhooks v2', icon: 'folder', hint: '1 open' },
+      { label: 'Docs site', icon: 'folder', hint: '1 open' },
+    ])
     expect(host.prop('project', 'text')).toBe('Webhooks v2')
     expect([countOf(host, 'in_progress'), countOf(host, 'todo'), countOf(host, 'done')]).toEqual(['1', '0', '0'])
     // One project on screen: its cards don't say whose they are. It isn't a filter to clear.
