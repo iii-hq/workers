@@ -1103,6 +1103,59 @@ fn the_turn_after_a_tap_has_its_time_from_the_tap() {
     }
 }
 
+// Prevents: a request looked up for ever, its answer told as one to something
+// typed, when the turn after a quick tap is over before the one that asked was
+// read.
+#[test]
+fn a_turn_after_a_tap_that_is_over_at_once_is_still_the_requests() {
+    let mut talk = own();
+    let number = talk.asks_own("Pausa o backup");
+    talk.now(|m| m.sent(number, Ok("turn_1".into())));
+    let before = vec![reply("turn_1", "Vou pausar.", true)];
+    talk.now(|m| m.messages(before.clone()));
+    talk.now(|m| m.turn_ended("turn_1", TurnEnd::Asks));
+    talk.now(|m| m.turn_began("turn_2", None));
+    let after = vec![reply("turn_2", "Pausei.", true)];
+    talk.now(|m| m.messages(after.clone()));
+    let (_, effects) = talk.now(|m| m.turn_ended("turn_2", TurnEnd::Whole));
+    assert!(effects.is_empty(), "nobody typed it: {effects:?}");
+    let (_, effects) = talk.now(|m| m.fetched("turn_1", before));
+    let answer = (How::Answer, Some("item_1"), "Pausei.");
+    assert_eq!(told(&effects), [answer]);
+    assert!(effects.contains(&Effect::Fetch("turn_2".into())));
+    let (events, effects) = talk.now(|m| m.fetched("turn_2", after));
+    assert_eq!(steps(&events), [LookUpStep::Answered]);
+    assert!(told(&effects).is_empty(), "{effects:?}");
+}
+
+// Prevents: the answer lost of a turn that another goes on with after a card,
+// because the one that asked had said something.
+#[test]
+fn words_before_a_card_answer_nothing_of_the_turns_after_it() {
+    let mut talk = own();
+    let number = talk.asks_own("Pausa o backup");
+    talk.now(|m| m.sent(number, Ok("turn_1".into())));
+    talk.now(|m| m.messages(vec![reply("turn_1", "Vou pausar.", true)]));
+    talk.now(|m| m.turn_ended("turn_1", TurnEnd::Asks));
+    talk.now(|m| m.fetched("turn_1", vec![]));
+    talk.now(|m| m.turn_began("turn_2", None));
+    talk.now(|m| m.turn_ended("turn_2", TurnEnd::GoesOn));
+    let (events, effects) = talk.now(|m| m.fetched("turn_2", vec![]));
+    assert!(steps(&events).is_empty(), "{events:?}");
+    assert!(told(&effects).is_empty(), "{effects:?}");
+    talk.now(|m| m.turn_began("turn_3", None));
+    // Its first sentence as soon as it is there, as of any other answer.
+    let (_, effects) = talk.now(|m| m.messages(vec![reply("turn_3", "Pausei. Ele", false)]));
+    let answer = (How::Answer, Some("item_1"), "Pausei.");
+    assert_eq!(told(&effects), [answer]);
+    talk.now(|m| m.turn_ended("turn_3", TurnEnd::Whole));
+    let whole = vec![reply("turn_3", "Pausei. Ele volta amanhã.", true)];
+    let (events, effects) = talk.now(|m| m.fetched("turn_3", whole));
+    let rest = (How::Answer, Some("item_1"), "Ele volta amanhã.");
+    assert_eq!(told(&effects), [rest]);
+    assert_eq!(steps(&events), [LookUpStep::Answered]);
+}
+
 // Prevents: an engine paid by the minute while the chat does something else.
 #[test]
 fn work_that_a_message_waits_behind_holds_no_link_open() {

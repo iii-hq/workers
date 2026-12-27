@@ -245,6 +245,8 @@ struct Asked {
     /// Sentences for the next piece.
     piece: String,
     answered: bool,
+    /// The turn that has it now said something.
+    said: bool,
     /// The messages of its turn that began.
     messages: Vec<String>,
     progress_at: f64,
@@ -253,9 +255,11 @@ struct Asked {
 }
 
 impl Asked {
-    /// Nobody knows yet which turn has it.
+    /// Nobody knows yet which turn has it, or goes on with it after a tap: the
+    /// one that asked for it is still to be read, and the next may be over by
+    /// then.
     fn unanswered(&self) -> bool {
-        self.turn.is_none() && self.waits.is_none()
+        self.turn.is_none() && self.waits.is_none() || self.ended == Some(TurnEnd::Asks)
     }
 }
 
@@ -792,6 +796,7 @@ impl Machine {
             held: Vec::new(),
             piece: String::new(),
             answered: false,
+            said: false,
             messages: Vec::new(),
             progress_at: self.now,
             ended: None,
@@ -1033,7 +1038,7 @@ impl Machine {
             }
             asked.piece.push_str(&sentence.text);
             // The first as soon as it is there: somebody waits.
-            if !asked.answered || asked.piece.chars().count() >= PIECE_CHARS {
+            if !asked.said || asked.piece.chars().count() >= PIECE_CHARS {
                 self.piece(at);
             }
         }
@@ -1062,6 +1067,7 @@ impl Machine {
         let piece = std::mem::take(&mut self.asked[at].piece);
         if !piece.is_empty() {
             self.asked[at].answered = true;
+            self.asked[at].said = true;
             self.answers = Some(self.entry(self.asked[at].number));
             self.tell_for(at, How::Answer, piece);
         }
@@ -1115,7 +1121,7 @@ impl Machine {
     fn answered(&mut self, at: usize) {
         let asked = &self.asked[at];
         let goes_on = match asked.ended {
-            Some(TurnEnd::GoesOn) => !asked.answered,
+            Some(TurnEnd::GoesOn) => !asked.said,
             Some(TurnEnd::Asks) => true,
             _ => false,
         };
@@ -1151,6 +1157,7 @@ impl Machine {
         let asked = &mut self.asked[at];
         let ended = asked.turn.take();
         asked.ended = None;
+        asked.said = false;
         asked.waits = Some(Waits::NextTurn(self.now));
         if let Some(next) = self.began.clone().filter(|_| self.began != ended) {
             self.has_turn(at, next);
