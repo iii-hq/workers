@@ -7,6 +7,7 @@ import {
   SelectValue,
 } from '@/components/shadcn/select'
 import { Slider } from '@/components/shadcn/slider'
+import { Switch } from '@/components/shadcn/switch'
 import { IconButton } from '@/components/ui/IconButton'
 import {
   type AppearancePrefs,
@@ -106,9 +107,9 @@ function ChoiceRow<K extends 'chatWidth' | 'contrast'>({
   )
 }
 
-/** Contrast, chat width and panel speed: this device's, like the theme. */
+/** Contrast, chat width, panel speed and formulas: this device's, like the theme. */
 export function AppearanceRows() {
-  const [{ chatWidth, contrast, panelMs }] = useAppearance()
+  const [{ chatWidth, contrast, panelMs, math }] = useAppearance()
   return (
     <>
       <ChoiceRow
@@ -156,6 +157,21 @@ export function AppearanceRows() {
             <output className="w-14 text-right text-sm tabular-nums text-muted-foreground">
               {speedText(panelMs)}
             </output>
+          </div>
+        }
+      />
+      <SettingsRow
+        id={GENERAL_ANCHOR.math}
+        label="Math formulas"
+        description="Draw LaTeX such as $x^2$ as a formula in replies."
+        control={
+          <div className="flex items-center gap-2">
+            <ResetButton label="math formulas" field="math" value={math} />
+            <Switch
+              aria-label="Math formulas"
+              checked={math}
+              onCheckedChange={(checked) => writeAppearance({ math: checked })}
+            />
           </div>
         }
       />

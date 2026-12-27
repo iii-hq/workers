@@ -2,10 +2,10 @@ import { createPrefStore } from '@iii-workers/editor-prefs'
 
 /**
  * How the console looks on this device, beside light and dark
- * (`use-theme.ts`): the width of the chat, the contrast, and how fast panels
- * open. One localStorage value, like the theme, because a phone, a dark room
- * and a wide screen each want something else, and more than one person can
- * use a console.
+ * (`use-theme.ts`): the width of the chat, the contrast, how fast panels
+ * open, and whether formulas are drawn. One localStorage value, like the
+ * theme, because a phone, a dark room and a wide screen each want something
+ * else, and more than one person can use a console.
  *
  * `applyAppearance` puts the choice on `<html>`; `index.css` does the rest. A
  * choice at its default leaves nothing there, so the untouched console is
@@ -22,12 +22,15 @@ export interface AppearancePrefs {
   contrast: Contrast
   /** How long a panel takes to open or close, in milliseconds; 0 is at once. */
   panelMs: number
+  /** Whether LaTeX in Markdown is drawn as a formula (`lib/math`). */
+  math: boolean
 }
 
 export const DEFAULT_APPEARANCE: AppearancePrefs = {
   chatWidth: 'comfortable',
   contrast: 'system',
   panelMs: 220,
+  math: false,
 }
 
 export const MAX_PANEL_MS = 400
@@ -58,6 +61,7 @@ const store = createPrefStore<AppearancePrefs>({
       ? (value.contrast as Contrast)
       : DEFAULT_APPEARANCE.contrast,
     panelMs: parsePanelMs(value.panelMs),
+    math: value.math === true,
   }),
 })
 
@@ -78,7 +82,7 @@ function setOrRemove(name: string, value: string | null): void {
   else root.setAttribute(name, value)
 }
 
-export function applyAppearance(prefs: AppearancePrefs): void {
+export function applyAppearance(prefs: Omit<AppearancePrefs, 'math'>): void {
   setOrRemove(
     'data-chat-width',
     prefs.chatWidth === DEFAULT_APPEARANCE.chatWidth ? null : prefs.chatWidth,

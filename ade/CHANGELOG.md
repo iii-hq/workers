@@ -24,6 +24,12 @@
 
 ### Added
 
+- **Formulas in replies.** Settings, Appearance has "Math formulas", off until you turn it on for
+  this device: `$x^2$`, `$$…$$`, `\(…\)`, `\[…\]` and a `math` block are then drawn as formulas
+  in the assistant's replies. Prices such as "$5 and $10", `$HOME` and code stay as they are.
+  Copying and quoting give what was written, a screen reader reads the formula, and one that is
+  broken or not finished yet shows its text. Approvals, questions, the messages you send and worker
+  pages show what was written. While it is off nothing of it is loaded.
 - **Contrast, chat width and panel animation in Settings, Appearance.** Contrast follows the device
   (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
   wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and

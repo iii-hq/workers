@@ -6,6 +6,7 @@ import react from '@vitejs/plugin-react'
 import type { Plugin } from 'vite'
 import { configDefaults, defineConfig } from 'vitest/config'
 import { directPageOrNoOrigin } from './dev-origin'
+import { mathFonts } from './math-fonts'
 import { notice } from './notice'
 
 // Engine WebSocket URL, same knob as the `ade` binary's `--url`
@@ -71,6 +72,7 @@ export default defineConfig({
     react({ compiler: true }),
     tailwindcss(),
     workerUiOverrides(),
+    mathFonts(),
     notice(),
   ],
   resolve: {

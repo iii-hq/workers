@@ -12,6 +12,7 @@ export const GENERAL_ANCHOR = {
   contrast: 'settings-general-contrast',
   chatWidth: 'settings-general-chat-width',
   panelSpeed: 'settings-general-panel-speed',
+  math: 'settings-general-math',
   date: 'settings-general-date',
   clock: 'settings-general-clock',
   notifications: 'settings-general-notifications',
@@ -80,6 +81,14 @@ const BASE_FIELDS: SettingsSearchField[] = [
     description: 'How long panels take to open.',
     keywords: ['motion', 'speed', 'slide', 'duration', 'sidebar'],
     anchor: A.panelSpeed,
+  },
+  {
+    key: 'math',
+    label: 'Math formulas',
+    trail: ['Appearance'],
+    description: 'Draw LaTeX in replies as formulas.',
+    keywords: ['latex', 'tex', 'katex', 'maths', 'equation', 'formula'],
+    anchor: A.math,
   },
   {
     key: 'date',

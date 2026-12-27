@@ -63,6 +63,7 @@ it('is found by the settings search, each entry at its own row', () => {
     GENERAL_ANCHOR.contrast,
     GENERAL_ANCHOR.chatWidth,
     GENERAL_ANCHOR.panelSpeed,
+    GENERAL_ANCHOR.math,
   ]) {
     expect(anchors).toContain(anchor)
     expect(host.querySelector(`#${anchor}`)).not.toBeNull()
@@ -85,4 +86,13 @@ it('names the slider where the focus lands, and moves with the keyboard', () => 
   press('Home')
   expect(readAppearance().panelMs).toBe(0)
   expect(slider?.getAttribute('aria-valuetext')).toBe('Off')
+})
+
+it('draws formulas only once somebody turns them on', () => {
+  const toggle = host.querySelector<HTMLElement>('[aria-label="Math formulas"]')
+  expect(toggle?.getAttribute('aria-checked')).toBe('false')
+  act(() => toggle?.click())
+  expect(readAppearance().math).toBe(true)
+  act(() => reset('math formulas')?.click())
+  expect(readAppearance()).toEqual(DEFAULT_APPEARANCE)
 })
