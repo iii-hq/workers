@@ -417,12 +417,14 @@ agent was still working.
 
 ### A late run
 
-A run that starts five minutes or more after its time (it makes up for a missed
-one, or waited behind another) says so at the end of its prompt: for when it was
-planned and what time it is, on the schedule's clock. The agent of "remind me at
-16:00" then knows that 16:00 was two days ago. A prompt that starts with `/` is
-sent as it is: words after a command are part of it. How long a prompt then waits
-in the queue of a busy chat is not known when it is sent, and not said.
+Every run says at the end of its prompt which day and time it is, on the
+schedule's clock: nothing else tells iii's own agent which day "today" is. One
+that starts in another minute than it was planned for says that too. From five
+minutes on (it makes up for a missed one, or waited behind another) it says that
+it is late: the agent of "remind me at 16:00" then knows that 16:00 was two days
+ago. A prompt that starts with `/` is sent as it is: words after a command are
+part of it. How long a prompt then waits in the queue of a busy chat is not known
+when it is sent, and not said.
 
 ### A run that fails before its agent starts
 
