@@ -102,6 +102,9 @@
 
 ### Fixed
 
+- **A permission card shows what it asks about whole.** A long command was put
+  behind "Show more", or split into a list, so Allow could be pressed without
+  its end on the screen.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one
