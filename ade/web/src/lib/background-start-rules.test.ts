@@ -6,7 +6,7 @@ import {
   noticeBackgroundStart,
   STARTED_MS,
 } from './background-notices'
-import { isBackgroundSendEvent, type SendKey } from './send-key'
+import { isBackgroundSendEvent, type SendKey, sendTo } from './send-key'
 
 const enter = (over: KeyboardEventInit = {}) =>
   new KeyboardEvent('keydown', { key: 'Enter', ...over })
@@ -31,6 +31,30 @@ describe('the key that starts in the background', () => {
       expect(isBackgroundSendEvent(key, chord, false, 'mac')).toBe(true)
       expect(isBackgroundSendEvent(key, enter(), true, 'mac')).toBe(false)
     }
+  })
+})
+
+describe('where a send leads', () => {
+  const mod = enter({ metaKey: true })
+  const modShift = enter({ metaKey: true, shiftKey: true })
+
+  it.each<[SendKey, KeyboardEvent, boolean | undefined, string | null]>([
+    ['enter', enter(), false, 'here'],
+    ['enter', mod, false, 'next'],
+    ['alt-enter', mod, false, 'next'],
+    ['shift-enter', mod, false, 'next'],
+    // It is how this person sends, so going on needs Shift too.
+    ['mod-enter', mod, false, 'here'],
+    ['mod-enter', modShift, false, 'next'],
+    ['enter', modShift, false, null],
+    // A new chat has its own meaning for it.
+    ['enter', mod, true, 'new'],
+    ['mod-enter', modShift, true, null],
+    // A side chat or a sub-agent's leads nowhere.
+    ['enter', mod, undefined, 'here'],
+    ['mod-enter', modShift, undefined, null],
+  ])('with %s as send key, case %#', (sendKey, event, newChat, to) => {
+    expect(sendTo(sendKey, event, newChat, 'mac')).toBe(to)
   })
 })
 

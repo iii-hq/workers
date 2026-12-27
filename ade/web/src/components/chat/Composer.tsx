@@ -71,7 +71,12 @@ import {
 import { formatBinding, shortcutPlatform } from '@/lib/keybindings/bindings'
 import type { MentionSearchContext } from '@/lib/mentions/types'
 import type { ProviderListEntry } from '@/lib/models-catalog'
-import { type SendKey, sendBinding, useSendKey } from '@/lib/send-key'
+import {
+  type SendKey,
+  type SendTo,
+  sendBinding,
+  useSendKey,
+} from '@/lib/send-key'
 import { cn } from '@/lib/utils'
 import type {
   Attachment,
@@ -88,7 +93,7 @@ import { BankPicker } from './BankPicker'
 import { SendGlyph } from './ChatGlyphs'
 import { ChatSettingsSheet } from './ChatSettingsSheet'
 import { ComposerModelPicker } from './ComposerModelPicker'
-import type { ComposerSubmitPayload } from './composer/host'
+import type { ComposerSendHost, ComposerSubmitPayload } from './composer/host'
 import { StarterPrompts } from './StarterPrompts'
 import './conversation-design.css'
 import {
@@ -275,7 +280,7 @@ interface ComposerProps {
   onPermissionModeChange: (next: PermissionMode) => void
   onSubmit: (payload: ComposerSubmitPayload) => void
   /** Send, and go on in another new chat. Absent where that isn't offered. */
-  onSubmitInBackground?: (payload: ComposerSubmitPayload) => void
+  onSubmitInBackground?: ComposerSendHost['submitInBackground']
   /** This chat has no message yet. */
   newChat?: boolean
   onStop?: () => void
@@ -822,11 +827,11 @@ export function Composer({
   // would silently not apply, so the pickers stay locked while streaming.
   const optionsDisabled = isStreaming || blocked
 
-  const pendingInBackgroundRef = useRef(false)
+  const pendingToRef = useRef<SendTo>('here')
   const sendDraft = useCallback(
-    (inBackground: boolean) => {
+    (to: SendTo) => {
       // An edit of a queued message goes back to its queue, never to a new chat.
-      if (inBackground && browseId !== null) return
+      if (to === 'new' && browseId !== null) return
       if (submitDisabled) {
         // A chat that has just opened is still reading its transcript: the
         // send is held and goes the moment it can (the pending-send effect
@@ -836,7 +841,7 @@ export function Composer({
           pendingSubmitRef.current =
             lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
             textRef.current
-          pendingInBackgroundRef.current = inBackground
+          pendingToRef.current = to
         }
         return
       }
@@ -871,8 +876,12 @@ export function Composer({
             : null,
         )
         // The box is emptied below, so it goes out one way or the other.
-        const send = (inBackground && onSubmitInBackground) || onSubmit
-        send({ text, attachments: placed })
+        const payload = { text, attachments: placed }
+        if (to !== 'here' && onSubmitInBackground) {
+          onSubmitInBackground(payload, to)
+        } else {
+          onSubmit(payload)
+        }
       }
       textRef.current = ''
       setHasText(false)
@@ -898,12 +907,9 @@ export function Composer({
       updateAttachments,
     ],
   )
-  const handleSubmit = useCallback(() => sendDraft(false), [sendDraft])
+  const handleSubmit = useCallback(() => sendDraft('here'), [sendDraft])
   const background = useMemo(
-    () =>
-      onSubmitInBackground
-        ? { newChat, submit: () => sendDraft(true) }
-        : undefined,
+    () => (onSubmitInBackground ? { newChat, submit: sendDraft } : undefined),
     [onSubmitInBackground, newChat, sendDraft],
   )
 
@@ -1228,7 +1234,7 @@ export function Composer({
         { discrete: true },
       )
       pendingSubmitRef.current = editor.read(() => $exportComposerMarkdown())
-      pendingInBackgroundRef.current = false
+      pendingToRef.current = 'here'
     }, composerId)
   }, [externalInput, composerId, heldSendsRef])
   // A send that arrived while the composer could not send (a chat pane just
@@ -1238,9 +1244,9 @@ export function Composer({
     if (submitDisabled || !model) return
     if (pendingSubmitRef.current !== null && textRef.current.trim()) {
       pendingSubmitRef.current = null
-      const inBackground = pendingInBackgroundRef.current
-      pendingInBackgroundRef.current = false
-      sendDraft(inBackground)
+      const to = pendingToRef.current
+      pendingToRef.current = 'here'
+      sendDraft(to)
     }
     for (const text of heldSendsRef.current.splice(0)) {
       onSubmit({ text, attachments: [] })
@@ -1738,7 +1744,7 @@ export function Composer({
           background && newChat && (hasText || attachments.length > 0)
             ? () => {
                 setMobileSettingsOpen(false)
-                background.submit()
+                background.submit('new')
               }
             : undefined
         }

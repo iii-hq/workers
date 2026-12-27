@@ -21,11 +21,7 @@ import {
   listOutdentForTab,
 } from '@/lib/composer-editor/list-edit-indent'
 import { collapseShownMarkdownSource } from '@/lib/composer-editor/markdown-source-edits'
-import {
-  isBackgroundSendEvent,
-  isSendEvent,
-  type SendKey,
-} from '@/lib/send-key'
+import { type SendKey, type SendTo, sendTo } from '@/lib/send-key'
 import { moveToBoundary } from './boundary-keys'
 import { applyMarkdownEdit, markdownSelection } from './draft'
 import { hasAncestor } from './input-rules'
@@ -34,8 +30,11 @@ import { hasAncestor } from './input-rules'
 export interface ComposerKeyHandlers {
   sendKey: SendKey
   submit: () => void
-  /** Send and go on in another new chat; `newChat` says this one is new. */
-  background?: { newChat: boolean; submit: () => void }
+  /** Send and go on elsewhere; `newChat` says this one is new. */
+  background?: {
+    newChat: boolean
+    submit: (to: SendTo) => void
+  }
   /** An open menu's keys come first: arrows, Enter, Tab, Escape. */
   menu: (event: KeyboardEvent) => boolean
   /** ↑ and ↓ with nowhere to go in the draft: the queued messages. */
@@ -133,23 +132,13 @@ export function handleComposerKey(
   const plain =
     !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey
   switch (event.key) {
-    case 'Enter':
-      if (
-        handlers.background &&
-        isBackgroundSendEvent(
-          handlers.sendKey,
-          event,
-          handlers.background.newChat,
-        )
-      ) {
-        handlers.background.submit()
-        return true
-      }
-      if (isSendEvent(handlers.sendKey, event)) {
-        handlers.submit()
-        return true
-      }
+    case 'Enter': {
+      const to = sendTo(handlers.sendKey, event, handlers.background?.newChat)
+      if (to === 'here') handlers.submit()
+      else if (to !== null) handlers.background?.submit(to)
+      if (to !== null) return true
       return newLine(editor, view)
+    }
     case 'Tab':
       if (event.altKey || event.metaKey || event.ctrlKey) return false
       return tab(editor, view, event.shiftKey)

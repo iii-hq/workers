@@ -119,7 +119,11 @@ import {
   dismissBackgroundNotice,
   noticeBackgroundStart,
 } from '@/lib/background-notices'
-import { isWaitingOnAnswer, WAITING_ON_ANSWER_LABEL } from '@/lib/chat-activity'
+import {
+  isWaitingOnAnswer,
+  isWaitingOnObserver,
+  WAITING_ON_ANSWER_LABEL,
+} from '@/lib/chat-activity'
 import {
   AskInSideChatContext,
   dismissedPullRequests,
@@ -139,6 +143,7 @@ import {
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
+import { chatBeside, chatOrder } from '@/lib/chat-order'
 import {
   beginChatStart,
   type ChatStart,
@@ -274,6 +279,7 @@ import {
   type ModelId,
   type ModelOption,
   type ObserverFiredData,
+  type ObserverWaiting,
   type SpeedLevel,
   type SystemMessage,
   type ThinkingLevel,
@@ -289,7 +295,7 @@ import type {
 import { AccountDot } from './AccountCard'
 import { ActiveSubagentChips } from './ActiveSubagentChips'
 import { AgentProfilePicker } from './AgentProfilePicker'
-import { subagentName } from './active-subagents'
+import { collectSubagentDescendants, subagentName } from './active-subagents'
 import { DEFAULT_AGENT_ID, idleComposerPlaceholder } from './agent-defaults'
 import {
   optionChanges,
@@ -478,8 +484,11 @@ interface ChatViewProps {
   onStartNewChat?: (draft: NewChatDraft) => void
   /** The same, left in the new chat's composer for the person to send. */
   onOpenNewChat?: (draft: NewChatDraft) => void
-  /** Go on in another new chat with this one's choices, its message sent. */
-  onOpenNextChat?: (from: Conversation) => void
+  /** Go on in chat `next`, or without one in another new chat with this one's
+      choices, its message sent. */
+  onOpenNextChat?: (from: Conversation, next?: string | null) => void
+  /** The chats a live observer will report to: the list's own marks. */
+  observerWaiting?: ReadonlyMap<string, ObserverWaiting>
   onAppendMessage: (id: string, message: Message) => void
   onPatchMessage: (id: string, messageId: string, patch: MessagePatch) => void
   onCompactConversation: (id: string, marker: Message) => void
@@ -545,6 +554,13 @@ const NO_PROVIDERS: ProviderListEntry[] = []
  */
 const stops = new Map<string, number>()
 
+/**
+ * The chats whose draft was written while a turn ran, or came back from its
+ * queue: it is a word for that work, also when the turn ends just before it
+ * is sent, and when the person looks into another chat meanwhile.
+ */
+const turnDrafts = new Set<string>()
+
 /** How long a Stop waits for a queue the console has not read. */
 const STOP_READS_QUEUE_MS = 2_000
 
@@ -589,6 +605,7 @@ export function ChatView({
   onStartNewChat,
   onOpenNewChat,
   onOpenNextChat,
+  observerWaiting,
   onAppendMessage,
   onPatchMessage,
   onCompactConversation,
@@ -2701,8 +2718,34 @@ export function ChatView({
   const composerInitialText = conversationsCtx
     ? conversationsCtx.getDraftText(conversation.id)
     : conversation.draftText
+  const workingRef = useRef(false)
+  /** Sends that aren't through yet: before the turn, files go up first. */
+  const sendsRef = useRef(0)
+  workingRef.current = isStreaming || serverWorking
+  const waitsOnObserver = (chat: Conversation) =>
+    isWaitingOnObserver({ ...chat, waitingOn: observerWaiting?.get(chat.id) })
+  /** Something still goes on here that the next message belongs to. */
+  const owesWork = () =>
+    workingRef.current ||
+    sendsRef.current > 0 ||
+    turnDrafts.has(conversation.id) ||
+    queuedStripCountRef.current > 0 ||
+    waitsOnObserver(conversation) ||
+    collectSubagentDescendants(
+      conversationsCtx?.conversations ?? [],
+      conversation.id,
+    ).descendants.some(
+      ({ conversation: child }) =>
+        child.status === 'working' || waitsOnObserver(child),
+    )
+  const owesWorkRef = useRef(owesWork)
+  owesWorkRef.current = owesWork
   const handleComposerTextChange = useCallback(
     (text: string) => {
+      const files = conversationsCtx?.getDraftAttachments(conversation.id)
+      if (!text.trim() && !files?.length) turnDrafts.delete(conversation.id)
+      else if (text.trim() && workingRef.current)
+        turnDrafts.add(conversation.id)
       conversationsCtx?.setDraftText(conversation.id, text)
     },
     [conversationsCtx, conversation.id],
@@ -2721,6 +2764,13 @@ export function ChatView({
     : conversation.draftAttachments
   const handleComposerAttachmentsChange = useCallback(
     (attachments: Attachment[], change: DraftAttachmentChange) => {
+      if (change.reason === 'attach' && workingRef.current)
+        turnDrafts.add(conversation.id)
+      else if (
+        attachments.length === 0 &&
+        !conversationsCtx?.getDraftText(conversation.id)?.trim()
+      )
+        turnDrafts.delete(conversation.id)
       conversationsCtx?.setDraftAttachments(
         conversation.id,
         attachments,
@@ -4111,17 +4161,27 @@ export function ChatView({
     },
     [submit, sideQuote, onQuoteSent],
   )
-  const handleSubmit = useMemo(
-    () => withScreenWakeLock(submitWithQuote),
-    [submitWithQuote],
-  )
+  const handleSubmit = useMemo(() => {
+    const send = withScreenWakeLock(submitWithQuote)
+    return async (payload: ComposerSubmitPayload) => {
+      sendsRef.current += 1
+      try {
+        await send(payload)
+      } finally {
+        sendsRef.current -= 1
+      }
+    }
+  }, [submitWithQuote])
 
   const permissionMode = approvalEnabled
     ? (approvalSettings.mode ?? 'stored')
     : null
   const submitInBackground = useCallback(
-    (payload: ComposerSubmitPayload) => {
+    (payload: ComposerSubmitPayload, to: 'new' | 'next' = 'new') => {
       const from = conversationNowRef.current
+      // Read before the send, which can move this chat in the list.
+      const order =
+        to === 'next' && !owesWorkRef.current() ? chatOrder(from.id) : null
       const chat = { ...from, model: effectiveModel ?? from.model }
       const command =
         harnessSendRef.current.compact && parseCompactCommand(payload.text)
@@ -4130,11 +4190,15 @@ export function ChatView({
       // sent as always: a chat that has started, a command. Without a model,
       // or before the list of them is read, that waits or says so here.
       const unread = catalogLoading || modelOptions.length === 0
-      const stays = command || (from.draft && (!chat.model || unread))
+      const stays =
+        command ||
+        (from.draft && (!chat.model || unread)) ||
+        // Without its place in a list nobody can say which one is next.
+        (to === 'next' && !order?.includes(from.id))
       if (!from.draft || stays || !conversationsCtx || !send) {
         const leaves = !stays && onOpenNextChat !== undefined
         void handleSubmit(payload)
-        if (leaves) onOpenNextChat(chat)
+        if (leaves) onOpenNextChat(chat, chatBeside(from.id, 1, { order }))
         return
       }
       const { harness } = harnessSendRef.current
@@ -4326,6 +4390,7 @@ export function ChatView({
         for (const row of back) backInComposer.add(row.id)
         if (back.length === 0) return
         if (restored.length > 0) {
+          turnDrafts.add(conversationId)
           putBack(conversationId, restored)
           refillComposers(conversationId)
         }

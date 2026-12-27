@@ -59,7 +59,7 @@ const mod = { ctrlKey: true }
 it('Mod+Enter in a new chat starts it in the background, Enter in front', async () => {
   await render()
   await enter(mod)
-  expect(onSubmitInBackground).toHaveBeenCalledExactlyOnceWith(message)
+  expect(onSubmitInBackground).toHaveBeenCalledExactlyOnceWith(message, 'new')
   expect(onSubmit).not.toHaveBeenCalled()
   // The box is empty, so a second press sends nothing.
   await enter(mod)
@@ -78,7 +78,30 @@ it('Mod+Alt+Enter does it under every choice, also in a started chat', async () 
   saveSendKey('mod-enter')
   await render({ newChat: false })
   await enter({ ...mod, altKey: true })
-  expect(onSubmitInBackground).toHaveBeenCalledExactlyOnceWith(message)
+  expect(onSubmitInBackground).toHaveBeenCalledExactlyOnceWith(message, 'new')
+})
+
+it('Mod+Enter in a started chat sends and goes to the next one', async () => {
+  await render({ newChat: false })
+  await enter(mod)
+  expect(onSubmitInBackground).toHaveBeenCalledExactlyOnceWith(message, 'next')
+  expect(onSubmit).not.toHaveBeenCalled()
+})
+
+it('with Mod+Enter as the send key, going on needs Shift too', async () => {
+  saveSendKey('mod-enter')
+  await render({ newChat: false })
+  await enter({ ...mod, shiftKey: true })
+  expect(onSubmitInBackground).toHaveBeenCalledExactlyOnceWith(message, 'next')
+})
+
+it('goes to the next one also when it had to wait first', async () => {
+  const chat = { newChat: false }
+  await render({ ...chat, submitBlocked: true, holdSubmit: true })
+  await enter(mod)
+  expect(onSubmitInBackground).not.toHaveBeenCalled()
+  await render(chat)
+  expect(onSubmitInBackground).toHaveBeenCalledExactlyOnceWith(message, 'next')
 })
 
 it('waits for a chat that cannot send yet, and then goes there', async () => {
@@ -86,7 +109,7 @@ it('waits for a chat that cannot send yet, and then goes there', async () => {
   await enter(mod)
   expect(onSubmitInBackground).not.toHaveBeenCalled()
   await render()
-  expect(onSubmitInBackground).toHaveBeenCalledExactlyOnceWith(message)
+  expect(onSubmitInBackground).toHaveBeenCalledExactlyOnceWith(message, 'new')
   expect(onSubmit).not.toHaveBeenCalled()
 })
 
@@ -130,7 +153,7 @@ it('stands in the sheet on a phone, once something is written', async () => {
   await render()
   const row = await open()
   await act(async () => row?.click())
-  expect(onSubmitInBackground).toHaveBeenCalledExactlyOnceWith(message)
+  expect(onSubmitInBackground).toHaveBeenCalledExactlyOnceWith(message, 'new')
   expect(onSubmit).not.toHaveBeenCalled()
   vi.unstubAllGlobals()
 })

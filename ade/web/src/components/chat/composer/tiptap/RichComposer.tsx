@@ -17,7 +17,7 @@ import {
 } from '@/lib/attachments/from-files'
 import { markComposerUsed } from '@/lib/composer-insert'
 import { ALL_HARNESS_CAPABILITIES, DEFAULT_HARNESS_ID } from '@/lib/harnesses'
-import { useSendKey } from '@/lib/send-key'
+import { type SendTo, useSendKey } from '@/lib/send-key'
 import { cn } from '@/lib/utils'
 import { AttachmentButton } from '../../AttachmentButton'
 import { GENERIC_COMPOSER_PLACEHOLDER } from '../../agent-defaults'
@@ -84,16 +84,16 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     }
   }, [editor])
 
-  const submit = (inBackground = false) =>
+  const submit = (to: SendTo = 'here') =>
     state.submit(() => {
       // The sent bubble forms out of where the words were.
       const rect = shellRef.current
         ?.querySelector('.composer-editor > :first-child')
         ?.getBoundingClientRect()
       stageComposerHandoff(rect && rect.width > 0 ? rect : null)
-    }, inBackground)
+    }, to)
   const background = send.submitInBackground
-    ? { newChat: send.newChat === true, submit: () => submit(true) }
+    ? { newChat: send.newChat === true, submit }
     : undefined
 
   // The running turn keeps the options it started with.
@@ -402,7 +402,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
             background?.newChat && state.hasContent
               ? () => {
                   setSettingsOpen(false)
-                  background.submit()
+                  background.submit('new')
                 }
               : undefined
           }

@@ -20,6 +20,11 @@
 
 ### Added
 
+- **Send and go to the next chat.** Cmd+Enter (Ctrl+Enter elsewhere) in a chat that has started sends
+  the message and opens the chat below it in the list; after the last one a new chat opens. With
+  Cmd+Enter as the send key it is Cmd+Shift+Enter. Until now Cmd+Enter only sent. It still only
+  sends, and stays, while the chat works, has queued messages or sub-agents at work, or waits on an
+  observer, and with a message you began during a turn.
 - **Start in background.** Cmd+Enter (Ctrl+Enter elsewhere) in a new chat sends the message and opens
   the next new chat at once, with the same project, model and agent. Cmd+Alt+Enter does it
   too, also where Cmd+Enter is the send key and in a chat that has started. On a phone it stands in

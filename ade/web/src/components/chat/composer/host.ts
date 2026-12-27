@@ -42,6 +42,7 @@ import type { FunctionEntry } from '@/lib/functions'
 import type { HarnessCapabilities } from '@/lib/harnesses'
 import type { MentionSearchContext } from '@/lib/mentions/types'
 import type { ProviderListEntry } from '@/lib/models-catalog'
+import type { SendTo } from '@/lib/send-key'
 import type {
   Attachment,
   ModelId,
@@ -168,9 +169,13 @@ export interface ComposerSendHost {
    * back as the draft of a new composer, so clear in the same tick.
    */
   submit: (payload: ComposerSubmitPayload) => void
-  /** The same, and go on in another new chat. Absent where that isn't
-      offered; an edit of a queued message never goes there. */
-  submitInBackground?: (payload: ComposerSubmitPayload) => void
+  /** The same, and go on in another new chat or in the next one of the list.
+      Absent where that isn't offered; an edit of a queued message never goes
+      there. */
+  submitInBackground?: (
+    payload: ComposerSubmitPayload,
+    to?: Exclude<SendTo, 'here'>,
+  ) => void
   /** This chat has no message yet. */
   newChat?: boolean
   stop: () => void
