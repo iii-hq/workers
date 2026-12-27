@@ -135,6 +135,7 @@ pub fn delivered(
             let binding = sidecar.map_or_else(|| envelope.observer_id.clone(), str::to_string);
             let origin = Origin {
                 function_id: envelope.function_id.clone(),
+                started_at_ms: envelope.started_at_ms as i64,
                 worker_name: envelope
                     .caller
                     .as_ref()
@@ -158,11 +159,14 @@ pub fn delivered(
     }
 }
 
-/// Who made an observed call: what [`admits`] decides delivery on.
+/// Who made an observed call, and when: what [`admits`] decides delivery on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Origin {
     /// The observed function.
     pub function_id: String,
+    /// When the engine started the call (epoch ms): deliveries overlap, so
+    /// only this says which of two calls was first.
+    pub started_at_ms: i64,
     /// The calling worker's name, as the engine stamped it.
     pub worker_name: Option<String>,
     /// The harness session the call was made for, from its call metadata.
@@ -386,9 +390,12 @@ pub async fn handle(
         return Ok(stopped);
     }
 
-    // The binding pass ends these; this is for the call that came first, for
+    // The binding pass pauses these; this is for the call that came first, for
     // an archive no event told of, and for one that can still be undone.
-    if let Some(stopped) = crate::bindings::archive::stops_delivery(deps, &binding, &event).await {
+    let started_at = origin.map(|origin| origin.started_at_ms);
+    if let Some(stopped) =
+        crate::bindings::archive::stops_delivery(deps, &binding, &event, started_at).await
+    {
         return Ok(stopped);
     }
 
@@ -1265,6 +1272,7 @@ mod tests {
             dedup_key: None,
             fires: 0,
             claimed_at: None,
+            paused_at: None,
             created_at: 0,
         };
         let big = json!({ "blob": "x".repeat(20_000) });
@@ -1729,6 +1737,7 @@ mod tests {
             dedup_key: Some(json!({ "function_id": function_id })),
             fires: 0,
             claimed_at: None,
+            paused_at: None,
             created_at: 0,
         }
     }
@@ -1942,6 +1951,7 @@ mod tests {
             origin,
             Some(Origin {
                 function_id: "coder::read-file".into(),
+                started_at_ms: 1,
                 worker_name: Some("harness".into()),
                 session: Some("s_a".into()),
             })
@@ -1953,6 +1963,7 @@ mod tests {
             origin,
             Some(Origin {
                 function_id: "coder::read-file".into(),
+                started_at_ms: 1,
                 worker_name: None,
                 session: None,
             })
@@ -1975,6 +1986,7 @@ mod tests {
     fn origin(function_id: &str, worker_name: Option<&str>, session: Option<&str>) -> Origin {
         Origin {
             function_id: function_id.into(),
+            started_at_ms: 1,
             worker_name: worker_name.map(str::to_string),
             session: session.map(str::to_string),
         }

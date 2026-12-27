@@ -126,6 +126,7 @@ it; the harness uses the state worker's hidden CAS primitives.
   "capability": { "allow": [ ], "deny": [ ], "expose": "…" },
   "dedup_key": { },                 // the canonical observe request
   "fires": 0,
+  "paused_at": null,                // since when an archive pauses it
   "created_at": 0
 }
 ```
@@ -200,7 +201,7 @@ the still-active observer only when it reads the result itself.
 1. **Resolve** the binding by `__binding`. Unknown id → a dropped delivery (the
    binding pass disposes that observer).
 2. **Guards** — an owner being deleted stops delivery; a delivery to an
-   archived conversation is held back or ends the binding (below); a record whose target is
+   archived conversation waits or is dropped (below); a record whose target is
    `harness::spawn` is retired loudly.
 3. **Spent** — a binding whose budget is spent is a silent duplicate (the same
    event by a second path); one past its deadline is retired and, for an
@@ -253,7 +254,7 @@ fire counts change; consumers then read `harness::observers::list`.
 
 Entry ids are distinct by construction: `e_fire_<id>_<n>` (the notification message),
 `e_obsfired_<id>_<n>` (its record), `e_obsskip_*`, `e_obsexpired_<id>`,
-`e_expire_<id>`, `e_obsarchived_<id>` and `e_archived_<id>` (an archive's record and message), `e_condfail_<id>`, `e_claimfail_<id>`. session-manager is
+`e_expire_<id>`, `e_unarchived_<id>_<paused_at>` (the message of an unarchive), `e_condfail_<id>`, `e_claimfail_<id>`. session-manager is
 idempotent on entry ids, so a shared id would swallow one of two appends.
 
 ### Observer expiry — an observer that expires without firing notifies its owner
@@ -277,10 +278,10 @@ record lists the observers its own queue drain delivered under
 An archived owner gets only the record too, and the exchange that waited ends
 (below). A stopped owner gets only the record, for a deadline and for a
 `harness::observers::dispose` alike: the notification would start the turn the
-stop asked not to have. Stopped means the session's last turn is `cancelled`, or
-carries the `abort` flag `harness::stop { quiet_deadlines: true }` sets on a
+stop asked not to have. Stopped means the session's last turn records a stop
+(`stopped_at`), or carries the `abort` flag `harness::stop { quiet_deadlines: true }` sets on a
 parked session's ended turn; the next turn starts a new record, so a later send
-undoes it. When the last observer is gone, `finish_stopped_exchange` ends the
+undoes it. A `cancelled` turn without a stop is one an archive ended (below): it is told. When the last observer is gone, `finish_stopped_exchange` ends the
 exchange as cancelled (a failed turn stays failed) with `terminal: true`, because
 no later turn will. The turn record's `exchange_finished` marks that completion, so
 of the turn's finalizer and its observers going, only the first to reach it emits it.
@@ -292,50 +293,60 @@ the completion but never lose it.
 ### Archived conversations
 
 `session::archive` marks the root's metadata; sub-agents and side chats count as
-archived through it. The binding pass and the delivery hop read that mark from
-the sessions (`bindings/archive.rs`) and end each binding that notifies its own
-archived owner. Neither place is enough alone. A check at delivery is right after
-any restart or lost event, but the observer of a quiet source would live on. A
-cleanup misses the call already on its way. The pass runs at boot, on every
-worker change, and when the harness's observer of `session::on-meta-updated`
-(filtered on `input.session_metadata.archived_at`) kicks it; it reads the mark
-again, so a late event after an unarchive ends nothing, and two archives in a row
-end everything once. A pass reads each session once. One it cannot read ends
-nothing and is skipped; after three failed reads in a row it reads no more.
+archived through it. The harness always reads that mark from the sessions
+(`bindings/archive.rs`), never from an event. The binding pass does the work, for each
+binding that notifies its own owner:
 
-An archive can be undone for 60 seconds, counted from `archived_at`. Until then
-nothing ends. The pass sets one timer, for the first such time to end, and runs
-again; the next pass replaces it, and the pass at boot sets it again.
+| the owner is | the binding is | the pass |
+|---|---|---|
+| archived for less than 60 s | any | leaves it, and sets one timer for the end of the first such time |
+| archived for longer | active | pauses it |
+| not archived | paused | brings it back |
+| unreadable | any | leaves it, and runs again if it is paused |
 
-Deliveries wait meanwhile, for once observers, standing ones and child reports
-alike, in one queue per binding (`bindings/archive/held.rs`). The first held
-event opens it and starts its task, which reads the mark every 2 seconds. Once
-the archive is undone it delivers one event after the other, so they never
-compete for the claim. While the queue lasts, a new event goes to its end and
-overtakes nothing; the queue ends with its last event, with its binding, or when
-the conversation cannot be read for a minute. The mark is read again before each
-event, so a second archive holds the rest. While the conversation is archived a
-queue holds 100 events; past that the newest are dropped, logged once. A once
-observer holds its first event only, unless a condition or the report gate can
-refuse that one.
+The pass runs at boot, on every worker change, at that timer, and when
+`session::on-meta-updated` tells of an archive or an unarchive, so a lost event is
+caught by the next one. When the binding store did not answer, or a pause or a return
+failed, no event may follow, so the pass runs again by itself: after 30 s, then after
+twice as long each time that fails too, up to an hour, until one is clean. It reads each session once, and no more after three failed
+reads in a row. Conversations archived before this existed are paused at the first
+start.
 
-A deadline is checked again when the time is over, and after the queue: a held
-event is judged by the time it came, so one that came before the deadline is
-still delivered. An unarchive in time therefore loses nothing up to the limit,
-but a harness restart loses the held events (a child report is rebuilt from the
+**Pausing** sets `paused_at` on the record first, which makes the claim of a delivery on
+its way fail, then disposes the engine's observer. A paused binding parks nobody, so an
+exchange that waited on it ends as cancelled: whoever waits for a sub-agent or a
+workflow step may never see an unarchive. It gets no "stopped by user." notice.
+
+**Coming back** clears `paused_at` and observes again, both under the topology lock, so
+neither `harness::observe` nor a deletion sees it halfway: a paused binding counts as a
+duplicate, too. Only then the conversation gets a message about the gap. The message
+waits for the session's lock, which a running step holds through its tools; the return
+does not. The message starts no turn. A binding whose deadline passed meanwhile is
+retired by the same pass, with its notice.
+
+One whose source refuses it is retired and told as a lost observer, by the rules of any
+such notice: a stopped session gets the record only. If the conversation is archived
+again by then, the binding is paused right away, also within the 60 seconds, and the
+next return asks the source again. One whose function no worker has stays `pending`
+until its deadline, if it has one, as after a boot: the harness cannot tell "not yet" from "never".
+
+**Within the 60 seconds**, counted from `archived_at`, the delivery hop puts events of
+once observers, standing ones and child reports alike into one queue per binding
+(`bindings/archive/held.rs`). Its task waits for the unarchive event or for the end of
+the time; then it reads the mark again before each event and delivers them one after
+the other, so they never compete for the claim. The queue is in the order in which the
+observed calls started (`started_at_ms`), because the engine's deliveries overlap; while
+it lasts, a new event joins it. It holds 100 events; past that the newest are dropped, logged once. A once
+observer holds its first event only, unless a condition or the report gate can refuse
+it. A held event is judged by the time it came, so a deadline waits for the queue. The
+queue is in memory: a harness restart loses it (a child report is rebuilt from the
 child's record).
 
-Ending deletes the record first (the claim, as for an expiry), disposes the
-observer, writes the `observer_fired` record (`note: "the conversation was
-archived"`), appends one message without starting a turn, and ends an exchange
-that was parked on it, as cancelled: a sub-agent or a workflow step that waits on
-its own observer ends this way, one that is generating goes on. A turn that still
-runs is not given the message, because it would go on for it.
-
-Call targets are left alone, so what they observe goes on. No notice is sent to
-an archived conversation: not a deadline's, not a removal's, not a failing
-condition's or claim's. A child report stays until its child ends, and is then
-retired silently, as for a stopped parent.
+Past the 60 seconds the hop drops a delivery and kicks the pass, in case the archive's
+event was lost. Call targets are left alone. No notice is sent to an archived
+conversation: not a deadline's, not a removal's, not a failing condition's or claim's. A
+child report stays until its child ends, and is then retired silently, as for a stopped
+parent.
 
 ### Child reports: harness-owned observers
 
@@ -421,7 +432,7 @@ still recovers its notification from Compose's persisted terminal event.
 | `bindings/gc.rs` | the boot sweep, replay and orphan disposal |
 | `bindings/migrate.rs` | stored records from before 0.26 |
 | `bindings/expiry.rs` | deadline timers, retirement, observer-lost notices |
-| `bindings/archive.rs` | the end of an archived conversation's observers |
+| `bindings/archive.rs` | pausing an archived conversation's observers, and their return |
 | `bindings/archive/held.rs` | the events that wait while an archive can be undone |
 | `bindings/compose.rs` | Compose notification recovery and the standing terminal watch |
 | `child_report.rs` | child reports: creation, gate, catch-up and their texts |

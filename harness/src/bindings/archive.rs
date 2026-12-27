@@ -1,4 +1,4 @@
-//! Archived conversations end the observers that notify them.
+//! Archived conversations pause the observers that notify them.
 //!
 //! An archived conversation is put away: nothing it observes may start
 //! another turn in it. `session::archive` only marks the root's metadata, and
@@ -6,79 +6,169 @@
 //! (session-manager/src/archive.rs), so the answer is always read from the
 //! sessions ([`mark`]), never from an event.
 //!
-//! It is asked in two places. The binding pass ([`super::expiry::sweep`]:
-//! at boot, on every worker change, and when a conversation is archived,
-//! [`on_session_archived`]) ends the observers, so the engine stops
-//! delivering to them and a source nobody else observes can stop. A delivery
-//! asks again ([`stops_delivery`]), because an event can be lost and a call
-//! can already be on its way.
+//! An archive can be undone for [`mark::UNDO_MS`] without a loss: deliveries
+//! wait in a queue ([`held`]) and deadlines wait too. Past that the binding
+//! pass ([`super::expiry::sweep`]) pauses the observers: it disposes them, so
+//! a source nobody else observes can stop, and keeps their records, marked
+//! [`Binding::paused_at`]. The same pass brings them back once the
+//! conversation is not archived any more, however late.
 //!
-//! An archive can be undone for [`mark::UNDO_MS`]. Until then nothing ends:
-//! deliveries wait in a queue ([`held`]), deadlines wait too, and the pass sets
-//! one timer for itself.
+//! The pass runs at boot, on every worker change, when a conversation is
+//! archived or unarchived ([`on_session_meta_updated`]) and at the end of the
+//! undo time, and again ([`try_again`]) when it could not read or write what
+//! it needed. A delivery asks by itself ([`stops_delivery`]), because an event
+//! can be lost and a call can already be on its way.
 //!
-//! Only what the conversation observes to notify itself ends
+//! Only what the conversation observes to notify itself is paused
 //! ([`notifies_itself`]). An observer that calls a function starts no turn and
 //! goes on. A child report stays until its child ends, and its gate then
 //! retires it without a turn ([`crate::child_report`]).
-//!
-//! Unarchiving later brings nothing back, so the conversation is told what
-//! ended, in a message that starts no turn ([`tell`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
+use iii_sdk::{ObserverHandle, ObserverState};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
+use tokio::sync::watch;
 
-pub use held::Held;
-pub(crate) use held::LOOK_MS;
-use mark::{Marks, mark_of};
-pub use mark::{is_archived, is_final, undo_until};
+use held::Held;
+use mark::{Mark, Marks, archived_at, mark_of};
+pub use mark::{is_archived, is_final};
 
 use super::Binding;
+use super::expiry::ObserverLost;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::observer_deliver::{self, DeliverResult};
-use crate::subscriptions::fired;
+use crate::observed::{Delivered, delivered_event};
+use crate::timer::OneShots;
 use crate::types::message::AgentMessage;
 
 mod held;
 mod mark;
 
 /// Internal target of the observer of `session::on-meta-updated`.
-pub const ON_SESSION_ARCHIVED_ID: &str = "harness::on-session-archived";
-pub const ON_SESSION_ARCHIVED_DESC: &str =
-    "Internal: end the observers that notify an archived conversation. Not called directly.";
+pub const ON_SESSION_META_UPDATED_ID: &str = "harness::on-session-meta-updated";
+pub const ON_SESSION_META_UPDATED_DESC: &str = "Internal: pause the observers that notify an archived conversation, and bring them back when \
+     it is unarchived. Not called directly.";
 
-/// The pass's one timer in [`Deps::archive_timer`].
-const PASS_TIMER: &str = "binding-pass";
+/// The timers in [`Archive::timer`] that run the binding pass: at the end of
+/// an undo time, and after a pass that failed.
+const UNDO_TIMER: &str = "undo";
+const RETRY_TIMER: &str = "retry";
 
-/// Compare-and-delete rounds against concurrent fires; a delivery or the next
-/// pass ends what is left.
-const END_ROUNDS: usize = 8;
+/// Compare-and-set rounds against concurrent fires; the next delivery or pass
+/// pauses what is left.
+const PAUSE_ROUNDS: usize = 8;
+
+/// How long after a failed pass the next one runs, doubled for each that fails
+/// too, up to [`RETRY_MAX_MS`]: a chat whose deletion failed fails every one.
+const RETRY_MS: i64 = 30_000;
+const RETRY_MAX_MS: i64 = 60 * 60 * 1_000;
 
 /// The longest list of observers in the conversation's message.
 const LIST_MAX: usize = 2_000;
 
-/// The delivered event, unread: the pass reads what is archived now.
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
-pub struct SessionArchivedEvent {}
+/// What this process knows about archived conversations. Nothing here is the
+/// authority: the marks are the sessions', the pauses the bindings'.
+#[derive(Clone, Default)]
+pub struct Archive {
+    held: Held,
+    timer: OneShots,
+    /// Retries set since the last clean pass.
+    retries: Arc<AtomicU32>,
+    /// The sessions seen with an `archived_at`: a meta update without one
+    /// matters only for these.
+    marked: Arc<Mutex<HashSet<String>>>,
+    /// Changes with every unarchive, which wakes the queues.
+    undone: Arc<watch::Sender<()>>,
+}
+
+impl Archive {
+    fn marked(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.marked.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// How many events wait for `binding_id` because its archive can still be
+    /// undone. Public for the end-to-end test only.
+    pub fn waiting(&self, binding_id: &str) -> usize {
+        self.held.waiting(binding_id)
+    }
+}
+
+/// Run the binding pass at `at`; a later call for the same `timer` replaces it.
+fn pass_at(deps: &Deps, timer: &str, at: i64) {
+    let kick = deps.kicks.bindings.clone();
+    deps.archive
+        .timer
+        .arm(timer, at, async move { kick.notify_one() });
+}
+
+/// A pass could not do all its work, and no event may come that runs the next:
+/// run one after a while. A retry that is set already stays as it is, so many
+/// failures in a moment make the wait no longer.
+pub fn try_again(deps: &Deps) {
+    if deps.archive.timer.is_armed(RETRY_TIMER) {
+        return;
+    }
+    let retries = deps.archive.retries.fetch_add(1, Ordering::Relaxed);
+    let at = AgentMessage::now_ms() + retry_wait(retries);
+    pass_at(deps, RETRY_TIMER, at);
+}
+
+/// The wait after `retries` that failed.
+fn retry_wait(retries: u32) -> i64 {
+    (RETRY_MS << retries.min(7)).min(RETRY_MAX_MS)
+}
+
+/// `session::on-meta-updated` event (only the fields we read).
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct SessionMetaUpdated {
+    pub session_id: String,
+    #[serde(default)]
+    pub session_metadata: Option<Map<String, Value>>,
+}
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
-pub struct SessionArchivedAck {
+pub struct SessionMetaUpdatedAck {
     pub ok: bool,
 }
 
-/// An archived conversation's metadata changed: run the binding pass.
-/// Several in a row become one pass, which sets the timer for the end of the
-/// undo time.
-pub async fn on_session_archived(
+/// A conversation's metadata changed. Archived or unarchived: run the binding
+/// pass. Anything else ends here.
+pub async fn on_session_meta_updated(
     deps: &Deps,
-    _event: SessionArchivedEvent,
-) -> Result<SessionArchivedAck, HarnessError> {
-    deps.kicks.bindings.notify_one();
-    Ok(SessionArchivedAck { ok: true })
+    delivered: Delivered<SessionMetaUpdated>,
+) -> Result<SessionMetaUpdatedAck, HarnessError> {
+    if let Some(event) = delivered_event(delivered) {
+        let archived = event
+            .session_metadata
+            .is_some_and(|metadata| archived_at(&metadata).is_some());
+        let undone = {
+            let mut marked = deps.archive.marked();
+            if archived {
+                marked.insert(event.session_id);
+                false
+            } else {
+                marked.remove(&event.session_id)
+            }
+        };
+        if undone {
+            deps.archive.undone.send_replace(());
+        }
+        if archived || undone {
+            deps.kicks.bindings.notify_one();
+        }
+    }
+    Ok(SessionMetaUpdatedAck { ok: true })
+}
+
+fn is_report(binding: &Binding) -> bool {
+    crate::child_report::mode(binding).is_some()
 }
 
 /// Whether `binding` is an observer its owner created to notify itself, with
@@ -87,219 +177,358 @@ pub async fn on_session_archived(
 fn notifies_itself(binding: &Binding) -> bool {
     binding.target.function_id == crate::functions::SEND_ID
         && super::expiry::notified_session(binding) == binding.owner.session_id
-        && crate::child_report::mode(binding).is_none()
+        && !is_report(binding)
         && !binding.is_spent()
 }
 
+/// Whether an archive concerns `binding` at all.
+fn is_concerned(binding: &Binding) -> bool {
+    notifies_itself(binding) || (is_report(binding) && !binding.is_spent())
+}
+
+/// Whether `mark` puts a concerned `binding` on hold: a report for the undo
+/// time, any other for as long as the conversation is archived.
+fn is_on_hold(binding: &Binding, mark: Mark) -> bool {
+    if is_report(binding) {
+        mark.undo_until().is_some()
+    } else {
+        mark.is_archived()
+    }
+}
+
 /// At delivery: `Some` when an archive stops it. While the archive can be
-/// undone the binding stays and `event` waits in its queue; past that the
-/// binding ends. A child report past it goes on to its gate, which retires it.
+/// undone `event` waits in the binding's queue; past that it is dropped. A
+/// child report past it goes on to its gate, which retires it. `started_at` is
+/// when the observed call started, if the delivery says so.
 pub async fn stops_delivery(
     deps: &Deps,
     binding: &Binding,
     event: &Value,
+    started_at: Option<i64>,
 ) -> Option<DeliverResult> {
-    let report = crate::child_report::mode(binding).is_some();
-    if !report && !notifies_itself(binding) {
+    const PAUSED: &str =
+        "the owner's conversation is archived; unarchiving it brings the observer back";
+    if !is_concerned(binding) {
         return None;
     }
-    let owner = &binding.owner.session_id;
-    let mark = mark_of(deps, owner).await;
-    if held::hold(deps, binding, event, mark.undo_until()) {
+    if binding.paused_at.is_some() {
+        return Some(DeliverResult::stopped("archived", PAUSED));
+    }
+    let mark = mark_of(deps, &binding.owner.session_id).await;
+    if held::hold(deps, binding, event, started_at, mark.undo_until()) {
         return Some(DeliverResult::stopped(
             "archived",
             "the owner's conversation was just archived; delivered in order if that is undone",
         ));
     }
-    if report || !mark.is_archived() {
+    if !is_on_hold(binding, mark) {
         return None;
     }
-    end(deps, owner, vec![binding.clone()]).await;
-    Some(DeliverResult::stopped(
-        "archived",
-        "the owner's conversation is archived; the observer was removed",
-    ))
+    deps.kicks.bindings.notify_one();
+    Some(DeliverResult::stopped("archived", PAUSED))
 }
 
-/// In the binding pass: end every binding that notifies an archived
-/// conversation, and return the others. Those of a conversation whose archive
-/// can still be undone are among them, and the pass runs again when the first
-/// of these times is over. What cannot be read is left to the next pass and to
-/// its deliveries.
-pub async fn end_archived(deps: &Deps, bindings: Vec<Binding>) -> Vec<Binding> {
+/// Whether an archive keeps `binding` past its deadline. A binding pass comes
+/// when that is over: at an unarchive, at the end of the undo time, and once
+/// the events that came before the deadline are delivered.
+pub async fn outlasts_deadline(deps: &Deps, binding: &Binding) -> bool {
+    if binding.paused_at.is_some() || deps.archive.held.contains(&binding.id) {
+        return true;
+    }
+    if !is_concerned(binding)
+        || !is_on_hold(binding, mark_of(deps, &binding.owner.session_id).await)
+    {
+        return false;
+    }
+    // The archive's own event may be lost, and with it the pass's timer.
+    deps.kicks.bindings.notify_one();
+    true
+}
+
+/// In the binding pass: pause what notifies an archived conversation, bring
+/// back what was paused in one that is not archived any more, and return the
+/// bindings no archive holds. While an archive can be undone its bindings are
+/// left alone, and the pass runs again when the first of these times is over.
+/// What cannot be read stays as it is; for a paused one the pass tries again.
+pub async fn settle(deps: &Deps, bindings: Vec<Binding>) -> Vec<Binding> {
     let mut marks = Marks::default();
     let mut next_pass: Option<i64> = None;
-    let mut rest = Vec::new();
-    let mut by_owner: BTreeMap<String, Vec<Binding>> = BTreeMap::new();
+    let mut failed = false;
+    let mut free = Vec::new();
+    let mut to_pause: BTreeMap<String, Vec<Binding>> = BTreeMap::new();
+    let mut back: BTreeMap<String, Vec<Binding>> = BTreeMap::new();
     for binding in bindings {
-        if !notifies_itself(&binding) {
-            rest.push(binding);
+        if !is_concerned(&binding) {
+            free.push(binding);
             continue;
         }
-        let mark = marks.of(deps, &binding.owner.session_id).await;
-        let undo_until = mark.undo_until();
-        if mark.is_archived() && undo_until.is_none() {
-            by_owner
-                .entry(binding.owner.session_id.clone())
-                .or_default()
-                .push(binding);
+        let owner = binding.owner.session_id.clone();
+        let mark = marks.of(deps, &owner).await;
+        if is_on_hold(&binding, mark) {
+            match mark.undo_until() {
+                Some(until) => next_pass = Some(next_pass.map_or(until, |at| at.min(until))),
+                None if binding.paused_at.is_none() => {
+                    to_pause.entry(owner).or_default().push(binding);
+                }
+                None => {}
+            }
+        } else if binding.paused_at.is_none() {
+            free.push(binding);
         } else {
-            next_pass = [next_pass, undo_until].into_iter().flatten().min();
-            rest.push(binding);
+            let resumed = match mark {
+                Mark::Active => bring_back(deps, &binding).await,
+                _ => None,
+            };
+            let Some(resumed) = resumed else {
+                failed = true;
+                continue;
+            };
+            // One past its deadline is retired by the rest of the pass.
+            if resumed.observer_id.is_some() {
+                back.entry(owner).or_default().push(binding);
+            }
+            free.push(resumed);
         }
     }
     if let Some(at) = next_pass {
-        // One id, so a later pass replaces the timer.
-        let kick = deps.kicks.bindings.clone();
-        deps.archive_timer
-            .arm(PASS_TIMER, at, async move { kick.notify_one() });
+        pass_at(deps, UNDO_TIMER, at);
     }
-    for (owner, bindings) in by_owner {
-        end(deps, &owner, bindings).await;
+    for (owner, bindings) in to_pause {
+        failed |= pause_all(deps, owner, bindings).await.is_err();
     }
-    rest
+    if failed {
+        try_again(deps);
+    } else {
+        deps.archive.retries.store(0, Ordering::Relaxed);
+        deps.archive.timer.cancel(RETRY_TIMER);
+    }
+    for (owner, bindings) in back {
+        let deps = deps.clone();
+        tokio::spawn(async move {
+            if let Err(error) = tell(&deps, &owner, &bindings).await {
+                tracing::warn!(session_id = %owner, %error, "an unarchived conversation could not be told about its observers");
+            }
+        });
+    }
+    free
 }
 
-/// Remove `bindings` of the archived `session_id`, then report them in a task
-/// of its own: the report waits for the session's lock, which a running step
-/// holds.
-async fn end(deps: &Deps, session_id: &str, bindings: Vec<Binding>) {
-    let mut ended = Vec::new();
+/// Pause `bindings` of the archived `session_id` and end the exchange that
+/// waited on them, as cancelled: whoever waits for its end may never see an
+/// unarchive. In a task of its own, because a running step holds the
+/// session's lock. An error when one of them could not be paused.
+async fn pause_all(
+    deps: &Deps,
+    session_id: String,
+    bindings: Vec<Binding>,
+) -> Result<(), HarnessError> {
+    let mut paused = Vec::new();
+    let mut outcome = Ok(());
     for binding in bindings {
-        if let Some(binding) = remove(deps, binding).await {
-            ended.push(binding);
+        let id = binding.id.clone();
+        match pause(deps, binding).await {
+            Ok(binding) => paused.extend(binding),
+            Err(error) => {
+                tracing::warn!(binding = %id, %error, "an archived conversation's observer could not be paused");
+                outcome = Err(error);
+            }
         }
     }
-    if ended.is_empty() {
-        return;
+    if paused.is_empty() {
+        return outcome;
+    }
+    // Unarchived between the pass's read and the pause: its event may be over.
+    if mark_of(deps, &session_id).await == Mark::Active {
+        deps.kicks.bindings.notify_one();
+        return outcome;
     }
     tracing::info!(
         session_id,
-        ended = ended.len(),
-        "conversation archived: its observers ended"
+        paused = paused.len(),
+        "conversation archived: its observers are paused"
     );
-    let (deps, session_id) = (deps.clone(), session_id.to_string());
-    tokio::spawn(async move { report(&deps, &session_id, &ended).await });
+    let deps = deps.clone();
+    tokio::spawn(async move {
+        crate::child_report::close_parked(&deps, &session_id, &paused).await;
+    });
+    outcome
 }
 
-/// Delete the record, then dispose the observer. The delete is the claim, as
-/// for an expiry: of two callers one gets the binding back, and a fire that
-/// took the last delivery meanwhile keeps it.
-async fn remove(deps: &Deps, mut binding: Binding) -> Option<Binding> {
+/// Mark the record, then dispose the observer. The mark stops a delivery that
+/// is on its way: its claim finds a changed record. A fire that took the last
+/// delivery first keeps it. Returns the binding as it was before.
+async fn pause(deps: &Deps, mut binding: Binding) -> Result<Option<Binding>, HarnessError> {
     let store = deps.bindings().await;
-    for _ in 0..END_ROUNDS {
-        match store.delete_if_unchanged(&binding).await {
-            Ok(true) => {
-                if binding.observer_id.is_some() {
-                    super::dispose_observer(deps, &binding.id).await;
-                }
-                return Some(binding);
+    for _ in 0..PAUSE_ROUNDS {
+        let mut paused = binding.clone();
+        paused.observer_id = None;
+        paused.paused_at = Some(AgentMessage::now_ms());
+        if store.replace_if_unchanged(&binding, &paused).await? {
+            deps.expiry_timers.cancel(&binding.id);
+            if binding.observer_id.is_some() {
+                super::dispose_observer(deps, &binding.id).await;
             }
-            Ok(false) => {}
-            Err(error) => {
-                tracing::warn!(binding = %binding.id, %error, "an archived conversation's observer could not be removed");
-                return None;
-            }
+            return Ok(Some(binding));
         }
-        binding = store
-            .get(&binding.id)
-            .await
-            .ok()
-            .flatten()
-            .filter(notifies_itself)?;
+        let current = store.get(&binding.id).await?;
+        let Some(current) =
+            current.filter(|current| notifies_itself(current) && current.paused_at.is_none())
+        else {
+            return Ok(None);
+        };
+        binding = current;
     }
-    None
+    Ok(None)
 }
 
-/// What removing `ended` leaves to do: the timeline's records, the
-/// conversation's message, and the end of an exchange that waited on them.
-async fn report(deps: &Deps, session_id: &str, ended: &[Binding]) {
-    let session = deps.session().await;
-    for binding in ended {
-        fired::emit(
-            &session,
-            session_id,
-            &format!("e_obsarchived_{}", binding.id),
-            fired::retirement_record(
-                binding,
-                fired::FireOutcome::Unregistered,
-                fired::RetirementReason::Unregistered,
-                Some("the conversation was archived"),
-                fired::now_ms(),
-            ),
-        )
-        .await;
+/// Take the pause off the record and observe again from it, in one step for
+/// `harness::observe` and a deletion, which take the same lock. `None` when
+/// that did not work, or may not have: the record moved, its conversation is
+/// being deleted, or the store did not answer. The next pass sorts it out.
+async fn bring_back(deps: &Deps, binding: &Binding) -> Option<Binding> {
+    let _topology = deps.topology.lock().await;
+    let owner = &binding.owner.session_id;
+    match crate::functions::delete_session_tree::guard_owner(deps, owner).await {
+        Ok(None) => {}
+        Ok(Some(_)) => return None,
+        Err(error) => {
+            tracing::warn!(binding = %binding.id, %error, "observer not brought back: deletion guard unreadable");
+            return None;
+        }
     }
-    if let Err(error) = tell(deps, session_id, ended).await {
-        tracing::warn!(session_id, %error, "an archived conversation could not be told that its observers ended");
+    let mut resumed = binding.clone();
+    resumed.paused_at = None;
+    resumed.observer_id =
+        (!binding.is_exhausted(AgentMessage::now_ms())).then(|| binding.id.clone());
+    let store = deps.bindings().await;
+    let written = match store.replace_if_unchanged(binding, &resumed).await {
+        Ok(true) => true,
+        Ok(false) => return None,
+        Err(error) => {
+            tracing::warn!(binding = %binding.id, %error, "an unarchived conversation's observer may not be back");
+            false
+        }
+    };
+    // Also when only the answer got lost: the record may say it is back.
+    if resumed.observer_id.is_some()
+        && !deps.observer_handles.contains(&binding.id)
+        && let Some(handle) = super::observe_binding(deps, &resumed)
+    {
+        super::gc::take_over_held_observer_id(deps, &resumed, handle.clone());
+        tokio::spawn(watch_over(deps.clone(), resumed.clone(), handle));
     }
-    crate::child_report::close_parked(deps, session_id, ended).await;
+    written.then_some(resumed)
 }
 
-/// Leave the conversation a message its next turn reads. It starts none and
-/// prolongs none: a turn that still runs would take it as a reason to go on,
-/// so then there are the records only. The same for an agent of another
-/// harness, which does not read iii's transcript.
-async fn tell(deps: &Deps, session_id: &str, ended: &[Binding]) -> Result<(), HarnessError> {
+/// An observer that is back: deliver the value it missed, as after a restart,
+/// and give up on it when its source refuses it. One whose function no worker
+/// has yet stays, as after a restart.
+async fn watch_over(deps: Deps, binding: Binding, handle: ObserverHandle) {
+    super::gc::catch_up_state_observer(&deps, &binding).await;
+    if handle.ready().await.is_ok() {
+        return;
+    }
+    while let Some(reason) = refusal(&deps, &binding.id) {
+        if let Err(error) = give_up(&deps, &binding.id, &reason).await {
+            tracing::warn!(binding = %binding.id, %error, "a refused observer could not be removed; trying again");
+        }
+        tokio::time::sleep(Duration::from_millis(RETRY_MS as u64)).await;
+    }
+}
+
+/// Why the source refuses the binding's current observer, if it does. Not an
+/// id conflict: that observer is taken over.
+fn refusal(deps: &Deps, binding_id: &str) -> Option<String> {
+    let handle = deps.observer_handles.get(binding_id)?;
+    if handle.state() != ObserverState::Error {
+        return None;
+    }
+    match handle.reason() {
+        Some(reason) if reason.code == "OBSERVER_ID_CONFLICT" => None,
+        Some(reason) => Some(format!("{}: {}", reason.code, reason.message)),
+        None => Some("its source refused it".to_string()),
+    }
+}
+
+/// Remove an observer its source refuses, and tell its conversation. Archived
+/// again: pause it now instead, though the archive may still be undone. The
+/// return then asks the source again, and tells if it must. An error, when
+/// nobody can say which, changes nothing.
+async fn give_up(deps: &Deps, binding_id: &str, reason: &str) -> Result<(), HarnessError> {
+    let store = deps.bindings().await;
+    let binding = store.get(binding_id).await?;
+    let Some(binding) = binding.filter(|binding| binding.paused_at.is_none()) else {
+        super::dispose_observer(deps, binding_id).await;
+        return Ok(());
+    };
+    let owner = binding.owner.session_id.clone();
+    match mark_of(deps, &owner).await {
+        Mark::Active => {}
+        Mark::ArchivedAt(_) => {
+            pause_all(deps, owner, vec![binding]).await?;
+            deps.kicks.bindings.notify_one();
+            return Ok(());
+        }
+        Mark::Unreadable => {
+            return Err(HarnessError::Dependency(format!(
+                "session {owner} or a parent could not be read"
+            )));
+        }
+    }
+    if !store.delete_if_unchanged(&binding).await? {
+        return Err(HarnessError::State("its record moved".to_string()));
+    }
+    super::dispose_observer(deps, binding_id).await;
+    super::expiry::report_observer_lost(deps, &binding, ObserverLost::Refused { reason }).await;
+    Ok(())
+}
+
+/// Leave the conversation a message its next turn reads. It starts none; a
+/// turn that runs gets it like any other notification. An agent of another
+/// harness does not read iii's transcript.
+async fn tell(deps: &Deps, session_id: &str, back: &[Binding]) -> Result<(), HarnessError> {
     use crate::functions::harnesses::{III, session_harness};
 
     let (session, timeout_ms) = (deps.session().await, deps.cfg().await.session_timeout_ms);
-    let (Some(first), Some(stored)) = (ended.first(), session.stored(session_id).await?) else {
+    let (Some(first), Some(stored)) = (back.first(), session.stored(session_id).await?) else {
         return Ok(());
     };
     if session_harness(stored.harness.as_deref(), Some(&stored.metadata)) != III {
         return Ok(());
     }
-    let going_on: Vec<Binding> = match deps.bindings().await.list_for_owner(session_id).await {
-        Ok(owned) => owned.into_iter().filter(calls_a_function).collect(),
-        Err(error) => {
-            tracing::warn!(session_id, %error, "could not list the observers that go on");
-            Vec::new()
-        }
-    };
-    let message = AgentMessage::user_text(ended_text(ended, &going_on));
-
+    let message = AgentMessage::user_text(back_text(back));
+    // Not the same for a second archive.
+    let entry_id = format!(
+        "e_unarchived_{}_{}",
+        first.id,
+        first.paused_at.unwrap_or_default()
+    );
+    let origin = json!({ "notification": true });
+    let (entry_id, origin) = (Some(entry_id.as_str()), Some(&origin));
+    // Under the lock, so a turn that runs here does not end before it has the
+    // message, which would then start the next one.
     let _guard = deps.locks.guard(session_id).await;
     let running = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout_ms)
         .await?
         .is_some_and(|turn| !turn.status.is_terminal());
-    if !running {
-        let entry_id = format!("e_archived_{}", first.id);
-        let origin = json!({ "notification": true });
+    if running {
+        crate::functions::send::inject_locked(deps, session_id, message, entry_id, origin).await?;
+    } else {
         session
-            .append(session_id, &message, Some(&entry_id), None, Some(&origin))
+            .append(session_id, &message, entry_id, None, origin)
             .await?;
     }
     Ok(())
 }
 
-/// An observer with a `target`: an archive leaves it alone.
-fn calls_a_function(binding: &Binding) -> bool {
-    binding.target.function_id != crate::functions::SEND_ID && !binding.is_spent()
-}
-
-fn ended_text(ended: &[Binding], going_on: &[Binding]) -> String {
-    let mut text = format!(
-        "[notification] this conversation was archived, which removed its observers: {}. \
-         Nothing they observed will notify this session, and unarchiving does not bring them back. \
-         If one still matters once the conversation is unarchived, observe it again and then read \
-         its current state.",
-        listed(ended, named)
-    );
-    if !going_on.is_empty() {
-        let list = listed(going_on, |binding| {
-            format!(
-                "{} calls `{}` (id {})",
-                named(binding),
-                binding.target.function_id,
-                binding.id
-            )
-        });
-        text.push_str(&format!(
-            " Observers with a `target` go on: {list}. Remove one with harness::unobserve."
-        ));
-    }
-    text
+fn back_text(back: &[Binding]) -> String {
+    let list: Vec<String> = back.iter().map(named).collect();
+    format!(
+        "[notification] this conversation was archived, which paused its observers. It is back, \
+         and so are they, under the same ids: {}. What happened in between may not have reached this \
+         session: if it matters, read the current state.",
+        observer_deliver::truncate_chars(&list.join(", "), LIST_MAX)
+    )
 }
 
 /// What `binding` observes, with its label.
@@ -312,11 +541,6 @@ fn named(binding: &Binding) -> String {
         Some(label) => format!("`{source}` ({label})"),
         None => format!("`{source}`"),
     }
-}
-
-fn listed(bindings: &[Binding], text: impl Fn(&Binding) -> String) -> String {
-    let list: Vec<String> = bindings.iter().map(text).collect();
-    observer_deliver::truncate_chars(&list.join(", "), LIST_MAX)
 }
 
 /// [`crate::functions::send::inject`] for a notice about `binding` to its

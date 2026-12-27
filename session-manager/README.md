@@ -130,8 +130,8 @@ A conversation is archived when its root session has `metadata.archived_at`
 `session::unarchive { session_id }` removes it (`at`, epoch ms and at most
 now, records an earlier date for an import or a demo seed), both under the session's
 write lock without bumping `updated_at` (so an unarchived conversation
-returns to its old place, unless something was written to it meanwhile, such as
-the harness's message about the observers it ended), both answering `{ meta, changed }` and calling
+returns to its old place; a message from the harness about its observers moves
+it up), both answering `{ meta, changed }` and calling
 `session::on-meta-updated` only when something changed; archiving again
 keeps the first date. The event's `timestamp` is read under that lock, so
 a later commit never carries an earlier time; two in the same millisecond
@@ -147,9 +147,9 @@ Only these two functions write it: `session::patch-meta` (`set` or `unset`),
 `session::create`, `session::ensure` (when it creates) and
 `session::set-harness` (`unset`) refuse `archived_at` with
 `session/invalid_request`; `session::set-meta` keeps the stored value
-whatever map it is given, and `session::fork` drops it. The harness ends the
-observers that notify an archived conversation 60 seconds after the archive;
-unarchiving later does not bring them back (harness/README.md, Agent observers).
+whatever map it is given, and `session::fork` drops it. The harness pauses the
+observers that notify an archived conversation 60 seconds after the archive, and
+unarchiving brings them back, however late (harness/README.md, Agent observers).
 
 `session::list` and `session::search` take `archived: "exclude" | "only" |
 "any"` (default `any`, so the harness's tree walk and cascade delete still

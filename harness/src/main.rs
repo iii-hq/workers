@@ -19,7 +19,7 @@
 //!      retries cover queue-worker registration during stack startup).
 //!   8. Observe `cron::on-tick` for the pending-call sweep (retain its handle
 //!      for a live replacement), `session::on-deleted` and
-//!      `session::on-meta-updated` of archived conversations.
+//!      `session::on-meta-updated`.
 //!   9. LAST: observe `configuration::on-updated` so its handler closes over
 //!      the fully-built snapshot cell + the sweep observer.
 //!  10. Call `harness::on-ready`, run the boot recovery passes, observe the
@@ -194,7 +194,7 @@ async fn main() -> Result<()> {
         configuration::observe_session_deleted(&iii),
     ));
 
-    let _archived_observer = configuration::observe_session_archived(&iii);
+    let _meta_observer = configuration::observe_session_meta(&iii);
 
     // LAST: observe configuration changes.
     let _config_observer = configuration::observe_config_changes(&iii, cell, handles);

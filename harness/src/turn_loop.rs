@@ -5163,7 +5163,12 @@ pub(crate) async fn end_stopped_exchange(
         crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
     }
     if record.status == TurnStatus::Cancelled {
-        append_stopped_notice(&session, record).await;
+        // An archive ended it, no person did: the chat may come back and be read.
+        if record.was_stopped()
+            || !crate::bindings::archive::is_archived(deps, &record.session_id).await
+        {
+            append_stopped_notice(&session, record).await;
+        }
         crate::session_status::project(&session, record).await;
     }
     let status = match record.status {

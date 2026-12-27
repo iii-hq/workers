@@ -47,7 +47,7 @@ async fn an_undone_archive_keeps_the_observers_and_what_they_observed() {
         assert!(messages(&stack, "s1").is_empty());
         assert_eq!(turn(&stack, "s1")["turn_id"], "t_last");
 
-        set_archived(&stack, json!({}));
+        unarchive(&stack).await;
         wait_for("the held delivery", || !messages(&stack, "s1").is_empty()).await;
         assert_eq!(messages(&stack, "s1"), ["e_fire_sub_1_1"]);
     }
@@ -61,13 +61,17 @@ async fn a_held_delivery_starts_no_turn_when_the_archive_stays() {
 
     deliver(&stack, "sub_1").await;
 
-    wait_for("the message", || !messages(&stack, "s1").is_empty()).await;
-    assert_eq!(messages(&stack, "s1"), ["e_archived_sub_1"]);
-    assert!(stored(&stack).await.is_empty());
+    wait_for("the end of the queue", || {
+        !stack.deps.archive.held.contains("sub_1")
+    })
+    .await;
+    sweep(&stack).await;
+    assert!(messages(&stack, "s1").is_empty());
+    assert!(read(&stack, "sub_1").await.paused_at.is_some());
     assert_eq!(turn(&stack, "s1")["turn_id"], "t_last");
 }
 
-// Prevents: a pass that ends observers while the archive can be undone, one
+// Prevents: a pass that pauses observers while the archive can be undone, one
 // that never comes back for them, and a timer for every pass. It reads all it
 // needs from the sessions, so the pass at boot sets the timer again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -80,17 +84,21 @@ async fn the_pass_waits_for_the_undo_time_with_one_timer() {
     archive_just_now(&stack);
 
     for _ in 0..3 {
-        assert_eq!(end_archived(&stack.deps, all.clone()).await, all);
+        assert!(settle(&stack.deps, all.clone()).await.is_empty());
     }
 
-    assert_eq!(stored(&stack).await, ["root", "sub"]);
-    assert_eq!(stack.deps.archive_timer.len(), 1);
+    for binding in &all {
+        assert_eq!(&read(&stack, &binding.id).await, binding);
+    }
+    assert_eq!(stack.deps.archive.timer.len(), 1);
     let kick = stack.deps.kicks.bindings.notified();
     tokio::time::timeout(Duration::from_secs(10), kick)
         .await
         .expect("the pass runs again");
-    assert!(end_archived(&stack.deps, all).await.is_empty());
-    assert!(stored(&stack).await.is_empty());
+    assert!(settle(&stack.deps, all).await.is_empty());
+    for id in ["root", "sub"] {
+        assert!(read(&stack, id).await.paused_at.is_some(), "{id}");
+    }
 }
 
 // Prevents: an orchestrator that hands out its work in rounds going on after
@@ -125,7 +133,7 @@ async fn a_child_report_waits_for_the_undo_time() {
 
     assert_eq!(result.gate.as_deref(), Some("archived"), "{result:?}");
     assert_eq!(stored(&stack).await, ["cr_1"]);
-    set_archived(&stack, json!({}));
+    unarchive(&stack).await;
     wait_for("the held report", || !messages(&stack, "s1").is_empty()).await;
     assert_eq!(messages(&stack, "s1"), ["e_fire_cr_1_1"]);
 }
@@ -142,7 +150,8 @@ async fn a_lost_observer_of_an_archived_conversation_gets_the_record_only() {
             let stack = stack(true).await;
 
             if removed {
-                expiry::report_observer_removed(&stack.deps, &binding, "other").await;
+                let cause = ObserverLost::Unregistered { by: "other" };
+                expiry::report_observer_lost(&stack.deps, &binding, cause).await;
             } else {
                 expiry::report_expired_retirement(&stack.deps, &binding).await;
             }
@@ -171,7 +180,8 @@ async fn a_deadline_waits_for_the_undo_time() {
 
     assert_eq!(stored(&stack).await, ["sub_1"]);
     assert_eq!(turn(&stack, "s1")["status"], "completed");
-    set_archived(&stack, json!({}));
+    unarchive(&stack).await;
+    sweep(&stack).await;
     wait_for("the expiry notice", || !messages(&stack, "s1").is_empty()).await;
     assert_eq!(messages(&stack, "s1"), ["e_expire_sub_1"]);
 }
@@ -200,8 +210,8 @@ async fn an_unreadable_session_does_not_stop_the_others() {
         store(&stack, binding);
     }
 
-    assert_eq!(end_archived(&stack.deps, all).await, unreadable);
-    assert_eq!(stored(&stack).await, ["c1", "c2", "c3", "c4"]);
+    assert_eq!(settle(&stack.deps, all).await, unreadable);
+    assert!(read(&stack, "root").await.paused_at.is_some());
 }
 
 // Prevents: a session store that is down holding the pass up once per owner.
@@ -213,7 +223,7 @@ async fn a_pass_gives_up_after_three_failed_reads_in_a_row() {
         .map(|owner| observer(owner, owner))
         .into();
 
-    assert_eq!(end_archived(&stack.deps, all.clone()).await, all);
+    assert_eq!(settle(&stack.deps, all.clone()).await, all);
     assert_eq!(stack.calls("session::get").len(), 3);
 }
 
@@ -228,6 +238,6 @@ async fn a_pass_reads_each_session_once() {
         observer("root_2", "s1"),
     ];
 
-    assert_eq!(end_archived(&stack.deps, all.clone()).await, all);
+    assert_eq!(settle(&stack.deps, all.clone()).await, all);
     assert_eq!(stack.calls("session::get").len(), 3);
 }

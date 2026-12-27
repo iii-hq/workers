@@ -241,6 +241,7 @@ pub fn is_active_observer(binding: &Binding, _now_ms: i64) -> bool {
     // `subagent_validation_failure` e2e: the suite finalized in that window
     // and the notice was lost with the teardown).
     binding.lifecycle.once
+        && binding.paused_at.is_none()
         && binding.target.function_id == crate::functions::SEND_ID
         // A failures-only child report is a conditional notice: the parent waits on its own observer.
         && crate::child_report::mode(binding) != Some(crate::child_report::Mode::Failures)
@@ -443,6 +444,11 @@ pub struct Binding {
     /// claimed observer against its session's turns, see [`parks_turn`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claimed_at: Option<i64>,
+    /// Since when its conversation's archive pauses it (epoch ms): the record
+    /// stays, nothing observes for it, and it parks nobody. An unarchive
+    /// brings it back ([`archive`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_at: Option<i64>,
     pub created_at: i64,
 }
 
@@ -556,6 +562,7 @@ mod tests {
             dedup_key: None,
             fires: 0,
             claimed_at: None,
+            paused_at: None,
             created_at: 0,
         }
     }

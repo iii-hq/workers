@@ -1128,7 +1128,7 @@ async fn handle(
 
     validate_lifecycle(req.lifecycle.as_ref())?;
     validate_event_action(req.action.as_deref())?;
-    // The archive would end it ([`crate::bindings::archive`]): say so instead.
+    // The archive would pause it ([`crate::bindings::archive`]): say so instead.
     if req.target.is_none() && crate::bindings::archive::is_archived(deps, session_id).await {
         return Err(HarnessError::InvalidRequest(
             "this conversation is archived, so no observer can notify it: unarchive it first, or \
@@ -1217,6 +1217,7 @@ async fn handle(
         dedup_key: Some(dedup),
         fires: 0,
         claimed_at: None,
+        paused_at: None,
         created_at: crate::types::message::AgentMessage::now_ms(),
     };
     // Durable BEFORE the observer exists: a delivery that arrives before the
@@ -3328,7 +3329,7 @@ pub(crate) mod tests {
             crate::timer::ON_TIMER_FN,
             "harness::on-turn-completed",
             "harness::on-session-deleted",
-            "harness::on-session-archived",
+            "harness::on-session-meta-updated",
             "harness::on-session-tree-deletion",
             "harness::hook::on-post-turn",
             "harness::projects::on-changed",

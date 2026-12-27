@@ -87,6 +87,8 @@ impl Marks {
             };
             self.failed = 0;
             if let Some(at) = archived_at(&metadata) {
+                // `path` ends with the session read last.
+                deps.archive.marked().extend(path.last().cloned());
                 break Mark::ArchivedAt(at);
             }
             match parent_of(&metadata) {
@@ -116,14 +118,8 @@ pub async fn is_final(deps: &Deps, session_id: &str) -> bool {
     mark_of(deps, session_id).await.is_final()
 }
 
-/// Until when the archive of `session_id` can be undone; `None` when it is
-/// not archived or can't be undone any more.
-pub async fn undo_until(deps: &Deps, session_id: &str) -> Option<i64> {
-    mark_of(deps, session_id).await.undo_until()
-}
-
 /// The numeric mark, read as session-manager reads it.
-fn archived_at(metadata: &Map<String, Value>) -> Option<i64> {
+pub(super) fn archived_at(metadata: &Map<String, Value>) -> Option<i64> {
     let value = metadata.get(ARCHIVED_AT_KEY)?;
     value
         .as_i64()

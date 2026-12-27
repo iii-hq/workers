@@ -44,6 +44,11 @@ pub(crate) struct Data {
     pub(crate) fail_ask_list: bool,
     /// Listing the queued messages answers an error.
     pub(crate) fail_queue_list: bool,
+    /// Listing the bindings answers an error.
+    pub(crate) fail_binding_list: bool,
+    /// The engine refuses every observer; else it leaves them unanswered,
+    /// so they stay pending.
+    pub(crate) refuse_observers: bool,
     /// Describe answers by namespace, in place of the built-in ones.
     pub(crate) describe: BTreeMap<String, Value>,
     /// What `*::harness::release` answers; unset, `{"status":"released"}`.
@@ -146,7 +151,8 @@ impl Data {
             }
             "state::list" | "harness::state::list"
                 if (self.fail_ask_list && scope == crate::ask_store::SCOPE)
-                    || (self.fail_queue_list && scope == crate::state::QUEUE_SCOPE) =>
+                    || (self.fail_queue_list && scope == crate::state::QUEUE_SCOPE)
+                    || (self.fail_binding_list && scope == crate::state::BINDING_SCOPE) =>
             {
                 Err("state unavailable".into())
             }
@@ -414,6 +420,8 @@ impl Stack {
                         }
                     }
                     reply
+                } else if request["type"] == "observe" && shared.lock().unwrap().refuse_observers {
+                    json!({"type":"observeresult","id":request["id"],"state":"error","error":{"code":"NOT_OBSERVABLE","message":"nobody may observe it"}})
                 } else {
                     continue;
                 };

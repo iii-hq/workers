@@ -449,7 +449,7 @@ const ON_TICK_FN: &str = "cron::on-tick";
 /// session-manager's deletion event.
 const ON_SESSION_DELETED_FN: &str = "session::on-deleted";
 /// session-manager's event for a changed title, description or metadata; an
-/// archive is one.
+/// archive and an unarchive are two.
 const ON_META_UPDATED_FN: &str = "session::on-meta-updated";
 /// The engine's configuration change event.
 const ON_CONFIGURATION_UPDATED_FN: &str = "configuration::on-updated";
@@ -498,16 +498,14 @@ pub fn observe_session_deleted(iii: &IIIClient) -> Kept {
     })
 }
 
-/// Observe the meta updates of archived conversations, the archive itself
-/// among them.
-pub fn observe_session_archived(iii: &IIIClient) -> Kept {
+/// Observe every meta update: an unarchive leaves no mark on its own that a
+/// filter could choose, only the missing `archived_at`.
+pub fn observe_session_meta(iii: &IIIClient) -> Kept {
     let iii = iii.clone();
     crate::observers::keep(move || {
         let handle = iii.observe(
-            Source::function(ON_META_UPDATED_FN)
-                .filters(json!({ "input.session_metadata.archived_at": { "$exists": true } }))
-                .capture([Capture::Output]),
-            crate::bindings::archive::ON_SESSION_ARCHIVED_ID,
+            Source::function(ON_META_UPDATED_FN).capture([Capture::Output]),
+            crate::bindings::archive::ON_SESSION_META_UPDATED_ID,
         );
         log_failure(&handle, ON_META_UPDATED_FN);
         handle

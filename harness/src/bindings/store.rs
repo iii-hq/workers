@@ -31,7 +31,7 @@ pub enum ClaimOutcome {
     /// deadline. Carries the record as found, so the caller can tell a
     /// spent budget (a duplicate attempt) from an expiry.
     Exhausted(Box<Binding>),
-    /// The binding was retired while this fire was in flight.
+    /// The binding was retired or paused while this fire was in flight.
     Gone,
 }
 
@@ -340,7 +340,9 @@ impl BindingStore {
                         return Ok(ClaimOutcome::Gone);
                     }
                     match serde_json::from_value::<Binding>(current) {
-                        Ok(fresh) if retargeted(binding, &fresh) => return Ok(ClaimOutcome::Gone),
+                        Ok(fresh) if fresh.paused_at.is_some() || retargeted(binding, &fresh) => {
+                            return Ok(ClaimOutcome::Gone);
+                        }
                         Ok(fresh) => expected = fresh,
                         Err(e) => {
                             return Err(HarnessError::State(format!(
@@ -446,7 +448,8 @@ impl BindingStore {
 }
 
 fn is_live_acknowledged_duplicate(binding: &Binding, key: &Value, now: i64) -> bool {
-    binding.observer_id.is_some()
+    // A paused one comes back as it is ([`super::archive`]).
+    (binding.observer_id.is_some() || binding.paused_at.is_some())
         && !binding.is_exhausted(now)
         && binding.dedup_key.as_ref() == Some(key)
 }
@@ -535,6 +538,7 @@ mod tests {
             dedup_key: dedup,
             fires: 0,
             claimed_at: None,
+            paused_at: None,
             created_at: 0,
         }
     }

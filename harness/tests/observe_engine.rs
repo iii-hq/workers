@@ -15,9 +15,7 @@
 //! - a call the harness makes for a session reaches that session's and its
 //!   ancestors' bindings only, a `publish` reaches every session's, and a
 //!   binding observed before the session stamp was captured is observed again
-//!   with it;
-//! - the meta update that archives a conversation runs the binding pass, and
-//!   one of an active conversation does not.
+//!   with it.
 
 #[path = "support/engine.rs"]
 mod engine;
@@ -232,6 +230,7 @@ fn sink_binding(id: &str, function_id: &str) -> Binding {
         dedup_key: Some(json!({ "function_id": function_id })),
         fires: 0,
         claimed_at: None,
+        paused_at: None,
         created_at: 0,
     }
 }
@@ -1116,53 +1115,4 @@ async fn a_stored_provider_binding_is_retired_by_its_first_delivery() {
     router.shutdown_async().await;
     deps.iii.shutdown_async().await;
     stub.shutdown_async().await;
-}
-
-/// `session::archive` has no event of its own: the harness tells it from the
-/// other meta updates by the `archived_at` the event's metadata carries.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn only_an_archived_conversations_meta_update_runs_the_binding_pass() {
-    let Some(engine) = isolated_engine().await else {
-        eprintln!("skipping: iii engine is unavailable");
-        return;
-    };
-    let sessions = register_worker(&engine.url, worker_options("session-manager"));
-    sessions.register_function(
-        "session::on-meta-updated",
-        RegisterFunction::new(|event: Value| Ok::<Value, iii_sdk::Error>(event)).private(),
-    );
-    sessions
-        .wait_until_registered(Duration::from_secs(5))
-        .await
-        .expect("session events registered");
-    let deps = harness_connection(&engine).await;
-    let _kept = harness::configuration::observe_session_archived(&deps.iii);
-    let update = |metadata: Value| {
-        json!({ "session_id": "s1", "title": "", "description": "", "timestamp": 1,
-            "metadata": metadata, "session_metadata": metadata })
-    };
-    let passes = |wait: Duration| {
-        let kick = deps.kicks.bindings.clone();
-        async move { tokio::time::timeout(wait, kick.notified()).await.is_ok() }
-    };
-
-    // Until the observer is active, a call reaches nobody.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let archived = update(json!({ "archived_at": 5 }));
-        emit(&sessions, "session::on-meta-updated", archived).await;
-        if passes(Duration::from_millis(200)).await {
-            break;
-        }
-        assert!(Instant::now() < deadline, "an archive never ran the pass");
-    }
-    // What the last calls of the loop may still bring.
-    while passes(Duration::from_millis(500)).await {}
-
-    let renamed = update(json!({ "project_id": "p1" }));
-    emit(&sessions, "session::on-meta-updated", renamed).await;
-    assert!(!passes(Duration::from_secs(1)).await);
-
-    sessions.shutdown_async().await;
-    deps.iii.shutdown_async().await;
 }

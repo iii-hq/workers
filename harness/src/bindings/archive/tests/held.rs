@@ -9,7 +9,8 @@ use crate::child_report::Mode;
 use crate::child_report::tests::report_binding;
 use crate::state::QUEUE_SCOPE;
 
-/// More of the undo time than any of these tests takes.
+/// More of the undo time than any of these tests takes: what is delivered,
+/// the unarchive brought and not the end of the time.
 const LEFT_MS: i64 = 50_000;
 
 async fn tick(stack: &Stack, n: usize) -> DeliverResult {
@@ -48,14 +49,14 @@ fn ticks(ticks: impl IntoIterator<Item = usize>) -> Vec<String> {
 
 /// The ticks that wait, taken out of the queue.
 fn waiting(stack: &Stack) -> Vec<u64> {
-    std::iter::from_fn(|| stack.deps.held.take_next("sub_1"))
+    std::iter::from_fn(|| stack.deps.archive.held.take_next("sub_1"))
         .map(|(_, event)| event["tick"].as_u64().unwrap())
         .collect()
 }
 
 async fn queue_ends(stack: &Stack) {
     wait_for("the end of the queue", || {
-        !stack.deps.held.contains("sub_1")
+        !stack.deps.archive.held.contains("sub_1")
     })
     .await;
 }
@@ -75,7 +76,7 @@ async fn held_events_arrive_in_order_as_soon_as_the_archive_is_undone() {
     }
     assert!(told(&stack).is_empty());
 
-    set_archived(&stack, json!({}));
+    unarchive(&stack).await;
     queue_ends(&stack).await;
     assert_eq!(told(&stack), ticks(1..=20), "and no e_claimfail_");
     assert!(AgentMessage::now_ms() < over, "not only at the end");
@@ -92,7 +93,7 @@ async fn a_new_event_does_not_overtake_a_held_one() {
     tick(&stack, 1).await;
     tick(&stack, 2).await;
 
-    set_archived(&stack, json!({}));
+    unarchive(&stack).await;
     tick(&stack, 3).await;
     queue_ends(&stack).await;
     assert_eq!(told(&stack), ticks(1..=3));
@@ -112,7 +113,7 @@ async fn a_second_archive_holds_events_again() {
         assert_eq!(tick(&stack, n).await.gate.as_deref(), Some("archived"));
         assert_eq!(told(&stack), ticks(1..n));
 
-        set_archived(&stack, json!({}));
+        unarchive(&stack).await;
         queue_ends(&stack).await;
         assert_eq!(told(&stack), ticks(1..=n));
     }
@@ -144,7 +145,13 @@ async fn the_limit_ends_with_the_archive() {
     // As after an Undo, with the first event still on its way.
     let all = HELD_MAX + 5;
     for n in 2..=all {
-        assert!(hold(&stack.deps, &binding, &json!({ "tick": n }), None));
+        assert!(hold(
+            &stack.deps,
+            &binding,
+            &json!({ "tick": n }),
+            None,
+            None
+        ));
     }
 
     assert_eq!(waiting(&stack), Vec::from_iter(1..=all as u64));
@@ -193,14 +200,15 @@ async fn an_event_held_before_the_deadline_is_delivered_after_it() {
         assert!(!expiry::retire_due(&stack.deps, "sub_1", due).await);
         assert_eq!(stored(&stack).await, ["sub_1"]);
 
-        set_archived(&stack, json!({}));
+        unarchive(&stack).await;
         queue_ends(&stack).await;
         assert_eq!(told(&stack), ticks([1]), "the second came too late");
-        assert!(stored(&stack).await.is_empty());
+        sweep(&stack).await;
+        assert!(stored(&stack).await.is_empty(), "overdue, or used up");
     }
 }
 
-// Prevents: a queue that outlives its observer.
+// Prevents: events of a removed observer that arrive all the same.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_queue_ends_with_its_binding() {
     let stack = stack(false).await;
@@ -208,10 +216,11 @@ async fn the_queue_ends_with_its_binding() {
     store(&stack, &binding);
     archive_with(&stack, LEFT_MS);
     tick(&stack, 1).await;
-    assert!(stack.deps.held.contains("sub_1"));
+    assert!(stack.deps.archive.held.contains("sub_1"));
 
     let bindings = stack.deps.bindings().await;
     assert!(bindings.delete_if_unchanged(&binding).await.unwrap());
+    unarchive(&stack).await;
 
     queue_ends(&stack).await;
     assert!(told(&stack).is_empty());
@@ -228,15 +237,48 @@ async fn a_failed_read_neither_delivers_nor_loses_a_held_event() {
 
     stack.data.lock().unwrap().fail_session_get = true;
     let reads = stack.calls("session::get").len();
+    stack.deps.archive.undone.send_replace(());
     wait_for("a failed look", || {
-        stack.calls("session::get").len() > reads + 1
+        stack.calls("session::get").len() > reads
     })
     .await;
     assert!(told(&stack).is_empty());
-    assert!(stack.deps.held.contains("sub_1"));
+    assert!(stack.deps.archive.held.contains("sub_1"));
 
     stack.data.lock().unwrap().fail_session_get = false;
-    set_archived(&stack, json!({}));
+    unarchive(&stack).await;
     queue_ends(&stack).await;
     assert_eq!(told(&stack), ticks([1]));
+}
+
+// Prevents: "approved" before "changes requested" because the engine's
+// deliveries overlap and the later one got here first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn events_wait_in_the_order_of_their_calls() {
+    let stack = stack(false).await;
+    let binding = observer("sub_1", "s1");
+    store(&stack, &binding);
+    archive_with(&stack, LEFT_MS);
+    let until = Some(AgentMessage::now_ms() + LEFT_MS);
+
+    for n in [5, 3, 4, 1, 2] {
+        let event = json!({ "tick": n });
+        assert!(hold(&stack.deps, &binding, &event, Some(n), until));
+    }
+
+    assert_eq!(waiting(&stack), [1, 2, 3, 4, 5]);
+}
+
+// Prevents: a queue that asks again and again whether the archive was undone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queue_reads_nothing_while_it_waits() {
+    let stack = stack(false).await;
+    store(&stack, &observer("sub_1", "s1"));
+    archive_with(&stack, LEFT_MS);
+    tick(&stack, 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let calls = stack.data.lock().unwrap().calls.len();
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(stack.data.lock().unwrap().calls.len(), calls);
 }

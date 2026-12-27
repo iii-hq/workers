@@ -2,14 +2,16 @@
 //! owner with the news, instead of leaving the session parked forever next to a
 //! deadline that already passed.
 //!
-//! Two paths retire an unfired observer:
+//! Three paths retire an unfired observer:
 //!
 //! * its `lifecycle.expires_at` passes — the binding's own deadline timer
 //!   ([`schedule_deadline`]) fires at that instant;
 //! * a lineage session removes it out from under the parked owner
-//!   (`harness::unobserve` from a child cleaning up the run).
+//!   (`harness::unobserve` from a child cleaning up the run);
+//! * its source refuses it when an unarchive brings it back
+//!   ([`super::archive`]).
 //!
-//! Both end in [`notify_observer_lost`]: a `[notification]` message into the
+//! All end in [`notify_observer_lost`]: a `[notification]` message into the
 //! session the observer would have notified, plus the same durable
 //! `observer_fired` record every other delivery outcome writes — so the
 //! timeline can answer "why did this session un-park with no event?".
@@ -39,7 +41,6 @@ use crate::deps::Deps;
 use crate::subscriptions::fired;
 use crate::timer::OneShots;
 use crate::types::message::AgentMessage;
-use crate::types::turn::TurnStatus;
 
 /// Store reads at a deadline that fail, and spent records left to an
 /// in-flight delivery, are rechecked this many times, on a doubling backoff
@@ -51,10 +52,12 @@ const RETRY_BASE_MS: i64 = 1_000;
 /// the next sweep (the same bound the store's own retries use).
 const RETIRE_ROUNDS: usize = 8;
 
-/// Boot pass, then one pass per engine worker change, per archived
-/// conversation, and at the end of the time in which an archive can be undone.
-/// Never on a clock: the deadlines themselves are the binding timers each pass
-/// sets (again).
+/// Boot pass, then one pass per engine worker change, per archived or
+/// unarchived conversation, and at the end of the time in which an archive can
+/// be undone. After a pass that could not read or write all it needed, one more
+/// runs by itself, after a wait that grows ([`super::archive::try_again`]).
+/// Otherwise never on a clock: the deadlines themselves are the binding timers
+/// each pass sets (again).
 pub async fn run(deps: Arc<Deps>) {
     sweep(&deps).await;
     loop {
@@ -63,25 +66,25 @@ pub async fn run(deps: Arc<Deps>) {
     }
 }
 
-/// One reconciliation pass over the durable store: end the observers that
-/// notify an archived conversation ([`super::archive`]), dispose delivery
-/// observers whose record is gone, retry Compose observer recovery, retire every binding
-/// whose lifecycle is already spent (an unfired once-observer also notifies
-/// its owner), and set the deadline timer of every other binding that has one.
-/// Returns how many were retired.
+/// One reconciliation pass over the durable store: pause the observers that
+/// notify an archived conversation and bring back those of an unarchived one
+/// ([`super::archive`]), dispose delivery observers whose record is gone,
+/// retry Compose observer recovery, retire every binding whose lifecycle is
+/// already spent (an unfired once-observer also notifies its owner), and set
+/// the deadline timer of every other binding that has one. Returns how many
+/// were retired.
 pub async fn sweep(deps: &Deps) -> usize {
     let store = deps.bindings().await;
     let bindings = match store.list().await {
         Ok(b) => b,
         Err(e) => {
             tracing::warn!(error = %e, "binding pass skipped: binding store unreadable");
+            super::archive::try_again(deps);
             return 0;
         }
     };
     // First, so no deadline below notifies an archived conversation.
-    let found = bindings.len();
-    let bindings = super::archive::end_archived(deps, bindings).await;
-    let mut retired = found - bindings.len();
+    let bindings = super::archive::settle(deps, bindings).await;
     super::gc::reconcile_orphan_observers(deps, &bindings).await;
     // Recovery runs independently with bounded concurrency and probe
     // timeouts; an unavailable Compose diagnostic must not hold up expiry.
@@ -92,6 +95,7 @@ pub async fn sweep(deps: &Deps) -> usize {
         super::compose::schedule(deps, binding);
     }
     let now = AgentMessage::now_ms();
+    let mut retired = 0;
     for binding in bindings {
         if binding.is_exhausted(now) {
             retired += usize::from(retire_due(deps, &binding.id, now).await);
@@ -171,18 +175,7 @@ async fn retire_due_attempt(deps: &Deps, binding_id: &str, due: i64, attempt: u3
             }
             return false;
         }
-        // Events an archive held back may have come before the deadline: they
-        // are delivered first.
-        if deps.held.contains(&binding.id) {
-            let at = AgentMessage::now_ms() + super::archive::LOOK_MS;
-            recheck_at(deps, binding_id, due, at, attempt);
-            return false;
-        }
-        // Its notice waits until the archive of its session can't be undone.
-        if is_unfired_observer(&binding)
-            && let Some(at) = super::archive::undo_until(deps, notified_session(&binding)).await
-        {
-            recheck_at(deps, binding_id, due, at, attempt);
+        if super::archive::outlasts_deadline(deps, &binding).await {
             return false;
         }
         if retire_spent(deps, &store, &binding).await {
@@ -229,17 +222,13 @@ fn recheck_later(deps: &Deps, binding_id: &str, due: i64, attempt: u32) -> bool 
     if attempt >= RETRY_ATTEMPTS {
         return false;
     }
-    let at = AgentMessage::now_ms() + (RETRY_BASE_MS << attempt);
-    recheck_at(deps, binding_id, due, at, attempt + 1);
-    true
-}
-
-fn recheck_at(deps: &Deps, binding_id: &str, due: i64, at: i64, attempt: u32) {
     let worker = deps.clone();
     let id = binding_id.to_string();
+    let at = AgentMessage::now_ms() + (RETRY_BASE_MS << attempt);
     deps.expiry_timers.arm(binding_id, at, async move {
-        retire_due_attempt(&worker, &id, due, attempt).await;
+        retire_due_attempt(&worker, &id, due, attempt + 1).await;
     });
+    true
 }
 
 /// Retire one spent binding: compare-and-delete FIRST (only while the record
@@ -300,7 +289,13 @@ fn expired_retirement_mode(binding: &Binding, owner_quiet: bool) -> ExpiredRetir
 /// Why an unfired observer is gone.
 pub enum ObserverLost<'a> {
     Expired,
-    Unregistered { by: &'a str },
+    Unregistered {
+        by: &'a str,
+    },
+    /// Its source does not take it any more ([`super::archive`]).
+    Refused {
+        reason: &'a str,
+    },
 }
 
 /// Deliver the news: a `[notification]` into the observer's destination
@@ -332,15 +327,21 @@ pub async fn notify_observer_lost(deps: &Deps, binding: &Binding, cause: Observe
         );
     }
 
-    let note = match &cause {
+    let note = lost_note(binding, &cause);
+    let (outcome, retirement_reason) = observer_lost_classification(&cause);
+    emit_retirement_record(deps, binding, outcome, retirement_reason, Some(&note)).await;
+}
+
+/// The timeline's words for why `binding` is gone.
+fn lost_note(binding: &Binding, cause: &ObserverLost<'_>) -> String {
+    match cause {
         ObserverLost::Expired => format!(
             "expired without firing at {}; owner notified",
             binding.lifecycle.expires_at.unwrap_or_default()
         ),
         ObserverLost::Unregistered { by } => format!("unregistered by {by} before any fire"),
-    };
-    let (outcome, retirement_reason) = observer_lost_classification(&cause);
-    emit_retirement_record(deps, binding, outcome, retirement_reason, Some(&note)).await;
+        ObserverLost::Refused { reason } => format!("could not be observed again: {reason}"),
+    }
 }
 
 /// Record an expiry after the caller won the binding's retirement CAS. The
@@ -376,22 +377,16 @@ pub async fn report_expired_retirement(deps: &Deps, binding: &Binding) {
     }
 }
 
-/// Report an unfired observer removed from outside its owner's turn. Same rule as its
-/// deadline: a stopped or archived session gets no notice.
-pub async fn report_observer_removed(deps: &Deps, binding: &Binding, by: &str) {
+/// Report an observer that is gone though its session did nothing to it. Same rule
+/// as at its deadline: a stopped or archived session gets no notice.
+pub async fn report_observer_lost(deps: &Deps, binding: &Binding, cause: ObserverLost<'_>) {
     let Some(quiet) = quiet_session(deps, notified_session(binding)).await else {
-        notify_observer_lost(deps, binding, ObserverLost::Unregistered { by }).await;
+        notify_observer_lost(deps, binding, cause).await;
         return;
     };
-    let note = format!("unregistered by {by} before any fire");
-    emit_retirement_record(
-        deps,
-        binding,
-        fired::FireOutcome::Unregistered,
-        fired::RetirementReason::Unregistered,
-        Some(&note),
-    )
-    .await;
+    let (outcome, reason) = observer_lost_classification(&cause);
+    let note = lost_note(binding, &cause);
+    emit_retirement_record(deps, binding, outcome, reason, Some(&note)).await;
     end_exchange(deps, binding, quiet).await;
 }
 
@@ -427,7 +422,9 @@ async fn end_exchange(deps: &Deps, binding: &Binding, quiet: Quiet) {
 }
 
 /// The session's last turn, when a stop reached it: cancelled while it ran, or
-/// flagged while parked (`harness::stop`'s `quiet_deadlines`). A failed read is tried
+/// flagged while parked (`harness::stop`'s `quiet_deadlines`). A cancelled turn
+/// alone does not say so: an archive ends a parked exchange as cancelled too,
+/// and its observers come back ([`super::archive`]). A failed read is tried
 /// again, because a wrong answer starts the turn the stop ruled out. Past that it
 /// counts as not stopped: better one notice than a stranded session.
 pub(crate) async fn stopped_turn(deps: &Deps, session_id: &str) -> Option<String> {
@@ -443,7 +440,7 @@ pub(crate) async fn stopped_turn(deps: &Deps, session_id: &str) -> Option<String
     record
         .ok()
         .flatten()
-        .filter(|record| record.status == TurnStatus::Cancelled || record.abort)
+        .filter(|record| record.was_stopped())
         .map(|record| record.turn_id)
 }
 
@@ -474,6 +471,10 @@ fn observer_lost_classification(
         ObserverLost::Unregistered { .. } => (
             fired::FireOutcome::Unregistered,
             fired::RetirementReason::Unregistered,
+        ),
+        ObserverLost::Refused { .. } => (
+            fired::FireOutcome::Invalidated,
+            fired::RetirementReason::Invalidated,
         ),
     }
 }
@@ -507,7 +508,8 @@ fn observer_lost_text(binding: &Binding, cause: &ObserverLost<'_>) -> String {
         };
         let (child, name, id) = (arg("session_id"), arg("name"), &binding.id);
         return match cause {
-            ObserverLost::Expired => format!(
+            // The source of a report is the harness's own and refuses none.
+            ObserverLost::Expired | ObserverLost::Refused { .. } => format!(
                 "[notification] observer expired without firing: {watch} (binding {id}): no report \
                  arrived in 6 h from child {name}. It may still be running: read harness::status \
                  {{\"session_id\":\"{child}\"}} once. Nothing else will notify this session about it."
@@ -534,6 +536,12 @@ fn observer_lost_text(binding: &Binding, cause: &ObserverLost<'_>) -> String {
         ObserverLost::Unregistered { by } => format!(
             "[notification] observer removed: {watch} (binding {}) was unobserved by session {by} \
              before it ever fired. Nothing else will notify this session about it.",
+            binding.id
+        ),
+        ObserverLost::Refused { reason } => format!(
+            "[notification] observer lost: this conversation was unarchived, but {watch} (binding \
+             {}) could not be observed again: {reason}. Nothing else will notify this session \
+             about it.",
             binding.id
         ),
     }
@@ -572,6 +580,7 @@ mod tests {
             dedup_key: None,
             fires: 0,
             claimed_at: None,
+            paused_at: None,
             created_at: 0,
         }
     }
