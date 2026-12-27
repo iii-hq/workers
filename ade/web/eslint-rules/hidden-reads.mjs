@@ -69,10 +69,15 @@ const RUNS_NOW = new Map([
   ['from', { at: 1, given: 2 }],
   ['useMemo', { at: 0, given: 0 }],
 ])
+/** `Children.map(children, fn)` has its function second. */
+const callbackOf = (call) =>
+  /^Children$/.test(nameOf(call.callee.object?.property ?? call.callee.object))
+    ? { at: 1, given: 2 }
+    : RUNS_NOW.get(calledName(call))
 const runsNow = (fn) =>
   fn.parent?.type === 'CallExpression' &&
   (fn.parent.callee === fn ||
-    fn.parent.arguments[RUNS_NOW.get(calledName(fn.parent))?.at] === fn)
+    fn.parent.arguments[callbackOf(fn.parent)?.at] === fn)
 
 /** `if (ref.current === null) ref.current = …`: a start value, read once. */
 function isRefStart(node) {
@@ -416,7 +421,7 @@ export function hiddenReads(src) {
   const callsOf = (node) => {
     if (node.type !== 'CallExpression') return []
     const calls = [{ name: node.callee, args: node.arguments }]
-    const runs = RUNS_NOW.get(calledName(node))
+    const runs = callbackOf(node)
     const callback = node.arguments[runs?.at]
     if (callback?.type === 'Identifier')
       calls.push({ name: callback, args: Array(runs.given).fill(GIVEN) })

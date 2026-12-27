@@ -210,6 +210,18 @@ tester.run('no-hidden-read', rule, {
       4,
     ),
     bad(
+      'the children, by name and inline',
+      `const each = (child) => [child, Date.now()]
+      function Card({ children }) {
+        return <p>
+          {Children.map(children, each)}
+          {React.Children.map(children, (child) => [child, Date.now()])}
+        </p>
+      }`,
+      /the clock/,
+      2,
+    ),
+    bad(
       'a default that a named callback is not given',
       `const compare = (a, b, now = Date.now()) => Math.abs(a - now) - Math.abs(b - now)
       const each = (n, i, now = Date.now()) => now + n
