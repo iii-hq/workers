@@ -2311,7 +2311,7 @@ pub(crate) async fn ask_model_switch(
             .hooks
             .judges(crate::hooks::HookPoint::PreModelSwitch, session_id) =>
         {
-            turn_before_a_copy(deps, session_id).await?
+            Box::pin(turn_before_a_copy(deps, session_id)).await?
         }
         _ => None,
     };
@@ -3115,6 +3115,25 @@ fn tell_model_switch(deps: &Deps, before: &TurnRecord, record: &TurnRecord) {
     }
 }
 
+/// The same for a session's first turn, which goes on from another conversation
+/// when it is a copy. A function of its own: `seed_new` ends a deep stack.
+fn tell_a_copys_model_switch(deps: &Deps, record: &TurnRecord) {
+    let point = crate::hooks::HookPoint::PostModelSwitch;
+    if !deps.hooks.judges(point, &record.session_id) {
+        return;
+    }
+    let (deps, record) = (deps.clone(), record.clone());
+    tokio::spawn(async move {
+        match turn_before_a_copy(&deps, &record.session_id).await {
+            Ok(Some(before)) => tell_model_switch(&deps, &before, &record),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(session_id = %record.session_id, %error, "could not tell whether the copy took another model");
+            }
+        }
+    });
+}
+
 /// The turn a copied conversation goes on from, for the model-switch hooks: the
 /// last one of the conversation `session_id` was copied from, or of the one that
 /// was a copy of, while none of them has run a turn itself. That conversation
@@ -3552,22 +3571,9 @@ pub(crate) async fn seed_new(
         Box::pin(crate::state::note_sends(&deps.iii, prior.taken(), timeout)).await;
     }
     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
-    if let Some(prior) = prior {
-        tell_model_switch(deps, prior, &record);
-    } else if deps
-        .hooks
-        .judges(crate::hooks::HookPoint::PostModelSwitch, session_id)
-    {
-        let (deps, record) = (deps.clone(), record.clone());
-        tokio::spawn(async move {
-            match turn_before_a_copy(&deps, &record.session_id).await {
-                Ok(Some(before)) => tell_model_switch(&deps, &before, &record),
-                Ok(None) => {}
-                Err(error) => {
-                    tracing::warn!(session_id = %record.session_id, %error, "could not tell whether the copy took another model");
-                }
-            }
-        });
+    match prior {
+        Some(prior) => tell_model_switch(deps, prior, &record),
+        None => tell_a_copys_model_switch(deps, &record),
     }
     // One that comes just now reads the record after it noted itself, so it
     // finds this turn or is found here.
