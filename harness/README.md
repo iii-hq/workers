@@ -450,7 +450,8 @@ reads it: not the one the restart cut, which goes on by itself, and not the
 next one an agent or an observer starts. `harness::resume_queued { session_id }`
 (internal, for a client's Resume button) releases the held messages and answers
 `{ resumed }`: a running turn reads them like any queued message, an idle
-session starts a turn with them. So does the person's next typed message. iii's
+session starts a turn with them. So does the person's next typed message, except
+for what is held for a `limit`: that goes on once an answer gets through. iii's
 loop reads the held ones first and the new one last, in one turn; another
 harness takes one message per turn, so there the new one starts at once when no
 turn runs, and the held ones follow. The answer to an open card releases
@@ -1941,8 +1942,9 @@ nothing happens and the answer has `already`, so two tabs start one turn.
 picked since, read as `harness::send` reads them. A
 limit that has not ended is tried all the same: the model or the account may have
 changed. A chat that waits for it (`waiting_for_limit` below) answers `limit` with
-the time it tries next, and a click tries at once: refused, the chat waits on and
-its queue with it.
+the time it tries next, and a click tries at once. What is held for the limit
+stays held until an answer gets through, so a refused try leaves the chat waiting
+with its queue as it was.
 
 **`harness::retry`** runs a session's failed last turn again, as a new turn
 with the same user message (no second one is appended), on the session's

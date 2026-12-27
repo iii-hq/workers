@@ -2,7 +2,9 @@
 //! restart is `hold_at_boot` on the stored queue: that is all a new process
 //! has of it.
 use super::*;
-use crate::held_queue::{HeldFor, ResumeQueuedRequest, hold_at_boot, hold_session, resume};
+use crate::held_queue::{
+    HeldFor, Release, ResumeQueuedRequest, hold_at_boot, hold_session, release, resume,
+};
 use crate::state::{QueuedMessage, list_queued};
 
 /// The person writes in a client that shows held messages.
@@ -852,6 +854,54 @@ async fn at_a_limit_the_queue_waits_until_an_answer_gets_through() {
     let next = turn(&stack).await;
     assert_ne!(next.turn_id, tried, "a turn reads them");
     assert_eq!(next.status, TurnStatus::Running);
+}
+
+// Prevents: a Resume that writes the queue into the chat before the provider has
+// answered, where a refused try leaves it unanswered and nobody can edit it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_at_a_limit_leaves_the_queue_until_an_answer_gets_through() {
+    let stack = at_the_limit().await;
+
+    for at_limit in [true, false] {
+        let went_on = go_on(&stack, None).await;
+        assert_eq!((went_on.released, went_on.already), (0, false));
+        assert_eq!(went_on.turn_id, Some(turn(&stack).await.turn_id));
+        // What the new turn reads before it asks the provider.
+        assert_eq!(stack.drain("s").await, 0);
+        assert_eq!(reasons(&stack).await, [Some(HeldFor::Limit); 2]);
+
+        crate::turn_loop::end_turn(&stack.deps, "s", at_limit).await;
+
+        let left = if at_limit { 2 } else { 0 };
+        assert_eq!(rows(&stack).await.len(), left);
+    }
+    let written = transcript(&stack);
+    for entry in ["e_idem_k1", "e_idem_k2"] {
+        assert!(written.contains(&entry.to_string()), "{written:?}");
+    }
+}
+
+// Prevents: a held message left behind by the Resume, or by the end of the limit,
+// because it was edited just then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_edited_during_the_release_goes_along() {
+    let stack = restarted(TurnStatus::Running).await;
+    let edited: Meanwhile = Box::new(|data| {
+        let row = data.state.iter_mut().find(|((scope, _), row)| {
+            scope == crate::state::QUEUE_SCOPE && row["entry_id"] == "e_idem_k1"
+        });
+        row.unwrap().1["message"]["content"] = json!([{ "type": "text", "text": "edited" }]);
+    });
+    // The release has read the queue, and looks at the first one again to change it.
+    stack.data.lock().unwrap().meanwhile = Some(("state::get", edited));
+    let at = stack.deps.cancels.tick(None);
+
+    let release = release(&stack.deps, "s", Release::Resume, at).await;
+
+    let released: Vec<String> = release.unwrap().into_iter().map(|r| r.entry_id).collect();
+    assert_eq!(released, ["e_idem_k1", "e_idem_k2"]);
+    assert!(stack.data.lock().unwrap().meanwhile.is_none());
+    assert!(held(&stack).await.is_empty());
 }
 
 fn wait_key() -> (String, String) {

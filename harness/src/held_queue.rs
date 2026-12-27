@@ -70,8 +70,8 @@ pub enum HeldFor {
 /// Who lets held messages go on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Release {
-    /// The person's next message. What waits for a limit stays: one more
-    /// message does not lift it.
+    /// The person's next message, or `harness::resume` of a chat that waits for its
+    /// limit. What waits for that stays: one more try does not lift it.
     Message,
     /// The person's Resume: all of them.
     Resume,
@@ -236,10 +236,11 @@ pub(crate) fn ahead_of_the_limit<'a>(
         rows.retain(|row| row.held && row.held_for == Some(HeldFor::Limit));
         // One that was put ahead has a place from before it was written.
         let put_ahead = |row: &&QueuedMessage| row.written_at > Some(row.queued_at);
+        // They stand first: further down, a release or a move left the same mark.
         let last = rows
             .iter()
-            .rev()
-            .find(put_ahead)
+            .take_while(put_ahead)
+            .last()
             .map(|row| row.queued_at + 1);
         // Room for the next ones.
         Ok(last.or_else(|| rows.first().map(|row| row.queued_at - 1000)))
@@ -386,32 +387,46 @@ pub(crate) fn release<'a>(
     Box::pin(async move {
         let timeout = deps.cfg().await.session_timeout_ms;
         let mut released = Vec::new();
-        for row in list_queued(&deps.iii, session_id, timeout).await? {
-            if !by.takes(&row) {
-                continue;
-            }
-            // The person said nothing new when a limit is over: a stop since they
-            // wrote it is still about it.
-            let written_at = match by {
-                Release::Limit => row.written_at,
-                Release::Message | Release::Resume => row.written_at.map(|_| at),
-            };
-            let next = QueuedMessage {
-                held: false,
-                written_at,
-                ..row.clone()
-            };
-            match swap_queued(&deps.iii, &row, Some(&next), timeout).await {
-                Ok(true) => released.push(next),
-                Ok(false) => {}
-                Err(error) => {
-                    // The write may have landed, and only its answer was lost.
-                    released.push(next);
-                    hold_again(deps, released).await;
-                    return Err(error);
+        let mut rows = list_queued(&deps.iii, session_id, timeout).await?;
+        rows.retain(|row| by.takes(row));
+        // Again for one that was edited or moved in between, not for one a Stop holds now.
+        for _ in 0..3 {
+            let mut missed = Vec::new();
+            for row in rows {
+                // The person said nothing new when a limit is over: a stop since they
+                // wrote it is still about it.
+                let written_at = match by {
+                    Release::Limit => row.written_at,
+                    Release::Message | Release::Resume => row.written_at.map(|_| at),
+                };
+                let next = QueuedMessage {
+                    held: false,
+                    written_at,
+                    ..row.clone()
+                };
+                match swap_queued(&deps.iii, &row, Some(&next), timeout).await {
+                    Ok(true) => released.push(next),
+                    Ok(false) => missed.push((row.entry_id, row.held_for)),
+                    Err(error) => {
+                        // The write may have landed, and only its answer was lost.
+                        released.push(next);
+                        hold_again(deps, released).await;
+                        return Err(error);
+                    }
                 }
             }
+            if missed.is_empty() {
+                break;
+            }
+            // Unreadable, they stay held, and show as that.
+            rows = list_queued(&deps.iii, session_id, timeout)
+                .await
+                .unwrap_or_default();
+            rows.retain(|row| {
+                by.takes(row) && missed.contains(&(row.entry_id.clone(), row.held_for))
+            });
         }
+        released.sort_by(|a, b| (a.queued_at, &a.id).cmp(&(b.queued_at, &b.id)));
         announce(deps, &released).await;
         Ok(released)
     })
@@ -645,19 +660,20 @@ pub async fn resume(
     // Before anything is awaited, as a send's: a stop that comes later is
     // about the turn this starts.
     let asked_at = deps.cancels.tick(None);
-    let resumed = resume_at(deps, &req.session_id, asked_at).await?;
+    let resumed = resume_at(deps, &req.session_id, Release::Resume, asked_at).await?;
     Ok(ResumeQueuedResponse { resumed })
 }
 
-/// [`resume`], asked for at `asked_at`.
+/// [`resume`], asked for at `asked_at`, of the messages `by` takes.
 pub(crate) async fn resume_at(
     deps: &Deps,
     session_id: &str,
+    by: Release,
     asked_at: i64,
 ) -> Result<usize, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let rows = list_queued(&deps.iii, session_id, timeout).await?;
-    if !rows.iter().any(|row| row.held) {
+    if !rows.iter().any(|row| by.takes(row)) {
         return Ok(0);
     }
     crate::functions::delete_session_tree::ensure_live(deps, session_id).await?;
@@ -666,12 +682,17 @@ pub(crate) async fn resume_at(
         let record = ext_turn::get_record(deps, session_id)
             .await?
             .unwrap_or(record);
-        return resume_foreign(deps, record, Release::Resume, asked_at).await;
+        return resume_foreign(deps, record, by, asked_at).await;
     }
-    resume_iii(deps, session_id, asked_at).await
+    resume_iii(deps, session_id, by, asked_at).await
 }
 
-async fn resume_iii(deps: &Deps, session_id: &str, asked_at: i64) -> Result<usize, HarnessError> {
+async fn resume_iii(
+    deps: &Deps,
+    session_id: &str,
+    by: Release,
+    asked_at: i64,
+) -> Result<usize, HarnessError> {
     drop_delivered(deps, session_id).await?;
     let turn = last_turn(deps, session_id).await?;
     let mut released = Vec::new();
@@ -680,7 +701,7 @@ async fn resume_iii(deps: &Deps, session_id: &str, asked_at: i64) -> Result<usiz
         // run. As `try_enqueue` does, look again afterwards: a turn that is
         // not over by then reads the queue once more when it ends.
         let at = deps.cancels.later_than(asked_at, turn.stopped_at);
-        released = release(deps, session_id, Release::Resume, at).await?;
+        released = release(deps, session_id, by, at).await?;
         if held_by_a_stop(deps, session_id, asked_at, &released).await? {
             return Ok(released.len());
         }
@@ -689,7 +710,7 @@ async fn resume_iii(deps: &Deps, session_id: &str, asked_at: i64) -> Result<usiz
         }
     }
     let _guard = deps.locks.guard(session_id).await;
-    let answered = answer(deps, session_id, asked_at, &mut released).await;
+    let answered = answer(deps, session_id, by, asked_at, &mut released).await;
     if answered.is_err() {
         hold_again(deps, released).await;
     }
@@ -711,10 +732,12 @@ fn goes_on(turn: &TurnRecord) -> bool {
 }
 
 /// Get the messages of an idle session an answer: those in `released` and
-/// what is still held, which joins them. The caller holds the session lock.
+/// what `by` takes of those still held, which joins them. The caller holds the session
+/// lock.
 async fn answer(
     deps: &Deps,
     session_id: &str,
+    by: Release,
     asked_at: i64,
     released: &mut Vec<QueuedMessage>,
 ) -> Result<usize, HarnessError> {
@@ -722,7 +745,7 @@ async fn answer(
     let timeout = cfg.session_timeout_ms;
     let last = last_turn(deps, session_id).await?;
     let at = deps.cancels.later_than(asked_at, last.stopped_at);
-    released.extend(release(deps, session_id, Release::Resume, at).await?);
+    released.extend(release(deps, session_id, by, at).await?);
     if held_by_a_stop(deps, session_id, asked_at, released).await?
         || released.is_empty()
         || goes_on(&last)

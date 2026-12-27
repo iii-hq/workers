@@ -169,7 +169,8 @@ async fn a_resume_tries_at_once_and_a_refused_one_waits_on() {
 
     let click = || resume(&stack.deps, serde_json::from_value(ask.clone()).unwrap());
     let went_on = click().await.unwrap();
-    assert_eq!((went_on.released, went_on.already), (2, false));
+    assert_eq!((went_on.released, went_on.already), (0, false));
+    assert_eq!(rows(&stack).await, held(&BOTH, HeldFor::Limit));
     assert_eq!(stack.calls(TURN).len(), 2);
     end(&stack, "s1", &went_on.turn_id.unwrap(), at_limit(0)).await;
     let after = store::get(&stack.deps, "s1").await.unwrap().unwrap().shown;

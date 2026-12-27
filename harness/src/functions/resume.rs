@@ -352,6 +352,12 @@ pub async fn resume(deps: &Deps, req: ResumeRequest) -> Result<ResumeResponse, H
         (Some(how), _) => how,
         (None, why) => return Err(refused(why.unwrap_or(WhyNot::Nothing))),
     };
+    // What waits along for a usage limit is not sent into it: the answer that gets
+    // through lets it go. Read before the turn starts, which can end the wait.
+    let release = match crate::limit_wait::queue::still_waits(deps, session_id).await {
+        true => held_queue::Release::Message,
+        false => held_queue::Release::Resume,
+    };
     // The turn goes on first, then what waited behind it, as it was written.
     let turn_id = if how == How::Release {
         None
@@ -375,7 +381,8 @@ pub async fn resume(deps: &Deps, req: ResumeRequest) -> Result<ResumeResponse, H
     // A turn refused at once has ended: the messages would start in its place, and the
     // one it was about would be gone.
     if state.held > 0 && (turn_id.is_none() || still_runs(deps, session_id).await) {
-        released = match Box::pin(held_queue::resume_at(deps, session_id, asked_at)).await {
+        released = match Box::pin(held_queue::resume_at(deps, session_id, release, asked_at)).await
+        {
             Ok(released) => released,
             // The turn runs. What stays held shows as held, with its own Resume.
             Err(error) if turn_id.is_some() => {

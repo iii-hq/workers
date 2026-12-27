@@ -1882,12 +1882,9 @@ async fn try_enqueue(
         turn_opts: None,
         voice: d.voice.cloned(),
         hold_on_restart: d.hold_on_restart,
-        held: arrives_held || at_limit,
-        held_for: if at_limit {
-            Some(crate::held_queue::HeldFor::Limit)
-        } else {
-            arrives_held.then_some(crate::held_queue::HeldFor::Stop)
-        },
+        // Said below, after the wait for the lock.
+        held: false,
+        held_for: None,
         queued_at: AgentMessage::now_ms(),
     };
     let topology = deps.topology.lock().await;
@@ -1899,9 +1896,14 @@ async fn try_enqueue(
     }
     let after_stop = |at| deps.cancels.later_than(at, existing.stopped_at);
     row.written_at = d.written_at.map(after_stop);
-    // Again, after the wait for the lock.
+    // The Stop may have come during the wait for the lock.
     let arrives_held = arrives_held || expected_held();
     row.held = arrives_held || at_limit;
+    row.held_for = if at_limit {
+        Some(crate::held_queue::HeldFor::Limit)
+    } else {
+        arrives_held.then_some(crate::held_queue::HeldFor::Stop)
+    };
     // Before the new one is there, so the turn cannot read that one first.
     let released = match d.releases_held().filter(|_| !arrives_held).map(after_stop) {
         Some(at) if !d.takes_along(deps, session_id).await.is_empty() => {
