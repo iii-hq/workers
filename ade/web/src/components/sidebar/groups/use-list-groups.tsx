@@ -5,11 +5,11 @@ import {
   type ConversationGroup,
   normalizeProjectPath,
 } from '@/lib/conversation-groups'
-import { errText } from '@/lib/errors'
 import { tellListFailure } from '@/lib/list-failure'
 import type { Conversation } from '@/types/chat'
 import type { GroupActions } from '../../chat/use-group-actions'
 import type { SnoozeActions } from '../../chat/use-snooze-actions'
+import { archiveSeveral, fromTheLastPin } from '../archive-several'
 import {
   AddToGroupDialog,
   EditGroupDialog,
@@ -92,7 +92,8 @@ export function useListGroups({
       onNewChat:
         onNewChat && ((folder?: string) => onNewChat(chatGroup, folder)),
       onTogglePin: () => {
-        for (const chat of pins.length > 0 ? pins : chats) onPin(chat.id)
+        const all = pins.length > 0 ? fromTheLastPin(pins, pinned) : chats
+        for (const chat of all) onPin(chat.id)
       },
       onSnooze: snooze?.available
         ? (to, keyboard) =>
@@ -102,22 +103,13 @@ export function useListGroups({
               { order: awakeOrder(), keyboard },
             )
         : undefined,
-      onArchive: () => {
-        // One that works or asks stays, and is named; the rest goes.
-        const stay = new Map<string, string>()
-        const tell = (id: string, title: string, why: string) => {
-          stay.set(id, `“${title}” ${why}`)
-          tellListFailure(`Not archived: ${[...stay.values()].join(', ')}`)
-        }
-        for (const { id, title } of chats)
-          if (!archiveHolds.has(id) && !archivedIds.has(id))
-            onArchive(id, (error) => tell(id, title, `(${errText(error)})`))
-        for (const { id, title } of chats) {
-          const hold = archiveHolds.get(id)
-          if (hold)
-            tell(id, title, hold === 'work' ? 'still works' : 'waits for you')
-        }
-      },
+      onArchive: () =>
+        archiveSeveral(chats, {
+          holds: archiveHolds,
+          pinned,
+          archivedIds,
+          archive: onArchive,
+        }),
       onEdit: () => ask({ kind: 'edit', group: chatGroup }),
       onUngroup: (keyboard) => actions?.ungroup(chatGroup, keyboard),
     }
@@ -143,8 +135,19 @@ export function useListGroups({
     available,
     drag,
     dialog,
-    askAdd: (id: string) => ask({ kind: 'add', chat: id, from: groupOf(id) }),
-    leave: (id: string, keyboard: boolean) => actions?.leave(id, keyboard),
+    askAdd: (ids: readonly string[], onDone?: () => void) => {
+      const [from, ...more] = new Map(
+        ids.map((id) => [groupOf(id)?.id, groupOf(id)]),
+      ).values()
+      ask({
+        kind: 'add',
+        chats: ids,
+        from: more.length === 0 ? from : undefined,
+        onDone,
+      })
+    },
+    leave: (ids: readonly string[], keyboard: boolean) =>
+      actions?.leave(ids, keyboard),
     /** One step up or down, or beside another heading. */
     move: (
       key: string,

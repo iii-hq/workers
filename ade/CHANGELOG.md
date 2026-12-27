@@ -59,6 +59,11 @@
 
 ### Added
 
+- **Several chats at once.** Ctrl-click (⌘-click on a Mac) picks chats in the list and Shift-click a
+  range, starting from the open one; Ctrl+Enter and Shift+Enter do the same from the keyboard. The
+  menu of a picked chat is then for all of them: pin, snooze, add to a group, archive, with one Undo.
+  A chat that waits for you is archived only after a question, one at work stays and is named. A
+  plain click or Escape ends it.
 - **Snooze a chat.** The clock on its row, its menu or the command palette puts it aside for an hour,
   until this evening, tomorrow, next week, a time of your own, or until you wake it. It stands under
   "Snoozed" at the end of the list, folded, the first to wake on top, and comes back to its place by

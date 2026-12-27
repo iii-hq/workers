@@ -7,7 +7,7 @@
  * row takes them in: `controls` (its pin, clock, archive and ⋯, where T3 has
  * snooze and settle), `tag`, `caret`, `surfaceProps` (drag, names, test hooks).
  * Renaming opens the details dialog, so there is no field in the row. Left out:
- * outline rows, selecting several, jump hints and settle.
+ * outline rows, jump hints and settle.
  */
 import { Pin, PinOff, SquarePen } from '@iii-workers/icons'
 import {
@@ -60,6 +60,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
     layout,
     project,
     isActive = false,
+    isSelected = false,
     isPinned = false,
     isSettled = false,
     unsentDraft,
@@ -93,7 +94,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
       props.onStartRename?.()
     } else if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault()
-      props.onThreadClick?.()
+      props.onThreadClick?.(event)
     }
   }
   const handleDoubleClick = (event: MouseEvent) => {
@@ -237,6 +238,8 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
     shouldRecede &&
       (status === 'preparing' || status === 'working') &&
       'opacity-70 transition-opacity focus-within:opacity-100 hover:opacity-100 motion-reduce:transition-none',
+    isSelected &&
+      'bg-primary/15 hover:bg-primary/20 forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid',
     isFileDragOver && 'ring-1 ring-ring ring-inset',
     isFileDragOver && !isActive && 'bg-surface-hover',
     variant === 'slim' && 'flex items-center gap-2.5 px-2.5',
@@ -295,6 +298,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
             role={preview ? undefined : 'button'}
             tabIndex={preview ? undefined : 0}
             data-row-variant={variant}
+            data-selected={isSelected || undefined}
             aria-current={isActive ? 'page' : undefined}
             className={surfaceClassName}
             onClick={props.onThreadClick}

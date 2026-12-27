@@ -103,8 +103,12 @@ export function SnoozeMenuEntry({
   onSnooze,
   onWake,
   noun,
-}: RowSnoozeActions & { noun?: 'group' }) {
-  const suffix = noun ? ` ${noun}` : ''
+  suffix = noun ? ` ${noun}` : '',
+}: RowSnoozeActions & {
+  noun?: 'group'
+  /** After the word, such as how many chats it is for. */
+  suffix?: string
+}) {
   if (asleep)
     return onWake ? (
       <ChatMenuItem onClick={(event) => onWake(event.detail === 0)}>

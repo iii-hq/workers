@@ -1,14 +1,27 @@
-import { type DragEvent, memo } from 'react'
+import {
+  type DragEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  memo,
+  type ReactNode,
+} from 'react'
 import type { ChatProject } from '@/lib/backend/projects'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import type { Conversation, ConversationKind } from '@/types/chat'
 import { ConversationRow } from './ConversationRow'
 import type { ReorderHandlers } from './ConversationSidebar'
 import type { ConversationRowView } from './conversation-thread'
+import type { SelectedAction } from './SelectedChatsMenu'
 
 /** What the list does for its rows: one object, whose functions stay the same. */
 export type ConversationRowActions = {
-  select: (id: string) => void
+  select: (id: string, event?: MouseEvent | KeyboardEvent) => void
+  /** The menu for all the selected chats. */
+  selectedMenu: () => ReactNode
+  runOnSelected: (
+    action: SelectedAction,
+    from: { keyboard: boolean; until?: number },
+  ) => void
   rename: (id: string, title: string) => void
   remove: (id: string) => void
   saveDetails: (id: string, draft: ConversationDetailsDraft) => Promise<void>
@@ -45,6 +58,10 @@ interface ListedConversationRowProps {
   >
   view: ConversationRowView | undefined
   active: boolean
+  /** Picked in the list. */
+  selected: boolean
+  /** So are others: its menu is for all of them. */
+  several: boolean
   depth: number
   hasChildren: boolean
   treeCollapsed: boolean
@@ -82,6 +99,7 @@ interface ListedConversationRowProps {
  */
 export const ListedConversationRow = memo(function ListedConversationRow({
   conversation,
+  several,
   actions,
   can,
   view,
@@ -106,7 +124,8 @@ export const ListedConversationRow = memo(function ListedConversationRow({
       conversation={conversation}
       view={view}
       depth={depth}
-      onSelect={() => actions.select(id)}
+      onSelect={(event) => actions.select(id, event)}
+      selectedMenu={several ? actions.selectedMenu : undefined}
       onRename={(title) => actions.rename(id, title)}
       onRemove={() => actions.remove(id)}
       onSaveDetails={

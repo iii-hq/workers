@@ -136,3 +136,30 @@ it('keeps the way back for what was taken out when it failed halfway', async () 
   expect(engine.calls).toEqual(['assign a Red'])
   expect(groupOf('a')).toBe('Red')
 })
+
+it('moves several in one call, and one undo takes each back to where it was', async () => {
+  start([
+    chat('r', { chatGroup: red }),
+    chat('n'),
+    chat('b', { chatGroup: blue }),
+    chat('b2', { chatGroup: blue }),
+  ])
+  await act(async () => void (await actions.join(['r', 'n'], blue)))
+  expect(engine.calls).toHaveLength(1)
+  expect(['r', 'n'].map(groupOf)).toEqual([blue.name, blue.name])
+  expect(currentUndo()?.text).toBe(`2 chats added to “${blue.name}”`)
+  await undo()
+  expect(['r', 'n', 'b'].map(groupOf)).toEqual([red.name, undefined, blue.name])
+})
+
+it('makes a group of several, and takes them out of it together', async () => {
+  start([chat('a'), chat('b'), chat('c')])
+  await act(
+    async () => void (await actions.create(['a', 'b'], { name: 'New' })),
+  )
+  expect(['a', 'b', 'c'].map(groupOf)).toEqual(['New', 'New', undefined])
+  engine.calls = []
+  await act(async () => actions.leave(['a', 'b']))
+  expect(engine.calls).toHaveLength(1)
+  expect(['a', 'b'].map(groupOf)).toEqual([undefined, undefined])
+})

@@ -11,6 +11,8 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   type CSSProperties,
   type DragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -45,6 +47,7 @@ import { hideSideChats, sideChatOf } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { type ChatGroup, chatGroupKey } from '@/lib/chat-groups'
 import { moveBeside, useChatListArrangement } from '@/lib/chat-list-arrangement'
+import { NO_SELECTION, selectTo, toggleSelected } from '@/lib/chat-selection'
 import { approvalHolds, asleepChats, asleepRows } from '@/lib/chat-snooze'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import {
@@ -93,6 +96,7 @@ import type { GroupActions } from '../chat/use-group-actions'
 import type { ChatArchiving } from '../chat/use-leave-archived'
 import type { SnoozeActions } from '../chat/use-snooze-actions'
 import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
+import { archiveSeveral, fromTheLastPin } from './archive-several'
 import { ConversationFilterMenu } from './ConversationFilterMenu'
 import { ConversationGroupHeader } from './ConversationGroupHeader'
 import {
@@ -116,6 +120,7 @@ import {
 } from './ListedConversationRow'
 import { ListedConversations } from './listed-conversations'
 import { ArchiveEnd, OlderChats } from './OlderChats'
+import { type SelectedAction, SelectedChatsMenu } from './SelectedChatsMenu'
 import { SidebarDraftRow } from './thread-row/SidebarDraftRow'
 import { refuseStrayFiles } from './thread-row/workspaceFileDrop'
 import { UndoNotice } from './UndoNotice'
@@ -797,14 +802,23 @@ export function ConversationSidebar({
     () => archiveHolds(mayArchiveInEngine ? held : NO_CHATS),
     [mayArchiveInEngine, held],
   )
+  /** Chats that wait for the person: archived only on a yes. */
   const [askArchive, setAskArchive] = useState<{
-    id: string
-    title: string
+    /** All it was asked for, the waiting ones and those at work among them. */
+    chats: readonly { id: string; title: string }[]
+    waiting: readonly { id: string; title: string }[]
   } | null>(null)
+  const howToArchive = {
+    holds,
+    pinned: savedPinned,
+    archivedIds,
+    archive: undoable.archive,
+  }
   const toggleArchive = (id: string) => {
-    if (holds.get(id) === 'asks' && !archivedIds.has(id))
-      setAskArchive({ id, title: byId.get(id)?.title ?? '' })
-    else undoable.archive(id)
+    if (holds.get(id) === 'asks' && !archivedIds.has(id)) {
+      const chats = [{ id, title: byId.get(id)?.title ?? '' }]
+      setAskArchive({ chats, waiting: chats })
+    } else undoable.archive(id)
   }
   /* Filed in this browser before the engine's archive was used here. */
   useForgetArchivedElsewhere(archive, archivedChats, filing.archiveChat)
@@ -1305,8 +1319,113 @@ export function ConversationSidebar({
       .filter(({ group }) => !group.archived && group.shelf !== 'snoozed')
       .flatMap(({ group }) => group.roots.map((n) => n.conversation.id))
 
+  /* Several chats picked together, by Shift and by Ctrl or ⌘. Main chats
+     that are not archived, as they stand in the list; one that is gone from it
+     counts no more. */
+  const [selection, setSelection] = useState(NO_SELECTION)
+  const pickable = items.flatMap((item) =>
+    item.kind === 'row' &&
+    !isInactiveToggle(item.row) &&
+    item.row.depth === 0 &&
+    !item.group.archived &&
+    !isChildSession(item.row.conversation)
+      ? [item.row.conversation]
+      : [],
+  )
+  const picked = pickable.filter((c) => selection.ids.has(c.id))
+  /** Whether the click picks the chat, instead of opening it. */
+  const pick = (id: string, event: ReactMouseEvent | ReactKeyboardEvent) => {
+    const mod = shortcutPlatform() === 'mac' ? event.metaKey : event.ctrlKey
+    if (!mod && !event.shiftKey) return false
+    const order = pickable.map((c) => c.id)
+    if (!order.includes(id)) return false
+    const open = activeId !== null && order.includes(activeId) ? activeId : null
+    const now = { ...selection, ids: new Set(picked.map((c) => c.id)) }
+    setSelection(
+      mod ? toggleSelected(now, id, open) : selectTo(now, id, order, open),
+    )
+    return true
+  }
+  const pickedIds = new Set(picked.map((c) => c.id))
+  // One alone is where the next click starts from, if the open chat isn't.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another chat was opened.
+  useEffect(() => {
+    setSelection((now) => (now.ids.size < 2 ? NO_SELECTION : now))
+  }, [activeId])
+  /** The selected chats each action of their menu is for. */
+  const selectedFor = () => {
+    const awake = picked.filter((c) => !asleep.has(c.id))
+    const when = (can: boolean, chats: Conversation[]) => (can ? chats : [])
+    return {
+      pin: picked.filter((c) => !pinned.has(c.id)),
+      unpin: picked.filter((c) => pinned.has(c.id)),
+      snooze: when(canSnooze, awake),
+      wake: when(
+        canSnooze,
+        picked.filter((c) => asleep.has(c.id) && !waitsForApproval.has(c.id)),
+      ),
+      group: when(canGroup, awake),
+      ungroup: when(
+        canGroup,
+        awake.filter((c) => c.chatGroup !== undefined),
+      ),
+      archive: picked.filter((c) => holds.get(c.id) !== 'work'),
+    }
+  }
+  const runOnSelected = (
+    action: SelectedAction,
+    { keyboard, until }: { keyboard: boolean; until?: number },
+  ) => {
+    const clear = () => setSelection(NO_SELECTION)
+    if (action === 'clear') return clear()
+    const chats = selectedFor()[action]
+    const ids = chats.map((c) => c.id)
+    if (action === 'archive') {
+      const waiting = picked.filter((c) => holds.get(c.id) === 'asks')
+      if (waiting.length > 0) return setAskArchive({ chats: picked, waiting })
+      archiveSeveral(picked, howToArchive)
+    } else if (ids.length === 0) return
+    else if (action === 'group') return listGroups.askAdd(ids, clear)
+    else if (action === 'ungroup') listGroups.leave(ids, keyboard)
+    else if (action === 'wake') snooze?.wake(ids, { keyboard })
+    else if (action === 'snooze')
+      snooze?.snooze(ids, until === undefined ? {} : { until }, {
+        order: awakeOrder(),
+        keyboard,
+      })
+    // Each goes on top, so the last one first.
+    else if (action === 'pin') for (const id of ids.reverse()) undoable.pin(id)
+    else
+      for (const { id } of fromTheLastPin(chats, savedPinned)) undoable.pin(id)
+    clear()
+  }
+
   const rowActions = useStableActions<ConversationRowActions>({
-    select: onSelect,
+    select: (id, event) => {
+      if (event && pick(id, event)) return
+      setSelection(NO_SELECTION)
+      onSelect(id)
+    },
+    selectedMenu: () => {
+      const chats = selectedFor()
+      return (
+        <SelectedChatsMenu
+          count={picked.length}
+          counts={{
+            pin: chats.pin.length,
+            unpin: chats.unpin.length,
+            snooze: chats.snooze.length,
+            wake: chats.wake.length,
+            group: chats.group.length,
+            ungroup: chats.ungroup.length,
+            archive: chats.archive.length,
+          }}
+          grouped={chats.ungroup.length > 0}
+          run={(action, from) => rowActions.runOnSelected(action, from)}
+        />
+      )
+    },
+    runOnSelected,
     rename: onRename,
     remove: onRemove,
     saveDetails: async (id, draft) => onSaveDetails?.(id, draft),
@@ -1319,8 +1438,8 @@ export function ConversationSidebar({
     snooze: (id, to, keyboard) =>
       snooze?.snooze([id], to, { order: awakeOrder(), keyboard }),
     wake: (id, keyboard) => snooze?.wake([id], { keyboard }),
-    askGroup: listGroups.askAdd,
-    leaveGroup: listGroups.leave,
+    askGroup: (id) => listGroups.askAdd([id]),
+    leaveGroup: (id, keyboard) => listGroups.leave([id], keyboard),
     dragStart: listGroups.drag.start,
     reorder: (groupKey, id) => {
       const roots = sections.find(({ group }) => group.key === groupKey)?.group
@@ -1399,6 +1518,8 @@ export function ConversationSidebar({
         can={rowsCan}
         view={look}
         active={c.id === activeId}
+        selected={depth === 0 && pickedIds.has(c.id)}
+        several={depth === 0 && picked.length > 1 && pickedIds.has(c.id)}
         depth={depth}
         hasChildren={hasChildren}
         caretColumn={caretColumn}
@@ -1826,6 +1947,11 @@ export function ConversationSidebar({
       {/* biome-ignore lint/a11y/noStaticElementInteractions: the drop zone of the rows' own drag, which the menus' Move up / Move down mirror for the keyboard. */}
       <div
         ref={listRef}
+        onKeyDown={(event) => {
+          if (event.key !== 'Escape' || picked.length === 0) return
+          event.preventDefault()
+          setSelection(NO_SELECTION)
+        }}
         // Taken on the way in too: the rows part under a pointer that rests, and
         // a release right then would be refused.
         onDragEnterCapture={listGroups.drag.track}
@@ -1896,6 +2022,13 @@ export function ConversationSidebar({
           />
         ) : null}
       </div>
+      <div role="status" className="sr-only">
+        {picked.length > 1
+          ? `${picked.length} chats selected. The menu of one of them is for all.`
+          : picked.length === 1
+            ? '1 chat selected'
+            : ''}
+      </div>
       <UndoNotice />
       {listGroups.dialog}
       <ConfirmDialog
@@ -1903,16 +2036,27 @@ export function ConversationSidebar({
         onOpenChange={(open) => {
           if (!open) setAskArchive(null)
         }}
-        title="Archive a chat that waits for you?"
+        title={
+          (askArchive?.chats.length ?? 0) > 1
+            ? `Archive ${askArchive?.chats.filter(({ id }) => holds.get(id) !== 'work').length} chats?`
+            : 'Archive a chat that waits for you?'
+        }
         description={
           <>
-            “{askArchive?.title}” asks for an answer or an approval. Its
-            question stays open, and Archived shows that it waits.
+            {askArchive?.waiting.map(({ title }) => `“${title}”`).join(', ')}{' '}
+            {(askArchive?.waiting.length ?? 0) > 1
+              ? 'ask for an answer or an approval. Their questions stay open, and Archived shows that they wait.'
+              : 'asks for an answer or an approval. Its question stays open, and Archived shows that it waits.'}
           </>
         }
         confirmLabel="Archive"
         onConfirm={() => {
-          if (askArchive) undoable.archive(askArchive.id)
+          if (!askArchive) return
+          archiveSeveral(askArchive.chats, {
+            ...howToArchive,
+            allowed: new Set(askArchive.waiting.map(({ id }) => id)),
+          })
+          if (askArchive.chats.length > 1) setSelection(NO_SELECTION)
         }}
       />
       {/* Claude Code accounts' week (chat-projects §4.3.3): whenever the

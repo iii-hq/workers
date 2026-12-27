@@ -14,14 +14,18 @@ import { mintId } from '@/lib/session-id'
 import { offerUndo } from '@/lib/undo-offers'
 import type { Conversation } from '@/types/chat'
 
+/** One chat, or several in one go. */
+type Chats = string | readonly string[]
+const listOf = (chats: Chats) => (typeof chats === 'string' ? [chats] : chats)
+
 /** What the list does with groups, with a few seconds to take it back. */
 export interface GroupActions {
   available: boolean
-  /** Put a chat into a group; `error` when that didn't work. */
-  join: (id: string, group: ChatGroup) => Promise<{ error?: unknown }>
+  /** Put chats into a group; `error` when that didn't work. */
+  join: (chats: Chats, group: ChatGroup) => Promise<{ error?: unknown }>
   /** The same with a group that is new. */
-  create: (id: string, look: ChatGroupLook) => Promise<{ error?: unknown }>
-  leave: (id: string, keyboard?: boolean) => void
+  create: (chats: Chats, look: ChatGroupLook) => Promise<{ error?: unknown }>
+  leave: (chats: Chats, keyboard?: boolean) => void
   /** `over`: the group as the person saw it when they began. */
   edit: (over: ChatGroup, look: ChatGroupLook) => Promise<{ error?: unknown }>
   move: (id: string, targetId: string, place: 'before' | 'after') => void
@@ -89,10 +93,10 @@ export function useGroupActions(
     }
     /**
      * Do it, offer the way back, and take the offer away if it fails. `to` is
-     * where the chat is after it: an undo goes back only from there.
+     * where the chats are after it: an undo goes back only from there.
      */
     const move = async (
-      id: string,
+      ids: readonly string[],
       to: string | undefined,
       kind: string,
       done: string,
@@ -100,68 +104,71 @@ export function useGroupActions(
       run: () => Promise<{ error?: unknown }>,
     ) => {
       tellListFailure(null)
-      const before = groupOf(id)
-      const undo = () => {
+      const before = new Map(ids.map((id) => [id, groupOf(id)]))
+      const undo = (id: string) => {
+        const old = before.get(id)
         const chat = latest.current.find((c) => c.id === id)
         const now = chat?.chatGroup
         // Gone, or back already.
-        if (!chat || now?.id === before?.id) return
+        if (!chat || now?.id === old?.id) return
         if (now?.id !== to) {
           tellStayed(chat.title, whereNow(now))
           return
         }
         void (
-          before ? bringInto([id], before) : grouping.assign([id], undefined)
+          old ? bringInto([id], old) : grouping.assign([id], undefined)
         ).then(notUndone)
       }
-      const takeBack = offerUndo({
-        kind,
-        focus,
-        summary: (count) => chats(count, done),
-        undo,
-      })
+      const offers = ids.map((id) =>
+        offerUndo({
+          kind,
+          focus,
+          summary: (count) => chats(count, done),
+          undo: () => undo(id),
+        }),
+      )
       const result = await run()
-      if (result.error !== undefined) takeBack()
+      if (result.error !== undefined) for (const takeBack of offers) takeBack()
       return result
     }
 
     const actions: GroupActions = {
       available: grouping.available,
       list: grouping.list,
-      join: (id, group) =>
+      join: (chats, group) =>
         move(
-          id,
+          listOf(chats),
           group.id,
           `join-group:${group.id}`,
           `added to “${group.name}”`,
           false,
-          () => bringInto([id], group),
+          () => bringInto(listOf(chats), group),
         ),
-      create: (id, look) => {
+      create: (chats, look) => {
         // A new group goes on top, as the engine would put it.
         const position = (known()[0]?.position ?? 1) - 1
         const group = { ...look, id: mintId('grp_'), position, revision: 0 }
         return move(
-          id,
+          listOf(chats),
           group.id,
           `join-group:${group.id}`,
           `added to “${look.name}”`,
           false,
-          () => grouping.save(group, [id], NOT_THERE),
+          () => bringInto(listOf(chats), group),
         )
       },
-      leave: (id, keyboard) =>
+      leave: (chats, keyboard) =>
         void move(
-          id,
+          listOf(chats),
           undefined,
           'leave-group',
           'taken out of the group',
           keyboard,
-          () => grouping.assign([id], undefined),
+          () => grouping.assign(listOf(chats), undefined),
         ).then(({ error }) => {
           if (error !== undefined)
             tellListFailure(
-              `The chat was not taken out of its group: ${groupErrorText(error)}`,
+              `${listOf(chats).length === 1 ? 'The chat was not taken out of its group' : 'The chats were not taken out of their groups'}: ${groupErrorText(error)}`,
             )
         }),
       edit: (over, { name, icon, color }) => {

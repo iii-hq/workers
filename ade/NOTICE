@@ -64,6 +64,7 @@ chats are adapted from T3 Code too (commit
   SnoozeMenu.tsx and CustomSnoozeDialog.tsx, web/src/lib/snooze-times.ts and
   chat-snooze.ts: putting a chat to sleep, the times offered, and when it wakes.
 - web/src/lib/working-chats.ts: which chats stand in the Working section.
+- web/src/lib/chat-selection.ts: picking several chats in the list.
 - web/src/components/sidebar/groups/ and web/src/lib/chat-groups.ts: groups of
   chats, their heading, menu and dialog.
 - web/src/lib/sidebar-row-layout.ts: which line of a row holds what.

@@ -6,8 +6,15 @@ import {
   Ellipsis,
   Pin,
 } from '@iii-workers/icons'
-import type { CSSProperties, DragEvent } from 'react'
-import { useRef, useState } from 'react'
+import {
+  type CSSProperties,
+  type DragEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+  useRef,
+  useState,
+} from 'react'
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -41,7 +48,12 @@ import { SidebarThreadRow } from './thread-row/SidebarThreadRow'
 export interface ConversationRowProps {
   conversation: Conversation
   active: boolean
-  onSelect: () => void
+  /** `event`: what opened it, with the keys that were held. */
+  onSelect: (event?: MouseEvent | KeyboardEvent) => void
+  /** Picked in the list. */
+  selected?: boolean
+  /** Its menu, when several are picked: for all of them. */
+  selectedMenu?: () => ReactNode
   onRename: (title: string) => void
   onRemove: () => void
   /** Whether the reader pinned this chat to the top of the list. */
@@ -131,6 +143,8 @@ export function ConversationRow({
   conversation,
   active,
   onSelect,
+  selected = false,
+  selectedMenu,
   onRename,
   onRemove,
   pinned = false,
@@ -167,6 +181,8 @@ export function ConversationRow({
   const [detailsUsed, setDetailsUsed] = useState(false)
   if (renaming && !detailsUsed) setDetailsUsed(true)
   const [menuOpen, setMenuOpen] = useState(false)
+  /** As it opened: what it did may end the selection while it closes. */
+  const [sharedMenu, setSharedMenu] = useState<ReactNode>(null)
   const [snoozeOpen, setSnoozeOpen] = useState(false)
   /* Where a right-click opened the menu; else it hangs from its ⋯. */
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
@@ -267,7 +283,10 @@ export function ConversationRow({
       <DropdownMenu
         open={menuOpen}
         onOpenChange={(open) => {
-          if (open) setMenuAt(null)
+          if (open) {
+            setMenuAt(null)
+            setSharedMenu(selectedMenu?.() ?? null)
+          }
           setMenuOpen(open)
         }}
       >
@@ -302,23 +321,25 @@ export function ConversationRow({
           data-row-menu=""
           className="min-w-44"
         >
-          <ConversationRowMenu
-            conversation={conversation}
-            depth={depth}
-            pinned={pinned}
-            onTogglePin={onTogglePin}
-            projects={projects}
-            onMoveToProject={onMoveToProject}
-            snooze={snooze}
-            group={group}
-            reorder={reorder}
-            archived={archived}
-            onToggleArchive={onToggleArchive}
-            archivedWith={archivedWith}
-            onDiscardDraft={!card && unsentText ? onDiscardDraft : undefined}
-            onRemove={onRemove}
-            onDetails={() => setRenaming(true)}
-          />
+          {sharedMenu ?? (
+            <ConversationRowMenu
+              conversation={conversation}
+              depth={depth}
+              pinned={pinned}
+              onTogglePin={onTogglePin}
+              projects={projects}
+              onMoveToProject={onMoveToProject}
+              snooze={snooze}
+              group={group}
+              reorder={reorder}
+              archived={archived}
+              onToggleArchive={onToggleArchive}
+              archivedWith={archivedWith}
+              onDiscardDraft={!card && unsentText ? onDiscardDraft : undefined}
+              onRemove={onRemove}
+              onDetails={() => setRenaming(true)}
+            />
+          )}
         </ChatMenuContent>
       </DropdownMenu>
     </span>
@@ -363,6 +384,7 @@ export function ConversationRow({
         underProject={view.underProject}
         providerEntryByInstanceId={view.providers}
         isActive={active}
+        isSelected={selected}
         isPinned={pinned}
         // Filed away, or a sub-agent that is done for now: quieter than the rest.
         isSettled={archived || activity === 'inactive'}
@@ -389,6 +411,7 @@ export function ConversationRow({
           setMenuAt(
             e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : null,
           )
+          setSharedMenu(selectedMenu?.() ?? null)
           setMenuOpen(true)
         }}
         onFileDropThreads={onDropFiles}
@@ -412,6 +435,7 @@ export function ConversationRow({
           'aria-label': `open ${conversation.title}`,
           'aria-description':
             [
+              selected ? 'selected' : null,
               sleep ? snoozedUntilText(sleep.until) : null,
               status ? spokenRowStatus(status, activityLabel) : null,
               woke && !status && !sleep ? 'woke from snooze' : null,

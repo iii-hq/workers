@@ -44,7 +44,12 @@ import { undoButton } from '../UndoNotice'
 import { GroupMark } from './GroupMark'
 
 export type GroupRequest =
-  | { kind: 'add'; chat: string; from?: ChatGroup }
+  | {
+      kind: 'add'
+      chats: readonly string[]
+      from?: ChatGroup
+      onDone?: () => void
+    }
   /** The group as it was when the dialog opened. */
   | { kind: 'edit'; group: ChatGroup }
 
@@ -150,9 +155,16 @@ export function AddToGroupDialog({
   onClose,
   groups,
   actions,
-  chat,
+  chats,
   from,
-}: GroupDialogProps & { chat: string; from?: ChatGroup }) {
+  onDone,
+}: GroupDialogProps & {
+  chats: readonly string[]
+  /** The group they are all in already. */
+  from?: ChatGroup
+  /** They are in the group now. */
+  onDone?: () => void
+}) {
   const id = useId()
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
@@ -188,6 +200,7 @@ export function AddToGroupDialog({
     setBusy(false)
     if (failed !== undefined) return setError(sentence(groupErrorText(failed)))
     toUndo.current = keyboard
+    onDone?.()
     onClose()
   }
   return (
@@ -203,9 +216,9 @@ export function AddToGroupDialog({
         match ? (from ? 'Move to group' : 'Add to group') : 'Create group'
       }
       submit={(keyboard) => {
-        if (match) void run(actions.join(chat, match), keyboard)
+        if (match) void run(actions.join(chats, match), keyboard)
         else if (wanted)
-          void run(actions.create(chat, { name: wanted }), keyboard)
+          void run(actions.create(chats, { name: wanted }), keyboard)
       }}
     >
       <Input
@@ -229,7 +242,7 @@ export function AddToGroupDialog({
               <Pressable
                 disabled={busy}
                 onClick={(event) =>
-                  void run(actions.join(chat, group), event.detail === 0)
+                  void run(actions.join(chats, group), event.detail === 0)
                 }
                 className="flex min-h-9 w-full items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-surface-hover pointer-coarse:min-h-11"
               >

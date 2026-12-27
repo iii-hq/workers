@@ -6,9 +6,15 @@
  * Changed for iii: the row reads no store, so what T3 Code looks up in there
  * is a prop: the terminals, the model's name, the agent, the unsent words. The
  * list's own pin, menu, caret and drag handlers come in as nodes and
- * attributes. No props for groups, settling, jump hints or several selected.
+ * attributes. No props for groups, settling or jump hints.
  */
-import type { ComponentProps, MouseEvent, ReactNode, Ref } from 'react'
+import type {
+  ComponentProps,
+  KeyboardEvent,
+  MouseEvent,
+  ReactNode,
+  Ref,
+} from 'react'
 import type { ProjectColor } from '@/lib/backend/projects'
 import type { SidebarRowLayout } from '@/lib/sidebar-row-layout'
 import type { SidebarProviderEntry } from './SidebarProviderStack'
@@ -42,6 +48,8 @@ export interface SidebarThreadRowProps {
   /** The pull requests by name, at the foot of the hover card. */
   pullRequestList?: ReactNode
   isActive?: boolean
+  /** One of several picked in the list. */
+  isSelected?: boolean
   isPinned?: boolean
   /** Asleep: how long it still sleeps takes the time's place, whatever it does. */
   snooze?: { readonly until?: number }
@@ -51,7 +59,7 @@ export interface SidebarThreadRowProps {
   isSettled?: boolean
   /** What waits unsent in its composer: the first words, or its files. */
   unsentDraft?: string
-  onThreadClick?: () => void
+  onThreadClick?: (event: MouseEvent | KeyboardEvent) => void
   /** Double-click or F2. */
   onStartRename?: () => void
   onUnpin?: () => void
