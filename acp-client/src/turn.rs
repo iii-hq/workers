@@ -27,7 +27,7 @@ use crate::manager::Manager;
 use crate::media::{self, Pictures};
 use crate::model_options::{self, Picks};
 use crate::names;
-use crate::options::{self, AgentOption, ChatRecord, ModeRule, OptionValue};
+use crate::options::{self, AgentOption, ChatMode, ChatRecord, ModeRule, OptionValue};
 use crate::permission::{
     self, ASK_OPEN_FN, ASK_OPEN_TIMEOUT_MS, ASK_WITHDRAW_FN, AnswerRequest, Card, single_line,
 };
@@ -1342,6 +1342,20 @@ impl Turn {
         Ok(())
     }
 
+    /// Refuses the message where the agent, which keeps its own mode, would ask
+    /// less in `mode` than a chat on `chat` shows.
+    fn asks_enough(&self, chat: Option<ChatMode>, mode: Option<&str>) -> Result<(), Failure> {
+        let habits = Habits::of(&self.entry);
+        if chat.is_none_or(|chat| habits.asks_enough(chat, mode)) {
+            return Ok(());
+        }
+        Err(Failure::Other(format!(
+            "{} would work in its mode “{}”, which asks you less than this chat's permission mode, so it didn't get the message. Pick a mode for it in the composer (it keeps that one for its other new sessions too), or change the chat's permission mode.",
+            self.entry.name,
+            mode.unwrap_or("unknown")
+        )))
+    }
+
     /// The chat's values, else the entry's `mode` for the mode, else for a
     /// reset one what a new session starts with. The mode is what the chat's
     /// permission mode makes it, unless a person picked one or the entry has
@@ -1393,8 +1407,13 @@ impl Turn {
         let start = self.row.start_mode.as_deref();
         let start = start.and_then(|start| modes.value(listed.first(), start));
         let start = start.or_else(|| modes.value(listed.first(), &modes.current(&shared)?));
-        // Read only for an agent whose mode it can set.
-        let follows = listed.into_iter().find(|o| modes.fit(o));
+        // Read only for an agent whose mode it can set. The shared list can be
+        // of the version before, which fx still took a mode in.
+        let first = match habits.keeps_its_mode() {
+            true => 1,
+            false => listed.len(),
+        };
+        let follows = listed.into_iter().take(first).find(|o| modes.fit(o));
         let follows = follows.filter(|_| theirs && !mode_only);
         let keeps = follows.is_none() && theirs && !mode_only && habits.keeps_its_mode();
         let chat = match follows.is_some() || keeps {
@@ -1403,16 +1422,8 @@ impl Turn {
         };
         let setting = self.manager.auto_allow();
         let chat = options::setting_mode(chat, setting, self.row.mode_by_chat);
-        if let Some(chat) = chat.filter(|_| keeps) {
-            let now = modes.current(&live.values);
-            if !habits.asks_enough(chat, now.as_deref()) {
-                return Err(Failure::Other(format!(
-                    "{} is in its mode “{}”, which asks you less than this chat's permission mode, so it didn't get the message. Pick a mode for it in the composer (it keeps that one for its other new sessions too), or change the chat's permission mode.",
-                    self.entry.name,
-                    now.as_deref().unwrap_or("unknown")
-                )));
-            }
-        }
+        // The chat's mode, where the agent keeps its own and only has to fit.
+        let fits = chat.filter(|_| keeps);
         self.mode_rule = follows.map(|option| ModeRule {
             modes,
             option,
@@ -1467,12 +1478,15 @@ impl Turn {
             let is_ruled = Some(&id) == ruled.as_ref();
             let known = [live.values.chat_options(), shared.chat_options()];
             let known = known.into_iter().flatten().find(|o| o.id == id);
+            // It would save what it is given for each new session, so only what
+            // the person asks for reaches it, no value it once reported itself.
+            let kept = is_ruled && keeps;
             let by_chat = chat
-                .filter(|_| is_ruled && theirs)
+                .filter(|_| is_ruled && theirs && !kept)
                 .and_then(|chat| modes.given(chat, known.as_ref()?, start.as_ref()));
-            let picked = record.values.get(&id).cloned();
+            let picked = record.values.get(&id).cloned().filter(|_| !kept);
             // The chat's permission mode set another before and no longer does.
-            let left = is_ruled && theirs && by_chat.is_none() && self.row.mode_by_chat;
+            let left = is_ruled && theirs && !kept && by_chat.is_none() && self.row.mode_by_chat;
             let back = start.clone().filter(|_| left);
             let by_entry = (Some(&id) == mode.as_ref()).then(|| self.entry.mode.clone());
             let by_entry = by_entry.flatten().map(OptionValue::Text);
@@ -1506,6 +1520,12 @@ impl Turn {
             let Some(mut value) = value else {
                 continue;
             };
+            if kept {
+                let OptionValue::Text(mode) = &value else {
+                    continue;
+                };
+                self.asks_enough(fits, Some(mode))?;
+            }
             let person = record.picks.contains(&id);
             // The entry's own mode is changed in the settings, not the composer.
             let mut again = if picked.is_some() || by_chat.is_some() {
@@ -1637,6 +1657,8 @@ impl Turn {
         if mode_only {
             return Ok(());
         }
+        // Last: setting another option can have moved it too.
+        self.asks_enough(fits, modes.current(&live.values).as_deref())?;
         // Also when the answer to a set left a picked option with one value, or none.
         for id in record
             .picks

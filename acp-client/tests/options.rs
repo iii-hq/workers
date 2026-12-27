@@ -2182,7 +2182,10 @@ async fn a_later_fx_keeps_its_mode_and_runs_only_where_that_asks_enough() {
         if !runs {
             assert_eq!(end["status"], "failed", "{chat}, {saved}");
             let why = end["reason"].to_string();
-            assert!(why.contains(&format!("in its mode “{saved}”")), "{end}");
+            assert!(
+                why.contains(&format!("work in its mode “{saved}”")),
+                "{end}"
+            );
         }
         assert_eq!(given(&s), Vec::<String>::new(), "{chat}, {saved}");
         let view = get(&s, "s1").await;
@@ -2195,6 +2198,84 @@ async fn a_later_fx_keeps_its_mode_and_runs_only_where_that_asks_enough() {
         assert_eq!(run(&s, "s1", "t2").await["status"], "completed");
         assert_eq!(given(&s), [other], "{chat}, {saved}");
     }
+}
+
+/// The options of a later fx that is in `now`.
+#[cfg(unix)]
+fn later_fx(now: &str) -> Value {
+    json!([select("mode", now, &["auto", "ask", "full-access"])])
+}
+
+/// A later fx whose new sessions start in `saved`, in chats on `chat`.
+#[cfg(unix)]
+async fn later(saved: &str, chat: &str) -> (tempfile::TempDir, Started, Value) {
+    let (dir, entry) = as_program("fx");
+    let mut script = fx(&FX);
+    script["answers"]["session/new"]["result"]["configOptions"] = later_fx(saved);
+    let s = following(script.clone(), entry, chat).await;
+    (dir, s, script)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_reset_gives_a_later_fx_no_mode_that_asks_too_little() {
+    let reset = json!({"session_id": "s1"});
+    let (_dir, s, _) = later("auto", "manual").await;
+    set(&s, "s1", "mode", json!("ask")).await.unwrap();
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+    s.host.invoke(RESET, reset.clone()).await.unwrap();
+    assert_eq!(run(&s, "s1", "t2").await["status"], "failed");
+    assert_eq!(given(&s), ["ask"]);
+    on(&s, "auto");
+    assert_eq!(run(&s, "s1", "t3").await["status"], "completed");
+    assert_eq!(given(&s), ["ask", "auto"]);
+
+    // The other way round it is what lets the message through.
+    let (_dir, s, _) = later("ask", "manual").await;
+    set(&s, "s1", "mode", json!("auto")).await.unwrap();
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+    s.host.invoke(RESET, reset).await.unwrap();
+    assert_eq!(run(&s, "s1", "t2").await["status"], "completed");
+    assert_eq!(given(&s), ["auto", "ask"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_mode_a_later_fx_went_to_by_itself_is_nobodys_pick() {
+    let (_dir, s, mut script) = later("auto", "manual").await;
+    let moves = json!({"updates": [msg("ok"), option_update(later_fx("auto"))]});
+    script["prompts"] = json!([moves, {"updates": [msg("ok")]}]);
+    script["answers"]["session/set_config_option"] =
+        json!({"result": {"configOptions": later_fx("ask")}});
+    s.agent.rewrite(script);
+    set(&s, "s1", "mode", json!("ask")).await.unwrap();
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+    assert_eq!(value(&get(&s, "s1").await, "mode"), "auto");
+    assert_eq!(run(&s, "s1", "t2").await["status"], "failed");
+    assert_eq!(logged(&s, "session/prompt").len(), 1);
+
+    // Nor is it written to a session that says it asks.
+    let (_dir, s, _) = later("ask", "manual").await;
+    let record = stored(json!({"mode": "auto"}), json!([]));
+    s.host.set_state_value(SCOPE, "s1", record);
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+    assert_eq!(given(&s), Vec::<String>::new());
+}
+
+/// The list all chats share is still of fx 0.0.13, whose mode iii sets.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_fx_updated_meanwhile_is_judged_by_its_own_list() {
+    let (_dir, entry) = as_program("fx");
+    let mut script = fx(&FX);
+    script["prompts"][0]["exit_after_end"] = json!(0);
+    script["answers"]["session/load"] = json!({"result": {"configOptions": later_fx("auto")}});
+    let s = following(script, entry, "manual").await;
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+    assert_eq!(given(&s), ["ask"]);
+    assert_eq!(run(&s, "s1", "t2").await["status"], "failed");
+    assert_eq!(given(&s), ["ask"]);
+    assert_eq!(logged(&s, "session/prompt").len(), 1);
 }
 
 /// Settings of the person's decide without the chat's mode, as for any agent.

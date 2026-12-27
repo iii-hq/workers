@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::cache::AgentCache;
 use crate::config::{AgentEntry, AutoAllow, HARNESS_PREFIX};
-use crate::habits::Modes;
+use crate::habits::{Habits, Modes};
 use crate::host::{
     Host, NOT_DURABLE, private_get, private_restore, private_restore_once, private_set,
 };
@@ -572,10 +572,22 @@ impl Manager {
         if !moved.iter().any(|(id, now)| keeps(&record, id, now)) {
             return;
         }
+        // Where the chat's mode only says which one the agent may be in, one it
+        // went to by itself is nobody's pick any more.
+        let habits = Habits::of(&entry);
+        let left = |id: &String| {
+            let option = after.iter().find(|option| option.id == *id);
+            habits.keeps_its_mode()
+                && Some(id) == mode.as_ref()
+                && !option.is_some_and(|option| habits.modes.fit(option))
+        };
         let written = self.write_options(key, session_id, |record| {
             let kept: Vec<_> = (moved.into_iter())
                 .filter(|(id, now)| keeps(record, id, now))
                 .collect();
+            for (id, _) in kept.iter().filter(|(id, _)| left(id)) {
+                record.picks.remove(id);
+            }
             record.values.extend(kept);
         });
         match written.await {
