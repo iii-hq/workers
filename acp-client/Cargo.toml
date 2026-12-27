@@ -29,6 +29,8 @@ iii-config-client = { path = "../crates/config-client" }
 # Worker-side injectable console UI (content function + one ade::ui::asset
 # observer per asset + hot-reload watcher) — direct link, never published.
 iii-console-ui = { path = "../crates/console-ui" }
+# Saves a stored attachment to a file, in pieces.
+iii-attachment-download = { path = "../crates/attachment-download" }
 # The `@attachment(id="…")` token a person's message may carry.
 mention-contract = { path = "../crates/mention-contract" }
 # Pictures and attached files travel as base64.
