@@ -16,7 +16,7 @@ use crate::functions::ext_turn::{self, ExtTurnRecord, Offer};
 use crate::functions::send::{MoveQueuedRequest, claim_parked, move_queued};
 use crate::held_queue::{self, HeldFor, Release};
 use crate::locks::LockGuard;
-use crate::state::{QueuedMessage, delete_queued, enqueue_message, list_queued};
+use crate::state::{QueuedMessage, claim_queued, delete_queued, enqueue_message, list_queued};
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::turn::TurnStatus;
@@ -62,6 +62,8 @@ pub async fn handle(
     let foreign = ext_turn::get_record(deps, session_id).await?.is_some();
     if foreign {
         let _guard = deps.locks.guard(session_id).await;
+        // One the agent took, whose row was left over.
+        held_queue::drop_taken(deps, session_id).await?;
         if let Some(record) = ext_turn::get_record(deps, session_id).await?
             && record.status == TurnStatus::Running
         {
@@ -69,7 +71,7 @@ pub async fn handle(
             return Ok(SendQueuedResponse { sent });
         }
     }
-    let Some((row, claimed)) = claim(deps, session_id, &req.entry_id).await? else {
+    let Some((row, claimed)) = claim(deps, session_id, &req.entry_id, foreign).await? else {
         return Ok(SendQueuedResponse { sent: Sent::Gone });
     };
     drop(claimed);
@@ -125,7 +127,7 @@ async fn into_running(
     let session_id = record.session_id.as_str();
     let timeout = deps.cfg().await.session_timeout_ms;
     // Claimed until it is settled what became of it: a Stop or an edit waits for that.
-    let Some((row, claimed)) = claim(deps, session_id, entry_id).await? else {
+    let Some((row, claimed)) = claim(deps, session_id, entry_id, true).await? else {
         return Ok(Sent::Gone);
     };
     let command = text_of(&row).starts_with(crate::delegation::COMMAND_PREFIXES);
@@ -181,6 +183,7 @@ async fn into_running(
     // It waits for the end of the turn, and keeps nothing else from joining that.
     let next = QueuedMessage {
         held: false,
+        held_for: row.held_for.filter(|by| *by != HeldFor::Unconfirmed),
         after_turn: row.alone.is_none(),
         written_at: Some(asked_at),
         ..row.clone()
@@ -197,20 +200,27 @@ async fn into_running(
 }
 
 /// The waiting message, locked. `None` once it has left the queue: one that only changed
-/// in between is looked at again.
+/// in between is looked at again. In iii's own loop one that stands in the transcript has
+/// left it: the next turn reads it there. Another harness gets messages one by one, and one
+/// written for a turn that never started was not given to it.
 async fn claim(
     deps: &Deps,
     session_id: &str,
     entry_id: &str,
+    foreign: bool,
 ) -> Result<Option<(QueuedMessage, LockGuard)>, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     for _ in 0..3 {
-        if let Some(claimed) = claim_parked(deps, session_id, entry_id, timeout).await? {
-            return Ok(Some(claimed));
-        }
         let rows = list_queued(&deps.iii, session_id, timeout).await?;
-        if !rows.iter().any(|row| row.entry_id == entry_id) {
+        let Some(row) = rows.into_iter().find(|row| row.entry_id == entry_id) else {
             break;
+        };
+        if !foreign {
+            if let Some(claimed) = claim_parked(deps, session_id, entry_id, timeout).await? {
+                return Ok(Some(claimed));
+            }
+        } else if let Some(guard) = claim_queued(&deps.iii, &row, timeout).await? {
+            return Ok(Some((row, guard)));
         }
     }
     Ok(None)

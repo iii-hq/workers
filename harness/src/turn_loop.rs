@@ -631,6 +631,11 @@ async fn redeliver_finished(
         }
     } else {
         match crate::state::hydrate(&deps.iii, &mut record, timeout_ms).await {
+            // The harness died before the message was written that the turn was promised
+            // for: that waits in the queue, for the person.
+            Ok(()) if !record.queue_next && !waits_for_a_reply(deps, &record.session_id).await => {
+                Box::pin(settle_unreseeded(deps, &mut record, timeout_ms)).await
+            }
             Ok(()) => Box::pin(reseed_after_finalize_drain(deps, &mut record)).await,
             Err(error) if crate::state::is_lost_prompt_body(&error) => {
                 tracing::warn!(session_id = %record.session_id, %error, "could not reload a finished turn to seed the one it promised");
@@ -645,6 +650,18 @@ async fn redeliver_finished(
         return Err(error);
     }
     Ok(())
+}
+
+/// Whether the transcript ends on something a turn can reply to, not on the agent's own
+/// reply. An unreadable or empty one counts as yes: the turn looks for itself.
+async fn waits_for_a_reply(deps: &Deps, session_id: &str) -> bool {
+    let session = deps.session().await;
+    let Ok(entries) = session.messages_without_images(session_id).await else {
+        return true;
+    };
+    let mut messages = entries.iter().rev().filter_map(|e| e.message.as_ref());
+    let last = messages.find(|message| !matches!(message, AgentMessage::Custom(_)));
+    !matches!(last, Some(AgentMessage::Assistant(_)))
 }
 
 async fn generate_step(
@@ -5205,8 +5222,7 @@ async fn answers_next(deps: &Deps, record: &TurnRecord) -> bool {
 /// drain and the terminal write finds it here.
 async fn note_waiting(deps: &Deps, record: &mut TurnRecord, timeout_ms: u64) {
     let noted = async {
-        let mut rows = crate::state::list_queued(&deps.iii, &record.session_id, timeout_ms).await?;
-        rows = crate::stands_alone::due(rows);
+        let rows = crate::stands_alone::list_due(deps, &record.session_id).await?;
         if note_written(record, &rows) && record.written_after_stop() {
             crate::state::put_turn(&deps.iii, record, timeout_ms).await?;
         }

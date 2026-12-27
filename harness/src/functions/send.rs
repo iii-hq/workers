@@ -3706,17 +3706,6 @@ fn agent_send_id(
     Ok(Some(id))
 }
 
-/// A send whose metadata does not name the `fs_scope` key inherits the prior
-/// turn's working directory — the same omitted-field rule as model, prompt,
-/// and policy. The working-dir line in the system prompt must not flip when a
-/// client omits `fs_scope` on a later send (it invalidates the provider's
-/// prompt-cache prefix). An explicit `fs_scope` — even an empty `{}` — is an
-/// intentional clear and blocks inheritance.
-///
-/// Called from `seed_new` only, with the freshest prior record read under the
-/// delivery guard: an inherited root must never travel into the active-turn
-/// merge path, where `refresh_filesystem_root_from` would let a stale
-/// inherited value overwrite a root the running turn just changed.
 /// The next turn of a session works in the folder of the one before it, unless it names
 /// another, stays held to it as that was, and asks the person where that did.
 pub(crate) fn keep_place(options: &mut TurnOptions, prior: &TurnOptions) {
@@ -3725,6 +3714,17 @@ pub(crate) fn keep_place(options: &mut TurnOptions, prior: &TurnOptions) {
     options.stay_held_as(prior);
 }
 
+/// A send whose metadata does not name the `fs_scope` key inherits the prior
+/// turn's working directory — the same omitted-field rule as model, prompt,
+/// and policy. The working-dir line in the system prompt must not flip when a
+/// client omits `fs_scope` on a later send (it invalidates the provider's
+/// prompt-cache prefix). An explicit `fs_scope` — even an empty `{}` — is an
+/// intentional clear and blocks inheritance.
+///
+/// Called through [`keep_place`] only, for a turn that is about to start and with the
+/// record it follows: an inherited root must never travel into the active-turn
+/// merge path, where `refresh_filesystem_root_from` would let a stale
+/// inherited value overwrite a root the running turn just changed.
 fn inherit_prior_filesystem_root(options: &mut TurnOptions, prev: &TurnOptions) {
     let names_fs_scope = options
         .metadata

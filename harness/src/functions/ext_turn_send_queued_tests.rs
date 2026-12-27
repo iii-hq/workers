@@ -162,3 +162,22 @@ async fn resume_leaves_out_what_the_agent_already_has() {
 
     assert_eq!(keys(&stack).await, ["k2"]);
 }
+
+// Prevents: a message that Resume sent again, taken for one the agent already has because it
+// was unconfirmed once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sent_again_it_is_any_other_message() {
+    let stack = running().await;
+    stack.data.lock().unwrap().steer = json!("error");
+    assert_eq!(send_now(&stack, "k1").await, Sent::Unconfirmed);
+
+    let session_id = "s1".into();
+    resume(&stack.deps, ResumeQueuedRequest { session_id })
+        .await
+        .unwrap();
+
+    let rows = queued(&stack).await;
+    let row = rows.iter().find(|row| row.entry_id == "e_idem_k1").unwrap();
+    assert!(!row.held);
+    assert_eq!(row.held_for, None);
+}

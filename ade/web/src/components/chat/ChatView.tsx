@@ -1483,9 +1483,20 @@ export function ChatView({
     const row = serverQueuedRef.current.find((r) => r.id === id && r.plain)
     return row && { text: row.text, attachments: [] }
   }, [])
+  // Without a turn, a message that waits for the end of one waits for an open
+  // question. Sent as a new one it would answer that, so it is edited in its
+  // place, and one that was taken out before goes to the draft.
+  const idleRef = useRef(true)
+  idleRef.current = !isStreaming && !serverWorking
   const queuedEdits = useQueuedEdits({
     conversationId: conversation.id,
-    isPaused: heldQueue.isHeld,
+    isPaused: useCallback(
+      (id: string) =>
+        heldQueue.isHeld(id) ||
+        (idleRef.current &&
+          serverQueuedRef.current.some((r) => r.id === id && r.afterTurn)),
+      [heldQueue.isHeld],
+    ),
     editPaused: useCallback(
       (conversationId: string, id: string, payload: QueuedEditPayload) => {
         const draft = queuedDraftsRef.current.find((d) => d.id === id)
@@ -1528,7 +1539,10 @@ export function ChatView({
       [],
     ),
     canSend: useCallback(
-      () => !submitBlockedRef.current && !isStopGoingOut(conversation.id),
+      (id: string) =>
+        !submitBlockedRef.current &&
+        !isStopGoingOut(conversation.id) &&
+        !(idleRef.current && afterTurnRef.current.has(id)),
       [conversation.id],
     ),
     keepAsDraft: keepQueuedAsDraft,

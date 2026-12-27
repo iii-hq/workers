@@ -275,3 +275,85 @@ async fn a_restart_holds_it_without_being_asked_to() {
     assert_eq!(queue(&stack).await, ["[a]"]);
     assert_eq!(transcript(&stack), ["old"]);
 }
+
+// Prevents: a turn that starts after a Stop only because a message waits for a question,
+// and then reads nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_a_stop_nothing_starts_for_one_behind_a_question() {
+    let stack = waiting(&[]).await;
+    asks(&stack, "an earlier turn").await;
+    assert!(after_a_stop::stop(&stack).await);
+    write_later(&stack, "a", "a").await;
+
+    step(&stack, after_a_stop::FIRST).await;
+
+    assert!(after_a_stop::started(&stack).is_empty());
+    let ended = turn(&stack).await;
+    assert_eq!(ended.status, TurnStatus::Cancelled);
+    assert!(!ended.continues);
+    assert_eq!(queue(&stack).await, ["a"]);
+}
+
+// Prevents: a Stop in a chat without a turn that leaves a message free to start by itself
+// once the question is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_without_a_turn_holds_what_waits_for_a_question() {
+    let stack = later(&["a"]).await;
+    asks(&stack, after_a_stop::FIRST).await;
+    end_turn(&stack.deps, "s").await;
+    assert_eq!(queue(&stack).await, ["a"]);
+
+    after_a_stop::stop(&stack).await;
+
+    assert_eq!(queue(&stack).await, ["[a]"]);
+}
+
+// Prevents: a harness that dies just before it writes the message, and then starts the
+// promised turn without it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_promised_turn_without_its_message_does_not_start() {
+    let stack = later(&["a"]).await;
+    let reply = json!({ "entry_id": "reply", "message": { "role": "assistant",
+        "content": [{ "type": "text", "text": "Done" }], "timestamp": 2 } });
+    let add = |data: &mut Data| data.messages.get_mut("s").unwrap().push(reply);
+    add(&mut stack.data.lock().unwrap());
+    let mut promised = turn(&stack).await;
+    promised.status = TurnStatus::Completed;
+    promised.continues = true;
+    crate::state::put_turn(&stack.deps.iii, &promised, 1000)
+        .await
+        .unwrap();
+    crate::held_queue::hold_at_boot(&stack.deps).await.unwrap();
+
+    step(&stack, after_a_stop::FIRST).await;
+
+    assert!(after_a_stop::started(&stack).is_empty());
+    assert_eq!(queue(&stack).await, ["[a]"]);
+    assert!(!turn(&stack).await.continues);
+}
+
+// Prevents: a message from before the chat was held to a folder taking it back to another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn picks_do_not_leave_the_folder_the_chat_is_held_to() {
+    let stack = waiting(&[]).await;
+    let plain = turn(&stack).await.options;
+    let options = |scope: Value| {
+        let mut options = plain.clone();
+        options.metadata = Some(json!({ "fs_scope": scope }));
+        options
+    };
+    let picks = crate::stands_alone::Picks::of(&options(json!({ "root": "/other" })));
+    let mut held = options(json!({ "root": "/repo", "boundary": "workspace" }));
+
+    picks.apply(&mut held);
+    assert_eq!(held.filesystem_root(), Some("/repo"));
+    assert!(held.keeps_to_folder());
+
+    // Further inside it is fine, and a chat that is held to nothing goes where it is sent.
+    let inside = crate::stands_alone::Picks::of(&options(json!({ "root": "/repo/web" })));
+    inside.apply(&mut held);
+    assert_eq!(held.filesystem_root(), Some("/repo/web"));
+    let mut free = options(json!({ "root": "/repo" }));
+    picks.apply(&mut free);
+    assert_eq!(free.filesystem_root(), Some("/other"));
+}

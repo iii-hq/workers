@@ -47,8 +47,9 @@ export interface QueuedEditsOptions {
    * `reason` says whether it is the person's edit or the untouched original.
    */
   send: (payload: QueuedEditPayload, reason: KeptReason, id: string) => void
-  /** False while the chat cannot send (no model, setup missing, switching). */
-  canSend: () => boolean
+  /** False while the chat cannot send (no model, setup missing, switching), or
+   *  this message must not go out by itself now. */
+  canSend: (id: string) => boolean
   /** Put a payload into the chat's composer draft so nothing is lost. */
   keepAsDraft: (
     conversationId: string,
@@ -189,7 +190,7 @@ export function useQueuedEdits({
       // A Stop since then: the person asked for nothing more to go out on
       // its own, so it waits in the composer instead.
       const stoppedSince = stops !== stopsRef.current
-      if (!stoppedSince && canSend()) send(payload, reason, id)
+      if (!stoppedSince && canSend(id)) send(payload, reason, id)
       else keepAsDraft(conversationId, payload, reason)
     },
     [canSend, send, keepAsDraft, conversationId],

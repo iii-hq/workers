@@ -474,6 +474,18 @@ impl TurnOptions {
         }
     }
 
+    /// Work in the folder of `prior`, with what is granted there, whatever this one names.
+    pub fn take_folder_of(&mut self, prior: &TurnOptions) {
+        let theirs = (prior.metadata.as_ref()).and_then(|m| m.get(FS_SCOPE_KEY).cloned());
+        let metadata = self
+            .metadata
+            .get_or_insert_with(|| Value::Object(Default::default()));
+        if let Some(metadata) = metadata.as_object_mut() {
+            metadata.remove(FS_SCOPE_KEY);
+            metadata.extend(theirs.map(|scope| (FS_SCOPE_KEY.to_string(), scope)));
+        }
+    }
+
     /// Write one key of `metadata.fs_scope`, making both objects where there
     /// are none.
     fn write_fs_scope(&mut self, key: &str, value: &str) {

@@ -147,7 +147,7 @@ export function sentNowNotice(sent: SentNow | null): string | null {
     case 'unconfirmed':
       return "the agent didn't say whether it got that message, so it stays paused in the queue. Look at what the agent does before you send it again"
     case 'gone':
-      return 'that message already reached the agent'
+      return "that message doesn't wait any more: the agent has it, or it was taken out of the queue"
     default:
       return 'could not tell whether that message was sent. While it still waits, it stays in the queue'
   }

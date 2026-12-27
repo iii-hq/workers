@@ -447,8 +447,8 @@ running turn instead of joining it. It gets a turn of its own then, one message
 after the other (`queued[].after_turn: true`), with the model, effort and
 functions it was sent with, in the folder of the chat and held to it as before.
 It is held over a restart, as with `hold_on_restart`. What joins the running turn meanwhile passes it.
-While the question its turn ended on is open it waits on, since it would answer
-that. In an idle session the option changes nothing, and it is ignored where
+While a question is open that it would answer it waits on: the one its turn ended
+on, or any other of the chat's `harness::ask` cards, also one that has expired. In an idle session the option changes nothing, and it is ignored where
 `hold_on_restart` is. `harness::send_queued { session_id, entry_id }` (internal,
 for a client's "Send now") sends exactly one queued message at once, paused or
 not, and leaves the others as they are. It answers `{ sent }`: `joined` (the
@@ -471,7 +471,8 @@ next one an agent or an observer starts. `harness::resume_queued { session_id }`
 (internal, for a client's Resume button) releases the held messages and answers
 `{ resumed }`: a running turn reads them like any queued message, an idle
 session starts a turn with them. So does the person's next typed message, except
-for what is held for a `limit`: that goes on once an answer gets through. iii's
+for what is held for a `limit`, which goes on once an answer gets through, and what is
+`unconfirmed`, which only the person sends again. iii's
 loop reads the held ones first and the new one last, in one turn; another
 harness takes one message per turn, so there the new one starts at once when no
 turn runs, and the held ones follow. The answer to an open card releases

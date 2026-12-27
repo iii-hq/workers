@@ -467,6 +467,8 @@ pub(crate) fn release<'a>(
                 };
                 let next = QueuedMessage {
                     held: false,
+                    // The person sends it again: from here on it is any other message.
+                    held_for: row.held_for.filter(|by| *by != HeldFor::Unconfirmed),
                     after_turn: row.after_turn && !matches!(by, Release::One(_)),
                     written_at,
                     ..row.clone()
@@ -568,7 +570,7 @@ pub(crate) async fn drop_delivered(deps: &Deps, session_id: &str) -> Result<(), 
 /// Take out the unconfirmed messages that stand in the transcript: another harness's
 /// worker had taken them, and only the row was left. Not those held for another reason,
 /// which can stand there without the agent having got them.
-async fn drop_taken(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+pub(crate) async fn drop_taken(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
     let session = deps.session().await;
     for row in list_queued(&deps.iii, session_id, timeout).await? {

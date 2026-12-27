@@ -87,6 +87,14 @@ impl Picks {
         options.provider_options = picks.provider_options;
         options.functions = picks.functions;
         options.metadata = picks.metadata;
+        // Sent before the chat was held to another folder: that one stays.
+        if let Some(hold) = prior.hold()
+            && options
+                .filesystem_root()
+                .is_some_and(|root| !hold.may_move_to(root))
+        {
+            options.take_folder_of(&prior);
+        }
         crate::functions::send::keep_place(options, &prior);
     }
 }
@@ -230,11 +238,23 @@ pub(crate) fn go_on_later(deps: &Deps, session_id: &str, foreign: bool) {
         if let Err(error) = gone_on {
             tracing::warn!(%session_id, %error, "could not go on with the queue");
             // Nothing else starts it: the person sees it paused, and has Resume.
-            if let Err(error) = hold_next(&deps, &session_id).await {
+            let held = match foreign {
+                true => crate::functions::ext_turn::hold_waiting(&deps, &session_id).await,
+                false => hold_idle(&deps, &session_id).await,
+            };
+            if let Err(error) = held {
                 tracing::warn!(%session_id, %error, "messages wait that nothing starts");
             }
         }
     });
+}
+
+/// [`hold_next`], unless a turn of iii's own loop runs: that one goes on with the queue.
+async fn hold_idle(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    match crate::held_queue::runs(deps, session_id).await? {
+        true => Ok(()),
+        false => hold_next(deps, session_id).await,
+    }
 }
 
 /// After a question of `session_id` settled: goes on with a message that waited for that.

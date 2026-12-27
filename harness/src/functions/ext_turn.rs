@@ -2258,7 +2258,7 @@ fn go_on_behind_report(deps: &Deps, session_id: &str, turn_id: &str) {
 
 /// Nothing starts what waits in the session's queue: hold it, so that the person sees it
 /// and has Resume. The turn before it is told as the last one.
-async fn hold_waiting(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+pub(crate) async fn hold_waiting(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
     let last = get_record(deps, session_id).await?;
     // A turn that runs, or keeps its message for a retry, goes on with them at its end.
     let is_idle = |last: &ExtTurnRecord| last.status != TurnStatus::Running && !holds_queue(last);

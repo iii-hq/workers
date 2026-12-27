@@ -917,4 +917,18 @@ describe('a message that waits for the end of the turn', () => {
     expect(words('user')).toEqual([])
     expect(sendNow()).toHaveLength(1)
   })
+
+  it('is edited in its place while a question keeps it waiting', async () => {
+    const row = plums({ afterTurn: true, plain: true })
+    queue = [row]
+    await show('idle')
+    await click(strip()?.querySelector<HTMLElement>('li [aria-label="Edit"]'))
+    await write('And the pears')
+    await enter()
+    expect(editQueued).toHaveBeenCalledWith('s-1', row.id, 'And the pears')
+    // Sent as a new message it would answer the question.
+    expect(removeQueued).not.toHaveBeenCalled()
+    expect(queueMessage).not.toHaveBeenCalled()
+    expect(words('user')).toEqual([])
+  })
 })

@@ -365,6 +365,8 @@ pub(crate) async fn stop_one_at(
                 _ => {}
             }
         }
+        // No turn runs, but a message can wait for a question to settle: not after a Stop.
+        crate::held_queue::hold_session(deps, &req.session_id, asked_at).await?;
         return Ok(StopOutcome::default());
     }
     // Pin the turn we observed so the write under the lock can't land on a newer
