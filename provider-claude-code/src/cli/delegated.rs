@@ -64,6 +64,11 @@ pub const COMMAND_PREFIXES: [char; 4] = ['!', '/', '&', '#'];
 /// gone ([`seen`]), or holds a control character (an Escape ends the
 /// paste early; what follows is typed as keys). Newlines and tabs are text.
 pub fn typed_refusal(text: &str) -> Option<String> {
+    refusal_of(text, "A sub-agent's message")
+}
+
+/// [`typed_refusal`], of `what` it calls the message.
+pub(crate) fn refusal_of(text: &str, what: &str) -> Option<String> {
     if let Some(prefix) = seen(text)
         .trim_start()
         .chars()
@@ -71,14 +76,14 @@ pub fn typed_refusal(text: &str) -> Option<String> {
         .filter(|c| COMMAND_PREFIXES.contains(c))
     {
         return Some(format!(
-            "A sub-agent's message cannot start with {prefix:?}: Claude Code reads it as a command, not as a message."
+            "{what} cannot start with {prefix:?}: Claude Code reads it as a command, not as a message."
         ));
     }
     text.chars()
         .find(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
         .map(|c| {
             format!(
-                "A sub-agent's message cannot hold the control character U+{:04X}: the terminal reads it as a key.",
+                "{what} cannot hold the control character U+{:04X}: the terminal reads it as a key.",
                 c as u32
             )
         })
@@ -134,6 +139,28 @@ pub fn is_delegated_turn(payload: &Value) -> bool {
 /// `--permission-mode default` in place of `bypassPermissions`. `settings_mode` is the `defaultMode` of the
 /// settings files Claude Code reads for it, which the arguments override.
 pub fn args(claude_args: &[String], settings_mode: Option<&str>) -> Vec<String> {
+    let (mut out, mode) = without_mode(claude_args);
+    match (mode.as_deref(), settings_mode) {
+        (Some(BYPASS), _) | (None, Some(BYPASS)) => {
+            out.extend([MODE_FLAG.to_string(), "default".to_string()]);
+        }
+        (Some(mode), _) => out.extend([MODE_FLAG.to_string(), mode.to_string()]),
+        (None, _) => {}
+    }
+    out
+}
+
+/// `harness.claude_args` for a conversation with limits (`limited.rs`): as
+/// [`args`], in the mode `default` whatever they, or a settings file, say.
+pub fn limited_args(claude_args: &[String]) -> Vec<String> {
+    let (mut out, _) = without_mode(claude_args);
+    out.extend([MODE_FLAG.to_string(), "default".to_string()]);
+    out
+}
+
+/// `claude_args` without the flags that skip permission questions or choose
+/// other settings, and the permission mode they name.
+fn without_mode(claude_args: &[String]) -> (Vec<String>, Option<String>) {
     let mut out = Vec::new();
     let mut mode = None;
     let mut it = claude_args.iter();
@@ -162,14 +189,7 @@ pub fn args(claude_args: &[String], settings_mode: Option<&str>) -> Vec<String> 
         }
         out.push(arg.clone());
     }
-    match (mode.as_deref(), settings_mode) {
-        (Some(BYPASS), _) | (None, Some(BYPASS)) => {
-            out.extend([MODE_FLAG.to_string(), "default".to_string()]);
-        }
-        (Some(mode), _) => out.extend([MODE_FLAG.to_string(), mode.to_string()]),
-        (None, _) => {}
-    }
-    out
+    (out, mode)
 }
 
 /// The `defaultMode` Claude Code takes from its settings files for a
@@ -236,7 +256,7 @@ impl Worker {
     /// Code starts with, on `target` in `cwd`; with `skip` (the turn asks
     /// for it, `skip.rs`), `--dangerously-skip-permissions` after them,
     /// unless `claude_args` hold it already. A delegated conversation never
-    /// gets it (D5).
+    /// gets it (D5), nor does one with limits.
     pub fn permission_flags(
         &self,
         id: &str,
@@ -249,7 +269,14 @@ impl Worker {
             "--settings".to_string(),
             settings.to_string_lossy().into_owned(),
         ];
-        if self.with(id, |s| s.delegated) != Some(true) {
+        let (delegated, limited) = self
+            .with(id, |s| (s.delegated, s.limited))
+            .unwrap_or_default();
+        if limited {
+            let args = limited_args(&self.config.claude_args);
+            return settings.into_iter().chain(args).collect();
+        }
+        if !delegated {
             let mut flags: Vec<String> = settings
                 .into_iter()
                 .chain(self.config.claude_args.iter().cloned())
