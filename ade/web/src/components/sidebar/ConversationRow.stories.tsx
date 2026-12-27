@@ -129,7 +129,7 @@ export const CardNarrow: Story = {
 export const UnderProject: Story = {
   render: () => (
     <div className="conversation-project-rows">
-      <List width={280} view={{ ...CARD, variant: 'folder-multiline' }} />
+      <List width={280} view={{ ...CARD, underProject: true }} />
     </div>
   ),
 }

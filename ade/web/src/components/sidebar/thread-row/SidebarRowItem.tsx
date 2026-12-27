@@ -21,6 +21,7 @@ import { cn } from '@/lib/utils'
 import { currentProvider, SidebarProviderStack } from './SidebarProviderStack'
 import {
   namesHarness,
+  namesModel,
   type SidebarRowContent,
   sidebarRowItemFlexClassName,
 } from './sidebarRowLines'
@@ -145,6 +146,17 @@ function SidebarRowItem({
       )
     }
     case 'agents':
+      if (namesModel(token))
+        return (
+          // The row's description says it, once.
+          <span
+            aria-hidden
+            data-model-name=""
+            className={cn('truncate font-normal', TEXT_CLASS_NAME, flex)}
+          >
+            {row.modelLabel}
+          </span>
+        )
       return namesHarness(token) ? (
         // The row's description says it, once.
         <span
@@ -182,7 +194,7 @@ export function SidebarRowItems({
   ...item
 }: SidebarRowItemsProps) {
   return tokens
-    .filter((token) => content.has(token.id))
+    .filter((token) => content.has(token.id) || namesModel(token))
     .map((token) => (
       <Fragment key={token.key}>
         <SidebarRowItem token={token} {...item} />
