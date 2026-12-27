@@ -3040,7 +3040,9 @@ in it yet.
 
 `news` is the `revision` that last brought something new: the notice was made,
 something else needs the person, a turn ended, one more conversation is done, or
-what seemed settled is back. It stays when `asks` changes, when a conversation
+what seemed settled is back. What only the person can do is new in other words, and
+after it was gone: an agent that says it again once the person wrote is heard again.
+It stays when `asks` changes, when a conversation
 leaves a bundle, when the next device is asked, and on `take-back`. So a console
 that closed a notice, or rang for it, at revision `r` has done so for as long as
 `news` is not above `r`.

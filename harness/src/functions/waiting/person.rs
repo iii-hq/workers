@@ -463,6 +463,8 @@ pub fn start(deps: &Deps) {
             tokio::time::sleep(RESTORE_AGAIN).await;
         }
         deps.needs_you.marks_are_read();
+        // One that went meanwhile is settled only now.
+        crate::notices::waits_changed(&deps);
         look_at_all(&deps);
     });
 }

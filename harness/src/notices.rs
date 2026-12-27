@@ -8,8 +8,8 @@
 //!   disk ([`SCOPE`]), which is written before anything it says is done. So a
 //!   restart neither rings again nor forgets.
 //!
-//! A notice says that something waits, and whether for an approval or for input,
-//! never what: no title, no function's name and no word of a conversation is in
+//! A notice says that something waits, and whether for an approval, for input or
+//! for something only the person can do, never what: no title, no function's name and no word of a conversation is in
 //! one, in the state, or in a log.
 
 mod decide;
@@ -139,7 +139,7 @@ async fn take_in(deps: &Deps, heard: Heard) {
 }
 
 /// What waits in `chat`, its sub-agents and its side chats by the Needs-you
-/// index; while approval-gate is away, with the calls it held before.
+/// index; with what it held before of what the index can't name now.
 fn waiting(deps: &Deps, state: &State, chat: &str, now: i64) -> Items {
     let mut items: Items = deps
         .needs_you
@@ -155,14 +155,26 @@ fn waiting(deps: &Deps, state: &State, chat: &str, now: i64) -> Items {
             (item.id, waiting)
         })
         .collect();
-    if !deps.notices.approvals_are_known(now) {
-        for (id, held) in state.waits_in(chat).into_iter().flatten() {
-            if crate::needs_you::is_approval_id(id) && !items.contains_key(id) {
-                items.insert(id.clone(), held.clone());
-            }
+    let approvals = deps.notices.approvals_are_known(now);
+    let actions = deps.needs_you.are_marks_read();
+    keep_unread(&mut items, state.waits_in(chat), approvals, actions);
+    items
+}
+
+/// Calls while approval-gate is away, and what only the person can do until the
+/// marks are read after a start: that one is missing says nothing, so it still
+/// waits.
+fn keep_unread(items: &mut Items, held: Option<&Items>, approvals: bool, actions: bool) {
+    for (id, held) in held.into_iter().flatten() {
+        let is_known = match held.kind {
+            _ if crate::needs_you::is_approval_id(id) => approvals,
+            crate::needs_you::ItemKind::Action => actions,
+            _ => true,
+        };
+        if !is_known && !items.contains_key(id) {
+            items.insert(id.clone(), held.clone());
         }
     }
-    items
 }
 
 /// [`waiting`] in every conversation the index or `state` knows of.

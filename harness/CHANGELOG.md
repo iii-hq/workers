@@ -79,7 +79,7 @@
   `harness::notices::on-changed {op, notice, ring?, show_on?}` says what to show,
   what to take back, and which one device makes the sound. A notice holds ids and
   a kind (`needs-you`, `done`, `failed`, `limit`), and in `asks` whether an
-  approval or input is waited for, never a title or a word of the conversation.
+  approval, input or something only the person can do is waited for, never a title or a word of the conversation.
   Its `news` is the revision that last brought something new.
   Turns that are done together are one notice, a quiet run of a schedule makes
   none, and a restart neither rings again nor forgets.

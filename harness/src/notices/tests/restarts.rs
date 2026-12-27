@@ -96,6 +96,38 @@ fn an_answer_that_was_not_taken_is_news() {
     assert_eq!(w.rings().len(), 2);
 }
 
+/// "Wake the Mac", told yesterday. After a start the marks are read a moment
+/// later than the notices begin: it still waits, and nobody hears of it again.
+#[test]
+fn what_only_the_person_can_do_outlives_a_restart() {
+    let kind = ItemKind::Action;
+    let raised_at = T0;
+    let mark = Items::from([("m".to_owned(), Waiting { kind, raised_at })]);
+    let waits = |items: &Items| Event::Waits {
+        chat: "a".into(),
+        items: items.clone(),
+    };
+    let mut w = world();
+    w.awake = vec!["mac"];
+    w.present("mac", 0, &[]).hear(waits(&mark)).at(25 * HOUR);
+    let told = w.state.notices();
+    let index = |w: &World, marks_read| {
+        let mut items = Items::new();
+        super::super::keep_unread(&mut items, w.state.waits_in("a"), true, marks_read);
+        items
+    };
+    let unread = index(&w, false);
+    assert_eq!(unread, mark);
+    w.restart_with(vec![("a".into(), unread)]);
+    w.present("mac", 0, &[]).hear(waits(&mark)).at(26 * HOUR);
+    assert_eq!((w.rings().len(), w.taken_back()), (1, 0));
+    assert_eq!(w.state.notices(), told);
+    // Read, and it isn't there: it was settled meanwhile.
+    let gone = index(&w, true);
+    w.hear(waits(&gone)).at(27 * HOUR);
+    assert_eq!(w.taken_back(), 1);
+}
+
 /// The state on disk is lost: the revision rises all the same, and what waits
 /// shows without a sound.
 #[test]
