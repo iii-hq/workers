@@ -4,7 +4,6 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::kinds::Kinds;
 use crate::model::{Item, View};
@@ -82,14 +81,14 @@ fn asked(item: &Item, kinds: &Kinds) -> Option<String> {
         let params = kinds.get(&item.kind).map(|shape| &shape.params)?;
         let param = params.iter().find(|param| param["key"] == key)?;
         let value = line(set, MAX_VALUE);
-        let named = !value.is_empty() && param["default"] != Value::from(set);
+        let named = !value.is_empty() && param["default"] != set;
         named.then(|| format!("{before}{value}{after}"))
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::*;
     use crate::kinds::Shape;

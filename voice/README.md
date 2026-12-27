@@ -1124,7 +1124,7 @@ to its agents, whatever the rules say.
 **Whoever asks for a download says its size**, so that the question the person
 gets about the call holds the model and what it weighs. The person's own screens
 have it on the button and ask nothing more: Voice knows them by the name of
-their connection, `browser:` for the ADE's page and `ide-` and `iii-desktop-` for
+their connection, `browser:` for the ADE's page and `ide-android-`, `ide-apple-` and `iii-desktop-` for
 the iii app. Everybody else gives `voice::models::download` the `id` and the
 `size` (`download_size` in `voice::models::list`), and `voice::choices::set` the
 `size` with `download: true`: an agent, the `iii` command, which agents use too,

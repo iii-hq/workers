@@ -497,7 +497,8 @@ side chat since this change (`conversation`).
 
 - **H60** `home::chat::talk` answers what `voice::talk::start` takes: the chat's `send`, `brief` (the text of
   `home::look` at that `device`), `about` (what the brief tells, for the question to the person), the names, and the
-  silence and voice chosen. Only the person's apps may ask (H21). It refuses before anybody is asked for a yes that costs money: `HOME_TALK_MISSING`,
+  silence and voice chosen. Only the person's apps may ask (H21), and voice starts such a call for the same names; a
+  connection without a name, as an older app's, is a screen for voice, and for Home nobody it knows. It refuses before anybody is asked for a yes that costs money: `HOME_TALK_MISSING`,
   `HOME_TALK_OLD` (read off the request schemas that the engine has: `voice::talk::start` without `conversation`,
   `harness::side-chat::said` without `own` or not there at all; the data names the worker to update), and
   `HOME_HARNESS_UNAVAILABLE` with the `problem` in its data. It starts nothing.
