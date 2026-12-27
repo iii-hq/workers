@@ -184,6 +184,19 @@ pub async fn handle(deps: &Deps, req: ForkRequest) -> Result<ForkResponse, Harne
     let title = named.unwrap_or_else(|| title_of_copy(&original.title));
     let base = base.as_ref();
     let harness = base.map_or(III, Base::harness);
+    if !deps
+        .engine()
+        .await
+        .takes("session::fork", "new_session_id")
+        .await?
+    {
+        // Nothing would hold back what is sent into the copy as it shows up.
+        return Err(refused(
+            "cannot_fork",
+            "This session-manager is too old to fork a chat. Update it.",
+            from,
+        ));
+    }
     let (copy, _, _unready) =
         side_chat::copy_session(deps, from, harness, &end, &title, draft.as_deref()).await?;
     let made = async {

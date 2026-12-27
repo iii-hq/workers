@@ -31,7 +31,7 @@ pub(super) struct Data {
     codex: Value,
     /// What `acp-codex::harness::fork` answers.
     codex_fork: Value,
-    /// A session-manager whose `session::fork` takes no draft.
+    /// A session-manager whose `session::fork` takes no draft and no id.
     old_store: bool,
     /// Told the copy's id while `session::fork` makes it; with it, the store
     /// takes the id it is given.
@@ -111,6 +111,14 @@ impl Data {
             }
             "state::claim-namespace" => json!({ "claimed": true }),
             "engine::functions::list" => json!({ "functions": [] }),
+            "engine::functions::info" if p["function_id"] == "session::fork" => {
+                let mut takes = json!({ "session_id": {}, "entry_id": {}, "title": {} });
+                if !self.old_store {
+                    takes["draft"] = json!({});
+                    takes["new_session_id"] = json!({});
+                }
+                json!({ "function_id": "session::fork", "request_schema": { "properties": takes } })
+            }
             "engine::workers::register" => json!({ "success": true }),
             "session::get" => self
                 .sessions
@@ -188,7 +196,7 @@ impl Data {
                 meta["session_id"] = json!(new_id);
                 meta["title"] = p.get("title").cloned().unwrap_or(meta["title"].clone());
                 meta["forked_from"] = json!(sid);
-                if let Some(draft) = p.get("draft").filter(|_| !self.old_store) {
+                if let Some(draft) = p.get("draft") {
                     meta["draft"] = draft.clone();
                 }
                 meta["status"] = json!("idle");

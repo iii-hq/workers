@@ -914,7 +914,8 @@ pub(crate) async fn copy_session(
         .as_str()
         .ok_or_else(|| HarnessError::Dependency("session::fork returned no session_id".into()))?;
     if made != id {
-        // A session-manager that names its copies itself.
+        // A session-manager that names its copies itself. `harness::fork` refuses
+        // one; side chats were made with it before.
         unready = Unready::hold(deps, made).await;
         let reserved = delete_session_tree::reserve(deps, made).await;
         if let Err(error) = reserved.and(delete_session_tree::release(deps, &id).await) {
@@ -928,15 +929,6 @@ pub(crate) async fn copy_session(
         return Err(HarnessError::rejected(
             "cannot_fork",
             "The chat moved to another agent in this moment. Try again.",
-            json!({ "session_id": from }),
-        ));
-    }
-    if draft.is_some_and(|draft| forked["meta"]["draft"] != draft) {
-        // Written afterwards they could replace what somebody types there.
-        discard_untagged(deps, &deps.session().await, made).await;
-        return Err(HarnessError::rejected(
-            "cannot_fork",
-            "This session-manager can't take words along yet. Update it, or fork without them.",
             json!({ "session_id": from }),
         ));
     }

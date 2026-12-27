@@ -10,6 +10,8 @@ use iii_sdk::IIIClient;
 use iii_sdk::protocol::{CallRequest, CallRequestWithMetadata};
 use serde_json::{Value, json};
 
+use crate::error::HarnessError;
+
 /// The message a dispatch interrupted by an engine restart resolves with —
 /// it becomes the synthesized error `function_result` that closes the call
 /// in the transcript (iii-hq/workers#507).
@@ -308,6 +310,24 @@ impl EngineClient {
             return None;
         }
         descriptor_of(&resp)
+    }
+
+    /// Whether `function_id`, wherever a call to it goes, names `field` among its
+    /// inputs. Read afresh, and for an internal function too, whose inputs the
+    /// snapshot leaves out.
+    pub async fn takes(&self, function_id: &str, field: &str) -> Result<bool, HarnessError> {
+        let info = self
+            .iii
+            .call(CallRequest {
+                function_id: "engine::functions::info".into(),
+                payload: json!({ "function_id": function_id }),
+                action: None,
+                timeout_ms: Some(self.timeout_ms),
+            })
+            .await
+            .map_err(|e| HarnessError::Dependency(format!("engine::functions::info: {e}")))?;
+        let inputs = descriptor_of(&info).and_then(|function| function.parameters);
+        Ok(inputs.is_some_and(|inputs| inputs["properties"].get(field).is_some()))
     }
 
     /// Read several descriptors of `namespace` in ONE `engine::functions::info`

@@ -300,17 +300,28 @@ async fn the_copy_is_created_with_its_words() {
     assert!(fake.calls_to("session::set-draft").is_empty());
 }
 
-// Prevents: a copy without the words that were meant for it.
+// Prevents: a copy without the words that were meant for it, or one that takes a
+// message before it is ready, as nobody knew its id.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_store_that_takes_no_words_makes_no_copy_with_them() {
+async fn an_older_session_manager_makes_no_copy() {
     let fake = Fake::with_conversation().await;
     fake.data.lock().unwrap().old_store = true;
-    let request = json!({ "session_id": MAIN, "draft": "With Postgres" });
-    let error = fake.fork(request).await.unwrap_err();
-    assert_eq!(error.rejected_code().as_deref(), Some("cannot_fork"));
-    assert_eq!(fake.sessions(), 1, "the copy is gone again");
-    fake.fork(json!({ "session_id": MAIN })).await.unwrap();
+    for draft in [Value::Null, json!("With Postgres")] {
+        let request = json!({ "session_id": MAIN, "draft": draft });
+        let error = fake.fork(request).await.unwrap_err();
+        assert_eq!(code(&error).as_deref(), Some("cannot_fork"));
+    }
+    assert!(fake.calls_to("session::fork").is_empty());
+    // Side chats go on as they did.
+    fake.open().await;
     assert_eq!(fake.sessions(), 2);
+
+    // An engine that doesn't answer is no session-manager that is too old.
+    let fake = Fake::with_conversation().await;
+    fake.data.lock().unwrap().broken = vec!["engine::functions::info".into()];
+    let error = fake.fork(json!({ "session_id": MAIN })).await.unwrap_err();
+    assert_eq!(code(&error), None, "{error}");
+    assert!(fake.calls_to("session::fork").is_empty());
 }
 
 // Prevents: a message sent into the copy before it is ready, whose turn the
