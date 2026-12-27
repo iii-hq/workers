@@ -37,6 +37,7 @@ export function UseView({
   const [error, setError] = useState<string | null>(null)
   // As it was when this opened: afterwards the version before is another one.
   const [now] = useState(agent.now?.version ?? null)
+  const [changed] = useState(agent.changed)
   const { name } = version
 
   const take = async () => {
@@ -100,7 +101,9 @@ export function UseView({
           <Waiting>{`Asking ${name} for its models…`}</Waiting>
         ) : (
           <p className="text-pretty text-sm text-ink">
-            {now ? W.nextWaits(version.version, now) : W.firstWaits(name)}
+            {now
+              ? W.nextWaits(version.version, now, changed)
+              : W.firstWaits(name)}
           </p>
         )}
         <p className="mt-2 text-sm text-ink-faint [overflow-wrap:anywhere]">

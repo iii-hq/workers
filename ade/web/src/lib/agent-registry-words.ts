@@ -118,10 +118,10 @@ export function installLabel(version: string, now: string | null): string {
   if (now === version) return `Install ${version} again`
   return `${now ? 'Update to' : 'Install'} ${version}`
 }
-export function waits(next: string, now: string): string {
-  return next === now
-    ? `${next} was installed again and waits for you.`
-    : `${next} is installed and waits for you. Chats use ${now}.`
+/** `changed`: the files of the version chats have don't start any more. */
+export function waits(next: string, now: string, changed: boolean): string {
+  if (next === now) return `${next} was installed again and waits for you.`
+  return `${next} is installed and waits for you. ${changed ? `${now} doesn’t start: its files were changed.` : `Chats use ${now}.`}`
 }
 export function goBack(before: string, now: string | undefined): string {
   return before === now
@@ -142,11 +142,11 @@ export function keptOld(version: string, failed: string): string {
 export function firstWaits(name: string): string {
   return `${name} was installed and started once. No chat uses it before you say so.`
 }
-export function nextWaits(next: string, now: string): string {
+export function nextWaits(next: string, now: string, changed: boolean): string {
   if (next === now) {
     return `${next} was installed again and started once. Open chats take the new files with their next message.`
   }
-  return `${next} was installed and started once. Open chats take it with their next message. You can go back to ${now} at any time.`
+  return `${next} was installed and started once. Open chats take it with their next message.${changed ? '' : ` You can go back to ${now} at any time.`}`
 }
 export function takeLabel(next: string, now: string | null): string {
   if (next === now) return 'Use the new files'

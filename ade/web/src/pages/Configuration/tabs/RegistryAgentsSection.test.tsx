@@ -603,6 +603,19 @@ describe('an installed agent', () => {
     expect(called('show')).toHaveLength(1)
   })
 
+  it('promises nothing about files that were changed', async () => {
+    const next = { ...version('1.3.0'), fingerprint: 'page-1' }
+    engine.answers.installed = {
+      agents: [agent({ now: version('1.2.0'), new: next, changed: true })],
+      installs: [],
+    }
+    await render()
+    expect(text()).toContain('1.2.0 doesn’t start: its files were changed.')
+    await click('Switch to 1.3.0: ONE')
+    expect(text()).toContain('Open chats take it with their next message.')
+    expect(text()).not.toContain('go back to')
+  })
+
   it('offers no second way beside an update or a version that waits', async () => {
     const now = version('1.2.0')
     for (const more of [{ listed: '1.3.0' }, { new: version('1.3.0') }]) {

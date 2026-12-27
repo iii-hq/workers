@@ -74,18 +74,32 @@ export function AddStep({
   const found = search.words !== ''
   const fits = (name: string) =>
     words.every((word) => name.toLowerCase().includes(word))
-  const here = waiting.filter(({ harness }) => fits(harness.name))
   const { installs } = store
   const nowOf = (id: string) =>
     store.agents.find((agent) => agent.id === id)?.now?.version ?? null
   const moving = Object.values(installs).filter(
     (install) => install.step !== 'done' && fits(install.name),
   )
-  const ready = store.agents.flatMap(({ id, now, next }) =>
-    next && !moving.some((install) => install.id === id) && fits(next.name)
-      ? [{ id, now, next }]
-      : [],
+  const still = store.agents.filter(
+    ({ id }) => !moving.some((install) => install.id === id),
   )
+  const ready = still.flatMap(({ id, now, next, changed }) =>
+    next && fits(next.name) ? [{ id, now, next, changed }] : [],
+  )
+  const broken = still.flatMap(({ id, now, next, changed, listed, npm }) =>
+    changed && now && !next && fits(now.name) ? [{ id, now, listed, npm }] : [],
+  )
+  // Each agent once: these three say what to do about it.
+  const here = waiting.filter(
+    ({ harness }) =>
+      fits(harness.name) &&
+      !store.agents.some(
+        ({ id, agent }) =>
+          harness.id === `acp-${agent}` &&
+          [...moving, ...ready, ...broken].some((shown) => shown.id === id),
+      ),
+  )
+  const waits = here.length + moving.length + ready.length + broken.length > 0
   const stateOf = (agent: RegistryAgent) => {
     const install = installs[agent.id]
     if (install && isRunning(install)) return W.INSTALLING
@@ -121,7 +135,7 @@ export function AddStep({
   )
   const nothing =
     searching &&
-    here.length + moving.length + ready.length === 0 &&
+    !waits &&
     (!agents || (!pending && !error && found && rows.length === 0)) &&
     providers === 0
   return (
@@ -160,7 +174,7 @@ export function AddStep({
           agents && pending && list && 'opacity-60',
         )}
       >
-        {here.length + moving.length + ready.length > 0 ? (
+        {waits ? (
           <Group title={W.WAITING}>
             <ul className="divide-y divide-border">
               {moving.map((install) => (
@@ -182,13 +196,15 @@ export function AddStep({
                   }
                 />
               ))}
-              {ready.map(({ id, now, next }) => (
+              {ready.map(({ id, now, next, changed }) => (
                 <OwnRow
                   key={id}
                   id={id}
                   name={next.name}
                   text={
-                    now ? W.waits(next.version, now.version) : W.WAITS_FOR_YES
+                    now
+                      ? W.waits(next.version, now.version, changed)
+                      : W.WAITS_FOR_YES
                   }
                   action={W.takeLabel(next.version, now?.version ?? null)}
                   disabled={busy}
@@ -199,6 +215,26 @@ export function AddStep({
                       npm: false,
                       now: now?.version ?? null,
                       view: 'use',
+                    })
+                  }
+                />
+              ))}
+              {broken.map(({ id, now, listed, npm }) => (
+                <OwnRow
+                  key={id}
+                  id={id}
+                  name={now.name}
+                  text={W.CHANGED}
+                  action={listed ? 'Update' : W.INSTALL_AGAIN}
+                  disabled={busy}
+                  onClick={() =>
+                    onOpen({
+                      id,
+                      name: now.name,
+                      npm,
+                      now: now.version,
+                      again: !listed,
+                      view: 'page',
                     })
                   }
                 />

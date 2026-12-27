@@ -239,10 +239,10 @@ function AgentRow({
   const broken = agent.changed && !moves && !next
   const again = () => onOpen({ ...opened, view: 'page', again: true })
   const text = moves
-    ? W.stands(install, opened.now)
+    ? `${W.stands(install, opened.now)}${agent.changed && install.step === 'failed' ? ` ${W.CHANGED}` : ''}`
     : next
       ? now
-        ? W.waits(next.version, now.version)
+        ? W.waits(next.version, now.version, agent.changed)
         : W.WAITS_FOR_YES
       : broken
         ? W.CHANGED

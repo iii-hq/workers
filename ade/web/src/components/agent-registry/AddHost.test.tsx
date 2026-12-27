@@ -263,6 +263,39 @@ it('lets a person say yes to one that waits for it', async () => {
   ).toHaveLength(1)
 })
 
+it('has a changed agent once, with the way out', async () => {
+  const goose = { state: 'soon', detail: 'Install it again to go on.' } as const
+  setHarnessCatalogForTests({
+    default: 'iii',
+    harnesses: [
+      BUILT_IN_HARNESS,
+      harness({ id: 'acp-reg-gemini', name: 'GEMINI', ...goose }),
+    ],
+  })
+  engine.installed = own({ now: version('1.0.0'), changed: true })
+  await render()
+  const body = () => document.body.textContent ?? ''
+  expect(body()).toContain('Its files were changed, so it doesn’t start.')
+  expect(body()).not.toContain('Install it again to go on.')
+  expect(
+    [...document.querySelectorAll('button')].filter(
+      (b) => b.getAttribute('aria-label') === 'Install again: GEMINI',
+    ),
+  ).toHaveLength(1)
+
+  // Installed again, and not in use yet: that is all there is to say of it.
+  engine.installed = own({
+    now: version('1.0.0'),
+    new: version('1.0.0'),
+    changed: true,
+  })
+  await render(false)
+  await render()
+  expect(body()).toContain('1.0.0 was installed again and waits for you.')
+  expect(body()).not.toContain('Install it again to go on.')
+  expect(body()).not.toContain('Its files were changed')
+})
+
 it.each([
   ['stopped', { ...INSTALL, step: 'failed', stopped: true }, NONE],
   ['taken', { ...INSTALL, step: 'done' }, own({ now: version('1.0.0') })],
