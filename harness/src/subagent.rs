@@ -265,16 +265,18 @@ fn child_functions(
     }
     let mut dispatch_only = Vec::new();
     if let Some(p) = functions.as_mut() {
-        // An EMPTY allow is deliberate dispatch-disabled — granting a
+        // An EMPTY reach is deliberate dispatch-disabled — granting a
         // browse-only catalog to a child that can call nothing helps nobody.
-        if !p.allow.is_empty() {
+        let reach = p.reach();
+        if !reach.is_empty() {
             for id in policy::CHILD_DISCOVERY_ALLOW
                 .iter()
                 .chain(policy::CHILD_SKILLS_ALLOW.iter())
             {
-                // Skip when already covered, and skip a dead entry when a
-                // deny glob claims it — deny wins at dispatch either way.
-                if !policy::glob_covered(id, &p.allow) && !policy::glob_covered(id, &p.deny) {
+                // Skip when already covered (one the parent asks for is
+                // asked for here too), and skip a dead entry when a deny
+                // glob claims it — deny wins at dispatch either way.
+                if !policy::glob_covered(id, &reach) && !policy::glob_covered(id, &p.deny) {
                     p.allow.push(id.to_string());
                     dispatch_only.push(id.to_string());
                 }
@@ -382,13 +384,15 @@ fn child_contract_ids(
     task: &str,
     profile_preloaded: Option<&BTreeMap<String, Option<String>>>,
 ) -> Vec<String> {
-    let Some(p) = policy.filter(|p| p.expose == ExposeMode::AgentCall && !p.allow.is_empty())
-    else {
+    let Some(p) = policy.filter(|p| p.expose == ExposeMode::AgentCall) else {
         return Vec::new();
     };
+    let reach = p.reach();
+    if reach.is_empty() {
+        return Vec::new();
+    }
     let compiled = policy::CompiledPolicy::from(Some(p));
-    let work: Vec<&String> = p
-        .allow
+    let work: Vec<&String> = reach
         .iter()
         .filter(|id| !dispatch_only.contains(id))
         .collect();
@@ -398,7 +402,7 @@ fn child_contract_ids(
     let mut ids: Vec<String> = Vec::new();
     for id in from_allow.chain(task_function_ids(task)) {
         let skip = ids.contains(&id)
-            || !compiled.allows(&id)
+            || !compiled.offers(&id)
             || policy::CHILD_DISCOVERY_ALLOW.contains(&id.as_str())
             || policy::CHILD_SKILLS_ALLOW.contains(&id.as_str())
             || profile_preloaded.is_some_and(|preloaded| preloaded.contains_key(&id));
@@ -476,7 +480,7 @@ pub(crate) async fn seed_contracts_within(
                 .filter(|d| d.function_id == *id)
                 .map(|d| d.namespace.as_str())
                 .collect();
-            policy.allows(id)
+            policy.offers(id)
                 && (crate::functions::observe::control_contract(id).is_some()
                     || holders == [implicit.as_str()])
         })
@@ -2276,6 +2280,7 @@ mod tests {
             allow: vec!["*".into()],
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         }
     }
 
@@ -2285,6 +2290,7 @@ mod tests {
                 allow: vec!["state::get".into()],
                 deny: vec![],
                 expose: Default::default(),
+                ..Default::default()
             }),
             ..WorkerConfig::default()
         }
@@ -2350,6 +2356,7 @@ mod tests {
             allow: vec!["state::*".into()],
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         });
         let capped = child_functions(&cfg, Some(&parent), None, true).policy;
         assert!(!policy::CompiledPolicy::from(capped.as_ref()).allows("harness::spawn"));
@@ -2379,6 +2386,7 @@ mod tests {
             allow: vec!["state::set".into()],
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         };
         let child = child_functions(&cfg, Some(&parent), Some(&narrow), false).policy;
         let compiled = policy::CompiledPolicy::from(child.as_ref());
@@ -2400,6 +2408,7 @@ mod tests {
             allow: vec!["database::executeBatch".into()],
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         };
         let child = child_functions(&cfg, Some(&parent), Some(&narrow), false).policy;
         let compiled = policy::CompiledPolicy::from(child.as_ref());
@@ -2427,6 +2436,7 @@ mod tests {
             allow: vec!["state::set".into(), "state::get".into()],
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         };
         let child = child_functions(&cfg, Some(&parent), Some(&narrow), false);
 
@@ -2441,6 +2451,7 @@ mod tests {
             allow,
             deny: vec![],
             expose,
+            ..Default::default()
         };
         let many: Vec<String> = (0..=MAX_SEEDED_CONTRACTS)
             .map(|i| format!("w::f{i}"))
@@ -2494,6 +2505,7 @@ mod tests {
             allow: [allow.clone(), vec!["x::*".into()]].concat(),
             deny: vec![],
             expose: ExposeMode::AgentCall,
+            ..Default::default()
         };
         // The glob disqualifies the allow-list; task ids fill up to the cap.
         let task = allow.join(" ");
@@ -2525,6 +2537,7 @@ mod tests {
             allow: vec!["engine::*".into(), "state::set".into()],
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         };
         let child = child_functions(&cfg, Some(&parent), Some(&covered), false)
             .policy
@@ -2537,6 +2550,7 @@ mod tests {
             allow: vec!["engine::*".into(), "directory::*".into()],
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         };
         let child = child_functions(&cfg, Some(&parent), Some(&fully_covered), false)
             .policy
@@ -2548,6 +2562,7 @@ mod tests {
             allow: vec!["database::executeBatch".into()],
             deny: vec!["engine::functions::*".into(), "directory::*".into()],
             expose: Default::default(),
+            ..Default::default()
         };
         let child = child_functions(&cfg, Some(&parent), Some(&denied), false)
             .policy
@@ -2562,12 +2577,53 @@ mod tests {
             allow: vec![],
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         };
         let child = child_functions(&cfg, None, Some(&disabled), false)
             .policy
             .unwrap();
         assert!(child.allow.is_empty());
         assert!(!policy::CompiledPolicy::from(Some(&child)).allows("engine::functions::list"));
+    }
+
+    /// A sub-agent of a conversation with limits runs nothing its parent
+    /// would be asked about, whatever the spawn requests.
+    #[test]
+    fn a_child_asks_about_what_its_parent_asks_about() {
+        use policy::Verdict;
+        let cfg = WorkerConfig::default();
+        let mut parent = parent_record(None);
+        let limits = serde_json::json!({ "allow": ["home::*"], "ask": ["*"],
+            "ask_each": ["shell::exec"], "deny": ["approval::*"] });
+        parent.options.functions = serde_json::from_value(limits).unwrap();
+        for requested in [
+            serde_json::Value::Null,
+            serde_json::json!({ "allow": ["*"] }),
+            serde_json::json!({ "allow": ["*"], "ask": [] }),
+            serde_json::json!({ "allow": ["home::look", "shell::*", "approval::*",
+                "slack::chat::post", "engine::functions::info"] }),
+        ] {
+            let request: Option<FunctionPolicy> =
+                serde_json::from_value(requested.clone()).unwrap();
+            let child = child_functions(&cfg, Some(&parent), request.as_ref(), true);
+            // Asked of the parent, so no grant of the child's own either.
+            assert!(child.dispatch_only.is_empty() || !requested["allow"][0].eq("*"));
+            let child = child.policy.unwrap();
+            assert!(child.asks(), "{requested}: {child:?}");
+            let compiled = policy::CompiledPolicy::from(Some(&child));
+            let verdict = |id: &str| compiled.verdict("default", id);
+            assert_eq!(verdict("home::look"), Verdict::Run, "{requested}");
+            let each = Verdict::Ask { each: true };
+            assert_eq!(verdict("shell::exec"), each, "{requested}");
+            for id in ["slack::chat::post", "engine::functions::info"] {
+                assert_eq!(
+                    verdict(id),
+                    Verdict::Ask { each: false },
+                    "{requested} {id}"
+                );
+            }
+            assert_eq!(verdict("approval::set-mode"), Verdict::Refuse);
+        }
     }
 
     #[test]
@@ -2580,6 +2636,7 @@ mod tests {
             allow: vec!["db::x".into()],
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         };
         let child = child_functions(&cfg, Some(&parent), Some(&narrow), false);
         assert_eq!(
@@ -2596,6 +2653,7 @@ mod tests {
             allow: vec!["db::x".into(), "directory::*".into()],
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         };
         let child = child_functions(&cfg, Some(&parent), Some(&covered), false);
         assert_eq!(
@@ -2615,6 +2673,7 @@ mod tests {
             allow: allow.iter().map(|s| s.to_string()).collect(),
             deny: vec!["shell::*".into()],
             expose: Default::default(),
+            ..Default::default()
         };
         let spawn = |parent: Option<&TurnRecord>,
                      requested: Option<&FunctionPolicy>,
@@ -2627,6 +2686,7 @@ mod tests {
             allow: vec!["state::get".into(), "state::set".into()],
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         };
 
         let child = spawn(None, Some(&narrow), &ceiling(&["state::get"]));
