@@ -15,6 +15,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
+import { BUILT_IN_HARNESS } from '@/lib/harnesses'
 import type { SidebarRowToken } from '@/lib/sidebar-row-layout'
 import { textDirection } from '@/lib/text-direction'
 import { cn } from '@/lib/utils'
@@ -154,7 +155,9 @@ function SidebarRowItem({
             data-model-name=""
             className={cn('truncate font-normal', TEXT_CLASS_NAME, flex)}
           >
-            {row.modelLabel}
+            {row.modelLabel ??
+              currentProvider(thread, row.providerEntryByInstanceId)?.name ??
+              BUILT_IN_HARNESS.name}
           </span>
         )
       return namesHarness(token) ? (
@@ -180,7 +183,7 @@ function SidebarRowItem({
           className={cn(
             flex,
             // An empty spacer still adds a gap, which would cut a truncated title short.
-            row.variant === 'card' && '-ml-1.5',
+            '-ml-1.5',
           )}
         />
       )
