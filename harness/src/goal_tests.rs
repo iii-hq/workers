@@ -1095,7 +1095,7 @@ async fn when_nobody_can_check_it_pauses() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_check_reads_only_the_end_of_the_reply() {
+async fn a_check_gets_only_the_end_of_the_reply() {
     let stack = chat().await;
     stack.data.lock().unwrap().metadata = json!({ "project_id": "prj_1" });
     types(&stack, "/goal All tests pass").await.unwrap();
@@ -1105,7 +1105,8 @@ async fn a_check_reads_only_the_end_of_the_reply() {
     turn_ended(&stack.deps, &first, true).await;
     let check = &stack.calls("writing::check")[0];
     let text = check["text"].as_str().unwrap();
-    assert_eq!(text.chars().count(), 8_000);
+    // More than it reads, or the text would look whole to the model.
+    assert_eq!(text.chars().count(), 9_000);
     assert!(text.ends_with("END"));
     assert_eq!(check["scope"], json!(["project:prj_1"]));
 }
