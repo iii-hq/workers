@@ -1225,7 +1225,9 @@ a session's filesystem scope the way the workers that read files directly are,
 so anything that can reach `browser::navigate` can open any file this process
 can read. One exception: no tab opens the worker's own folder (`data_dir`), and
 none attaches to the worker's own browser. A file that a tab of the same profile
-downloaded opens. No tab opens the control page of the worker's own browser.
+downloaded opens. A file of that folder that a page's window downloads is deleted
+at once, and can lie among the downloads for a moment. No tab opens the control
+page of the worker's own browser.
 Narrow the list on a shared machine. Rendering a PDF does not need it: `document::ocr` hands the PDF's bytes to `browser::render-pdf-page` (see
 [Rendering a PDF from bytes](#rendering-a-pdf-from-bytes)), so `file` can come
 off the list without losing OCR of scanned PDFs.
