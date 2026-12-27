@@ -161,6 +161,7 @@ beforeEach(() => {
 afterEach(async () => {
   vi.restoreAllMocks()
   await act(async () => root.unmount())
+  vi.useRealTimers()
   document.body.innerHTML = ''
 })
 
@@ -231,14 +232,16 @@ describe('a watch in the Observers section', () => {
   })
 
   it('reads once more after a read that failed, and not while it is out of sight', async () => {
-    const later: (() => void)[] = []
-    const wait = globalThis.setTimeout
-    const LATER = 20_000
-    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
-      run: () => void,
-      ms?: number,
-    ) => (ms === LATER ? later.push(run) : wait(run, ms))) as typeof setTimeout)
-    const cleared = vi.spyOn(globalThis, 'clearTimeout')
+    // It goes on by itself, so that what waits for a moment still gets it.
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout'],
+      shouldAdvanceTime: true,
+    })
+    const pass = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms)
+      })
+    const reads = () => callsOf('parcels::parcel::watch-status').length
     const show = (n: number, active = true) =>
       render({
         observers: [],
@@ -249,17 +252,20 @@ describe('a watch in the Observers section', () => {
     fails['parcels::parcel::watch-status'] = { code: 'timeout', message: '' }
     await show(2)
     expect(watchRows()[0].textContent).toContain('cannot be read now')
-    expect(later).toHaveLength(1)
+    const failed = reads()
     delete fails['parcels::parcel::watch-status']
-    later[0]()
-    await settle()
+    await pass(60_000)
+    expect(reads()).toBe(failed + 1)
     expect(watchRows()[0].textContent).toBe('Watching P-77out for delivery')
 
     fails['parcels::parcel::watch-status'] = { code: 'timeout', message: '' }
     await show(3)
-    expect(later).toHaveLength(2)
+    const seen = reads()
     await show(3, false)
-    expect(cleared).toHaveBeenCalledWith(2)
+    await pass(60_000)
+    expect(reads()).toBe(seen)
+    await show(3)
+    expect(reads()).toBe(seen + 1)
   })
 
   it('keeps its row while the worker does not answer, and drops a watch the worker does not know', async () => {
