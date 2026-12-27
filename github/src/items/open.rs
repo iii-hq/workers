@@ -25,7 +25,7 @@ use crate::configuration::ConfigCell;
 const LOOKS_UP: Duration = Duration::from_secs(60);
 
 /// Items that are looked at at all, of all observers together.
-const MOST_OPEN: usize = 200;
+pub(super) const MOST_OPEN: usize = 200;
 /// Items of one host that are read at once: GitHub refuses more than some.
 pub(super) const AT_ONCE: usize = 4;
 
@@ -41,11 +41,9 @@ pub(super) async fn look(cfg: &Config, id: &str, open: usize) -> Duration {
     given::left(id, open).unwrap_or(given::AGAIN)
 }
 
-/// The ids that somebody observes, each once.
-fn observed(iii: &IIIClient) -> BTreeSet<String> {
-    let observers = iii.observers(ON_CHANGE_FN);
-    let args = observers.iter().filter_map(|obs| obs.args().ok());
-    let ids = args.flat_map(|args: OnChangeArgs| args.ids.unwrap_or_default());
+/// The ids that these observers name, each once.
+pub(super) fn observed(args: impl Iterator<Item = OnChangeArgs>) -> BTreeSet<String> {
+    let ids = args.flat_map(|args| args.ids.unwrap_or_default());
     let ids: BTreeSet<String> = ids.map(|id| id.to_ascii_lowercase()).collect();
     if ids.len() > MOST_OPEN {
         tracing::warn!(
@@ -125,7 +123,8 @@ async fn run(cell: ConfigCell, id: String, open: Arc<AtomicUsize>, door: Arc<Sem
 pub(super) async fn keep(iii: Arc<IIIClient>, cell: ConfigCell, moved: Arc<Notify>) {
     let mut clocks = Clocks::new(cell);
     loop {
-        clocks.follow(observed(&iii));
+        let observers = iii.observers(ON_CHANGE_FN);
+        clocks.follow(observed(observers.iter().filter_map(|obs| obs.args().ok())));
         tokio::select! {
             () = moved.notified() => {}
             // An observer whose connection broke went without a word.

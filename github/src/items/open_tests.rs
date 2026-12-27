@@ -8,9 +8,9 @@ use tokio::sync::broadcast::Receiver;
 
 use super::again_tests::{FAR, far_is};
 use super::can_tests::{item, opened};
-use super::format::Category;
+use super::format::{Category, Problem, ProblemCode};
 use super::given::{self, MOST, News};
-use super::open::{AT_ONCE, Clocks, look};
+use super::open::{AT_ONCE, Clocks, MOST_OPEN, look, observed};
 use super::read::read;
 use super::read_tests::PULL;
 use super::tests::{later, reset, spent};
@@ -495,10 +495,10 @@ async fn that_nobody_knows_yet_is_no_change() {
     assert_eq!(told(&mut news), [[PULL]]);
 }
 
-/// Many that are open are looked at less often. That an outage is over, or that
-/// somebody signed in again, takes no longer for it.
+/// Many that are open are looked at less often. That somebody signed in again
+/// is seen as soon as ever: that asks GitHub nothing.
 #[tokio::test]
-async fn many_that_are_open_wait_no_longer_for_an_answer() {
+async fn many_that_are_open_wait_no_longer_for_a_sign_in() {
     let day = Day::new().await;
     opened(&day, PULL).await;
     let nobody = crate::config::Config {
@@ -508,11 +508,31 @@ async fn many_that_are_open_wait_no_longer_for_an_answer() {
     };
     later(DUE * 10).await;
     let wait = look(&nobody, PULL, MOST * 5).await;
-    assert!(wait < DUE, "signed out: {wait:?}");
+    assert!(wait < DUE, "{wait:?}");
+}
+
+/// The same when an outage is over.
+#[tokio::test]
+async fn many_that_are_open_wait_no_longer_for_an_answer() {
+    let day = Day::new().await;
+    opened(&day, PULL).await;
     later(DUE * 10).await;
     day.change(|state| state["fails"] = json!("error connecting to api.github.com"));
     let wait = look(&day.cfg, PULL, MOST * 5).await;
-    assert!(wait < DUE, "offline: {wait:?}");
+    assert!(wait < DUE, "{wait:?}");
+}
+
+/// However many observers there are: not all that they name is looked at.
+#[test]
+fn no_more_than_two_hundred_are_looked_at() {
+    let id = |number: u64| format!("issue:github.com/Acme/Docs#{number}");
+    let observer =
+        |from: u64| asked(json!({ "ids": (from..from + 50).map(id).collect::<Vec<_>>() }));
+    let few = observed([1, 1, 26].into_iter().map(observer));
+    assert_eq!(few.len(), 75, "each once");
+    assert!(few.contains("issue:github.com/acme/docs#75"));
+    let many = observed((0..5).map(|n| observer(n * 50 + 1)));
+    assert_eq!(many.len(), MOST_OPEN);
 }
 
 /// Everybody hears of a write at once and reads again. What they get is not told
@@ -582,6 +602,28 @@ async fn an_item_that_is_open_is_never_dropped() {
         given::refused(&id, &silent, true);
     }
     assert!(given::left(PULL, 1).is_some());
+}
+
+/// A problem names the item as whoever asked wrote it, and its words say until
+/// when: only another kind of problem is news.
+#[tokio::test]
+async fn a_problem_in_other_words_is_no_change() {
+    let day = Day::new().await;
+    let mut answer = opened(&day, PULL).await;
+    let mut news = given::news();
+    let mut says = |code: ProblemCode, words: &str, place: &str| {
+        answer.problems = vec![Problem {
+            place: Some(place.into()),
+            ..Problem::plain(code, words.into())
+        }];
+        given::gave(PULL, &answer, crate::reads::kept::Order::next(), true);
+        told(&mut news).len()
+    };
+    let limited = ProblemCode::RateLimited;
+    assert_eq!(says(limited, "Until 17:00.", "acme/shop#482"), 1);
+    assert_eq!(says(limited, "Until 17:00.", "Acme/Shop#482"), 0);
+    assert_eq!(says(limited, "Until 18:00.", "Acme/Shop#482"), 0);
+    assert_eq!(says(ProblemCode::Saml, "Until 18:00.", "Acme/Shop#482"), 1);
 }
 
 /// What moves by itself is no change: the times of reading, and the address of

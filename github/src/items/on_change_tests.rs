@@ -1,6 +1,7 @@
 //! What an observer of `github::items::on-change` hears, and what its looks
 //! cost beside a list. `tests/items_on_change.rs` has it on an engine.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -778,6 +779,61 @@ async fn a_later_page_hears_of_its_rows() {
     assert!(look(&mut looks, &day, &shop).await.is_empty(), "told once");
 }
 
+/// Lists show more rows beyond the look than one question takes. Those that
+/// waited longest are asked for first, so none is left out.
+#[tokio::test]
+async fn the_rows_that_waited_longest_come_first() {
+    let day = Day::new().await;
+    listed(&day, json!({ "kind": "issue" })).await.unwrap();
+    crowd(&day, "shop", 220);
+    let shop = [shop("pull_request")];
+    let (mut request, mut all) = (whole_shop(), BTreeSet::new());
+    loop {
+        let page = listed(&day, request.clone()).await.unwrap();
+        all.extend(page.items.into_iter().map(|item| item.id));
+        let Some(next) = page.next else { break };
+        request["cursor"] = json!(next);
+    }
+    let mut looks = Looks::default();
+    look(&mut looks, &day, &shop).await;
+    day.change(|state| {
+        for item in state["items"].as_array_mut().unwrap() {
+            if item["repo"] == "shop" && item["kind"] == "pr" {
+                item["queue"] = json!(1);
+            }
+        }
+    });
+    let mut told = BTreeSet::new();
+    for _ in 0..2 {
+        later(PACE).await;
+        told.extend(look(&mut looks, &day, &shop).await);
+    }
+    assert!(all.len() > 200);
+    assert_eq!(all.difference(&told).count(), 0, "of {}", all.len());
+}
+
+/// Another page was told of a row beyond the look, while this one had read its
+/// list and was about to observe.
+#[tokio::test]
+async fn whoever_comes_late_hears_of_a_row_beyond_the_look() {
+    let day = Day::new().await;
+    listed(&day, json!({ "kind": "issue" })).await.unwrap();
+    crowd(&day, "docs", 150);
+    let docs = json!([{ "host": "github.com", "scope": "acme/docs" }]);
+    let both = [shop("pull_request"), args(docs, json!(["pull_request"]))];
+    let mut looks = Looks::default();
+    look(&mut looks, &day, &both).await;
+    later(PACE - Duration::from_secs(10)).await;
+    listed(&day, whole_shop()).await.unwrap();
+    day.change(|state| item(state, 470)["queue"] = json!(1));
+    later(Duration::from_secs(10)).await;
+    assert_eq!(look(&mut looks, &day, &both).await, [OLD]);
+    let (told, mut events) = unbounded_channel();
+    let cfg = Arc::new(day.cfg.clone());
+    looks.round(&cfg, &both, &told, true).await;
+    assert_eq!(events.try_recv().unwrap().items, [OLD]);
+}
+
 /// Somebody merges into the base, and GitHub works out for each that is open
 /// whether it can go in.
 #[tokio::test]
@@ -793,12 +849,24 @@ async fn that_nobody_knows_yet_is_no_change_of_a_list() {
         later(PACE).await;
         assert!(look(&mut looks, &day, &shop).await.is_empty(), "{more}");
     }
-    // This time it brought a conflict.
-    unsettled(99);
-    later(PACE).await;
-    assert!(look(&mut looks, &day, &shop).await.is_empty());
-    unsettled(0);
-    day.change(|state| item(state, 482)["conflicts"] = json!(true));
+}
+
+/// It is compared with the last word that was known, however long nobody knew.
+#[tokio::test]
+async fn a_conflict_is_told_after_nobody_knew() {
+    let day = Day::new().await;
+    let shop = [shop("pull_request")];
+    let mut looks = Looks::default();
+    look(&mut looks, &day, &shop).await;
+    day.change(|state| state["unsettled"] = json!(99));
+    for _ in 0..2 {
+        later(PACE).await;
+        look(&mut looks, &day, &shop).await;
+    }
+    day.change(|state| {
+        state["unsettled"] = json!(0);
+        item(state, 482)["conflicts"] = json!(true);
+    });
     later(PACE).await;
     assert_eq!(look(&mut looks, &day, &shop).await, [PULL]);
 }

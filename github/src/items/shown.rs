@@ -280,7 +280,7 @@ pub(super) fn missed(source: &str, kind: Kind, now: &Look, arrived: bool, back: 
             again.extend(list.places.iter().cloned());
             if list.rows.is_none() {
                 list.owed = false;
-                list.rang += u32::from(!back);
+                list.rang += 1;
                 list.from = Instant::now() + LEAST;
             }
         }
