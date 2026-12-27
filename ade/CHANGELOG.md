@@ -20,6 +20,9 @@
 
 ### Added
 
+- **A notice while the machine runs out.** An icon in the header says when the engine's machine is
+  short of memory, disk or processor, how much is left and what uses the most. It is gone when that
+  is over, can be hidden, and stops nothing. It needs a `system` worker with `system::trouble`.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
