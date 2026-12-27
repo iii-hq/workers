@@ -602,12 +602,15 @@ async fn a_message_to_a_changed_agent_is_seen_in_the_settings_too() {
     let now = described().await;
     assert_ne!(now["state"], "ready", "{now}");
     assert!(now.to_string().contains("Install it again"), "{now}");
+    let changed = || async { worker.registry_installed().await.unwrap().agents[0].changed };
+    assert!(changed().await);
 
     // Installed again, it is ready again.
     install(&worker).await;
     at(&worker, Step::Done).await;
     see(&worker).await;
     assert_eq!(described().await["state"], "ready");
+    assert!(!changed().await);
 }
 
 /// An open chat takes the new version, or the one gone back to, with its next

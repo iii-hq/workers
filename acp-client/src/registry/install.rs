@@ -128,6 +128,9 @@ pub struct InstalledAgent {
     pub listed: Option<String>,
     /// That one, or else the installed one, comes from npm.
     pub npm: bool,
+    /// The files of the version that starts aren't the ones that were
+    /// installed any more, so it doesn't: it has to be installed again.
+    pub changed: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -479,11 +482,13 @@ impl Manager {
 
     pub async fn registry_installed(&self) -> Result<InstalledAgents, String> {
         let all = self.installed.all(self.host().as_ref()).await?;
-        let agents = all.into_iter().map(|(id, versions)| {
+        let mut agents = Vec::new();
+        for (id, versions) in all {
             let of = |version: &Option<Version>| version.as_ref().map(InstalledVersion::of);
             let newest = versions.new.as_ref().or(versions.now.as_ref());
             let listed = self.shelf.version(&id);
-            InstalledAgent {
+            agents.push(InstalledAgent {
+                changed: self.damaged(&id, &versions).await.is_some(),
                 agent: key(&id),
                 now: of(&versions.now),
                 before: of(&versions.before),
@@ -492,9 +497,8 @@ impl Manager {
                 npm: (self.shelf.npm(&id))
                     .unwrap_or_else(|| newest.is_some_and(|v| v.program.npm.is_some())),
                 id,
-            }
-        });
-        let agents = agents.collect();
+            });
+        }
         let runs = lock(&self.installs.runs);
         let installs = runs.values().map(|run| run.now());
         let told = |p: &Progress| p.step != Step::Done && !p.stopped;
@@ -508,7 +512,11 @@ impl Manager {
         persons(&req.session_id)?;
         let meant =
             |v: &Option<Version>| v.as_ref().is_some_and(|v| v.fingerprint == req.fingerprint);
-        let damaged = self.damaged(&req.id).await?;
+        let all = self.installed.all(self.host().as_ref()).await?;
+        let damaged = match all.get(&req.id) {
+            Some(versions) => self.damaged(&req.id, versions).await,
+            None => None,
+        };
         self.change_installed(&req.id, |versions| {
             if meant(&versions.new) {
                 versions.take_over(damaged.as_deref());
@@ -522,13 +530,10 @@ impl Manager {
 
     /// The folder of the version that starts, when its files aren't the ones
     /// that were installed any more.
-    async fn damaged(&self, id: &str) -> Result<Option<String>, String> {
-        let all = self.installed.all(self.host().as_ref()).await?;
-        let Some(now) = all.get(id).and_then(|versions| versions.now.as_ref()) else {
-            return Ok(None);
-        };
+    async fn damaged(&self, id: &str, versions: &Versions) -> Option<String> {
+        let now = versions.now.as_ref()?;
         let holds = Checked::of(&now.entry(id, &self.agents())).await;
-        Ok(holds.is_err().then(|| now.folder.clone()))
+        holds.is_err().then(|| now.folder.clone())
     }
 
     /// Back to this version, the one before, which was started once already.
