@@ -48,7 +48,13 @@ pub(super) async fn end(stack: &Stack, session_id: &str, turn_id: &str, how: Val
     let mut body = json!({ "session_id": session_id, "turn_id": turn_id, "kind": "completed" });
     let how = how.as_object().unwrap().clone();
     body.as_object_mut().unwrap().extend(how);
-    assert!(report(&stack.deps, report_req(body)).await.unwrap().ok);
+    let running = stack.record(session_id).await;
+    let answer = report(&stack.deps, report_req(body)).await.unwrap();
+    let (last, status) = (running.turn_id, running.status);
+    assert!(
+        answer.ok,
+        "the end of {turn_id}: {answer:?}; the chat's last turn was {last}, {status:?}"
+    );
 }
 
 pub(super) fn at_limit(resets_at_ms: i64) -> Value {
