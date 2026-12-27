@@ -28,8 +28,8 @@ const github = vi.hoisted(() => ({
   itemFails: false,
   steps: [] as unknown[],
   refuse: null as string | null,
-  /** `gh` is cut off when it changes something. */
-  cutOff: false,
+  /** `gh` is cut off when it changes something, or the call to it is. */
+  cutOff: false as boolean | 'call',
   /** Nothing can be read. */
   down: false,
   /** What a merge makes of it. */
@@ -78,6 +78,7 @@ vi.mock('@/lib/iii-client', () => ({
       }
       if (args[1] === 'merge' && !github.refuse)
         github.pr = { ...github.pr, ...github.after }
+      if (github.cutOff === 'call') throw new Error('Invocation timeout')
       return {
         value: {
           exit_code: github.cutOff ? null : github.refuse ? 1 : 0,
@@ -752,8 +753,11 @@ describe('"Merge when ready" beside the button', () => {
     expect(question()?.textContent).toContain('Base branch was modified')
   })
 
-  it('does not offer the merge again when nobody knows how it ended', async () => {
-    github.cutOff = true
+  it.each([
+    ['gh is cut off', true],
+    ['its call is', 'call'],
+  ])('does not offer the merge again when %s', async (_, cutOff) => {
+    github.cutOff = cutOff as typeof github.cutOff
     // Read again, it still looks open.
     github.after = {}
     await render()
