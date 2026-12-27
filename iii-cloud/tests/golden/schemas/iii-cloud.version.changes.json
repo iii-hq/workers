@@ -16,6 +16,14 @@
       "to": {
         "description": "The deployment to compare to.",
         "type": "string"
+      },
+      "unasked": {
+        "default": null,
+        "description": "Nobody asked for this, a page of the person's reads it by itself: an env file that is a pipe (1Password's, which may ask the person first) is not opened for it, and `unhidden` names it. From anybody else it changes nothing.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       }
     },
     "required": [

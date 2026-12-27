@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.6.13
+
+Update if you run the SQL that `database::formatSql` returns.
+
+### Fixed
+
+- `database::formatSql` could return a statement that is not the one it got.
+  With a comment directly behind an operator (`price = 2 *-- double`), code of
+  the next line went into the comment. Comments that start with `-- fmt:` were
+  dropped. `0xFF`, `1E5`, `a$b`, `a=@b` and `@@version` were cut in two, and
+  `group_concat(a)` became `group_concat (a)`, which MySQL does not run. Now
+  only white space and the case of keywords change. If the formatter can not
+  keep all the rest, the answer is the input.
+- A name that is also a keyword (`view`, `end`, `offset`) keeps its case for
+  MySQL and SQLite.
+
+### Changed
+
+- `database::formatSql` returns large texts unchanged.
+
 ## 0.6.11
 
 Update if an agent or a client that you do not fully trust can call
