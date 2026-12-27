@@ -1,9 +1,13 @@
 /*
  * The real Settings › Chat › Skills and servers over an in-memory engine
- * (./mock-iii.js). No socket, no live engine.
+ * (./mock-iii.js), or with `?project=edit|new` the real project dialog. No
+ * socket, no live engine.
  */
+import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { ProjectDialog } from '@/components/projects/ProjectDialog'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { useChatProjects } from '@/hooks/use-chat-projects'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import {
   SettingsList,
@@ -13,9 +17,24 @@ import {
 import { ToolSwitchesRow } from '@/pages/Configuration/tabs/ToolSwitchesRow'
 import '@/index.css'
 
-document.documentElement.dataset.theme =
-  new URLSearchParams(location.search).get('theme') ?? 'dark'
+const parameters = new URLSearchParams(location.search)
+document.documentElement.dataset.theme = parameters.get('theme') ?? 'dark'
 setChatCapabilitiesForTests({ projects: true, chatSettings: true })
+
+function Project({ mode }) {
+  const { loaded, projects } = useChatProjects()
+  const [open, setOpen] = useState(true)
+  return (
+    <ProjectDialog
+      open={open && loaded}
+      onOpenChange={setOpen}
+      project={mode === 'edit' ? projects[0] : null}
+      projects={projects}
+      conversations={[]}
+      initialFolders={['/home/demo/fresh']}
+    />
+  )
+}
 
 createRoot(document.getElementById('root')).render(
   <TooltipProvider delay={0}>
@@ -27,6 +46,9 @@ createRoot(document.getElementById('root')).render(
           </SettingsList>
         </SettingsSection>
       </SettingsPageBody>
+      {parameters.has('project') ? (
+        <Project mode={parameters.get('project')} />
+      ) : null}
     </main>
   </TooltipProvider>,
 )

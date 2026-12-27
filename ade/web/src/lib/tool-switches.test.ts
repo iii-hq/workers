@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import type { SkillEntry } from '@/lib/backend/directory-prompts'
 import {
+  draftPatches,
   filterToolRows,
   parseToolSwitches,
   placesLine,
+  projectToolsText,
   skillName,
+  stillOnText,
   switchOf,
+  type ToolDraft,
   toolRows,
   toolsRowText,
 } from './tool-switches'
@@ -160,6 +164,48 @@ describe('toolRows', () => {
     expect(names('')).toHaveLength(2)
     expect(names('DIFF base')).toEqual(['review'])
     expect(names('rele')).toEqual(['release'])
+  })
+})
+
+describe("a project's draft", () => {
+  const stored = parseToolSwitches({
+    skills: { Review: false },
+    servers: { linear: true },
+  })
+  const draft: ToolDraft = {
+    'skills:review': { kind: 'skills', name: 'review', choice: 'off' },
+    'skills:release': { kind: 'skills', name: 'release', choice: 'on' },
+    'servers:linear': { kind: 'servers', name: 'linear', choice: 'only' },
+    'servers:files': { kind: 'servers', name: 'files', choice: 'inherit' },
+  }
+
+  it('sends what differs from the stored, and "only" to the settings', () => {
+    expect(draftPatches(draft, stored, NONE)).toEqual({
+      project: { skills: { release: true } },
+      general: { servers: { linear: false } },
+    })
+    // Off in general by now: nothing is left of it.
+    const general = parseToolSwitches({ servers: { Linear: false } })
+    expect(draftPatches(draft, stored, general).general).toBeUndefined()
+    expect(draftPatches({}, stored, NONE)).toEqual({})
+  })
+
+  it('counts what will differ', () => {
+    expect(projectToolsText(NONE, {})).toBe('Same as everywhere.')
+    expect(projectToolsText(stored, draft)).toBe(
+      '2 skills and 1 MCP server differ here.',
+    )
+  })
+
+  it('names what is still on everywhere', () => {
+    expect(
+      stillOnText(
+        { skills: { a: false }, servers: { b: false } },
+        'The disk is full.',
+      ),
+    ).toBe(
+      'The project is saved. Still on everywhere: “a” and “b”. The disk is full.',
+    )
   })
 })
 

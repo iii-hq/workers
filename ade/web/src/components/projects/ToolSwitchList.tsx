@@ -2,16 +2,22 @@ import { type ReactNode, useId, useMemo, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Badge } from '@/components/ui/Badge'
 import { SearchField } from '@/components/ui/SearchField'
-import { type ToolListState, useToolCatalog } from '@/hooks/use-tool-catalog'
+import {
+  type ToolList,
+  type ToolListState,
+  useToolCatalog,
+} from '@/hooks/use-tool-catalog'
 import {
   filterToolRows,
   placesLine,
+  switchedFirst,
   type ToolKind,
   type ToolRow,
   type ToolSwitches,
   toolRows,
   WHO_OBEYS,
 } from '@/lib/tool-switches'
+import { cn } from '@/lib/utils'
 
 const HEADINGS: Record<ToolKind, string> = {
   skills: 'Skills',
@@ -42,26 +48,38 @@ export function ToolSwitchList({
   switched,
   control,
   controlLabel,
+  hint,
   error,
+  inForm = false,
 }: {
   kinds: readonly ToolKind[]
   /** The switches this table edits: their names show even when not installed. */
   switched: ToolSwitches
   control: (row: ToolRow) => ReactNode
   /** What the control says, above the column. */
-  controlLabel: string
+  controlLabel?: string
+  /** What the row's choice will do. */
+  hint?: (row: ToolRow) => string | undefined
   error?: (row: ToolRow) => string | undefined
+  /**
+   * One field of several in a dialog's form: the table scrolls in its own
+   * frame, and the names with a switch come first.
+   */
+  inForm?: boolean
 }) {
   const ids = useId()
   const catalog = useToolCatalog(true)
   const [query, setQuery] = useState('')
-  const rows = useMemo(
-    () => ({
-      skills: toolRows('skills', catalog.skills.rows, switched),
-      servers: toolRows('servers', catalog.servers.rows, switched),
-    }),
-    [catalog.skills.rows, catalog.servers.rows, switched],
-  )
+  const rows = useMemo(() => {
+    const of = (kind: ToolKind, listed: ToolList['rows']) => {
+      const all = toolRows(kind, listed, switched)
+      return inForm ? switchedFirst(all, switched) : all
+    }
+    return {
+      skills: of('skills', catalog.skills.rows),
+      servers: of('servers', catalog.servers.rows),
+    }
+  }, [catalog.skills.rows, catalog.servers.rows, switched, inForm])
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <p className="text-xs leading-5 text-ink-faint">{WHO_OBEYS}</p>
@@ -70,8 +88,17 @@ export function ToolSwitchList({
         onChange={setQuery}
         aria-label="Search skills and servers"
         placeholder="Search skills and servers"
+        // Enter would submit the form around it.
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') e.preventDefault()
+        }}
       />
-      <div className="flex min-w-0 flex-col gap-5">
+      <div
+        className={cn(
+          'flex min-w-0 flex-col gap-5',
+          inForm && 'max-h-[min(20rem,45dvh)] overflow-y-auto',
+        )}
+      >
         {kinds.map((kind) => {
           const { state } = catalog[kind]
           const shown = filterToolRows(rows[kind], query)
@@ -96,7 +123,7 @@ export function ToolSwitchList({
                 >
                   {HEADINGS[kind]}
                 </h3>
-                {shown.length > 0 ? (
+                {controlLabel && shown.length > 0 ? (
                   <span aria-hidden className="text-xs text-ink-faint">
                     {controlLabel}
                   </span>
@@ -109,6 +136,7 @@ export function ToolSwitchList({
                       key={row.key}
                       row={row}
                       control={control(row)}
+                      hint={hint?.(row)}
                       error={error?.(row)}
                     />
                   ))}
@@ -138,10 +166,12 @@ export function ToolSwitchList({
 function ToolRowItem({
   row,
   control,
+  hint,
   error,
 }: {
   row: ToolRow
   control: ReactNode
+  hint?: string
   error?: string
 }) {
   const place = placesLine(row)
@@ -175,6 +205,10 @@ function ToolRowItem({
         {row.note ? (
           <p className="text-xs leading-5 text-ink-faint">{row.note}</p>
         ) : null}
+        {/* Always there, so a screen reader hears it when it fills. */}
+        <p role="status" className="text-xs leading-5 text-ink">
+          {hint}
+        </p>
         {error ? (
           <p role="alert" className="text-xs text-alert">
             {error}

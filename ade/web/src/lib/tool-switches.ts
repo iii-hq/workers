@@ -184,6 +184,16 @@ export function toolRows(
   return [...left, ...rows]
 }
 
+/** The rows with a switch at this level before the others. */
+export function switchedFirst(
+  rows: ToolRow[],
+  switched: ToolSwitches,
+): ToolRow[] {
+  const own = (row: ToolRow) =>
+    switchOf(switched, row.kind, row.name) !== undefined
+  return [...rows.filter(own), ...rows.filter((row) => !own(row))]
+}
+
 export function filterToolRows(rows: ToolRow[], query: string): ToolRow[] {
   const words = query.trim().toLowerCase().split(/\s+/)
   return rows.filter((row) => {
@@ -205,6 +215,56 @@ export function placesLine({ kind, places }: ToolRow): string {
   return `From ${shown.length ? `${shown.join(', ')} and ` : ''}${last}`
 }
 
+/* ── a project's choices ── */
+
+/** `only`: on in this project, and off in general. */
+export type ToolChoice = 'inherit' | 'on' | 'off' | 'only'
+
+/** What was chosen and isn't saved yet, by row key. */
+export type ToolDraft = Record<
+  string,
+  { kind: ToolKind; name: string; choice: ToolChoice }
+>
+
+export function choiceOf(
+  row: Pick<ToolRow, 'key' | 'kind' | 'name'>,
+  stored: ToolSwitches,
+  draft: ToolDraft,
+): ToolChoice {
+  const chosen = draft[row.key]
+  if (chosen) return chosen.choice
+  const on = switchOf(stored, row.kind, row.name)
+  return on === undefined ? 'inherit' : on ? 'on' : 'off'
+}
+
+/** The names a draft changes: in the project, and in general for `only`. */
+export function draftPatches(
+  draft: ToolDraft,
+  stored: ToolSwitches,
+  general: ToolSwitches,
+): { project?: ToolsPatch; general?: ToolsPatch } {
+  const patches: { project?: ToolsPatch; general?: ToolsPatch } = {}
+  const put = (
+    level: 'project' | 'general',
+    kind: ToolKind,
+    name: string,
+    on: boolean | null,
+  ) => {
+    const patch = patches[level] ?? {}
+    patches[level] = { ...patch, [kind]: { ...patch[kind], [name]: on } }
+  }
+  for (const { kind, name, choice } of Object.values(draft)) {
+    const on = choice === 'inherit' ? null : choice !== 'off'
+    if (on !== (switchOf(stored, kind, name) ?? null)) {
+      put('project', kind, name, on)
+    }
+    if (choice === 'only' && switchOf(general, kind, name) !== false) {
+      put('general', kind, name, false)
+    }
+  }
+  return patches
+}
+
 /* ── the words ── */
 
 export const TOOLS_TITLE = 'Skills and servers'
@@ -212,17 +272,73 @@ export const EVERYWHERE_LABEL = 'On in every project'
 export const WHO_OBEYS =
   "Only iii's own agent goes by this so far. Claude Code, Codex and other agents don't yet."
 
+/** "2 skills and 1 MCP server"; empty for none. */
+function countText(skills: number, servers: number): string {
+  return [
+    skills ? `${skills} ${skills === 1 ? 'skill' : 'skills'}` : '',
+    servers ? `${servers} MCP ${servers === 1 ? 'server' : 'servers'}` : '',
+  ]
+    .filter(Boolean)
+    .join(' and ')
+}
+
 /** Settings › Chat's row: how many are off. */
 export function toolsRowText(switches: ToolSwitches): string {
   const off = (kind: ToolKind) =>
     Object.values(switches[kind]).filter((on) => !on).length
-  const [skills, servers] = [off('skills'), off('servers')]
-  if (skills + servers === 0) return 'Nothing is off in every project.'
-  const parts = [
-    skills ? `${skills} ${skills === 1 ? 'skill' : 'skills'}` : '',
-    servers ? `${servers} MCP ${servers === 1 ? 'server' : 'servers'}` : '',
-  ].filter(Boolean)
-  return `Off: ${parts.join(' and ')}.`
+  const count = countText(off('skills'), off('servers'))
+  return count ? `Off: ${count}.` : 'Nothing is off in every project.'
+}
+
+/** The project's row: how many have a switch of its own, the draft's too. */
+export function projectToolsText(
+  stored: ToolSwitches,
+  draft: ToolDraft,
+): string {
+  const own = (kind: ToolKind) => {
+    const keys = new Set(
+      Object.keys(stored[kind]).map((name) => `${kind}:${toolKey(name)}`),
+    )
+    for (const [key, chosen] of Object.entries(draft)) {
+      if (chosen.kind !== kind) continue
+      if (chosen.choice === 'inherit') keys.delete(key)
+      else keys.add(key)
+    }
+    return keys.size
+  }
+  const [skills, servers] = [own('skills'), own('servers')]
+  if (skills + servers === 0) return 'Same as everywhere.'
+  const verb = skills + servers === 1 ? 'differs' : 'differ'
+  return `${countText(skills, servers)} ${verb} here.`
+}
+
+/** A choice's label; `general` is undefined while the settings aren't read. */
+export function toolChoiceLabel(
+  choice: ToolChoice,
+  general: boolean | undefined,
+): string {
+  switch (choice) {
+    case 'inherit':
+      return general === undefined
+        ? 'As everywhere'
+        : `As everywhere (${general ? 'on' : 'off'})`
+    case 'on':
+      return 'On here'
+    case 'off':
+      return 'Off here'
+    case 'only':
+      return 'Only in this project'
+  }
+}
+
+export const ONLY_HERE_HINT =
+  'Saving switches it off in every other project and in chats without one. A project that says “On here” keeps it.'
+
+/** The project was saved, the general "off" of `patch` was not. */
+export function stillOnText(patch: ToolsPatch, why: string): string {
+  const names = Object.values(patch).flatMap((kind) => Object.keys(kind))
+  const list = new Intl.ListFormat('en').format(names.map((n) => `“${n}”`))
+  return `The project is saved. Still on everywhere: ${list}. ${why}`
 }
 
 /** What a `bad_setting` about `tools` says when the harness sent only the code. */

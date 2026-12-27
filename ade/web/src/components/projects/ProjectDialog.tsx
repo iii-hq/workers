@@ -11,7 +11,7 @@ import {
 } from '@/components/ui/FormDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
-import { refreshChatProjects } from '@/hooks/use-chat-projects'
+import { refreshChatProjects, useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useSkipPermissions } from '@/hooks/use-skip-permissions'
 import {
@@ -34,16 +34,25 @@ import {
   type ProjectAccount,
   type ProjectColor,
   parseProjectAccount,
+  parseProjectError,
   projectOf,
   tildePath,
   updateProject,
 } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { errText } from '@/lib/errors'
 import {
   type ProjectSkipPermissions,
   parseProjectSkipPermissions,
   type SkipPermissionsMode,
 } from '@/lib/skip-permissions'
+import {
+  draftPatches,
+  parseToolSwitches,
+  stillOnText,
+  type ToolDraft,
+  type ToolsPatch,
+} from '@/lib/tool-switches'
 import { cn } from '@/lib/utils'
 import type { Conversation } from '@/types/chat'
 import { ProjectAccountSection } from './ProjectAccountSection'
@@ -53,6 +62,7 @@ import {
 } from './ProjectAutocompactSection'
 import { ProjectDot } from './ProjectDot'
 import { ProjectSkipPermissionsSection } from './ProjectSkipPermissionsSection'
+import { ProjectToolsSection } from './ProjectToolsSection'
 
 /**
  * A section the dialog can open on: the account (the Projects tab of Claude
@@ -100,6 +110,8 @@ export async function saveProject(input: {
    * section doesn't show (D8).
    */
   skipPermissions?: ProjectSkipPermissions
+  /** The skills and MCP servers whose switch changes; left out when none does. */
+  tools?: ToolsPatch
   /** Edit: what changed, so the update stays a patch. */
   changed?: {
     name: boolean
@@ -127,6 +139,7 @@ export async function saveProject(input: {
         ...(input.skipPermissions && input.changed?.skipPermissions !== false
           ? { skip_permissions: input.skipPermissions }
           : {}),
+        ...(input.tools ? { tools: input.tools } : {}),
       })
     : await createProject({
         name: input.name,
@@ -141,6 +154,7 @@ export async function saveProject(input: {
         ...(input.skipPermissions
           ? { skip_permissions: input.skipPermissions }
           : {}),
+        ...(input.tools ? { tools: input.tools } : {}),
       })
   void refreshChatProjects()
   return result
@@ -160,6 +174,9 @@ interface Errors {
   account?: string
   autocompact?: string
   skipPermissions?: string
+  tools?: string
+  /** The project is saved, "off everywhere else" is not. */
+  stillOn?: string
   form?: string
 }
 
@@ -172,7 +189,7 @@ interface Errors {
 export function ProjectDialog({
   open,
   onOpenChange,
-  project,
+  project: given,
   projects,
   conversations,
   initialFolders,
@@ -180,6 +197,10 @@ export function ProjectDialog({
   save = saveProject,
   initialSection,
 }: ProjectDialogProps) {
+  // Saved, but the dialog stays open for what is left: saving again changes
+  // that project instead of creating a second one.
+  const [saved, setSaved] = useState<ChatProject | null>(null)
+  const project = saved ?? given
   const editing = Boolean(project)
   // §4.3.6: the account section only on an engine with the whole feature.
   const accounts = useClaudeAccounts(getDefaultBackend().id === 'real' && open)
@@ -207,6 +228,13 @@ export function ProjectDialog({
   const skip = useSkipPermissions(realBackend && open)
   const withSkipPermissions = skip.visible
   const [skipMode, setSkipMode] = useState<SkipPermissionsMode>('inherit')
+  // Skills and MCP servers, on a harness that can switch them.
+  const { toolSwitches } = useChatProjects(realBackend && open)
+  const [toolDraft, setToolDraft] = useState<ToolDraft>({})
+  const storedTools = useMemo(
+    () => parseToolSwitches(project?.tools),
+    [project?.tools],
+  )
   const [name, setName] = useState('')
   const [color, setColor] = useState<ProjectColor>('blue')
   const [folders, setFolders] = useState<string[]>([])
@@ -219,21 +247,23 @@ export function ProjectDialog({
   // biome-ignore lint/correctness/useExhaustiveDependencies: seeded once per open
   useEffect(() => {
     if (!open) return
-    setName(project?.name ?? '')
-    setColor(project?.color ?? firstFreeColor(projects))
+    setSaved(null)
+    setToolDraft({})
+    setName(given?.name ?? '')
+    setColor(given?.color ?? firstFreeColor(projects))
     setFolders(
-      project?.folders.map(normalizeFolder) ??
+      given?.folders.map(normalizeFolder) ??
         (initialFolders ?? []).map(normalizeFolder).filter(Boolean),
     )
     setBring(true)
-    setAccount(parseProjectAccount(project?.account))
-    const autocompact = parseAutocompactSetting(project?.autocompact)
+    setAccount(parseProjectAccount(given?.account))
+    const autocompact = parseAutocompactSetting(given?.autocompact)
     const seed =
       autocompact.mode === 'tokens' ? autocompact.tokens : AUTOCOMPACT_START
     setAutocompactMode(autocompact.mode)
     setAutocompactSeed(seed)
     setAutocompactText(formatTokens(seed))
-    setSkipMode(parseProjectSkipPermissions(project?.skip_permissions).mode)
+    setSkipMode(parseProjectSkipPermissions(given?.skip_permissions).mode)
     setErrors({})
     setSaving(false)
   }, [open])
@@ -337,6 +367,7 @@ export function ProjectDialog({
         autocompact = { mode: autocompactMode }
       }
     }
+    const tools = draftPatches(toolDraft, storedTools, chatSettings.tools)
     setSaving(true)
     try {
       const trimmed = name.trim()
@@ -349,6 +380,7 @@ export function ProjectDialog({
         ...(withAccounts ? { account } : {}),
         ...(autocompact ? { autocompact } : {}),
         ...(withSkipPermissions ? { skipPermissions: { mode: skipMode } } : {}),
+        ...(tools.project ? { tools: tools.project } : {}),
         changed: project
           ? {
               name: trimmed !== project.name,
@@ -383,6 +415,18 @@ export function ProjectDialog({
           : undefined,
       })
       onSaved?.(result.project, result.moved)
+      // After the project: a name that is off everywhere and not yet on here
+      // would be off here too.
+      if (tools.general) {
+        try {
+          await chatSettings.setTools(tools.general)
+        } catch (err) {
+          const why = parseProjectError(err)?.message ?? errText(err)
+          setSaved(result.project)
+          setErrors({ stillOn: stillOnText(tools.general, why) })
+          return
+        }
+      }
       onOpenChange(false)
     } catch (err) {
       const shown = describeProjectError(err, { name, folders: added })
@@ -410,7 +454,7 @@ export function ProjectDialog({
       >
         <form
           noValidate
-          className="flex max-h-[min(44rem,calc(100dvh-2rem))] flex-col gap-5 overflow-y-auto p-5"
+          className="flex max-h-[min(44rem,calc(100dvh-2rem))] scroll-pb-20 flex-col gap-5 overflow-y-auto p-5"
           onSubmit={(e) => {
             e.preventDefault()
             void submit()
@@ -630,6 +674,29 @@ export function ProjectDialog({
                 fieldRef={autocompactFieldRef}
               />
             </div>
+          ) : null}
+
+          {toolSwitches.length > 0 ? (
+            <ProjectToolsSection
+              kinds={toolSwitches}
+              stored={storedTools}
+              draft={toolDraft}
+              onChoose={(row, choice) => {
+                setToolDraft((current) => ({
+                  ...current,
+                  [row.key]: { kind: row.kind, name: row.name, choice },
+                }))
+                setErrors((c) => ({
+                  ...c,
+                  tools: undefined,
+                  stillOn: undefined,
+                }))
+              }}
+              general={chatSettings.loaded ? chatSettings.tools : undefined}
+              error={errors.tools}
+              stillOn={errors.stillOn}
+              saving={saving}
+            />
           ) : null}
 
           {errors.form ? (

@@ -1,8 +1,8 @@
 import { expect, type Page, type TestInfo, test } from '@playwright/test'
 
 /*
- * Settings › Chat › Skills and servers in a browser, over the in-memory engine
- * of e2e/tool-switches-harness. Run with `pnpm test:e2e:tool-switches`; the
+ * Settings › Chat › Skills and servers and the project dialog's part of it in
+ * a browser, over the in-memory engine of e2e/tool-switches-harness. Run with `pnpm test:e2e:tool-switches`; the
  * pictures land beside the results. Nothing here reaches a live engine.
  */
 
@@ -41,12 +41,32 @@ async function picture(page: Page, info: TestInfo, name: string) {
   await info.attach(name, { path, contentType: 'image/png' })
 }
 
-const writes = (page: Page) =>
-  page.evaluate(() =>
-    window.__TOOL_SWITCHES__.calls
-      .filter((c) => c.functionId === 'harness::chat-settings::set')
-      .map((c) => c.input.patch),
+const sent = (page: Page, functionId: string) =>
+  page.evaluate(
+    (id) =>
+      window.__TOOL_SWITCHES__.calls
+        .filter((c) => c.functionId === id)
+        .map((c) => c.input),
+    functionId,
   )
+const writes = async (page: Page) =>
+  (await sent(page, 'harness::chat-settings::set')).map((c) => c.patch)
+
+const project = (page: Page) => page.locator('[data-project-tools]')
+
+async function openProject(page: Page, query: string) {
+  await page.goto(`/e2e/tool-switches-harness/index.html?project=${query}`)
+  await expect(project(page)).toBeVisible()
+  await project(page)
+    .getByRole('button', { name: 'Show skills and servers' })
+    .click()
+  await expect(item(page, 'servers:linear-work')).toBeAttached()
+}
+
+async function choose(page: Page, name: string, choice: string) {
+  await page.getByRole('combobox', { name: `${name} in this project` }).click()
+  await page.getByRole('option', { name: choice }).click()
+}
 
 test('lists every name once, and switches one off by keyboard', async ({
   page,
@@ -123,4 +143,66 @@ test('fits a phone', async ({ page }, info) => {
   )
   expect(wide).toBe(false)
   await picture(page, info, 'phone')
+})
+
+test("a project's own switches come first, and only what changed is sent", async ({
+  page,
+}, info) => {
+  await openProject(page, 'edit')
+  await expect(project(page)).toContainText('1 skill differs here.')
+  await expect(page.locator('[data-tool-row]').first()).toHaveAttribute(
+    'data-tool-row',
+    'skills:sandbox',
+  )
+  await choose(page, 'sandbox', 'As everywhere (on)')
+  await choose(page, 'release', 'Off here')
+  await picture(page, info, 'project')
+  await page.getByRole('button', { name: 'Save' }).click()
+  await expect(project(page)).toBeHidden()
+  expect(await sent(page, 'harness::projects::update')).toEqual([
+    { id: 'prj_web', tools: { skills: { sandbox: null, release: false } } },
+  ])
+  expect(await writes(page)).toEqual([])
+})
+
+test('a server only in a new project, finished with Try again', async ({
+  page,
+}, info) => {
+  await openProject(page, 'new&refuse')
+  await page.getByRole('textbox', { name: 'Name' }).fill('fresh')
+  await choose(page, 'linear-work', 'Only in this project')
+  await expect(item(page, 'servers:linear-work')).toContainText(
+    'Saving switches it off in every other project',
+  )
+  await picture(page, info, 'only-here')
+  await page.getByRole('button', { name: 'Create project' }).click()
+  await expect(project(page).getByRole('alert')).toContainText(
+    'Still on everywhere: “linear-work”.',
+  )
+  const again = page.getByRole('button', { name: 'Try again' })
+  await expect(again).toBeFocused()
+  await picture(page, info, 'still-on')
+  await again.click()
+  await expect(project(page)).toBeHidden()
+  expect(await sent(page, 'harness::projects::create')).toHaveLength(1)
+  expect(await writes(page)).toHaveLength(2)
+})
+
+test('the project part fits a phone with dozens of skills', async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await openProject(page, 'edit&many&theme=light')
+  await expect(page.locator('[data-tool-row]')).toHaveCount(65)
+  // The table scrolls in its frame, and Save stays in reach.
+  await item(page, 'servers:linear-work').scrollIntoViewIfNeeded()
+  await expect(page.getByRole('button', { name: 'Save' })).toBeInViewport({
+    ratio: 1,
+  })
+  const wide = await page
+    .getByRole('dialog')
+    .evaluate((el) => el.scrollWidth > el.clientWidth)
+  expect(wide).toBe(false)
+  await item(page, 'skills:sandbox').scrollIntoViewIfNeeded()
+  await picture(page, info, 'project-phone')
 })

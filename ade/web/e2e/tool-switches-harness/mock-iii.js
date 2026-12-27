@@ -3,7 +3,8 @@
  * and merges the way the harness does (harness README, "Skills and MCP
  * servers, on or off") and records every call on
  * `window.__TOOL_SWITCHES__.calls`. `?old` is a harness without the
- * switches, `?skills=slow|empty` and `?servers=missing` the lists' states.
+ * switches, `?skills=slow|empty` and `?servers=missing` the lists' states,
+ * `?many` adds sixty skills and `?refuse` fails the first general write.
  */
 const parameters = new URLSearchParams(location.search)
 
@@ -41,6 +42,18 @@ const SKILLS = [
   }),
 ]
 
+if (parameters.has('many')) {
+  for (let n = 1; n <= 60; n++) {
+    const id = `how-to-${String(n).padStart(2, '0')}`
+    SKILLS.push(
+      skill(id, id, `How to ${n}`, 'One of the many a worker brings.', {
+        kind: 'worker',
+        worker: 'docs',
+      }),
+    )
+  }
+}
+
 const SERVERS = [
   {
     name: 'linear-work',
@@ -57,6 +70,37 @@ const settings = () => ({
   tools: structuredClone(tools),
 })
 
+function merge(stored, patch, general) {
+  for (const kind of ['skills', 'servers']) {
+    for (const [name, on] of Object.entries(patch?.[kind] ?? {})) {
+      if (on === null || (general && on)) delete stored[kind][name]
+      else stored[kind][name] = on
+    }
+  }
+}
+
+let revision = 1
+const projects = [
+  {
+    id: 'prj_web',
+    name: 'acme-web',
+    color: 'blue',
+    folders: ['/home/demo/acme/web'],
+    created_at_ms: 1,
+    updated_at_ms: 1,
+    tools: { skills: { sandbox: false }, servers: {} },
+  },
+]
+
+function write(project, { tools: patch, ...fields }) {
+  Object.assign(project, fields)
+  merge(project.tools, patch, false)
+  revision += 1
+  return { project: structuredClone(project), moved: 0 }
+}
+
+let refuse = parameters.has('refuse')
+
 export const harness = { calls: [] }
 window.__TOOL_SWITCHES__ = harness
 
@@ -65,8 +109,8 @@ async function call(functionId, input = {}) {
   switch (functionId) {
     case 'harness::projects::list':
       return {
-        revision: 1,
-        projects: [],
+        revision,
+        projects: structuredClone(projects),
         ...(parameters.has('old')
           ? {}
           : { tool_switches: ['skills', 'servers'] }),
@@ -74,15 +118,27 @@ async function call(functionId, input = {}) {
     case 'harness::chat-settings::get':
       return { settings: settings() }
     case 'harness::chat-settings::set':
-      for (const kind of ['skills', 'servers']) {
-        for (const [name, on] of Object.entries(
-          input.patch.tools[kind] ?? {},
-        )) {
-          if (on === false) tools[kind][name] = false
-          else delete tools[kind][name]
-        }
+      if (refuse) {
+        refuse = false
+        throw new Error('The disk is full.')
       }
+      merge(tools, input.patch.tools, true)
       return { settings: settings() }
+    case 'harness::projects::update':
+      return write(
+        projects.find((p) => p.id === input.id),
+        input,
+      )
+    case 'harness::projects::create': {
+      const project = {
+        id: `prj_${projects.length}`,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+        tools: { skills: {}, servers: {} },
+      }
+      projects.push(project)
+      return write(project, input)
+    }
     case 'directory::skills::list':
       if (parameters.get('skills') === 'slow') return new Promise(() => {})
       return { skills: parameters.get('skills') === 'empty' ? [] : SKILLS }
