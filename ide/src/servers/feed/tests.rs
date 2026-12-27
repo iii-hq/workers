@@ -81,6 +81,29 @@ fn what_ends_together_is_said_until_the_other_is_gone() {
     );
 }
 
+/// The other one of two is missing, and a third has come that iii didn't start.
+#[test]
+fn what_ends_together_now_is_said_beside_what_is_missing() {
+    let with = |id: &str, port: u16, session, other: u16, ask_first| Server {
+        also_ends: vec![other],
+        ask_first,
+        ..server(id, port, session)
+    };
+    let chat = Some("chat");
+    let both = vec![with("a", 2, chat, 3, false), with("b", 3, chat, 2, false)];
+    let first = Shown::after(None, Some(both), 1);
+    let now = vec![with("a", 2, chat, 1, true), with("c", 1, None, 2, true)];
+    let missing = Shown::after(Some(&first), Some(now.clone()), 2);
+    let of_a = |shown: &Shown| {
+        let mut servers = shown.answer(true).servers.into_iter();
+        let a = servers.find(|server| server.id == "a").unwrap();
+        (a.also_ends, a.ask_first)
+    };
+    assert_eq!(of_a(&missing), (vec![1, 3], true));
+    let gone = Shown::after(Some(&missing), Some(now), 3);
+    assert_eq!(of_a(&gone), (vec![1], true));
+}
+
 #[test]
 fn a_machine_that_cant_be_read_says_so() {
     let nothing = Shown::after(None, None, 1).answer(true);

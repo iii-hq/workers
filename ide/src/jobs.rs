@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::process::Child;
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{Mutex, OwnedMutexGuard, mpsc, oneshot};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -88,15 +88,29 @@ pub struct JobSignals {
     pub kill: tokio::sync::Notify,
     /// Ask it to end (SIGTERM). [`request_end`] sends it.
     end: mpsc::UnboundedSender<EndRequest>,
-    /// Somebody asked it to end, whether or not its command still ran.
+    /// It was sent a signal because somebody asked it to end.
     pub asked_to_end: AtomicBool,
     /// It was a person who asked.
     pub by_person: AtomicBool,
 }
 
-/// Answered by the drain task once it has sent the signal. Dropped unanswered
-/// when the command had ended: then the task has no process left to signal.
-pub type EndRequest = oneshot::Sender<()>;
+impl JobSignals {
+    /// Said by whoever sent the signal, and before the job's record is finished:
+    /// one that ended by itself was stopped by nobody.
+    pub fn was_asked_to_end(&self, by_person: bool) {
+        self.by_person.store(by_person, Ordering::Relaxed);
+        self.asked_to_end.store(true, Ordering::Relaxed);
+    }
+}
+
+#[derive(Debug)]
+pub struct EndRequest {
+    /// A person asks.
+    pub by_person: bool,
+    /// Answered by the drain task once it has sent the signal. Dropped unanswered
+    /// when the command had ended: then the task has no process left to signal.
+    pub sent: oneshot::Sender<()>,
+}
 
 /// Per-job kill-signal channels for live host background jobs, keyed by job id.
 ///
@@ -393,26 +407,35 @@ pub async fn running_on_host() -> Vec<(u32, String, Option<String>)> {
 
 /// Asks job `id`, when its process leads group `group`, to end by itself. Its
 /// record then says `killed`, by a person if `by_person`. `true`: its drain task
-/// has sent the signal. `false`: nobody has, because no such job runs, or
-/// because its command has ended and only what it started runs on in the group.
+/// has sent the signal. `false`: nobody has, and the record says nothing of it,
+/// because no such job runs, or because its command has ended and only what it
+/// started runs on in the group ([`unfinished`]).
 pub async fn request_end(id: &str, group: u32, by_person: bool) -> bool {
-    let Some(handle) = get(id).await else {
+    // The drain task may need the job's lock before it can answer.
+    let Some(signals) = unfinished(id, group).await.map(|job| job.signals) else {
         return false;
     };
-    let h = handle.lock().await;
-    if h.record.status != JobStatus::Running || h.host_pid != Some(group) {
-        return false;
+    let (sent, answer) = oneshot::channel();
+    signals.end.send(EndRequest { by_person, sent }).is_ok() && answer.await.is_ok()
+}
+
+/// A job whose record isn't finished, and can't be while this is held.
+pub struct Unfinished {
+    pub signals: Arc<JobSignals>,
+    _held: OwnedMutexGuard<JobHandle>,
+}
+
+/// Job `id`, when its process leads or led group `group` and its record isn't
+/// finished. For who signals the group itself, to say so in the record.
+pub async fn unfinished(id: &str, group: u32) -> Option<Unfinished> {
+    let held = get(id).await?.lock_owned().await;
+    if held.record.status != JobStatus::Running || held.host_pid != Some(group) {
+        return None;
     }
-    let Some(signals) = kill_signal_for(id) else {
-        return false;
-    };
-    // While the job is locked, so that its record can't be finished in between.
-    signals.by_person.store(by_person, Ordering::Relaxed);
-    signals.asked_to_end.store(true, Ordering::Relaxed);
-    // The drain task may need the lock before it can answer.
-    drop(h);
-    let (request, answer) = oneshot::channel();
-    signals.end.send(request).is_ok() && answer.await.is_ok()
+    Some(Unfinished {
+        signals: kill_signal_for(id)?,
+        _held: held,
+    })
 }
 
 /// Best-effort terminate every still-running host-backed job. Called on shutdown

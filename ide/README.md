@@ -345,7 +345,7 @@ localhost? }`, sorted by port:
 | Field of a server | Meaning |
 |---|---|
 | `id` | Names this program and this port, to stop it. A later program with the same process number has another one. |
-| `port`, `host` | Where it listens. `host` is the widest of its addresses: `0.0.0.0` or `::` is the whole network. A program on IPv4 and IPv6 is one server, on two ports it is two, and two programs on one port are two. Helpers that got the port from it (gunicorn's workers) are part of it. |
+| `port`, `host` | Where it listens. `host` is the widest of its addresses: `0.0.0.0` or `::` is the whole network. A program on IPv4 and IPv6 is one server, on two ports it is two, and two programs on one port are two. Helpers in its process group that got the port from it (gunicorn's workers) are part of it. A helper in a group of its own is a server of its own, since a stop of the first one doesn't reach it; Linux tells only one holder of a shared socket, so there it is listed once the first one has let go of it. |
 | `url` | `http://localhost:<port>`, a guess. The worker sends no request to any port: a stray one has broken programs that were no web servers. |
 | `name` | The program, or the script behind an interpreter (`vite`, not `node`). Never an argument and never the command line, which can hold a password. Absent when the system tells only that the port is taken. |
 | `folder`, `started_at_ms` | Its working folder, and when it started. |
@@ -369,7 +369,8 @@ and the port a browser is driven through.
 nothing else, not even a `name`, and can't be stopped here. That is another
 user's program, one of its own user that hides itself (`sshd` with a forwarded
 port), and in a container also another user's for a worker that runs as root,
-unless it has `CAP_SYS_PTRACE`. macOS doesn't tell of other users' ports at all.
+unless it has `CAP_SYS_PTRACE`. While somebody observes, the worker looks once a
+minute whether it can by now. macOS doesn't tell of other users' ports at all.
 
 **How new it is.** Calls of `shell::servers::list` within a second share one
 reading, and `read_at_ms` says when that was. A stop always reads anew.
@@ -380,10 +381,12 @@ in the answer names it: a worker that shares it has the same
 a network of its own has another. Without it that is not known.
 
 **Stopping** asks the server's process group to end (SIGTERM) and ends what
-still runs after 3 seconds. It reads everything again first, so an `id` of a
-program that has ended does nothing: `gone`, no error. Two servers that one
-command started in one group end together (`also_ends`). There are two functions, so that what
-a caller may do never depends on its arguments:
+still runs after 3 seconds, also one that a server started in its place when it
+was asked. The answer is `stopped` once the group is empty. Everything is read
+again first, so an `id` of a program that has ended does nothing: `gone`, no
+error. Two servers that one command started in one group end together
+(`also_ends`). There are two functions, so that what a caller may do never
+depends on its arguments:
 
 - `shell::servers::stop` is the person's click and reaches every server that
   can be stopped. The harness refuses it to agents, code-runner to scripts, and
@@ -398,7 +401,8 @@ a caller may do never depends on its arguments:
 
 Both refuse a server with `can_stop: false` as `cannot_stop`. A background job
 stopped by a person ends as `killed` with `stopped_by: "person"` in its record
-and its event, so that its agent doesn't take it for a crash.
+and its event, so that its agent doesn't take it for a crash. One that had
+already ended by itself says nothing of the sort.
 
 Linux and macOS. Where ports can't be read, `supported` is `false` and the list
 is empty.
@@ -536,7 +540,7 @@ want it.
 | Function | Called when | Args | Event |
 |---|---|---|---|
 | `shell::on-job-finished` | A background job finishes, is killed, or fails. An observer with a `job_id` added after its job finished receives the retained completion once it is accepted, from a call only that observer receives. | `{ job_id? }` | `{ job_id, argv, status, exit_code, started_at_ms, finished_at_ms, duration_ms, stopped_by? }` |
-| `shell::servers::on-changed` | The running servers changed. A new observer gets the answer as it is once it is accepted. While somebody observes, the machine is read every 3 seconds, once for all observers; else it is not read at all. A server leaves when it was missing twice, so that a restart doesn't show. Keep the highest `read_at_ms`: two answers can arrive the other way round. No server has its `session_id` or `job_id` here; ask `shell::servers::list` for them. | `{ all? }` | [`{ servers, supported, read_at_ms, localhost? }`](#running-servers-shellservers) |
+| `shell::servers::on-changed` | The running servers changed. A new observer gets the answer as it is once it is accepted. While somebody observes, the machine is read every 3 seconds, once for all observers; else it is not read at all. A server leaves when it was missing twice, so that a restart doesn't show. An answer that couldn't be sent is sent in the next round, as it is then. Keep the highest `read_at_ms`: two answers can arrive the other way round. No server has its `session_id` or `job_id` here; ask `shell::servers::list` for them. | `{ all? }` | [`{ servers, supported, read_at_ms, localhost? }`](#running-servers-shellservers) |
 | `shell::on-changed` | A file or directory under the observed directory changes. | `{ path, include_ignored? }` | `{ path, kind, root, dir, ignored }` |
 | `shell::on-git-changed` | The repository `args.path` sits in changes state: HEAD, the index, refs, another worktree, or the repository itself appearing or going (a path in no repository is watched for a `.git`). One call per ~200 ms batch. `.git` is what `shell::on-changed` leaves out. | `{ path }` | `{ path, worktree?, git_dir?, common_dir?, changes: ["head" \| "index" \| "refs" \| "worktrees" \| "repository"] }` |
 | `shell::turns::on-changed` | A session's change history (`shell::turns::list`) is stored again: a turn opened or closed, a change recorded. At most one call per session per ~200 ms. | none; filter on `input.session_id` | `{ session_id }` |

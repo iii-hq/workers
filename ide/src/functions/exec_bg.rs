@@ -262,13 +262,19 @@ pub(crate) async fn spawn_host_job(
                     // Asked to end (shell::servers::stop): SIGTERM now, and whoever
                     // asked sees to it that the group is gone in the end.
                     Some(request) = end_requests.recv() => {
+                        // It may have ended by itself just now. Then the request is
+                        // dropped, and nobody stopped it.
+                        if let Ok(Some(status)) = ch.try_wait() {
+                            break Some(status);
+                        }
                         if kill_reason.is_none() && !killed_by_request {
                             #[cfg(unix)]
                             crate::exec::host::end_process_group(pid);
                             #[cfg(not(unix))]
                             ch.start_kill().unwrap_or_else(|e| tracing::warn!("background child termination: {e}"));
+                            signals.was_asked_to_end(request.by_person);
                         }
-                        let _ = request.send(());
+                        let _ = request.sent.send(());
                     }
                     _ = signals.kill.notified(), if kill_reason.is_none() && !killed_by_request => {
                         killed_by_request = true;

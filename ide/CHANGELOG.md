@@ -14,7 +14,9 @@
   `shell::servers::stop {id, asked?}` is the person's click and ends one server
   with what it started, never iii, a terminal or an agent that iii started; of
   agents started by hand it knows Claude Code, Codex, OpenCode and Gemini CLI by
-  their names (`also_ends` has the ports of others that end with it);
+  their names (`also_ends` has the ports of others that end with it). It is
+  `stopped` once its process group is empty, also of one it started in its place
+  when it was asked to end;
   `shell::servers::stop-own {id}` is an agent's, for its own chat's servers
   only. Linux and macOS.
 - **A job says when a person stopped it.** `shell::status` and

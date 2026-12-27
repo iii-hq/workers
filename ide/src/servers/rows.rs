@@ -190,7 +190,8 @@ pub(super) fn found(
     machine: &dyn Machine,
 ) -> Vec<Found> {
     // IPv4 and IPv6 of one program on one port are one server. So is a program
-    // with helpers that got the port from it: the topmost one is the server.
+    // with helpers that got the port from it: the topmost one is the server. Not
+    // so a helper in another group: a stop signals one group and leaves it running.
     let held: HashSet<(u16, u32)> = listeners.iter().map(|it| (it.port, it.pid)).collect();
     let mut sockets: BTreeMap<(u16, u32), Vec<&str>> = BTreeMap::new();
     for SocketListener {
@@ -198,9 +199,10 @@ pub(super) fn found(
     } in listeners
     {
         let lineage = table.lineage(*pid);
+        let group = machine.group(*pid);
         let topmost = lineage
             .iter()
-            .rfind(|above| held.contains(&(*port, **above)));
+            .rfind(|above| held.contains(&(*port, **above)) && machine.group(**above) == group);
         sockets
             .entry((*port, *topmost.unwrap_or(pid)))
             .or_default()
