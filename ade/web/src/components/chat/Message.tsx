@@ -669,7 +669,7 @@ function UserMessage({
   }
   return (
     <article
-      className="chat-message group flex flex-col items-end gap-2"
+      className="chat-message group relative flex flex-col items-end gap-2"
       data-message-role="user"
     >
       {quoted && sideQuotes ? (
@@ -718,49 +718,12 @@ function UserMessage({
                 </Markdown>
               ) : null}
             </div>
-            {/* The copy affordance rides the bubble's top-right edge and
- shows on hover; the bubble's shape already says who spoke. */}
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <CopyMessageButton
-                    text={message.content}
-                    attachments={chips}
-                    sessionId={sessionId}
-                    className="chat-user-copy"
-                  />
-                }
-              />
-              <TooltipContent side="top">Copy message</TooltipContent>
-            </Tooltip>
-            {link ? (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <CopyMessageButton
-                      text={link}
-                      label="copy link to message"
-                      icon={Link}
-                      className="chat-user-copy chat-user-copy-link"
-                    />
-                  }
-                />
-                <TooltipContent side="top">Copy link</TooltipContent>
-              </Tooltip>
-            ) : null}
           </div>
         </div>
       ) : null}
       {message.upload ? <UploadStatus upload={message.upload} /> : null}
       {blocks.length > 0 ? (
-        <div
-          data-message-blocks=""
-          // No prose: room above the first block so the copy never covers its header.
-          className={cn(
-            'relative flex w-full flex-col gap-2',
-            !prose && 'pt-5',
-          )}
-        >
+        <div data-message-blocks="" className="flex w-full flex-col gap-2">
           {blocks.map((block, index) => {
             const Block = blockRenderers.get(block.tag)?.render
             return Block ? (
@@ -768,26 +731,41 @@ function UserMessage({
               <Block key={index} {...block} sessionId={sessionId} />
             ) : null
           })}
-          {/* No bubble left to carry the copy: it rides above the first
- block's top-right edge, in the room the padding leaves. */}
-          {prose.trim() || chips.length > 0 ? null : (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <CopyMessageButton
-                    text={message.content}
-                    attachments={chips}
-                    sessionId={sessionId}
-                    className="chat-user-copy"
-                  />
-                }
-              />
-              <TooltipContent side="top">Copy message</TooltipContent>
-            </Tooltip>
-          )}
         </div>
       ) : null}
       <ForkMarks messageId={message.id} />
+      {/* In the gap under the message, on hover: over it they would cover its
+          words. */}
+      <div className="chat-user-actions">
+        {link ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <CopyMessageButton
+                  text={link}
+                  label="copy link to message"
+                  icon={Link}
+                  className="chat-user-copy"
+                />
+              }
+            />
+            <TooltipContent side="bottom">Copy link</TooltipContent>
+          </Tooltip>
+        ) : null}
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <CopyMessageButton
+                text={message.content}
+                attachments={chips}
+                sessionId={sessionId}
+                className="chat-user-copy"
+              />
+            }
+          />
+          <TooltipContent side="bottom">Copy message</TooltipContent>
+        </Tooltip>
+      </div>
     </article>
   )
 }

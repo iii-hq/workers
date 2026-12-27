@@ -65,8 +65,8 @@
   max-width: calc(50% + var(--spacing) * 5.5);
 }
 
-/* The person's message is the bubble; its copy sits on the bubble's top
-   edge, inside the right corner, and shows on hover.
+/* The person's message is the bubble; what copies it stands under it and
+   shows on hover.
 
    The row spans the column so the bubble's 80% cap resolves against the
    transcript width. Inside a shrink-to-fit row the percentage resolved
@@ -155,49 +155,40 @@
   }
 }
 
-.chat-user-copy {
+/* As high as the smallest gap between two messages, so they cover neither. */
+.chat-user-actions {
   position: absolute;
-  top: -12px;
-  right: 14px;
+  top: 100%;
+  right: 0;
   z-index: 1;
+  display: flex;
+  height: 24px;
+}
+
+.chat-user-copy {
   width: 28px;
-  height: 28px;
+  height: 24px;
   border-radius: var(--radius-md);
-  background: var(--color-bg);
-  box-shadow: 0 0 0 1px var(--color-rule);
   color: var(--color-ink-faint);
-}
-
-/* Left of the copy button, 4px between them. */
-.chat-user-copy-link {
-  right: 46px;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .chat-user-copy:hover {
-    color: var(--color-ink);
-  }
-}
-
-[data-theme="dark"] .chat-user-copy {
-  background: var(--popover);
-  box-shadow: 0 0 0 1px var(--border);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .chat-user-copy {
-    opacity: 0;
-    transform: translateY(2px);
-    transition:
-      opacity 140ms ease-out,
-      transform 140ms ease-out,
-      color 140ms ease-out;
+    transition: color 140ms ease-out;
   }
 
-  .chat-message[data-message-role="user"]:hover .chat-user-copy,
-  .chat-message[data-message-role="user"]:focus-within .chat-user-copy {
+  .chat-user-copy:hover {
+    color: var(--color-ink);
+  }
+
+  .chat-user-actions {
+    opacity: 0;
+    transition: opacity 140ms ease-out;
+  }
+
+  .chat-message[data-message-role="user"]:hover > .chat-user-actions,
+  .chat-message[data-message-role="user"]:focus-within > .chat-user-actions {
     opacity: 1;
-    transform: none;
   }
 }
 
@@ -205,7 +196,7 @@
    would sit on every sent bubble for good. It stays off there; a long
    press still selects the text. */
 @media not ((hover: hover) and (pointer: fine)) {
-  .chat-user-copy {
+  .chat-user-actions {
     display: none;
   }
 }
@@ -984,6 +975,7 @@
 @media (prefers-reduced-motion: reduce) {
   .chat-message-action,
   .chat-message-actions,
+  .chat-user-actions,
   .chat-user-copy,
   .composer-shell .composer-card {
     transition: none;
