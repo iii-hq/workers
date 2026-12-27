@@ -3,6 +3,11 @@
 import { act, createRef, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  createKeyDispatcher,
+  type KeybindingHandlers,
+} from '@/hooks/use-keybindings'
+import { isConsoleShortcut } from './console-keys'
 import { SharedTerminal, type SharedTerminalHandle } from './SharedTerminal'
 import {
   GhosttyTerminalSurface,
@@ -317,15 +322,60 @@ describe('SharedTerminal', () => {
     expect(() => act(() => terminal.reset())).toThrow(trap)
   })
 
-  it("leaves the console's shortcuts to the console, and a shell its own", () => {
-    mount()
-    const { beforeKey } = surfaces[0].options
-    const press = (key: string, held: KeyboardEventInit) =>
-      beforeKey(new KeyboardEvent('keydown', { key, ...held }))
-    expect(press('/', { ctrlKey: true })).toBe(false)
-    for (const key of ['k', 't', 'w', 'o', 'c', 'd'])
-      expect(press(key, { ctrlKey: true }), key).toBe(true)
-    expect(press('3', { altKey: true })).toBe(true)
+  it('leaves the console only shortcuts that it takes from a terminal', () => {
+    // What the dispatcher runs for a key pressed in the terminal's own field.
+    const field = document.body.appendChild(document.createElement('textarea'))
+    const run = vi.fn()
+    const left = (
+      platform: 'mac' | 'other',
+      key: string,
+      held: KeyboardEventInit,
+    ) => {
+      const dispatcher = createKeyDispatcher(
+        () => new Proxy({}, { get: () => run }) as KeybindingHandlers,
+        platform,
+      )
+      const event = new KeyboardEvent('keydown', { key, ...held })
+      Object.defineProperty(event, 'target', { value: field })
+      const toConsole = isConsoleShortcut(event, platform)
+      run.mockClear()
+      dispatcher.onKeyDown(event)
+      if (toConsole) expect(run, `${platform} ${key}`).toHaveBeenCalled()
+      return toConsole
+    }
+    for (const key of ['k', '/', 'o'])
+      expect(left('mac', key, { metaKey: true }), key).toBe(true)
+    expect(left('other', '/', { ctrlKey: true })).toBe(true)
+    // vim's previous file, tmux, the shell: nothing in the console, so theirs.
+    for (const key of ['6', '1', ',', 't', 'w'])
+      expect(left('mac', key, { ctrlKey: true }), key).toBe(false)
+    for (const key of ['k', 't', 'w', 'o', 'c', 'd', '6'])
+      expect(left('other', key, { ctrlKey: true }), key).toBe(false)
+    expect(left('other', '3', { altKey: true })).toBe(false)
+    field.remove()
+  })
+
+  it('takes the focus after a menu has given it to its button', async () => {
+    const item = document.body.appendChild(document.createElement('button'))
+    const trigger = document.body.appendChild(document.createElement('button'))
+    const terminal = mount()
+    item.focus()
+    terminal.focus()
+    trigger.focus()
+    await surfaces[0].ready()
+    expect(surfaces[0].focus).toHaveBeenCalledOnce()
+    item.remove()
+    trigger.remove()
+  })
+
+  it('gives up on an engine that breaks while it is asked where it is', async () => {
+    const terminal = mount()
+    await surfaces[0].ready()
+    const trap = new WebAssembly.RuntimeError('unreachable')
+    surfaces[0].isAtBottom.mockImplementation(() => {
+      throw trap
+    })
+    expect(() => act(() => void terminal.isAtBottom())).toThrow(trap)
   })
 
   it("leaves the page's shortcuts to the page", () => {

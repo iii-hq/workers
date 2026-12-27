@@ -57,6 +57,8 @@ function binaryStringToBytes(data: string): Uint8Array {
   return Uint8Array.from(data, (unit) => unit.charCodeAt(0))
 }
 
+const TEXT_FIELD = 'input, textarea, [contenteditable="true"]'
+
 /** Not for a sliver: the scrollback would be wrapped at a few columns and lose
     its oldest lines, for a size that is gone again in a moment. A hidden
     terminal (no size at all) has to hear of it, to stop drawing. */
@@ -252,7 +254,12 @@ export function SharedTerminal({
         backendRef.current?.scrollToBottom()
       },
       isAtBottom() {
-        return backendRef.current?.isAtBottom() ?? true
+        try {
+          return backendRef.current?.isAtBottom() ?? true
+        } catch (error) {
+          giveUpRef.current?.(error)
+          return true
+        }
       },
       getSelection() {
         return backendRef.current?.getSelection() ?? ''
@@ -325,13 +332,14 @@ export function SharedTerminal({
       for (const text of pending.output) next.write(text)
       pending.output = []
       backendRef.current = next
-      // Starting can take seconds: a focus the user has put elsewhere since
-      // (the chat's composer) stays there.
+      // Starting can take seconds: whoever writes somewhere else by now (in the
+      // chat's composer) goes on writing there.
       const { activeElement } = document
       if (
         pending.focusFrom !== undefined &&
         (!activeElement ||
           activeElement === pending.focusFrom ||
+          !activeElement.matches(TEXT_FIELD) ||
           // The body, or the pane the console has just handed the keyboard to.
           activeElement.contains(mount))
       )
@@ -355,7 +363,12 @@ export function SharedTerminal({
     const sendInput = (data: string) => {
       const backend = backendRef.current
       const typed = data !== '\x1b[I' && data !== '\x1b[O'
-      if (typed && backend && !backend.isAtBottom()) backend.scrollToBottom()
+      try {
+        if (typed && backend && !backend.isAtBottom()) backend.scrollToBottom()
+      } catch (error) {
+        giveUp(error)
+        return
+      }
       sendText(data)
     }
     const isPageShortcut = (event: KeyboardEvent) => {

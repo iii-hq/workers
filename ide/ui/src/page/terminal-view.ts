@@ -35,8 +35,8 @@ export function terminalOpenedByHand(): void {
 /**
  * Whether a terminal that comes on screen may take the keyboard. Yes when the
  * page around it has it, which the console focuses when it opens one, and when
- * somebody has just opened a terminal and is not writing somewhere else by now:
- * the focus may still be where it was (`asked`), or on no field at all.
+ * somebody has just opened a terminal and is not writing somewhere: a field that
+ * had the focus all along (`asked`) counts only in this page, as its editor.
  *
  * Otherwise no: a terminal also comes on screen with its chat, where the keyboard
  * is the message box's, and with a reload, where nobody has touched the page yet.
@@ -46,7 +46,8 @@ export function mayTakeFocus(container: Element, asked: Element | null = null): 
   const focused = document.activeElement
   if (focused && focused !== document.body && focused.contains(container)) return true
   if (Date.now() - openedAt > OPENING_MS) return false
-  return !focused || focused === asked || !focused.matches(TEXT_FIELD)
+  if (!focused?.matches(TEXT_FIELD)) return true
+  return focused === asked && !writingOutside(container.closest('[data-iii-ui]'))
 }
 
 /** Whether somebody is writing in a field outside `page`, such as the message box. */

@@ -721,13 +721,11 @@ export const TerminalWorkspace = forwardRef<
   const workspaceRef = useRef<HTMLDivElement>(null)
   const shownBefore = useRef(false)
   useEffect(() => {
-    if (hidden) return
-    // The first time each terminal decides for itself as it loads
+    // On screen from the start, each terminal decides for itself as it loads
     // (`mayTakeFocus`): after a reload nobody has asked for the keyboard.
-    if (!shownBefore.current) {
-      shownBefore.current = true
-      return
-    }
+    const first = !shownBefore.current
+    shownBefore.current = true
+    if (hidden || first) return
     const frame = window.requestAnimationFrame(() => {
       // Another window may have brought it to the front: the layout is shared.
       if (writingOutside(workspaceRef.current?.closest('[data-iii-ui]') ?? null)) return

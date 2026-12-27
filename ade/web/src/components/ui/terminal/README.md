@@ -32,7 +32,7 @@ picture stands still until the next write runs into it.
 
 ## Whose key it is
 
-The console's own shortcuts that no shell knows (`console-keys.ts`) and the page's
+The console's shortcuts with ⌘ and Ctrl+/ (`console-keys.ts`) and the page's
 (`pageShortcuts`) leave the terminal. It keeps copy, select all and paging through
 the scrollback. The rest goes to the program.
 
