@@ -653,9 +653,13 @@ impl Manager {
             } else {
                 row.released()
             };
+            // Only the first turn copies the original's session. One that came to
+            // nothing left a message that this session never hears of.
+            let first = row.last_turn.as_ref().is_none_or(|last| *last == turn_id);
             let row = SessionRow {
                 session_id: session_id.clone(),
                 agent: key.to_string(),
+                copy_of: row.copy_of.clone().filter(|_| first),
                 turn_id: Some(turn_id.clone()),
                 last_turn: Some(turn_id.clone()),
                 assistant_entry_id: None,

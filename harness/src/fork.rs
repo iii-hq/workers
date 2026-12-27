@@ -114,6 +114,11 @@ fn title_of_copy(title: &str) -> String {
     }
 }
 
+/// Whether `title` is the name that the chat called `copy` was forked from.
+pub(crate) fn is_the_originals(copy: &str, title: &str) -> bool {
+    copy != title && title_of_copy(title) == copy
+}
+
 pub async fn handle(deps: &Deps, req: ForkRequest) -> Result<ForkResponse, HarnessError> {
     let from = req.session_id.trim();
     if from.is_empty() {
@@ -273,7 +278,8 @@ impl Unfinished {
 /// The last entry of a copy.
 struct End {
     entry_id: String,
-    /// Nothing comes after it, so an agent's own session holds the same.
+    /// It is written to its end and nothing comes after it, so an agent's own
+    /// session holds the same.
     whole: bool,
 }
 
@@ -427,6 +433,15 @@ async fn reply(
 /// stopped or failed ends with them, and without them the copy would hold
 /// calls nothing answered. `usage` leaves out what the results say.
 async fn end_of(session: &SessionClient, id: &str, reply: &str) -> Result<End, HarnessError> {
+    // An agent can speak after its turn, with nothing running: what it still writes
+    // is longer there than in the copy.
+    let written = session
+        .call_raw(
+            "session::get-message",
+            json!({ "session_id": id, "entry_id": reply, "include_image_data": false }),
+        )
+        .await?;
+    let written = written["entry"]["message"]["streaming"] != true;
     let after = session
         .call_raw(
             "session::messages",
@@ -443,7 +458,7 @@ async fn end_of(session: &SessionClient, id: &str, reply: &str) -> Result<End, H
     }
     Ok(End {
         entry_id: last.to_string(),
-        whole: after.peek().is_none(),
+        whole: written && after.peek().is_none(),
     })
 }
 

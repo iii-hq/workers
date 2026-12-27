@@ -664,7 +664,8 @@ async fn a_reply_being_written_is_known_by_its_origin_too() {
 }
 
 // Prevents: a copy whose agent knows what the copy doesn't show, because it got the
-// agent's whole session: a cut further up, words nobody answered yet, a running turn,
+// agent's whole session: a cut further up, words nobody answered yet or that are still
+// being written, a running turn,
 // or a side chat, which starts from what its conversation shows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_a_copy_of_the_whole_chat_may_get_the_agents_own_session() {
@@ -681,6 +682,17 @@ async fn only_a_copy_of_the_whole_chat_may_get_the_agents_own_session() {
     assert_eq!(whole(&fake), None, "a side chat");
     fake.fork(main()).await.unwrap();
     assert_eq!(whole(&fake), Some(json!("t_codex")));
+
+    // What it says by itself after its turn is still being written.
+    let streaming = |on: bool| {
+        let mut data = fake.data.lock().unwrap();
+        let entry = data.entries.get_mut(MAIN).unwrap().last_mut().unwrap();
+        entry["message"]["streaming"] = json!(on);
+    };
+    streaming(true);
+    fake.fork(main()).await.unwrap();
+    assert_eq!(whole(&fake), None, "half a message");
+    streaming(false);
 
     let unanswered = json!({ "entry_id": "e_u9", "message": { "role": "user",
         "content": [{ "type": "text", "text": "And?" }], "timestamp": 9 } });

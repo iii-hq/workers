@@ -151,21 +151,26 @@ async fn a_session_that_can_not_be_copied_comes_as_text_and_the_chat_says_so() {
     assert_eq!(run(&s, "s2", "t3").await["status"], "completed");
     assert!(last_prompt(&s).contains("EARLIER"));
 
-    // After signing in it is copied as before.
+    // The code of a sign-in is also a server's first error of its own: the new
+    // session tells which it was.
     let sign_in = json!({"error": {"code": -32000, "message": "Authentication required"}});
     let script = copies(json!({"answers": {"session/fork": sign_in}}));
     let s = copied(script, Some("t1")).await;
+    assert_eq!(run(&s, "s2", "t2").await["status"], "completed");
+    assert!(last_prompt(&s).contains("EARLIER"));
+    let both = json!({"answers": {"session/fork": sign_in, "session/new": sign_in}});
+    let s = copied(copies(json!({})), Some("t1")).await;
+    s.agent.rewrite(copies(both));
     assert_eq!(run(&s, "s2", "t2").await["status"], "failed");
     s.agent.rewrite(copies(json!({})));
     assert_eq!(run(&s, "s2", "t3").await["status"], "completed");
-    assert_eq!(logged(&s, "session/fork").len(), 2);
-    assert!(!last_prompt(&s).contains("EARLIER"));
+    assert!(last_prompt(&s).contains("EARLIER"));
 }
 
-// Prevents: a copy that lost its agent's session for good because the person pressed
-// Stop while the agent still copied it.
+// Prevents: a copy whose agent never hears of its first message, because that turn was
+// stopped before the agent got it: the original's session doesn't know it either.
 #[tokio::test]
-async fn a_stop_while_the_agent_copies_leaves_the_copy_to_the_next_message() {
+async fn after_a_stop_while_the_agent_copies_the_messages_come_as_text() {
     let script = copies(json!({"answers": {"session/fork": {"hang": true}}}));
     let s = copied(script, Some("t1")).await;
     s.turn("s2", "t2", json!({})).await.unwrap();
@@ -183,6 +188,6 @@ async fn a_stop_while_the_agent_copies_leaves_the_copy_to_the_next_message() {
     })
     .await;
     assert_eq!(run(&s, "s2", "t3").await["status"], "completed");
-    assert_eq!(logged(&s, "session/fork").len(), 2);
-    assert!(!last_prompt(&s).contains("EARLIER"));
+    assert_eq!(logged(&s, "session/fork").len(), 1);
+    assert!(last_prompt(&s).contains("EARLIER"));
 }

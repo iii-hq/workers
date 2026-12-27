@@ -684,6 +684,17 @@ async fn what_was_picked_or_reset_in_the_copy_meanwhile_stays() {
         let stored = s.host.state_value(SCOPE, copy).unwrap();
         assert_eq!(stored["values"], json!({}), "{copy}");
     }
+    // Nor does it get the original's agent session, which still has the options.
+    reset("s6").await.unwrap();
+    s.host
+        .answer("session::get", json!({"meta": {"forked_from": "s1"}}));
+    for (copy, whole) in [("s6", false), ("s7", true)] {
+        let request = json!({"session_id": copy, "from_session_id": "s1",
+            "last_turn_id": "t1", "entry_id": "e_1"});
+        s.host.invoke(FORK, request).await.unwrap();
+        let row = s.host.state_value(acp_client::runtime::SESSION_SCOPE, copy);
+        assert_eq!(row.is_some(), whole, "{copy}: {row:?}");
+    }
     // A copy of that one starts afresh.
     set(&s, "s3", "mode", json!("auto")).await.unwrap();
     fork(&s, "s3", "s5").await.unwrap();

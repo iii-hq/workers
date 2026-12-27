@@ -286,8 +286,11 @@ impl Manager {
             rev: from.rev,
             ..ChatRecord::default()
         };
+        // The original's session has its options: a copy that was reset starts anew.
+        let mut was_reset = false;
         if from != nothing_kept {
             let write = self.write_options(key, &req.session_id, |record| {
+                was_reset = record.was_reset;
                 if record.was_reset {
                     return;
                 }
@@ -304,7 +307,8 @@ impl Manager {
             let record = write.await?;
             self.changed(&entry, cache.as_ref(), &record);
         }
-        if let (Some(turn_id), Some(entry_id)) = (req.last_turn_id, req.entry_id) {
+        if let (Some(turn_id), Some(entry_id), false) = (req.last_turn_id, req.entry_id, was_reset)
+        {
             let row = SessionRow {
                 session_id: req.session_id,
                 agent: key.to_string(),

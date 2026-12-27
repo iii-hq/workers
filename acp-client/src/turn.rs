@@ -803,7 +803,6 @@ impl Turn {
             None => match self.row.copy_of.clone() {
                 Some(of) => {
                     let copied = self.copy(process, inbound, &mut values, &of, cwd).await?;
-                    // Only now: a turn stopped before leaves it to the next one.
                     self.row.copy_of = None;
                     copied
                 }
@@ -972,8 +971,9 @@ impl Turn {
                 }
                 _ => "it answered without the copy's id".to_string(),
             },
-            // Asked again once the person signed in.
-            Err(Failure::SignIn) => return Err(Failure::SignIn),
+            // An agent may answer this code for another reason. One that wants a
+            // sign-in says so again to the new session.
+            Err(Failure::SignIn) => "it asked for a sign-in".to_string(),
             Err(failure) if process.rpc.is_closed() => {
                 // An agent that exits over it would do so with every message.
                 self.row.copy_of = None;
