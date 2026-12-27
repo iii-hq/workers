@@ -2488,20 +2488,22 @@ function PullRequestFacts({ pr }: { pr: PullRequestRow }) {
           ) : null}
         </span>
       ) : null}
-      <span className="flex min-w-0 items-center gap-1.5 overflow-hidden">
-        <span className="font-mono">
+      {/* One line high: without room for both counts they wrap out of sight
+          together, since half of them would say that nothing was removed. */}
+      <span className="flex max-h-[1lh] min-w-0 flex-wrap items-center gap-x-1.5 overflow-hidden">
+        <span className="min-w-0 truncate font-mono">
           #{pr.number} · {pr.state}
           {pr.mentioned ? ' · mentioned' : ''}
         </span>
         {pr.additions !== null && pr.deletions !== null ? (
-          <>
+          <span className="flex shrink-0 items-center gap-1.5">
             <span className={cn(deltaClassName, 'text-ok')}>
               +{pr.additions}
             </span>
             <span className={cn(deltaClassName, 'text-alert-strong')}>
               −{pr.deletions}
             </span>
-          </>
+          </span>
         ) : null}
       </span>
     </>
