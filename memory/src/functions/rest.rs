@@ -176,6 +176,7 @@ mod tests {
         }
         for internal in [
             crate::hooks::PRE_GENERATE_FN,
+            crate::hooks::pre_prompt::PRE_PROMPT_FN,
             crate::hooks::TURN_COMPLETED_FN,
             crate::hooks::SESSION_DELETED_FN,
             crate::hooks::TICKET_CHANGED_FN,

@@ -124,6 +124,8 @@ Internal (denied by the suggested policy; the worker also refuses a direct call 
 `memory::on-turn-completed`, `memory::extract-job` and `memory::on-session-deleted`, see Security):
 
 - `memory::hook::pre-generate` — harness injection hook.
+- `memory::hook::pre-prompt` — the same for a chat another harness runs, with
+  `other_agents` on and `local_only` off. Answers only its own observer.
 - `memory::on-turn-completed` / `memory::extract-job` — capture pipeline.
 - `memory::on-session-deleted` — extraction-cursor GC.
 - `memory::on-config-change` — configuration hot reload (store reopen on `data_dir` change,
@@ -205,7 +207,8 @@ The worker itself refuses three internals with `forbidden`:
 `memory::on-turn-completed` and `memory::on-session-deleted` run only when this worker's own
 observer delivers them, and `memory::extract-job` runs only a job this worker queued: it holds each
 job it puts on the queue until the job succeeds, so a direct call, or a job another caller enqueues
-or publishes, is refused. `memory::hook::pre-generate` records a turn's bank only from its observer's delivery;
+or publishes, is refused. `memory::hook::pre-generate` and
+`memory::hook::pre-prompt` record a turn's bank only from their observer's delivery;
 `memory::on-config-change` and `memory::rest` rely on the policy alone.
 
 ## The memory family

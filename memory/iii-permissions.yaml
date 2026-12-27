@@ -15,6 +15,7 @@ rules:
   # extraction jobs, session-manager GC, kanban's ticket changes and the
   # configuration worker drive the rest. Never agent-callable.
   - '!memory::hook::pre-generate'
+  - '!memory::hook::pre-prompt'
   - '!memory::on-turn-completed'
   - '!memory::on-session-deleted'
   - '!memory::on-ticket-changed'
