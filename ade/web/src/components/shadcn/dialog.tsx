@@ -69,7 +69,7 @@ const DIALOG_VARIANT = {
     'm-0 flex h-full max-h-none max-w-none min-w-0 flex-col overflow-hidden rounded-none sm:max-w-none',
   /** `sections`: a head, a body that may scroll and a foot, each from edge to
    *  edge with a line between them. Head and foot take `section`. */
-  sections: 'flex flex-col gap-0 overflow-hidden p-0',
+  sections: 'flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0',
 } as const
 
 function DialogContent({
