@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useFileDrop } from '@/components/chat/use-file-drop'
 import { Button } from '@/components/shadcn/button'
 import { errText } from '@/lib/errors'
@@ -18,8 +18,15 @@ export function ProjectPicturePane({
 }) {
   const pane = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLInputElement>(null)
-  // Only the file picked last counts, however long an earlier one takes.
+  // Only the file picked last counts, however long an earlier one takes, and
+  // none once the tab is left.
   const latest = useRef(0)
+  useEffect(
+    () => () => {
+      latest.current += 1
+    },
+    [],
+  )
   const [error, setError] = useState<string | null>(null)
   const pick = async (file: File) => {
     const mine = ++latest.current

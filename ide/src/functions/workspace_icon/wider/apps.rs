@@ -101,12 +101,16 @@ fn expo_icon(project: &Project, file: &str) -> Option<Icon> {
     }
     let app = json(project, file)?;
     let expo = &app["expo"];
-    [&expo["icon"], &expo["web"]["favicon"]]
-        .into_iter()
-        .find_map(|icon| {
-            let path = join(split(file).0, icon.as_str()?);
-            pair(project, &[path], &[])
-        })
+    let at = |icon: &Value| {
+        let paths = strings(icon).into_iter();
+        let paths = paths.map(|path| join(split(file).0, path));
+        paths.collect::<Vec<_>>()
+    };
+    let ios = &expo["ios"]["icon"];
+    pair(project, &at(&expo["icon"]), &at(&ios["dark"]))
+        .or_else(|| pair(project, &at(ios), &[]))
+        .or_else(|| pair(project, &at(&ios["light"]), &at(&ios["dark"])))
+        .or_else(|| pair(project, &at(&expo["web"]["favicon"]), &[]))
 }
 
 /// electron-builder's own places, and what its settings say instead.

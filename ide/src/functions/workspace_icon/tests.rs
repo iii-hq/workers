@@ -5,7 +5,7 @@ const SVG: &[u8] = b"<svg><path/></svg>";
 
 /// A PNG as far as anybody looks here; another `mark` is another picture.
 fn png(mark: u8) -> Vec<u8> {
-    let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0".to_vec();
+    let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01".to_vec();
     bytes.push(mark);
     bytes.extend(b"IEND");
     bytes

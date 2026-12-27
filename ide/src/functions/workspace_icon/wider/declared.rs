@@ -7,7 +7,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::super::{Icon, Project, pattern};
-use super::{MANIFEST_BYTES, beside, json, pair, split, strings};
+use super::{MANIFEST_BYTES, json, pair, served, split, strings};
 
 pub(super) fn icon(project: &Project, files: &[String]) -> Option<Icon> {
     let package = json(project, "package.json").unwrap_or_default();
@@ -21,9 +21,21 @@ pub(super) fn icon(project: &Project, files: &[String]) -> Option<Icon> {
         .or_else(|| from_toml("Cargo.toml", &["package.metadata", "workspace.metadata"]))
         .or_else(|| from_toml("pyproject.toml", &["tool."]))
         .or_else(|| {
-            let mut manifests = files.iter().filter(|file| is_web_manifest(file));
+            let manifests = files.iter().filter(|file| is_web_manifest(file));
+            let mut manifests = manifests.filter(|file| is_at_the_top(file));
             manifests.find_map(|file| web_icon(project, file))
         })
+}
+
+/// A site or an extension further down, of which there can be several.
+pub(super) fn icon_of_a_part(project: &Project, files: &[String]) -> Option<Icon> {
+    let manifests = files.iter().filter(|file| is_web_manifest(file));
+    let mut manifests = manifests.filter(|file| !is_at_the_top(file));
+    manifests.find_map(|file| web_icon(project, file))
+}
+
+fn is_at_the_top(file: &str) -> bool {
+    !split(file).0.contains('/')
 }
 
 /// What `icon` and `icons` say in tables whose names start like one of these.
@@ -40,20 +52,30 @@ fn toml_icons(project: &Project, file: &str, tables: &[&str]) -> Vec<String> {
     let Some((_, bytes)) = project.read(file, MANIFEST_BYTES) else {
         return Vec::new();
     };
+    let text = String::from_utf8_lossy(&bytes);
     let mut icons = Vec::new();
     let mut counts = false;
-    for found in TABLE_OR_ICON.captures_iter(&String::from_utf8_lossy(&bytes)) {
+    for found in TABLE_OR_ICON.captures_iter(&text) {
         if let Some(table) = found.get(1) {
             counts = tables.iter().any(|name| table.as_str().starts_with(name));
         } else if let Some(value) = found.get(2).filter(|_| counts) {
             let texts = TEXT.captures_iter(value.as_str());
             icons.extend(texts.filter_map(|text| {
                 let path = text.get(1).or_else(|| text.get(2))?;
-                Some(path.as_str().to_string())
+                Some(path.as_str())
             }));
         }
     }
-    icons
+    icons.into_iter().flat_map(with_endings).collect()
+}
+
+/// Briefcase names its icons without an ending, as each system has its own.
+fn with_endings(path: &str) -> Vec<String> {
+    if split(path).1.contains('.') {
+        return vec![path.to_string()];
+    }
+    let endings = ["png", "svg", "ico"].into_iter();
+    endings.map(|ending| format!("{path}.{ending}")).collect()
 }
 
 /// `manifest.json` can be anything, so only where a site or an extension has it.
@@ -73,18 +95,16 @@ fn web_icon(project: &Project, file: &str) -> Option<Icon> {
         // A browser extension's, by size.
         Value::Object(sizes) => {
             let links = sizes.values().filter_map(Value::as_str);
-            plain.extend(links.filter_map(|link| beside(file, link)));
+            plain.extend(links.flat_map(|link| served(file, link)));
         }
         Value::Array(icons) => {
             for icon in icons {
-                let Some(path) = icon["src"].as_str().and_then(|link| beside(file, link)) else {
-                    continue;
-                };
+                let paths = served(file, icon["src"].as_str().unwrap_or_default());
                 let purpose = icon["purpose"].as_str().unwrap_or("any");
                 if purpose.contains("any") {
-                    plain.push(path);
+                    plain.extend(paths);
                 } else if purpose.contains("maskable") {
-                    masked.push(path);
+                    masked.extend(paths);
                 }
             }
         }

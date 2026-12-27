@@ -5,28 +5,84 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::super::{ADDRESS, ATTRIBUTE, COMMENT, Icon, PAGE_BYTES, Project, pattern};
-use super::{beside, pair, split, words};
+use super::{beside, is_nearly_square, json, pair, split, words};
 
 /// Words that say nothing about whose logo it is.
-const PLAIN_WORDS: [&str; 26] = [
-    "a", "app", "black", "dark", "for", "icon", "icons", "image", "img", "large", "light", "logo",
-    "logos", "mode", "of", "our", "picture", "png", "project", "readme", "round", "rounded",
-    "small", "svg", "the", "white",
+const PLAIN_WORDS: &[&str] = &[
+    "app",
+    "black",
+    "brand",
+    "color",
+    "colour",
+    "dark",
+    "default",
+    "favicon",
+    "for",
+    "full",
+    "icon",
+    "icons",
+    "image",
+    "img",
+    "large",
+    "light",
+    "logo",
+    "logomark",
+    "logos",
+    "main",
+    "mark",
+    "mode",
+    "of",
+    "our",
+    "outline",
+    "picture",
+    "png",
+    "project",
+    "readme",
+    "round",
+    "rounded",
+    "small",
+    "square",
+    "svg",
+    "symbol",
+    "the",
+    "transparent",
+    "white",
 ];
-/// Words of pictures that are something else, whatever more they say.
-const OTHER_PICTURES: [&str; 11] = [
+const LOGO_WORDS: [&str; 5] = ["favicon", "icon", "logo", "logomark", "logos"];
+/// Words of pictures that are something else, in their text, their name or a
+/// folder they lie in. Not where the project itself is called that.
+const OTHER_PICTURES: &[&str] = &[
+    "architecture",
+    "backer",
+    "backers",
     "badge",
+    "badges",
     "banner",
     "build",
+    "chart",
+    "cover",
     "coverage",
     "demo",
+    "diagram",
+    "example",
+    "graph",
     "hero",
+    "overview",
+    "partner",
+    "partners",
     "preview",
     "screen",
+    "screens",
     "screenshot",
     "screenshots",
+    "social",
+    "sponsor",
+    "sponsors",
     "status",
+    "usage",
 ];
+const ONLY_DARK: &str = "#gh-dark-mode-only";
+const ONLY_LIGHT: &str = "#gh-light-mode-only";
 
 /// `<picture>`, `<img>` and `![alt](file)`.
 static IMAGE: LazyLock<Regex> = LazyLock::new(|| {
@@ -42,6 +98,7 @@ static INSIDE: LazyLock<Regex> =
 static SECTION: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?im)^ {0,3}##|<h2\b"));
 static TITLE: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"(?im)^#[ \t]+(.+)$|<h1\b[^>]*>((?s:.*?))</h1>"));
+static TITLE_END: LazyLock<Regex> = LazyLock::new(|| pattern(r":\s|\s[-–—|]\s|[–—|]"));
 static MARKUP: LazyLock<Regex> = LazyLock::new(|| pattern(r"<[^>]*>|!\[[^\]]*\]\([^)]*\)"));
 /// A README on GitHub often names its own files by their address there. One of
 /// another repository names a file that isn't here.
@@ -81,33 +138,41 @@ fn icon_in(project: &Project, file: &str) -> Option<Icon> {
     if let Some(title) = TITLE.captures(head) {
         let title = title.get(1).or_else(|| title.get(2));
         let title = title.map_or("", |title| title.as_str());
-        names.push(words(&MARKUP.replace_all(title, " ")));
+        let title = MARKUP.replace_all(title, " ");
+        // `Acme: a kit for sites` is called Acme.
+        let short = TITLE_END.splitn(&title, 2).next().unwrap_or_default();
+        names.extend([words(&title), words(short)]);
     }
+    if let Some(package) = json(project, "package.json") {
+        let name = package["name"].as_str().unwrap_or_default();
+        names.push(words(split(name).1));
+    }
+    names.retain(|name| !name.is_empty());
 
-    let (mut light, mut dark) = (Vec::new(), Vec::new());
-    for image in images(head) {
-        if !image
-            .links
-            .iter()
-            .any(|(_, link)| is_logo(&image.alt, link, &names))
-        {
-            continue;
+    let logos = images(head)
+        .into_iter()
+        .filter_map(|image| Some((image.says(&names)?, image)));
+    logos.into_iter().find_map(|(says, image)| {
+        let files = |of_dark: bool| -> Vec<String> {
+            let links = image
+                .links
+                .iter()
+                .filter(|(is_dark, _)| *is_dark == of_dark);
+            let files = links.filter_map(|(_, link)| file_of(file, link));
+            // A picture that only has the project's name can be of anything.
+            let files = files.filter(|name| {
+                let shown = || project.icon(name);
+                says == Says::Logo || shown().is_some_and(|it| is_nearly_square(&it))
+            });
+            files.collect()
+        };
+        let (light, dark) = (files(false), files(true));
+        let dark = &dark[..dark.len().min(1)];
+        if light.is_empty() {
+            return pair(project, &[], dark);
         }
-        for (is_dark, link) in &image.links {
-            if let Some(path) = file_of(file, link) {
-                let is_dark = *is_dark || link.ends_with("#gh-dark-mode-only");
-                let list = if is_dark { &mut dark } else { &mut light };
-                list.push(path);
-            }
-        }
-    }
-    dark.truncate(1);
-    if light.is_empty() {
-        return pair(project, &[], &dark);
-    }
-    light
-        .chunks(1)
-        .find_map(|light| pair(project, light, &dark))
+        light.chunks(1).find_map(|light| pair(project, light, dark))
+    })
 }
 
 /// The path of a file a README shows; from the top is from the project's.
@@ -121,7 +186,22 @@ fn file_of(readme: &str, link: &str) -> Option<String> {
     beside(from, &own)
 }
 
+/// Two that follow each other, one for each of GitHub's themes, are one.
 fn images(head: &str) -> Vec<Image> {
+    let mut images: Vec<Image> = Vec::new();
+    for image in single_images(head) {
+        let before = images.last().and_then(Image::only_theme);
+        match (before, image.only_theme(), images.last_mut()) {
+            (Some(before), Some(theme), Some(last)) if before != theme => {
+                last.links.extend(image.links);
+            }
+            _ => images.push(image),
+        }
+    }
+    images
+}
+
+fn single_images(head: &str) -> Vec<Image> {
     let images = IMAGE.captures_iter(head).map(|found| {
         let part = |group: usize| found.get(group).map(|part| part.as_str());
         if let Some(inside) = part(1) {
@@ -133,7 +213,7 @@ fn images(head: &str) -> Vec<Image> {
         };
         Image {
             alt: alt.to_string(),
-            links: vec![(false, link.to_string())],
+            links: vec![(link.ends_with(ONLY_DARK), link.to_string())],
         }
     });
     images.collect()
@@ -157,9 +237,13 @@ fn picture(inside: &str) -> Image {
             image.links.push((is_dark, link.to_string()));
         }
     }
-    // Often the dark one, for a page that knows no theme.
-    if image.links.iter().all(|(is_dark, _)| *is_dark) {
+    // What is shown where no source fits: with one for each theme nowhere.
+    let has = |of_dark: bool| image.links.iter().any(|(is_dark, _)| *is_dark == of_dark);
+    let (has_light, has_dark) = (has(false), has(true));
+    if !has_light {
         image.links.push((false, shown.to_string()));
+    } else if !has_dark {
+        image.links.push((true, shown.to_string()));
     }
     image
 }
@@ -173,35 +257,79 @@ fn attribute<'a>(tag: &'a str, name: &str) -> &'a str {
     value.map_or("", |value| value.as_str().trim())
 }
 
-/// Its text or its file is the project's name, or says that it is a logo and
-/// not somebody else's.
-fn is_logo(alt: &str, link: &str, names: &[Vec<String>]) -> bool {
-    let file = link.split(['?', '#']).next().unwrap_or_default();
-    let file = split(file).1;
-    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-    let texts = [words(alt), words(stem)];
-    let is_one_of = |word: &String, list: &[&str]| list.contains(&word.as_str());
-    if texts
-        .iter()
-        .flatten()
-        .any(|word| is_one_of(word, &OTHER_PICTURES))
-    {
-        return false;
-    }
-    texts.iter().filter(|text| !text.is_empty()).any(|text| {
-        if names.iter().any(|name| name.concat() == text.concat()) {
-            return true;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Says {
+    /// That it is a logo, and nobody else's.
+    Logo,
+    /// The project's name, and nothing more.
+    Name,
+}
+
+impl Image {
+    /// The one theme it is for, by GitHub's own words: whether that is dark.
+    fn only_theme(&self) -> Option<bool> {
+        match self.links.as_slice() {
+            [(_, link)] if link.ends_with(ONLY_DARK) => Some(true),
+            [(_, link)] if link.ends_with(ONLY_LIGHT) => Some(false),
+            _ => None,
         }
-        let whose: Vec<&String> = text
-            .iter()
-            .filter(|word| !is_one_of(word, &PLAIN_WORDS))
-            .filter(|word| !word.chars().all(|letter| letter.is_ascii_digit()))
-            .collect();
-        let ours = |word: &String| {
-            let mut names = names.iter();
-            names.any(|name| name.contains(word) || name.concat() == *word)
+    }
+
+    fn says(&self, names: &[Vec<String>]) -> Option<Says> {
+        let mut said = None;
+        for (_, link) in &self.links {
+            let says = says(&words(&self.alt), link, names)?;
+            if said != Some(Says::Logo) {
+                said = Some(says);
+            }
+        }
+        said
+    }
+}
+
+/// What a picture's text and its file say together. `None` when one of them
+/// speaks of somebody else, or of another kind of picture.
+fn says(alt: &[String], link: &str, names: &[Vec<String>]) -> Option<Says> {
+    let path = link.split(['?', '#']).next().unwrap_or_default();
+    let (folders, file) = split(path);
+    let stem = words(file.rsplit_once('.').map_or(file, |(stem, _)| stem));
+    let is_in = |word: &String, list: &[&str]| list.contains(&word.as_str());
+    let is_ours = |word: &String| names.iter().any(|name| name.contains(word));
+    let folders = words(folders);
+    let mut all = alt.iter().chain(&stem).chain(&folders);
+    if all.any(|word| is_in(word, OTHER_PICTURES) && !is_ours(word)) {
+        return None;
+    }
+
+    let is_name = |text: &[String]| {
+        let bare = own_words(text);
+        let same = |name: &Vec<String>| {
+            name.concat() == text.concat() || (!bare.is_empty() && own_words(name) == bare)
         };
-        text.iter().any(|word| is_one_of(word, &["icon", "logo"]))
-            && (whose.is_empty() || whose.into_iter().any(ours))
-    })
+        names.iter().any(same)
+    };
+    let says_logo = |text: &[String]| text.iter().any(|word| is_in(word, &LOGO_WORDS));
+    // Only a text is a sentence, in which the whole name can stand.
+    let has_name = |text: &[String]| {
+        let mut names = names.iter().filter(|name| !name.is_empty());
+        names.any(|name| text.windows(name.len()).any(|part| part == name))
+    };
+    let fits_alt = own_words(alt).is_empty() || is_name(alt) || (says_logo(alt) && has_name(alt));
+    let fits_file = own_words(&stem).is_empty() || is_name(&stem);
+    if !fits_alt || !fits_file {
+        return None;
+    }
+    if says_logo(alt) || says_logo(&stem) {
+        return Some(Says::Logo);
+    }
+    (is_name(alt) || is_name(&stem)).then_some(Says::Name)
+}
+
+/// The words that say whose it is. Not a single letter, nor a size.
+fn own_words(text: &[String]) -> String {
+    let words = text.iter().filter(|word| {
+        let is_size = word.starts_with(|letter: char| letter.is_ascii_digit());
+        word.chars().count() > 1 && !is_size && !PLAIN_WORDS.contains(&word.as_str())
+    });
+    words.map(String::as_str).collect()
 }

@@ -9,6 +9,7 @@
 //! Copyright (c) 2026 T3 Tools Inc. MIT License, see `ade/NOTICE`.
 
 mod picture;
+mod templates;
 mod wider;
 
 use std::collections::{HashMap, HashSet};
@@ -83,6 +84,8 @@ const MAX_LINKS: usize = 40;
 const KEPT: Duration = Duration::from_secs(10 * 60);
 const KEPT_WITHOUT: Duration = Duration::from_secs(60);
 const MAX_KEPT: usize = 64;
+/// So many names in one folder are looked at.
+const MAX_ENTRIES: usize = 20_000;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct WorkspaceIconRequest {
@@ -338,12 +341,14 @@ fn find_icon(folder: &str, cfg: &ShellConfig, deadline: Instant) -> Result<Optio
         .iter()
         .find_map(|name| project.icon(name))
         .or_else(|| PAGES.iter().find_map(|page| project.icon_named_in(page)))
-        .or_else(|| LAST_ICONS.iter().find_map(|name| project.icon(name)))
-        .map(|light| {
+        .or_else(|| LAST_ICONS.iter().find_map(|name| project.icon(name)));
+    let icon = match icon {
+        Some(light) => {
             let dark = wider::dark_of(&project, &light);
-            light.into_icon(dark)
-        })
-        .or_else(|| wider::find(&project));
+            Some(light.into_icon(dark))
+        }
+        None => wider::find(&project)?,
+    };
     if icon.is_none() && project.is_over() {
         return Err(Slow);
     }
@@ -363,19 +368,18 @@ impl Project<'_> {
     }
 
     fn icon(&self, name: &str) -> Option<Picture> {
-        if wider::is_template_icon(name) {
-            return None;
-        }
         let (path, bytes) = self.read(name, MAX_ICON_BYTES + 1)?;
         if bytes.len() as u64 > MAX_ICON_BYTES {
             return None;
         }
         let media_type = picture::media_type(&bytes)?;
-        Some(Picture {
+        let picture = Picture {
             path,
             bytes,
             media_type,
-        })
+        };
+        let is_other = wider::is_banner(&picture) || templates::is_from_a_template(&picture.bytes);
+        (!is_other).then_some(picture)
     }
 
     fn icon_named_in(&self, page: &str) -> Option<Picture> {
@@ -459,8 +463,8 @@ impl Project<'_> {
     }
 
     /// The files and folders in a folder of the project, by name, and which are
-    /// folders. Links and anything else are left out, and only the first
-    /// `limit` are looked at.
+    /// folders. Links and anything else are left out, and so is what comes
+    /// after the first `limit`.
     fn entries(&self, name: &str, limit: usize) -> Vec<(String, bool)> {
         let folder = self
             .inside(name)
@@ -469,7 +473,8 @@ impl Project<'_> {
             return Vec::new();
         };
         let mut entries: Vec<(String, bool)> = folder
-            .take(limit)
+            // Before they are in order, so the same project has the same ones.
+            .take(MAX_ENTRIES)
             .filter_map(|entry| {
                 let entry = entry.ok()?;
                 let kind = entry.file_type().ok()?;
@@ -478,6 +483,7 @@ impl Project<'_> {
             })
             .collect();
         entries.sort();
+        entries.truncate(limit);
         entries
     }
 

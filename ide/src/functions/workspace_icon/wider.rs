@@ -13,33 +13,24 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::Value;
 
-use super::{ADDRESS, Icon, Picture, Project, pattern, percent_decoded, picture};
+use super::{ADDRESS, Icon, Picture, Project, Slow, pattern, percent_decoded, picture};
 
 /// Pixels that are enough wherever an icon is shown.
 const SIDE: u32 = 128;
 /// Of one icon in many sizes, so many files are looked at.
 const MAX_SIZES: usize = 40;
 const MANIFEST_BYTES: u64 = 256 * 1024;
-/// The names under which templates bring their framework's own logo.
-const TEMPLATE_ICONS: [&str; 5] = [
-    "next.svg",
-    "react.svg",
-    "tauri.svg",
-    "vercel.svg",
-    "vite.svg",
-];
 
-pub(super) fn find(project: &Project) -> Option<Icon> {
-    let files = files::files(project);
-    declared::icon(project, &files)
-        .or_else(|| apps::icon(project, &files))
+/// What is said of the whole project comes before what is said of a part.
+pub(super) fn find(project: &Project) -> Result<Option<Icon>, Slow> {
+    let files = files::files(project)?;
+    let icon = declared::icon(project, &files)
         .or_else(|| readme::icon(project, &files))
+        .or_else(|| apps::icon(project, &files))
+        .or_else(|| declared::icon_of_a_part(project, &files))
         .or_else(|| usual::icon(project, &files))
-        .or_else(|| usual::site_icon(project, &files))
-}
-
-pub(super) fn is_template_icon(name: &str) -> bool {
-    TEMPLATE_ICONS.contains(&split(name).1)
+        .or_else(|| usual::site_icon(project, &files));
+    Ok(icon)
 }
 
 /// The icon for a dark theme that lies beside this one: `logo-dark.svg` beside
@@ -85,13 +76,6 @@ fn pick(project: &Project, names: &[String]) -> Option<Picture> {
         .filter_map(|name| {
             let icon = project.icon(name)?;
             let size = picture::size(&icon.bytes);
-            let shape = size.map(|(width, height)| (f64::from(width), f64::from(height)));
-            if shape
-                .or_else(|| svg_shape(&icon.bytes))
-                .is_some_and(is_banner)
-            {
-                return None;
-            }
             let side = size.map_or(SIDE, |(width, height)| width.max(height));
             let too_small = side < SIDE;
             let rank = if too_small { u32::MAX - side } else { side };
@@ -102,8 +86,20 @@ fn pick(project: &Project, names: &[String]) -> Option<Picture> {
 }
 
 /// A name written out, a screenshot in a frame: nothing for a small square.
-fn is_banner((width, height): (f64, f64)) -> bool {
-    width > 2.0 * height || height > 2.0 * width
+pub(super) fn is_banner(picture: &Picture) -> bool {
+    longer_than(picture, 2.0).unwrap_or(false)
+}
+
+fn is_nearly_square(picture: &Picture) -> bool {
+    longer_than(picture, 1.25).is_some_and(|longer| !longer)
+}
+
+/// Whether one side is more than `times` the other, where that can be told.
+fn longer_than(picture: &Picture, times: f64) -> Option<bool> {
+    let size = picture::size(&picture.bytes);
+    let size = size.map(|(width, height)| (f64::from(width), f64::from(height)));
+    let (width, height) = size.or_else(|| svg_shape(&picture.bytes))?;
+    Some(width > times * height || height > times * width)
 }
 
 /// The two sides of an SVG, in whatever unit it has.
@@ -145,6 +141,24 @@ fn beside(file: &str, link: &str) -> Option<String> {
     }
     let path = link.split(['?', '#']).next()?.trim_start_matches('/');
     (!path.is_empty()).then(|| join(split(file).0, &percent_decoded(path)))
+}
+
+/// The files a link in a site's manifest can mean. One from the top starts at
+/// what is served, which can be any of the folders around the manifest.
+fn served(file: &str, link: &str) -> Vec<String> {
+    if !link.starts_with('/') {
+        return beside(file, link).into_iter().collect();
+    }
+    let mut files = Vec::new();
+    let mut around = file;
+    while let Some(found) = beside(around, link) {
+        files.push(found);
+        if split(around).0.is_empty() {
+            break;
+        }
+        around = split(around).0;
+    }
+    files
 }
 
 /// A broken file counts as not there.

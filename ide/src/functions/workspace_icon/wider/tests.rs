@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use tempfile::{TempDir, tempdir};
 
 use super::super::{Icon, IconCache, MAX_ICON_BYTES, WorkspaceIconRequest, find_icon, handle_icon};
-use super::{is_banner, svg_shape, words};
+use super::{files, svg_shape, words};
 use crate::config::ShellConfig;
 
 /// A PNG as far as anybody looks here.
@@ -78,17 +78,23 @@ fn each_place_comes_before_the_next() {
     let mut places = vec!["site/public/favicon.png"];
     for (name, text, icon) in [
         ("docs/logo.png", "64x64", "docs/logo.png"),
-        ("README.md", LOGO_README, "art/a.png"),
+        (
+            "part/web/public/site.webmanifest",
+            r#"{"icons":[{"src":"/c.png"}]}"#,
+            "part/web/public/c.png",
+        ),
         (
             "app/src/main/res/mipmap-hdpi/ic_launcher.png",
             "72x72",
             "app/src/main/res/mipmap-hdpi/ic_launcher.png",
         ),
+        ("README.md", LOGO_README, "art/a.png"),
         ("package.json", r#"{"icon":"art/b.png"}"#, "art/b.png"),
         ("static/favicon.png", "32x32", "static/favicon.png"),
     ] {
         put(&folder, "art/a.png", &png(64, 64));
         put(&folder, "art/b.png", &png(64, 64));
+        put(&folder, "part/web/public/c.png", &png(64, 64));
         assert_eq!(found_in(folder.path()).as_deref(), places.last().copied());
         let bytes = if name.ends_with(".png") {
             png(64, 64)
@@ -112,7 +118,8 @@ fn a_manifest_names_the_icon() {
         ),
         (
             "pyproject.toml",
-            "[tool.briefcase.app.acme]\nicon = \"art/a.png\"\n",
+            // Without an ending, as Briefcase wants it.
+            "[tool.briefcase.app.acme]\nicon = \"art/a\"\n",
         ),
         // A browser extension's.
         ("manifest.json", r#"{"icons":{"128":"art/a.png"}}"#),
@@ -123,6 +130,11 @@ fn a_manifest_names_the_icon() {
         (
             "web/manifest.webmanifest",
             r#"{"icons":[{"src":"../art/a.png","sizes":"128x128"}]}"#,
+        ),
+        // From the top of what is served, which is further up.
+        (
+            "art/favicon/site.webmanifest",
+            r#"{"icons":[{"src":"/a.png"}]}"#,
         ),
     ] {
         expect(&[icon, (file, text)], "art/a.png");
@@ -216,7 +228,8 @@ fn a_readme_shows_the_logo_at_its_top() {
         "# Acme\n![Acme logo](art/a.png)",
         "# Acme\n![](./art/a.png \"Acme\") ![Logo](/art/a.png)",
         "<h1><img src='art/a.png' alt=\"Acme\" width=80> Acme</h1>",
-        "# The Acme Kit\n<img alt=\"Acme icon\" src=\"art/a.png?raw=true\">",
+        "# Acme: the kit\n<img alt=\"Acme icon\" src=\"art/a.png?raw=true\">",
+        "# Acme Kit | Fast\n![The logo of the Acme Kit](art/a.png)",
         "![logo](https://raw.githubusercontent.com/acme/kit/main/art/a.png)",
         "![logo](https://github.com/acme/kit/blob/main/art/a.png?raw=true)",
     ] {
@@ -237,9 +250,43 @@ fn a_readme_shows_the_logo_at_its_top() {
         "# Acme\n![Discord logo](art/a.png)",
         "# Acme\n![Acme logo, build status](art/a.png)",
         "# Acme\n![Acme logo screenshot](art/a.png)",
+        // One word of the name is somebody else's.
+        "# React Dashboard\n![React logo](art/a.png)",
     ] {
         expect_none(&[("README.md", text), logo]);
     }
+    let named = [("package.json", r#"{"name":"@acme/kit"}"#), logo];
+    expect(
+        &[named[0], logo, ("README.md", "![Kit logo](art/a.png)")],
+        "art/a.png",
+    );
+}
+
+#[test]
+fn a_readmes_picture_is_judged_by_its_file_too() {
+    for (file, alt) in [
+        ("docs/sponsors/warp/logo.png", "Warp"),
+        ("docs/sponsors/logo.png", "Acme"),
+        ("art/warp.png", "Logo"),
+        ("docs/overview.png", "Acme"),
+        ("docs/screenshots/acme.png", ""),
+    ] {
+        let text = format!("# Acme\n![{alt}]({file})");
+        expect_none(&[("README.md", &text), (file, "128x128")]);
+    }
+    // The name alone can stand on anything: only a small square is a logo.
+    let text = "# Acme\n![Acme](art/acme.png)";
+    expect(
+        &[("README.md", text), ("art/acme.png", "128x120")],
+        "art/acme.png",
+    );
+    expect_none(&[("README.md", text), ("art/acme.png", "1200x800")]);
+    // A word of the project's own name says nothing against it.
+    let text = "# Build Kit\n![Build Kit logo](art/a.png)";
+    expect(
+        &[("README.md", text), ("art/a.png", "128x128")],
+        "art/a.png",
+    );
 }
 
 #[test]
@@ -265,13 +312,14 @@ fn a_badge_a_screenshot_and_a_banner_are_no_icon() {
         Some((300.0, 100.0))
     );
     assert_eq!(svg_shape(br#"<svg width="100%" height="10"/>"#), None);
-    assert!(!is_banner((1.0, 2.0)));
+    expect_none(&[("assets/logo.svg", "300x100")]);
 }
 
 #[test]
 fn a_templates_logo_is_no_icon() {
     let page = "<link rel=icon href=/vite.svg>";
-    let vite = ("public/vite.svg", "32x32");
+    let vercel = r##"<svg fill="none" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1155 1000"><path d="m577.3 0 577.4 1000H0z" fill="#fff"/></svg>"##;
+    let vite = ("public/vite.svg", vercel);
     expect_none(&[("index.html", page), vite]);
     expect(
         &[("index.html", page), vite, ("docs/icon.svg", "32x32")],
@@ -286,9 +334,14 @@ fn a_logo_lies_in_the_usual_folders() {
         ".github/logo.png",
         "docs/images/Logo.webp",
         "docs/icon.png",
+        "public/logo.svg",
+        "static/img/logo.svg",
+        // Further down only in Next.js's own folder.
+        "apps/web/app/icon.svg",
     ] {
         expect(&[(name, "64x64")], name);
     }
+    expect_none(&[("apps/web/public/icon.svg", "64x64")]);
     expect_none(&[("src/logo.png", "64x64")]);
     expect_none(&[(".hidden/public/favicon.svg", "64x64")]);
 
@@ -325,12 +378,27 @@ fn a_dark_and_a_light_one_are_both_there() {
             "README.md".into(),
             "![logo](art/b.png#gh-dark-mode-only)\n![logo](art/a.png#gh-light-mode-only)",
         ),
+        (
+            "README.md".into(),
+            "<picture><source media='(prefers-color-scheme: light)' srcset=art/a.png>
+             <img alt=logo src=art/b.png></picture>",
+        ),
+        (
+            "app.json".into(),
+            r#"{"expo":{"ios":{"icon":{"light":"art/a.png","dark":"art/b.png"}}}}"#,
+        ),
     ] {
         let folder = project(&[two[0], two[1], (&file, text)]);
         let icon = find(folder.path()).unwrap();
         assert!(icon.path.ends_with("a.png"), "{text}: {}", icon.path);
         assert!(icon.dark.is_some_and(|dark| dark != icon.data), "{text}");
     }
+    // Not of two different pictures.
+    let text = "![Acme icon](art/a.png)\n<picture><source media='(prefers-color-scheme: dark)' \
+        srcset=art/b.png><img alt='Acme logo' src=art/a.png></picture>";
+    let text = format!("# Acme\n{text}");
+    let icon = find(project(&[two[0], two[1], ("README.md", &text)]).path()).unwrap();
+    assert_eq!(icon.dark, None);
 }
 
 #[test]
@@ -373,6 +441,8 @@ fn other_peoples_folders_are_not_searched() {
         "build",
         "ios/Pods",
         "examples/a",
+        "demo",
+        "packages/create-acme/template-react",
         "Tests",
         ".cache",
     ] {
@@ -396,13 +466,24 @@ fn a_search_goes_so_deep_and_no_deeper() {
 #[cfg(unix)]
 #[test]
 fn a_linked_folder_is_not_searched() {
-    let (folder, outside) = (
-        tempdir().unwrap(),
-        project(&[("public/favicon.svg", "64x64")]),
-    );
-    std::os::unix::fs::symlink(outside.path(), folder.path().join("site")).unwrap();
-    std::os::unix::fs::symlink(".", folder.path().join("again")).unwrap();
+    // The way it really lies there is one the search passes over.
+    let folder = project(&[("vendor/site/public/favicon.svg", "64x64")]);
+    let link = folder.path().join("site");
+    std::os::unix::fs::symlink("vendor/site", &link).unwrap();
+    assert!(link.join("public/favicon.svg").is_file());
     assert_eq!(found_in(folder.path()), None);
+}
+
+#[test]
+fn a_search_that_ran_out_of_time_says_so() {
+    let folder = project(&[("site/public/favicon.svg", "64x64")]);
+    let cfg = ShellConfig::default();
+    let project = Project {
+        root: std::fs::canonicalize(folder.path()).unwrap(),
+        cfg: &cfg,
+        deadline: Instant::now(),
+    };
+    assert_eq!(files::files(&project), Err(Slow));
 }
 
 #[test]

@@ -4,7 +4,7 @@
 use super::super::{Icon, Project};
 use super::{pair, split, words};
 
-const FOLDERS: [&str; 16] = [
+const FOLDERS: &[&str] = &[
     "",
     ".github",
     ".github/assets",
@@ -12,6 +12,7 @@ const FOLDERS: [&str; 16] = [
     ".github/images",
     ".github/logo",
     "docs",
+    "docs/_static",
     "docs/assets",
     "docs/images",
     "docs/img",
@@ -19,11 +20,20 @@ const FOLDERS: [&str; 16] = [
     "docs/public",
     "docs/static",
     "assets",
+    "assets/images",
     "images",
     "img",
+    "public",
+    "public/images",
+    "src/assets",
+    "static",
+    "static/images",
+    "static/img",
 ];
 const ENDINGS: [&str; 6] = ["ico", "jpeg", "jpg", "png", "svg", "webp"];
 const FAVICONS: [&str; 3] = ["favicon.ico", "favicon.png", "favicon.svg"];
+/// As Next.js calls them, in its `app` folder only.
+const APP_ICONS: [&str; 3] = ["icon.ico", "icon.png", "icon.svg"];
 
 /// Also with the project's name in front: `acme-logo.svg`.
 pub(super) fn icon(project: &Project, files: &[String]) -> Option<Icon> {
@@ -69,12 +79,15 @@ pub(super) fn site_icon(project: &Project, files: &[String]) -> Option<Icon> {
     let mut folders = files.chunk_by(|one, next| split(one).0 == split(next).0);
     folders.find_map(|files| {
         let folder = split(files.first()?).0;
-        if !["app", "public", "static"].contains(&split(folder).1) {
+        let folder = split(folder).1;
+        if !["app", "public", "static"].contains(&folder) {
             return None;
         }
-        let icons = files
-            .iter()
-            .filter(|file| FAVICONS.contains(&split(file).1));
-        pair(project, &icons.cloned().collect::<Vec<_>>(), &[])
+        let called = |names: &[&str]| {
+            let files = files.iter().filter(|file| names.contains(&split(file).1));
+            pair(project, &files.cloned().collect::<Vec<_>>(), &[])
+        };
+        let app_icon = || called(&APP_ICONS);
+        called(&FAVICONS).or_else(|| (folder == "app").then(app_icon)?)
     })
 }
