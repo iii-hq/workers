@@ -675,13 +675,25 @@ async fn what_was_picked_or_reset_in_the_copy_meanwhile_stays() {
     assert_eq!(view["asks"], true);
     assert_eq!(value(&view, "fast"), json!(true), "the rest comes along");
 
+    let reset = |copy: &str| s.host.invoke(RESET, json!({"session_id": copy}));
     set(&s, "s3", "mode", json!("default")).await.unwrap();
-    let reset = s.host.invoke(RESET, json!({"session_id": "s3"})).await;
-    reset.unwrap();
-    fork(&s, "s1", "s3").await.unwrap();
-    assert_eq!(get(&s, "s3").await["chosen"], false);
-    let stored = s.host.state_value(SCOPE, "s3").unwrap();
-    assert_eq!(stored["values"], json!({}));
+    for copy in ["s3", "s4"] {
+        reset(copy).await.unwrap();
+        fork(&s, "s1", copy).await.unwrap();
+        assert_eq!(get(&s, copy).await["chosen"], false, "{copy}");
+        let stored = s.host.state_value(SCOPE, copy).unwrap();
+        assert_eq!(stored["values"], json!({}), "{copy}");
+    }
+    // A copy of that one starts afresh.
+    set(&s, "s3", "mode", json!("auto")).await.unwrap();
+    fork(&s, "s3", "s5").await.unwrap();
+    assert!(
+        s.host
+            .state_value(SCOPE, "s5")
+            .unwrap()
+            .get("was_reset")
+            .is_none()
+    );
 }
 
 // Prevents: a window on the copy that goes on showing the settings' mode.

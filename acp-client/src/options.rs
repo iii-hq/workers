@@ -81,6 +81,10 @@ pub struct ChatRecord {
     pub waiting: BTreeSet<String>,
     /// The permission options a person picked: the chat asks while there is one.
     pub picks: BTreeSet<String>,
+    /// A person took the picks back: a copy that is only then given its
+    /// original's leaves it at that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub was_reset: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -238,6 +242,7 @@ impl Manager {
                 let dropped = std::mem::take(&mut record.values);
                 record.waiting.extend(dropped.into_keys());
                 record.picks.clear();
+                record.was_reset = true;
             })
             .await?;
         Ok(self.changed(&entry, cache.as_ref(), &record))
@@ -267,6 +272,7 @@ impl Manager {
         let mut from = self.chat_record(&req.from_session_id, key);
         // The copy's agent has been told none of it yet.
         from.waiting = from.values.keys().cloned().collect();
+        from.was_reset = false;
         let nothing_kept = ChatRecord {
             session_id: from.session_id.clone(),
             agent: from.agent.clone(),
@@ -275,9 +281,7 @@ impl Manager {
         };
         if from != nothing_kept {
             let write = self.write_options(key, &req.session_id, |record| {
-                // Only a reset leaves an option waiting without a value.
-                let reset = |id: &String| !record.values.contains_key(id);
-                if record.waiting.iter().any(reset) {
+                if record.was_reset {
                     return;
                 }
                 let picked = std::mem::take(record);
