@@ -20,6 +20,13 @@
 
 ### Added
 
+- **A chat at its usage limit says so at its end, with what you can do.** "Usage limit reached. Carries
+  on at 23:00" with "Don't wait" and "Try now", or "Back at 23:00" with "Carry on at 23:00" where it
+  doesn't go on by itself. The card of the failure asks for nothing while the chat waits, once the
+  limit is back, or after the chat has tried again. For a Claude Code account the card above the
+  composer keeps to the other accounts, and the time stands in one place. "Carry on after a usage
+  limit" in Settings › Chat turns waiting on or off; it is off at first. Needs a harness with
+  `harness::limits::list`.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
