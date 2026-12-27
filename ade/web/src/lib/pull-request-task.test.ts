@@ -89,6 +89,15 @@ describe('appendTask', () => {
     const more = `${once}\n\nAnd then rest`
     expect(appendTask(more, 'Fix it\nnow')).toBe(more)
     expect(appendTask('Fix it now', 'Fix it')).toBe('Fix it now\n\nFix it')
+    expect(appendTask('Fix it  \nnow\t', 'Fix it\nnow')).toBe('Fix it  \nnow\t')
+  })
+
+  it('takes no longer for a draft with a lot of space in it', () => {
+    const draft = `${' '.repeat(50_000)}x`
+    const from = performance.now()
+    expect(appendTask(draft, 'Fix it')).toBe(`${draft}\n\nFix it`)
+    // It was seconds when each space began a search of its own.
+    expect(performance.now() - from).toBeLessThan(500)
   })
 })
 

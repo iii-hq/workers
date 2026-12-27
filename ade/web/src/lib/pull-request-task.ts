@@ -102,7 +102,12 @@ export function fixChecksTask(
 export function appendTask(typed: string, task: string): string {
   const added = task.trim()
   const kept = typed.trimEnd()
-  const plain = (text: string) => text.replace(/[ \t]+$/gmu, '').trim()
+  const plain = (text: string) =>
+    text
+      .split('\n')
+      .map((line) => line.trimEnd())
+      .join('\n')
+      .trim()
   if (`\n\n${plain(kept)}\n\n`.includes(`\n\n${plain(added)}\n\n`)) return typed
   return kept ? `${kept}\n\n${added}` : added
 }
