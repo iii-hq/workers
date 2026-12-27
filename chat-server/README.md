@@ -68,7 +68,8 @@ host_can_chat: false          # let who works at this machine chat from this sam
 - **Back `data_path` up.** It is the only complete copy. A person's machines
   keep what they have read, not everybody's messages.
 - Leave `host_can_chat` off on a computer several people reach directly: any
-  of them could be the host.
+  of them could be the host. It takes effect at once; the other two are read when
+  the worker starts.
 
 ## What the server can and cannot see
 

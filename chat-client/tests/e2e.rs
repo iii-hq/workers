@@ -235,6 +235,21 @@ impl Machine {
             .unwrap_or_else(|error| panic!("{function_id}: {error}"))
     }
 
+    async fn start_secrets(&mut self) {
+        let args = ["--url", &self.url];
+        let secrets = Process::start(&self.binaries.secrets, &args, &self.home, "secrets.log");
+        self.others.push(secrets);
+        self.answers("secrets::status").await;
+    }
+
+    async fn lets_host_chat(&self, can: bool) {
+        let id = json!({ "id": "chat-server" });
+        let mut value = self.get("configuration::get", id).await["value"].take();
+        value["host_can_chat"] = can.into();
+        let set = json!({ "id": "chat-server", "value": value });
+        self.get("configuration::set", set).await;
+    }
+
     fn start_chat_server(&mut self) {
         let server = self.binaries.server.clone();
         self.chat = None;
@@ -274,15 +289,7 @@ impl Machine {
     /// A person's machine, with the chat page open on it.
     async fn person(binaries: &Arc<Binaries>, name: &str) -> Self {
         let mut machine = Self::boot(binaries, name).await;
-        let args = ["--url", &machine.url];
-        let secrets = Process::start(
-            &machine.binaries.secrets,
-            &args,
-            &machine.home,
-            "secrets.log",
-        );
-        machine.others.push(secrets);
-        machine.answers("secrets::status").await;
+        machine.start_secrets().await;
         machine.start_chat();
         machine.stage("no_team").await;
         let sink = machine.heard.clone();
@@ -505,4 +512,57 @@ async fn two_people_on_three_machines_talk_through_a_fourth() {
     ana.say("#general", "Depois da saída").await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(bia.said("#general").await, ["Bom dia, time!"]);
+}
+
+/// Without a computer of its own, the team's chat can be on the machine of one of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_works_at_the_server_chats_from_it_once_that_is_turned_on() {
+    let Some(binaries) = binaries() else {
+        return;
+    };
+    let (mut clara, bia) = tokio::join!(
+        Machine::server(&binaries),
+        Machine::person(&binaries, "bia-laptop"),
+    );
+    clara.start_secrets().await;
+    let client = clara.worker(Path::new(env!("CARGO_BIN_EXE_chat-client")), "chat-client");
+    clara.others.push(client);
+
+    // Until then it says what to do.
+    clara.stage("blocked").await;
+    assert_eq!(clara.status().await["error"]["code"], "HOST_IS_OFF");
+
+    clara.lets_host_chat(true).await;
+    clara.stage("new_person").await;
+    clara.get("chat-client::setup::create", json!({})).await;
+    clara.stage("ready").await;
+
+    bia.join(&clara, "bia").await;
+    bia.stage("new_person").await;
+    bia.get("chat-client::setup::create", json!({})).await;
+    bia.stage("ready").await;
+    until("Bia knows Clara", async || {
+        let direct = json!({ "people": ["clara"] });
+        bia.ask("chat-client::conversation::open-direct", direct)
+            .await
+            .is_ok()
+    })
+    .await;
+    bia.say("@clara", "Só para você").await;
+    clara.sees("@bia", &["Só para você"]).await;
+    clara.say("@bia", "Recebi").await;
+    bia.sees("@clara", &["Só para você", "Recebi"]).await;
+    // And out again when that is turned off, with nothing lost.
+    clara.lets_host_chat(false).await;
+    until("Clara is out", async || {
+        clara.status().await["online"] == false
+    })
+    .await;
+    bia.say("#general", "Bom dia").await;
+    clara.lets_host_chat(true).await;
+    clara.sees("#general", &["Bom dia"]).await;
+    bia.say("@clara", "Voltou?").await;
+    clara
+        .sees("@bia", &["Só para você", "Recebi", "Voltou?"])
+        .await;
 }

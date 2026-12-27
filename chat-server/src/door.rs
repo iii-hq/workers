@@ -10,6 +10,7 @@
 //! What is new is called on each connected machine ([`Door::tell`]).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
@@ -52,7 +53,7 @@ pub struct Door {
     service: Arc<Service>,
     seats: Mutex<HashMap<String, Seat>>,
     team: RwLock<Team>,
-    host_can_chat: bool,
+    host_can_chat: AtomicBool,
     boot: String,
 }
 
@@ -93,13 +94,27 @@ pub struct Empty {}
 impl Door {
     pub fn new(iii: Arc<IIIClient>, service: Arc<Service>, host_can_chat: bool) -> Arc<Self> {
         Arc::new(Self {
-            host_can_chat,
+            host_can_chat: host_can_chat.into(),
             boot: iii_chat_protocol::b64(&iii_chat_protocol::random::<12>()),
             iii,
             service,
             seats: Mutex::default(),
             team: RwLock::default(),
         })
+    }
+
+    fn host_can_chat(&self) -> bool {
+        self.host_can_chat.load(Ordering::Relaxed)
+    }
+
+    /// Lets the person of this machine in, or closes the connections they have.
+    pub async fn let_host_chat(&self, can: bool) {
+        if self.host_can_chat.swap(can, Ordering::Relaxed) == can {
+            return;
+        }
+        if let Err(error) = self.refresh().await {
+            tracing::warn!(%error, "the team could not be read; it is read again within a minute");
+        }
     }
 
     fn seats(&self) -> MutexGuard<'_, HashMap<String, Seat>> {
@@ -111,7 +126,7 @@ impl Door {
     /// Reads the team again, drops the connections of who left, tells the rest.
     pub async fn refresh(&self) -> Res<()> {
         let mut team = identity::team(&self.iii).await?;
-        if let Some(host) = team.host.clone().filter(|_| self.host_can_chat) {
+        if let Some(host) = team.host.clone().filter(|_| self.host_can_chat()) {
             team.members.push(Member {
                 display_name: host.clone(),
                 name: host,
@@ -144,7 +159,7 @@ impl Door {
         if !token.is_empty() {
             return identity::verify(&self.iii, token).await;
         }
-        if !self.host_can_chat {
+        if !self.host_can_chat() {
             return Err(ChatError::new(
                 HOST_IS_OFF,
                 "The team's chat is on this machine. To use it from here, turn on `host_can_chat` in the chat-server settings.",
