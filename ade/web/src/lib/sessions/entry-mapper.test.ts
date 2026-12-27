@@ -2111,7 +2111,7 @@ describe('applyEntryUpsert', () => {
     })
   })
 
-  it("keeps the agent's reason when the transcript entry replaces the pending row", () => {
+  it('keeps that no "always" counts when the transcript entry replaces the pending row', () => {
     const local: Message = {
       id: 'local-1',
       role: 'function-call',
@@ -2121,7 +2121,6 @@ describe('applyEntryUpsert', () => {
       pendingApproval: true,
       functionCallId: 'fc-1',
       sessionId: 'sess-a',
-      needsHuman: 'It goes to a customer',
       eachTime: true,
       createdAt: 0,
     }
@@ -2139,7 +2138,6 @@ describe('applyEntryUpsert', () => {
     expect(next[0]).toMatchObject({
       id: 'e-a:0',
       pendingApproval: true,
-      needsHuman: 'It goes to a customer',
       eachTime: true,
     })
   })

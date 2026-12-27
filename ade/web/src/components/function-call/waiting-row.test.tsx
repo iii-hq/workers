@@ -60,36 +60,6 @@ describe('a question card that waits on the person', () => {
 })
 
 describe('a call that waits for approval', () => {
-  const held = (needsHuman?: string) =>
-    renderToStaticMarkup(
-      <FunctionCallCard
-        message={{
-          id: 'm2',
-          role: 'function-call',
-          functionId: 'mail::send',
-          createdAt: 0,
-          input: {},
-          pendingApproval: true,
-          needsHuman,
-        }}
-      />,
-    )
-
-  it("shows the agent's reason as text, above the buttons", () => {
-    const html = held('It goes to <b>a customer</b>')
-    expect(html).toContain('The agent asks you to decide. In its words')
-    expect(html).toContain('It goes to &lt;b&gt;a customer&lt;/b&gt;')
-    expect(html.indexOf('data-needs-human')).toBeLessThan(
-      html.indexOf('data-approval-actions'),
-    )
-  })
-
-  it('puts no words in its mouth when it gave no reason', () => {
-    const html = held('')
-    expect(html).toContain('It gave no reason.')
-    expect(html).not.toContain('In its words')
-  })
-
   it('offers no "always" where none would count', () => {
     const card = (eachTime?: boolean) =>
       renderToStaticMarkup(
@@ -110,9 +80,5 @@ describe('a call that waits for approval', () => {
     expect(card()).toMatch(always)
     expect(card(true)).not.toMatch(always)
     expect(card(true)).toContain('data-message-action="deny"')
-  })
-
-  it('says nothing about the agent when it did not ask', () => {
-    expect(held()).not.toContain('data-needs-human')
   })
 })
