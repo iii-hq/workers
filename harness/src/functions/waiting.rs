@@ -166,6 +166,19 @@ pub enum Part {
     Observers,
 }
 
+impl Part {
+    /// Whether the entry `id` is missing from a list because this part of it is.
+    fn holds(self, id: &str) -> bool {
+        let of = |kind: &str| id.starts_with(kind);
+        match self {
+            Part::Subagents => of("agent:"),
+            Part::Commands => of("command:"),
+            Part::Servers => of("server:"),
+            Part::Observers => of("observer:"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ListResponse {
     /// The agent goes on by itself after an entry that is `waiting`.
@@ -404,7 +417,8 @@ pub struct WaitingStopRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WaitingStopResponse {
-    /// False when the chat does not wait for it any more.
+    /// False when the chat does not wait for it any more. When that could not be read, the
+    /// call fails as `unread`.
     pub stopped: bool,
 }
 
@@ -422,6 +436,13 @@ pub async fn stop(
     ))
     .await?;
     let Some(entry) = listed.items.into_iter().find(|item| item.id == req.id) else {
+        if listed.unknown.iter().any(|part| part.holds(&req.id)) {
+            return Err(HarnessError::rejected(
+                "unread",
+                "Whether it still runs could not be read just now. Try again.",
+                json!({ "id": req.id, "unknown": listed.unknown }),
+            ));
+        }
         return Ok(WaitingStopResponse { stopped: false });
     };
     if entry.ask_first && !req.asked {
