@@ -1002,7 +1002,8 @@ async fn verify_holds_the_seen_address_against_the_routes_list() {
         "the exit node cannot be told apart"
     );
 
-    // The fetch without the route fails: that alone fails nothing, and says so.
+    // The fetch without the route fails: an address the route's list names still passes, and the
+    // answer says so.
     let verified = verify_seeing_direct(&rig, "198.51.100.7", None).await;
     assert!(verified.ok, "{verified:?}");
     assert_eq!(verified.direct_address, None);
@@ -1073,6 +1074,14 @@ async fn without_a_list_verify_holds_the_seen_address_against_the_exit_nodes_end
     let verified = verify_seeing_direct(&rig, "1.2.3.4", Some("::ffff:1.2.3.4")).await;
     assert!(!verified.ok, "{verified:?}");
     assert_eq!(verified.reason.as_deref(), Some(functions::SAME_AS_DIRECT));
+
+    // Whether they do cannot be told when the fetch without the route fails: not proven.
+    let verified = verify_seeing_direct(&rig, "1.2.3.4", None).await;
+    assert!(
+        !verified.ok && verified.direct_note.is_some(),
+        "{verified:?}"
+    );
+    assert_eq!(verified.reason.as_deref(), Some(functions::NOT_COMPARED));
 
     let verified = verify_seeing(&rig, "5.6.7.8").await;
     assert!(!verified.ok);

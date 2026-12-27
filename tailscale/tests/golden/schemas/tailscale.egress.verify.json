@@ -1,5 +1,5 @@
 {
-  "description": "Fetch the check page through an egress route and report the public address it saw, so a caller knows its traffic leaves at the exit node. The address must be one of the route's `expect_addresses`, or, when that list is empty, a public endpoint the route's own node sees for its exit node; `expected_by` says which. The page is also fetched straight from this machine (`direct_address`). `ok` is false when the route is down, the fetch fails, the address matches neither, nothing can prove it (an empty list never passes on its own), or the route's address is this machine's own, so the exit node cannot be told apart. When the page cannot be fetched from this machine, that last check is left out and `direct_note` says why.",
+  "description": "Fetch the check page through an egress route and report the public address it saw, so a caller knows its traffic leaves at the exit node. The address must be one of the route's `expect_addresses`, or, when that list is empty, a public endpoint the route's own node sees for its exit node; `expected_by` says which. The page is also fetched straight from this machine (`direct_address`). `ok` is false when the route is down, the fetch fails, the address matches neither, nothing can prove it (an empty list never passes on its own), or the route's address is this machine's own, so the exit node cannot be told apart. When the page cannot be fetched from this machine, `direct_note` says why, and only an address in `expect_addresses` still passes.",
   "function_id": "tailscale::egress::verify",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -54,7 +54,7 @@
         ]
       },
       "direct_note": {
-        "description": "Why `direct_address` is null when a page was seen through the route: this machine has no way to reach the check page over that family, or the fetch failed. `ok` then does not rule out that the address is this machine's own.",
+        "description": "Why `direct_address` is null when a page was seen through the route: this machine has no way to reach the check page over that family, or the fetch failed. `ok` is then true only for an address in the route's `expect_addresses`.",
         "type": [
           "string",
           "null"
@@ -76,7 +76,7 @@
         "description": "What the seen address was held against: `list` (the route's `expect_addresses`) or `tailnet` (the exit node's public endpoints, as the route's own node sees them); null when no address was seen or nothing could prove it."
       },
       "ok": {
-        "description": "Traffic through the route reached the check page from an address of the exit node. While `direct_note` is set, that address may be this machine's own too.",
+        "description": "Traffic through the route reached the check page from an address of the exit node. While `direct_note` is set, only the route's `expect_addresses` say it is not this machine's own.",
         "type": "boolean"
       },
       "reason": {

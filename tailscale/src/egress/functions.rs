@@ -22,7 +22,7 @@ pub const ON_CHANGED_ID: &str = "tailscale::egress::on-changed";
 pub const USE_ID: &str = "tailscale::egress::use";
 
 const STATUS_DESC: &str = "Whether an egress route is up: its own userspace node runs, its exit node is in use and online. Returns the route's proxy (socks5h on loopback), which forwards only while the route is up and refuses otherwise. `listening` says the worker holds the route's ports, bound as soon as the route is defined, so nothing else on the host answers there. Call it before sending through the route; when `up` is false, `reason` says why.";
-const VERIFY_DESC: &str = "Fetch the check page through an egress route and report the public address it saw, so a caller knows its traffic leaves at the exit node. The address must be one of the route's `expect_addresses`, or, when that list is empty, a public endpoint the route's own node sees for its exit node; `expected_by` says which. The page is also fetched straight from this machine (`direct_address`). `ok` is false when the route is down, the fetch fails, the address matches neither, nothing can prove it (an empty list never passes on its own), or the route's address is this machine's own, so the exit node cannot be told apart. When the page cannot be fetched from this machine, that last check is left out and `direct_note` says why.";
+const VERIFY_DESC: &str = "Fetch the check page through an egress route and report the public address it saw, so a caller knows its traffic leaves at the exit node. The address must be one of the route's `expect_addresses`, or, when that list is empty, a public endpoint the route's own node sees for its exit node; `expected_by` says which. The page is also fetched straight from this machine (`direct_address`). `ok` is false when the route is down, the fetch fails, the address matches neither, nothing can prove it (an empty list never passes on its own), or the route's address is this machine's own, so the exit node cannot be told apart. When the page cannot be fetched from this machine, `direct_note` says why, and only an address in `expect_addresses` still passes.";
 const USE_DESC: &str = "Send an egress route through one of its exit nodes by hand, whatever its order says, for hold_minutes (default 60); exit_node null hands the route back to its settings. The address the route's traffic leaves from changes; while that node is down the route stays down. A locked route is refused.";
 const ON_CHANGED_DESC: &str = "Called with an egress route's state whenever it changes (up or down, exit node, reason). Observe it; only this worker calls it.";
 
@@ -47,7 +47,7 @@ pub struct UseInput {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct VerifyOutput {
     /// Traffic through the route reached the check page from an address of the exit node. While
-    /// `direct_note` is set, that address may be this machine's own too.
+    /// `direct_note` is set, only the route's `expect_addresses` say it is not this machine's own.
     pub ok: bool,
     /// Route name.
     pub route: String,
@@ -68,13 +68,17 @@ pub struct VerifyOutput {
     /// fetched over the same IP family as `address_seen`, so the two can be compared.
     pub direct_address: Option<String>,
     /// Why `direct_address` is null when a page was seen through the route: this machine has no
-    /// way to reach the check page over that family, or the fetch failed. `ok` then does not rule
-    /// out that the address is this machine's own.
+    /// way to reach the check page over that family, or the fetch failed. `ok` is then true only
+    /// for an address in the route's `expect_addresses`.
     pub direct_note: Option<String>,
 }
 
 /// Why `verify` fails when the route's address is this machine's own.
 pub const SAME_AS_DIRECT: &str = "the route's exit address is the same as this machine's own; the exit node cannot be told apart";
+
+/// Why `verify` fails when the page could not be fetched without the route, and only the tailnet
+/// says whose the address is.
+pub const NOT_COMPARED: &str = "the check page could not be fetched without the route, so its exit address may be this machine's own; put it in the route's expect_addresses if you know it is the exit node's";
 
 /// How long each fetch of the check page may take, through the route and straight out alike.
 const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
@@ -316,14 +320,20 @@ pub async fn verify(egress: &Egress, input: RouteInput) -> Result<VerifyOutput, 
         Err(note) => (None, Some(note)),
     };
     let same = direct_address == Some(seen);
+    // Without that page, an endpoint the tailnet shows may be one this machine shares; an address
+    // in the route's list was named as the exit node's.
+    let not_compared =
+        verdict.ok && direct_address.is_none() && verdict.expected_by != Some(ExpectedBy::List);
     Ok(VerifyOutput {
-        ok: verdict.ok && !same,
+        ok: verdict.ok && !same && !not_compared,
         route: input.route,
         address_seen: Some(seen.to_string()),
         exit_node: state.exit_node.name,
         expected_by: verdict.expected_by,
         reason: if same {
             Some(SAME_AS_DIRECT.to_string())
+        } else if not_compared {
+            Some(NOT_COMPARED.to_string())
         } else {
             verdict.reason
         },
