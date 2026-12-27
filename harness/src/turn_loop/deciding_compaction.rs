@@ -62,8 +62,13 @@ pub(super) async fn assemble(
             tracing::info!(session_id = %record.session_id, %reason, "a hook stopped a compaction inside a turn");
             params.compaction_budget = None;
             let mut out = context.assemble(params).await?;
-            attempt.status = "refused".into();
-            out.compaction = Some(attempt);
+            // What fitted a moment ago may not any more (context-manager's
+            // reserve changed): then this summary was made at the limit, as its
+            // own report says.
+            if !out.applied.compacted {
+                attempt.status = "refused".into();
+                out.compaction = Some(attempt);
+            }
             // The budget this step was judged by, so the turn gives it up.
             out.compaction_budget = first.compaction_budget;
             return Ok(out);
