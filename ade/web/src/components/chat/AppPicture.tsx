@@ -10,7 +10,7 @@
  */
 
 import { Loader2 } from '@iii-workers/icons'
-import { useEffect, useRef } from 'react'
+import { type CSSProperties, useEffect, useRef } from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
   observeFirstIntersection,
@@ -130,7 +130,7 @@ export function AppPicture({
           {text && state.app.picture && !message.unloaded ? (
             <p
               data-app-result-text=""
-              className="mt-2 line-clamp-6 whitespace-pre-wrap break-words px-3 text-meta text-ink-muted"
+              className="mt-2 line-clamp-6 whitespace-pre-wrap break-words px-3 text-meta text-ink"
             >
               {resultText(message.output) || 'This tool gave no text'}
             </p>
@@ -146,6 +146,10 @@ function Framed({ app, sessionId }: { app: App; sessionId: string }) {
   const stored = useLazyAttachment(sessionId, picture?.attachment_id, true)
   if (!picture) return null
   const label = `Picture of an app from ${app.server}`
+  const size = {
+    '--app-width': `${picture.width}px`,
+    '--app-shape': `${picture.width} / ${picture.height}`,
+  } as CSSProperties
   const notes = [
     picture.cut && 'The picture ends here, the app goes on',
     picture.reduced && "Drawn without data a hook changed or didn't clear",
@@ -154,10 +158,10 @@ function Framed({ app, sessionId }: { app: App; sessionId: string }) {
   return (
     <figure
       ref={stored.ref}
-      className="mx-0 mt-2 mb-0 max-w-full overflow-hidden rounded-lg border-2 border-edge bg-surface"
-      style={{ width: picture.width }}
+      className="mx-0 mt-2 mb-0 max-w-full w-(--app-width) overflow-hidden rounded-lg border-2 border-edge bg-surface"
+      style={size}
     >
-      <figcaption className="border-b border-edge px-3 py-1.5 text-meta text-ink-muted">
+      <figcaption className="border-b border-edge px-3 py-1.5 text-meta text-ink">
         {label}
       </figcaption>
       {stored.state.phase === 'ready' ? (
@@ -172,10 +176,7 @@ function Framed({ app, sessionId }: { app: App; sessionId: string }) {
           className="block h-auto w-full cursor-zoom-in focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
         />
       ) : (
-        <div
-          className="flex w-full items-center justify-center text-meta text-ink-faint"
-          style={{ aspectRatio: `${picture.width} / ${picture.height}` }}
-        >
+        <div className="flex aspect-(--app-shape) w-full items-center justify-center text-meta text-ink-faint">
           {stored.state.phase === 'failed' ? (
             stored.state.retryable ? (
               <Button variant="secondary" size="sm" onClick={stored.request}>

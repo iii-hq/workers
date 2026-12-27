@@ -71,6 +71,8 @@ describe('chat capabilities (spec §0.2)', () => {
       sessionHarnesses: [],
       backgroundHarnesses: [],
       optionHarnesses: [],
+      appPictures: false,
+      appTools: [],
     })
   })
 
@@ -106,6 +108,8 @@ describe('chat capabilities (spec §0.2)', () => {
       sessionHarnesses: [],
       backgroundHarnesses: [],
       optionHarnesses: [],
+      appPictures: false,
+      appTools: [],
     })
   })
 
