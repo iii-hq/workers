@@ -1275,6 +1275,8 @@ mod tests {
         let second = reply("s", "m2", "r2", "claude-opus-4-5", now - HOUR, [2, 2, 0, 0]);
         // The second line is still being written.
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        // The ledger keeps real paths; macOS has its temporary folder behind a link.
+        let file = std::fs::canonicalize(&dir).unwrap().join("p/s.jsonl");
         let (head, rest) = second.split_at(second.len() / 2);
         std::fs::write(&file, format!("{first}\n{head}")).unwrap();
         let mut ledger = Ledger::new(now - DAY);
