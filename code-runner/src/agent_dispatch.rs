@@ -71,6 +71,9 @@ const KANBAN_PERSONS: &[&str] = &[
     "kanban::milestone::complete",
     "kanban::milestone::reopen",
     "kanban::milestone::delete",
+    // Who works is what the session-manager and the harness say.
+    "kanban::working::on-status-changed",
+    "kanban::working::on-turn-completed",
 ];
 
 fn validate_function(function_id: &str) -> Result<(), String> {
