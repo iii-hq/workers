@@ -2,7 +2,8 @@
 //! person's choice as the answer Codex waits for. No answer never counts as
 //! yes: a request that is taken back or can't be shown is refused.
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Component, Path};
 
 use serde_json::{Map, Value, json};
 
@@ -117,10 +118,14 @@ fn command(params: &Value, folder: &str) -> Option<Ask> {
     let command = params["command"].as_str().map(script_of);
     // What a yes gives comes first: Codex's own reason can be long, and is cut.
     let mut why: Vec<String> = Vec::new();
-    if !extra.is_null() {
+    let more = match extra.is_null() {
+        true => Vec::new(),
+        false => access(extra)?,
+    };
+    if !more.is_empty() {
         why.push(shown_whole(format!(
             "It also asks for {}.",
-            access(extra).join(", ")
+            more.join(", ")
         ))?);
     }
     let cwd = params["cwd"].as_str().filter(|cwd| *cwd != folder);
@@ -342,7 +347,8 @@ fn permissions(params: &Value) -> Option<Ask> {
             granted.insert(key.into(), part.clone());
         }
     }
-    let wants = shown_whole(access(wanted).join(", ")).filter(|wants| !misleads(wants))?;
+    let wants = access(wanted).filter(|wants| !wants.is_empty())?;
+    let wants = shown_whole(wants.join(", ")).filter(|wants| !misleads(wants))?;
     let grant = |scope: &str| json!({"permissions": granted, "scope": scope});
     let call = json!({
         "toolCallId": params["itemId"],
@@ -402,40 +408,131 @@ fn shown_whole(text: String) -> Option<String> {
     (text.chars().count() <= MAX_SHOWN).then_some(text)
 }
 
-/// What a permission profile gives, one phrase each. What this worker can't
-/// put in words is shown as Codex wrote it, never left out.
-fn access(profile: &Value) -> Vec<String> {
+/// What a permission profile gives, one phrase each. `None` when any of it is
+/// something this worker doesn't know: a yes gives all of it, so nobody may be
+/// asked about a part. Empty when it gives nothing.
+fn access(profile: &Value) -> Option<Vec<String>> {
     let mut out = Vec::new();
-    if profile["network"]["enabled"] == true {
-        out.push("network access".to_string());
-    }
-    let files = &profile["fileSystem"];
-    let entries = files["entries"].as_array().filter(|e| !e.is_empty());
-    match entries {
-        Some(entries) => out.extend(entries.iter().map(|entry| {
-            let path = &entry["path"];
-            let named = path["path"].as_str().or(path["pattern"].as_str());
-            match (entry["access"].as_str(), named) {
-                (Some(access), Some(path)) => format!("{access} {path}"),
-                _ => entry.to_string(),
+    for (key, part) in parts(profile)? {
+        match key.as_str() {
+            "network" => {
+                for (key, on) in parts(part)? {
+                    match (key.as_str(), on.as_bool()?) {
+                        ("enabled", true) => out.push("network access".to_string()),
+                        ("enabled", false) => {}
+                        _ => return None,
+                    }
+                }
             }
-        })),
-        None => {
-            for access in ["read", "write"] {
-                let paths = files[access].as_array().into_iter().flatten();
-                out.extend(paths.map(|path| {
-                    let path = path
-                        .as_str()
-                        .map_or_else(|| path.to_string(), str::to_string);
-                    format!("{access} {path}")
-                }));
+            "fileSystem" => {
+                for (key, part) in parts(part)? {
+                    match key.as_str() {
+                        "read" | "write" => {
+                            for path in part.as_array()? {
+                                out.push(phrase(key, named(path)?)?);
+                            }
+                        }
+                        "entries" => {
+                            for entry in part.as_array()? {
+                                out.push(entry_access(entry)?);
+                            }
+                        }
+                        "globScanMaxDepth" => {
+                            out.push(format!("patterns up to {} folders deep", part.as_u64()?));
+                        }
+                        _ => return None,
+                    }
+                }
             }
+            _ => return None,
         }
     }
-    if out.is_empty() {
-        out.push(format!("more access: {profile}"));
-    }
-    out
+    // Codex can name a file in both of its lists.
+    let mut said = HashSet::new();
+    out.retain(|phrase| said.insert(phrase.clone()));
+    out.sort_by_key(|phrase| phrase != "network access");
+    Some(out)
+}
+
+/// The fields of an object that hold something.
+fn parts(value: &Value) -> Option<impl Iterator<Item = (&String, &Value)>> {
+    let fields = value.as_object()?.iter();
+    Some(fields.filter(|(_, part)| !part.is_null()))
+}
+
+/// `access` to `place`, in words: who may write can read too.
+fn phrase(access: &str, place: &str) -> Option<String> {
+    let access = match access {
+        "write" => "read and write",
+        "read" | "deny" => access,
+        _ => return None,
+    };
+    Some(format!("{access} {place}"))
+}
+
+/// A path or pattern as it is; `None` for one that would read as more than
+/// one phrase.
+fn named(path: &Value) -> Option<&str> {
+    let odd =
+        |path: &str| path.is_empty() || path.contains(", ") || path.contains(char::is_control);
+    path.as_str().filter(|path| !odd(path))
+}
+
+/// Whether `path` stays in the folder it is joined to.
+fn stays_below(path: &str) -> bool {
+    let steps = Path::new(path).components();
+    let mut steps = steps.map(|step| matches!(step, Component::Normal(_)));
+    !path.contains(['\\', ':']) && steps.all(|normal| normal)
+}
+
+/// One entry of the newer list of files, in the forms the protocol has.
+fn entry_access(entry: &Value) -> Option<String> {
+    let access = entry["access"].as_str()?;
+    let at = &entry["path"];
+    let (path, place): (Value, String) = match at["type"].as_str()? {
+        "path" => (
+            json!({"type": "path", "path": at["path"]}),
+            named(&at["path"])?.into(),
+        ),
+        "glob_pattern" => (
+            json!({"type": "glob_pattern", "pattern": at["pattern"]}),
+            format!("files like {}", named(&at["pattern"])?),
+        ),
+        "special" => {
+            let value = &at["value"];
+            let kind = value["kind"].as_str()?;
+            let below = match &value["subpath"] {
+                Value::Null => None,
+                below => Some(named(below).filter(|below| stays_below(below))?),
+            };
+            let (value, place): (Value, String) = match (kind, below) {
+                ("root", _) => (json!({"kind": kind}), "every file on this computer".into()),
+                ("minimal", _) => (
+                    json!({"kind": kind}),
+                    "the system files programs need".into(),
+                ),
+                ("tmpdir", _) => (json!({"kind": kind}), "the temporary folder".into()),
+                ("slash_tmp", _) => (json!({"kind": kind}), "/tmp".into()),
+                ("project_roots", Some(below)) => (
+                    json!({"kind": kind, "subpath": below}),
+                    format!("{below} in the project's folders"),
+                ),
+                ("project_roots", None) => {
+                    let mut value = json!({"kind": kind});
+                    if at["value"].get("subpath").is_some() {
+                        value["subpath"] = Value::Null;
+                    }
+                    (value, "the project's folders".into())
+                }
+                _ => return None,
+            };
+            (json!({"type": "special", "value": value}), place)
+        }
+        _ => return None,
+    };
+    // Nothing in it that the words leave out.
+    let whole = *entry == json!({"path": path, "access": access});
+    phrase(access, &place).filter(|_| whole)
 }
 
 /// The script of a command Codex runs through a shell (`/bin/zsh -lc '…'`),
@@ -790,7 +887,7 @@ mod tests {
             "permissions": {"network": {"enabled": true}, "fileSystem": files}});
         let ask = Ask::new(ACCESS, &params, None, FOLDER).unwrap();
         let call = &ask.request["subject"]["toolCall"];
-        assert_eq!(call["title"], "network access, write /data");
+        assert_eq!(call["title"], "network access, read and write /data");
         // Either yes holds for more than one command.
         let names = names(&ask);
         assert!(names.iter().all(|(_, kind)| *kind != "allow_once"));
@@ -799,10 +896,82 @@ mod tests {
             json!({"scope": "session",
                 "permissions": {"network": {"enabled": true}, "fileSystem": files}})
         );
-        let odd = json!({"itemId": "i", "permissions": {"madeUp": 1}});
-        let ask = Ask::new(ACCESS, &odd, None, FOLDER).unwrap();
-        let title = ask.request["subject"]["toolCall"]["title"].as_str();
-        assert_eq!(title, Some(r#"more access: {"madeUp":1}"#));
+        let entry = |path: Value| json!({"access": "read", "path": path});
+        let special = |value: Value| entry(json!({"type": "special", "value": value}));
+        let files = json!({"read": ["/a"], "globScanMaxDepth": 3, "entries": [
+            entry(json!({"type": "path", "path": "/a"})),
+            entry(json!({"type": "path", "path": "/b"})),
+            entry(json!({"type": "glob_pattern", "pattern": "/c/*.md"})),
+            special(json!({"kind": "root"})),
+            special(json!({"kind": "project_roots", "subpath": null})),
+            special(json!({"kind": "project_roots", "subpath": "docs"})),
+        ]});
+        let phrases = access(&json!({"network": {"enabled": null}, "fileSystem": files})).unwrap();
+        let mut phrases: Vec<&str> = phrases.iter().map(String::as_str).collect();
+        phrases.sort();
+        assert_eq!(
+            phrases,
+            [
+                "patterns up to 3 folders deep",
+                "read /a",
+                "read /b",
+                "read docs in the project's folders",
+                "read every file on this computer",
+                "read files like /c/*.md",
+                "read the project's folders",
+            ]
+        );
+    }
+
+    /// Prevents: a yes that also gives something the card didn't name.
+    #[test]
+    fn access_with_a_part_this_worker_does_not_know_is_not_asked() {
+        let known = json!({"type": "path", "path": "/a"});
+        // Codex joins it to each of the project's folders, so it can leave them.
+        let below = |path: &str| {
+            let value = json!({"kind": "project_roots", "subpath": path});
+            let path = json!({"type": "special", "value": value});
+            json!({"fileSystem": {"entries": [{"access": "write", "path": path}]}})
+        };
+        for odd in [
+            json!({"madeUp": 1}),
+            json!({"network": {"enabled": true}, "madeUp": 1}),
+            json!({"network": {"enabled": true, "hosts": ["example.com"]}}),
+            json!({"network": {"enabled": true}, "fileSystem": {"execute": ["/a"]}}),
+            json!({"network": {"enabled": true}, "fileSystem": ["/a"]}),
+            below("/"),
+            below("/etc"),
+            below("../../.ssh"),
+            below("docs/../.."),
+            below("C:\\"),
+            below(""),
+            below("docs, deny /home"),
+            json!({"fileSystem": {"read": ["/a", 7]}}),
+            // It would read as two phrases, or as none.
+            json!({"fileSystem": {"write": ["/", "/x, deny /home"]}}),
+            json!({"fileSystem": {"write": ["/x\ndeny /home"]}}),
+            json!({"fileSystem": {"write": [""]}}),
+            json!({"fileSystem": {"read": ["/a"], "entries": [{"access": "own", "path": known}]}}),
+            json!({"fileSystem": {"entries": [{"access": "read", "path": known, "deep": true}]}}),
+            json!({"fileSystem": {"entries": [{"access": "read", "path": {"type": "made_up"}}]}}),
+            json!({"fileSystem": {"entries": [{"access": "read", "path":
+                {"type": "special", "value": {"kind": "unknown", "path": "x", "subpath": null}}}]}}),
+            json!({"fileSystem": {"entries": [{"access": "read", "path":
+                {"type": "special", "value": {"kind": "root", "but": "more"}}}]}}),
+        ] {
+            let access = json!({"itemId": "i", "permissions": odd});
+            assert_eq!(Ask::new(ACCESS, &access, None, FOLDER), None, "{odd}");
+            let command = json!({"itemId": "i", "command": "ls", "additionalPermissions": odd});
+            assert_eq!(Ask::new(COMMAND, &command, None, FOLDER), None, "{odd}");
+        }
+        // One that gives nothing leaves only the command to ask about.
+        for nothing in [json!({}), json!({"network": {"enabled": false}})] {
+            let access = json!({"itemId": "i", "permissions": nothing});
+            assert_eq!(Ask::new(ACCESS, &access, None, FOLDER), None);
+            let command = json!({"itemId": "i", "command": "ls", "additionalPermissions": nothing});
+            let ask = Ask::new(COMMAND, &command, None, FOLDER).unwrap();
+            assert!(ask.request.get("description").is_none(), "{}", ask.request);
+        }
     }
 
     /// Prevents: a yes to something the card cut off, or never said.
@@ -814,7 +983,7 @@ mod tests {
             "additionalPermissions": extra, "reason": long});
         let ask = Ask::new(COMMAND, &ask, None, FOLDER).unwrap();
         let why = ask.request["description"].as_str().unwrap();
-        let first = "It also asks for write /. It runs in /elsewhere. x";
+        let first = "It also asks for read and write /. It runs in /elsewhere. x";
         assert!(why.starts_with(first), "{why}");
 
         let mut paths: Vec<String> = (0..40).map(|n| format!("/work/some/file-{n}")).collect();
