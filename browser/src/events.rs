@@ -20,6 +20,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::caller::AGENTS_TARGET;
+use crate::profiles::TabProfile;
+use crate::session::{AsleepBecause, Sessions};
+
 pub const ON_SESSION_STARTED_FN: &str = "browser::on-session-started";
 pub const ON_SESSION_STOPPED_FN: &str = "browser::on-session-stopped";
 pub const ON_SESSION_UPDATED_FN: &str = "browser::on-session-updated";
@@ -36,6 +40,8 @@ pub const ON_CHROMIUM_INSTALL_PROGRESS_FN: &str = "browser::on-chromium-install-
 /// The key an observer of `browser::on-frame-event` without a `session_id`
 /// is filed under: every frame call lists it.
 const ALL_SESSIONS: &str = "*";
+/// The same for one an agent set up, whose keys are apart from the others'.
+const ALL_OPEN_SESSIONS: &str = "agents|*";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EventKind {
@@ -104,7 +110,7 @@ impl EventKind {
                  calls it."
             }
             EventKind::SessionStopped => {
-                "A browser tab closed for good (stopped, idle, expired, or crashed). Returns the \
+                "A browser tab closed for good (stopped, idle, expired, crashed, or to make room). Returns the \
                  SessionStoppedEvent it is called with. No args; filter on input.session_id. \
                  Private: only the browser worker calls it."
             }
@@ -222,26 +228,73 @@ fn event_source<E: JsonSchema>() -> RegisterFunction {
         .private()
 }
 
+/// Whether agents may not be told of a call of this function with this input.
+type Hidden = dyn Fn(&str, &Value) -> bool + Send + Sync;
+
 /// `browser::on-frame-event`: an observer with a `session_id` is filed under
 /// it, one without under [`ALL_SESSIONS`]; a frame matches both its tab's
-/// key and [`ALL_SESSIONS`].
-fn frame_match() -> Match {
+/// key and [`ALL_SESSIONS`]. An agent's observers are filed apart, and a frame
+/// that is `hidden` from agents matches none of theirs.
+fn frame_match(hidden: Arc<Hidden>) -> Match {
+    let agents = |session_id: &str| format!("agents|{session_id}");
     Match::keys(
-        |obs| match obs.args_value().get("session_id").and_then(Value::as_str) {
-            Some(session_id) => Keys::from(session_id),
-            None => Keys::from(ALL_SESSIONS),
+        move |obs| {
+            let session = obs.args_value().get("session_id").and_then(Value::as_str);
+            match (session, obs.target() == AGENTS_TARGET) {
+                (Some(session_id), false) => Keys::from(session_id),
+                (None, false) => Keys::from(ALL_SESSIONS),
+                (Some(session_id), true) => Keys::from(agents(session_id)),
+                (None, true) => Keys::from(ALL_OPEN_SESSIONS),
+            }
         },
-        |call| match call.input.get("session_id").and_then(Value::as_str) {
-            Some(session_id) => Keys::from(vec![session_id, ALL_SESSIONS]),
-            None => Keys::from(ALL_SESSIONS),
+        move |call| {
+            let mut keys = vec![ALL_SESSIONS.to_string()];
+            let session = call.input.get("session_id").and_then(Value::as_str);
+            keys.extend(session.map(str::to_string));
+            if !hidden(ON_FRAME_EVENT_FN, &call.input) {
+                keys.push(ALL_OPEN_SESSIONS.to_string());
+                keys.extend(session.map(agents));
+            }
+            Keys::from(keys)
         },
     )
+}
+
+/// What agents' observers are told leaves out the tabs of profiles closed to
+/// agents.
+pub fn keep_from_agents(iii: &IIIClient, sessions: &Arc<Sessions>) {
+    let sessions = Arc::downgrade(sessions);
+    let hidden: Arc<Hidden> = Arc::new(move |function_id: &str, input: &Value| {
+        sessions
+            .upgrade()
+            .is_none_or(|sessions| sessions.hidden_from_agents(function_id, input))
+    });
+    iii.on_observation_match_for(ON_FRAME_EVENT_FN, frame_match(hidden.clone()));
+    let events = EventKind::all().into_iter().map(|kind| kind.function_id());
+    let functions = crate::functions::catalog()
+        .into_iter()
+        .map(|spec| spec.function_id);
+    for id in events
+        .chain(functions)
+        .filter(|id| *id != ON_FRAME_EVENT_FN)
+    {
+        let hidden = hidden.clone();
+        iii.on_observation_match_for(
+            id,
+            Match::predicate(move |obs, call| {
+                obs.target() != AGENTS_TARGET || !hidden(id, &call.input)
+            }),
+        );
+    }
 }
 
 /// Register the event functions. The frame function's match hook is set by
 /// id first, so it files every observer.
 pub fn register_event_functions(iii: &IIIClient) {
-    iii.on_observation_match_for(ON_FRAME_EVENT_FN, frame_match());
+    iii.on_observation_match_for(
+        ON_FRAME_EVENT_FN,
+        frame_match(Arc::new(|_: &str, _: &Value| false)),
+    );
     for kind in EventKind::all() {
         iii.register_function(kind.function_id(), kind.registration());
         tracing::debug!(
@@ -271,7 +324,9 @@ pub struct SessionStartedEvent {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SessionStoppedEvent {
     pub session_id: String,
-    /// One of `stopped`, `idle`, `expired`, `crashed`.
+    /// One of `stopped`, `idle`, `expired`, `crashed`, or `make_room`: an
+    /// incognito tab closed because another profile's browser needed the room
+    /// (`max_browsers`).
     pub reason: String,
     pub timestamp: i64,
 }
@@ -288,6 +343,14 @@ pub struct SessionUpdatedEvent {
     pub active: bool,
     pub url: String,
     pub title: String,
+    /// The browser profile the tab is in; absent for the default one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<TabProfile>,
+    /// Why the tab sleeps, when it was not left alone: `make_room` (another
+    /// profile's browser needed the room, `max_browsers`) or `crashed` (the
+    /// browser of its profile died). Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asleep_because: Option<AsleepBecause>,
     pub timestamp: i64,
 }
 

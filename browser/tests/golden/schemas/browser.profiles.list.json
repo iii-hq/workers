@@ -1,0 +1,74 @@
+{
+  "function_id": "browser::profiles::list",
+  "description": "List the browser profiles: sets of sign-ins kept apart from each other, \"Default\" first. Open a tab in one with `profile` on browser::sessions::start. An agent gets only those it may use.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ListInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ListOutput",
+    "type": "object",
+    "required": [
+      "limit",
+      "profiles"
+    ],
+    "properties": {
+      "error": {
+        "description": "Why the other profiles are missing, when the list of them cannot be read.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "limit": {
+        "description": "How many there may be beside \"Default\".",
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0.0
+      },
+      "profiles": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/ProfileInfo"
+        }
+      }
+    },
+    "definitions": {
+      "ProfileInfo": {
+        "type": "object",
+        "required": [
+          "agents",
+          "default",
+          "id",
+          "name",
+          "tabs"
+        ],
+        "properties": {
+          "agents": {
+            "description": "Whether agents may use it.",
+            "type": "boolean"
+          },
+          "default": {
+            "description": "The one a tab opens in when nobody names another.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Stays the same when the profile is renamed.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "tabs": {
+            "description": "Its open tabs, live or asleep.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          }
+        }
+      }
+    }
+  }
+}

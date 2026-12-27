@@ -183,6 +183,7 @@ async fn run() -> Result<()> {
 
     tokio::spawn(browser::html_render::sweep());
     let sessions = Sessions::new(shared.clone(), emitter, iii.clone());
+    events::keep_from_agents(&iii, &sessions);
     functions::register_all(&iii, &sessions);
 
     // Scrapling owns a private HTTP/dynamic/stealthy registry. Its ids never

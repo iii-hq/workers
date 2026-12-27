@@ -1,0 +1,303 @@
+//! Which profile a tab is in, where each is on disk, and which tabs agents may
+//! use. The list of profiles and its rules are `crate::profiles`; the browsers
+//! that run on them are `browsers.rs`.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::browsers::engine_check;
+use super::{Sessions, Tab};
+use crate::functions::{CLEAR_BROWSER_DATA_ID, SESSIONS_LIST_ID, SESSIONS_START_ID};
+use crate::profile::create_private_dir;
+use crate::profiles::{DEFAULT_ID, Profile, TabProfile};
+
+/// Holds a folder per profile beside the default one. Not called `profiles`:
+/// the default one's folder, `profile`, would be the beginning of its path, and
+/// processes are told apart by the path they name.
+pub(super) const OWN_PROFILES: &str = "own-profiles";
+
+/// Why a tab sleeps that nobody left alone long enough.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AsleepBecause {
+    /// Another profile's browser needed the room (`max_browsers`).
+    MakeRoom,
+    /// The browser of its profile died.
+    Crashed,
+}
+
+impl Tab {
+    /// The id of the profile whose browser the tab runs in. An incognito tab
+    /// runs in the default one's, in a context that shares nothing with it.
+    pub fn profile_id(&self) -> &str {
+        self.profile.as_deref().unwrap_or(DEFAULT_ID)
+    }
+
+    pub fn asleep_because(&self) -> Option<AsleepBecause> {
+        *self
+            .asleep_because
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(super) fn slept_because(&self, reason: Option<AsleepBecause>) {
+        *self
+            .asleep_because
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = reason;
+    }
+}
+
+/// Also of a profile the list does not name, or cannot since it is unreadable.
+fn chromium_dirs_in(own_profiles: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(own_profiles) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.path().join("chromium"))
+        .collect()
+}
+
+// Where a profile is on disk.
+impl Sessions {
+    pub(super) fn own_profiles_dir(&self) -> PathBuf {
+        self.data_dir.join(OWN_PROFILES)
+    }
+
+    pub(super) fn own_dir(&self, profile: &str) -> PathBuf {
+        self.own_profiles_dir().join(profile)
+    }
+
+    /// The folder Chromium runs on.
+    pub fn chromium_dir(&self, profile: &str) -> PathBuf {
+        if profile == DEFAULT_ID {
+            self.profile_dir()
+        } else {
+            self.own_dir(profile).join("chromium")
+        }
+    }
+
+    /// Each profile's downloads go with it when it is cleared.
+    pub(super) fn downloads_dir_of(&self, profile: Option<&str>) -> PathBuf {
+        match profile {
+            Some(profile) => self.own_dir(profile).join("downloads"),
+            None => self.downloads_dir(),
+        }
+    }
+
+    /// Every folder a Chromium of this worker may have been started on.
+    pub(super) fn chromium_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs = vec![self.profile_dir()];
+        dirs.extend(chromium_dirs_in(&self.own_profiles_dir()));
+        dirs
+    }
+}
+
+// Which tab is whose.
+impl Sessions {
+    /// What a viewer shows of the profile a tab is in; None for the default
+    /// one. Without a name, it is gone.
+    pub fn profile_of(&self, tab: &Tab) -> Option<TabProfile> {
+        let id = tab.profile.clone()?;
+        let name = self.profiles.get(&id).ok().flatten().map(|p| p.name);
+        Some(TabProfile { id, name })
+    }
+
+    /// The profile a new tab goes to: the one `wanted` names, or the default
+    /// one. `Ok(None)` is the default one, and for an incognito tab none.
+    pub fn profile_to_open(
+        &self,
+        wanted: Option<&str>,
+        incognito: bool,
+        agent: bool,
+    ) -> Result<Option<String>, String> {
+        let wanted = wanted.map(str::trim);
+        if wanted == Some("") {
+            return Err("profile is empty; leave it out for the default one".to_string());
+        }
+        if incognito {
+            return match wanted {
+                Some(_) => Err(
+                    "an incognito tab is in no browser profile, since it keeps nothing; leave out \
+                     `profile` or `incognito`"
+                        .to_string(),
+                ),
+                None => Ok(None),
+            };
+        }
+        let found = self.profiles.find(wanted.unwrap_or(DEFAULT_ID))?;
+        match (found, wanted) {
+            (Some(profile), _) if !agent || profile.agents => {
+                engine_check(&profile.id, self.config.load().engine)?;
+                Ok((!profile.is_default()).then_some(profile.id))
+            }
+            (_, None) => Err(
+                "agents may not use the default browser profile; name one from \
+                 browser::profiles::list, or open an incognito tab"
+                    .to_string(),
+            ),
+            // The same for one that is closed to agents: it is not named to them.
+            (_, Some(wanted)) => Err(format!(
+                "there is no browser profile {wanted:?}{}; browser::profiles::list names them",
+                if agent { " for agents" } else { "" }
+            )),
+        }
+    }
+
+    /// Refuse to wake a tab whose own profile cannot be opened, and make the
+    /// folders of one that can. The caller holds `activate_lock`, so none is
+    /// made for a profile that is being removed.
+    pub(super) async fn check_profile_of(&self, tab: &Tab) -> Result<(), String> {
+        let Some(id) = &tab.profile else {
+            return Ok(());
+        };
+        let Some(profile) = self.profiles.get(id)? else {
+            return Err(format!(
+                "the browser profile of tab '{}' is gone, and the tab opens in no other one; \
+                 close it, and open its address in a new tab",
+                tab.id
+            ));
+        };
+        let engine = self.running_engine(id).await;
+        engine_check(id, engine.unwrap_or(self.config.load().engine))?;
+        let ready = match std::fs::read_dir(self.chromium_dir(id)) {
+            // There is none before Chromium first starts.
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => [
+                self.own_profiles_dir(),
+                self.own_dir(id),
+                self.downloads_dir_of(Some(id)),
+            ]
+            .iter()
+            .try_for_each(|dir| create_private_dir(dir)),
+        };
+        ready.map_err(|e| {
+            format!(
+                "the folder of browser profile \"{}\" cannot be used, and the tab opens in no \
+                 other one: {e}",
+                profile.name
+            )
+        })
+    }
+
+    /// The regular tabs of a profile, live or asleep.
+    pub fn tabs_of(&self, profile: &str) -> Vec<Arc<Tab>> {
+        let mut tabs = self.list_tabs();
+        tabs.retain(|tab| tab.persists() && tab.profile_id() == profile);
+        tabs
+    }
+
+    /// Tell viewers again what the profile's tabs look like.
+    pub async fn announce_tabs_of(&self, profile: &str) {
+        for tab in self.tabs_of(profile) {
+            self.emit_updated(&tab, self.get(&tab.id).is_some()).await;
+        }
+    }
+}
+
+// What agents may not see.
+impl Sessions {
+    fn closed_to_agents(&self, tab: &Tab) -> bool {
+        tab.persists() && !self.profiles.open_to_agents(tab.profile_id())
+    }
+
+    /// Whether agents may use the tab.
+    pub fn open_to_agents(&self, tab: &Tab) -> bool {
+        !self.closed_to_agents(tab)
+    }
+
+    /// A tab closes: keep in mind that it was closed to agents, for what still
+    /// comes of it afterwards.
+    pub(super) fn remember_unseen(&self, tab: &Tab) {
+        if self.closed_to_agents(tab) {
+            self.unseen_by_agents
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(tab.id.clone());
+        }
+    }
+
+    /// Whether an agent that observes `function_id` gets nothing of a call with
+    /// this input: it is about a tab or a profile that agents may not use.
+    pub fn hidden_from_agents(&self, function_id: &str, input: &Value) -> bool {
+        if let Some(id) = input.get("session_id").and_then(Value::as_str) {
+            return match self.tab(id) {
+                Some(tab) => self.closed_to_agents(&tab),
+                None => self
+                    .unseen_by_agents
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .contains(id),
+            };
+        }
+        match function_id {
+            SESSIONS_LIST_ID => self
+                .list_tabs()
+                .iter()
+                .any(|tab| self.closed_to_agents(tab)),
+            SESSIONS_START_ID | CLEAR_BROWSER_DATA_ID => {
+                let incognito = input.get("incognito").and_then(Value::as_bool);
+                self.profile_to_open(
+                    input.get("profile").and_then(Value::as_str),
+                    incognito.unwrap_or(false),
+                    true,
+                )
+                .is_err()
+            }
+            _ => false,
+        }
+    }
+
+    /// Say whether agents may use a profile. Once they may not, the recordings
+    /// of its tabs end: one may be an agent's, and nobody knows which. Returns
+    /// the tabs whose recording ended, too.
+    pub async fn set_agents(
+        &self,
+        profile: &str,
+        agents: bool,
+    ) -> Result<(Profile, Vec<String>), String> {
+        let closes = !agents && self.profiles.open_to_agents(profile);
+        let changed = self.profiles.set_agents(profile, agents)?;
+        let mut ended = Vec::new();
+        if closes {
+            for tab in self.tabs_of(profile) {
+                if self.stop_recording(&tab.id).await.is_some() {
+                    ended.push(tab.id.clone());
+                }
+            }
+        }
+        Ok((changed, ended))
+    }
+
+    /// The tab a waiting handoff belongs to.
+    pub fn handoff_session(&self, handoff_id: &str) -> Option<String> {
+        self.pending_handoffs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(handoff_id)
+            .map(|handoff| handoff.session_id.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chromium_left_behind_is_looked_for_in_every_profile() {
+        let own = std::env::temp_dir().join(format!("browser-own-{}", uuid::Uuid::new_v4()));
+        assert!(chromium_dirs_in(&own).is_empty());
+        for id in ["a1", "b2"] {
+            std::fs::create_dir_all(own.join(id)).unwrap();
+        }
+        let mut found = chromium_dirs_in(&own);
+        found.sort();
+        assert_eq!(found, [own.join("a1/chromium"), own.join("b2/chromium")]);
+        std::fs::remove_dir_all(own).unwrap();
+    }
+}

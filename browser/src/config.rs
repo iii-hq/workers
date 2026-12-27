@@ -322,7 +322,8 @@ pub struct WorkerConfig {
     pub chromium_provider: Option<crate::chromium::provider::ChromiumProvider>,
     /// Where the browser keeps its state, like a browser's profile folder:
     /// `profile/` (cookies, localStorage, logins — shared by every regular
-    /// tab), `downloads/`, and `tabs.json` (open tabs and their history, so
+    /// tab of the default profile), `own-profiles/` and `profiles.json` (the
+    /// other profiles), `downloads/`, and `tabs.json` (open tabs and their history, so
     /// they come back after a restart). Incognito tabs never write here.
     /// Relative to the compose project; read at startup.
     pub data_dir: String,
@@ -332,6 +333,12 @@ pub struct WorkerConfig {
     /// a tab past this puts the least recently used unwatched tab to sleep;
     /// it fails only when every live tab is being watched.
     pub max_sessions: u64,
+    /// Maximum browser profiles in use at once, 1 or more. Each one runs a
+    /// Chromium of its own, with its memory. Opening a tab in one more puts the
+    /// tabs of the profile used longest ago to sleep; it fails only when every
+    /// profile has a tab that is watched, recorded or waits for a person.
+    #[schemars(range(min = 1))]
+    pub max_browsers: u64,
     /// Per-session console ring-buffer capacity (entries).
     pub console_buffer: u64,
     /// Per-session network ring-buffer capacity (entries).
@@ -451,6 +458,7 @@ impl Default for WorkerConfig {
             data_dir: "./data/browser".to_string(),
             headless: true,
             max_sessions: 4,
+            max_browsers: 3,
             console_buffer: 500,
             network_buffer: 500,
             viewport_width: 1280,
@@ -528,6 +536,9 @@ impl WorkerConfig {
         }
         if self.render_pdf_max_bytes == 0 {
             return Err("render_pdf_max_bytes must be at least 1".to_string());
+        }
+        if self.max_browsers == 0 {
+            return Err("max_browsers must be at least 1".to_string());
         }
         if let Some(provider) = &self.chromium_provider {
             provider.validate()?;
@@ -653,6 +664,7 @@ mod tests {
         assert_eq!(c.data_dir, "./data/browser");
         assert!(c.headless);
         assert_eq!(c.max_sessions, 4);
+        assert_eq!(c.max_browsers, 3);
         assert_eq!(c.console_buffer, 500);
         assert_eq!(c.network_buffer, 500);
         assert_eq!(c.viewport_width, 1280);
@@ -1045,6 +1057,9 @@ mod tests {
         let error = WorkerConfig::from_json(&serde_json::json!({ "render_pdf_max_bytes": 0 }))
             .expect_err("0 refuses every PDF");
         assert!(error.contains("render_pdf_max_bytes"), "{error}");
+        let error = WorkerConfig::from_json(&serde_json::json!({ "max_browsers": 0 }))
+            .expect_err("no browser at all");
+        assert!(error.contains("max_browsers"), "{error}");
         let config = WorkerConfig::from_json(&serde_json::json!({ "render_pdf_max_bytes": 1024 }))
             .expect("a positive limit");
         assert_eq!(config.render_pdf_max_bytes, 1024);

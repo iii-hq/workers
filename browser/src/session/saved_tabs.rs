@@ -1,0 +1,155 @@
+//! The regular tabs on disk. Those of the default profile are in `tabs.json`,
+//! where they were before there were others. A tab in another profile is in
+//! `profile-tabs.json`: a worker from before reads `tabs.json` alone and knows
+//! no profiles, so it would open such a tab with the default one's sign-ins.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use super::{Sessions, TabRecord, TabStore};
+use crate::profile::{create_private_dir, write_private};
+
+/// The number in a tab's id (`b7`).
+fn slot_of(id: &str) -> u64 {
+    id.strip_prefix('b')
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
+}
+
+fn read(path: &Path) -> TabStore {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return TabStore::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_else(|e| {
+        tracing::warn!(
+            path = %path.display(),
+            error = %e,
+            "saved tabs unreadable; starting without them"
+        );
+        TabStore::default()
+    })
+}
+
+/// Both files as one list, in strip order: tabs are only ever added at its end.
+/// A worker that knew nothing of the second file may have given one of its
+/// numbers again; the tab in a profile then gets a new one.
+fn merge(mut tabs: TabStore, others: TabStore) -> TabStore {
+    let highest = tabs
+        .tabs
+        .iter()
+        .chain(&others.tabs)
+        .map(|record| slot_of(&record.id))
+        .max()
+        .unwrap_or(0);
+    tabs.next_slot = tabs.next_slot.max(others.next_slot).max(highest);
+    let taken: HashSet<String> = tabs.tabs.iter().map(|record| record.id.clone()).collect();
+    for mut record in others.tabs {
+        if taken.contains(&record.id) {
+            tabs.next_slot += 1;
+            record.id = format!("b{}", tabs.next_slot);
+        }
+        tabs.tabs.push(record);
+    }
+    tabs.tabs.sort_by_key(|record| record.created_ms);
+    tabs
+}
+
+fn write(path: &Path, store: &TabStore) -> std::io::Result<()> {
+    let next = path.with_extension("json.tmp");
+    write_private(&next, &serde_json::to_vec_pretty(store)?)?;
+    std::fs::rename(&next, path)
+}
+
+impl Sessions {
+    pub(super) fn profile_tabs_path(&self) -> PathBuf {
+        self.data_dir.join("profile-tabs.json")
+    }
+
+    pub(super) fn read_saved_tabs(&self) -> TabStore {
+        merge(read(&self.store_path()), read(&self.profile_tabs_path()))
+    }
+
+    /// Each file atomically: a temporary one, then a rename.
+    pub(super) fn save_tabs(&self, store: TabStore) -> std::io::Result<()> {
+        create_private_dir(&self.data_dir)?;
+        let next_slot = store.next_slot;
+        let (others, tabs): (Vec<TabRecord>, Vec<TabRecord>) = store
+            .tabs
+            .into_iter()
+            .partition(|record| record.profile.is_some());
+        let path = self.profile_tabs_path();
+        // Nobody who has no profiles gets the file.
+        let saved = if others.is_empty() && !path.exists() {
+            Ok(())
+        } else {
+            write(
+                &path,
+                &TabStore {
+                    next_slot,
+                    tabs: others,
+                },
+            )
+        };
+        write(&self.store_path(), &TabStore { next_slot, tabs })?;
+        saved
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store(next_slot: u64, tabs: &[(&str, Option<&str>, i64)]) -> TabStore {
+        let tabs: Vec<serde_json::Value> = tabs
+            .iter()
+            .map(|(id, profile, created_ms)| {
+                serde_json::json!({
+                    "id": id, "url": "https://a.test/", "title": "A",
+                    "profile": profile, "created_ms": created_ms
+                })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({ "next_slot": next_slot, "tabs": tabs })).unwrap()
+    }
+
+    fn ids(store: &TabStore) -> Vec<(&str, Option<&str>)> {
+        store
+            .tabs
+            .iter()
+            .map(|record| (record.id.as_str(), record.profile.as_deref()))
+            .collect()
+    }
+
+    #[test]
+    fn both_files_are_one_strip_in_the_order_the_tabs_were_opened() {
+        let merged = merge(
+            store(5, &[("b1", None, 10), ("b4", None, 40)]),
+            store(5, &[("b2", Some("a1"), 20)]),
+        );
+        assert_eq!(
+            ids(&merged),
+            [("b1", None), ("b2", Some("a1")), ("b4", None)]
+        );
+        assert_eq!(merged.next_slot, 5);
+    }
+
+    #[test]
+    fn a_number_that_was_given_twice_goes_to_neither_a_new_tab_nor_both() {
+        // An older worker started over in `tabs.json` and opened b1 to b3.
+        let merged = merge(
+            store(3, &[("b1", None, 50), ("b2", None, 60), ("b3", None, 70)]),
+            store(9, &[("b2", Some("a1"), 20), ("b9", Some("a1"), 90)]),
+        );
+        assert_eq!(
+            ids(&merged),
+            [
+                ("b10", Some("a1")),
+                ("b1", None),
+                ("b2", None),
+                ("b3", None),
+                ("b9", Some("a1"))
+            ]
+        );
+        assert_eq!(merged.next_slot, 10, "the next tab is b11");
+    }
+}

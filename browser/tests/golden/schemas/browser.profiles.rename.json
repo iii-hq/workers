@@ -1,0 +1,72 @@
+{
+  "function_id": "browser::profiles::rename",
+  "description": "Give a browser profile another name; its tabs and sign-ins stay. \"Default\" keeps its name. For people, not agents.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "RenameInput",
+    "type": "object",
+    "required": [
+      "name",
+      "profile"
+    ],
+    "properties": {
+      "name": {
+        "description": "1 to 48 characters. No two profiles have the same name, in any case.",
+        "type": "string"
+      },
+      "profile": {
+        "description": "The profile's id, or its name.",
+        "type": "string"
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "ProfileOutput",
+    "description": "The profile as it is now.",
+    "type": "object",
+    "required": [
+      "profile"
+    ],
+    "properties": {
+      "profile": {
+        "$ref": "#/definitions/ProfileInfo"
+      }
+    },
+    "definitions": {
+      "ProfileInfo": {
+        "type": "object",
+        "required": [
+          "agents",
+          "default",
+          "id",
+          "name",
+          "tabs"
+        ],
+        "properties": {
+          "agents": {
+            "description": "Whether agents may use it.",
+            "type": "boolean"
+          },
+          "default": {
+            "description": "The one a tab opens in when nobody names another.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Stays the same when the profile is renamed.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "tabs": {
+            "description": "Its open tabs, live or asleep.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          }
+        }
+      }
+    }
+  }
+}

@@ -29,3 +29,8 @@ rules:
   - browser::describe
   - browser::to-markdown
   - browser::chromium::status
+  # For a person, not an agent: the worker refuses a conversation too.
+  - '!browser::profiles::create'
+  - '!browser::profiles::rename'
+  - '!browser::profiles::set-agents'
+  - '!browser::profiles::remove'

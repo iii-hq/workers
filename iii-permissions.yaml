@@ -450,6 +450,14 @@ rules:
   - '!browser::stream::answer'
   - '!browser::stream::renew'
   - '!browser::stream::stop'
+  # Which browser profiles there are, and which of them agents may use, is for a
+  # person: the worker refuses a conversation too. browser::profiles::list and
+  # browser::clear-browser-data stay at the needs_approval default; an agent is
+  # named, and clears, only a profile it may use.
+  - '!browser::profiles::create'
+  - '!browser::profiles::rename'
+  - '!browser::profiles::set-agents'
+  - '!browser::profiles::remove'
   - '!browser::on-config-change'
   # http::status only reports where the public HTTP server listens (host,
   # port, local base URL) and its last reload error: read-only, so agents

@@ -1,0 +1,73 @@
+{
+  "function_id": "browser::profiles::remove",
+  "description": "Remove a browser profile and all it holds. Without confirm it only names the open tabs that would close. With confirm: true it closes them, then deletes the profile's sign-ins and downloads, then its name; when the data cannot be deleted the profile stays. For people, not agents.",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "RemoveInput",
+    "type": "object",
+    "required": [
+      "profile"
+    ],
+    "properties": {
+      "confirm": {
+        "description": "Really remove it. Default false, which only names what would close.",
+        "default": false,
+        "type": "boolean"
+      },
+      "profile": {
+        "description": "The profile's id, or its name.",
+        "type": "string"
+      }
+    }
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "RemoveOutput",
+    "type": "object",
+    "required": [
+      "name",
+      "removed",
+      "tabs"
+    ],
+    "properties": {
+      "name": {
+        "description": "The name of the profile.",
+        "type": "string"
+      },
+      "removed": {
+        "description": "False when the call did not say confirm: nothing happened yet.",
+        "type": "boolean"
+      },
+      "tabs": {
+        "description": "The open tabs that close with it, or have.",
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/ProfileTab"
+        }
+      }
+    },
+    "definitions": {
+      "ProfileTab": {
+        "type": "object",
+        "required": [
+          "session_id",
+          "url"
+        ],
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

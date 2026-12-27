@@ -10,7 +10,7 @@
     ],
     "properties": {
       "cache": {
-        "description": "Clear the HTTP cache (shared by every tab). Default true.",
+        "description": "Clear the HTTP cache (shared by every tab of its profile). Default true.",
         "default": null,
         "type": [
           "boolean",

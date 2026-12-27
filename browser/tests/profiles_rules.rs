@@ -1,0 +1,252 @@
+//! What browser profiles must not do to anything beside them: to a tab in
+//! somebody else's browser, to a tab nobody asked about, to an older worker on
+//! the same folder, and to what an agent is told. Without a Chromium these tests
+//! fail (`support/profile_world.rs`).
+#![cfg(unix)]
+
+use std::time::Duration;
+
+use browser::events::{EventKind, ON_HANDOFF_RESOLVED_FN, ON_SESSION_STOPPED_FN};
+use browser::functions::{CLEAR_BROWSER_DATA_ID, SESSIONS_STOP_ID};
+use browser::profiles::DEFAULT_ID;
+use browser::session::OpenRequest;
+use serde_json::json;
+use tokio::time::timeout;
+
+#[path = "support/private_home.rs"]
+mod private_home;
+#[path = "support/profile_worker.rs"]
+mod profile_worker;
+#[path = "support/profile_world.rs"]
+mod profile_world;
+
+use profile_worker::{open, title, worker};
+use profile_world::{Scratch, serve_site};
+
+/// A tab attached to another browser frees no room when it closes, and an
+/// incognito one, which can only close, says why it did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn making_room_closes_no_tab_in_somebody_elses_browser() {
+    if !private_home::in_child() {
+        return;
+    }
+    let site = serve_site();
+    // Somebody else's: another worker's, on a folder of its own.
+    let elsewhere = Scratch::new();
+    let (other, _) = worker(&elsewhere, |_| {});
+    open(&other, None, format!("{site}/check")).await;
+    let port_file = other.chromium_dir(DEFAULT_ID).join("DevToolsActivePort");
+    let port = std::fs::read_to_string(port_file).expect("Chromium says where it listens");
+    let cdp = format!("http://127.0.0.1:{}", port.lines().next().unwrap());
+
+    let scratch = Scratch::new();
+    let (sessions, told) = worker(&scratch, |config| config.max_browsers = 1);
+    sessions.profiles.create("Work", true, 0).unwrap();
+    let regular = open(&sessions, None, format!("{site}/check")).await;
+    let (incognito, ..) = sessions
+        .open(OpenRequest {
+            incognito: true,
+            ..OpenRequest::default()
+        })
+        .await
+        .expect("open an incognito tab");
+    let attached = sessions
+        .attach(cdp, Some(format!("{site}/check")), None, false)
+        .await
+        .expect("attach to the other browser");
+
+    open(&sessions, Some("Work"), format!("{site}/check")).await;
+    assert!(sessions.get(&regular.id).is_none(), "asleep");
+    assert!(sessions.get(&attached.id).is_some(), "still attached");
+    assert_eq!(title(&attached).await, "nobody", "and still open");
+    assert!(sessions.tab(&incognito.id).is_none(), "gone");
+    let stopped = |id: &str| {
+        let told = told.0.lock().unwrap();
+        told.iter()
+            .find(|(kind, event)| *kind == EventKind::SessionStopped && event["session_id"] == id)
+            .map(|(_, event)| event["reason"].clone())
+    };
+    assert_eq!(stopped(&incognito.id), Some(json!("make_room")));
+    assert_eq!(stopped(&attached.id), None);
+    sessions.stop_all().await;
+    other.stop_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tab_that_is_refused_puts_no_other_to_sleep() {
+    if !private_home::in_child() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let site = serve_site();
+    let (sessions, _) = worker(&scratch, |config| {
+        config.max_browsers = 1;
+        config.max_sessions = 2;
+    });
+    let work = sessions.profiles.create("Work", true, 0).unwrap();
+    let idle = open(&sessions, None, format!("{site}/check")).await;
+    let watched = open(&sessions, None, format!("{site}/check")).await;
+    sessions
+        .join_anonymous_viewer(&watched, false)
+        .await
+        .unwrap();
+    let request = OpenRequest {
+        profile: Some(work.id.clone()),
+        ..OpenRequest::default()
+    };
+    let Err(error) = sessions.open(request).await else {
+        panic!("a second browser started");
+    };
+    assert!(error.contains("max_browsers"), "{error}");
+    assert!(sessions.get(&idle.id).is_some(), "it slept for nothing");
+    assert!(sessions.tabs_of(&work.id).is_empty());
+    sessions.stop_all().await;
+}
+
+/// An older worker reads `tabs.json` alone and would open what it finds there in
+/// the default profile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_worker_is_never_shown_a_tab_in_a_profile() {
+    if !private_home::in_child() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let site = serve_site();
+    let (sessions, _) = worker(&scratch, |_| {});
+    let work = sessions.profiles.create("Work", true, 0).unwrap();
+    let plain = open(&sessions, None, format!("{site}/plain")).await;
+    let in_work = open(&sessions, Some("Work"), format!("{site}/work")).await;
+    sessions.stop_all().await;
+    drop(sessions);
+    let file = scratch.data_dir().join("tabs.json");
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.contains("/plain"), "{saved}");
+    assert!(
+        !saved.contains("/work") && !saved.contains("profile"),
+        "{saved}"
+    );
+
+    // That worker starts over in its own file, and gives the number again.
+    let older = json!({
+        "next_slot": 0,
+        "tabs": [{
+            "id": in_work.id, "url": "about:blank", "title": "Older", "created_ms": 1
+        }]
+    });
+    std::fs::write(&file, older.to_string()).unwrap();
+    let (sessions, _) = worker(&scratch, |_| {});
+    let kept = sessions.tabs_of(&work.id);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].url(), format!("{site}/work"));
+    assert_ne!(kept[0].id, in_work.id, "two tabs with one number");
+    let older = sessions.tab(&in_work.id).expect("the older worker's tab");
+    assert_eq!(
+        (older.title().as_str(), older.profile.as_deref()),
+        ("Older", None)
+    );
+    let new = open(&sessions, None, format!("{site}/check")).await;
+    assert!(![&plain.id, &in_work.id, &kept[0].id].contains(&&new.id));
+    sessions.stop_all().await;
+}
+
+/// On the test's own thread: it changes where programs are looked for.
+#[tokio::test]
+async fn closing_a_profile_to_agents_stops_its_recordings() {
+    if !private_home::in_child() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let programs = scratch.0.join("bin");
+    std::fs::create_dir(&programs).unwrap();
+    let ffmpeg = programs.join("ffmpeg");
+    std::fs::write(&ffmpeg, "#!/bin/sh\nexec cat > /dev/null\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&ffmpeg, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::var("PATH").unwrap_or_default();
+    // SAFETY: this test is alone in its process, and nothing it started yet
+    // reads the environment.
+    unsafe { std::env::set_var("PATH", format!("{}:{path}", programs.display())) };
+
+    let site = serve_site();
+    let (sessions, _) = worker(&scratch, |_| {});
+    let work = sessions.profiles.create("Work", true, 0).unwrap();
+    let in_work = open(&sessions, Some("Work"), format!("{site}/check")).await;
+    let plain = open(&sessions, None, format!("{site}/check")).await;
+    let video = scratch.0.join("video.webm");
+    let video = video.to_str().unwrap();
+    for tab in [&in_work, &plain] {
+        sessions
+            .start_recording(tab, video, "libvpx")
+            .await
+            .expect("record");
+    }
+    let (closed, ended) = sessions.set_agents(&work.id, false).await.unwrap();
+    assert!(!closed.agents);
+    assert_eq!(ended, [in_work.id.clone()]);
+    assert!(sessions.stop_recording(&in_work.id).await.is_none());
+    assert!(
+        sessions.stop_recording(&plain.id).await.is_some(),
+        "not its tab"
+    );
+
+    // It is closed already: this one is a person's.
+    sessions
+        .start_recording(&in_work, video, "libvpx")
+        .await
+        .expect("record again");
+    let (_, ended) = sessions.set_agents(&work.id, false).await.unwrap();
+    assert!(ended.is_empty());
+    assert!(sessions.stop_recording(&in_work.id).await.is_some());
+    timeout(Duration::from_secs(60), sessions.stop_all())
+        .await
+        .expect("the worker stops");
+}
+
+#[tokio::test]
+async fn agents_hear_the_end_of_the_tabs_they_could_see_and_of_no_others() {
+    if !private_home::in_child() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let private = {
+        let (sessions, _) = worker(&scratch, |_| {});
+        sessions.profiles.create("Private", false, 0).unwrap()
+    };
+    let saved = |id: &str, profile: Option<&str>| {
+        let tab = json!({
+            "id": id, "url": "https://a.test/", "title": "A", "created_ms": 1, "profile": profile
+        });
+        json!({ "next_slot": 2, "tabs": [tab] }).to_string()
+    };
+    let file = |name: &str| scratch.data_dir().join(name);
+    std::fs::write(file("tabs.json"), saved("b1", None)).unwrap();
+    let others = saved("b2", Some(&private.id));
+    std::fs::write(file("profile-tabs.json"), others).unwrap();
+
+    let (sessions, _) = worker(&scratch, |_| {});
+    let hidden = |function: &str, id: &str| {
+        sessions.hidden_from_agents(function, &json!({ "session_id": id }))
+    };
+    // A closed tab's handoff is resolved after the tab left the list.
+    let of_a_closing_tab = [
+        ON_HANDOFF_RESOLVED_FN,
+        ON_SESSION_STOPPED_FN,
+        SESSIONS_STOP_ID,
+    ];
+    for function in of_a_closing_tab {
+        assert!(
+            !hidden(function, "b1") && hidden(function, "b2"),
+            "{function}"
+        );
+    }
+    for id in ["b1", "b2"] {
+        assert!(sessions.stop(id, "stopped").await);
+    }
+    for function in of_a_closing_tab {
+        assert!(!hidden(function, "b1"), "{function} of a tab agents saw");
+        assert!(hidden(function, "b2"), "{function} of one they did not");
+    }
+    let clearing = |input| sessions.hidden_from_agents(CLEAR_BROWSER_DATA_ID, &input);
+    assert!(clearing(json!({ "profile": "Private" })));
+    assert!(!clearing(json!({})));
+}

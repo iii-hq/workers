@@ -70,7 +70,7 @@ a native viewer (details in
 
 A session is a tab in the worker's browser. Tabs share one Chromium process
 and one profile, so a login in one tab is a login in all of them, exactly as
-in a browser. Regular tabs are saved to `<data_dir>/tabs.json` (url, title,
+in a browser; to keep logins apart, use [profiles](#profiles). Regular tabs are saved to `<data_dir>/tabs.json` (url, title,
 visited pages, back/forward stack) and come back after a worker restart.
 
 - **Lifetime.** A tab stays open until `browser::sessions::stop`, or until
@@ -100,7 +100,7 @@ visited pages, back/forward stack) and come back after a worker restart.
   otherwise the next worker ends it when it starts.
 - **Who can read them.** Whoever can read `data_dir` is signed in wherever
   its tabs are; Chromium's encryption of the cookies in it uses a fixed key.
-  At every start the worker makes `data_dir`, and the profile, downloads and
+  At every start the worker makes `data_dir`, and the profiles, downloads and
   tab list in it, readable by its own user only, so give it a folder of its
   own: one that is or holds the project or the home folder, or has the sticky
   bit like `/tmp`, keeps its mode, and the worker logs a warning. In a folder
@@ -133,8 +133,8 @@ visited pages, back/forward stack) and come back after a worker restart.
   that way); with `socks4` Chromium also resolves hostnames itself, so use
   `socks5` or `http(s)` when DNS must leave through the proxy too. Chromium
   also sends loopback and link-local addresses direct, past the proxy, unless
-  `proxy_bypass` has `<-loopback>`. A regular tab refuses `proxy` (regular
-  tabs share one profile and one network path).
+  `proxy_bypass` has `<-loopback>`. A regular tab refuses `proxy` (the
+  regular tabs of a profile share one network path).
   Where a tab's traffic leaves from is the operator's call: only proxies
   listed in `allowed_proxies` are accepted, and the list is empty by
   default. Proxies that need a login are not supported (the worker does not
@@ -146,8 +146,11 @@ visited pages, back/forward stack) and come back after a worker restart.
   (its cookies, its storage, the shared cache) — the ⋮ menu's "Clear cookies
   and site data". On Obscura it deletes the whole profile's cookies.
   `browser::clear-browser-data` (Settings → Clear browser
-  data) closes every page, quits Chromium, and deletes the whole profile and
-  downloads; tabs stay and reopen signed out.
+  data) clears one whole [profile](#profiles): it closes the pages of its
+  tabs, quits its Chromium, and deletes its logins and downloads; the tabs stay
+  and reopen signed out. Without a `profile` that is the default one, as before
+  there were others, and incognito and attached tabs close with it. The other
+  profiles are not touched. An agent may clear only a profile it may use.
 - **Loading like a browser.** A page that fails to load (a network error, an
   empty HTTP error response such as x.com's 400 to unknown clients) leaves
   Chromium's error page in the tab and is *reported* in `navigate`'s
@@ -161,6 +164,63 @@ visited pages, back/forward stack) and come back after a worker restart.
   latency. Native viewers (the iii app) hold the view through a lease and
   can ask for sharper frames and a real phone page; see
   [Live view for native viewers](#live-view-for-native-viewers).
+
+## Profiles
+
+A profile is a set of sign-ins of its own, such as "Work" and "Private": what a
+tab signs in to in one is in no other. "Default" always exists, and is the
+folder the browser had before there were others, so nobody is signed out.
+Beside it there may be 24, with names of up to 48 characters, no two the same.
+
+- **A tab stays in its profile** until it closes, also when it slept or the
+  worker restarted. `browser::sessions::start` takes the `profile` (its id or
+  name) and `browser::sessions::list` shows it when it isn't the default one. A
+  tab whose profile is gone or unreadable says so when it is called on; it opens
+  in no other.
+- **In the console** the small arrow beside "New tab" opens a tab in another
+  profile, a tab that isn't in the default one carries its name, and "Manage
+  profiles" adds, renames, clears and removes them. The iii app opens tabs in
+  them and shows them too.
+- **Removing one** (`browser::profiles::remove`) names its open tabs first, and
+  with `confirm: true` closes them, deletes its logins and downloads, and then
+  its name. When the data can't be deleted, the profile stays and the call says
+  why.
+- **Each profile in use runs a Chromium of its own**, since Chromium locks the
+  profile it runs on. `max_browsers` (3) caps them. One more puts the profile
+  used longest ago to sleep, unless somebody watches or records one of its tabs
+  or a tab waits for a person; `asleep_because: "make_room"` on its tabs says
+  why. Incognito tabs run in the default profile's Chromium and can't sleep:
+  they close with it (`make_room` as the reason on `browser::on-session-stopped`),
+  so that profile is the last choice while it has any. `max_sessions` caps the
+  tabs of all profiles together. When a Chromium dies, only the tabs of its
+  profile go to sleep (`asleep_because: "crashed"`), and incognito tabs in it
+  are gone.
+- **Only Chromium has them.** Lightpanda and Obscura keep one set of cookies
+  each, an attached browser runs on its own, and an incognito tab is in none;
+  naming a profile there is refused.
+
+Names and settings are in `<data_dir>/profiles.json`, and each profile is a
+folder in `<data_dir>/own-profiles` named by its id. Their tabs are saved in
+`<data_dir>/profile-tabs.json`, apart from the default profile's in `tabs.json`:
+an older worker started on the same folder shows only the latter, and leaves
+the others for the next newer one. All of it is private to the worker's user,
+as the rest of `data_dir` is.
+
+### Which profiles agents may use
+
+An agent that names no profile gets the default one. Each profile says whether
+agents may use it at all: "Agents may use it" in the console, or
+`browser::profiles::set-agents`. When not, an agent can neither open a tab in it
+nor act in or read its tabs, `browser::profiles::list` and
+`browser::sessions::list` leave it out, and an observer an agent set up hears
+nothing of its tabs. When that is switched off, recordings of its tabs are
+stopped, since any of them may be an agent's, and `browser::run` ends before its
+next step; another call under way still finishes. Agents can't make, rename or
+remove a profile, nor change who may use it, and clear only one they may use.
+
+A call without a conversation is taken for a person's, whoever makes it. So
+whatever can run `iii call` here, an agent with a shell too, can use every
+profile.
 
 ## Install
 
@@ -490,7 +550,9 @@ highlight matches, step next/previous), `browser::zoom` (page zoom
 [Drawing an HTML document](#drawing-an-html-document)), `browser::downloads::list`
 / `browser::download` / `browser::download::remove` (files the tab
 downloaded), `browser::clear-data` (this site's cookies, storage, and the
-cache), `browser::clear-browser-data` (the whole profile), `browser::resize`
+cache), `browser::clear-browser-data` (a whole profile),
+`browser::profiles::list` / `create` / `rename` / `set-agents` / `remove`
+([Profiles](#profiles)), `browser::resize`
 (live viewport size / device presets; `mobile: true` emulates a phone),
 `browser::cookies::list` / `set` /
 `clear` (read, import or delete cookies), `browser::network::read`
@@ -1063,8 +1125,8 @@ updated by hand, deliberately, with the change explained.
 
 Stored in the `configuration` worker under the `browser` key. `data_dir` is
 read at startup; `engine`, `executable`, `headless`, and the viewport apply
-the next time the browser process launches (the first live tab after boot,
-or after every tab went to sleep). Scrapling settings live in an isolated nested
+the next time a browser process launches (a profile's first live tab after
+boot, or after all of its tabs went to sleep). Scrapling settings live in an isolated nested
 block: bulk/default policy can be read per call, while the session cap, idle
 timeout, and adaptive database path are snapshotted at worker startup.
 Restart after changing a startup-snapshotted value.
@@ -1074,9 +1136,10 @@ browser:
   engine: chromium          # chromium | lightpanda | obscura (see Engines above)
   executable: ''            # empty = auto-detect Chrome/Chromium/Edge (then the browser::chromium::install copy), or `lightpanda` / `obscura` on PATH
   # chromium_provider: { worker: vendor-chromium, timeout_ms: 10000 }   # a worker that supplies the interactive Chromium (above)
-  data_dir: ./data/browser  # profile/ (cookies, logins), downloads/, tabs.json; startup setting
+  data_dir: ./data/browser  # profile/ (cookies, logins), own-profiles/, downloads/, tabs.json; startup setting
   headless: true            # false shows a real window locally
   max_sessions: 4           # tabs with a page open at once; the LRU unwatched tab sleeps past it
+  max_browsers: 3           # profiles in use at once, a Chromium each; the one used longest ago sleeps past it
   console_buffer: 500       # per-session console ring buffer (entries)
   network_buffer: 500       # per-session network ring buffer (entries)
   viewport_width: 1280
@@ -1188,8 +1251,8 @@ with `iii.observe`:
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
 | `browser::on-session-started` | none; filter on `input.session_id` | A tab opened and is ready | `{ session_id, url, headless, preview, timestamp }` — `preview: false` when the opener passed `preview: false` to `sessions::start` (the console's own tab controls do) |
-| `browser::on-session-stopped` | none; filter on `input.session_id` | A tab closed for good | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed", timestamp }` |
-| `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), or its live page's title changed (`active: true`) | `{ session_id, active, url, title, timestamp }` |
+| `browser::on-session-stopped` | none; filter on `input.session_id` | A tab closed for good | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed" \| "make_room", timestamp }` |
+| `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), its live page's title changed (`active: true`), or its profile was renamed | `{ session_id, active, url, title, profile?: { id, name? }, asleep_because?: "make_room" \| "crashed", timestamp }`; `profile` only when it isn't the default one |
 | `browser::on-navigated` | none; filter on `input.session_id` | The page committed a navigation | `{ session_id, url, timestamp }` |
 | `browser::on-console-event` | none; filter on `input.session_id` | A console/log/exception entry was captured | `{ session_id, entry }` |
 | `browser::on-network-event` | none; filter on `input.session_id` | A network request completed or failed | `{ session_id, entry }` |
