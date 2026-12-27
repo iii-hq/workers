@@ -71,6 +71,11 @@ fn engine_check(engine: BrowserEngine) -> Result<(), String> {
     ))
 }
 
+/// Whether tabs of this engine can be light or dark.
+pub fn supported(engine: BrowserEngine) -> bool {
+    engine_check(engine).is_ok()
+}
+
 async fn emulate(session: &Session, appearance: Appearance) -> Result<(), String> {
     let feature = MediaFeature::new("prefers-color-scheme", appearance.color_scheme());
     session
@@ -180,8 +185,9 @@ mod tests {
 
     #[test]
     fn other_engines_are_refused_by_name() {
-        assert!(engine_check(BrowserEngine::Chromium).is_ok());
+        assert!(supported(BrowserEngine::Chromium));
         for engine in [BrowserEngine::Lightpanda, BrowserEngine::Obscura] {
+            assert!(!supported(engine));
             let error = engine_check(engine).unwrap_err();
             assert!(error.contains(engine.as_str()), "{error}");
         }

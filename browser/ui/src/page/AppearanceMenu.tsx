@@ -30,13 +30,15 @@ export function AppearanceMenu({
           value={value}
           aria-label="Appearance"
           aria-describedby={hint}
-          onValueChange={(next) => {
-            const picked = APPEARANCES.find((appearance) => appearance === next)
-            if (picked && picked !== value) onChange(picked)
-          }}
         >
           {APPEARANCES.map((appearance) => (
-            <DropdownMenuRadioItem key={appearance} value={appearance} closeOnClick>
+            // Each row by itself, the checked one too: the check may be old news.
+            <DropdownMenuRadioItem
+              key={appearance}
+              value={appearance}
+              closeOnClick
+              onSelect={() => onChange(appearance)}
+            >
               {APPEARANCE_LABELS[appearance]}
             </DropdownMenuRadioItem>
           ))}

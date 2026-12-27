@@ -111,8 +111,9 @@ pub struct SessionInfo {
     pub created_ms: i64,
     pub last_used_ms: i64,
     /// What the tab's pages read from `prefers-color-scheme`; set it with
-    /// `browser::appearance`.
-    pub appearance: Appearance,
+    /// `browser::appearance`. Absent on an engine that can't.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<Appearance>,
     /// Console entries captured since the page opened; 0 while asleep.
     pub console_entries: u64,
     /// Steps this tab waits for a human to do, oldest first.

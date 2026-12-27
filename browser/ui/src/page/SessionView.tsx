@@ -1016,7 +1016,7 @@ export function SessionView({
     [host, sessionId, runAction, onSessionsRefresh],
   )
   useEffect(
-    () => (appearance ? commands?.register(appearanceCommands(appearance, setAppearance)) : undefined),
+    () => (appearance ? commands?.register(appearanceCommands(setAppearance)) : undefined),
     [commands, appearance, setAppearance],
   )
 

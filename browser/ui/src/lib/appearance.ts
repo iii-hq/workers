@@ -12,17 +12,14 @@ export const APPEARANCE_LABELS: Record<BrowserAppearance, string> = {
 /** A page is only told what is wanted; whether it follows is its own affair. */
 export const APPEARANCE_HINT = 'A page with a switch of its own doesn’t follow.'
 
-/** A palette row for each appearance the tab doesn't have. */
-export function appearanceCommands(
-  current: BrowserAppearance,
-  choose: (appearance: BrowserAppearance) => void,
-): PageCommand[] {
+/** A palette row for each appearance, the tab's own one too: somebody else may
+ * have changed it, and this page not have heard of that yet. */
+export function appearanceCommands(choose: (appearance: BrowserAppearance) => void): PageCommand[] {
   return APPEARANCES.map((appearance) => ({
     id: `appearance-${appearance}`,
     title: `Appearance: ${APPEARANCE_LABELS[appearance]}`,
     detail: APPEARANCE_HINT,
     keywords: ['theme', 'mode', 'color', 'scheme', 'light', 'dark'],
-    enabled: () => appearance !== current,
     run: () => choose(appearance),
   }))
 }

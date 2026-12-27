@@ -6,7 +6,7 @@ import { appearanceCommands } from '../lib/appearance'
 import { listBrowserSessions, setBrowserAppearance } from '../lib/browser'
 import { AppearanceMenu } from './AppearanceMenu'
 
-const menu = vi.hoisted(() => ({ change: (_value: string) => {} }))
+const menu = vi.hoisted(() => ({ pick: new Map<string, () => void>() }))
 
 vi.mock('@iii-dev/console-ui', () => {
   const Pass = ({ children }: { children?: ReactNode }) => <div>{children}</div>
@@ -14,23 +14,25 @@ vi.mock('@iii-dev/console-ui', () => {
     DropdownMenuSub: Pass,
     DropdownMenuSubTrigger: Pass,
     DropdownMenuSubContent: Pass,
-    DropdownMenuRadioGroup: ({
+    DropdownMenuRadioGroup: ({ children, value }: { children?: ReactNode; value: string }) => (
+      <div data-value={value}>{children}</div>
+    ),
+    DropdownMenuRadioItem: ({
       children,
       value,
-      onValueChange,
+      onSelect,
     }: {
       children?: ReactNode
       value: string
-      onValueChange: (value: string) => void
+      onSelect: () => void
     }) => {
-      menu.change = onValueChange
-      return <div data-value={value}>{children}</div>
+      menu.pick.set(value, onSelect)
+      return (
+        <button type="button" value={value}>
+          {children}
+        </button>
+      )
     },
-    DropdownMenuRadioItem: ({ children, value }: { children?: ReactNode; value: string }) => (
-      <button type="button" value={value}>
-        {children}
-      </button>
-    ),
   }
 })
 
@@ -57,10 +59,10 @@ describe('a tab’s appearance', () => {
     expect(html).toContain('data-value="dark"')
     for (const label of ['System', 'Light', 'Dark']) expect(html).toContain(`>${label}</button>`)
     expect(html).toContain('doesn’t follow')
-    menu.change('light')
-    menu.change('dark')
-    menu.change('sepia')
-    expect(chosen.mock.calls).toEqual([['light']])
+    menu.pick.get('light')?.()
+    // The checked one counts too: the tab may have another by now.
+    menu.pick.get('dark')?.()
+    expect(chosen.mock.calls).toEqual([['light'], ['dark']])
   })
 
   it('goes to the worker with the tab it is for', async () => {
@@ -69,18 +71,16 @@ describe('a tab’s appearance', () => {
     expect(call).toHaveBeenCalledWith('browser::appearance', { session_id: 'b1', appearance: 'light' })
   })
 
-  it('is unknown with a worker that has none, or one this page doesn’t know', async () => {
+  it('is unknown when the tab names none, or one this page doesn’t know', async () => {
     expect((await listed({})).appearance).toBeUndefined()
     expect((await listed({ appearance: 'dark' })).appearance).toBe('dark')
     expect(await listed({ appearance: 'sepia' })).toMatchObject({ session_id: 'b1', appearance: undefined })
   })
 
-  it('the palette offers the ones the tab doesn’t have', () => {
-    const rows = appearanceCommands('system', chosen)
-    expect(rows.filter((row) => row.enabled?.()).map((row) => row.title)).toEqual([
-      'Appearance: Light',
-      'Appearance: Dark',
-    ])
+  it('the palette offers each of them', () => {
+    const rows = appearanceCommands(chosen)
+    expect(rows.map((row) => row.title)).toEqual(['Appearance: System', 'Appearance: Light', 'Appearance: Dark'])
+    expect(rows.every((row) => row.enabled === undefined)).toBe(true)
     rows[2].run()
     expect(chosen).toHaveBeenCalledWith('dark')
   })

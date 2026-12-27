@@ -115,7 +115,7 @@ export interface SessionInfo {
   console_entries?: number
   /** What the tab waits for a person to do, oldest first. */
   handoffs?: readonly WaitingHandoff[]
-  /** Absent from a worker that can't set it. */
+  /** Absent where it can't be set: an older worker, another engine. */
   appearance?: Appearance
 }
 

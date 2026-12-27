@@ -15,7 +15,8 @@ export async function pickAppearance(id: string, current: Appearance, anchor: No
     actions: APPEARANCES.map((a) => ({ label: APPEARANCE_LABELS[a], icon: ICONS[a], checked: a === current })),
   })
   const picked = APPEARANCES[choice]
-  if (!picked || picked === current) return
+  // The checked one too: somebody else may have changed it, and this phone not have heard yet.
+  if (!picked) return
   await browser.appearance(id, picked)
   void refresh()
 }

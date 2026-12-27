@@ -95,7 +95,7 @@ export const sessionInfoSchema = z.object({
   ttl_ms: z.number().optional(),
   /** What the tab waits for a person to do, oldest first. */
   handoffs: z.array(handoffSchema).optional(),
-  /** Absent from a worker that can't set it. */
+  /** Absent where it can't be set: an older worker, another engine. */
   appearance: appearanceSchema.optional().catch(undefined),
 })
 export type BrowserSessionInfo = z.infer<typeof sessionInfoSchema>

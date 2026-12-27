@@ -765,6 +765,7 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 // fresh title is written back so the record (and the tab
                 // strip after the tab sleeps) keeps what the page last said.
                 let headless_default = sx.config.load().headless;
+                let next_engine = sx.config.load().engine;
                 let sx = &sx;
                 let mut out = futures::future::join_all(sx.list_tabs().into_iter().map(|tab| {
                     let live = sx.get(&tab.id);
@@ -793,6 +794,7 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             }
                             None => (headless_default, 0),
                         };
+                        let engine = live.as_ref().map_or(next_engine, |s| s.engine());
                         let title = tab.title();
                         let favicon = tab.favicon();
                         sessions::SessionInfo {
@@ -807,7 +809,8 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             ttl_ms: tab.ttl_ms,
                             created_ms: tab.created_ms,
                             last_used_ms: tab.last_used_ms(),
-                            appearance: tab.appearance(),
+                            appearance: crate::appearance::supported(engine)
+                                .then(|| tab.appearance()),
                             console_entries,
                             handoffs: Vec::new(),
                         }

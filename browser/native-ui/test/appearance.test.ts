@@ -34,12 +34,12 @@ describe('appearance', () => {
     expect(menus[2].actions.find((a) => a.label === 'Appearance')?.hint).toBe('Light')
   })
 
-  it('picking what it has asks for nothing', async () => {
+  it('the checked one can be picked too: the tab may have another by now', async () => {
     const { host } = await picking({ appearance: 'system' }, 'Appearance', 'System')
-    expect(callsOf(host, 'browser::appearance')).toEqual([])
+    expect(callsOf(host, 'browser::appearance')).toEqual([{ session_id: 't1', appearance: 'system' }])
   })
 
-  it('is not offered by an older worker, nor for a read-only tab', async () => {
+  it('is not offered for a tab that names none, nor for a read-only one', async () => {
     for (const tab of [{}, { appearance: 'dark', read_only: true }]) {
       const { menus } = await picking(tab)
       expect(menus[0].actions.map((a) => a.label)).not.toContain('Appearance')
