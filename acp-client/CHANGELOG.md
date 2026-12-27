@@ -48,7 +48,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   in `read-only` whatever the entry's `mode`, `auto_allow` or the chat's
   permission mode say, each of its permission requests is a card, and you can
   let it run in `workspace-write`, in no other mode. It asks before it leaves
-  its sandbox, not before each command. An agent that does not take the mode,
+  its sandbox, not before each command, except for what your own Codex rules
+  allow; its card has no "don't ask again". An agent that does not take the mode,
   or leaves it by itself, is stopped and the turn fails. Needs a harness that
   goes by `delegation` alone; an earlier one refuses, as before.
 - **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the

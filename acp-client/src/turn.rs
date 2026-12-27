@@ -2278,7 +2278,8 @@ impl Turn {
             Some(Said::Ask(said)) => limits::card(&params, name, said),
             // It offers no "once" to allow with.
             Some(Said::Allow) => limits::card(&params, name, &Value::Null),
-            None if held => limits::card(&params, name, &Value::Null),
+            // Nor a sub-agent's: the agent would keep it as a rule for every chat.
+            None if held || delegated => limits::card(&params, name, &Value::Null),
             None => permission::card(&params, name),
         };
         if let Some(card) = card {

@@ -43,6 +43,7 @@ fn says_ok() -> Value {
 fn asks() -> Value {
     json!([{"permission": {"toolCall": {"toolCallId": "t1", "title": "curl x.test", "kind": "read"},
         "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                    {"optionId": "always", "name": "Yes, and don't ask again", "kind": "allow_always"},
                     {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]}}])
 }
 
@@ -139,7 +140,10 @@ async fn each_request_of_a_sub_agent_is_a_card() {
         s.completed("s2", "t2").await;
         let opened = s.host.calls().into_iter();
         let opened = opened.filter(|(id, _)| id == "harness::ask::open");
-        assert_eq!(opened.count(), 1, "{level}");
+        let cards: Vec<Value> = opened.map(|(_, card)| card).collect();
+        assert_eq!(cards.len(), 1, "{level}");
+        // A rule of the agent's own would count in every other chat too.
+        assert!(!cards[0].to_string().contains("don't ask again"), "{level}");
     }
 }
 
