@@ -1812,16 +1812,23 @@ fn go_on_behind_report(deps: &Deps, session_id: &str, turn_id: &str) {
 /// Nothing starts what waits in the session's queue: hold it, so that the person sees it
 /// and has Resume. The turn before it is told as the last one.
 async fn hold_waiting(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
-    let timeout = deps.cfg().await.session_timeout_ms;
-    if let Some(first) = waiting(deps, session_id, timeout).await?.first() {
-        crate::held_queue::hold_from(deps, first).await?;
+    let last = get_record(deps, session_id).await?;
+    // A turn that runs, or keeps its message for a retry, goes on with them at its end.
+    let is_idle = |last: &ExtTurnRecord| last.status != TurnStatus::Running && !holds_queue(last);
+    let Some(last) = last.filter(is_idle) else {
+        return Ok(());
+    };
+    let held = async {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        match waiting(deps, session_id, timeout).await?.first() {
+            Some(first) => crate::held_queue::hold_from(deps, first).await,
+            None => Ok(()),
+        }
     }
-    if let Some(last) = get_record(deps, session_id).await?
-        && last.status != TurnStatus::Running
-    {
-        say_over(deps, &last).await;
-    }
-    Ok(())
+    .await;
+    // Also when they could not be held: whoever waits for the end hears it.
+    say_over(deps, &last).await;
+    held
 }
 
 /// How `harness::on-turn-completed` names an end.
