@@ -82,6 +82,8 @@ pub(super) fn scenario() -> ScenarioFixture {
         Model::claude_code("claude-opus-4-8"),
     )
     .stand_in_function("tmux::accounts::list", tmux_accounts())
+    // The turn's: the probe's own reads and pins start none in the chat.
+    .expect_traces(1)
     .send(Send::message(MESSAGE).idempotency_key("{{run_id}}:integration-083"))
     .generation(
         Generation::new(1)
