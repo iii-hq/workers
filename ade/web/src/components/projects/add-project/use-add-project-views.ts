@@ -49,7 +49,7 @@ export interface AddProjectHost {
   readonly openExistingProject: (project: ChatProject) => void
   /** On a harness without projects: a chat in the folder. */
   readonly openFolder: (folder: string) => Promise<void>
-  /** Where a worker is set up. */
+  /** Where a worker is set up, or added when it isn't here. */
   readonly openWorkerSetup: (worker: string) => void
   /** Later: whether the person is still where they are now, and has picked no
    *  other project for the chat meanwhile. */
@@ -65,7 +65,20 @@ export interface ExistingRepository {
 /** Goes up with every screen: an answer for an older one opens nothing. */
 let latestSession = 0
 
-export function useAddProjectViews(host: AddProjectHost) {
+/** The first page, or the one of `start` with the list behind it. */
+function firstSearchState(start: string | null) {
+  const sources = { view: { step: 'sources' } as const, parentQuery: '' }
+  // The folders are read first: `startBrowse` goes there.
+  if (start === null || start === 'local')
+    return { query: '', views: [sources] }
+  const step = start === 'new' ? 'new' : 'clone'
+  return {
+    query: typedBefore(start === 'new' ? 'new' : `clone:${start}`) ?? '',
+    views: [sources, { view: { step } as const, parentQuery: '' }],
+  }
+}
+
+export function useAddProjectViews(host: AddProjectHost, start: string | null) {
   const latest = useRef(host)
   latest.current = host
   const [folders, setFolders] = useState<HostFolders | null>(null)
@@ -79,12 +92,10 @@ export function useAddProjectViews(host: AddProjectHost) {
     }
   }, [])
 
-  const sourcesView: CommandPaletteView = {
-    step: 'sources',
-  }
   const [searchState, dispatchSearch] = useReducer(
     reduceCommandPaletteSearchState,
-    { query: '', views: [{ view: sourcesView, parentQuery: '' }] },
+    start,
+    firstSearchState,
   )
   const { query, views: viewStack } = searchState
   const view = viewStack[viewStack.length - 1].view
@@ -97,7 +108,11 @@ export function useAddProjectViews(host: AddProjectHost) {
     string | null
   >(null)
   const [addProjectCloneFlow, setAddProjectCloneFlow] =
-    useState<AddProjectCloneFlow | null>(null)
+    useState<AddProjectCloneFlow | null>(() =>
+      start === null || start === 'new' || start === 'local'
+        ? null
+        : { step: 'repository', source: start },
+    )
   const [existingRepository, setExistingRepository] =
     useState<ExistingRepository | null>(null)
   const [newProjectsRoot, setNewProjectsRoot] = useState(
@@ -227,6 +242,12 @@ export function useAddProjectViews(host: AddProjectHost) {
 
   const startAddProjectBrowse = (pendingItemValue: string): Promise<void> =>
     startBrowse('local', host.projectsFolder, pendingItemValue)
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only where the screen begins; going back must not lead here again.
+  useEffect(() => {
+    if (start === 'local')
+      void startAddProjectBrowse('action:add-project:local')
+  }, [])
 
   /** iii: another folder than usual, for this new project only. */
   const startNewProjectFolder = (pendingItemValue: string): Promise<void> =>

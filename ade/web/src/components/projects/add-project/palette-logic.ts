@@ -30,6 +30,8 @@ export interface CommandPaletteActionItem {
   readonly icon: ReactNode
   readonly disabled?: boolean
   readonly titleTrailingContent?: ReactNode
+  /** iii: a button beside the row, which can be pressed on a disabled one too. */
+  readonly action?: ReactNode
   readonly run: () => Promise<void>
   /** Set on toggle rows; exposed to assistive technology as `aria-checked`. */
   readonly checked?: boolean

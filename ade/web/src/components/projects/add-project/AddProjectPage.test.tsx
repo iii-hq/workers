@@ -46,13 +46,14 @@ beforeEach(async () => {
 afterEach(reset)
 
 describe('the sources', () => {
-  it('are T3’s, in its order, with a row for each service', async () => {
+  it('are T3’s, in its order, and all of them always', async () => {
     await open()
     expect(rows()).toEqual([
       'New project',
       'Local folder',
       'Git URL',
       'GitHub repository',
+      'GitLab repository',
     ])
     expect(document.activeElement).toBe(field())
   })
@@ -65,7 +66,7 @@ describe('the sources', () => {
     expect(field().placeholder).toBe('Enter Git clone URL')
   })
 
-  it('offer only a folder on an older harness', async () => {
+  it('say that an older harness takes only a folder, and lead there', async () => {
     await open({
       capabilities: {
         ...FULL,
@@ -74,6 +75,10 @@ describe('the sources', () => {
       },
     })
     expect(rows()).toEqual(['Local folder'])
+    expect(shown()).toContain('GitLab repository')
+    expect(shown()).toContain('Needs a newer harness.')
+    await click(button('Setup Required: New project'))
+    expect(spies.openWorkerSetup).toHaveBeenCalledWith('harness')
   })
 
   it('say what an older IDE worker is missing, and lead there', async () => {
@@ -88,16 +93,6 @@ describe('the sources', () => {
     expect(shown()).toContain('Needs the IDE worker, or a newer one.')
     await click(button('Setup Required: Git URL'))
     expect(spies.openWorkerSetup).toHaveBeenCalledWith('ide')
-  })
-
-  it('say when nobody is signed in to a service', async () => {
-    engine.answers['github::repo::list'] = () => {
-      throw new Error('To get started, please run: gh auth login')
-    }
-    await open()
-    expect(rows()).not.toContain('GitHub repository')
-    await click(button('Setup Required: GitHub repository'))
-    expect(spies.openWorkerSetup).toHaveBeenCalledWith('github')
   })
 
   it('lead back to the search, with Escape and with Backspace', async () => {

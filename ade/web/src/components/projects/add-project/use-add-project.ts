@@ -21,6 +21,7 @@ import { type CloneAttempt, startProjectClone } from './clone-project'
 import {
   getCloneDirectoryName,
   normalizePastedCloneUrl,
+  repositoryAddress,
   repositoryNameIn,
   withoutPastedLogin,
 } from './clone-url'
@@ -35,6 +36,7 @@ import { createNamedProject } from './new-project'
 import {
   type AddProjectRemoteSource,
   addProjectRemoteSourceLabel,
+  addProjectRemoteSourcePathHint,
   getAddProjectInitialQuery,
   getCloneDestinationPath,
   githubIncompleteOwnerRepositoryMessage,
@@ -51,8 +53,12 @@ import {
   useAddProjectViews,
 } from './use-add-project-views'
 
-export function useAddProject(host: AddProjectHost) {
-  const views = useAddProjectViews(host)
+export function useAddProject(
+  host: AddProjectHost,
+  /** The source it begins at; `null` for the list of them. */
+  start: string | null,
+) {
+  const views = useAddProjectViews(host, start)
   const {
     query,
     step,
@@ -222,6 +228,8 @@ export function useAddProject(host: AddProjectHost) {
   const submitRepository = async (
     /** Where the service's repositories are, as far as it is known. */
     hosts: readonly string[],
+    /** Nobody can be asked about it: what was typed becomes an address. */
+    byAddress: boolean,
   ): Promise<void> => {
     if (addProjectCloneFlow?.step !== 'repository') return
     const { source } = addProjectCloneFlow
@@ -258,6 +266,23 @@ export function useAddProject(host: AddProjectHost) {
         'Repository lookup failed',
         `This is not the address of a ${label} repository. Clone it with Git URL.`,
       )
+      return
+    }
+    if (byAddress) {
+      const remoteUrl = repositoryAddress(source, url)
+      if (remoteUrl === null)
+        reportFailure(
+          'Repository name incomplete',
+          `Enter it as ${addProjectRemoteSourcePathHint(source)}, or enter its whole address.`,
+        )
+      else
+        confirmRepository(
+          source,
+          repositoryInput,
+          null,
+          remoteUrl,
+          loginRemoved,
+        )
       return
     }
 

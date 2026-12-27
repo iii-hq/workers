@@ -6,13 +6,10 @@
  * contractLabels.ts at 5a09406d4c, https://github.com/pingdotgg/t3code),
  * changed for iii. Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
  *
- * iii: a service is a worker that can look up a repository
+ * iii: a service has the name of the worker that can look up a repository there
  * (`<worker>::repo::view`), and there is one engine, so no environments.
  */
-import type {
-  RepositoryInfo,
-  RepositorySource,
-} from '@/lib/backend/repositories'
+import type { RepositoryInfo } from '@/lib/backend/repositories'
 import {
   appendBrowsePathSegment,
   ensureBrowseDirectoryPath,
@@ -23,11 +20,6 @@ import {
 
 /** `url`, or the name of a service's worker. */
 export type AddProjectRemoteSource = string
-
-export interface AddProjectRemoteSourceReadinessEntry {
-  readonly ready: boolean
-  readonly hint: string | null
-}
 
 export type AddProjectCloneFlow =
   | {
@@ -97,18 +89,17 @@ export function githubIncompleteOwnerRepositoryMessage(
 }
 
 /** Those that are ready first, then by name. */
-export function sortAddProjectProviderSources(
-  sources: readonly RepositorySource[],
-  readiness: (source: AddProjectRemoteSource) => {
+export function sortAddProjectProviderSources<
+  Source extends {
+    readonly id: AddProjectRemoteSource
     readonly ready: boolean
   },
-): readonly RepositorySource[] {
+>(sources: readonly Source[]): readonly Source[] {
   return [...sources].sort(
     (left, right) =>
-      Number(readiness(right.worker).ready) -
-        Number(readiness(left.worker).ready) ||
-      addProjectRemoteSourceLabel(left.worker).localeCompare(
-        addProjectRemoteSourceLabel(right.worker),
+      Number(right.ready) - Number(left.ready) ||
+      addProjectRemoteSourceLabel(left.id).localeCompare(
+        addProjectRemoteSourceLabel(right.id),
       ),
   )
 }

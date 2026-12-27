@@ -15,6 +15,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import type { ProjectSource } from '@/components/projects/add-project/sources'
 import { NEW_CHAT_PAGE } from '@/components/projects/new-chat-page'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import { IconButton } from '@/components/ui/IconButton'
@@ -23,6 +24,7 @@ import { KeyHint } from '@/components/ui/KeyHint'
 import { tildePath } from '@/lib/backend/projects'
 import { bindingsFor, matchDigitIndex } from '@/lib/keybindings/registry'
 import type { NewChatPlace } from '@/lib/new-chat-places'
+import { projectSourceIcon, sourceToOpen } from '@/lib/palette/project-sources'
 import type { ChoiceGroup } from '@/lib/project-choice-search'
 import { cn } from '@/lib/utils'
 
@@ -35,8 +37,10 @@ interface ProjectChoicesProps {
   query: string
   onQueryChange: (query: string) => void
   onChoose: (place: NewChatPlace) => void
-  /** The last row, whatever is typed. */
-  onAddProject: () => void
+  /** The ways to add a project that match what is typed. */
+  sources: readonly ProjectSource[]
+  /** The last row, whatever is typed; with a source, that one's row. */
+  onAddProject: (source?: string) => void
   /** One step back, to the whole palette. */
   onBack: () => void
   /** What Escape does, for a finger. */
@@ -57,6 +61,7 @@ export function ProjectChoices({
   query,
   onQueryChange,
   onChoose,
+  sources,
   onAddProject,
   onBack,
   onClose,
@@ -86,6 +91,28 @@ export function ProjectChoices({
     if (phone) closeRef.current?.focus()
     else inputRef.current?.focus()
   }, [phone])
+
+  const drawGroup = (group: ChoiceGroup<NewChatPlace>) => (
+    <Autocomplete.Group key={group.value} items={group.items} className="pb-1">
+      {group.label ? (
+        <Autocomplete.GroupLabel className="px-2.5 pt-2 pb-1 text-xs font-medium text-muted-foreground">
+          {group.label}
+        </Autocomplete.GroupLabel>
+      ) : null}
+      <Autocomplete.Collection>
+        {(place: NewChatPlace) => (
+          <ChoiceRow
+            key={place.id}
+            place={place}
+            number={phone ? 0 : numbered.indexOf(place) + 1}
+            phone={phone}
+            lights={lights}
+            onChoose={onChoose}
+          />
+        )}
+      </Autocomplete.Collection>
+    </Autocomplete.Group>
+  )
 
   return (
     <Autocomplete.Root
@@ -197,54 +224,45 @@ export function ProjectChoices({
           aria-label="Projects and folders"
           className="scroll-py-1.5 p-1.5"
         >
-          {groups.map((group) => (
-            <Autocomplete.Group
-              key={group.value}
-              items={group.items}
-              className="pb-1"
-            >
-              {group.label ? (
-                <Autocomplete.GroupLabel className="px-2.5 pt-2 pb-1 text-xs font-medium text-muted-foreground">
-                  {group.label}
-                </Autocomplete.GroupLabel>
-              ) : null}
-              <Autocomplete.Collection>
-                {(place: NewChatPlace) => (
-                  <ChoiceRow
-                    key={place.id}
-                    place={place}
-                    number={phone ? 0 : numbered.indexOf(place) + 1}
+          {groups.filter(({ value }) => value !== 'none').map(drawGroup)}
+          {sources.length > 0 ? (
+            <Autocomplete.Group className="pb-1">
+              <Autocomplete.GroupLabel className="px-2.5 pt-2 pb-1 text-xs font-medium text-muted-foreground">
+                Add project
+              </Autocomplete.GroupLabel>
+              {sources.map((source) => (
+                <Autocomplete.Item
+                  key={source.id}
+                  value={`add-project:${source.id}`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => onAddProject(sourceToOpen(source))}
+                  className={rowClass(lights, phone)}
+                >
+                  <RowText
+                    icon={projectSourceIcon(source)}
+                    title={source.title}
+                    description={source.description}
                     phone={phone}
-                    lights={lights}
-                    onChoose={onChoose}
                   />
-                )}
-              </Autocomplete.Collection>
+                </Autocomplete.Item>
+              ))}
             </Autocomplete.Group>
-          ))}
+          ) : null}
+          {groups.filter(({ value }) => value === 'none').map(drawGroup)}
           <Autocomplete.Item
             value="add-project"
             onMouseDown={(event) => event.preventDefault()}
-            onClick={onAddProject}
+            onClick={() => onAddProject()}
             className={rowClass(lights, phone)}
           >
-            <FolderPlus
-              aria-hidden
-              className="size-4 shrink-0 text-ink-faint"
+            <RowText
+              icon={
+                <FolderPlus aria-hidden className="size-4 text-ink-faint" />
+              }
+              title="Add project"
+              description="Open a folder or clone a repository"
+              phone={phone}
             />
-            <span className="flex min-w-0 flex-1 flex-col">
-              <span
-                className={cn(
-                  'truncate text-foreground',
-                  phone ? 'text-base' : 'text-sm',
-                )}
-              >
-                Add project
-              </span>
-              <span className="truncate text-xs text-muted-foreground">
-                Open a folder or clone a repository
-              </span>
-            </span>
           </Autocomplete.Item>
         </Autocomplete.List>
       </div>
@@ -285,6 +303,37 @@ const rowClass = (lights: boolean, phone: boolean) =>
     phone ? 'min-h-12' : 'min-h-11',
   )
 
+function RowText({
+  icon,
+  title,
+  description,
+  phone,
+}: {
+  icon: ReactNode
+  title: string
+  description: string
+  phone: boolean
+}) {
+  return (
+    <>
+      <span className="flex shrink-0 items-center">{icon}</span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span
+          className={cn(
+            'truncate text-foreground',
+            phone ? 'text-base' : 'text-sm',
+          )}
+        >
+          {title}
+        </span>
+        <span className="truncate text-xs text-muted-foreground">
+          {description}
+        </span>
+      </span>
+    </>
+  )
+}
+
 function ChoiceRow({
   place,
   number,
@@ -308,26 +357,22 @@ function ChoiceRow({
       onClick={() => onChoose(place)}
       className={rowClass(lights, phone)}
     >
-      {place.kind === 'none' ? (
-        <FolderX aria-hidden className="size-4 shrink-0 text-ink-faint" />
-      ) : (
-        <ProjectDot color={place.color} />
-      )}
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span
-          className={cn(
-            'truncate text-foreground',
-            phone ? 'text-base' : 'text-sm',
-          )}
-        >
-          {place.name}
-        </span>
-        <span className="truncate text-xs text-muted-foreground">
-          {place.folders[0]
+      <RowText
+        icon={
+          place.kind === 'none' ? (
+            <FolderX aria-hidden className="size-4 text-ink-faint" />
+          ) : (
+            <ProjectDot color={place.color} />
+          )
+        }
+        title={place.name}
+        description={
+          place.folders[0]
             ? tildePath(place.folders[0])
-            : 'The chat isn’t part of a project'}
-        </span>
-      </span>
+            : 'The chat isn’t part of a project'
+        }
+        phone={phone}
+      />
       {number > 0 ? (
         <KeyHint
           binding={(bindingsFor('palette.pick')[0] ?? '').replace(

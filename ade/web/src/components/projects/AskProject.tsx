@@ -10,6 +10,7 @@ import {
 } from 'react'
 import { flushSync } from 'react-dom'
 import { AskProjectSurface } from '@/components/projects/AskProjectSurface'
+import { listProjectSources } from '@/components/projects/add-project/sources'
 import { PickedProjectNotice } from '@/components/projects/PickedProjectNotice'
 import { ProjectChoices } from '@/components/projects/ProjectChoices'
 import { useAskRequest, useSavedFoldersRead } from '@/hooks/use-ask-request'
@@ -46,6 +47,7 @@ import {
   type NewChatQuestion,
 } from '@/lib/palette/new-chat-page'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
+import { searchChoiceGroups } from '@/lib/project-choice-search'
 import { loadNewChatNoProject, saveNewChatNoProject } from '@/lib/storage'
 import type { Conversation } from '@/types/chat'
 
@@ -175,6 +177,28 @@ export function AskProject({
   const { groups, matched } = useMemo(
     () => placeGroups(places, marked, query),
     [places, marked, query],
+  )
+
+  // "git" or "clone" typed here finds the way to add what isn't there yet.
+  const sources = useMemo(
+    () =>
+      query.trim() === ''
+        ? []
+        : searchChoiceGroups(
+            [
+              {
+                value: 'sources',
+                items: listProjectSources({ capabilities: caps }).map(
+                  (source) => ({
+                    ...source,
+                    searchTerms: [source.title, ...source.searchTerms],
+                  }),
+                ),
+              },
+            ],
+            query,
+          ).flatMap((group) => group.items),
+    [caps, query],
   )
 
   const show = (chatId: string | null, always = false): boolean => {
@@ -311,10 +335,11 @@ export function AskProject({
   }, [])
   // The request itself leaves the question, in one step with what it opens:
   // the window stays, only what is in it changes.
-  const addProject = () => {
+  const addProject = (source?: string) => {
     const { chatId } = asked
     requestPaletteOpen({
       page: 'add-project',
+      ...(source === undefined ? {} : { source }),
       ...(chatId === null ? {} : { chatId }),
       // Back leads here again, with the projects as they are then.
       onBack: () => mounted.current && latest.current.show(chatId, true),
@@ -362,7 +387,8 @@ export function AskProject({
         <ProjectChoices
           open={open}
           groups={groups}
-          matched={matched}
+          sources={sources}
+          matched={matched || sources.length > 0}
           query={query}
           onQueryChange={setQuery}
           onChoose={answer}

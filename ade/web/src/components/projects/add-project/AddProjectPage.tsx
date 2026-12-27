@@ -47,9 +47,8 @@ import { hasTrailingPathSeparator, resolvePastedPath } from './paths'
 import { useAddProject } from './use-add-project'
 import type { AddProjectHost } from './use-add-project-views'
 import { useBrowseFolders } from './use-browse-folders'
-import { useRepositoryLists, useRepositorySearch } from './use-repository-lists'
-
-const NO_ENTRIES: never[] = []
+import { useProjectSources } from './use-project-sources'
+import { useRepositorySearch } from './use-repository-lists'
 
 export interface AddProjectPageHandle {
   /** What Escape does: back to the page before, or to the search. */
@@ -58,10 +57,17 @@ export interface AddProjectPageHandle {
 
 export function AddProjectPage({
   ref,
+  source: wanted,
   ...host
-}: AddProjectHost & { ref?: Ref<AddProjectPageHandle> }) {
+}: AddProjectHost & {
+  ref?: Ref<AddProjectPageHandle>
+  /** The `id` of the source to begin at; the list if it can't be chosen. */
+  source?: string
+}) {
   const phone = useMediaQuery('(max-width: 639px)')
-  const flow = useAddProject(host)
+  const { sources, lists } = useProjectSources(host.capabilities)
+  const start = sources.find(({ id, ready }) => ready && id === wanted)
+  const flow = useAddProject(host, start?.id ?? null)
   const { query, step, addProjectCloneFlow, highlighted, popView } = flow
   const { capabilities: caps, canBrowse } = host
   useImperativeHandle(ref, () => ({ back: popView }))
@@ -83,7 +89,7 @@ export function AddProjectPage({
     flow.submitClone(folder.resolvedAddProjectPath, secondCopy)
   const submit = (): void => {
     if (step === 'new') void flow.submitNewProject()
-    else if (isRepositoryStep) void flow.submitRepository(hosts)
+    else if (isRepositoryStep) void flow.submitRepository(hosts, byAddress)
     else if (relativePathNeedsActiveProject) return
     else if (isCloneDestinationStep) void cloneTo(false)
     else if (isFolderStep)
@@ -92,16 +98,16 @@ export function AddProjectPage({
 
   /* ── rows ── */
 
-  const lists = useRepositoryLists(
-    caps.cloneProjects && caps.cloneRepositories
-      ? caps.repositorySources
-      : NO_ENTRIES,
-  )
-  const source = isRepositoryStep
-    ? caps.repositorySources.find(
-        ({ worker }) => worker === addProjectCloneFlow.source,
-      )
+  const chosen = isRepositoryStep
+    ? sources.find(({ id }) => id === addProjectCloneFlow.source)
     : undefined
+  const byAddress = chosen?.byAddress ?? false
+  const source =
+    isRepositoryStep && !byAddress
+      ? caps.repositorySources.find(
+          ({ worker }) => worker === addProjectCloneFlow.source,
+        )
+      : undefined
   // Its own repositories say where the service is.
   const hosts = [
     ...new Set(
@@ -121,8 +127,7 @@ export function AddProjectPage({
     if (step === 'sources')
       return filterCommandPaletteGroups(
         buildAddProjectSourceGroups({
-          capabilities: caps,
-          lists,
+          sources,
           openWorkerSetup: host.openWorkerSetup,
           startNewProject: flow.startNewProject,
           startAddProjectBrowse: flow.startAddProjectBrowse,
@@ -282,7 +287,7 @@ export function AddProjectPage({
           ? 'Create & Add'
           : 'Add'
   const remoteProjectButtonLabel =
-    addProjectCloneFlow?.source === 'url' ? 'Continue' : 'Lookup'
+    addProjectCloneFlow?.source === 'url' || byAddress ? 'Continue' : 'Lookup'
   const action =
     step === 'new'
       ? {
@@ -326,7 +331,9 @@ export function AddProjectPage({
   const emptyStateMessage = isRepositoryStep
     ? addProjectCloneFlow.source === 'url'
       ? 'Enter a Git clone URL and press Enter to continue.'
-      : 'Enter a repository path and press Enter to look it up.'
+      : byAddress
+        ? 'Enter a repository path and press Enter to continue.'
+        : 'Enter a repository path and press Enter to look it up.'
     : relativePathNeedsActiveProject
       ? 'Relative paths require an active project.'
       : isSources
@@ -347,13 +354,15 @@ export function AddProjectPage({
         ? null
         : listing.error
       : 'Folders can’t be listed without the IDE worker. A whole path can still be entered.'
-  const listNote = !source?.canList
-    ? null
-    : list?.isPending
-      ? 'Loading your repositories...'
-      : list?.error
-        ? `Your ${addProjectRemoteSourceLabel(source.worker)} repositories can’t be listed: ${list.error}`
-        : null
+  const listNote = byAddress
+    ? `${chosen?.hint} It is cloned with this computer’s Git sign-in.`
+    : !source?.canList
+      ? null
+      : list?.isPending
+        ? 'Loading your repositories...'
+        : list?.error
+          ? `Your ${addProjectRemoteSourceLabel(source.worker)} repositories can’t be listed: ${list.error}`
+          : null
 
   return (
     <CommandPaletteContent

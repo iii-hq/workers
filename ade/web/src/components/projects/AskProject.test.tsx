@@ -524,4 +524,25 @@ describe('one window with the search', () => {
     expect(chatNow()?.workingDir).toBe('/w/web')
     expect(spies.onWorkingDir).not.toHaveBeenCalled()
   })
+
+  it('finds the ways to add a project, and opens the page there', async () => {
+    const opened = vi.fn()
+    const off = onPaletteOpenRequest(opened)
+    await mount([web, api])
+    await ask()
+    expect(rows()).not.toContain('Local folder')
+    await type('browse')
+    expect(rows()).toEqual(['Local folder', 'No project', 'Add project'])
+    expect(lit()).toBe('Local folder')
+    await press('Enter')
+    expect(opened).toHaveBeenCalledWith(
+      expect.objectContaining({
+        page: 'add-project',
+        source: 'local',
+        chatId: 'chat',
+      }),
+    )
+    expect(spies.onNoProject).not.toHaveBeenCalled()
+    off()
+  })
 })

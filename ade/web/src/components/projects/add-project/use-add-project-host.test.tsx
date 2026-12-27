@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ScreenOption } from '@/components/workspace/use-screen-options'
 import type { Conversation } from '@/types/chat'
 
 const mocks = vi.hoisted(() => ({
@@ -45,7 +46,6 @@ const web = project('web', '/w/web')
 
 const props = {
   live: true,
-  screenOptions: [],
   openScreen: vi.fn(),
   openChat: vi.fn(),
   openWorker: vi.fn(),
@@ -55,11 +55,12 @@ const props = {
 let root: Root
 let given: ReturnType<typeof useAddProjectHost>
 let chatId: string | undefined
+let screenOptions: ScreenOption[] = []
 const requested = vi.fn()
 let off = () => {}
 
 function Host() {
-  given = useAddProjectHost({ ...props, chatId })
+  given = useAddProjectHost({ ...props, chatId, screenOptions })
   return null
 }
 const show = (conversations: Conversation[], active = conversations[0]) =>
@@ -72,6 +73,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.clearAllMocks()
   chatId = 'draft'
+  screenOptions = []
   setChatCapabilitiesForTests({ projects: true, chatSettings: true })
   seedChatProjectsForTests([web])
   off = onProjectChatRequest(requested)
@@ -214,11 +216,29 @@ describe('where it leads', () => {
     })
   })
 
-  it('setting up goes to the worker', async () => {
+  it.each(['ide', 'harness', 'github'])(
+    'setting up goes to the worker %s, which can be added there',
+    async (worker) => {
+      screenOptions = [{ value: 'connections', label: 'Connections' } as never]
+      await show([draft()])
+      given.host.openWorkerSetup(worker)
+      expect(props.onClose).toHaveBeenCalled()
+      expect(props.openWorker).toHaveBeenCalledWith(worker)
+      expect(props.openScreen).not.toHaveBeenCalled()
+    },
+  )
+
+  it('signing in goes to the page of a service that runs', async () => {
+    setChatCapabilitiesForTests({
+      repositorySources: [{ worker: 'github', canList: true, canSearch: true }],
+    })
+    screenOptions = [{ value: 'page', source: 'github', label: 'GitHub' }].map(
+      (option) => option as never,
+    )
     await show([draft()])
-    given.host.openWorkerSetup('ide')
-    expect(props.onClose).toHaveBeenCalled()
-    expect(props.openWorker).toHaveBeenCalledWith('ide')
+    given.host.openWorkerSetup('github')
+    expect(props.openScreen).toHaveBeenCalledWith('page')
+    expect(props.openWorker).not.toHaveBeenCalled()
   })
 })
 

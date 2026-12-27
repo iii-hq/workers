@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   getCloneDirectoryName,
   normalizePastedCloneUrl,
+  repositoryAddress,
   repositoryNameIn,
   repositorySearchText,
   withoutPastedLogin,
@@ -137,6 +138,53 @@ describe('a service', () => {
         'www.acme.test',
       ]),
     ).toBe('a/web')
+  })
+
+  it.each([
+    ['github', 'acme/web', 'https://github.com/acme/web.git'],
+    ['github', ' acme/web.git ', 'https://github.com/acme/web.git'],
+    ['github', 'acme/.github', 'https://github.com/acme/.github.git'],
+    ['github', 'github.com/acme/web', 'https://github.com/acme/web'],
+    [
+      'github',
+      'https://ada:key@github.com/acme/web/tree/main',
+      'https://github.com/acme/web',
+    ],
+    ['github', 'git@github.com:acme/web.git', 'git@github.com:acme/web.git'],
+    ['gitlab', 'acme/web', 'https://gitlab.com/acme/web.git'],
+    ['gitlab', 'acme/team/web', 'https://gitlab.com/acme/team/web.git'],
+    ['gitlab', 'gitlab.com/acme/team/web', 'https://gitlab.com/acme/team/web'],
+    // Not at the public host: the address says where.
+    [
+      'gitlab',
+      'https://git.example.com/acme/team/web/-/tree/main',
+      'https://git.example.com/acme/team/web',
+    ],
+    ['bitbucket', 'acme/web', 'https://bitbucket.org/acme/web.git'],
+  ])('%s without its worker has %s at %s', (source, input, address) => {
+    expect(repositoryAddress(source, input)).toBe(address)
+  })
+
+  it.each([
+    ['github', 'web'],
+    ['github', 'acme/'],
+    ['github', 'acme/team/web'],
+    ['github', '../web'],
+    ['github', 'web shop/a'],
+    ['github', 'https://example.com/acme/web'],
+    // Half an address, or a path.
+    ['github', 'github.com/acme'],
+    ['github', '/srv/web'],
+    ['gitlab', 'gitlab.com/acme'],
+    ['gitlab', 'git.example.com/acme'],
+    // A server or a group with a dot: only the whole address can say.
+    ['gitlab', 'acme.io/platform/web'],
+    ['gitlab', 'acme/../web'],
+    ['gitlab', 'https://github.com/acme/web'],
+    // Nobody knows where these are.
+    ['forgejo', 'acme/web'],
+  ])('%s without its worker has no address for %s', (source, input) => {
+    expect(repositoryAddress(source, input)).toBeNull()
   })
 
   it.each([

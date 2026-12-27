@@ -22,6 +22,8 @@
 
 - **⌘K finds projects.** Type a project's name or folder; Enter starts a chat in it, in the folder
   used last there. The filter "Projects" shows them alone.
+- **⌘K and a new chat's list of projects find the ways to add one.** "git", "clone" or "browse"
+  shows the matching sources of "Add project"; Enter opens the page there.
 - **"Add project" is a page of the command palette.** It makes a project from a name, a folder on
   the engine's computer, a Git address, or a repository of yours at a connected service. The
   sidebar, ⌘O, the palette, a new chat's list of projects, Settings and the page without projects
@@ -32,7 +34,14 @@
   project" takes the project out of the list. "Local folder" works with every harness that has
   projects. The other rows need newer workers: a new project `harness::projects::create-new` and
   the `ide` worker's `shell::repository::create`, cloning `harness::projects::clone` and the `ide`
-  worker's `shell::repository::clone`, and a service's row the `github` or `gitlab` worker too.
+  worker's `shell::repository::clone`.
+- **"Add project" always shows every source.** GitHub and GitLab are listed without their worker
+  too, and before anybody has signed in: `owner/name` (on GitLab also `group/subgroup/name`) is then
+  cloned from github.com or gitlab.com with the computer's own Git sign-in. "Connect" opens the
+  service's setup, or "Add worker" on the Workers page when the registry has a worker that isn't
+  here. What an older harness or IDE worker can't do is shown, disabled, with what it needs. Another
+  part of the console can open the page at one source:
+  `requestPaletteOpen({ page: 'add-project', source: 'github' })`.
 - **A new chat asks which project it is for.** With several projects, New chat opens a list with the
   one used last on top: Enter takes it and the cursor is in the composer. Letters search projects,
   folders and their paths, Escape takes the marked one, and what is pasted goes into the message.
