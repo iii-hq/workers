@@ -75,12 +75,11 @@ test.describe('what a chat waits for, with the real shell', () => {
     // One becomes a server: from then on only its own Stop in Details ends it.
     const listen = await waitFor(stack, 'web', true)
     await openSession(page, stack)
-    // A server goes by its process's name, which Linux cuts after 15 letters.
-    const stop = row.getByRole('button', { name: /^Stop harness-integra/ })
+    const stop = row.getByRole('button', { name: 'Stop harness-integration' })
     await expect(stop).toHaveCount(1)
     await listen()
     await expect(stop).toHaveCount(0)
-    await expect(row).toContainText('Running · harness-integra')
+    await expect(row).toContainText('Running · harness-integration')
     await row.getByRole('button', { name: 'Details' }).click()
     await stop.click()
     await expect(row).toHaveCount(0)
