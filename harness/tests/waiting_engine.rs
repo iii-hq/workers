@@ -301,9 +301,9 @@ impl Client {
     async fn hears(&self, session_id: &str, why: &str) {
         until(why, || {
             let mut rang = self.rang.lock().unwrap();
-            let heard = rang.iter().any(|id| id == session_id);
-            rang.clear();
-            heard
+            let before = rang.len();
+            rang.retain(|id| id != session_id);
+            rang.len() < before
         })
         .await;
     }
@@ -503,7 +503,10 @@ async fn another_harnesss_commands_ring_and_stop_there() {
 
     // What it prints is not news, its end is.
     client.settles().await;
-    let change = |change: &str| json!({ "id": "b1", "session_id": "cc", "change": change });
+    let change = |change: &str| {
+        json!({ "id": "b1", "session_id": "cc", "transcript_session_id": "in-cc",
+            "change": change })
+    };
     emit(&other, "other::background::on-changed", change("output")).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(client.rang.lock().unwrap().is_empty());
@@ -524,6 +527,12 @@ async fn another_harnesss_commands_ring_and_stop_there() {
     theirs.commands.lock().unwrap().clear();
     emit(&other, "other::background::on-changed", change("state")).await;
     client.hears("cc", "it ended").await;
+    client
+        .hears(
+            "in-cc",
+            "it ended, in the chat of the sub-agent that ran it",
+        )
+        .await;
     assert!(client.entries("cc").await.is_empty());
 
     // A sub-agent its agent runs itself: only its session says that it has ended.
