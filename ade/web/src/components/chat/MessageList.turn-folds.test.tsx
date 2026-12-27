@@ -313,6 +313,20 @@ describe('the way to an answer', () => {
     expect(onLoadOlder).toHaveBeenCalledTimes(2)
   })
 
+  it('reads on for a turn that was at work when the chat opened', async () => {
+    const onLoadOlder = vi.fn()
+    const history = { hasMore: true } as never
+    const work = [call('e_t2_1_assistant:0'), call('e_t2_2_assistant:0')]
+    await render(work, { ...working, history, onLoadOlder })
+    expect(onLoadOlder).not.toHaveBeenCalled()
+    await render([...work, reply('e_t2_3_assistant:0')], {
+      history,
+      onLoadOlder,
+    })
+    expect(line()?.textContent).toBe('Worked')
+    expect(onLoadOlder).toHaveBeenCalledTimes(1)
+  })
+
   it('gives up on a question that is very far up', async () => {
     const onLoadOlder = vi.fn()
     let messages: Message[] = [call('c'), reply('answer')]
