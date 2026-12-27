@@ -852,7 +852,11 @@ function Timeline({
     for (const { el, left } of liveBarsRef.current.values()) {
       el.style.width = `${Math.max(nowEdge - left, MIN_BAR_WIDTH)}px`
     }
-    return viewNow !== before
+    if (viewNow !== before) return true
+    // The time it stood still is no step to catch up in one frame: the next
+    // move starts as a glide.
+    clock.lastWall = 0
+    return false
   }, [lastActivity])
 
   // Measure the viewport (px-per-ms scale) before first paint.
@@ -895,8 +899,6 @@ function Timeline({
         return
       }
       raf = 0
-      // The time asleep is not a step to catch up in one frame.
-      clockRef.current.lastWall = 0
     }
     const wake = () => {
       still = 0
@@ -915,6 +917,9 @@ function Timeline({
   // (identical state values bail out of re-rendering).
   useEffect(() => {
     const interval = setInterval(() => {
+      // Timers go on in a hidden tab, where nobody sees the strip. Each tick
+      // would render it, and that moves the clock for the next one.
+      if (document.hidden) return
       if (applyMotion()) wakeRef.current?.()
       setStructureNow(Math.round(clockRef.current.viewNow))
     }, 250)

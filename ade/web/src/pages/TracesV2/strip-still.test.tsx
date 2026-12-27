@@ -25,8 +25,26 @@ let root: Root
 let host: HTMLDivElement
 let frames: ReturnType<typeof vi.spyOn>
 
+const activity = { current: 0 }
 const show = (spans: Span[]) =>
-  act(async () => root.render(<TimelineStrip spans={spans} isPaused={false} />))
+  act(async () =>
+    root.render(
+      <TimelineStrip
+        spans={spans}
+        isPaused={false}
+        lastActivityRef={activity}
+      />,
+    ),
+  )
+/** How far the time axis is shifted, in pixels. */
+const shift = () => {
+  const track = [...host.querySelectorAll<HTMLElement>('[style]')].find((el) =>
+    el.style.transform.startsWith('translate3d'),
+  )
+  return Number(
+    /translate3d\((-?[\d.]+)px/.exec(track?.style.transform ?? '')?.[1],
+  )
+}
 /** Frames asked for while `ms` pass. */
 async function framesIn(ms: number): Promise<number> {
   frames.mockClear()
@@ -62,6 +80,7 @@ beforeEach(() => {
   )
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(600)
   vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(100)
+  activity.current = 0
   frames = vi.spyOn(globalThis, 'requestAnimationFrame')
   host = document.createElement('div')
   document.body.append(host)
@@ -87,6 +106,37 @@ it('follows the clock at every frame while something runs, and starts again', as
   await framesIn(10_000)
   await show([span('old', 90_000, 80_000), span('new', 100)])
   expect(await framesIn(1_000)).toBeGreaterThan(40)
+})
+
+it('glides on when it wakes, in small steps and not in one jump', async () => {
+  await show([span('old', 20_000, 10_000)])
+  await framesIn(30_000)
+  const parked = shift()
+  activity.current = Date.now()
+  // The largest way it goes from one frame to the next.
+  let last = parked
+  let largest = 0
+  for (let ms = 0; ms < 2_250; ms += 16) {
+    await framesIn(16)
+    largest = Math.max(largest, last - shift())
+    last = shift()
+  }
+  const whole = parked - last
+  expect(whole).toBeGreaterThan(200)
+  expect(largest).toBeLessThan(whole / 4)
+})
+
+it('moves nothing in a hidden tab', async () => {
+  await show([span('new', 100)])
+  await framesIn(500)
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  // A browser runs no frames there either.
+  frames.mockImplementation(() => 1)
+  await framesIn(100)
+  const before = shift()
+  // Less than the strip's own five-second look at what is still running.
+  await framesIn(3_000)
+  expect(shift()).toBe(before)
 })
 
 it('the live dot animates only what needs no painting', () => {
