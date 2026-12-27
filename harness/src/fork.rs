@@ -23,6 +23,7 @@ use crate::ask_store::AskState;
 use crate::clients::session::{MetaPatch, SessionClient, SessionSummary};
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::functions::ext_turn;
 use crate::functions::harnesses::{III, Route, resolve_route};
 use crate::functions::send::is_read_only;
 use crate::side_chat::{self, Base};
@@ -464,7 +465,10 @@ async fn ready(
                     .insert(side_chat::HELD_TO_READS.into(), json!(copy));
             }
         }
-        Some(Base::Foreign { target, .. }) => {
+        Some(Base::Foreign { target, last }) => {
+            if let Some(last) = last {
+                ext_turn::seed_copy(deps, last, copy).await?;
+            }
             side_chat::fork_in_worker(deps, target, &original.session_id, copy).await?;
             // The agent may name it; iii would name it after its first
             // message, which is the original's.
