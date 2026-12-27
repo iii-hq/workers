@@ -19,6 +19,9 @@ const mocks = vi.hoisted(() => {
     observed,
     // What `git status --porcelain` lists after its `## ` header.
     status: [] as string[],
+    // What `git rev-parse` prints: the top folder, `true`, the git dir, the
+    // common dir.
+    revParse: '',
     client: {
       browserId: 'tab',
       call: vi.fn(),
@@ -112,6 +115,7 @@ beforeEach(() => {
   window.localStorage.clear()
   resetFoldedGroups()
   mocks.status = []
+  mocks.revParse = '/work/repo\ntrue\n.git\n.git\n'
   mocks.observed.length = 0
   mocks.handlers.clear()
   mocks.client.call.mockReset()
@@ -126,7 +130,7 @@ beforeEach(() => {
         })
       }
       if (args.includes('--show-toplevel'))
-        return Promise.resolve({ exit_code: 0, stdout: '/work/repo\n' })
+        return Promise.resolve({ exit_code: 0, stdout: mocks.revParse })
       return Promise.resolve({ exit_code: 1, stdout: '' })
     },
   )
@@ -184,5 +188,27 @@ describe('ChatContextPanel Changes, live', () => {
     expect(mocks.observed).toHaveLength(2)
     await render(false)
     expect(mocks.observed).toHaveLength(0)
+  })
+})
+
+describe('ChatContextPanel Project, in a worktree', () => {
+  const folderRow = (view: HTMLElement) =>
+    view.querySelector('[aria-label^="Folder /work/repo"]')
+
+  it('says which checkout the folder is a worktree of', async () => {
+    mocks.revParse =
+      '/work/repo\ntrue\n/work/my shop/.git/worktrees/repo\n/work/my shop/.git\n'
+    const row = folderRow(await render())
+    expect(row?.textContent).toContain('Worktree of')
+    expect(row?.querySelector('[title="/work/my shop"]')).not.toBeNull()
+    expect(row?.getAttribute('aria-label')).toBe(
+      'Folder /work/repo, worktree of /work/my shop',
+    )
+  })
+
+  it('leaves an ordinary checkout as it is', async () => {
+    const row = folderRow(await render())
+    expect(row?.textContent).not.toContain('Worktree')
+    expect(row?.getAttribute('aria-label')).toBe('Folder /work/repo')
   })
 })
