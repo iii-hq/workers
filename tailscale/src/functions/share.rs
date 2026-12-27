@@ -41,7 +41,16 @@ pub fn catalog() -> Vec<FunctionSpec> {
 }
 
 pub fn register(iii: &IIIClient, config: &SharedConfig) {
-    register_fn!(iii, config, SHARE_ID, SHARE_DESC, ShareInput, share, engine);
+    register_fn!(
+        iii,
+        config,
+        SHARE_ID,
+        SHARE_DESC,
+        ShareInput,
+        share,
+        engine,
+        needs_human: true
+    );
     register_fn!(iii, config, STOP_ID, STOP_DESC, StopInput, stop, engine);
     register_fn!(
         iii,
@@ -49,7 +58,8 @@ pub fn register(iii: &IIIClient, config: &SharedConfig) {
         SERVE_LIST_ID,
         SERVE_LIST_DESC,
         EmptyInput,
-        serve_list
+        serve_list,
+        needs_human: false
     );
     register_fn!(
         iii,
@@ -57,7 +67,8 @@ pub fn register(iii: &IIIClient, config: &SharedConfig) {
         SERVE_ADD_ID,
         SERVE_ADD_DESC,
         ServeAddInput,
-        serve_add
+        serve_add,
+        needs_human: true
     );
     register_fn!(
         iii,

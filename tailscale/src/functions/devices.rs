@@ -319,19 +319,53 @@ pub fn register(iii: &IIIClient, api: &Arc<Api>) {
         AUTHORIZE_ID,
         AUTHORIZE_DESC,
         AuthorizeInput,
-        authorize
+        authorize,
+        needs_human: true
     );
-    register_api_fn!(iii, api, DELETE_ID, DELETE_DESC, DeviceInput, delete);
-    register_api_fn!(iii, api, EXPIRE_ID, EXPIRE_DESC, DeviceInput, expire);
-    register_api_fn!(iii, api, RENAME_ID, RENAME_DESC, RenameInput, rename);
-    register_api_fn!(iii, api, TAGS_SET_ID, TAGS_SET_DESC, TagsInput, tags_set);
+    register_api_fn!(
+        iii,
+        api,
+        DELETE_ID,
+        DELETE_DESC,
+        DeviceInput,
+        delete,
+        needs_human: true
+    );
+    register_api_fn!(
+        iii,
+        api,
+        EXPIRE_ID,
+        EXPIRE_DESC,
+        DeviceInput,
+        expire,
+        needs_human: true
+    );
+    register_api_fn!(
+        iii,
+        api,
+        RENAME_ID,
+        RENAME_DESC,
+        RenameInput,
+        rename,
+        needs_human: true
+    );
+    register_api_fn!(
+        iii,
+        api,
+        TAGS_SET_ID,
+        TAGS_SET_DESC,
+        TagsInput,
+        tags_set,
+        needs_human: true
+    );
     register_api_fn!(
         iii,
         api,
         ROUTES_SET_ID,
         ROUTES_SET_DESC,
         RoutesInput,
-        routes_set
+        routes_set,
+        needs_human: true
     );
     register_api_fn!(
         iii,
@@ -339,9 +373,18 @@ pub fn register(iii: &IIIClient, api: &Arc<Api>) {
         KEY_EXPIRY_SET_ID,
         KEY_EXPIRY_SET_DESC,
         KeyExpiryInput,
-        key_expiry_set
+        key_expiry_set,
+        needs_human: true
     );
-    register_api_fn!(iii, api, IP_SET_ID, IP_SET_DESC, IpInput, ip_set);
+    register_api_fn!(
+        iii,
+        api,
+        IP_SET_ID,
+        IP_SET_DESC,
+        IpInput,
+        ip_set,
+        needs_human: true
+    );
 }
 
 fn device_path(device: &str, rest: &str) -> Result<String, String> {

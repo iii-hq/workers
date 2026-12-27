@@ -45,8 +45,10 @@ pub(crate) fn spec<Req: JsonSchema, Resp: JsonSchema>(
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct EmptyInput {}
 
+/// Registers a function. `needs_human` becomes its `metadata.needs_human`: whether a
+/// person must allow each call of it an agent makes. Without it, no mark is set.
 macro_rules! register_fn {
-    ($iii:expr, $config:expr, $id:expr, $desc:expr, $input:ty, $handler:path) => {{
+    ($iii:expr, $config:expr, $id:expr, $desc:expr, $input:ty, $handler:path $(, needs_human: $needs_human:expr)?) => {{
         let shared = $config.clone();
         $iii.register_function(
             $id,
@@ -58,11 +60,12 @@ macro_rules! register_fn {
                         .map_err(iii_sdk::errors::Error::Handler)
                 }
             })
-            .description($desc),
+            .description($desc)
+            $(.metadata(serde_json::json!({ "needs_human": $needs_human })))?,
         );
     }};
     // Handlers that call other functions also receive the engine client.
-    ($iii:expr, $config:expr, $id:expr, $desc:expr, $input:ty, $handler:path, engine) => {{
+    ($iii:expr, $config:expr, $id:expr, $desc:expr, $input:ty, $handler:path, engine $(, needs_human: $needs_human:expr)?) => {{
         let shared = $config.clone();
         let engine = $iii.clone();
         $iii.register_function(
@@ -76,15 +79,17 @@ macro_rules! register_fn {
                         .map_err(iii_sdk::errors::Error::Handler)
                 }
             })
-            .description($desc),
+            .description($desc)
+            $(.metadata(serde_json::json!({ "needs_human": $needs_human })))?,
         );
     }};
 }
 pub(crate) use register_fn;
 
 /// Registers a tailnet admin API function: the handler gets the shared [`crate::api::Api`].
+/// `needs_human` as in `register_fn`.
 macro_rules! register_api_fn {
-    ($iii:expr, $api:expr, $id:expr, $desc:expr, $input:ty, $handler:path) => {{
+    ($iii:expr, $api:expr, $id:expr, $desc:expr, $input:ty, $handler:path $(, needs_human: $needs_human:expr)?) => {{
         let api = $api.clone();
         $iii.register_function(
             $id,
@@ -96,7 +101,8 @@ macro_rules! register_api_fn {
                         .map_err(iii_sdk::errors::Error::Handler)
                 }
             })
-            .description($desc),
+            .description($desc)
+            $(.metadata(serde_json::json!({ "needs_human": $needs_human })))?,
         );
     }};
 }
