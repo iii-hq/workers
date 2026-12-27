@@ -1,4 +1,4 @@
-import { unwrapEnvelope } from '@iii-dev/console-ui/format'
+import { errorCode, unwrapEnvelope } from '@iii-dev/console-ui/format'
 import { createContext, type RefObject, useEffect } from 'react'
 import { CHECKOUT_FLAGS, parseCheckout } from '@/lib/git-worktree'
 import type { IiiClient } from '@/lib/iii-client'
@@ -1150,13 +1150,27 @@ interface GhOutcome {
   stderr?: string
 }
 
+/**
+ * What a failed call to run `gh` came to. Where the function or `gh` itself
+ * isn't there, nothing ran. Any other failure, the SDK's timeout above all, can
+ * come after GitHub has done it: that is cut off, not refused.
+ */
+const failedCall = (
+  error: unknown,
+): (GhOutcome & { value?: undefined }) | null =>
+  ['function_not_found', 'gh_not_found'].includes(
+    errorCode(error)?.toLowerCase() ?? '',
+  )
+    ? null
+    : { exit_code: null }
+
 /** `gh` through the optional `github` worker (`github::exec`). */
 export function githubWorkerGh(call: Call): GhRunner {
   return async (args) => {
     const out = await call<GhOutcome & { value?: GhOutcome }>('github::exec', {
       args,
       timeout_ms: 20_000,
-    }).catch(() => null)
+    }).catch(failedCall)
     const outcome = out?.value ?? out
     return outcome
       ? {
@@ -1179,7 +1193,7 @@ export function folderGh(call: Call, cwd: string): GhRunner {
       args,
       cwd,
       timeout_ms: 20_000,
-    }).catch(() => null)
+    }).catch(failedCall)
     return out
       ? {
           exitCode: out.exit_code ?? null,
@@ -1408,8 +1422,10 @@ export function overByNow(
   const states = new Map(engine.map((row) => [pullRequestKey(row), row.state]))
   const next = rows.map((row) => {
     const state = states.get(pullRequestKey(row))
-    if (isOver(row)) return row
-    return state === 'merged' || (state === 'closed' && row.failedAt)
+    // One that was closed can be reopened and merged; a merge is the end.
+    if (row.state === 'merged') return row
+    return state === 'merged' ||
+      (state === 'closed' && !isOver(row) && row.failedAt)
       ? { ...row, ...OVER, state, failedAt: at }
       : row
   })

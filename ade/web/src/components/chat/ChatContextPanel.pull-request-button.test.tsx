@@ -595,7 +595,7 @@ describe('a row that is old', () => {
       expect(items.length).toBeGreaterThan(0)
       for (const item of items) {
         expect(item.getAttribute('aria-disabled')).toBe('true')
-        expect(item.textContent).toContain('gh could not run.')
+        expect(item.textContent).toContain('GitHub gave no answer.')
         await act(async () => item.click())
       }
       await press('Actions for o/r#9')
