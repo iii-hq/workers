@@ -17,6 +17,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::harnesses::{III, wanted_harness};
 use crate::functions::send::{self, Delivery, DeliveryChannel, TurnLineage};
+use crate::stack::boxed;
 use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, UserMessage, UserRoleTag};
 use crate::types::turn::{TurnRecord, TurnStatus};
@@ -317,8 +318,7 @@ async fn start_locked(
         budget_ledger: None,
         voice: None,
     };
-    let delivered = Box::pin(send::deliver(deps, cfg, session_id, options, delivery));
-    let (started, _) = delivered.await?;
+    let (started, _) = boxed(|| send::deliver(deps, cfg, session_id, options, delivery)).await?;
     // A stop ends the goal first and looks for a running turn then; here the
     // turn is written first and the goal looked at then. So one of the two
     // sees the other, however close they come.

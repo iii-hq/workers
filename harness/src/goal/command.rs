@@ -13,6 +13,7 @@ use crate::clients::session::StoredSession;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::send::{self, DeliveryChannel, SendRequest, SendResponse};
+use crate::stack::boxed;
 use crate::types::message::AgentMessage;
 
 /// Carry out a `/goal` in a chat of iii's own loop. `stored`: the chat, none
@@ -43,7 +44,7 @@ async fn carry_out(
     };
     refuse_chat(session_id.as_deref(), stored.as_ref(), &req)?;
     if let Command::Set(objective) = command {
-        return Box::pin(set(deps, req, objective, stored.is_some(), asked_at)).await;
+        return boxed(|| set(deps, req, objective, stored.is_some(), asked_at)).await;
     }
     let (Some(session_id), Some(_)) = (session_id, stored) else {
         return Err(no_goal(req.session_id.as_deref()));
@@ -224,8 +225,11 @@ async fn set(
     .await?;
     send::put_words(&mut req.message, objective);
     let channel = DeliveryChannel::Direct;
-    let sent = send::start_with_delivery_lock(deps, req, idle.is_some(), channel, Some(asked_at));
-    let started = match Box::pin(sent).await {
+    let started = match boxed(|| {
+        send::start_with_delivery_lock(deps, req, idle.is_some(), channel, Some(asked_at))
+    })
+    .await
+    {
         Ok(started) => started,
         Err(error) => {
             drop(idle);
