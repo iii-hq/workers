@@ -35,6 +35,7 @@ here. What differs:
 - `surface.ts` doesn't read the clipboard on the paste shortcut.
 - `surface.ts` has an `onScroll` option, called when the viewport moves by its own
   scrolling, so that a page can show "jump to latest" without polling.
+- `surface.ts` shrinks a full-screen program's screen only once the size has settled.
 - `surface.ts` starts a terminal that has no size yet at 80 by 24.
 - A few comments differ, and the test of the paste shortcut is shorter.
 - ES2023's `toReversed` is written out, and ES2024's `Promise.withResolvers` in the
