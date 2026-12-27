@@ -686,6 +686,8 @@ async fn erase(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
             )));
         }
         state::delete_turn(&deps.iii, &id, timeout).await?;
+        // After the turn: while one can run, what judges its calls is there.
+        crate::side_chat::consult::delete(deps, &id).await?;
         op.snapshot.deleted_session_ids.push(id);
         save(deps, op).await?;
     }
