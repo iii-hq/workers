@@ -31,7 +31,7 @@ use iii_processes::{
 
 use super::{Server, StartedBy};
 use crate::exec::policy::{AGENT_SESSION_KEY, STARTED_FROM_KEY};
-use crate::jobs::{script_chat, still_stands_for};
+use crate::jobs::still_stands_for;
 
 const WORKER_KEY: &str = "III_WORKER_NAME";
 
@@ -167,6 +167,8 @@ pub(super) struct JobRoot {
     pub start: Option<u64>,
     pub id: String,
     pub session: Option<String>,
+    /// A page started it for a person.
+    pub for_a_person: bool,
 }
 
 /// A terminal of this worker whose program still runs.
@@ -352,7 +354,7 @@ impl<'a> Look<'a> {
             (lineage.contains(&job.pid) || group == Some(job.pid)) && self.still_has(job)
         });
         let from = session_id.is_some().then(|| {
-            if job.is_some_and(|job| script_chat(&job.id).is_some()) {
+            if job.is_some_and(|job| job.for_a_person) {
                 StartedBy::Script
             } else if self.is_in_terminal(pid, &lineage) {
                 StartedBy::Terminal

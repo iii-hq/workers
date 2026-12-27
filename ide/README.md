@@ -142,7 +142,7 @@ Host `shell::exec` is not a security boundary: any interpreter (`sh`, `node`, `p
 - **`env`** (object of string→string): per-call environment values. Deny-only, like the exec/fs command policy: a key may be set to **any** value **except** an exec-hijacking key — `PATH`, `IFS`, `HOME`, every `LD_*`/`DYLD_*` variant, and other loader/lookup-path and interpreter startup-file keys (`GCONV_PATH`, `BASH_ENV`, `ENV`, `PYTHONSTARTUP`, `PERL5OPT`, `RUBYOPT`, `NODE_OPTIONS`, …), which are rejected unconditionally. `env.allow` plays **no role** in this gate at all — that list's only job is which vars get *forwarded* from the worker's own environment when `env.inherit` is false (see [Configure](#configure)); it has nothing to do with what a per-call override may set. Supplying a dangerous key rejects the **whole call** with `S210` (the offending key is named); the env is never silently dropped. A per-call value overrides the value that would otherwise be forwarded for that key. So an agent can do `NODE_ENV=test` freely, but can never inject `PATH`, `HOME`, or `LD_PRELOAD`.
 - **`stdin`** (string): written to the program's standard input, which is then closed (EOF). Use it to feed `tee`, `patch`, `cat`, or any stdin filter instead of a shell heredoc. Omit it and stdin is `/dev/null`.
 
-One variable is the worker's own: `III_STARTED_FROM_SESSION`, the iii session id of the chat a command was started from. Everything the command starts inherits it, so a server it leaves running can be shown with its chat. The harness names the session on an agent's `shell::exec` and `shell::exec_bg`; a project script's job names it in [its id](#background-job-completion-shellon-job-finished). Without a chat, and in a terminal, the variable is not there. A call whose `env` names it is refused (`S210`). It is for showing, and gives one right: that chat's agent may stop the server with `shell::servers::stop-own`. That is safe with a variable any program can write, because a program can only write it for itself and for what it starts: a wrong one gives that program away and no other. An `III_SESSION_ID` the worker itself was started with reaches no command and no terminal either.
+One variable is the worker's own: `III_STARTED_FROM_SESSION`, the iii session id of the chat a command was started from. Everything the command starts inherits it, so a server it leaves running can be shown with its chat. The harness names the session on an agent's `shell::exec` and `shell::exec_bg`; a page names it for a person in [`started_for`](#background-job-completion-shellon-job-finished). Without a chat, and in a terminal, the variable is not there. A call whose `env` names it is refused (`S210`). It is for showing, and gives one right: that chat's agent may stop the server with `shell::servers::stop-own`. That is safe with a variable any program can write, because a program can only write it for itself and for what it starts: a wrong one gives that program away and no other. An `III_SESSION_ID` the worker itself was started with reaches no command and no terminal either.
 
 All three fields are **host-only**. The `sandbox::exec` protocol does not forward `cwd`/`env`/`stdin`, so a sandbox-targeted call that supplies any of them is rejected with `S210` rather than silently ignoring it. Omit them and behaviour is identical to prior versions.
 
@@ -350,7 +350,7 @@ localhost? }`, sorted by port:
 | `name` | The program, or the script behind an interpreter (`vite`, not `node`). Never an argument and never the command line, which can hold a password. Absent when the system tells only that the port is taken. |
 | `folder`, `started_at_ms` | Its working folder, and when it started. |
 | `session_id` | The chat it was started from; a sub-agent's own. Absent when it was started from none (only with `{ all: true }`), for other chats' when a call comes from a chat, and always in the event. |
-| `from` | `agent`, `terminal` or `script` (a project's script; `job_id` names it). A terminal of this worker doesn't know its chat yet, so what a person starts in one is only in `{ all: true }`. |
+| `from` | `agent`, `terminal` or `script` (a page started it for a person, such as a project's script; `job_id` names it, and once that job has ended, what it left running says `agent`). A terminal of this worker doesn't know its chat yet, so what a person starts in one is only in `{ all: true }`. |
 | `job_id` | The background job it runs in, for `shell::status`. Absent wherever the chat is withheld. |
 | `group` | Names its process group, to compare with another worker's list of commands that has the same key (`iii_processes::group_key`). Absent when the group's first process has ended. |
 | `can_stop`, `why_not` | `false` when a signal to its process group would also reach a part of iii, an agent or a terminal's shell, or when the system doesn't let the worker look into it, with the reason in words. An agent is known when iii started it. Of those somebody starts by hand, Claude Code, Codex, OpenCode and Gemini CLI are known by their program's name; any other is a program like the rest, and ends with a server in its group. |
@@ -611,24 +611,12 @@ every execution, even after an older record has been pruned. This field is
 not an idempotency key: resubmitting an ID does not resume or return its
 original job.
 
-**The job of a project's script** names its chat in its ID, so that the script's
-server can be shown with that chat, and stopped by its agent
-([Running servers](#running-servers-shellservers)). Whoever starts one builds:
-
-```text
-project-script:<chat>:<script>:<name>:<run>
-```
-
-`<chat>` is the iii session id, not empty, without control characters and with no
-space at either end.
-`<script>` and `<name>` are the script's, and `<run>` is new for every run, such as
-a UUID. Each part is percent-encoded as JavaScript's `encodeURIComponent` does it,
-so none has a `:` of its own, and there are always five. An ID that isn't of this
-form, or in which any part can't be decoded, is a job like any other: it names no
-chat, and that is no error. A call that already comes from a chat keeps that one.
-[`tests/golden/script-job-ids.json`](tests/golden/script-job-ids.json) has the
-cases, for the tests of everything that builds or reads such an ID: `built` in both
-directions, `read` for reading only, and `refused`, which name no chat.
+`started_for` is for a page that starts a command for a person, such as a
+project's script: the iii session id of the chat to show it with. The command's
+server is then listed with that chat, and its agent may stop it
+([Running servers](#running-servers-shellservers)). The job isn't the chat's own,
+so stopping the chat leaves it running. A call that already comes from a chat keeps
+that one, and a sandbox job has none.
 
 The function's args accept one field:
 

@@ -287,8 +287,9 @@ fn what_cant_be_read_is_known_by_what_is_above_it() {
     made.roots.jobs = vec![JobRoot {
         pid: 200,
         start: Some(2000),
-        id: "project-script:chat:dev:Dev:0b1c".into(),
+        id: "script-1".into(),
         session: Some("chat".into()),
+        for_a_person: true,
     }];
     made.roots.terminals = vec![TerminalRoot {
         pid: 210,
@@ -297,7 +298,7 @@ fn what_cant_be_read_is_known_by_what_is_above_it() {
     let script = made.server(8000).unwrap();
     assert_eq!(script.session_id.as_deref(), Some("chat"));
     assert_eq!(script.from, Some(StartedBy::Script));
-    assert!(script.job_id.unwrap().starts_with("project-script:"));
+    assert_eq!(script.job_id.as_deref(), Some("script-1"));
     assert!(script.can_stop);
     let terminal = made.server(8001).unwrap();
     assert_eq!(terminal.session_id.as_deref(), Some("chat"));
@@ -324,6 +325,7 @@ fn a_number_that_changed_hands_names_no_job() {
             start,
             id: "job".into(),
             session: Some("chat".into()),
+            for_a_person: false,
         }];
         let servers = made.servers().into_iter();
         servers.map(|it| it.job_id.is_some()).collect::<Vec<_>>()
@@ -554,6 +556,7 @@ fn a_job_speaks_for_all_in_its_session() {
             pid: 300,
             start: Some(start),
             session: Some(session.to_string()),
+            for_a_person: false,
         });
         let table = ProcTable::from_procs(made.procs.clone());
         let found = found(&table, &made.listeners, &[], &made.roots, &made);

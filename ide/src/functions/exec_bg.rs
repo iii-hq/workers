@@ -6,7 +6,9 @@ use crate::calls::{CallFwd, IiiCallFwd};
 use crate::config::ShellConfig;
 use crate::exec::error::ExecError;
 use crate::exec::host::{build_command, parse_argv};
-use crate::exec::policy::{ExecOverrides, build_overrides, scope_root_for_target};
+use crate::exec::policy::{
+    ExecOverrides, build_overrides, scope_root_for_target, started_from_value,
+};
 use crate::exec::sandbox::{SandboxExecResponse, is_engine_timeout};
 use crate::functions::types::{ExecBgRequest, ExecBgResponse};
 use crate::jobs::{self, JobHandle, JobRecord, JobStatus};
@@ -91,8 +93,14 @@ pub async fn handle(
     // The chat, for showing. The job's OWNER stays the harness's stamp alone:
     // `harness::stop` ends what a session owns, and a script a person started
     // is not the agent's.
-    overrides.started_from = crate::calling::caller(req.session_id.as_deref())
-        .or_else(|| req.job_id.as_deref().and_then(jobs::script_chat));
+    match crate::calling::caller(req.session_id.as_deref()) {
+        Some(chat) => overrides.started_from = Some(chat),
+        None => {
+            overrides.started_for =
+                started_from_value(req.started_for.as_deref()).map(str::to_string);
+            overrides.started_from = overrides.started_for.clone();
+        }
+    }
 
     match req.target {
         Target::Host => spawn_host_job(req.session_id, req.job_id, cfg, argv, overrides).await,
@@ -165,6 +173,7 @@ pub(crate) async fn spawn_host_job(
             child: Some(child),
             host_pid,
             owner_session_id,
+            started_for: overrides.started_for.clone(),
         })
     })
     .await?;
@@ -402,6 +411,7 @@ pub(crate) async fn spawn_sandbox_job(
             child: None,
             host_pid: None,
             owner_session_id,
+            started_for: None,
         },
         cfg.max_concurrent_jobs,
     )

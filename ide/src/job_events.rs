@@ -472,6 +472,7 @@ mod tests {
             child: None,
             host_pid: None,
             owner_session_id: None,
+            started_for: None,
         }))
     }
 

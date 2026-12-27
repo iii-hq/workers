@@ -168,14 +168,23 @@ impl Bench {
 
     /// A background job of chat `session` that listens at `address`.
     async fn job(&self, session: &str, address: &str, more: &[&str]) -> (String, String) {
+        self.job_of(json!({ "session_id": session }), address, more)
+            .await
+    }
+
+    /// [`Self::job`], with `who` as the fields that say whose it is.
+    async fn job_of(&self, who: Value, address: &str, more: &[&str]) -> (String, String) {
         let report = self.report();
         let (command, args) = listener_command();
         let mut env = json!({ LISTEN: address, REPORT: report });
         for key in more {
             env[*key] = json!("1");
         }
-        let request = json!({ "command": command, "args": args, "env": env,
-            "cwd": self.folder.path(), "session_id": session });
+        let mut request = who;
+        request["command"] = json!(command);
+        request["args"] = json!(args);
+        request["env"] = env;
+        request["cwd"] = json!(self.folder.path());
         let started = exec_bg::handle(
             config(),
             no_engine(),
@@ -710,6 +719,43 @@ async fn an_agent_doesnt_end_what_others_have_in_its_servers_group() {
     }
 }
 
+/// A page starts a project's script for a person: it is shown with the chat, and
+/// isn't the chat's own. A chat that makes the call itself is believed first.
+#[tokio::test]
+async fn a_page_says_which_chat_it_starts_a_command_for() {
+    let bench = Bench::new().await;
+    for (who, chat, from, owner) in [
+        (
+            json!({ "started_for": " a " }),
+            Some("a"),
+            Some(StartedBy::Script),
+            None,
+        ),
+        (
+            json!({ "started_for": "b", "session_id": "a" }),
+            Some("a"),
+            Some(StartedBy::Agent),
+            Some("a"),
+        ),
+        (json!({ "started_for": " " }), None, None, None),
+    ] {
+        let (job, server) = bench.job_of(who.clone(), "127.0.0.1:0", &[]).await;
+        let server = bench.at(running(&server).port).await.unwrap();
+        let running = jobs::running_on_host().await;
+        let running = running.iter().find(|it| it.id == job).unwrap();
+        let stopped = bench.click(&server.id, true).await;
+        finished(&job).await;
+        jobs::JOBS.map.lock().await.remove(&job);
+        assert_eq!(server.session_id.as_deref(), chat, "{who}");
+        assert_eq!(server.from, from, "{who}");
+        assert_eq!(server.job_id.as_deref(), Some(job.as_str()), "{who}");
+        assert_eq!(running.owner_session_id.as_deref(), owner, "{who}");
+        let by_page = chat.filter(|_| owner.is_none());
+        assert_eq!(running.started_for.as_deref(), by_page, "{who}");
+        assert_eq!(stopped, Ok(StopState::Stopped), "{who}");
+    }
+}
+
 /// An agent may observe, and the event is the same for everybody.
 #[tokio::test]
 async fn no_event_says_which_chat_a_server_belongs_to() {
@@ -843,6 +889,7 @@ async fn a_server_that_got_a_jobs_number_is_not_the_jobs() {
         child: None,
         host_pid: Some(server.pid),
         owner_session_id: Some("a".to_string()),
+        started_for: None,
     };
     let reserved = jobs::try_reserve_and_insert(handle, usize::MAX).await;
     let (signals, requests) = jobs::register_kill_signal(job, Some(start - 1));

@@ -184,6 +184,7 @@ mod sandbox_kill_tests {
                 child: None,
                 host_pid: None,
                 owner_session_id: None,
+                started_for: None,
             })),
         );
 
@@ -402,6 +403,7 @@ mod host_kill_tests {
                 child: Some(child),
                 host_pid: Some(pid),
                 owner_session_id: None,
+                started_for: None,
             })),
         );
 
