@@ -227,6 +227,7 @@ export function EngineDisconnectOverlay({
           'Reloading the ADE.'
         ) : (
           <EngineText
+            nested={false}
             text={
               offline
                 ? `You are offline, so the ADE can't reach ${name}. It reloads on its own once the engine answers again.`

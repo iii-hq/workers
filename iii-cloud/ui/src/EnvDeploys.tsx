@@ -304,13 +304,25 @@ export function Deployments({
     }),
   )
   const sources = [...new Set(all.map((r) => (info.get(r.id) as { o: Origin }).o.from))]
-  const people = [...new Set(all.map((r) => (info.get(r.id) as { o: Origin }).o.by).filter((b): b is string => !!b))]
+  const people = new Map(
+    all.flatMap((r) => {
+      const { who, by } = (info.get(r.id) as { o: Origin }).o
+      return who && by ? [[who, by] as const] : []
+    }),
+  )
+  // Two people without a name are "a teammate" and "a teammate (2)".
+  const said = new Map<string, number>()
+  const peopleOptions = [...people].map(([value, name]) => {
+    const count = (said.get(name) ?? 0) + 1
+    said.set(name, count)
+    return { value, label: count > 1 ? `${name} (${count})` : name }
+  })
   const count = (k: Kind) => all.filter((r) => info.get(r.id)?.kind === k).length
   const rows = all.filter(
     (r) =>
       (kind === 'all' || info.get(r.id)?.kind === kind) &&
       (source === 'any' || info.get(r.id)?.o.from === source) &&
-      (by === 'any' || info.get(r.id)?.o.by === by),
+      (by === 'any' || info.get(r.id)?.o.who === by),
   )
   const deploys = rows.slice(0, shown)
   const rest = rows.length - deploys.length
@@ -430,7 +442,7 @@ export function Deployments({
               value={by}
               on={by !== 'any'}
               onChange={setBy}
-              options={[{ value: 'any', label: 'Anyone' }, ...people.map((p) => ({ value: p, label: p }))]}
+              options={[{ value: 'any', label: 'Anyone' }, ...peopleOptions]}
             />
           </span>
         </div>

@@ -171,7 +171,7 @@ for (const [what, one, other] of PAIRS) {
     await expect(page.getByTestId('field')).toHaveAttribute(
       'data-broadcast-mask',
     )
-    await expect(page.getByTestId('field')).not.toHaveAttribute('title')
+    await expect(page.getByTestId('field')).toHaveAttribute('title', '')
     // The page itself is as it was: copied and sent text stays the same.
     await expect(page.getByTestId('field')).toHaveValue(one)
     await expect(page.getByTestId('reply')).toContainText(one)
@@ -303,7 +303,7 @@ test('a selection doesn’t uncover it, and a link doesn’t say it', async ({
     await looks('bob@company.net'),
   )
   const link = page.getByTestId('reply').locator('a')
-  await expect(link).not.toHaveAttribute('href')
+  await expect(link).toHaveAttribute('href', '')
   await broadcast(page, false)
   await expect(link).toHaveAttribute('href', 'mailto:bob@company.net')
 })
@@ -401,7 +401,7 @@ test('a link whose address is taken still opens', async ({ page }) => {
   await show(page, '[the pull request](https://github.test/acme/app/pull/7)')
   await broadcast(page, true)
   const link = page.getByTestId('reply').locator('a')
-  await expect(link).not.toHaveAttribute('href')
+  await expect(link).toHaveAttribute('href', '')
   const opened: string[] = []
   await page.exposeFunction('opened', (href: string) => opened.push(href))
   // On the window, after the page's own handlers: what the browser would open.
@@ -413,21 +413,51 @@ test('a link whose address is taken still opens', async ({ page }) => {
     }),
   )
   await link.click()
-  await expect(link).not.toHaveAttribute('href')
+  await expect(link).toHaveAttribute('href', '')
   await link.focus()
   await page.keyboard.press('Enter')
   await expect.poll(() => opened.length).toBeGreaterThan(1)
   // Taken away again, so the key press is through: one opening too many would
   // be there by now.
-  await expect(link).not.toHaveAttribute('href')
+  await expect(link).toHaveAttribute('href', '')
   expect(opened).toEqual(Array(2).fill('https://github.test/acme/app/pull/7'))
   await broadcast(page, false)
   await expect(link).toHaveAttribute(
     'href',
     'https://github.test/acme/app/pull/7',
   )
-  await expect(link).not.toHaveAttribute('tabindex')
-  await expect(link).not.toHaveAttribute('role')
+})
+
+test('what the page takes away meanwhile stays away', async ({ page }) => {
+  await open(page)
+  await show(page, '[write to her](mailto:ana@example.com)')
+  await broadcast(page, true)
+  const link = page.getByTestId('reply').locator('a')
+  await expect(link).toHaveAttribute('href', '')
+  await link.evaluate((node) => {
+    node.setAttribute('title', 'ana@example.com')
+    node.removeAttribute('href')
+  })
+  await expect(link).toHaveAttribute('title', '')
+  await link.click()
+  await expect(link).not.toHaveAttribute('href')
+  await link.evaluate((node) => node.setAttribute('title', 'Write to her'))
+  await broadcast(page, false)
+  await expect(link).toHaveAttribute('title', 'Write to her')
+  await expect(link).not.toHaveAttribute('href')
+})
+
+test('a drawing with an address in two parts is covered', async ({ page }) => {
+  await open(page)
+  await show(page, 'nothing')
+  await page.getByTestId('reply').evaluate((node) => {
+    node.innerHTML =
+      '<svg width="300" height="30"><text y="20">ana@<tspan>example.com</tspan></text></svg>'
+  })
+  await broadcast(page, true)
+  await expect(page.getByTestId('reply').locator('tspan')).toHaveAttribute(
+    'data-broadcast-highlight',
+  )
 })
 
 test('a field is covered in the frame its detail arrives', async ({ page }) => {

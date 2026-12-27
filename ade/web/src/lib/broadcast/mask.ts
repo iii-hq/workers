@@ -3,7 +3,7 @@
  * what `sensitiveFinder` finds and leaves the page's text as it is, so copied
  * and sent text stays the same. Changed here: which elements make one line;
  * and what only the browser itself shows (a tooltip, where a link leads) is
- * taken away for as long as it is on.
+ * emptied for as long as it is on.
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see `ade/NOTICE`.
  */
 import broadcastCss from './broadcast.css?inline'
@@ -12,7 +12,7 @@ import type { Span } from './sensitive'
 /** Elements that don't end a line. A highlighter or bold text cuts a detail
  *  into several of them: `ana@example` `.` `com`. */
 const INLINE = new Set(
-  'a abbr b bdi bdo cite code data del dfn em font i ins kbd mark q s samp small span strong sub sup time u var wbr'.split(
+  'a abbr b bdi bdo cite code data del dfn em font i ins kbd mark q s samp small span strong sub sup textPath time tspan u var wbr'.split(
     ' ',
   ),
 )
@@ -101,10 +101,9 @@ export function maskDocument(
   }
   const observers = new Map<Document | ShadowRoot, MutationObserver>()
   const ranges = new Map<Node, Painted[]>()
-  // What was taken from an element. React doesn't notice, and writes an
-  // attribute again only when it changes, which `onChanges` sees.
-  // `null`: it had none, and one was given to it.
-  const taken = new WeakMap<Element, Map<string, string | null>>()
+  // What was taken from an element. The attribute stays, empty: so a link is
+  // still one, and a page that changes or removes it is seen doing so.
+  const taken = new WeakMap<Element, Map<string, string>>()
   const robbed = new Set<WeakRef<Element>>()
   // A link whose address is back for the click it is getting.
   const opening = new Set<Element>()
@@ -202,22 +201,18 @@ export function maskDocument(
       if (!value || !has(decoded(value))) continue
       // An icon's `<use>` has one too, which shows nowhere.
       if (name === 'href' && !/^(?:a|area)$/.test(node.localName)) continue
-      const own = taken.get(node) ?? new Map<string, string | null>()
+      const own = taken.get(node) ?? new Map<string, string>()
       if (own.size === 0) robbed.add(new WeakRef(node))
       taken.set(node, own.set(name, value))
-      // Without an address it is no link: keep it one for the keyboard and
-      // for a screen reader.
-      if (name === 'href')
-        for (const [given, text] of [
-          ['tabindex', '0'],
-          ['role', 'link'],
-        ])
-          if (!node.hasAttribute(given)) {
-            own.set(given, null)
-            node.setAttribute(given, text)
-          }
-      node.removeAttribute(name)
+      node.setAttribute(name, '')
     }
+  }
+
+  /** The page has written or removed what was taken: its word counts. */
+  const letGo = (node: Element, name: string) => {
+    const own = taken.get(node)
+    const value = node.getAttribute(name)
+    if (value !== '' && value !== own?.get(name)) own?.delete(name)
   }
 
   /** A link still opens, by a click, a middle click or Enter: its address is
@@ -228,7 +223,8 @@ export function maskDocument(
       .composedPath()
       .filter(isElement)
       .find(
-        (node) => !node.hasAttribute('href') && taken.get(node)?.has('href'),
+        (node) =>
+          node.getAttribute('href') === '' && taken.get(node)?.has('href'),
       )
     const href = link && taken.get(link)?.get('href')
     if (!link || !href) return
@@ -270,7 +266,9 @@ export function maskDocument(
     for (const change of changes) {
       if (change.type === 'characterData') queue(change.target.parentNode)
       else if (change.type === 'attributes') {
-        take(change.target as Element)
+        const node = change.target as Element
+        if (change.attributeName) letGo(node, change.attributeName)
+        take(node)
         scanField(change.target)
       } else {
         queue(change.target)
@@ -332,8 +330,7 @@ export function maskDocument(
     for (const ref of robbed) {
       const node = ref.deref()
       for (const [name, value] of (node && taken.get(node)) ?? [])
-        if (value === null) node?.removeAttribute(name)
-        else if (!node?.hasAttribute(name)) node?.setAttribute(name, value)
+        if (node?.getAttribute(name) === '') node.setAttribute(name, value)
     }
     if (proto.attachShadow === attachAndObserve)
       proto.attachShadow = attachShadow

@@ -162,8 +162,10 @@ export function EngineHost({
 function EngineSwitchOverlay() {
   const state = useEngineSwitch()
   const arriving = useArriving()
+  // Nobody has a pointer everywhere: a tap or Enter shows it as well.
   const about = (text: string) => (
     <EngineText
+      nested={false}
       text={text}
       address={
         state.phase === 'idle' ? activeSavedEngine()?.url : state.target.address

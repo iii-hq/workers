@@ -9,6 +9,9 @@ describe('what broadcast mode hides', () => {
     ['Write to ana.lopez+x@mail.example.com.', 'ana.lopez+x@mail.example.com'],
     ['ana.lópez@example.com', 'ana.lópez@example.com'],
     ['ana@bücher.de', 'ana@bücher.de'],
+    ['ana@bu\u0308cher.de', 'ana@bu\u0308cher.de'],
+    ['jose\u0301@example.com', 'jose\u0301@example.com'],
+    ['ana@example.भारत', 'ana@example.भारत'],
     ['ssh 192.0.2.17 now', '192.0.2.17'],
     ['ws://100.64.0.7:49134', '100.64.0.7'],
     ['at fd7a:115c:a1e0::17 today', 'fd7a:115c:a1e0::17'],
@@ -110,6 +113,9 @@ describe('what broadcast mode hides', () => {
     ])
     expect(found('a.b axb', ['a.b'])).toEqual(['a.b'])
     expect(found('Bobby and Bob', ['Bob', 'Bobby'])).toEqual(['Bobby', 'Bob'])
+    expect(found('New York City', ['New York', 'York City'])).toEqual([
+      'New York City',
+    ])
     expect(found('Zoe\u0308 and Zo\u00eb', ['Zo\u00eb'])).toHaveLength(2)
     expect(found('9/11 [x] a-b', ['9/11', '[x]', 'a-b'])).toHaveLength(3)
   })

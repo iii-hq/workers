@@ -16,7 +16,7 @@ const AMOUNT = String.raw`(?<!\d[,.'’\u00a0\u202f]?)\d[\d,.'’\u00a0\u202f]{0
 // A code editor draws each space as \u00a0.
 const PATTERNS = [
   // Emails, in any alphabet, also as an address writes them
-  String.raw`[\p{L}\p{N}_.+%-]{1,64}(?:@|%40)(?!\d+\.\d+\.\d+-)[\p{L}\p{N}.-]{1,190}\.\p{L}{2,24}`,
+  String.raw`[\p{L}\p{M}\p{N}_.+%-]{1,64}(?:@|%40)(?!\d+\.\d+\.\d+-)[\p{L}\p{M}\p{N}.-]{1,190}\.\p{L}[\p{L}\p{M}]{1,23}`,
   // IPv6 with an IPv4 end, IPv4 (not this machine's own), IPv6: a digit and
   // at least two groups, since `cafe::fade` is a function
   String.raw`(?<!\w)(?:[\da-f]{0,4}:){2,7}(?:\d{1,3}\.){3}\d{1,3}\b`,
@@ -53,16 +53,16 @@ function wordPattern(words: readonly string[]): RegExp[] {
     word.normalize('NFC'),
     word.normalize('NFD'),
   ])
-  const sources = [...new Set(forms)]
-    .sort((a, b) => b.length - a.length)
-    .map((word) =>
-      word
-        .split(/\s+/)
-        .map((part) => part.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'))
-        // A line break may stand in for a space.
-        .join('\\s+'),
-    )
-  return [new RegExp(sources.join('|'), 'giu')]
+  // Each by itself, and found from every place: "New York" doesn't use up what
+  // "York City" begins with.
+  return [...new Set(forms)].map((word) => {
+    const source = word
+      .split(/\s+/)
+      .map((part) => part.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'))
+      // A line break may stand in for a space.
+      .join('\\s+')
+    return new RegExp(`(?=(?<word>${source}))`, 'giu')
+  })
 }
 
 /**
@@ -77,8 +77,10 @@ export function sensitiveFinder(
   return (text) => {
     const found: [number, number][] = []
     for (const pattern of patterns)
-      for (const match of text.matchAll(pattern))
-        if (match[0]) found.push([match.index, match.index + match[0].length])
+      for (const match of text.matchAll(pattern)) {
+        const { length } = match.groups?.word ?? match[0]
+        if (length > 0) found.push([match.index, match.index + length])
+      }
     found.sort((a, b) => a[0] - b[0])
     const spans: [number, number][] = []
     for (const span of found) {
