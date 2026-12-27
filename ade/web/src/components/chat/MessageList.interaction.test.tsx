@@ -350,6 +350,48 @@ describe('how long the last turn worked', () => {
     expect(worked()).toBe('Worked for 48s')
     act(() => root.unmount())
   })
+
+  it('waits for the end of a turn whose Stop has not landed', () => {
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    const turn: Message[] = [
+      { id: 'e_idem_a', role: 'user', content: 'go', createdAt: 1_000 },
+      {
+        id: 'e_t_1_0_assistant:1',
+        role: 'function-call',
+        functionId: 'shell::run',
+        input: {},
+        output: { ok: true },
+        createdAt: 2_000,
+      },
+      {
+        id: 'e_t_1_1_assistant:0',
+        role: 'assistant',
+        content: 'So far',
+        createdAt: 9_000,
+      },
+    ]
+    const show = (phase: 'idle' | 'answering', stopping: boolean) =>
+      act(() =>
+        root.render(
+          <MessageList
+            messages={turn}
+            turnVisualPhase={phase}
+            stopping={stopping}
+          />,
+        ),
+      )
+    const worked = () => host.querySelector('[data-turn-worked]')?.textContent
+    show('answering', false)
+    show('idle', true)
+    expect(worked()).toBeUndefined()
+    // The Stop failed: the agent goes on, and so does the turn.
+    show('answering', false)
+    expect(worked()).toBeUndefined()
+    show('idle', false)
+    expect(worked()).toBe('Worked for 8s')
+    act(() => root.unmount())
+  })
 })
 
 describe('who wrote the first reply', () => {

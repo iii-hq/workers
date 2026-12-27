@@ -16,6 +16,20 @@ export function harnessTurnOf(messageId: string): string | null {
   return /^e_(.+)_\d+_assistant(?::\d+)?$/.exec(messageId)?.[1] ?? null
 }
 
+/**
+ * A notice that was sent to the agent, and not only written down: what woke
+ * Claude Code when its background work ended (`e_idem_cc_wake_…`). It starts a
+ * turn as a message does. `harness::send` names its message by the sender's
+ * key, the queue, or not at all, and a fork does so with every copy.
+ */
+export function isSentNotice(message: Message): boolean {
+  return (
+    message.role === 'system' &&
+    message.kind === 'notice' &&
+    /^e_(?:idem_|q_|[0-9a-f]{32}$)/.test(message.id)
+  )
+}
+
 export interface TurnTimes {
   /**
    * By the id of a turn's first call: how long the turn took. `null` while it
@@ -44,7 +58,7 @@ export interface TurnTimes {
  *
  * A sub-agent the `claude-code` worker runs has entries named `cc-<uuid>`.
  * Each of its turns opens with its prompt (claude-code/src/session-writer.ts),
- * so that message stands for the turn.
+ * so that message stands for the turn. A notice that woke the agent does too.
  *
  * Every turn but the last is over. The last is when the chat is `idle`, or
  * was since (`ended`): a message just sent does not reopen it.
@@ -76,9 +90,10 @@ export function turnTimes(
   let prompt: string | null = null
   let lastRowAt = 0
   for (const m of messages) {
-    if (m.role === 'user') {
-      // A `/compact` sent while the turn ran starts nothing.
-      if (!m.command) {
+    if (m.role === 'user' || isSentNotice(m)) {
+      // A `/compact` sent while the turn ran starts nothing, and neither does
+      // a notice while a message still waits for its answer.
+      if (m.role === 'user' ? !m.command : asked === null) {
         asked = m.createdAt
         prompt = m.id
       }
