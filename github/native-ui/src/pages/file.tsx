@@ -41,8 +41,8 @@ import { Moved, type Seen, useSeen } from '../seen'
 import { filesSlot, itemSlot, useSlot, useWords, type Words, whoOn } from '../store'
 import { Act, isWide, Keyed, LateLine, Read, Section, Some, under, Waiting } from '../ui'
 import { refOf } from './item'
-import { fileLine, Size } from './pull'
-import { ThreadView, threadName, Write } from './shared'
+import { fileLine } from './pull'
+import { Size, ThreadView, threadName, Write } from './shared'
 
 // ── The review being written ────────────────────────────────────────────────
 

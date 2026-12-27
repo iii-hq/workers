@@ -20,6 +20,13 @@
   to write as `{text}` messages. The reply, once the sound ends, is
   `router::transcribe`'s. `provider-elevenlabs` serves it; a provider without
   the function answers `router/no_speech_provider`.
+- **`router::talk`: talk with a model that hears and speaks at once.** It passes
+  the caller's two streams on to `provider::<id>::talk`, the sound and the
+  events both ways, and answers with the seconds billed. The provider must be
+  named: the person agreed to one service, and no other takes its place.
+  `router::talk::options` lists those that talk with their models, prices a
+  minute and voices, and whether each can start now. `provider-openai` serves
+  both, with GPT-Live.
 - **`router::speak` always reports a duration it can measure.** When a
   provider leaves out `duration_secs`, the router reads it from the returned
   audio's container headers for PCM or float WAV, single-track Ogg Opus
