@@ -3430,6 +3430,7 @@ dependencies = [
  "thiserror",
  "token-source",
  "tokio",
+ "tokio-tungstenite",
  "tokio-util",
  "tower-http",
  "tracing",
