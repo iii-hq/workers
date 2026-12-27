@@ -70,6 +70,25 @@ describe.each(at)('an environment of another project, on $at', (route) => {
     expect(where()).toBe('Projects')
   })
 
+  it('one just made in iii cloud, of the project on this screen, opens by itself (D-369)', async () => {
+    const project = status.project!
+    const made = { id: 'e-new', name: 'production', production: true, branch: 'main' }
+    const added = { ...status, project: { ...project, environments: [...project.environments, made] } } as Status
+    const url = `/teams/${ACME.id}/environments/${made.id}`
+    const answers = cloudAnswers({ [url]: { ...made, project_id: project.cloud_project!.id, status: 'active' } })
+    // The machine knows of it from the first read of iii cloud on.
+    let kept = status
+    const read = (p: unknown) => {
+      if ((p as { refresh?: boolean }).refresh) kept = added
+      return kept
+    }
+    const h = await mount(read, ctx({ ...route, env: made.id } as Route), answers)
+    for (let i = 0; i < 5; i++) await flush()
+    expect(text()).not.toMatch(/Open that project|production is in/)
+    const uses = h.calls.filter((c) => c.id === 'iii-cloud::project::use')
+    expect(uses.map((c) => (c.payload as { environment_id: string }).environment_id)).toEqual([made.id])
+  })
+
   it('iii cloud does not answer: it says that, and a refresh asks again', async () => {
     let up = false
     const found = cloud({ id: PROD, name: 'production', project_id: 'p-billing', status: 'active' })

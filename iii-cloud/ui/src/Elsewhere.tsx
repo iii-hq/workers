@@ -2,7 +2,7 @@ import type { Host } from '@iii-dev/console-ui'
 import { EmptyState, Skeleton } from '@iii-dev/console-ui'
 import { useEffect, useState } from 'react'
 import { cloudRead } from './api'
-import { useLocked } from './hub'
+import { hubOf, useLocked } from './hub'
 import { ErrorPanel, Spinner, useSwitch } from './parts'
 import type { Route } from './route'
 import { openPayload, placesOf } from './Start'
@@ -91,6 +91,20 @@ export function ElsewhereEnv({
   const [said, again] = useAsked(host, status, known ? null : envId)
   const found = said?.found
   const removed = !!found && (!!found.delete_after || ['deleting', 'deleted'].includes(found.status ?? ''))
+  // Made in iii cloud since this screen read its project: read again, it opens by itself (D-369).
+  const [looked, setLooked] = useState('')
+  const isNew =
+    !known && !!found && !removed && found.project_id === status.project?.cloud_project?.id && looked !== envId
+  useEffect(() => {
+    if (!isNew) return
+    let on = true
+    void hubOf(host)
+      .refresh(true, true)
+      .finally(() => on && setLooked(envId))
+    return () => {
+      on = false
+    }
+  }, [host, envId, isNew])
   // Another environment of a project that has its folder here.
   const place = found && !removed ? placesOf(status).find((p) => p.cp === found.project_id) : undefined
   const at =
@@ -106,17 +120,17 @@ export function ElsewhereEnv({
   return (
     <div className="iii-cloud-body">
       {error ? <ErrorPanel error={error} /> : null}
-      {at ? (
+      {at && !isNew ? (
         <EmptyState
           title={`${at.env} is in ${at.name}`}
           description="Open that project to see it. A running check, a deployment and your agent in this one keep going."
           action={locked || !open ? undefined : open}
         />
-      ) : !said ? (
+      ) : !said || isNew ? (
         <>
           <p className="iii-cloud-desc" role="status">
             <Spinner />
-            Asking iii cloud where this environment is…
+            {isNew ? `Opening ${found?.name}…` : 'Asking iii cloud where this environment is…'}
           </p>
           <Skeleton className="iii-cloud-skeleton" />
         </>
