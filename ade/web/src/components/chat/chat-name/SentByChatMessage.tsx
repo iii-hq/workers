@@ -17,6 +17,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
+import { Pressable } from '@/components/ui/Pressable'
 import {
   fileMentionTitleText,
   mentionTitleText,
@@ -24,9 +25,11 @@ import {
 import { Markdown } from '@/lib/markdown'
 import { useMentionView } from '@/lib/mentions/views'
 import { splitMessageBlocks } from '@/lib/message-blocks'
+import { requestPanelOpen } from '@/lib/panel-context'
 import type { ChatSender, WorkerSender } from '@/lib/sessions/sender'
+import { schedulePanelRequest } from '@/lib/started-by'
 import { formatReplyClock } from '@/lib/turn-summary'
-import { useExtMessageBlockRenderers } from '@/lib/ui-slots'
+import { useExtMessageBlockRenderers, useExtPages } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
 import type { UserMessage } from '@/types/chat'
 import { AttachmentChip } from '../AttachmentChip'
@@ -106,15 +109,33 @@ export function SentByWorkerMessage({
   // A worker picks `name` freely, so the row names the worker itself.
   const known = kind === 'worker' ? worker : name
   const more = kind === 'worker' && name ? `, ${name}` : ''
+  // Said, not only drawn: a name alone could be a chat's or a person's.
+  const heading = known ? `From the ${kind} ${known}${more}` : `From a ${kind}`
+  // A message has the fields a chat's `started_by` has.
+  const schedule = schedulePanelRequest({ started_by: sender })
+  const schedulePage = useExtPages().some((p) => p.id === schedule?.pageId)
   return (
     <SentMessage
       {...props}
       sentBy="worker"
       icon={WORKER_ICONS[kind]}
       label={known ?? `A ${kind}`}
-      // Said, not only drawn: a name alone could be a chat's or a person's.
-      heading={known ? `From the ${kind} ${known}${more}` : `From a ${kind}`}
+      heading={heading}
       fitLabel={!known}
+      labelLink={
+        // Without its id nothing says which one it was.
+        schedule && schedulePage && known && sender.id ? (
+          <Pressable
+            dir="auto"
+            title={heading}
+            aria-label={`Open schedule ${known}`}
+            onClick={() => requestPanelOpen(schedule)}
+            className="inline-block min-w-0 max-w-full cursor-pointer truncate rounded-xs text-left align-bottom font-medium text-ink underline-offset-2 hover:underline focus-visible:underline"
+          >
+            {known}
+          </Pressable>
+        ) : undefined
+      }
     />
   )
 }

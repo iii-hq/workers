@@ -20,6 +20,18 @@ vi.mock('@/lib/clipboard', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   copyTextToClipboard: copied,
 }))
+const panels = vi.hoisted(() => ({
+  pages: [] as { id: string }[],
+  open: vi.fn(),
+}))
+vi.mock('@/lib/ui-slots', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useExtPages: () => panels.pages,
+}))
+vi.mock('@/lib/panel-context', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  requestPanelOpen: panels.open,
+}))
 
 const TEXT = '\nTests are green\n\nThe branch is ready for you.'
 const messages: Message[] = [
@@ -39,6 +51,7 @@ let root: Root
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.clearAllMocks()
+  panels.pages = []
   Element.prototype.scrollTo ??= () => {}
   publishLiveMentionViews(
     'session',
@@ -235,6 +248,46 @@ describe('a message a worker sent by itself', () => {
     await act(async () => button?.click())
     expect(button?.getAttribute('aria-expanded')).toBe('true')
     expect(own()?.textContent).toContain('The branch is ready for you.')
+  })
+
+  it('opens the schedule by its name, and only then', async () => {
+    const schedule = {
+      kind: 'schedule',
+      worker: 'cron',
+      name: 'Morning check',
+      id: 's1',
+    } as const
+    const link = () =>
+      own()?.querySelector<HTMLButtonElement>('[aria-label^="Open schedule"]')
+    panels.pages = [{ id: 'cron' }]
+    await render({ messages: from(schedule) })
+    expect(link()?.getAttribute('aria-label')).toBe(
+      'Open schedule Morning check',
+    )
+    expect(link()?.title).toBe('From the schedule Morning check')
+    await act(async () => link()?.click())
+    expect(panels.open).toHaveBeenCalledExactlyOnceWith({
+      pageId: 'cron',
+      context: { action: 'saved', id: 's1' },
+    })
+    // The row beside it opens the message, not the schedule.
+    const toggle = own()?.querySelector<HTMLButtonElement>(
+      'button[aria-expanded]',
+    )
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false')
+    await act(async () => toggle?.click())
+    expect(toggle?.getAttribute('aria-expanded')).toBe('true')
+    expect(panels.open).toHaveBeenCalledTimes(1)
+
+    // Nothing to open: no id, another kind, or no page for schedules.
+    await render({ messages: from({ ...schedule, id: undefined }) })
+    expect(link()).toBeNull()
+    await render({ messages: from({ ...schedule, kind: 'workflow' }) })
+    expect(link()).toBeNull()
+    panels.pages = []
+    await render({ messages: from(schedule) })
+    expect(link()).toBeNull()
+    expect(own()?.textContent).toContain('Morning check')
   })
 
   it('names what it can without a name', async () => {
