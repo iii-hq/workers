@@ -54,9 +54,8 @@ export function followMessageLinks(): () => void {
 
 /** The message was reached, or isn't there: the address names the chat alone
  *  again, so a reload doesn't jump and the same link works once more. */
-export function leaveMessageAddress(): void {
-  const { hash } = window.location
-  const sessionId = chatWindowFromHash(hash)
-  if (sessionId && chatMessageFromHash(hash))
+export function leaveMessageAddress(sessionId: string, entryId: string): void {
+  // Another address may be waiting for this page to be left.
+  if (window.location.hash === hashForChatWindow(sessionId, entryId))
     replaceHash(hashForChatWindow(sessionId))
 }

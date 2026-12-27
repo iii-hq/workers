@@ -4095,7 +4095,7 @@ export function ChatView({
       clearChatMessageFocus(chatFocus.id)
       // A failed read says so in the list; a reload tries the address again.
       if (!chatFocus.entryId || historyError) return
-      leaveMessageAddress()
+      leaveMessageAddress(chatFocus.sessionId, chatFocus.entryId)
       setMessageMissing(true)
     }, CHAT_FOCUS_DROP_GRACE_MS)
     return () => window.clearTimeout(timer)
@@ -4107,8 +4107,8 @@ export function ChatView({
     loadingOlderHistory,
     historyError,
   ])
-  const chatFocusIdRef = useRef<number | null>(null)
-  chatFocusIdRef.current = chatFocus?.id ?? null
+  const chatFocusRef = useRef(chatFocus)
+  chatFocusRef.current = chatFocus
 
   /* "Show in transcript" from a background item's view (acp-agents §3.3):
      its call, on a loaded page or one above, or a sub-agent's transcript. */
@@ -4200,10 +4200,10 @@ export function ChatView({
     [loadActivityEntries, conversation.id],
   )
   const handleFocusMessageHandled = useCallback(() => {
-    if (chatFocusIdRef.current !== null) {
-      clearChatMessageFocus(chatFocusIdRef.current)
-      leaveMessageAddress()
-    }
+    const focus = chatFocusRef.current
+    if (!focus) return
+    clearChatMessageFocus(focus.id)
+    if (focus.entryId) leaveMessageAddress(focus.sessionId, focus.entryId)
   }, [])
 
   const isDock = density === 'dock'

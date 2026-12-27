@@ -54,7 +54,9 @@ describe('following a link to a message', () => {
     })
     // Not before: a reload would lose the message.
     expect(window.location.hash).toBe('#/chat/s_1?message=e_2')
-    leaveMessageAddress()
+    leaveMessageAddress('s_1', 'e_other')
+    expect(window.location.hash).toBe('#/chat/s_1?message=e_2')
+    leaveMessageAddress('s_1', 'e_2')
     expect(window.location.hash).toBe('#/chat/s_1')
   })
 
@@ -64,7 +66,7 @@ describe('following a link to a message', () => {
     expect(getChatMessageFocus()).toBeUndefined()
     go('#/chat/s_1?message=e_2')
     const first = getChatMessageFocus()
-    leaveMessageAddress()
+    leaveMessageAddress('s_1', 'e_2')
     go('#/chat/s_1?message=e_2')
     expect(getChatMessageFocus()).toMatchObject({ entryId: 'e_2' })
     expect(getChatMessageFocus()?.id).not.toBe(first?.id)
