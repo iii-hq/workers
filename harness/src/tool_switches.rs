@@ -85,8 +85,10 @@ pub struct ToolsPatch {
 impl ToolsPatch {
     /// The patch in `value`, or `bad_setting` with `field: "tools"`.
     pub fn parse(value: &Value) -> Result<Self, HarnessError> {
-        serde_json::from_value::<Self>(value.clone())
-            .ok()
+        // An empty list would be read as an empty patch.
+        let object = value.is_object().then(|| value.clone());
+        object
+            .and_then(|value| serde_json::from_value::<Self>(value).ok())
             .filter(|patch| {
                 let mut names = patch.skills.keys().chain(patch.servers.keys());
                 names.all(|name| !name.trim().is_empty())

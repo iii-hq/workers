@@ -6564,7 +6564,7 @@ async fn a_turn_neither_loads_nor_follows_a_skill_that_is_off() {
             "details": {"id": id, "body": "Review so."}}},
     ]);
     for off in [true, false] {
-        let (_, calls, _) = run_on_fake_engine(
+        let (result, calls, _) = run_on_fake_engine(
             json!({}),
             loaded.clone(),
             Some(call_reply("directory::skills::get")),
@@ -6575,8 +6575,13 @@ async fn a_turn_neither_loads_nor_follows_a_skill_that_is_off() {
             },
         )
         .await;
+        assert!(result.is_ok(), "off: {off}: {result:?}");
         let refusal = "The skill `kits/review` is switched off in the settings";
-        assert_eq!(appended(&calls, refusal), off, "off: {off}");
+        let written: Vec<_> = calls
+            .iter()
+            .filter(|(f, _)| f == "session::append")
+            .collect();
+        assert_eq!(appended(&calls, refusal), off, "off: {off}: {written:?}");
         assert_eq!(appended(&calls, "Review it this way."), !off, "off: {off}");
         let notice = "switched off now: `Review` (in the settings). Do not follow them any more";
         assert_eq!(appended(&calls, notice), off, "off: {off}");
