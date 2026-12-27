@@ -12,6 +12,7 @@ import {
   CircleDashed,
   CircleDot,
   CircleHelp,
+  Gauge,
   ShieldAlert,
 } from '@iii-workers/icons'
 import { useClockValue } from '@/hooks/use-clock-value'
@@ -32,6 +33,8 @@ const TOP_STATUS_ICONS = {
   input: CircleHelp,
   action: UserAlertFilledIcon,
   approval: ShieldAlert,
+  // Not the sign of a failure: on one line nothing else tells the two apart.
+  limited: Gauge,
   failed: CircleAlert,
   done: CircleCheck,
 } as const
@@ -95,7 +98,7 @@ function resolveThreadStatusPresentation(input: {
     case 'limited':
       return {
         label: 'Limited',
-        icon: 'failed',
+        icon: 'limited',
         className: 'text-warn-strong',
       } as const
     case 'failed':
@@ -132,8 +135,8 @@ export function ThreadTopStatusLabel({
   thread,
   iconOnly = false,
 }: {
-  /** The word is for the tooltip and a screen reader, where a name needs the
-   *  room. */
+  /** The word is for a screen reader and the row's hover card, where a name
+   *  needs the room. */
   iconOnly?: boolean
   topStatus: NonNullable<
     ReturnType<typeof resolveSidebarThreadStatus>['topStatus']

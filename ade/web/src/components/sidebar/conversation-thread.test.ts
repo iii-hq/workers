@@ -190,16 +190,27 @@ describe('conversationRowView', () => {
       { ...context, providers: new Map() },
     )
 
-  it('names the harness where there is no project, and only there', () => {
+  it('names the harness where the row names no project, else the model', () => {
     expect(view().harnessName).toBe(BUILT_IN_HARNESS.name)
     expect(view({ projectId: 'prj_acme' }).harnessName).toBeUndefined()
-    expect(view({}, { underProject: true }).harnessName).toBeUndefined()
+    // The project's header names that one already.
+    const inAcme = { projectId: 'prj_acme' }
+    expect(view(inAcme, { underProject: true }).harnessName).toBe(
+      BUILT_IN_HARNESS.name,
+    )
     expect(view({}, { group: { archived: true } }).harnessName).toBeUndefined()
     expect(view({}, {}, 'compact').harnessName).toBeUndefined()
-    expect(unnamed().harnessName).toBeUndefined()
+    expect(unnamed().harnessName).toBe('iii')
+    const model = 'anthropic::claude-opus-5-6'
+    const alone = conversationRowView(chat({ model }), root, {
+      ...context,
+      providers: new Map(),
+    })
+    expect(alone.harnessName).toMatch(/opus/i)
+    expect(draftRowView(chat({ draft: true }), context).modelLabel).toBe('iii')
   })
 
-  it('draws an unsent chat as a card with a name on it, else on one line', () => {
+  it('draws an unsent chat as a card with a name on it', () => {
     const draft = (
       extra: Partial<Conversation> = {},
       more: Partial<ConversationRowContext> = {},
@@ -240,7 +251,10 @@ describe('conversationRowView', () => {
     // No harness to name either.
     expect(unnamed().variant).toBe('card')
     expect(view({}, { underProject: true }).variant).toBe('card')
-    expect(view({}, { group: { archived: true } }).variant).toBe('slim')
+    const archived = { group: { archived: true } }
+    expect(view({}, archived).variant).toBe('slim')
+    // An archived project's chats too, indented under its header.
+    expect(view({}, { ...archived, underProject: true }).variant).toBe('folder')
     expect(view({}, { depth: 1 }).variant).toBe('folder')
     expect(view({}, {}, 'compact').variant).toBe('folder')
   })
