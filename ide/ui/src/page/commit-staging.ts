@@ -72,18 +72,16 @@ function linesBack(before: IndexEntries, now: IndexEntries): string[] {
 }
 
 export async function commitStaging(host: Host, root: string, plan: CommitPlan): Promise<CommitStaging> {
-  const untouched = { stage: plan.stage, putBack: async () => {} }
-  if (plan.stage.length === 0) return untouched
+  if (plan.stage.length === 0) return { stage: [], putBack: async () => {} }
   const touched = [...plan.stage, ...(await replacedByFolder(host, root, plan.stage))]
   const [prefix, before, head] = await Promise.all([
     run(host, root, [READ_ONLY, 'rev-parse', '--show-prefix'], 'git rev-parse'),
     readIndex(host, root, touched),
     headOf(host, root),
   ])
-  if (before === null) return untouched
   const below = prefix.stdout.replace(/\r?\n$/, '')
   const settled = (path: string) => {
-    const own = before.get(`${below}${path}`)
+    const own = before?.get(`${below}${path}`)
     return own?.length === 1 && /^H \d+ \w+ 0\t/.test(own[0])
   }
   return {
@@ -91,8 +89,10 @@ export async function commitStaging(host: Host, root: string, plan: CommitPlan):
     stage: plan.only === null ? plan.stage : plan.stage.filter((path) => !settled(path)),
     putBack: async () => {
       if ((await headOf(host, root)) !== head) return
-      const now = await readIndex(host, root, touched)
-      if (now === null) throw new Error('too many files are ticked to put them back')
+      // Too many to read is no reason to refuse the commit, only to say so when
+      // git does.
+      const now = before && (await readIndex(host, root, touched))
+      if (before === null || now === null) throw new Error('too many files are ticked to put them back')
       const lines = linesBack(before, now)
       if (lines.length === 0) return
       const args = ['update-index', '-z', '--index-info']

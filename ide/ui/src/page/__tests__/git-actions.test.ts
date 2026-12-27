@@ -322,6 +322,20 @@ describe('retrying a held index lock', () => {
     expect(calls).toHaveLength(noConflict().length + LOCK_RETRY_DELAYS_MS.length + 3)
   })
 
+  it('says that files may still be staged when there were too many to note', async () => {
+    const tooMany = noConflict().map((answer, at) => (at === 6 ? reply({ stdout_truncated: true }) : answer))
+    const { host, calls } = hostWith(
+      ...tooMany,
+      reply(), // git add
+      reply({ exit_code: 1, stderr: 'nobody goes by that name' }),
+      reply({ stdout: 'abc1234\n' }), // HEAD has not moved
+    )
+    await expect(gitCommitChanges(host, '/r', commit)).rejects.toThrow(
+      'nobody goes by that name (and the ticked files may still be staged: too many files are ticked to put them back)',
+    )
+    expect(calls).toHaveLength(tooMany.length + 3)
+  })
+
   it('stashes again only while no new stash entry exists', async () => {
     vi.useFakeTimers()
     const tip = (sha: string) => reply({ stdout: `${sha}\n` })
