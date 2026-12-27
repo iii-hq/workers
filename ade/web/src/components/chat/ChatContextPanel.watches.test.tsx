@@ -305,6 +305,21 @@ describe('a watch in the Observers section', () => {
     expect(watchRows()[0].textContent).toContain('Watching w4')
   })
 
+  it('is read again when it is observed anew: a watch can go on after it ended', async () => {
+    answers['parcels::parcel::watch-status'] = ENDED
+    const observerEvents = [delivered('o1')]
+    await render({ observers: [], observerEvents })
+    expect(callsOf('parcels::parcel::watch-status')).toHaveLength(1)
+    answers['parcels::parcel::watch-status'] = ACTIVE
+    await render({ observers: [observer('o2')], observerEvents })
+    expect(callsOf('parcels::parcel::watch-status')).toHaveLength(2)
+    expect(watchRows()).toHaveLength(1)
+    expect(watchRows()[0].textContent).not.toContain('delivered')
+    // The same ones again are no reason.
+    await render({ observers: [observer('o2')], observerEvents })
+    expect(callsOf('parcels::parcel::watch-status')).toHaveLength(2)
+  })
+
   it('is not read again for the event of another observer', async () => {
     await render()
     const tick = delivered('o9')
