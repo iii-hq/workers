@@ -666,8 +666,8 @@ The args choose which calls reach an observer:
   tickets in that release or project and the write that moved one out of it;
   `events` keeps those event names. An unknown reference matches nothing.
 - `ticket.progress`, `plan.updated` and `working.updated` reach only an observer
-  whose `events` names them: the first may come every minute, from the very agent
-  an observer wakes. Without `events`, every other event does.
+  whose `events` names them: the first may come every minute, also from the agent
+  that is observing. Without `events`, every other event does.
 - `config.updated`, `plan.updated` and `working.updated` never reach an observer
   with `ticket_id` or `parent_id`. With `project_id` the last two reach it when
   they are of that project; with `release_id`, only a `plan.updated` of that

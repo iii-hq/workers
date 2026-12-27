@@ -864,7 +864,7 @@ fn progress_carries_the_summary_and_is_selected_as_any_ticket_event() {
             wanted,
             "{asked}, as called"
         );
-        // One that names no events, or others, is not woken by every step.
+        // One that names no events, or others, is not told of every step.
         for events in [Value::Null, json!([]), json!(["ticket.updated"])] {
             asked["events"] = events;
             assert!(!matches_change(&asked, event), "{asked}");

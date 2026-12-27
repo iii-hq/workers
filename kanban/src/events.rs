@@ -489,7 +489,7 @@ impl<'a> Subject<'a> {
 }
 
 /// The events an observer gets only when its `events` names them. A plan is
-/// written as often as once a minute, by the agent an observer may be waking,
+/// written as often as once a minute, maybe by the very agent that is observing,
 /// and whoever observed the board before there were plans asked for none.
 const ASKED_FOR: [&str; 3] = [PROGRESS_EVENT, PLAN_EVENT, WORKING_EVENT];
 
