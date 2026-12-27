@@ -216,6 +216,8 @@ async fn a_run_that_waits_is_over_once_the_wait_is() {
         };
         ends.iter().map(end).collect::<Vec<_>>()
     };
+    // An event gets no answer. This call does, and only after the event before it.
+    assert_eq!(state(&foreign).await, Some(WaitState::Waiting));
     assert_eq!(ends(&foreign), [(json!(turn), json!(false), true)]);
 
     let own = Stack::new().await;
