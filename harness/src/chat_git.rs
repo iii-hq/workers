@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use url::Url;
 
-use crate::clients::session::MetaPatch;
+use crate::clients::session::{MetaPatch, PATCH_META_FN};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::filesystem_scope::{FilesystemBoundary, inject};
@@ -114,6 +114,10 @@ async fn read(deps: &Deps, session_id: &str) {
 /// Read the branch and store it when it changed.
 pub(crate) async fn renew(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
     if !crate::discovery::known_present(&*deps.functions().await, EXEC) {
+        return Ok(());
+    }
+    // An older session worker can't store it: git isn't asked for nothing.
+    if deps.function_known_absent(PATCH_META_FN).await {
         return Ok(());
     }
     let session = deps.session().await;

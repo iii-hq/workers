@@ -180,6 +180,8 @@ pub struct SessionSummary {
 pub const ROOT_PAGE: u64 = 500;
 /// So many pages [`SessionClient::any_open_chat`] reads at most: 20,000 chats.
 pub const OPEN_PAGES: usize = 40;
+/// Merges a patch into a session's metadata (D9).
+pub const PATCH_META_FN: &str = "session::patch-meta";
 /// What [`SessionClient::merge_meta`] says of an older one.
 pub const NEEDS_MERGE: &str =
     "this needs session-manager 1.3.0 or later: an older one has no `session::patch-meta`";
@@ -532,7 +534,7 @@ impl SessionClient {
         patch: &MetaPatch,
     ) -> Result<Option<Value>, HarnessError> {
         let request = CallRequest {
-            function_id: "session::patch-meta".to_string(),
+            function_id: PATCH_META_FN.to_string(),
             payload: patch.payload(session_id),
             action: None,
             timeout_ms: Some(self.timeout_ms),

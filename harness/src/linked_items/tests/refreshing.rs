@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use super::*;
+use crate::clients::session::PATCH_META_FN;
 use crate::linked_items::refresh;
 
 const GITHUB: &str = "github::linked-items::read";
@@ -20,16 +21,20 @@ async fn chat(items: Vec<LinkedItem>, replies: Vec<(&str, Reply)>) -> Fixture {
     fixture
 }
 
-pub(super) async fn register(fixture: &Fixture, replies: Vec<(&str, Reply)>) {
-    let listed = replies
-        .iter()
-        .map(|(id, _)| crate::clients::FunctionDescriptor {
-            function_id: id.split(' ').next().unwrap_or(id).to_string(),
-            namespace: "default".into(),
-            description: None,
-            parameters: None,
-        });
+/// The functions that the engine lists.
+pub(super) async fn list<'a>(fixture: &Fixture, functions: impl Iterator<Item = &'a str>) {
+    let listed = functions.map(|id| crate::clients::FunctionDescriptor {
+        function_id: id.split(' ').next().unwrap_or(id).to_string(),
+        namespace: "default".into(),
+        description: None,
+        parameters: None,
+    });
     crate::discovery::apply(&fixture.deps.functions, listed.collect()).await;
+}
+
+pub(super) async fn register(fixture: &Fixture, replies: Vec<(&str, Reply)>) {
+    let readers = replies.iter().map(|(id, _)| *id);
+    list(fixture, readers.chain([PATCH_META_FN])).await;
     let replies = replies
         .into_iter()
         .map(|(id, reply)| (id.to_string(), reply));

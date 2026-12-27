@@ -440,4 +440,10 @@ async fn an_older_session_worker_gets_no_branch_and_no_link() {
     );
     find(&fixture.deps, "s", Instant::now(), AFTER_TURN).await;
     assert_eq!(fixture.metadata("s"), before);
+    // Once the engine's list says so, git isn't asked either.
+    refreshing::list(&fixture, [HEAD].into_iter()).await;
+    let asked = |fixture: &Fixture| fixture.readers.lock().unwrap().calls.len();
+    let calls = asked(&fixture);
+    renew(&fixture.deps, "s").await.unwrap();
+    assert_eq!(asked(&fixture), calls);
 }
