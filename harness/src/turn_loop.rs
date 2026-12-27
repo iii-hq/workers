@@ -2429,14 +2429,7 @@ async fn finish_step(
                 .await;
             // With no output, the transcript already ends at the input to retry.
             if has_partial {
-                append_resume_nudge(
-                    &session,
-                    &record.session_id,
-                    &record.turn_id,
-                    entry,
-                    &reason,
-                )
-                .await?;
+                append_resume_nudge(&session, &record.session_id, &record.turn_id, entry).await?;
             }
             // An overloaded provider asked again at once fails again: back off.
             let delay = transient_resume_delay(attempt);
@@ -4680,6 +4673,14 @@ fn llm_failure_info<'a>(
     }
 }
 
+/// What the model has to know to go on. Not why it was cut off: that is the
+/// person's (the `recovery` and `error` entries say it), and would stay in
+/// every later request.
+const RESUME_NUDGE: &str = "Your previous response was cut off before it was complete. Resume from \
+     the transcript and return the complete deliverable, incorporating the previous partial even \
+     if it was already nearly complete. Do not repeat function calls that already have successful \
+     results.";
+
 /// The message that resumes a generation cut after streaming part of its
 /// answer: the transient resume's, and `harness::retry`'s when the failed
 /// turn left partial output.
@@ -4688,14 +4689,8 @@ pub(crate) async fn append_resume_nudge(
     session_id: &str,
     turn_id: &str,
     attempt: u32,
-    reason: &str,
 ) -> Result<(), HarnessError> {
-    let nudge = AgentMessage::user_text(format!(
-        "The provider/router ended transiently after streaming the previous partial \
-         response: {reason}. Resume from the transcript and return the complete deliverable, \
-         incorporating the previous partial even if it was already nearly complete. Do not \
-         repeat function calls that already have successful results."
-    ));
+    let nudge = AgentMessage::user_text(RESUME_NUDGE);
     session
         .append(
             session_id,

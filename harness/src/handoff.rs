@@ -11,6 +11,7 @@ use crate::clients::session::LoadedEntry;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::types::content::ContentBlock;
+use crate::types::event::StopReason;
 use crate::types::message::{AgentMessage, FunctionResultMessage};
 
 pub const RENDER_ID: &str = "harness::handoff::render";
@@ -22,7 +23,9 @@ pub const CLOSE_TAG: &str = "</earlier_conversation>";
 /// The custom kind of a switch entry.
 pub const SWITCH_ENTRY: &str = "harness_switch";
 /// The custom kinds the renderer keeps; every other custom entry is dropped.
-pub const KEPT_CUSTOM_TYPES: [&str; 3] = ["notice", "error", SWITCH_ENTRY];
+/// `error` too: why an answer failed (a usage limit, a sign-in, a provider that
+/// was away) is the person's to know, and says nothing about the agent that reads this.
+pub const KEPT_CUSTOM_TYPES: [&str; 2] = ["notice", SWITCH_ENTRY];
 
 const ESCAPED_CLOSE_TAG: &str = "<\\/earlier_conversation>";
 const ASK_FUNCTION: &str = "harness::ask";
@@ -257,7 +260,15 @@ fn items(
                 let body = ContentBlock::join_text(&assistant.content);
                 if !body.trim().is_empty() {
                     let body = cut(&body, limits.text);
-                    push(format!("[assistant {provider}] {id}\n{body}"), false);
+                    // Without why: that is the person's to know.
+                    let cut_off = match assistant.stop_reason {
+                        StopReason::Error => " (cut off before it was complete)",
+                        _ => "",
+                    };
+                    push(
+                        format!("[assistant {provider}] {id}{cut_off}\n{body}"),
+                        false,
+                    );
                 }
                 for block in &assistant.content {
                     let ContentBlock::FunctionCall {
@@ -297,8 +308,7 @@ fn items(
                 } else {
                     let message = field("message").or_else(|| field("reason"));
                     format!(
-                        "[{}] {id}: {}",
-                        custom.custom_type,
+                        "[notice] {id}: {}",
                         cut(&message.unwrap_or_default(), limits.text)
                     )
                 };

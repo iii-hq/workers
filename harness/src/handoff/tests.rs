@@ -162,7 +162,6 @@ fn an_acp_transcript_renders_kept_kinds_and_drops_the_rest() {
 [card acp-codex] e4\nquestion: Patch or rewrite?\nanswer: Fix: Patch\n\n\
 [call acp-codex] e6\nfunction: agent::plan\ntitle: Plan\nresult:\n[x] Read the code\n[ ] Fix the bug\n\n\
 [notice] e10: stopped by user.\n\n\
-[error] e11: agent crashed\n\n\
 [switch] e13: acp-codex -> acp-opencode\n\n\
 [notification] e14\n[notification] timer fired\n\n\
 [teammate message] e15\nCheck the parser too.\n\n\
@@ -175,9 +174,9 @@ fn an_acp_transcript_renders_kept_kinds_and_drops_the_rest() {
 }
 
 // Prevents: the new agent reading, inside the block, that it does not
-// remember the conversation the block gives it.
+// remember the conversation the block gives it, or why another agent failed.
 #[test]
-fn notices_about_the_agent_session_itself_are_left_out() {
+fn notices_about_the_agent_session_itself_and_errors_are_left_out() {
     let entries = [
         person("e1", "go"),
         custom(
@@ -212,10 +211,28 @@ fn notices_about_the_agent_session_itself_are_left_out() {
     assert!(!t.contains("e2") && !t.contains("e3"), "{t}");
     assert!(
         t.contains(
-            "[person] e1\ngo\n\n[notice] e4: stopped by user.\n\n[error] e5: agent crashed\n\n[switch] e6: acp-codex -> acp-opencode\n"
+            "[person] e1\ngo\n\n[notice] e4: stopped by user.\n\n[switch] e6: acp-codex -> acp-opencode\n"
         ),
         "{t}"
     );
+}
+
+// Prevents: half an answer taken for a whole one, now that nothing else says so.
+#[test]
+fn an_answer_that_broke_off_says_so_without_the_error() {
+    let mut half = assistant("e2", "p", json!([{"type": "text", "text": "The first ha"}]));
+    let Some(AgentMessage::Assistant(message)) = &mut half.message else {
+        panic!("an answer");
+    };
+    message.stop_reason = StopReason::Error;
+    message.error_message = Some("529 overloaded".into());
+    let t = text(
+        &[person("e1", "go"), half, person("e3", "next")],
+        "e3",
+        &HashMap::new(),
+    );
+    let said = "[assistant p] e2 (cut off before it was complete)\nThe first ha";
+    assert!(t.contains(said) && !t.contains("529"), "{t}");
 }
 
 #[test]

@@ -1573,6 +1573,9 @@ async fn retry_resumes_from_partial_output_with_the_nudge() {
         .as_str()
         .unwrap();
     assert!(text.contains("Resume from the transcript"), "{text}");
+    // Prevents: the provider's error staying in every later request of the chat.
+    let error = failed_turn(true).result_error.unwrap();
+    assert!(!text.contains(&error), "{text}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

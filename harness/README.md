@@ -2752,9 +2752,9 @@ These internal functions serve the owning worker:
   from_entry_id, to_entry_id } | null }`, or `null` when nothing comes
   before it; `count` is rendered items, the ids are entry ids. It keeps
   messages, notifications, replies and calls with their harness, card
-  answers, notices (not acp-client's `no_resume` and `context_deferred`),
-  errors and harness switches; it drops thinking, images and progress. Long
-  items keep their head and tail; the items up to the person's first
+  answers, notices (not acp-client's `no_resume` and `context_deferred`) and
+  harness switches; it drops thinking, images, progress and why an answer
+  failed. Long items keep their head and tail; the items up to the person's first
   message and the newest that fit `handoff_budget_bytes` (`harness-chat`)
   are kept. It fails only when the transcript cannot be read.
 
