@@ -124,7 +124,7 @@ pub(crate) async fn hold_session(
     asked_at: i64,
 ) -> Result<(), HarnessError> {
     hold_those(deps, session_id, HeldFor::Stop, |row| {
-        (row.hold_on_restart || row.after_turn) && came_before(deps, row, asked_at)
+        row.hold_on_restart && came_before(deps, row, asked_at)
     })
     .await
 }
@@ -565,6 +565,23 @@ pub(crate) async fn drop_delivered(deps: &Deps, session_id: &str) -> Result<(), 
     Ok(())
 }
 
+/// Take out the unconfirmed messages that stand in the transcript: another harness's
+/// worker had taken them, and only the row was left. Not those held for another reason,
+/// which can stand there without the agent having got them.
+async fn drop_taken(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let session = deps.session().await;
+    for row in list_queued(&deps.iii, session_id, timeout).await? {
+        if row.held
+            && row.held_for == Some(HeldFor::Unconfirmed)
+            && session.entry(session_id, &row.entry_id).await?.is_some()
+        {
+            swap_queued(&deps.iii, &row, None, timeout).await?;
+        }
+    }
+    Ok(())
+}
+
 /// The person wrote into an idle session: write its held messages to the
 /// transcript, ahead of the new one, so one turn answers them all and the
 /// newest has the last word.
@@ -771,6 +788,7 @@ pub(crate) async fn resume_at(
         let record = ext_turn::get_record(deps, session_id)
             .await?
             .unwrap_or(record);
+        drop_taken(deps, session_id).await?;
         return resume_foreign(deps, record, by, asked_at).await;
     }
     resume_iii(deps, session_id, by, asked_at).await

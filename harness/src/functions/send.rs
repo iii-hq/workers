@@ -81,7 +81,8 @@ pub struct SendOptions {
     pub hold_on_restart: bool,
     /// While a turn runs, wait for its end instead of joining it: the message gets a turn
     /// of its own, and `harness::send_queued` sends it at once after all. In an idle
-    /// session it changes nothing. Only for a person's own message, not one said aloud.
+    /// session it changes nothing. Implies `hold_on_restart`. Only for a person's own
+    /// message, not one said aloud.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub after_turn: bool,
     /// Explicit continuation of a user entry on this session's active path.
@@ -405,6 +406,10 @@ pub(crate) async fn send_and_settle(
     // long the send takes to start its turn.
     let written_at = person.then(|| deps.cancels.tick(None));
     let answer = person_text(person, &req);
+    let after_turn = req
+        .options
+        .as_ref()
+        .is_some_and(|options| options.after_turn);
     // Boxed: a send's future is deep, and this one wraps it.
     let response = Box::pin(handle_with_delivery_lock(
         deps,
@@ -415,6 +420,8 @@ pub(crate) async fn send_and_settle(
         written_at,
     ))
     .await?;
+    // What waits for the end of the turn is about what comes then, not the open question.
+    let answer = answer.filter(|_| !(after_turn && response.queued == Some(true)));
     let settle = answer.map(|text| {
         let (deps, session_id) = (deps.clone(), response.session_id.clone());
         let known = response.deduplicated.is_some();
@@ -583,6 +590,8 @@ async fn handle_with_delivery_lock(
     if let Some(options) = req.options.as_mut() {
         options.hold_on_restart &= writes;
         options.after_turn &= writes;
+        // It has waited long by the time the harness starts again.
+        options.hold_on_restart |= options.after_turn;
     }
     let (route, stored) =
         super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
@@ -2003,6 +2012,8 @@ pub async fn edit_queued(
     // It becomes the command at its place, or stops being one.
     if clears.is_some() {
         row.alone = Some(crate::stands_alone::Alone::CLEAR);
+        row.after_turn = false;
+        row.picks = None;
     } else if row.alone.is_some_and(|alone| alone.command) {
         row.alone = None;
     }
@@ -2182,7 +2193,7 @@ async fn try_enqueue(
         && !arrives_held
         && !d.is_persons()
         && crate::limit_wait::queue::waits_since(deps, session_id, &existing.turn_id).await?;
-    let person = d.releases_held().is_some();
+    let person = d.releases_held().is_some() && !d.after_turn;
     let place = crate::stands_alone::place_of_answer(deps, session_id, d.entry_id, person).await;
     if existing.status != TurnStatus::Running
         && !existing.queue_next
@@ -2758,7 +2769,7 @@ fn queue_behind_held<'a>(
             written_at: Some(deps.cancels.later_than(at, stopped_at)),
             turn_opts: None,
             voice: None,
-            hold_on_restart: d.hold_on_restart,
+            hold_on_restart: d.hold_on_restart || after_turn,
             held: false,
             held_for: None,
             alone: None,
@@ -3619,6 +3630,13 @@ fn agent_send_id(
 /// delivery guard: an inherited root must never travel into the active-turn
 /// merge path, where `refresh_filesystem_root_from` would let a stale
 /// inherited value overwrite a root the running turn just changed.
+/// The next turn of a session works in the folder of the one before it, unless it names
+/// another, and stays held to it as that was.
+pub(crate) fn keep_place(options: &mut TurnOptions, prior: &TurnOptions) {
+    inherit_prior_filesystem_root(options, prior);
+    options.stay_held_as(prior);
+}
+
 fn inherit_prior_filesystem_root(options: &mut TurnOptions, prev: &TurnOptions) {
     let names_fs_scope = options
         .metadata
@@ -3964,8 +3982,7 @@ pub(crate) async fn seed_new(
     super::delete_session_tree::ensure_live(deps, session_id).await?;
     if let Some(prior) = prior {
         check_hold(prior, &options)?;
-        inherit_prior_filesystem_root(&mut options, &prior.options);
-        options.stay_held_as(&prior.options);
+        keep_place(&mut options, &prior.options);
         // A pinned language outlives every turn of its session, whichever
         // path seeds the next one.
         if options.response_language.is_none() {

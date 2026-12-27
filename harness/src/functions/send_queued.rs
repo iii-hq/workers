@@ -15,7 +15,8 @@ use crate::error::HarnessError;
 use crate::functions::ext_turn::{self, ExtTurnRecord, Offer};
 use crate::functions::send::{MoveQueuedRequest, claim_parked, move_queued};
 use crate::held_queue::{self, HeldFor, Release};
-use crate::state::{QueuedMessage, delete_queued, list_queued, swap_queued};
+use crate::locks::LockGuard;
+use crate::state::{QueuedMessage, delete_queued, enqueue_message, list_queued};
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::turn::TurnStatus;
@@ -55,49 +56,61 @@ pub async fn handle(
 ) -> Result<SendQueuedResponse, HarnessError> {
     // Before anything is awaited, as a send's: a stop that comes later is about it.
     let asked_at = deps.cancels.tick(None);
-    super::delete_session_tree::ensure_live(deps, &req.session_id).await?;
-    let sent = send_now(deps, &req.session_id, &req.entry_id, asked_at).await?;
-    Ok(SendQueuedResponse { sent })
-}
-
-async fn send_now(
-    deps: &Deps,
-    session_id: &str,
-    entry_id: &str,
-    asked_at: i64,
-) -> Result<Sent, HarnessError> {
-    let timeout = deps.cfg().await.session_timeout_ms;
+    let sent_at = AgentMessage::now_ms();
+    let session_id = req.session_id.as_str();
+    super::delete_session_tree::ensure_live(deps, session_id).await?;
     let foreign = ext_turn::get_record(deps, session_id).await?.is_some();
     if foreign {
         let _guard = deps.locks.guard(session_id).await;
         if let Some(record) = ext_turn::get_record(deps, session_id).await?
             && record.status == TurnStatus::Running
         {
-            return into_running(deps, &record, entry_id, asked_at).await;
+            let sent = into_running(deps, &record, &req.entry_id, asked_at).await?;
+            return Ok(SendQueuedResponse { sent });
         }
     }
-    let Some((row, claimed)) = claim_parked(deps, session_id, entry_id, timeout).await? else {
-        return Ok(Sent::Gone);
+    let Some((row, claimed)) = claim(deps, session_id, &req.entry_id).await? else {
+        return Ok(SendQueuedResponse { sent: Sent::Gone });
     };
     drop(claimed);
+    let sent = release_one(deps, &row, foreign, asked_at).await?;
+    if !foreign && matches!(sent, Sent::Joined | Sent::Started) {
+        // As any message the person sends: it answers a question that was open.
+        crate::ask_store::note_message(deps, session_id, sent_at, &text_of(&row)).await;
+    }
+    Ok(SendQueuedResponse { sent })
+}
+
+/// Lets `row` go, alone: a turn of iii's own loop reads it at its next step, an idle
+/// session starts one.
+async fn release_one(
+    deps: &Deps,
+    row: &QueuedMessage,
+    foreign: bool,
+    asked_at: i64,
+) -> Result<Sent, HarnessError> {
+    let (session_id, entry_id) = (row.session_id.as_str(), row.entry_id.as_str());
+    let timeout = deps.cfg().await.session_timeout_ms;
     let running = !foreign && held_queue::runs(deps, session_id).await?;
     put_first(deps, session_id, entry_id).await?;
     let released =
         held_queue::resume_at(deps, session_id, Release::One(entry_id), asked_at).await?;
-    if crate::state::is_queued_held(&deps.iii, session_id, &row.id, timeout).await? {
-        return Ok(Sent::Held);
+    if released == 0 && !running {
+        // It was free to go, and nothing started it.
+        let _guard = deps.locks.guard(session_id).await;
+        match foreign {
+            true => ext_turn::start_idle(deps, session_id).await?,
+            false => crate::turn_loop::alone::start_waiting(deps, session_id).await?,
+        }
     }
-    if !foreign && row.alone.is_none() {
-        // As any message the person sends: it answers a question that is open.
-        let now = AgentMessage::now_ms();
-        crate::ask_store::note_message(deps, session_id, now, &text_of(&row)).await;
-    }
-    Ok(match (running, row.alone.is_some()) {
-        (true, true) => Sent::Next,
-        (true, false) => Sent::Joined,
-        // Nothing to release: it was about to go by itself.
-        (false, _) if foreign && released == 0 => Sent::Next,
-        (false, _) => Sent::Started,
+    let rows = list_queued(&deps.iii, session_id, timeout).await?;
+    let left = rows.iter().find(|left| left.entry_id == entry_id);
+    Ok(match left {
+        Some(left) if left.held => Sent::Held,
+        Some(_) if running && row.alone.is_none() => Sent::Joined,
+        Some(_) => Sent::Next,
+        None if running => Sent::Joined,
+        None => Sent::Started,
     })
 }
 
@@ -111,8 +124,8 @@ async fn into_running(
 ) -> Result<Sent, HarnessError> {
     let session_id = record.session_id.as_str();
     let timeout = deps.cfg().await.session_timeout_ms;
-    // Claimed until the worker has answered: an edit meanwhile would be told that it worked.
-    let Some((row, claimed)) = claim_parked(deps, session_id, entry_id, timeout).await? else {
+    // Claimed until it is settled what became of it: a Stop or an edit waits for that.
+    let Some((row, claimed)) = claim(deps, session_id, entry_id).await? else {
         return Ok(Sent::Gone);
     };
     let command = text_of(&row).starts_with(crate::delegation::COMMAND_PREFIXES);
@@ -122,14 +135,21 @@ async fn into_running(
         && row.alone.is_none()
         && !ext_turn::is_own_workers(&row);
     if takes {
+        // Noted before the worker gets it. Whatever cuts this short, the message is not
+        // sent again by itself.
+        let unconfirmed = QueuedMessage {
+            held: true,
+            held_for: Some(HeldFor::Unconfirmed),
+            ..row.clone()
+        };
+        enqueue_message(&deps.iii, &unconfirmed, timeout).await?;
         let offered =
             ext_turn::offer(deps, record, &row.message, entry_id, row.origin.as_ref()).await;
         match offered {
             Ok(Offer::Taken) => {
-                // Left over, it would go out once more when the turn ends.
+                // Left over it stays held, and Resume finds it in the transcript.
                 if let Err(error) = delete_queued(&deps.iii, session_id, &row.id, timeout).await {
-                    tracing::warn!(session_id, %error, "retrying queued message deletion after a steer");
-                    delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
+                    tracing::warn!(session_id, %error, "a message that was sent is still in the queue");
                 }
                 drop(claimed);
                 held_queue::announce(deps, std::slice::from_ref(&row)).await;
@@ -139,18 +159,11 @@ async fn into_running(
             // Also an append that failed after the worker took it.
             Ok(Offer::Unanswered) | Err(_) => {
                 drop(claimed);
-                let held = held_queue::hold(deps, vec![row], HeldFor::Unconfirmed).await?;
-                held_queue::announce(deps, &held).await;
+                held_queue::announce(deps, &[unconfirmed]).await;
                 return Ok(Sent::Unconfirmed);
             }
         }
     }
-    drop(claimed);
-    put_first(deps, session_id, entry_id).await?;
-    let rows = list_queued(&deps.iii, session_id, timeout).await?;
-    let Some(row) = rows.into_iter().find(|row| row.entry_id == entry_id) else {
-        return Ok(Sent::Gone);
-    };
     // It waits for the end of the turn, and keeps nothing else from joining that.
     let next = QueuedMessage {
         held: false,
@@ -158,15 +171,35 @@ async fn into_running(
         written_at: Some(asked_at),
         ..row.clone()
     };
-    if !swap_queued(&deps.iii, &row, Some(&next), timeout).await? {
-        return Ok(Sent::Gone);
-    }
+    enqueue_message(&deps.iii, &next, timeout).await?;
+    drop(claimed);
+    put_first(deps, session_id, entry_id).await?;
     let released = std::slice::from_ref(&next);
     held_queue::announce(deps, released).await;
     match held_queue::held_by_a_stop(deps, session_id, asked_at, released).await? {
         true => Ok(Sent::Held),
         false => Ok(Sent::Next),
     }
+}
+
+/// The waiting message, locked. `None` once it has left the queue: one that only changed
+/// in between is looked at again.
+async fn claim(
+    deps: &Deps,
+    session_id: &str,
+    entry_id: &str,
+) -> Result<Option<(QueuedMessage, LockGuard)>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    for _ in 0..3 {
+        if let Some(claimed) = claim_parked(deps, session_id, entry_id, timeout).await? {
+            return Ok(Some(claimed));
+        }
+        let rows = list_queued(&deps.iii, session_id, timeout).await?;
+        if !rows.iter().any(|row| row.entry_id == entry_id) {
+            break;
+        }
+    }
+    Ok(None)
 }
 
 /// Moves the message before all others that wait.

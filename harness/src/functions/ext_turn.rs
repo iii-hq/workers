@@ -694,7 +694,7 @@ pub async fn send(
                 deps,
                 &session_id,
                 Some(&entry_id),
-                typed_at.is_some(),
+                typed_at.is_some() && !options.after_turn,
             )
             .await;
             // It waits behind a message that is handed over once more.
@@ -1911,8 +1911,7 @@ fn go_on_behind_report(deps: &Deps, session_id: &str, turn_id: &str) {
             let Some(last) = last.filter(is_over) else {
                 return Ok(());
             };
-            let timeout = deps.cfg().await.session_timeout_ms;
-            let queued = waiting(&deps, &session_id, timeout).await?;
+            let queued = waiting(&deps, &session_id).await?;
             if !start_queued(&deps, &last, queued, false).await? {
                 say_over(&deps, &last).await;
             }

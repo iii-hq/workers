@@ -76,9 +76,10 @@ impl Picks {
         }
     }
 
-    /// The turn that starts with the message takes them. What holds the session is not
-    /// theirs to undo: `seed_new` sees to that, as for any send.
+    /// The turn that starts with the message takes them, `options` being those of the turn
+    /// before it: its folder, and what holds the session, are not theirs to undo.
     pub(crate) fn apply(&self, options: &mut TurnOptions) {
+        let prior = options.clone();
         let picks = self.clone();
         options.model = picks.model;
         options.provider = picks.provider;
@@ -86,6 +87,7 @@ impl Picks {
         options.provider_options = picks.provider_options;
         options.functions = picks.functions;
         options.metadata = picks.metadata;
+        crate::functions::send::keep_place(options, &prior);
     }
 }
 
@@ -217,7 +219,11 @@ pub(crate) fn go_on_later(deps: &Deps, session_id: &str, foreign: bool) {
             false => crate::turn_loop::alone::start_waiting(&deps, &session_id).await,
         };
         if let Err(error) = gone_on {
-            tracing::warn!(%session_id, %error, "could not go on with a queue that has a fresh session in it");
+            tracing::warn!(%session_id, %error, "could not go on with the queue");
+            // Nothing else starts it: the person sees it paused, and has Resume.
+            if let Err(error) = hold_next(&deps, &session_id).await {
+                tracing::warn!(%session_id, %error, "messages wait that nothing starts");
+            }
         }
     });
 }

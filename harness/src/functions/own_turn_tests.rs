@@ -161,3 +161,117 @@ async fn send_now_passes_a_clear() {
     assert_eq!(transcript(&stack), ["old", "b"]);
     assert_eq!(queue(&stack).await, ["a", "clear"]);
 }
+
+/// The turn `turn_id` asks which way the builds should go.
+async fn asks(stack: &Stack, turn_id: &str) {
+    let req = json!({ "questions": [{ "header": "Builds", "question": "How?",
+        "options": [{ "label": "Isolate" }, { "label": "Allow-list" }] }] });
+    let req = serde_json::from_value(req).unwrap();
+    crate::ask_store::accept(&stack.deps, "s", turn_id, "q", &req)
+        .await
+        .unwrap();
+}
+
+async fn open_questions(stack: &Stack) -> usize {
+    crate::ask_store::open_count(&stack.deps, "s")
+        .await
+        .unwrap()
+}
+
+/// What is started in the background, awaited for up to two seconds.
+async fn soon(stack: &Stack, last: &str) {
+    for _ in 0..200 {
+        if transcript(stack).last().is_some_and(|id| id == last) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("{last} was not started: {:?}", transcript(stack));
+}
+
+// Prevents: a waiting message that starts while a question is open, and so answers it, and
+// one that nobody starts once the question is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn it_waits_on_while_a_question_is_open() {
+    let stack = later(&["a"]).await;
+    asks(&stack, after_a_stop::FIRST).await;
+
+    end_turn(&stack.deps, "s").await;
+    assert_eq!(transcript(&stack), ["old"]);
+    assert_eq!(queue(&stack).await, ["a"]);
+    assert_eq!(turn(&stack).await.status, TurnStatus::Completed);
+
+    let dismiss = json!({ "session_id": "s", "question_id": "q", "by": { "channel": "chat" } });
+    let dismiss = serde_json::from_value(dismiss).unwrap();
+    crate::ask_store::dismiss(&stack.deps, dismiss)
+        .await
+        .unwrap();
+    soon(&stack, "a").await;
+    assert!(queue(&stack).await.is_empty());
+}
+
+// Prevents: a question closed as answered by words that are only for later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queueing_one_answers_no_open_question() {
+    let stack = waiting(&[]).await;
+    asks(&stack, "an earlier turn").await;
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let mut req = request("s", "later, do X", Some("a"), None);
+    req.options.as_mut().unwrap().after_turn = true;
+
+    let (response, settle) = Box::pin(send_and_settle(&stack.deps, req)).await.unwrap();
+    assert_eq!(response.queued, Some(true));
+    assert!(settle.is_none());
+    assert_eq!(open_questions(&stack).await, 1);
+
+    // One that joins the turn does answer it.
+    let req = request("s", "Isolate them", Some("b"), None);
+    let (_, settle) = Box::pin(send_and_settle(&stack.deps, req)).await.unwrap();
+    settle.unwrap().await.unwrap();
+    assert_eq!(open_questions(&stack).await, 0);
+}
+
+// Prevents: a waiting message that lets go of what holds the chat: its folder, and the
+// functions it may not call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn its_turn_stays_held_to_the_folder() {
+    let stack = waiting(&[]).await;
+    let policy =
+        |allow: &str| serde_json::from_value(json!({ "allow": [allow], "deny": [] })).map(Some);
+    let mut held = turn(&stack).await;
+    held.options.functions = policy("coder::read-file").unwrap();
+    held.options.metadata =
+        Some(json!({ "fs_scope": { "root": "/repo", "boundary": "workspace" } }));
+    crate::state::put_turn(&stack.deps.iii, &held, 1000)
+        .await
+        .unwrap();
+    let mut req = request("s", "a", Some("a"), None);
+    let options = req.options.as_mut().unwrap();
+    options.after_turn = true;
+    options.functions = policy("*").unwrap();
+    options.metadata = Some(json!({ "message_id": "a" }));
+    Box::pin(handle_call(&stack.deps, req)).await.unwrap();
+
+    end_turn(&stack.deps, "s").await;
+
+    let next = turn(&stack).await;
+    assert_ne!(next.turn_id, held.turn_id);
+    assert!(next.options.keeps_to_folder());
+    assert_eq!(next.options.filesystem_root(), Some("/repo"));
+    assert_eq!(next.options.functions, held.options.functions);
+}
+
+// Prevents: a message that waited over a restart starting by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_holds_it_without_being_asked_to() {
+    let stack = waiting(&[]).await;
+    let mut req = request("s", "a", Some("a"), None);
+    req.options.as_mut().unwrap().after_turn = true;
+    Box::pin(handle_call(&stack.deps, req)).await.unwrap();
+
+    crate::held_queue::hold_at_boot(&stack.deps).await.unwrap();
+    end_turn(&stack.deps, "s").await;
+
+    assert_eq!(queue(&stack).await, ["[a]"]);
+    assert_eq!(transcript(&stack), ["old"]);
+}

@@ -118,3 +118,47 @@ async fn without_an_answer_only_resume_sends_it_again() {
         assert!(queued(&stack).await.iter().all(|row| !row.held));
     }
 }
+
+// Prevents: a Stop while the agent has not answered yet that turns the message into one the
+// next words of the person send again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_meanwhile_leaves_it_unconfirmed() {
+    let stack = running().await;
+    stack.data.lock().unwrap().steer = json!("hang");
+    let stop = async {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let req = json!({ "session_id": "s1" });
+        let req = serde_json::from_value(req).unwrap();
+        crate::functions::stop_and_hold::handle(&stack.deps, req).await
+    };
+
+    let (sent, stopped) = tokio::join!(send_now(&stack, "k1"), stop);
+    assert_eq!(sent, Sent::Unconfirmed);
+    stopped.unwrap();
+
+    let rows = queued(&stack).await;
+    let row = rows.iter().find(|row| row.entry_id == "e_idem_k1").unwrap();
+    assert!(row.held);
+    assert_eq!(row.held_for, Some(HeldFor::Unconfirmed));
+}
+
+// Prevents: a message the agent has, sent again by Resume because only its row was left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_leaves_out_what_the_agent_already_has() {
+    let stack = running().await;
+    let mut left = queued(&stack).await.remove(0);
+    assert_eq!(send_now(&stack, "k1").await, Sent::Joined);
+    // As a crash between the two writes leaves it.
+    left.held = true;
+    left.held_for = Some(HeldFor::Unconfirmed);
+    crate::state::enqueue_message(&stack.deps.iii, &left, 1000)
+        .await
+        .unwrap();
+
+    let session_id = "s1".into();
+    resume(&stack.deps, ResumeQueuedRequest { session_id })
+        .await
+        .unwrap();
+
+    assert_eq!(keys(&stack).await, ["k2"]);
+}

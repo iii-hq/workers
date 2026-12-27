@@ -441,9 +441,10 @@ that send's turn only. The default prompt also treats a person's explicit
 request for sub-agents or parallel work as an instruction.
 
 `options.after_turn: true` lets a person's own message wait for the end of a
-running turn instead of joining it. It gets a turn of its own then, on the model
-and settings it was sent with, one message after the other
-(`queued[].after_turn: true`). What joins the running turn meanwhile passes it.
+running turn instead of joining it. It gets a turn of its own then, one message
+after the other (`queued[].after_turn: true`), with the model, effort and
+functions it was sent with, in the folder of the chat and held to it as before.
+It is held over a restart, as with `hold_on_restart`. What joins the running turn meanwhile passes it.
 While the question its turn ended on is open it waits on, since it would answer
 that. In an idle session the option changes nothing, and it is ignored where
 `hold_on_restart` is. `harness::send_queued { session_id, entry_id }` (internal,
