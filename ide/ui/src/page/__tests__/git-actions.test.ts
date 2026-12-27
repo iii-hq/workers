@@ -181,8 +181,8 @@ describe('commitCommands', () => {
 
   it('adds the ticked paths, then commits exactly those paths', () => {
     expect(commitCommands(base)).toEqual([
-      ['add', '-A', '--', 'a.ts', 'new.md'],
-      ['commit', '-q', '-m', 'fix: a', '--', 'a.ts', 'new.md'],
+      ['add', '-A', '--', ':(literal)a.ts', ':(literal)new.md'],
+      ['commit', '-q', '-m', 'fix: a', '--', ':(literal)a.ts', ':(literal)new.md'],
     ])
   })
 
@@ -198,8 +198,8 @@ describe('commitCommands', () => {
       '-m',
       'fix: a',
       '--',
-      'a.ts',
-      'new.md',
+      ':(literal)a.ts',
+      ':(literal)new.md',
     ])
   })
 
@@ -256,6 +256,16 @@ describe('stashPushArgs', () => {
   })
 })
 
+/** What a commit of `a.ts` reads first: nothing unmerged, no merge,
+    cherry-pick or revert under way, and git knows the file. */
+const noConflict = () => [
+  reply(),
+  reply({ exit_code: 1 }),
+  reply({ exit_code: 1 }),
+  reply({ exit_code: 1 }),
+  reply({ stdout: 'a.ts\0' }),
+]
+
 describe('index lock failures', () => {
   it("names a held index lock instead of git's bare error", async () => {
     expect(isIndexLocked('error: could not write index')).toBe(true)
@@ -273,11 +283,18 @@ describe('retrying a held index lock', () => {
 
   it('waits and runs the command again until the lock is free', async () => {
     vi.useFakeTimers()
-    const { host, calls } = hostWith(locked(), locked(), reply(), reply(), reply({ stdout: 'abc1234\n' }))
+    const { host, calls } = hostWith(
+      ...noConflict(),
+      locked(),
+      locked(),
+      reply(),
+      reply(),
+      reply({ stdout: 'abc1234\n' }),
+    )
     const done = gitCommitChanges(host, '/r', commit)
     await vi.runAllTimersAsync()
     await expect(done).resolves.toBe('abc1234')
-    expect(calls.map((call) => (call as { args: string[] }).args[0])).toEqual([
+    expect(calls.slice(noConflict().length).map((call) => (call as { args: string[] }).args[0])).toEqual([
       'add',
       'add',
       'add',
@@ -288,12 +305,15 @@ describe('retrying a held index lock', () => {
 
   it('gives up after the last wait, saying the repository stayed locked', async () => {
     vi.useFakeTimers()
-    const { host, calls } = hostWith(...Array.from({ length: LOCK_RETRY_DELAYS_MS.length + 1 }, locked))
+    const { host, calls } = hostWith(
+      ...noConflict(),
+      ...Array.from({ length: LOCK_RETRY_DELAYS_MS.length + 1 }, locked),
+    )
     const done = gitCommitChanges(host, '/r', commit)
     const outcome = expect(done).rejects.toThrow('kept this repository locked')
     await vi.runAllTimersAsync()
     await outcome
-    expect(calls).toHaveLength(LOCK_RETRY_DELAYS_MS.length + 1)
+    expect(calls).toHaveLength(noConflict().length + LOCK_RETRY_DELAYS_MS.length + 1)
   })
 
   it('stashes again only while no new stash entry exists', async () => {

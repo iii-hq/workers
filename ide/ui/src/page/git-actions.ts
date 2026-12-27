@@ -6,6 +6,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { coderDelete, coderReadFile, coderWriteFile, joinPath } from './coder'
+import { type CommitPlan, commitPlan } from './commit-conflicts'
 import type { GitChange, GitFileStatus } from './git'
 import { isMissingFileError } from './load-error'
 import { basename } from './paths'
@@ -87,12 +88,16 @@ export async function run(
   }
 }
 
+/** Paths as git's pathspecs that match nothing else: as a plain one,
+    `[id].ts` also names `i.ts`. */
+export const literal = (paths: readonly string[]) => paths.map((path) => `:(literal)${path}`)
+
 /** `git add -A -- <paths>`: stages modifications, additions and
     deletions alike. Paths are root-relative; `--` keeps a name that looks
     like an option honest. */
 export async function gitStage(host: Host, root: string, paths: readonly string[]): Promise<void> {
   if (paths.length === 0) return
-  await run(host, root, ['add', '-A', '--', ...paths], 'git add')
+  await run(host, root, ['add', '-A', '--', ...literal(paths)], 'git add')
 }
 
 export async function gitStageAll(host: Host, root: string): Promise<void> {
@@ -241,8 +246,13 @@ export interface CommitRequest {
     to be added before git will commit them by path; `git commit -- <paths>`
     then records the working copy of just those paths (`--only` is the default
     with paths), so the other staged or unstaged changes stay put. An amend
-    with nothing ticked rewrites only the message (`--only`, no paths). */
-export function commitCommands(request: CommitRequest): string[][] {
+    with nothing ticked rewrites only the message (`--only`, no paths). With
+    a `plan` without paths to commit, the commit names none: git takes a
+    merge or a cherry-pick only that way. */
+export function commitCommands(
+  request: CommitRequest,
+  plan: CommitPlan = { stage: request.paths, only: request.paths },
+): string[][] {
   const message = request.message.trim()
   if (message === '') throw new Error('a commit message is required')
   if (request.paths.length === 0 && !request.amend) throw new Error('select the changes to commit')
@@ -254,14 +264,17 @@ export function commitCommands(request: CommitRequest): string[][] {
   ]
   if (request.paths.length === 0) return [['commit', '-q', ...flags, '--only', '-m', message]]
   return [
-    ['add', '-A', '--', ...request.paths],
-    ['commit', '-q', ...flags, '-m', message, '--', ...request.paths],
+    ...(plan.stage.length > 0 ? [['add', '-A', '--', ...literal(plan.stage)]] : []),
+    ['commit', '-q', ...flags, '-m', message, ...(plan.only ? ['--', ...literal(plan.only)] : [])],
   ]
 }
 
-/** Run a commit request; returns the new short sha. */
+/** Run a commit request; returns the new short sha. Files in conflict are
+    checked first: `git add` would mark them resolved as they are. */
 export async function gitCommitChanges(host: Host, root: string, request: CommitRequest): Promise<string> {
-  for (const args of commitCommands(request)) {
+  commitCommands(request) // an empty message or selection fails before git is asked
+  const plan = await commitPlan(host, root, request.paths, request.amend)
+  for (const args of commitCommands(request, plan)) {
     // Hooks may run a formatter or the test suite: give them the long cap.
     await run(host, root, args, `git ${args[0]}`, 120_000)
   }

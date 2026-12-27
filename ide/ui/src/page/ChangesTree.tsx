@@ -98,6 +98,7 @@ export function ChangesTree<T extends TreeEntry = GitComparisonEntry>({
         if (row.kind === 'file') {
           const { entry } = row
           const name = basename(entry.path)
+          const conflicted = row.group === 'conflicts'
           const rollback = onRollback && entry.status !== 'untracked' ? () => onRollback([entry]) : null
           return (
             <Row
@@ -109,7 +110,7 @@ export function ChangesTree<T extends TreeEntry = GitComparisonEntry>({
               selected={activePath === entry.path}
               status={entry.status}
               tick={ticks ? (isIncluded(entry) ? 'on' : 'off') : null}
-              tickLabel={`Include ${name}`}
+              tickLabel={conflicted ? `Include ${name} as resolved` : `Include ${name}`}
               onTick={(on) => onInclude?.([entry], on)}
               busy={busy}
               caret={<span className="shui-ctree-caret" aria-hidden />}
@@ -145,8 +146,12 @@ export function ChangesTree<T extends TreeEntry = GitComparisonEntry>({
                 ) : null
               }
               letter={
-                <span className="shui-ctree-status" data-status={entry.status} title={statusTitle(entry.status)}>
-                  {statusLetter(entry.status)}
+                <span
+                  className="shui-ctree-status"
+                  data-status={conflicted ? 'conflicted' : entry.status}
+                  title={conflicted ? 'In conflict: tick it once it is resolved' : statusTitle(entry.status)}
+                >
+                  {conflicted ? '!' : statusLetter(entry.status)}
                 </span>
               }
             />
@@ -155,7 +160,8 @@ export function ChangesTree<T extends TreeEntry = GitComparisonEntry>({
         const Chevron = row.open ? ChevronDown : ChevronRight
         const FolderIcon = row.open ? FolderOpen : Folder
         const tracked = row.entries.filter((entry) => entry.status !== 'untracked')
-        const rollback = onRollback && tracked.length > 0 && row.group === 'changes' ? () => onRollback(tracked) : null
+        const rollback =
+          onRollback && tracked.length > 0 && row.group !== 'unversioned' ? () => onRollback(tracked) : null
         const toggle = () => onToggleOpen(row.key)
         return (
           <Row

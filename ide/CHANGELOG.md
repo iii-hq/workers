@@ -272,6 +272,19 @@
 
 ### Fixed
 
+- **Source Control commits no conflict markers and can finish a merge.** A
+  file that a stash, a merge or a rebase left in conflict looked like any
+  other change and was ticked, so Commit staged it with its `<<<<<<<` lines
+  in it and recorded those. Files in conflict now have their own group on top
+  of the list, marked `!`, and start unticked: ticking one says it is
+  resolved, and Commit refuses while its markers are still there, naming the
+  file. During a merge or a cherry-pick, where every commit from the panel
+  failed with git's "cannot do a partial commit", it now commits the merge.
+  When something that belongs to it isn't ticked, or lies outside the opened
+  folder, it names that instead; a revert is no longer committed by halves
+  either. A deletion or a rename made with `git rm` or `git mv` can be
+  committed too,
+  and a ticked `[id].ts` no longer takes `i.ts` along.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine

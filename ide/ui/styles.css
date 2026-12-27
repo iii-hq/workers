@@ -1751,7 +1751,8 @@
   }
   .shui-ctree-status[data-status="added"],
   .shui-ctree-status[data-status="untracked"] { color: var(--shui-status-added); }
-  .shui-ctree-status[data-status="deleted"] { color: var(--shui-status-deleted); }
+  .shui-ctree-status[data-status="deleted"],
+  .shui-ctree-status[data-status="conflicted"] { color: var(--shui-status-deleted); }
   .shui-ctree-status[data-status="modified"] { color: var(--shui-status-modified); }
   .shui-ctree-status[data-status="renamed"] { color: var(--shui-status-renamed); }
 
