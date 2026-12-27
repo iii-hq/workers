@@ -272,6 +272,12 @@
 
 ### Fixed
 
+- **`shell::exec` returns at its time limit even when the process can't be
+  killed.** After the kill it waited for the process to end, without a limit.
+  One that is stuck in the system, for example on a network drive that no
+  longer answers, kept the call open for good. It now returns
+  `timed_out: true` after about 5 s, and says so in `stderr` when the command
+  itself is the process that still runs.
 - **A folder that is slow to open no longer takes the worker down.**
   `shell::workspace::roots`, `shell::workspace::validate` and
   `shell::workspace::list` read the disk on the thread that keeps the engine
