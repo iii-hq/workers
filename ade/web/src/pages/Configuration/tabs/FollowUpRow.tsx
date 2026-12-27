@@ -40,10 +40,7 @@ export function FollowUpRow() {
           onValueChange={(value) => saveFollowUp(value as FollowUp)}
           items={OPTIONS}
         >
-          <SelectTrigger
-            aria-label="Follow-up behavior"
-            className="h-9 min-w-40 border-border bg-card text-sm hover:bg-surface-hover"
-          >
+          <SelectTrigger aria-label="Follow-up behavior" className="min-w-40">
             <SelectValue />
           </SelectTrigger>
           <SelectContent align="end">

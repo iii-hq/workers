@@ -31,13 +31,15 @@ export function editsInPlace(
 
 /**
  * What the composer can take in from the strip, in its order: this tab's
- * drafts, and the held rows it knows only from the harness (after a reload, or
- * from another device) when they are text alone.
+ * drafts, and the rows it knows only from the harness (after a reload, or from
+ * another device) when they are text alone and can be edited in their place:
+ * held ones, and in an `idle` chat those that wait for the end of a turn.
  */
 export function editableRows(
   strip: readonly QueuedStripRow[],
   drafts: readonly UserMessage[],
   server: readonly QueuedMessagePreview[],
+  idle: boolean,
 ): { id: string; text: string; attachments: Attachment[] }[] {
   const own = new Map(drafts.map((d) => [d.id, d]))
   const others = new Map(server.map((r) => [r.id, r]))
@@ -47,7 +49,7 @@ export function editableRows(
       return [{ id, text: draft.content, attachments: draft.attachments ?? [] }]
     }
     const row = others.get(id)
-    if (!row?.held || !row.plain) return []
+    if (!row?.plain || !(row.held || (idle && row.afterTurn))) return []
     const { text } = row
     return editsInPlace({ content: text }, { text, attachments: [] })
       ? [{ id, text, attachments: [] }]

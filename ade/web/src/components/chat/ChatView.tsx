@@ -2031,8 +2031,11 @@ export function ChatView({
         queuedStrip,
         queuedDrafts,
         backend.editQueued ? serverQueued : [],
+        !isStreaming && !serverWorking,
       ).filter((row) => !pendingQueueIds.has(row.id)),
     [
+      isStreaming,
+      serverWorking,
       queuedStrip,
       queuedDrafts,
       serverQueued,
