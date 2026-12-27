@@ -7,12 +7,14 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
+import { useLayerCloseOnBack } from '@/hooks/use-close-on-back'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
 function Dialog({ ...props }: DialogPrimitive.Root.Props) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />
+  const back = useLayerCloseOnBack(props)
+  return <DialogPrimitive.Root data-slot="dialog" {...props} {...back} />
 }
 
 function DialogTrigger({ ...props }: DialogPrimitive.Trigger.Props) {

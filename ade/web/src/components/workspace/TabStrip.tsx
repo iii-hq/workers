@@ -33,6 +33,7 @@ import {
 } from '@/components/ui/DropdownMenu'
 import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
+import { useCloseOnBack } from '@/hooks/use-close-on-back'
 import { shortcutChord } from '@/lib/keybindings/chord'
 import { cn } from '@/lib/utils'
 import {
@@ -912,6 +913,7 @@ function TabContextMenu({
   onDismiss,
 }: TabContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null)
+  useCloseOnBack(true, onDismiss)
   useEffect(() => {
     const onPointerDown = (e: PointerEvent) => {
       if (menuRef.current?.contains(e.target as Node)) return

@@ -6,6 +6,7 @@ import {
   PanelRightOpen,
 } from '@iii-workers/icons'
 import * as React from 'react'
+import { useCloseOnBack } from '@/hooks/use-close-on-back'
 import { cn } from '@/lib/utils'
 import { IconButton } from './IconButton'
 
@@ -571,6 +572,7 @@ export function PageSidebar({
     setDrawerOpen(next)
     if (!next && refocus) toggleRef.current?.focus({ preventScroll: true })
   }, [])
+  useCloseOnBack(hostDrawer && drawerOpen, () => setDrawer(false))
 
   const expandRequestRef = React.useRef(expandRequest)
   React.useEffect(() => {
