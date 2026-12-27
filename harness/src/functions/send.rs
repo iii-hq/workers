@@ -386,6 +386,7 @@ pub(crate) async fn send_and_settle(
     // long the send takes to start its turn.
     let written_at = person.then(|| deps.cancels.tick(None));
     let answer = person_text(person, &req);
+    let key = req.idempotency_key.clone();
     // Boxed: a send's future is deep, and this one wraps it.
     let response = Box::pin(handle_with_delivery_lock(
         deps,
@@ -397,10 +398,15 @@ pub(crate) async fn send_and_settle(
     ))
     .await?;
     // They are there, and the agent reads them: it can say it again.
-    if person && response.deduplicated.is_none() {
+    if person {
         let (deps, session_id) = (deps.clone(), response.session_id.clone());
+        let repeat = key.filter(|_| response.deduplicated.is_some());
         tokio::spawn(async move {
-            if let Err(error) = super::waiting::clear_needs_person(&deps, &session_id, None).await {
+            let cleared = match repeat.map(|key| ids::idem_user_entry_id(&key)) {
+                Some(id) => super::waiting::clear_after_a_repeat(&deps, &session_id, &id).await,
+                None => super::waiting::clear_needs_person(&deps, &session_id, None).await,
+            };
+            if let Err(error) = cleared {
                 tracing::warn!(session_id, %error, "a chat still says that it needs the person");
             }
         });

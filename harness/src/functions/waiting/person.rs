@@ -25,9 +25,10 @@ pub const NEEDS_PERSON_ID: &str = "harness::waiting::needs-person";
 pub const NEEDS_PERSON_DESC: &str = "Say that what this conversation waits for can only go on \
      once the person does something: wake their computer, plug in a phone, approve a sign-in in \
      their browser. Call it before you end your turn. `what` is what they have to do, in a few \
-     words, as they read it in their chat list: \"Wake the Mac\". It needs something you already \
-     wait for (an observer, a timer, a background command), named in `ids` or, without `ids`, all \
-     of it, and goes away with that, and when the person writes. `waiting: false` takes it back. \
+     words, as they read it in their chat list: \"Wake the Mac\". Write it in your message too, in \
+     one sentence: not every screen shows `what`. It needs something you already wait for (an \
+     observer, a timer, a background command), named in `ids` or, without `ids`, all of it, and \
+     goes away with that, and when the person writes. `waiting: false` takes it back. \
      Not for a yes to a call (make the call), a question (harness::ask) or a secret. Outside a \
      turn, pass `session_id`.";
 
@@ -163,7 +164,14 @@ pub async fn needs_person(
     };
     let value = serde_json::to_value(&mark).map_err(|e| HarnessError::State(e.to_string()))?;
     let timeout = deps.cfg().await.session_timeout_ms;
-    crate::state::state_set(&deps.iii, SCOPE, &session_id, value, timeout).await?;
+    let stored = crate::state::state_set(&deps.iii, SCOPE, &session_id, value, timeout).await;
+    if let Err(error) = stored {
+        // It may have landed, and only its answer was lost: nobody would see it, and
+        // nothing take it away, until the next start shows it.
+        if read(deps, &session_id).await.ok().flatten().as_ref() != Some(&mark) {
+            return Err(error);
+        }
+    }
     needs_you::set_person(deps, &session_id, Some(&mark)).await;
     Ok(NeedsPersonResponse {
         waiting: true,
@@ -313,7 +321,7 @@ pub(crate) async fn clear(
     let id = needs_you::person_item_id(session_id);
     let _guard = deps.needs_you.guard(&id).await;
     let shown = deps.needs_you.get(&id).is_some();
-    if !shown && deps.needs_you.are_marks_read() {
+    if !shown && only.is_none() && deps.needs_you.are_marks_read() {
         return Ok(());
     }
     // Before the stored ones are read back, one can be there that nobody sees yet.
@@ -326,6 +334,24 @@ pub(crate) async fn clear(
     let timeout = deps.cfg().await.session_timeout_ms;
     crate::state::state_delete(&deps.iii, SCOPE, session_id, timeout).await?;
     needs_you::set_person(deps, session_id, None).await;
+    Ok(())
+}
+
+/// A person's message was sent again: the harness may have died before the first one took
+/// the mark away. One said since that message is not about it.
+pub(crate) async fn clear_after_a_repeat(
+    deps: &Deps,
+    session_id: &str,
+    entry_id: &str,
+) -> Result<(), HarnessError> {
+    let Some(mark) = read(deps, session_id).await? else {
+        return Ok(());
+    };
+    let first = deps.session().await.entry(session_id, entry_id).await?;
+    let written_at = first.and_then(|entry| entry["message"]["timestamp"].as_i64());
+    if written_at.is_some_and(|at| mark.said_at_ms <= at) {
+        clear(deps, session_id, Some(&mark)).await?;
+    }
     Ok(())
 }
 
