@@ -1,6 +1,9 @@
 export interface FunctionEntry {
   id: string
   description: string
+  /** Its worker says a person must allow each call (`metadata.needs_human`);
+   *  `each_time`: no "always" lifts that. */
+  needsHuman?: true | 'each_time'
 }
 
 /** Mock-only catalog for playground / examples `@` autocomplete. */

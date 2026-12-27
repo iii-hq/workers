@@ -12,6 +12,7 @@ import {
   BUILT_IN_HARNESS,
   setHarnessCatalogForTests,
 } from '@/lib/harnesses'
+import { clearSaveNotices } from '@/lib/save-notices'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { ConsoleSettingsTab } from './ConsoleSettingsTab'
 ;(
@@ -30,10 +31,39 @@ vi.mock('@/lib/iii-client', () => ({
   }),
 }))
 
+const gate = vi.hoisted(() => ({
+  load: vi.fn(),
+  save: vi.fn(),
+  lists: vi.fn(),
+}))
+vi.mock('@/lib/backend/approval-gate-config', async (original) => ({
+  ...(await original<typeof import('@/lib/backend/approval-gate-config')>()),
+  loadStoredDefaults: gate.load,
+  saveApprovalGateDefaults: gate.save,
+}))
+const catalog = vi.hoisted(() => ({
+  functionEntries: [{ id: 'context::compact', description: '' }],
+}))
+vi.mock('@/hooks/use-functions-catalog', () => ({
+  useFunctionsCatalog: () => catalog,
+}))
+vi.mock('@/lib/backend/approval-gate-lists', async (original) => ({
+  ...(await original<typeof import('@/lib/backend/approval-gate-lists')>()),
+  loadGateLists: gate.lists,
+}))
+
 let root: Root | null = null
 let host: HTMLElement | null = null
 
-beforeEach(() => {
+beforeEach(async () => {
+  gate.load
+    .mockReset()
+    .mockResolvedValue({ defaultMode: 'auto', allowlist: ['engine::echo'] })
+  gate.save.mockReset()
+  gate.lists.mockReset().mockResolvedValue({
+    lists: { never: [], always_ask: ['mail::send'], needs_no_human: [] },
+    known: { always_ask: true, needs_no_human: true },
+  })
   setChatCapabilitiesForTests({
     chatSettings: true,
     setDescription: true,
@@ -47,10 +77,14 @@ beforeEach(() => {
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
+  await render()
+})
+
+async function render() {
   const queries = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  act(() => {
+  await act(async () => {
     root?.render(
       <QueryClientProvider client={queries}>
         <TooltipProvider delay={0}>
@@ -59,10 +93,13 @@ beforeEach(() => {
       </QueryClientProvider>,
     )
   })
-})
+}
 
 afterEach(() => {
-  act(() => root?.unmount())
+  act(() => {
+    root?.unmount()
+    clearSaveNotices()
+  })
   host?.remove()
   root = null
   setChatCapabilitiesForTests(null)
@@ -165,5 +202,157 @@ describe('Settings › Chat › Skip permission prompts', () => {
       document.getElementById(GENERAL_ANCHOR.claudeAccounts),
     ).not.toBeNull()
     expect(document.getElementById(GENERAL_ANCHOR.skipPermissions)).toBeNull()
+  })
+})
+
+describe('Settings › Permissions', () => {
+  const modeRow = () => document.getElementById(GENERAL_ANCHOR.defaultMode)
+  const openAgain = async () => {
+    act(() => root?.unmount())
+    root = createRoot(host as HTMLElement)
+    await render()
+  }
+
+  it('shows no mode before it is known, and tries again', async () => {
+    let answer: (error: Error) => void = () => {}
+    gate.load.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        answer = reject
+      }),
+    )
+    await openAgain()
+    const picker = () => modeRow()?.querySelector('[role="combobox"]')
+    expect(modeRow()?.textContent).toContain('Loading')
+    expect(picker()).toBeNull()
+    await act(async () => answer(new Error('the engine is away')))
+    expect(modeRow()?.textContent).toContain('Not loaded: the engine is away')
+    expect(picker()).toBeNull()
+    expect(
+      document.getElementById(GENERAL_ANCHOR.allowlist)?.textContent,
+    ).toContain('Not loaded')
+
+    const again = [...(modeRow()?.querySelectorAll('button') ?? [])].find(
+      (button) => button.textContent === 'Try again',
+    )
+    await act(async () => again?.click())
+    expect(picker()?.textContent).toContain('Auto')
+    expect(modeRow()?.textContent).not.toContain('Not loaded')
+  })
+
+  it('does not say that Manual always asks', () => {
+    expect(modeRow()?.textContent).toContain(
+      'Manual asks unless one of your rules allows the call.',
+    )
+  })
+
+  it('keeps what a save says that ended after the page closed', async () => {
+    let finish: (saved: unknown) => void = () => {}
+    gate.save.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+    )
+    await manage()
+    await click(box('context::compact'))
+    act(() => root?.unmount())
+    await act(async () => finish(savedAs([], { notSaved: 'refused' })))
+    await openAgain()
+    expect(host?.textContent).toContain(
+      'Not saved: the default mode and allowlist. refused',
+    )
+  })
+
+  it('has the rows of the approval gate lists', () => {
+    const section = document.getElementById(GENERAL_ANCHOR.permissions)
+    const ask = document.getElementById(GENERAL_ANCHOR.alwaysAsk)
+    const mark = document.getElementById(GENERAL_ANCHOR.needsNoHuman)
+    expect(section?.contains(ask)).toBe(true)
+    expect(ask?.textContent).toContain('1 entry')
+    expect(section?.contains(mark)).toBe(true)
+    expect(section?.textContent).toContain(
+      'a chat with settings of its own keeps those. The other lists count in every chat.',
+    )
+    expect(section?.textContent).toContain(
+      "Full still asks about what you list under Always ask me, and about a worker's marks.",
+    )
+  })
+
+  const click = (element: Element | null | undefined) =>
+    act(async () => (element as HTMLElement).click())
+  const box = (id: string) =>
+    document.querySelector(`[aria-label="toggle ${id}"]`)
+  const ticked = (id: string) => box(id)?.getAttribute('aria-checked')
+  const manage = () =>
+    click(
+      document
+        .getElementById(GENERAL_ANCHOR.allowlist)
+        ?.querySelector('button'),
+    )
+  const savedAs = (list: string[], said = {}) => ({
+    view: {
+      default_mode: 'auto',
+      rules: list.map((id) => ({
+        function: id,
+        action: 'allow',
+        modes: ['auto'],
+      })),
+    },
+    notSaved: null,
+    known: true,
+    notice: null,
+    ...said,
+  })
+
+  it('shows the last save, and saves clicks made meanwhile together', async () => {
+    const answers: ((list: string[]) => Promise<void>)[] = []
+    gate.save.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answers.push((list) => act(async () => resolve(savedAs(list))))
+        }),
+    )
+    await manage()
+    await click(box('context::compact'))
+    await click(box('context::compact'))
+    expect(gate.save).toHaveBeenCalledTimes(1)
+    await answers[0](['context::compact', 'engine::echo'])
+    expect(ticked('context::compact')).toBe('false')
+    expect(gate.save).toHaveBeenCalledTimes(2)
+    expect(gate.save).toHaveBeenLastCalledWith('auto', ['engine::echo'])
+    await answers[1](['engine::echo'])
+    expect(ticked('context::compact')).toBe('false')
+    expect(gate.save).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows what is stored and why after a save that failed', async () => {
+    gate.save.mockResolvedValue(
+      savedAs(['engine::echo'], { notSaved: 'refused', notice: 'Crossed.' }),
+    )
+    await manage()
+    await click(box('context::compact'))
+    expect(ticked('context::compact')).toBe('false')
+    const alert = document.querySelector('[role="dialog"] [role="alert"]')
+    expect(alert?.textContent).toContain('Not saved')
+    expect(alert?.textContent).toContain('refused')
+    expect(alert?.textContent).toContain('Crossed.')
+  })
+
+  it('offers nothing to change when nobody knows what is stored', async () => {
+    gate.save.mockResolvedValue({
+      ...savedAs([]),
+      view: null,
+      known: false,
+      notSaved: 'away',
+    })
+    await manage()
+    await click(box('context::compact'))
+    expect(box('context::compact')).toBeNull()
+    const row = document.getElementById(GENERAL_ANCHOR.allowlist)
+    expect(row?.querySelector('button')?.disabled).toBe(true)
+    expect(modeRow()?.textContent).toContain('Not loaded: away')
+    expect(modeRow()?.querySelector('[role="combobox"]')).toBeNull()
+    expect(
+      document.getElementById(GENERAL_ANCHOR.permissions)?.textContent,
+    ).toContain('Not known to be saved')
   })
 })

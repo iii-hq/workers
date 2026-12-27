@@ -240,9 +240,10 @@ only: whatever else can change the stored entry (its files under the `fs`
 adapter, through a shell) can drop the floor, so keep those away from agents
 or in `never`, as with `state::*` writes below. A person changes the floor
 with `configuration::set`, whose
-calls do not pass through the gate; the console's form for this entry has
-fields for `default_mode`, `grant_reask_limit` and `rules`, not yet for
-`never`, `always_ask` or `policy`, and saving it keeps them as they are.
+calls do not pass through the gate, or in the console: Settings, General,
+Permissions has `always_ask` and `needs_no_human`, and shows `never`. The
+console's form for this entry has fields for `default_mode`,
+`grant_reask_limit` and `rules`, not for the three lists or `policy`.
 
 With both lists and `needs_no_human` empty, those functions go through the ladder
 as usual, but a write to the gate's own entry that everything else allows waits
@@ -252,7 +253,7 @@ are not guarded then. The pending record of such a write carries
 `each_time: true`, so a surface offers no "always" for it.
 
 `needs_no_human` (below) belongs to the floor: while it lists anything, the same
-guard is on. The console's form has no field for it yet either, and keeps it.
+guard is on.
 
 What lifts `always_ask` is an `approved_always` grant for that exact function
 and namespace in the session, whenever it was made: a grant from before the

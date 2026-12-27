@@ -11,6 +11,15 @@ function getCacheTtlMs(): number {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : 10_000
 }
 
+/** The gate's reading of the mark: a missing, null or false one is none, and
+ *  one it doesn't know counts as `each_time`. */
+function markOf(metadata: unknown): FunctionEntry['needsHuman'] {
+  if (!metadata || typeof metadata !== 'object') return undefined
+  const mark = (metadata as Record<string, unknown>).needs_human
+  if (mark === undefined || mark === null || mark === false) return undefined
+  return mark === true ? true : 'each_time'
+}
+
 function parseFunctionsCatalogResponse(res: unknown): FunctionEntry[] {
   if (!res || typeof res !== 'object') return []
   const rows = (res as Record<string, unknown>).functions
@@ -23,7 +32,8 @@ function parseFunctionsCatalogResponse(res: unknown): FunctionEntry[] {
     const id = typeof o.function_id === 'string' ? o.function_id : ''
     const description = typeof o.description === 'string' ? o.description : ''
     if (!id) continue
-    out.push({ id, description })
+    const needsHuman = markOf(o.metadata)
+    out.push({ id, description, ...(needsHuman ? { needsHuman } : {}) })
   }
   return out
 }

@@ -1,9 +1,10 @@
 import { ArrowUpRight } from '@iii-workers/icons'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AutocompactDialog } from '@/components/chat/AutocompactDialog'
 import { ClaudeAccountsDialog } from '@/components/chat/ClaudeAccountsDialog'
 import { FullModeConfirmDialog } from '@/components/permissions/FullModeConfirmDialog'
 import { FunctionAllowlistTree } from '@/components/permissions/FunctionAllowlistTree'
+import { SaveNotices } from '@/components/permissions/SaveNotices'
 import { ProjectDialog } from '@/components/projects/ProjectDialog'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import { Button } from '@/components/shadcn/button'
@@ -37,7 +38,8 @@ import {
 import { getDefaultBackend } from '@/lib/backend'
 import {
   autoAllowSeedFromRules,
-  loadApprovalGateDefaults,
+  loadStoredDefaults,
+  reasonOf,
   saveApprovalGateDefaults,
 } from '@/lib/backend/approval-gate-config'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
@@ -59,6 +61,7 @@ import {
 } from '@/lib/new-chat-mode'
 import { requestOnboardingWizard } from '@/lib/onboarding/open'
 import { filterAllowlistCandidates } from '@/lib/permissions/allowlist-filter'
+import { noteSave } from '@/lib/save-notices'
 import { type SendKey, saveSendKey, useSendKey } from '@/lib/send-key'
 import {
   loadUiSoundsEnabled,
@@ -74,6 +77,7 @@ import {
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { DateTimeRows } from './DateTimeRows'
+import { GateListRows } from './GateListRows'
 import { HarnessesSection } from './HarnessesSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 
@@ -179,6 +183,7 @@ export function ConsoleSettingsTab({
   // failed load) the mode and allowlist stay read-only: a write made against
   // the placeholders would replace the real allowlist with an empty one.
   const [loaded, setLoaded] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [pendingFull, setPendingFull] = useState(false)
   const [completionBellEnabled, setCompletionBellEnabled] = useState(
     loadCompletionBellEnabled,
@@ -214,40 +219,46 @@ export function ConsoleSettingsTab({
     if (enabled) playUiSound('switch')
   }, [])
 
-  useEffect(() => {
-    if (!approvalGateAvailable) return
-    let cancelled = false
-    void (async () => {
-      try {
-        const cfg = await loadApprovalGateDefaults()
-        if (cancelled) return
-        setDefaultMode(cfg.defaultMode)
-        setAllowlist(cfg.allowlist)
-        setLoaded(true)
-      } catch (err) {
-        console.error(
-          '[console-settings] failed to load approval-gate config',
-          err,
-        )
-      }
-    })()
-    return () => {
-      cancelled = true
+  const loadDefaults = useCallback(async () => {
+    setLoadError(null)
+    try {
+      const stored = await loadStoredDefaults()
+      setDefaultMode(stored.defaultMode)
+      setAllowlist(stored.allowlist)
+      setLoaded(true)
+    } catch (error) {
+      setLoadError(reasonOf(error))
     }
-  }, [approvalGateAvailable])
+  }, [])
 
+  useEffect(() => {
+    if (approvalGateAvailable) void loadDefaults()
+  }, [approvalGateAvailable, loadDefaults])
+
+  // Clicks made while a save runs go together in the next one, and only the
+  // last save's answer sets the page.
+  const unsaved = useRef<{ mode: PermissionMode; list: string[] } | null>(null)
+  const saving = useRef(false)
   const persistDefaults = useCallback(
     async (mode: PermissionMode, list: string[]) => {
-      try {
-        const next = await saveApprovalGateDefaults(mode, list)
-        setDefaultMode(next.default_mode)
-        setAllowlist(autoAllowSeedFromRules(next.rules))
-      } catch (err) {
-        console.error(
-          '[console-settings] failed to save approval-gate config',
-          err,
-        )
+      unsaved.current = { mode, list }
+      if (saving.current) return
+      saving.current = true
+      while (unsaved.current) {
+        const now = unsaved.current
+        unsaved.current = null
+        const result = await saveApprovalGateDefaults(now.mode, now.list)
+        noteSave(result, 'the default mode and allowlist')
+        if (unsaved.current) continue
+        if (result.view) {
+          setDefaultMode(result.view.default_mode)
+          setAllowlist(autoAllowSeedFromRules(result.view.rules))
+        } else {
+          setLoaded(false)
+          setLoadError(result.notSaved)
+        }
       }
+      saving.current = false
     },
     [],
   )
@@ -561,36 +572,54 @@ export function ConsoleSettingsTab({
         <SettingsSection
           id={GENERAL_ANCHOR.permissions}
           title="Permissions"
-          description="Applies to new chats."
+          description="The default mode and the allowlist apply to new chats: a chat with settings of its own keeps those. The other lists count in every chat."
         >
           <SettingsList>
             <SettingsRow
               id={GENERAL_ANCHOR.defaultMode}
               label="Default mode"
-              description="Manual always asks. Auto runs allowlisted functions. Full never asks."
+              description="Manual asks unless one of your rules allows the call. Auto also runs allowlisted functions. Full still asks about what you list under Always ask me, and about a worker's marks."
+              meta={
+                loaded ? null : loadError ? (
+                  <span role="alert" className="text-destructive">
+                    Not loaded: {loadError}
+                  </span>
+                ) : (
+                  'Loading'
+                )
+              }
               control={
-                <Select
-                  value={loaded ? defaultMode : 'manual'}
-                  disabled={!loaded}
-                  onValueChange={(value) =>
-                    handleModeChange(value as PermissionMode)
-                  }
-                  items={PERMISSION_MODE_OPTIONS}
-                >
-                  <SelectTrigger
-                    aria-label="Default permission mode"
-                    className={ROW_SELECT_TRIGGER}
+                loaded ? (
+                  <Select
+                    value={defaultMode}
+                    onValueChange={(value) =>
+                      handleModeChange(value as PermissionMode)
+                    }
+                    items={PERMISSION_MODE_OPTIONS}
                   >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent align="end">
-                    {PERMISSION_MODE_OPTIONS.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                    <SelectTrigger
+                      aria-label="Default permission mode"
+                      className={ROW_SELECT_TRIGGER}
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent align="end">
+                      {PERMISSION_MODE_OPTIONS.map((option) => (
+                        <SelectItem key={option.value} value={option.value}>
+                          {option.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                ) : loadError ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => void loadDefaults()}
+                  >
+                    Try again
+                  </Button>
+                ) : null
               }
             />
             {/* Always on view: a chat switched to Auto from its composer
@@ -600,9 +629,13 @@ export function ConsoleSettingsTab({
               label="Auto-mode allowlist"
               description="Functions Auto mode runs without asking."
               meta={
-                allowlist.length === 0
-                  ? 'No functions selected'
-                  : `${allowlist.length} function${allowlist.length === 1 ? '' : 's'} selected`
+                !loaded
+                  ? loadError
+                    ? 'Not loaded'
+                    : 'Loading'
+                  : allowlist.length === 0
+                    ? 'No functions selected'
+                    : `${allowlist.length} function${allowlist.length === 1 ? '' : 's'} selected`
               }
               action={
                 <Button
@@ -615,6 +648,7 @@ export function ConsoleSettingsTab({
                 </Button>
               }
             />
+            <GateListRows functions={functionEntries} />
           </SettingsList>
         </SettingsSection>
       ) : null}
@@ -626,7 +660,7 @@ export function ConsoleSettingsTab({
         scope="default"
       />
 
-      <Dialog open={allowlistOpen} onOpenChange={setAllowlistOpen}>
+      <Dialog open={allowlistOpen && loaded} onOpenChange={setAllowlistOpen}>
         <DialogContent className="flex max-h-[80dvh] flex-col overflow-hidden [--dialog-max-width:36rem]">
           <DialogHeader>
             <DialogTitle>Auto-mode allowlist</DialogTitle>
@@ -644,6 +678,7 @@ export function ConsoleSettingsTab({
               emptyHint="Functions are still loading."
             />
           </div>
+          <SaveNotices />
           <DialogFooter>
             <Button type="button" onClick={() => setAllowlistOpen(false)}>
               Done
