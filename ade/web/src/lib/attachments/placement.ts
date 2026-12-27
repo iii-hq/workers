@@ -10,13 +10,14 @@
  * The place is an `offset`: a UTF-16 index into the prompt's text, the chip
  * standing just before the character there. The composer records it on
  * send; the send lays each `file` reference between the text blocks at that
- * point (`placeFileBlocks`), so the transcript itself keeps it and a read
+ * point (`placeBlocks`), so the transcript itself keeps it and a read
  * gets it back from block order (`entry-mapper`); the clipboard carries it
  * beside the plain text (`prompt-clipboard`), and a paste cuts the text at
  * it again (`promptPieces`).
  */
 
 import type { Attachment } from '@/types/chat'
+import type { AttachmentImageBlock } from './shared'
 import type { FileBlock } from './store'
 
 /** A usable offset: a whole, non-negative index. */
@@ -72,64 +73,94 @@ export function promptPieces(
   return pieces
 }
 
+/**
+ * `attachments` in the order their chips stand in the draft (`ids`), the ones
+ * it does not hold last. The list itself is in the order they were added, and
+ * the model reads the pictures in the order they are sent.
+ */
+export function chipsInOrder(
+  attachments: readonly Attachment[],
+  ids: readonly string[],
+): Attachment[] {
+  const of = ({ id }: Attachment) => {
+    const at = ids.indexOf(id)
+    return at < 0 ? ids.length : at
+  }
+  return [...attachments].sort((a, b) => of(a) - of(b))
+}
+
 /** A `file` reference and, on this side of the wire only, where it sat. */
 export type PlacedFileBlock = FileBlock & { offset?: number }
 
-type TextBlock = { type: 'text'; text: string }
+/** A picture and, on this side of the wire only, where its chip sat. */
+export type PlacedImageBlock = AttachmentImageBlock & { offset?: number }
 
-function wireBlock({ offset, ...block }: PlacedFileBlock): FileBlock {
-  void offset
-  return block
-}
+type TextBlock = { type: 'text'; text: string }
+type PlacedBlock = PlacedFileBlock | PlacedImageBlock
+export type WireBlock = TextBlock | FileBlock | AttachmentImageBlock
 
 /**
- * The prompt's text blocks with the `file` references that sat inside it
- * laid between them (`lead`), and the references that go after everything
- * as before (`rest`): those at the end of the text or with no known place.
+ * The prompt's text blocks with the attachments that have a place laid between
+ * them (`lead`), and the ones without a place, which go after everything
+ * (`rest`).
+ *
+ * A picture stands right behind the reference to its stored original, so the
+ * model sees it where it is spoken of. One that could not be stored has no
+ * reference and takes the place itself.
  *
  * No text block is blank (a provider refuses one): words between two chips
  * that are only spaces stay with the words after them, so the second chip
- * moves up to the first. A prompt that cannot be cut that way goes whole,
- * every reference in `rest`, exactly as a send without offsets. A prompt
- * with no words (a picture sent alone) has no text block at all.
+ * moves up to the first. A prompt with no words (a picture sent alone) has no
+ * text block at all.
  */
-export function placeFileBlocks(
+export function placeBlocks(
   prompt: string,
   files: readonly PlacedFileBlock[],
-): { lead: Array<TextBlock | FileBlock>; rest: FileBlock[] } {
-  const blank = prompt.trim() === ''
-  const whole = {
-    lead: blank ? [] : [{ type: 'text' as const, text: prompt }],
-    rest: files.map(wireBlock),
-  }
-  const inside = files
-    .map((block, index) => ({ block, index }))
-    .filter(
-      ({ block }) => isOffset(block.offset) && block.offset < prompt.length,
-    )
-    .sort(
-      (a, b) =>
-        (a.block.offset as number) - (b.block.offset as number) ||
-        a.index - b.index,
-    )
-  if (inside.length === 0 || blank) return whole
-  const lead: Array<TextBlock | FileBlock> = []
-  let cursor = 0
-  for (const { block } of inside) {
-    const at = block.offset as number
-    const run = prompt.slice(cursor, at)
-    if (run.trim() !== '') {
-      lead.push({ type: 'text', text: run })
-      cursor = at
+  images: readonly PlacedImageBlock[] = [],
+): { lead: WireBlock[]; rest: WireBlock[] } {
+  const stored = new Set(files.map((file) => file.attachment_id))
+  const pictures = new Map<string, PlacedImageBlock>()
+  // Both lists are in the order of the draft: a picture without a reference
+  // stands in front of the next one that has one.
+  const blocks: PlacedBlock[] = [...files]
+  let next = blocks.length
+  for (const image of [...images].reverse()) {
+    const id = image.attachment_id
+    if (id && stored.has(id)) {
+      pictures.set(id, image)
+      next = blocks.findIndex(
+        (block) => block.type === 'file' && block.attachment_id === id,
+      )
+    } else {
+      blocks.splice(next, 0, image)
     }
-    lead.push(wireBlock(block))
   }
-  const tail = prompt.slice(cursor)
-  if (tail.trim() === '') return whole
-  lead.push({ type: 'text', text: tail })
-  const placed = new Set(inside.map(({ block }) => block))
+  const wire = ({ offset, ...block }: PlacedBlock): WireBlock[] => {
+    void offset
+    if (block.type !== 'file') return [block]
+    // Once, behind its first reference.
+    const picture = pictures.get(block.attachment_id)
+    pictures.delete(block.attachment_id)
+    return picture ? [block, ...wire(picture)] : [block]
+  }
+  const lead: WireBlock[] = []
+  let cursor = 0
+  const words = (to: number) => {
+    const run = prompt.slice(cursor, to)
+    if (run.trim() === '') return
+    lead.push({ type: 'text', text: run })
+    cursor = to
+  }
+  const place = ({ offset }: PlacedBlock) => (isOffset(offset) ? offset : null)
+  for (const block of blocks
+    .filter((block) => place(block) !== null)
+    .sort((a, b) => (place(a) ?? 0) - (place(b) ?? 0))) {
+    words(place(block) ?? 0)
+    lead.push(...wire(block))
+  }
+  words(prompt.length)
   return {
     lead,
-    rest: files.filter((block) => !placed.has(block)).map(wireBlock),
+    rest: blocks.filter((block) => place(block) === null).flatMap(wire),
   }
 }

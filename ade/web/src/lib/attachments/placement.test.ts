@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { Attachment } from '@/types/chat'
 import {
+  chipsInOrder,
   type PlacedFileBlock,
-  placeFileBlocks,
+  type PlacedImageBlock,
+  placeBlocks,
   promptPieces,
   shiftOffsets,
 } from './placement'
@@ -43,10 +45,10 @@ describe('promptPieces', () => {
   })
 })
 
-describe('placeFileBlocks', () => {
+describe('placeBlocks', () => {
   it('lays each reference between the words where its chip sat', () => {
     expect(
-      placeFileBlocks('compare  with !', [file('a', 8), file('b', 14)]),
+      placeBlocks('compare  with !', [file('a', 8), file('b', 14)]),
     ).toEqual({
       lead: [
         { type: 'text', text: 'compare ' },
@@ -59,15 +61,15 @@ describe('placeFileBlocks', () => {
     })
   })
 
-  it('leaves references at the end or without a place after everything', () => {
-    expect(placeFileBlocks('hi', [file('a', 2), file('b')])).toEqual({
-      lead: [{ type: 'text', text: 'hi' }],
-      rest: [wire('a'), wire('b')],
+  it('leaves only a reference without a place after everything', () => {
+    expect(placeBlocks('hi', [file('a', 2), file('b')])).toEqual({
+      lead: [{ type: 'text', text: 'hi' }, wire('a')],
+      rest: [wire('b')],
     })
   })
 
   it('puts a chip at the start ahead of the words', () => {
-    expect(placeFileBlocks(' hi', [file('a', 0)]).lead).toEqual([
+    expect(placeBlocks(' hi', [file('a', 0)]).lead).toEqual([
       wire('a'),
       { type: 'text', text: ' hi' },
     ])
@@ -75,16 +77,93 @@ describe('placeFileBlocks', () => {
 
   it('never sends a blank text block', () => {
     // "[a] [b] go": the space between the chips stays with the words after.
-    expect(placeFileBlocks('  go', [file('a', 0), file('b', 1)]).lead).toEqual([
+    expect(placeBlocks('  go', [file('a', 0), file('b', 1)]).lead).toEqual([
       wire('a'),
       wire('b'),
       { type: 'text', text: '  go' },
     ])
-    expect(placeFileBlocks('', [file('a')])).toEqual({
+    expect(placeBlocks('', [file('a')])).toEqual({
       lead: [],
       rest: [wire('a')],
     })
-    expect(placeFileBlocks(' ', [])).toEqual({ lead: [], rest: [] })
+    expect(placeBlocks(' ', [])).toEqual({ lead: [], rest: [] })
+  })
+})
+
+describe('placeBlocks with pictures', () => {
+  const image = (id?: string, offset?: number): PlacedImageBlock => ({
+    type: 'image',
+    mime: 'image/png',
+    data: id ?? 'lost',
+    ...(id ? { attachment_id: id } : {}),
+    ...(offset === undefined ? {} : { offset }),
+  })
+  const sent = (id?: string) => image(id)
+  const text = (value: string) => ({ type: 'text', text: value })
+
+  it('puts each picture right behind its reference', () => {
+    expect(
+      placeBlocks(
+        'make  look like',
+        [file('a', 5), file('b', 15), file('c')],
+        [image('a', 5), image('b', 15), image('c')],
+      ),
+    ).toEqual({
+      lead: [
+        text('make '),
+        wire('a'),
+        sent('a'),
+        text(' look like'),
+        wire('b'),
+        sent('b'),
+      ],
+      rest: [wire('c'), sent('c')],
+    })
+  })
+
+  it('keeps the place of a picture that could not be stored', () => {
+    // "compare [lost][a] with [lost too]"
+    expect(
+      placeBlocks(
+        'compare  with ',
+        [file('a', 8)],
+        [image(undefined, 8), image('a', 8), image(undefined, 14)],
+      ).lead,
+    ).toEqual([
+      text('compare '),
+      sent(),
+      wire('a'),
+      sent('a'),
+      text(' with '),
+      sent(),
+    ])
+  })
+
+  it('sends a picture once when it stands in two places', () => {
+    const { lead } = placeBlocks(
+      'as in , so  too',
+      [file('a', 6), file('a', 11)],
+      [image('a', 6)],
+    )
+    expect(lead.filter((block) => block.type === 'image')).toHaveLength(1)
+    expect(lead.filter((block) => block.type === 'file')).toHaveLength(2)
+  })
+})
+
+describe('chipsInOrder', () => {
+  it('follows the draft, not the order the files were added', () => {
+    const chip = (id: string): Attachment => ({
+      id,
+      name: id,
+      size: 1,
+      type: 'x',
+    })
+    expect(
+      chipsInOrder(
+        [chip('b'), chip('in code'), chip('a')],
+        ['a', 'b', 'a'],
+      ).map(({ id }) => id),
+    ).toEqual(['a', 'b', 'in code'])
   })
 })
 

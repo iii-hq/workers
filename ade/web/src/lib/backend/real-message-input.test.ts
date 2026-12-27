@@ -65,6 +65,39 @@ describe('buildMessageInput', () => {
     expect(sent.content[1]).not.toHaveProperty('offset')
   })
 
+  it('sends each picture where the sentence names it, then the file texts', () => {
+    const at = (id: string, offset: number) => ({ attachment_id: id, offset })
+    const reference = { ...file, name: 'image.png', mime: 'image/png' }
+    const message = buildMessageInput(
+      'make  look like',
+      ['<attached-file />'],
+      [
+        { ...image, ...at('a', 5) },
+        { ...image, ...at('b', 15) },
+      ],
+      [
+        { ...reference, ...at('a', 5) },
+        { ...reference, ...at('b', 15) },
+      ],
+    ) as { content: Array<Record<string, unknown>> }
+    expect(
+      message.content.map(
+        (block) => block.text ?? [block.type, block.attachment_id],
+      ),
+    ).toEqual([
+      'make ',
+      ['file', 'a'],
+      ['image', 'a'],
+      ' look like',
+      ['file', 'b'],
+      ['image', 'b'],
+      '<attached-file />',
+    ])
+    for (const block of message.content) {
+      expect(block).not.toHaveProperty('offset')
+    }
+  })
+
   it('carries a file reference alone, without an expansion', () => {
     const message = buildMessageInput('hi', [], [], [file])
     expect(message).toMatchObject({

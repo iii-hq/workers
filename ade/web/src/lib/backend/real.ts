@@ -18,10 +18,7 @@ import type {
   ChecklistState,
   FinishedChecklist,
 } from '@/components/chat/checklist/checklist'
-import {
-  type PlacedFileBlock,
-  placeFileBlocks,
-} from '@/lib/attachments/placement'
+import { type PlacedFileBlock, placeBlocks } from '@/lib/attachments/placement'
 import { parseSnapshotAutocompact } from '@/lib/autocompact'
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
 import { errText } from '@/lib/errors'
@@ -218,22 +215,19 @@ export function buildMessageInput(
   ) {
     return prompt
   }
-  // A reference whose chip sat inside the words goes between the text blocks
-  // at that point, so the transcript keeps where it was (placement.ts); the
-  // harness turns each into its `<attachment>` note in place.
-  const { lead, rest } = placeFileBlocks(prompt, attachedFiles)
+  // An attachment whose chip sat inside the words goes between the text blocks
+  // at that point, a picture right behind its reference: the transcript keeps
+  // where it was (placement.ts), and the model sees each picture where it is
+  // spoken of.
+  const { lead, rest } = placeBlocks(prompt, attachedFiles, attachedImages)
   return {
     role: 'user' as const,
     content: [
-      // Images last: the text says what was asked, and a provider that trims
-      // content to fit its own window should drop pixels before the question.
-      // The other file references sit between: they cost the model nothing
-      // (the harness strips them) and belong with the text that describes
-      // the same files.
+      // The sentence stays together, then what was read from its files. What
+      // has no place goes last.
       ...lead,
       ...attachedBlocks.map((text) => ({ type: 'text' as const, text })),
       ...rest,
-      ...attachedImages,
     ],
     timestamp: Date.now(),
   }

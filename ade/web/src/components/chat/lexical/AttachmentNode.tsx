@@ -35,7 +35,16 @@ import {
   type SerializedLexicalNode,
   type Spread,
 } from 'lexical'
-import { type JSX, type ReactNode, useContext, useEffect, useRef } from 'react'
+import {
+  type JSX,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useSyncExternalStore,
+} from 'react'
+import { isPicture } from '@/lib/attachments/names'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { cn } from '@/lib/utils'
 import type { Attachment } from '@/types/chat'
@@ -325,6 +334,26 @@ function AttachmentPreview({
 }
 
 /**
+ * Which picture of the draft `id` is, counted from its start; a second chip of
+ * the same one doesn't count. 0 for a file that is not a picture.
+ */
+export function $pictureNumber(
+  id: string,
+  byId: ReadonlyMap<string, Attachment>,
+): number {
+  const seen = new Set<string>()
+  const open: LexicalNode[] = [$getRoot()]
+  for (let node = open.pop(); node; node = open.pop()) {
+    if ($isElementNode(node)) open.push(...node.getChildren().reverse())
+    if (!$isAttachmentNode(node)) continue
+    const attachment = byId.get(node.getId())
+    if (attachment && isPicture(attachment)) seen.add(attachment.id)
+    if (node.getId() === id) return seen.has(id) ? seen.size : 0
+  }
+  return 0
+}
+
+/**
  * The chip in the editor: selectable like the mention pills (click, then
  * Backspace or Delete removes it; the arrows step off it), with the
  * attachment's own remove button. Clicks on the chip's buttons are theirs —
@@ -343,6 +372,12 @@ function EditableAttachmentChip({
   const ref = useRef<HTMLSpanElement | null>(null)
   const { byId } = useContext(ComposerAttachmentsContext)
   const attachment = byId.get(id)
+  // A picture reads `Image #n`: the n-th picture in the draft, which is what
+  // the agent calls it. It moves when a picture is put in front of another.
+  const number = useSyncExternalStore(
+    useCallback((changed) => editor.registerUpdateListener(changed), [editor]),
+    () => editor.getEditorState().read(() => $pictureNumber(id, byId)),
+  )
 
   useEffect(() => {
     const removeIfSelected = (event: KeyboardEvent): boolean => {
@@ -387,17 +422,7 @@ function EditableAttachmentChip({
 
   if (!attachment) return null
 
-  // A picture reads `Image #n`, numbered by its place among the draft's
-  // pictures (the composer's list order), not by its file name.
-  let label: string | undefined
-  if (attachment.type.startsWith('image/')) {
-    let n = 0
-    for (const entry of byId.values()) {
-      if (entry.type.startsWith('image/')) n += 1
-      if (entry.id === id) break
-    }
-    label = `Image #${n}`
-  }
+  const label = number > 0 ? `Image #${number}` : undefined
 
   const remove = () => {
     editor.update(() => {

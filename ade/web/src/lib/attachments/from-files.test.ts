@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  attachmentsFromFiles,
   formatMegabytes,
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENT_IMAGE_BYTES,
@@ -12,6 +13,18 @@ const file = (name: string, size: number, type = 'application/pdf') => ({
   name,
   size,
   type,
+})
+
+describe('attachmentsFromFiles', () => {
+  it('knows a picture without a type by its name', async () => {
+    const files = ['a.PNG', 'b.jpg', 'c.bin'].map((name) => new File([], name))
+    const attachments = await attachmentsFromFiles(files)
+    expect(attachments.map(({ type }) => type)).toEqual([
+      'image/png',
+      'image/jpeg',
+      'application/octet-stream',
+    ])
+  })
 })
 
 describe('splitOversized', () => {
