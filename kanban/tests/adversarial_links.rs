@@ -602,6 +602,8 @@ fn rows_serialize_exactly_like_the_ui_ticket_summary() {
         "milestone_ids",
         "due_at",
         "done_at",
+        "criteria",
+        "plan",
     ]
     .into_iter()
     .collect();
@@ -611,8 +613,14 @@ fn rows_serialize_exactly_like_the_ui_ticket_summary() {
     let board = board_of(vec![mk("KAN", 1, "One", "KAN-2", &[]), cited]);
     let (mentions, mentioned_by) = ticket_links(&board, "KAN-1", "KAN").unwrap();
     let payload = serde_json::to_value(TicketLinks {
-        mentions: mentions.into_iter().map(|t| row(t, false)).collect(),
-        mentioned_by: mentioned_by.into_iter().map(|t| row(t, false)).collect(),
+        mentions: mentions
+            .into_iter()
+            .map(|t| row(&board, t, false))
+            .collect(),
+        mentioned_by: mentioned_by
+            .into_iter()
+            .map(|t| row(&board, t, false))
+            .collect(),
     })
     .unwrap();
     assert_eq!(payload["mentioned_by"], json!([]));
@@ -626,7 +634,7 @@ fn rows_serialize_exactly_like_the_ui_ticket_summary() {
     assert_eq!(item["deleted_at"], Value::Null);
     assert!(item["order"].is_u64() && item["labels"].is_array());
     assert!(matches!(
-        row(find_ticket(&board, "KAN-2").unwrap(), false),
+        row(&board, find_ticket(&board, "KAN-2").unwrap(), false),
         TicketRow::Summary(_)
     ));
     let schema = serde_json::to_value(schemars::schema_for!(TicketLinks)).unwrap();

@@ -23,8 +23,8 @@ use crate::board::{
 use crate::config::{Column, KanbanConfig};
 use crate::criteria::CriterionInput;
 use crate::events::{
-    ChangeEvent, CommentEvent, ON_CHANGE_FN, ON_COMMENT_FN, ObserverCounts, emit_change,
-    emit_comment, observer_counts,
+    ChangeEvent, CommentEvent, ON_CHANGE_FN, ON_COMMENT_FN, ObserverCounts, PROGRESS_EVENT,
+    TicketPayload, emit_change, emit_comment, emit_plan, observer_counts, plan_events,
 };
 use crate::mentions;
 use crate::milestones::{self, MilestoneRef};
@@ -32,12 +32,13 @@ use crate::plan::{
     self, Buckets, ConvertInput, ConvertInto, EntityView, ProjectFields, ProjectView,
     ReleaseFields, ReleaseView,
 };
+use crate::progress;
 use crate::stages::Stage;
 use crate::store::{
     Activity, Board, BoardStore, Comment, ConfigCell, Pill, Ticket, config_snapshot,
 };
 
-pub const FUNCTION_IDS: [&str; 40] = [
+pub const FUNCTION_IDS: [&str; 42] = [
     "kanban::config::info",
     "kanban::board::get",
     "kanban::ticket::create",
@@ -49,6 +50,8 @@ pub const FUNCTION_IDS: [&str; 40] = [
     "kanban::ticket::move",
     "kanban::ticket::delete",
     "kanban::ticket::restore",
+    "kanban::ticket::criterion",
+    "kanban::ticket::plan",
     "kanban::comment::create",
     "kanban::comment::list",
     "kanban::activity::list",
@@ -718,18 +721,20 @@ pub struct LookupTicket {
 
 /* ── plumbing ─────────────────────────────────────────────────────────── */
 
-/// The `updated_at` of the newest ticket write on `board` (compared as instants, like `next_at`; a value that
+/// The stamp of the newest write to a ticket or a plan of `board` (compared as instants, like `next_at`; a value that
 /// does not parse counts as the oldest), or the Unix epoch on an empty board.
 pub fn newest_write(board: &Board) -> String {
     board
         .tickets
         .values()
-        .max_by_key(|ticket| {
-            chrono::DateTime::parse_from_rfc3339(&ticket.updated_at)
+        .map(|ticket| &ticket.updated_at)
+        .chain(board.plans.values().map(|plan| &plan.at))
+        .max_by_key(|at| {
+            chrono::DateTime::parse_from_rfc3339(at)
                 .map(|at| at.timestamp_millis())
                 .unwrap_or(i64::MIN)
         })
-        .map(|ticket| ticket.updated_at.clone())
+        .cloned()
         .unwrap_or_else(|| "1970-01-01T00:00:00.000Z".to_string())
 }
 
@@ -767,7 +772,8 @@ impl<T> Outcome<T> {
 /// The `kanban::on-change` events of one write, one per announced ticket: the
 /// first under the call's own `event` name (carrying the comment, if any), any
 /// further one (a parent written by an attach, a ticket moved by a ship) as
-/// `ticket.updated`. `at` is the write's timestamp.
+/// `ticket.updated`. `ticket.progress` carries the ticket's summary only.
+/// `at` is the write's timestamp.
 pub fn change_events(
     board: &Board,
     event: &str,
@@ -782,11 +788,16 @@ pub fn change_events(
             event: if index == 0 { event } else { "ticket.updated" }.to_string(),
             ticket_id: view.ticket.id.clone(),
             ticket_key: view.ticket.key.clone(),
-            ticket: view.clone().into(),
+            ticket: match TicketPayload::from(view.clone()) {
+                whole if event == PROGRESS_EVENT => whole.summarized(),
+                whole => whole,
+            },
             comment: comment.filter(|_| index == 0).cloned(),
             activity: view.ticket.activity.last().cloned(),
             at: at.to_string(),
             releases: board::event_releases(board, &view.ticket, at),
+            projects: board::event_projects(board, &view.ticket, at),
+            parent_key: view.parent.as_ref().map(|parent| parent.key.clone()),
         })
         .collect()
 }
@@ -813,35 +824,38 @@ pub(crate) fn refused(message: String) -> Error {
 /// Run one mutation under the store lock, then call `kanban::on-change` (and,
 /// for a comment, `kanban::on-comment`) with the result when they are observed.
 /// The events are built only for a function that is observed: the change
-/// events (and the releases they select observers by) under the lock, after
-/// one `is_observed` load; the comment event after the write.
+/// events (and what they select observers by) and a `plan.updated` for each
+/// project, release or milestone written, under the lock, after one
+/// `is_observed` load; the comment event after the write.
 pub(crate) async fn apply<T>(
     ctx: &Ctx,
     event: &str,
     run: impl FnOnce(&mut Board, &BoardContext, &str) -> Result<Outcome<T>, String>,
 ) -> Result<Outcome<T>, Error> {
-    let (outcome, at, events) = ctx
+    let (outcome, at, events, plans) = ctx
         .store
         .update(|board, config| {
             let at = board::next_at(board, chrono::Utc::now().timestamp_millis());
+            let before = board.clone();
             let outcome = run(board, &BoardContext::from(config), &at)?;
-            let events = if ctx.iii.is_observed(ON_CHANGE_FN) {
-                change_events(
-                    board,
-                    event,
-                    &outcome.tickets,
-                    outcome.comment.as_ref(),
-                    &at,
+            let (events, plans) = if ctx.iii.is_observed(ON_CHANGE_FN) {
+                let comment = outcome.comment.as_ref();
+                (
+                    change_events(board, event, &outcome.tickets, comment, &at),
+                    plan_events(&before, board, &at),
                 )
             } else {
-                Vec::new()
+                (Vec::new(), Vec::new())
             };
-            Ok((outcome, at, events))
+            Ok((outcome, at, events, plans))
         })
         .await
         .map_err(refused)?;
     for event in &events {
         emit_change(&ctx.iii, event).await;
+    }
+    for event in &plans {
+        emit_plan(&ctx.iii, event).await;
     }
     if let Some(event) = comment_event(&ctx.iii, &outcome, at) {
         emit_comment(&ctx.iii, &event).await;
@@ -990,7 +1004,7 @@ pub fn board_view(board: &Board, config: &KanbanConfig, input: &BoardGetInput) -
                     stage: stages.of(&column.id),
                     tickets: board::page(matching, limit(input.offset), limit(input.limit))
                         .into_iter()
-                        .map(|ticket| row(ticket, input.compact))
+                        .map(|ticket| row(board, ticket, input.compact))
                         .collect(),
                     total,
                 }
@@ -1240,7 +1254,7 @@ pub fn ticket_list_view(board: &Board, input: &TicketListInput) -> TicketList {
     let total = matching.len() as u64;
     let tickets: Vec<TicketRow> = board::page(matching, limit(input.offset), limit(input.limit))
         .into_iter()
-        .map(|ticket| row(ticket, input.compact))
+        .map(|ticket| row(board, ticket, input.compact))
         .collect();
     TicketList {
         count: tickets.len() as u64,
@@ -1262,7 +1276,7 @@ async fn ticket_links(ctx: Arc<Ctx>, input: TicketLinksInput) -> Result<TicketLi
     let rows = |tickets: Vec<&Ticket>| -> Vec<TicketRow> {
         tickets
             .into_iter()
-            .map(|ticket| row(ticket, false))
+            .map(|ticket| row(&board, ticket, false))
             .collect()
     };
     Ok(TicketLinks {
@@ -1624,7 +1638,7 @@ async fn release_ship(ctx: Arc<Ctx>, input: ReleaseShipInput) -> Result<ShipResu
                 release,
                 moved: moved
                     .iter()
-                    .map(|id| row(&board.tickets[id], false))
+                    .map(|id| row(board, &board.tickets[id], false))
                     .collect(),
             },
             tickets: views(board, context, &moved),
@@ -1693,7 +1707,7 @@ async fn label_convert(ctx: Arc<Ctx>, input: LabelConvertInput) -> Result<Conver
                 tickets: converted
                     .changed
                     .iter()
-                    .map(|id| row(&board.tickets[id], false))
+                    .map(|id| row(board, &board.tickets[id], false))
                     .collect(),
             },
             comment: None,
@@ -1846,6 +1860,20 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         "kanban::ticket::restore",
         "Put a soft-deleted ticket back on the board. A subtask whose parent is deleted, gone or a subtask itself comes back detached (activity on both tickets, an event for each). Restoring a ticket that is not deleted changes nothing.",
         ticket_restore,
+    );
+    register_titled(
+        ctx,
+        "kanban::ticket::criterion",
+        "Mark what is done on a ticket",
+        "Say that one of a ticket's criteria (its id, or its words) is met, with the proof: a few words about how you know (\"12 tests pass\") and a link when there is something to open. Mark each one as soon as it is met; when all are, move the ticket to review. met: false takes it back. Returns how the ticket stands, not the whole ticket. The list itself is set with criteria on kanban::ticket::update.",
+        progress::ticket_criterion,
+    );
+    register_titled(
+        ctx,
+        "kanban::ticket::plan",
+        "Write the plan of a ticket",
+        "Write the plan of the ticket you work on: steps is the whole list, in order, each todo, doing or done; doing says in a few words what you are doing now (\"Running the tests, 61 of 96\") and can be sent alone, as often as it changes. A person follows both live, so write the plan before you start and keep it true. It leaves no line in the ticket's activity. Returns how the ticket stands, with the ids of the steps.",
+        progress::ticket_plan,
     );
     register(
         ctx,

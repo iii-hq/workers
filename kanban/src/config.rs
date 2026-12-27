@@ -111,6 +111,11 @@ impl KanbanConfig {
         self.data_path_resolved().join("board.json")
     }
 
+    /// The tickets' plans, beside the board file ([`crate::store`]).
+    pub fn plans_file(&self) -> PathBuf {
+        self.data_path_resolved().join("plans.json")
+    }
+
     pub fn agents_path_resolved(&self) -> PathBuf {
         iii_worker_paths::resolve_path(&self.agents_path)
     }

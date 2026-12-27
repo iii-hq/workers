@@ -58,6 +58,8 @@ rules:
   - kanban::ticket::create
   - kanban::ticket::update
   - kanban::ticket::move
+  - kanban::ticket::criterion
+  - kanban::ticket::plan
   - kanban::project::list
   - kanban::milestone::list
   - kanban::milestone::get

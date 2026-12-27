@@ -7,6 +7,7 @@
 //! - [`board`] — pure ticket/comment/activity operations and the ticket views.
 //! - [`plan`] — projects, releases, shipping and the label conversion.
 //! - [`milestones`] — the steps of a project; [`criteria`] — what done means for a ticket.
+//! - [`progress`] — a ticket's plan and its criteria, as the work goes on.
 //! - [`stages`] — what a column means.
 //! - [`events`] — the two event functions, their observers and delivery.
 //! - [`functions`] — the typed `kanban::*` function catalog.
@@ -28,6 +29,7 @@ pub mod mentions;
 pub mod milestones;
 pub mod native_ui;
 pub mod plan;
+pub mod progress;
 pub mod questions;
 pub mod session_links;
 pub mod shared;

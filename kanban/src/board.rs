@@ -11,11 +11,12 @@ use serde_json::{Value, json};
 use indexmap::IndexMap;
 
 use crate::config::{Column, KanbanConfig};
-use crate::criteria::{self, CriterionInput};
+use crate::criteria::{self, CriteriaCount, CriterionInput};
 use crate::milestones::{self, MilestoneRef};
+use crate::progress::{self, PlanCount};
 use crate::stages::{Stage, Stages};
 use crate::store::{
-    Activity, Board, Change, Comment, Extra, Pill, Project, Release, Ticket, default_actor,
+    Activity, Board, Change, Comment, Extra, Pill, Plan, Project, Release, Ticket, default_actor,
 };
 
 pub fn now() -> String {
@@ -25,13 +26,15 @@ pub fn now() -> String {
 /// The timestamp of the next write, taken under the store lock: the clock
 /// (`now_ms`, Unix milliseconds), or 1 ms past the newest `updated_at` on the
 /// board when the clock has not moved past it (same millisecond, or stepped
-/// back). Every write to a ticket therefore carries a strictly greater
-/// `updated_at`, which the console uses as the ticket's version.
+/// back). Every write to a ticket or to its plan therefore carries a strictly
+/// greater `updated_at`, which the console uses as the ticket's version.
 pub fn next_at(board: &Board, now_ms: i64) -> String {
     let newest = board
         .tickets
         .values()
-        .filter_map(|ticket| chrono::DateTime::parse_from_rfc3339(&ticket.updated_at).ok())
+        .map(|ticket| &ticket.updated_at)
+        .chain(board.plans.values().map(|plan| &plan.at))
+        .filter_map(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
         .map(|updated| updated.timestamp_millis())
         .max();
     let ms = newest.map_or(now_ms, |newest| now_ms.max(newest + 1));
@@ -119,10 +122,26 @@ pub struct TicketSummary {
     /// When it entered done; null while it is not done.
     #[serde(default)]
     pub done_at: Option<String>,
+    /// How many of its criteria are met.
+    #[serde(default)]
+    pub criteria: CriteriaCount,
+    /// How far its plan is, and what is being done now; null without a plan.
+    #[serde(default)]
+    pub plan: Option<PlanCount>,
 }
 
-pub fn summarize(ticket: &Ticket) -> TicketSummary {
+/// When a ticket last changed, its plan included: what a reader has of it is
+/// older or newer than this.
+pub fn changed_at<'a>(ticket: &'a Ticket, plan: Option<&'a Plan>) -> &'a str {
+    plan.map_or("", |plan| plan.at.as_str())
+        .max(ticket.updated_at.as_str())
+}
+
+/// `plan` is the ticket's own ([`Board::plans`]).
+pub fn summarize(ticket: &Ticket, plan: Option<&Plan>) -> TicketSummary {
     TicketSummary {
+        criteria: criteria::count(&ticket.criteria),
+        plan: plan.map(progress::count),
         open_questions: crate::questions::open_questions(ticket),
         id: ticket.id.clone(),
         key: ticket.key.clone(),
@@ -134,7 +153,7 @@ pub fn summarize(ticket: &Ticket) -> TicketSummary {
         pills: ticket.pills.clone(),
         order: ticket.order,
         created_at: ticket.created_at.clone(),
-        updated_at: ticket.updated_at.clone(),
+        updated_at: changed_at(ticket, plan).to_string(),
         deleted_at: ticket.deleted_at.clone(),
         comment_count: ticket.comments.len() as u64,
         parent_id: ticket.parent_id.clone(),
@@ -199,6 +218,9 @@ pub struct TicketView {
     /// The milestones of `milestone_ids`, by name.
     #[serde(default)]
     pub milestones: Vec<MilestoneRef>,
+    /// The steps an agent says it will take, and what it is doing now; null without a plan.
+    #[serde(default)]
+    pub plan: Option<Plan>,
 }
 
 /// Live subtasks of `parent_id`, by ticket number.
@@ -222,6 +244,7 @@ pub fn ticket_view(
     canceled_status: Option<&str>,
 ) -> TicketView {
     let children = live_children(board, &ticket.id);
+    let plan = board.plans.get(&ticket.id);
     TicketView {
         open_questions: crate::questions::open_questions(ticket),
         parent: ticket
@@ -241,7 +264,11 @@ pub fn ticket_view(
         },
         children: children.into_iter().map(relation_brief).collect(),
         milestones: milestones::refs(board, &ticket.milestone_ids),
-        ticket: ticket.clone(),
+        ticket: Ticket {
+            updated_at: changed_at(ticket, plan).to_string(),
+            ..ticket.clone()
+        },
+        plan: plan.cloned(),
     }
 }
 
@@ -258,11 +285,46 @@ pub fn view_of(
         .map(|ticket| ticket_view(board, ticket, done_status, canceled_status))
 }
 
-/// A release as a `release_id` arg sees it: its id and its name.
+/// A release as a `release_id` arg sees it, or a project as a `project_id` one
+/// does: its id and its name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ReleaseRef {
+pub struct EntityRef {
     pub id: String,
     pub name: String,
+}
+
+/// The projects a write put `ticket` in or took it out of, as [`event_releases`]
+/// tells its releases.
+pub fn event_projects(board: &Board, ticket: &Ticket, at: &str) -> Vec<EntityRef> {
+    let current = ticket
+        .project_id
+        .as_deref()
+        .and_then(|id| board.projects.get(id));
+    let left = names_left(ticket, "project", at)
+        .filter_map(|name| board.projects.values().find(|project| project.name == name));
+    current
+        .into_iter()
+        .chain(left)
+        .map(|project| EntityRef {
+            id: project.id.clone(),
+            name: project.name.clone(),
+        })
+        .collect()
+}
+
+/// The names `field` had before the write made at `at`.
+fn names_left<'a>(
+    ticket: &'a Ticket,
+    field: &'a str,
+    at: &'a str,
+) -> impl Iterator<Item = &'a str> {
+    ticket
+        .activity
+        .iter()
+        .filter(move |entry| entry.at == at)
+        .flat_map(|entry| entry.changes.iter().flatten())
+        .filter(move |change| change.field == field)
+        .filter_map(|change| change.from.as_str())
 }
 
 /// The releases a write put `ticket` in or took it out of: its current
@@ -271,23 +333,17 @@ pub struct ReleaseRef {
 /// earlier writes is ignored: a reorder records none, and the ticket must not
 /// announce a release it left long ago. A `kanban::on-change` observer with a
 /// `release_id` arg matches any of them.
-pub fn event_releases(board: &Board, ticket: &Ticket, at: &str) -> Vec<ReleaseRef> {
+pub fn event_releases(board: &Board, ticket: &Ticket, at: &str) -> Vec<EntityRef> {
     let current = ticket
         .release_id
         .as_deref()
         .and_then(|id| board.releases.get(id));
-    let left = ticket
-        .activity
-        .iter()
-        .filter(|entry| entry.at == at)
-        .flat_map(|entry| entry.changes.iter().flatten())
-        .filter(|change| change.field == "release")
-        .filter_map(|change| change.from.as_str())
+    let left = names_left(ticket, "release", at)
         .filter_map(|name| board.releases.values().find(|release| release.name == name));
     current
         .into_iter()
         .chain(left)
-        .map(|release| ReleaseRef {
+        .map(|release| EntityRef {
             id: release.id.clone(),
             name: release.name.clone(),
         })
@@ -332,11 +388,11 @@ pub fn brief(ticket: &Ticket) -> TicketBrief {
     }
 }
 
-pub fn row(ticket: &Ticket, compact: bool) -> TicketRow {
+pub fn row(board: &Board, ticket: &Ticket, compact: bool) -> TicketRow {
     if compact {
         TicketRow::Brief(brief(ticket))
     } else {
-        TicketRow::Summary(Box::new(summarize(ticket)))
+        TicketRow::Summary(Box::new(summarize(ticket, board.plans.get(&ticket.id))))
     }
 }
 
@@ -461,7 +517,7 @@ pub struct TicketFilter {
     /// Agent profile id; `Some("")` matches unassigned tickets.
     pub assignee: Option<String>,
     pub include_deleted: bool,
-    /// Only tickets whose `updated_at` is after this ISO timestamp.
+    /// Only tickets that changed, or whose plan did, after this ISO timestamp.
     pub updated_since: Option<String>,
     /// Parent ticket (uuid or key); `Some("")` matches tickets that are not subtasks.
     pub parent_id: Option<String>,
@@ -518,7 +574,11 @@ pub fn list_tickets<'a>(board: &'a Board, filter: &TicketFilter) -> Vec<&'a Tick
             None => true,
             Some(wanted) => ticket.assignee.as_deref().unwrap_or_default() == wanted,
         })
-        .filter(|ticket| since.as_ref().is_none_or(|s| &ticket.updated_at > s))
+        .filter(|ticket| {
+            since
+                .as_deref()
+                .is_none_or(|since| changed_at(ticket, board.plans.get(&ticket.id)) > since)
+        })
         .filter(|ticket| facet_matches(&parent, ticket.parent_id.as_deref()))
         .filter(|ticket| facet_matches(&project, ticket.project_id.as_deref()))
         .filter(|ticket| facet_matches(&release, ticket.release_id.as_deref()))

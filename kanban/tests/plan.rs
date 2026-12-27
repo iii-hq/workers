@@ -9,8 +9,8 @@ use std::sync::{Arc, RwLock};
 
 use iii_kanban::board::{
     BoardContext, CreateCommentInput, CreateTicketInput, TicketFilter, TicketView, UpdatePatch,
-    UpdateResult, create_comment, create_ticket, delete_ticket, event_releases, find_ticket,
-    list_tickets, move_ticket, restore_ticket, ticket_view, update_ticket,
+    UpdateResult, create_comment, create_ticket, delete_ticket, event_projects, event_releases,
+    find_ticket, list_tickets, move_ticket, restore_ticket, ticket_view, update_ticket,
 };
 use iii_kanban::config::{Column, KanbanConfig};
 use iii_kanban::events::{
@@ -2465,6 +2465,8 @@ fn event_of(board: &Board, key: &str) -> ChangeEvent {
         activity: ticket.activity.last().cloned(),
         at: ticket.updated_at.clone(),
         releases: event_releases(board, ticket, &ticket.updated_at),
+        projects: event_projects(board, ticket, &ticket.updated_at),
+        parent_key: None,
     }
 }
 
@@ -2701,6 +2703,7 @@ fn every_ticket_serializes_as_a_view_with_the_contract_field_names() {
             "started_at",
             "done_at",
             "criteria",
+            "plan",
             "order",
             "created_at",
             "updated_at",
