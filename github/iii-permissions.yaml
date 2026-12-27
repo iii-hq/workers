@@ -15,8 +15,11 @@
 # private, so no agent can call them.
 #
 # NOTE: the policy the checked-in harness actually loads is the repo-root
-# iii-permissions.yaml, which carries these same rules. This per-worker copy
-# documents the worker's intended posture for other deployments.
+# iii-permissions.yaml. It has no rule for those four events either, so a chat
+# can observe them there. Its rules for this worker are the ones below, except
+# that github::pr::event-detail and github::issue::watch-status are not in it
+# yet and so ask first. This per-worker copy documents the worker's intended
+# posture for other deployments.
 version: 1
 
 rules:
