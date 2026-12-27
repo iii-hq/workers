@@ -66,8 +66,11 @@ export function useSecretRequestFilesStayOut(
     event.preventDefault()
     event.stopImmediatePropagation()
     // A copied file brings its name as text, but never as HTML.
-    const cells = event.type === 'paste' && data.types.includes('text/html') ? data.getData('text/plain') : ''
-    if (cells !== '' && fill(cells.replace(/\r?\n$/, ''))) return
+    if (event.type === 'paste' && data.types.includes('text/html')) {
+      const text = data.getData('text/plain')
+      const cells = text.replace(/\r?\n$/, '')
+      if (text !== '' && (cells === '' || fill(cells))) return
+    }
     if (event.type === 'drop' || event.type === 'paste') refuse()
   })
   useEffect(() => {

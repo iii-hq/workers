@@ -688,6 +688,25 @@ describe('a file on the card', () => {
     expect(card.box.querySelector('[role=alert]')).toBeNull()
   })
 
+  it('takes a cell where the caret stands, into the first empty field from beside it, and nothing from an empty one', async () => {
+    const CELL = ['text/plain', 'text/html', 'Files']
+    const card = await open(world())
+    await card.type('ad')
+    await act(async () => {
+      card.field().focus()
+      card.field().setSelectionRange(1, 1)
+    })
+    await carry(card.field(), 'paste', CELL, 'bc\r\n')
+    expect(card.field().value).toBe('abcd')
+    await carry(card.field(), 'paste', CELL, '\r\n')
+    expect(card.field().value).toBe('abcd')
+    await card.type('')
+    await act(async () => card.field().blur())
+    await carry(card.box.querySelector('pre') as Element, 'paste', CELL, MARKER)
+    expect(card.field().value).toBe(MARKER)
+    expect(card.box.querySelector('[role=alert]')).toBeNull()
+  })
+
   it('goes on being attached anywhere else in the chat, and text still goes into the field', async () => {
     const card = await open(world())
     const seen = attaching(card.section)

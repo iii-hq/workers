@@ -385,12 +385,16 @@ function PendingSecretRequestForm(props: {
     () => {
       if (!inFlight.current) setError("A file can't go in here. Open it and paste its text.")
     },
-    (value) => {
-      const active = formRef.current?.ownerDocument.activeElement?.id
-      return fill(
-        inputs.findIndex((_, index) => inputId(index) === active),
-        value,
-      )
+    (text) => {
+      const active = formRef.current?.ownerDocument.activeElement as HTMLInputElement | HTMLTextAreaElement | null
+      const at = inputs.findIndex((_, index) => inputId(index) === active?.id)
+      const index = at < 0 ? inputs.findIndex((input) => !secretRequestValue(values, input.key).trim()) : at
+      const held = index < 0 ? '' : secretRequestValue(values, inputs[index].key)
+      // Where the caret stands, unless the field shows something else than it holds.
+      const whole = at < 0 || active?.value !== held
+      const start = whole ? 0 : (active.selectionStart ?? held.length)
+      const end = whole ? held.length : (active.selectionEnd ?? held.length)
+      return fill(index, held.slice(0, start) + text + held.slice(end))
     },
   )
 
