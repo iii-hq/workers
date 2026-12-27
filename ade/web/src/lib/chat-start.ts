@@ -98,6 +98,8 @@ export interface ChatStart {
   projectId?: string
   /** What the person should read before the agent begins. */
   notice?: string
+  /** Why there is no worktree, where one was to be made. */
+  why?: string
 }
 
 type NewChat = Pick<
@@ -108,6 +110,7 @@ type NewChat = Pick<
   | 'projectId'
   | 'workingDir'
   | 'keepFolder'
+  | 'ownWorktree'
   | 'noProject'
 >
 
@@ -125,8 +128,21 @@ export function chatStarted(chatId: string): void {
  * session exists, so that a failure leaves an unsent draft and the next try
  * makes a worktree again. A worktree already made for the chat, or still
  * being made after a Stop, is used.
+ *
+ * A chat that asked for a worktree of its own fails without one: another chat
+ * works in the folder it was opened from.
  */
 export async function startNewChat(chat: NewChat): Promise<ChatStart | null> {
+  const start = await startOf(chat)
+  if (!start || start.worktree || !chat.ownWorktree) return start
+  // Nothing was made, so the next try asks again.
+  unused.delete(chat.id)
+  throw new Error(
+    `it was to get a git worktree of its own, and none can be made here${start.why ? `: ${start.why}` : ''}. Pick a folder to start it without one`,
+  )
+}
+
+async function startOf(chat: NewChat): Promise<ChatStart | null> {
   if (!chat.draft || chat.parentId || chat.keepFolder || chat.noProject)
     return null
   const how = await wanted(chat)
@@ -169,7 +185,7 @@ async function wanted(chat: NewChat): Promise<Wanted | ChatStart> {
   const project = chat.projectId
     ? list.projects.find((p) => p.id === chat.projectId)
     : projectOf(dir, list.projects)
-  const from = worktreeStart(settings, project)
+  const from = worktreeStart(settings, project, chat.ownWorktree)
   if (!from) return plain
   // Without this it would run wherever the harness was started.
   if (!dir) throw new Error('no folder is known yet. Pick one and send again')
@@ -202,6 +218,7 @@ async function make(
     worktree: null,
     ...(why
       ? {
+          why,
           notice: `this chat works in the folder itself, without a worktree: ${why}.`,
         }
       : {}),

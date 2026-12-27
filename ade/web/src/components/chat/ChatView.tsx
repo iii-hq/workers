@@ -449,7 +449,7 @@ interface ChatViewProps {
   onUpdateWorkingDir: (
     id: string,
     dir: string | null,
-    opts?: { remember?: boolean; keep?: boolean },
+    opts?: { remember?: boolean; keep?: boolean; ownWorktree?: boolean },
   ) => void
   /**
    * Open a new chat in this pane from the given choices and send its text
@@ -2478,7 +2478,9 @@ export function ChatView({
               next,
               ...(conversation.keepFolder
                 ? [{ keep: true, remember: false }]
-                : []),
+                : conversation.ownWorktree
+                  ? [{ ownWorktree: true, remember: false }]
+                  : []),
             )
             if (
               result.status === 'recovered' &&
@@ -2512,6 +2514,7 @@ export function ChatView({
       onAppendMessage,
       onUpdateWorkingDir,
       conversation.keepFolder,
+      conversation.ownWorktree,
     ],
   )
 
@@ -2965,7 +2968,7 @@ export function ChatView({
         if (begun) {
           // As it is now: another folder may have been picked during the check,
           // and its project with it.
-          const { projectId, keepFolder, noProject } =
+          const { projectId, keepFolder, ownWorktree, noProject } =
             conversationNowRef.current
           try {
             const made = await orStopped(
@@ -2976,6 +2979,7 @@ export function ChatView({
                 projectId,
                 workingDir: workingDirForSend,
                 keepFolder,
+                ownWorktree,
                 noProject,
               }),
             )

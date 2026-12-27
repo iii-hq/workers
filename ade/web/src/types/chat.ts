@@ -731,6 +731,11 @@ export interface Conversation {
    */
   keepFolder?: boolean
   /**
+   * A draft that gets a worktree of its own, whatever the settings say, and
+   * doesn't start without one. Picking another folder clears it.
+   */
+  ownWorktree?: boolean
+  /**
    * `workingDir` was only filled in for this unsent chat. Absent once
    * somebody picked it, so nothing moves the chat away from their pick.
    */

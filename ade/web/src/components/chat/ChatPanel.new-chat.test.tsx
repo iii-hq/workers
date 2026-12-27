@@ -102,3 +102,17 @@ it('takes a picked folder as the default, and lets it have a worktree', async ()
   )
   expect(mocks.store.moveToProject).not.toHaveBeenCalled()
 })
+
+it('gives a chat its own worktree, and leaves the next one where it would go', async () => {
+  localStorage.setItem('iii-chat-new-no-project', '1')
+  const before = { ...localStorage }
+  await act(async () =>
+    mocks.open?.({ ...draft, text: 'Fix it', ownWorktree: true }),
+  )
+  expect(mocks.store.setWorkingDir).toHaveBeenCalledWith(
+    'c-2',
+    '/w/acme.chat-1',
+    { keep: false, remember: false, ownWorktree: true },
+  )
+  expect({ ...localStorage }).toEqual(before)
+})

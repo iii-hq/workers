@@ -150,6 +150,7 @@ import {
   loadNewChatDraft,
   loadNewChatDraftNoProject,
   loadNewChatDraftOwner,
+  loadNewChatDraftOwnWorktree,
   saveActiveId,
   saveDraftText,
   saveLastModel,
@@ -362,6 +363,11 @@ export function emptyConversation(
     updatedAt: now,
   }
 }
+
+/** The folder a draft gets a worktree of its own from. */
+const ownWorktreeFrom = (
+  chat: Pick<Conversation, 'ownWorktree' | 'workingDir'> | undefined,
+) => (chat?.ownWorktree ? (chat.workingDir ?? undefined) : undefined)
 
 /** The chat "new chat" should land on: an unsent local draft, preferring the
     one in front of you. Drafts never show in the list, so reusing one is the
@@ -1968,12 +1974,13 @@ export interface ConversationsApi {
   /** Per-session working directory; null clears a scope that is no longer usable. */
   /**
    * `remember: false` keeps `dir` out of the recent folders: a worktree is
-   * one chat's. `keep` starts a draft in `dir` as it is (`keepFolder`).
+   * one chat's. `keep` starts a draft in `dir` as it is (`keepFolder`),
+   * `ownWorktree` in a worktree made from it.
    */
   setWorkingDir: (
     id: string,
     dir: string | null,
-    opts?: { remember?: boolean; keep?: boolean },
+    opts?: { remember?: boolean; keep?: boolean; ownWorktree?: boolean },
   ) => void
   /**
    * Seed a draft's working dir with the stack default: patches state only
@@ -2532,7 +2539,9 @@ export function useConversations(
     if (held.length > 0 && !another) return held
     if (!typed) return [draft]
     const noProject = loadNewChatDraftNoProject() || undefined
-    return [{ ...draft, draftText: typed, noProject }, ...held]
+    const from = loadNewChatDraftOwnWorktree()
+    const own = from ? { workingDir: from, ownWorktree: true } : {}
+    return [{ ...draft, draftText: typed, noProject, ...own }, ...held]
   })
   const conversationsRef = useRef(conversations)
   conversationsRef.current = conversations
@@ -2550,15 +2559,18 @@ export function useConversations(
     saveNewChatDraft('')
   }, [])
   /** The place of the chat whose text is saved changed. */
-  const saveNewChatPlace = useCallback((id: string, noProject: boolean) => {
-    if (newChatDraftOwnerRef.current !== id) return
-    const own =
-      draftTextsRef.current.get(id) ??
-      conversationsRef.current.find((c) => c.id === id)?.draftText
-    // Another window saved its text since: that one keeps its own place.
-    if (own === loadNewChatDraft())
-      saveNewChatDraft(own, { chatId: id, noProject })
-  }, [])
+  const saveNewChatPlace = useCallback(
+    (id: string, noProject: boolean, ownWorktree?: string) => {
+      if (newChatDraftOwnerRef.current !== id) return
+      const own =
+        draftTextsRef.current.get(id) ??
+        conversationsRef.current.find((c) => c.id === id)?.draftText
+      // Another window saved its text since: that one keeps its own place.
+      if (own === loadNewChatDraft())
+        saveNewChatDraft(own, { chatId: id, noProject, ownWorktree })
+    },
+    [],
+  )
   const [activeId, setActiveId] = useState<string | null>(() => loadActiveId())
   const interimModelRef = useRef<ModelId | null>(null)
   // Every model this page has seen offered: one missing from a later read
@@ -3928,12 +3940,20 @@ export function useConversations(
         // (a setup wizard example that never got to go) is void.
         claimDraftSend(pending.id)
         // Left in another chat's folder: a plain new chat starts in its own.
-        if (pending.keepFolder && pending.id !== activeId)
+        // One that still holds the task it was opened for stays what it is.
+        const isLeft =
+          pending.keepFolder ||
+          (pending.ownWorktree &&
+            !(
+              draftTextsRef.current.get(pending.id) ?? pending.draftText
+            )?.trim())
+        if (isLeft && pending.id !== activeId)
           patchConversation(pending.id, (c) => ({
             ...c,
             workingDir: null,
             projectId: undefined,
             keepFolder: undefined,
+            ownWorktree: undefined,
           }))
         setActiveId(pending.id)
         // Not on a phone: as when a chat opens, its keyboard waits for a tap.
@@ -4496,7 +4516,7 @@ export function useConversations(
     (
       id: string,
       dir: string | null,
-      opts?: { remember?: boolean; keep?: boolean },
+      opts?: { remember?: boolean; keep?: boolean; ownWorktree?: boolean },
     ) => {
       if (
         conversationsRef.current.find((c) => c.id === id)?.sessionMetadata
@@ -4508,11 +4528,12 @@ export function useConversations(
           ...applyConversationMetadataPatch(c, { workingDir: dir }),
           workingDirPrefilled: undefined,
           keepFolder: opts?.keep || undefined,
+          ownWorktree: opts?.ownWorktree || undefined,
         }
         // A folder picked for a "No project" draft ends its no-project state.
         return dir && next.noProject ? { ...next, noProject: undefined } : next
       })
-      if (dir) saveNewChatPlace(id, false)
+      if (dir) saveNewChatPlace(id, false, opts?.ownWorktree ? dir : undefined)
       // DirectoryPicker persists before selection; this also covers working
       // directory changes initiated by extensions and other control surfaces.
       if (dir && serverEnabled && opts?.remember !== false)
@@ -4997,7 +5018,11 @@ export function useConversations(
         // A held message is kept on its own: it never takes the one slot from
         // what is typed in the new chat.
         if (!isMessageHeld(id) || owner === null || owner === id) {
-          saveNewChatDraft(text, { chatId: id, noProject: conv.noProject })
+          saveNewChatDraft(text, {
+            chatId: id,
+            noProject: conv.noProject,
+            ownWorktree: ownWorktreeFrom(conv),
+          })
           newChatDraftOwnerRef.current = id
         }
         saveDraftText(id, text)
@@ -5130,7 +5155,11 @@ export function useConversations(
       const chat = conversationsRef.current.find((c) => c.id === chatId)
       const now = chat?.draftText ?? text
       if (!loadNewChatDraft()) {
-        saveNewChatDraft(now, { chatId, noProject: chat?.noProject })
+        saveNewChatDraft(now, {
+          chatId,
+          noProject: chat?.noProject,
+          ownWorktree: ownWorktreeFrom(chat),
+        })
         newChatDraftOwnerRef.current = chatId
       }
       // Also when its session turns out to exist, with an empty draft.

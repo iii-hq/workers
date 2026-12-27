@@ -44,6 +44,8 @@ export interface NewChatDraft {
   noProject?: boolean
   /** It goes on in `workingDir` as it is, and gets no worktree of its own. */
   keepFolder?: boolean
+  /** It gets a worktree of its own from `workingDir`, whatever the settings say. */
+  ownWorktree?: boolean
   /** The project it belongs to, when its folder does not say: a worktree
       lies outside the project's own. */
   projectId?: string

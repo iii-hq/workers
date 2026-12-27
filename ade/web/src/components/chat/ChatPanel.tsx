@@ -500,11 +500,16 @@ export function ChatPanel({
       setThinkingLevel(id, draft.thinkingLevel)
       // The dialog's folder choice is the default for the next new chat.
       if (draft.workingDir) {
-        // A folder it only goes on in is not the next new chat's default.
-        const keep = draft.keepFolder === true
-        setWorkingDir(id, draft.workingDir, { keep, remember: !keep })
+        // A folder it only goes on in, or only starts from for one task, is
+        // not the next new chat's default.
+        const { keepFolder: keep = false, ownWorktree = false } = draft
+        setWorkingDir(id, draft.workingDir, {
+          keep,
+          remember: !keep && !ownWorktree,
+          ...(ownWorktree ? { ownWorktree } : {}),
+        })
         if (draft.projectId) void moveToProject(id, draft.projectId)
-        saveNewChatNoProject(false)
+        if (!ownWorktree) saveNewChatNoProject(false)
       } else if (noProject) {
         saveNewChatNoProject(true)
       }

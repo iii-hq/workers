@@ -89,6 +89,44 @@ it('makes one worktree for a new chat, from its folder', async () => {
   expect(created()).toHaveLength(2)
 })
 
+it('makes one for a chat that asks for its own, whatever the settings say', async () => {
+  settings = { worktrees: { new_chats: false, from_remote: true } }
+  project.worktree = { mode: 'off' }
+  expect(await startNewChat(chat())).toEqual(plain)
+  expect(await startNewChat(chat({ ownWorktree: true }))).toMatchObject({
+    worktree: made,
+  })
+  // It only asks: neither setting is written.
+  expect(mocks.call.mock.calls.map(([id]) => id)).not.toContainEqual(
+    expect.stringMatching(/::(set|update)$/),
+  )
+})
+
+it('never starts such a chat in the folder it came from', async () => {
+  const own = chat({ ownWorktree: true })
+  create = () =>
+    Promise.reject({ code: 'S223', message: '/w is not in a git repository' })
+  await expect(startNewChat(own)).rejects.toThrow('none can be made here. Pick')
+  create = () =>
+    Promise.reject({
+      code: 'S223',
+      message: 'the repository has no commit yet',
+    })
+  await expect(startNewChat(own)).rejects.toThrow(
+    'none can be made here: the repository has no commit yet. Pick',
+  )
+  mocks.functions = [...HARNESS, 'shell::exec']
+  await expect(startNewChat(own)).rejects.toThrow('too old')
+  mocks.functions = [...HARNESS, 'shell::exec', CREATE]
+  const known = settings
+  settings = {}
+  await expect(startNewChat(own)).rejects.toThrow('none can be made here')
+  // Each try asks again, so it starts once one can be made.
+  settings = known
+  create = async () => made
+  expect(await startNewChat(own)).toMatchObject({ worktree: made })
+})
+
 it('decides again when the folder, the project or the setting changed', async () => {
   project.worktree = { mode: 'off' }
   const first = chat()

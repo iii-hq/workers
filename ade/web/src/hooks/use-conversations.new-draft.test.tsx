@@ -514,6 +514,55 @@ describe('the new chat across a browser restart', () => {
     })
   })
 
+  describe('a chat that asked for a worktree of its own', () => {
+    const open = async () => {
+      await boot()
+      let id = ''
+      await act(async () => {
+        id = api.createNew({ text: 'Fix it' })
+        api.setWorkingDir(id, '/w/acme', { remember: false, ownWorktree: true })
+      })
+      return id
+    }
+    const chatOf = (id: string) => api.conversations.find((c) => c.id === id)
+    const own = { workingDir: '/w/acme', ownWorktree: true }
+
+    it('still gets one after a restart', async () => {
+      const id = await open()
+      await act(async () => api.setDraftText(id, 'Fix it, please'))
+      await boot()
+      expect(api.getDraftText(newChat().id)).toBe('Fix it, please')
+      expect(newChat()).toMatchObject(own)
+    })
+
+    it('is handed out as it is, or as a plain new chat once it is empty', async () => {
+      const id = await open()
+      const handedOut = async () => {
+        let next = ''
+        await act(async () => api.select('somewhere-else'))
+        await act(async () => {
+          next = api.createNew()
+        })
+        return next
+      }
+      expect(await handedOut()).toBe(id)
+      expect(chatOf(id)).toMatchObject(own)
+      await act(async () => api.setDraftText(id, ''))
+      expect(await handedOut()).toBe(id)
+      expect(chatOf(id)?.workingDir).toBeNull()
+      expect(chatOf(id)?.ownWorktree).toBeUndefined()
+    })
+
+    it('goes by the settings again in a folder that is picked', async () => {
+      const id = await open()
+      await act(async () => api.setDraftText(id, 'Fix it, please'))
+      await act(async () => api.setWorkingDir(id, '/w/other'))
+      expect(chatOf(id)?.ownWorktree).toBeUndefined()
+      await boot()
+      expect(newChat().ownWorktree).toBeUndefined()
+    })
+  })
+
   it('gives a chat in a kept folder a fresh start when a place is picked', async () => {
     await boot()
     const { id } = newChat()

@@ -348,6 +348,11 @@ it("tells the start what the chat's folder is for", async () => {
       workingDir: '/w/acme',
     }),
   )
+  await show({ ...draft, ownWorktree: true })
+  await send()
+  expect(mocks.start).toHaveBeenLastCalledWith(
+    expect.objectContaining({ ownWorktree: true, workingDir: '/w/acme' }),
+  )
 })
 
 it('opens another chat in this folder as it is, in the same project', async () => {

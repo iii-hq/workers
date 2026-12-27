@@ -17,6 +17,9 @@ it('lets the project decide, and the global setting where it inherits', () => {
   const off = { newChats: false, fromRemote: true }
   expect(worktreeStart(on, null)).toEqual({ fromRemote: true })
   expect(worktreeStart(off, null)).toBeNull()
+  // A chat can ask for one of its own, where the harness knows of them.
+  expect(worktreeStart(off, null, true)).toEqual({ fromRemote: true })
+  expect(worktreeStart(null, null, true)).toBeNull()
   expect(worktreeStart(on, { worktree: { mode: 'off' } })).toBeNull()
   expect(
     worktreeStart({ ...off, fromRemote: false }, { worktree: { mode: 'on' } }),

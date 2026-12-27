@@ -176,6 +176,7 @@ export function saveNewChatNoProject(noProject: boolean): void {
 const NEW_CHAT_DRAFT_KEY = 'iii-chat-new-draft'
 const NEW_CHAT_DRAFT_OWNER_KEY = 'iii-chat-new-draft-owner'
 const NEW_CHAT_DRAFT_NO_PROJECT_KEY = 'iii-chat-new-draft-no-project'
+const NEW_CHAT_DRAFT_OWN_WORKTREE_KEY = 'iii-chat-new-draft-own-worktree'
 
 /** What was typed in the new chat: a local draft with no session yet, so
     nothing on the server holds it. Kept here to outlive the browser; once
@@ -197,14 +198,25 @@ export function loadNewChatDraftOwner(): string {
   }
 }
 
+/** The folder that chat gets a worktree of its own from; empty for any other. */
+export function loadNewChatDraftOwnWorktree(): string {
+  try {
+    return localStorage.getItem(NEW_CHAT_DRAFT_OWN_WORKTREE_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
 /** `chatId`: the chat it is typed in. `noProject`: that chat was set to "No
-    project", and still is when its text comes back. */
+    project", and still is when its text comes back. `ownWorktree`: likewise
+    the folder of a chat that asked for a worktree of its own. */
 export function saveNewChatDraft(
   text: string,
   {
     chatId = '',
     noProject = false,
-  }: { chatId?: string; noProject?: boolean } = {},
+    ownWorktree = '',
+  }: { chatId?: string; noProject?: boolean; ownWorktree?: string } = {},
 ): void {
   const keep = (key: string, value: string) => {
     if (text && value) localStorage.setItem(key, value)
@@ -214,6 +226,7 @@ export function saveNewChatDraft(
     keep(NEW_CHAT_DRAFT_KEY, text)
     keep(NEW_CHAT_DRAFT_OWNER_KEY, chatId)
     keep(NEW_CHAT_DRAFT_NO_PROJECT_KEY, noProject ? '1' : '0')
+    keep(NEW_CHAT_DRAFT_OWN_WORKTREE_KEY, ownWorktree)
   } catch {
     /* best-effort */
   }
