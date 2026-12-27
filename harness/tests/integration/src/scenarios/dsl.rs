@@ -63,6 +63,7 @@ pub(super) struct Scenario {
     description: String,
     driver: ScenarioDriver,
     model: ModelFixtureV1,
+    other_models: Vec<ModelFixtureV1>,
     send: Option<Send>,
     target: Option<ControlledTargetV1>,
     fault: Option<CompiledFaultV1>,
@@ -84,6 +85,7 @@ pub(super) struct Scenario {
     stand_in_functions: Vec<crate::fixtures::StandInFunction>,
     setup_calls: Vec<crate::fixtures::SetupCall>,
     shell: bool,
+    approval_gate: bool,
     match_any: bool,
 }
 
@@ -101,6 +103,7 @@ impl Scenario {
             description: description.to_string(),
             driver,
             model,
+            other_models: Vec::new(),
             send: None,
             target: None,
             fault: None,
@@ -122,6 +125,7 @@ impl Scenario {
             stand_in_functions: Vec::new(),
             setup_calls: Vec::new(),
             shell: false,
+            approval_gate: false,
             match_any: false,
         }
     }
@@ -540,6 +544,19 @@ impl Scenario {
         self
     }
 
+    /// Run the real `approval-gate` worker beside the stack. Its mode for new
+    /// chats is Full, so that a chat with another one got it from somewhere.
+    pub(super) fn approval_gate(mut self) -> Self {
+        self.approval_gate = true;
+        self
+    }
+
+    /// Offer `model` beside the scenario's own; `Generation::by` answers for it.
+    pub(super) fn other_model(mut self, model: ModelFixtureV1) -> Self {
+        self.other_models.push(model);
+        self
+    }
+
     pub(super) fn build(self) -> ScenarioFixture {
         let send = self.send.expect("scenario send is required");
         let system_prompt_template = system_prompt(&send.allowed_functions, &self.model.id);
@@ -575,6 +592,7 @@ impl Scenario {
                 schema_version: SchemaVersion1::V1,
                 scenario_id: self.id,
                 model: self.model,
+                other_models: self.other_models,
                 dispatch: if self.intervention.is_some() || self.match_any {
                     RouterDispatchV1::MatchAny
                 } else {
@@ -595,6 +613,7 @@ impl Scenario {
             stand_in_functions: self.stand_in_functions,
             setup_calls: self.setup_calls,
             shell: self.shell,
+            approval_gate: self.approval_gate,
         }
     }
 }
@@ -1026,6 +1045,7 @@ pub(super) struct Generation {
     failure: Option<String>,
     captures: Vec<(String, String)>,
     gate: Option<String>,
+    by: Option<ModelFixtureV1>,
 }
 
 impl Generation {
@@ -1038,7 +1058,14 @@ impl Generation {
             failure: None,
             captures: Vec::new(),
             gate: None,
+            by: None,
         }
+    }
+
+    /// Asked of `model` instead of the scenario's own.
+    pub(super) fn by(mut self, model: ModelFixtureV1) -> Self {
+        self.by = Some(model);
+        self
     }
 
     /// Capture a runtime value from this generation's matched request: the
@@ -1097,6 +1124,8 @@ impl Generation {
     }
 
     fn compile(self, model: &ModelFixtureV1) -> ScriptedGenerationV1 {
+        let own = self.by.clone();
+        let model = own.as_ref().unwrap_or(model);
         let (frames, response) = match (self.response, &self.failure) {
             (Some(response), None) => response.compile(model, self.ordinal),
             (None, Some(message)) => (Vec::new(), failure_response(model, message)),

@@ -60,6 +60,7 @@ INTEGRATION_WORKERS = {
     "iii-directory",
     "state",
     "ide",
+    "approval-gate",
     "ade",
 }
 INTEGRATION_DOC_GLOBS = (

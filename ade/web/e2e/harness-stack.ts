@@ -94,6 +94,11 @@ function workerArgs(): string[] {
     ['cron', 'CRON_BIN'],
     ['state', 'STATE_BIN'],
     ['database', 'DATABASE_BIN'],
+    // Only the scenarios that name them start these.
+    ...[
+      ['ide', 'IDE_BIN'],
+      ['approval-gate', 'APPROVAL_GATE_BIN'],
+    ].filter(([, env]) => process.env[env]),
   ].flatMap(([name, env]) => ['--worker-bin', `${name}=${required(env)}`])
 }
 

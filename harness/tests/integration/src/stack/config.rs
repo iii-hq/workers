@@ -92,6 +92,7 @@ pub fn render_seed(worker: &str, layout: &RunLayout) -> Option<Value> {
             "env": { "inherit": false, "allow": ["PATH", "HOME"] },
             "fs": { "allow_unjailed": true }
         })),
+        "approval-gate" => Some(json!({ "default_mode": "full" })),
         // Avoid a run-path-dependent line in the expected system prompt.
         "harness" => Some(json!({
             "default_filesystem_root": "off"

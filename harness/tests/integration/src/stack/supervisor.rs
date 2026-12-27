@@ -152,6 +152,11 @@ impl Stack {
         self.spawn_worker_with_env("ide", bin, &[("HOME".into(), home)])
     }
 
+    /// Spawn `approval-gate`, which only a scenario that names it runs.
+    pub fn spawn_approval_gate(&mut self, bins: &StackBins) -> anyhow::Result<()> {
+        self.spawn_worker(bins, "approval-gate")
+    }
+
     /// Spawn the production ADE worker on a run-scoped loopback port.
     pub fn spawn_console(&mut self, bin: &Path) -> anyhow::Result<String> {
         let port = free_loopback_port()?;

@@ -73,6 +73,8 @@ pub struct ScenarioFixture {
     pub setup_calls: Vec<SetupCall>,
     /// Run the real `ide` worker beside the stack.
     pub shell: bool,
+    /// Run the real `approval-gate` worker beside the stack.
+    pub approval_gate: bool,
 }
 
 /// A function of a worker the stack does not run (the tmux worker's

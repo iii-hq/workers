@@ -22,6 +22,7 @@ mod compaction_anchor;
 mod condition_failure_notice;
 mod console_account_usage_limit;
 mod console_set_description;
+mod console_several_models;
 mod console_side_chat;
 mod console_streamed_text;
 mod cross_session_isolation;
@@ -98,6 +99,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         condition_failure_notice::scenario(),
         console_account_usage_limit::scenario(),
         console_set_description::scenario(),
+        console_several_models::scenario(),
         console_side_chat::scenario(),
         console_streamed_text::scenario(),
         cross_session_isolation::scenario(),
@@ -153,7 +155,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 65);
+        assert_eq!(fixtures.len(), 66);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {

@@ -9,7 +9,7 @@ pub struct StackBins {
     pub harness: PathBuf,
     pub console: Option<PathBuf>,
     /// queue, iii-directory, session-manager, context-manager, cron, state,
-    /// database, and ide for the scenarios with a shell.
+    /// database, and ide and approval-gate for the scenarios that name them.
     pub workers: BTreeMap<String, PathBuf>,
 }
 
