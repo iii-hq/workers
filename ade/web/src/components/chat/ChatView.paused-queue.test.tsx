@@ -235,7 +235,11 @@ const enter = async () => {
 async function queueDraft(text: string): Promise<Row> {
   await show('working')
   await write(text)
-  await click(host.querySelector<HTMLElement>('[aria-label="queue message"]'))
+  await click(
+    host.querySelector<HTMLElement>(
+      '[aria-label="queue message"], [aria-label="steer message"]',
+    ),
+  )
   const { messageId } = queueMessage.mock.calls.at(-1)?.[2] ?? {}
   return { id: `e_idem_${messageId}`, text }
 }
@@ -902,5 +906,15 @@ describe('a message that waits for the end of the turn', () => {
     await click(sendNow()[0])
     expect(words('system')).toEqual([expect.stringContaining('could not tell')])
     expect(rows()[0]).toContain('And the plums')
+  })
+
+  it('is not shown as sent while a question keeps it waiting', async () => {
+    const row = await queueDraft('And the plums')
+    queue = [{ ...row, afterTurn: true }]
+    await show('idle')
+    await pass(60_000)
+    expect(rows()[0]).toContain('And the plums')
+    expect(words('user')).toEqual([])
+    expect(sendNow()).toHaveLength(1)
   })
 })

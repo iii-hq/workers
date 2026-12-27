@@ -1485,13 +1485,7 @@ export function ChatView({
   }, [])
   const queuedEdits = useQueuedEdits({
     conversationId: conversation.id,
-    // No step takes one that waits for the turn's end either.
-    isPaused: useCallback(
-      (id: string) =>
-        heldQueue.isHeld(id) ||
-        serverQueuedRef.current.some((row) => row.id === id && row.afterTurn),
-      [heldQueue.isHeld],
-    ),
+    isPaused: heldQueue.isHeld,
     editPaused: useCallback(
       (conversationId: string, id: string, payload: QueuedEditPayload) => {
         const draft = queuedDraftsRef.current.find((d) => d.id === id)
@@ -3477,6 +3471,9 @@ export function ChatView({
         if (stopped()) return
         setQueuedDrafts((drafts) => [...drafts, userMsg])
         setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
+        const afterTurn =
+          canJoinRef.current && waitsForTurn(loadFollowUp(), payload.opposite)
+        if (afterTurn) afterTurnRef.current.add(userMsg.id)
         const answered = beginSend(conversationId, userMsg.id)
         try {
           await backend.queueMessage(
@@ -3495,10 +3492,7 @@ export function ChatView({
                 : {}),
               workingDir: workingDirForSend,
               approvalGateAvailable: approvalEnabled,
-              ...(canJoinRef.current &&
-              waitsForTurn(loadFollowUp(), payload.opposite)
-                ? { afterTurn: true }
-                : {}),
+              ...(afterTurn ? { afterTurn: true } : {}),
               ...(sideLocked ? { sideChatLocked: true } : {}),
               ...(attachedBlocks && attachedBlocks.length > 0
                 ? { attachedBlocks }
@@ -5741,7 +5735,11 @@ export function ChatView({
                     canGoNow(
                       serverQueued.find((row) => row.id === id),
                       isStreaming || serverWorking,
-                      canJoin && harnessId !== DEFAULT_HARNESS_ID,
+                      harnessId === DEFAULT_HARNESS_ID
+                        ? 'iii'
+                        : harnessControls.steer
+                          ? 'steers'
+                          : 'waits',
                     )
                   }
                   onSendNow={(id) => void sendQueuedNow(id)}

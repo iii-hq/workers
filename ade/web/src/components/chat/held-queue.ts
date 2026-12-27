@@ -56,8 +56,9 @@ export function editableRows(
 }
 
 /**
- * What an idle chat shows of the queue: the held rows. One of `shown` that was
- * released and still waits stays, until its turn takes it.
+ * What an idle chat shows of the queue: the held rows, and those that wait for
+ * the end of a turn (while a question is open, or between two turns). One of
+ * `shown` that was released and still waits stays, until its turn takes it.
  */
 export function heldRows(
   rows: QueuedMessagePreview[],
@@ -66,7 +67,9 @@ export function heldRows(
   const kept = rows.filter(
     (row) =>
       isPersonQueuedRow(row) &&
-      (row.held || shown.some((before) => before.id === row.id)),
+      (row.held ||
+        row.afterTurn ||
+        shown.some((before) => before.id === row.id)),
   )
   return kept.length === rows.length ? rows : kept
 }
@@ -117,17 +120,19 @@ export function orderAfterRead(
 }
 
 /**
- * Whether "Send now" does something for `row`: it starts a turn while none runs, else it
- * joins that. In iii's own loop a message that doesn't wait for the end joins by itself;
- * with another harness (`offersAgain`) one that was turned away can be offered again.
+ * Whether "Send now" does something for `row`. Without a turn it starts one. In
+ * iii's own loop it joins the running turn, as a message that doesn't wait does
+ * by itself. Another harness takes it only when it `steers`, then also one that
+ * was turned away before.
  */
 export function canGoNow(
   row: QueuedMessagePreview | undefined,
   running: boolean,
-  offersAgain: boolean,
+  harness: 'iii' | 'steers' | 'waits',
 ): boolean {
   if (!row) return false
-  return row.held || row.afterTurn ? true : running && offersAgain
+  if (running && harness !== 'iii') return harness === 'steers'
+  return !!row.held || !!row.afterTurn
 }
 
 /** What the person is told after "Send now"; nothing when it did what it says. */

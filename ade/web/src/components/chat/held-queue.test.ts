@@ -29,6 +29,9 @@ it('an idle chat keeps the held rows, and those released but not taken', () => {
   const rows = [server('a', true), server('b'), server('c')]
   expect(ids(heldRows(rows))).toEqual(['a'])
   expect(ids(heldRows(rows, [server('b', true)]))).toEqual(['a', 'b'])
+  // Behind an open question, or between two turns: not sent.
+  const later = { ...server('d'), afterTurn: true }
+  expect(ids(heldRows([later, server('e')]))).toEqual(['d'])
   // Nothing dropped: the same list, so nothing renders again.
   const held = [server('a', true)]
   expect(heldRows(held)).toBe(held)
@@ -94,20 +97,16 @@ it('drafts can be edited, and held rows that are text alone', () => {
 })
 
 it.each([
-  [
-    'one that waits for the end, in iii',
-    { afterTurn: true },
-    true,
-    false,
-    true,
-  ],
-  ['a paused one while nothing runs', { held: true }, false, false, true],
+  ['one that waits, in iii', { afterTurn: true }, true, 'iii', true],
+  ['one behind an open question', { afterTurn: true }, false, 'iii', true],
+  ['a paused one while nothing runs', { held: true }, false, 'waits', true],
   // It joins at the next step by itself.
-  ['one that joins, in iii', {}, true, false, false],
-  ['one another harness turned away', {}, true, true, true],
-  ['one about to start by itself', {}, false, true, false],
-])('offers Send now for %s: %o', (_name, more, running, again, expected) => {
-  expect(canGoNow({ ...server('a'), ...more }, running, again)).toBe(expected)
+  ['one that joins, in iii', {}, true, 'iii', false],
+  ['one another harness turned away', {}, true, 'steers', true],
+  ['one no turn there can take', { held: true }, true, 'waits', false],
+  ['one about to start by itself', {}, false, 'steers', false],
+] as const)('offers Send now for %s: %o', (_name, more, running, harness, expected) => {
+  expect(canGoNow({ ...server('a'), ...more }, running, harness)).toBe(expected)
 })
 
 it('says what Send now did only when it is not what the button says', () => {
