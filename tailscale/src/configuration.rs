@@ -93,6 +93,8 @@ pub fn observe_config_changes(
     let started = config.load_full();
     let shared = config.clone();
     let engine = iii.clone();
+    // One reload at a time, its read included: an older read never replaces a newer one.
+    let reloading = std::sync::Arc::new(tokio::sync::Mutex::new(()));
     iii.register_function(
         CONFIG_FUNCTION_ID,
         RegisterFunction::new_async(move |_input: OnConfigChangeInput| {
@@ -100,7 +102,9 @@ pub fn observe_config_changes(
             let engine = engine.clone();
             let started = started.clone();
             let applied = applied.clone();
+            let reloading = reloading.clone();
             async move {
+                let _one = reloading.lock().await;
                 let ok = match fetch_config(&engine).await {
                     Ok(next) => {
                         shared.store(std::sync::Arc::new(crate::guard::on_reload(&started, next)));
