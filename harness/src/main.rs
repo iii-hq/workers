@@ -163,13 +163,13 @@ async fn main() -> Result<()> {
     harness::needs_you::restore_revision_at_boot(&deps)
         .await
         .context("restoring the Needs-you index's revision")?;
+    // Claim the private state namespace before its first read (the next line), so
+    // that read never misses the not-yet-registered `harness::state::*`.
+    harness::state::claim_private_namespace_at_boot(&iii, cfg.session_timeout_ms).await;
     // Before `harness::turn` is there to read the queue.
     let mut held = harness::held_queue::hold_at_boot(&deps)
         .await
         .context("holding the messages queued before the restart")?;
-    // Claim the private state namespace before its first read (the next line), so
-    // that read never misses the not-yet-registered `harness::state::*`.
-    harness::state::claim_private_namespace_at_boot(&iii, cfg.session_timeout_ms).await;
     // Before a Stop or a status asks for them, and before `harness::turn` is there
     // to end or start a turn of theirs.
     held.extend(harness::limit_wait::recover(&deps).await);

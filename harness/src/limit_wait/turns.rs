@@ -282,8 +282,6 @@ async fn settle(deps: &Deps, mut ended: Ended, since: i64, until: i64, got_throu
     let carry_on = deps.cfg().await.limits.carry_on;
     let mut waited = false;
     let settled = store::update(deps, &session_id, |wait| {
-        // What the person wrote after their Stop is not held for the limit.
-        waited = !ended.stopped && wait.is_some_and(|wait| wait.shown.state == WaitState::Waiting);
         // A harness that went down before the turn's end was through tells of it
         // again: it is noted already, with what the person has said since.
         let noted = wait.filter(|wait| {
@@ -291,6 +289,11 @@ async fn settle(deps: &Deps, mut ended: Ended, since: i64, until: i64, got_throu
                 && wait.shown.trying.is_none()
                 && ended.how != How::Over
         });
+        // What the person wrote after their Stop is not held for the limit. What came
+        // during a last try is, also when only this second time comes to it.
+        let gave_up = noted.is_some_and(|wait| wait.shown.state == WaitState::GaveUp);
+        waited = !ended.stopped
+            && (gave_up || wait.is_some_and(|wait| wait.shown.state == WaitState::Waiting));
         Ok(match noted {
             Some(wait) => Some(wait.clone()),
             None => decide::next(wait, &ended, carry_on, now),

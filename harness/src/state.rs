@@ -961,7 +961,7 @@ async fn claim_private_namespace(iii: &IIIClient, timeout_ms: u64) -> Result<(),
 }
 
 /// Claim the private namespace once at boot, before the first private read
-/// (`limit_wait::recover`). Without it that read targets a
+/// (`held_queue::hold_at_boot`). Without it that read targets a
 /// `harness::state::*` accessor the state worker has not registered yet: the
 /// engine logs the miss as a `Function not found` ERROR before
 /// [`with_private_namespace`] claims and retries. Best-effort: on failure the
