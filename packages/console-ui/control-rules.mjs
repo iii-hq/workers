@@ -28,7 +28,7 @@ const FIELDS = new Set([
 const NAMES = ['aria-label', 'aria-labelledby', 'label', 'title']
 const EMPTY = /^\{?\s*(['"`])\s*\1\s*\}?$/
 /** How a button starts that takes something away for good or lets it out. */
-const RISKY = /^(?:delete|remove|revoke|uninstall|sign out|log out|publish|deploy|pay)\b/i
+const RISKY = /^(?:delete|remove|revoke|uninstall|sign out|log out|publish|deploy|pay|send)\b/i
 
 /** The end of the string or template that starts at `i`, else `i`. */
 function skipQuoted(src, i) {

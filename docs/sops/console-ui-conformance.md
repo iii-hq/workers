@@ -70,7 +70,7 @@ The checked-in injectable UI packages (`ls -d */ui/package.json`) are
 listed; every one builds with strict lint since 2026-09-17. "Domain adapter" means a local component still adds information
 architecture or semantics; it must compose shared controls/tokens and is not
 permission to fork base hover, selection, tooltip, or selector behavior.
-"Strict" is `lint: { strict: true }` in the worker's `build.mjs`.
+"Strict" is `lint: { strict: true }` in the worker's `build.mjs`; a new page starts with `strict: 'all'`.
 
 | Worker UI | Strict | Shared/conformance result | Retained domain surface |
 |---|---|---|---|
