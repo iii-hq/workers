@@ -122,7 +122,7 @@ export function TroubleRow({
       ? pastTitle(category, newest.technicalDetails?.code ?? '', providerName)
       : classifyTurnFailure(newest, { providerName }).title
   const isCardOpen = card !== null && state === 'needs-you'
-  // One that happened once has its time in the line above.
+  // Once is no list: the line above says when, and a card in sight stands alone.
   const listed = isCardOpen && events.length === 1 ? [] : events
   const time = troubleTime(trouble, cardInSight)
   return (
