@@ -406,7 +406,7 @@ export function layoutAt(layouts, width) {
   return at
 }
 
-/** How wide each of `cells` is in a row `width` wide. */
+/** How wide each of `cells` is in a row `width` wide: 0 where the gaps alone are wider than it. */
 export function cellWidths(cells, width, gap) {
   const room = width - (cells.length - 1) * gap
   const fixed = cells.map((c) => (above0(c.width) ? c.width : null))
@@ -416,7 +416,7 @@ export function cellWidths(cells, width, gap) {
   const left = room - taken
   const sizes = cells.map((_, i) => fixed[i] ?? (left * shares[i]) / sum)
   const tight = left < -1e-9 || cells.some((_, i) => fixed[i] === null && sizes[i] < 1)
-  return tight ? cells.map(() => room / cells.length) : sizes
+  return tight ? cells.map(() => Math.max(0, room / cells.length)) : sizes
 }
 
 /**

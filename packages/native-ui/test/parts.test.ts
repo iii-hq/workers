@@ -266,7 +266,9 @@ describe('Tiles', () => {
   it('stand side by side without touching, inside the node, on the lines of their row', () => {
     for (const { name, width, gap = 12, place } of vectors.tiles) {
       for (const [i, a] of place.tiles.entries()) {
-        expect(a.x + a.w, `${name} ${a.id}`).toBeLessThanOrEqual(width + 1e-6)
+        expect(a.w, `${name} ${a.id}`).toBeGreaterThanOrEqual(0)
+        // One with no width is there where the gaps alone are wider than the node.
+        if (a.w) expect(a.x + a.w, `${name} ${a.id}`).toBeLessThanOrEqual(width + 1e-6)
         expect(a.y + a.h, `${name} ${a.id}`).toBeLessThanOrEqual(place.height + 1e-6)
         for (const b of place.tiles.slice(i + 1)) {
           const clear = Math.max(b.x - a.x - a.w, a.x - b.x - b.w, b.y - a.y - a.h, a.y - b.y - b.h)

@@ -11788,6 +11788,63 @@
       }
     },
     {
+      "name": "narrower than its gaps: nothing is under 0 wide",
+      "width": 20,
+      "ids": ["a", "b", "c"],
+      "layouts": [
+        {
+          "rows": [
+            {
+              "cells": [
+                {
+                  "tiles": ["a"]
+                },
+                {
+                  "width": 40,
+                  "tiles": ["b"]
+                },
+                {
+                  "tiles": ["c"]
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "natural": {
+        "a": 100,
+        "b": 60,
+        "c": 80
+      },
+      "place": {
+        "layout": 0,
+        "height": 100,
+        "tiles": [
+          {
+            "id": "a",
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 100
+          },
+          {
+            "id": "b",
+            "x": 12,
+            "y": 0,
+            "w": 0,
+            "h": 100
+          },
+          {
+            "id": "c",
+            "x": 24,
+            "y": 0,
+            "w": 0,
+            "h": 100
+          }
+        ]
+      }
+    },
+    {
       "name": "nothing",
       "width": 300,
       "ids": [],
