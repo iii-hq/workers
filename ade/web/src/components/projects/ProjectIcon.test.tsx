@@ -274,6 +274,26 @@ describe('the icon in the repository', () => {
     ])
   })
 
+  it('has the one for a dark theme beside it, and the theme shows one', async () => {
+    setChatCapabilitiesForTests({ projectIcons: true })
+    const DARK = 'data:image/png;base64,AAAA'
+    engine.call.mockResolvedValue({ ...FOUND, dark: DARK })
+    await draw(<ProjectIcon project={project()} />)
+    const [light, dark] = pictures()
+    expect(light.getAttribute('src')).toBe(PNG)
+    expect(light.classList).toContain('dark:hidden')
+    expect(dark.getAttribute('src')).toBe(DARK)
+    expect(dark.classList).toContain('hidden')
+    expect(dark.classList).toContain('dark:block')
+
+    // The only one there is stands for both.
+    resetFoundIconsForTests()
+    engine.call.mockResolvedValue(FOUND)
+    await draw(<ProjectIcon key="again" project={project()} />)
+    expect(pictures()).toHaveLength(1)
+    expect(pictures()[0].classList).not.toContain('dark:hidden')
+  })
+
   it('is asked for once the engine has the function', async () => {
     engine.call.mockResolvedValue(FOUND)
     await draw(<ProjectIcon project={project()} />)

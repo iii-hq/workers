@@ -19,6 +19,7 @@ import {
   observeIntersections,
 } from '@/hooks/use-lazy-attachment'
 import {
+  foundDarkProjectIcon,
   foundProjectIcon,
   loadFoundProjectIcon,
   subscribeFoundIcons,
@@ -281,6 +282,8 @@ function AutomaticIcon({
   const { projectIcons } = useKnownChatCapabilities()
   const read = () => foundProjectIcon(folders)
   const data = useSyncExternalStore(subscribeFoundIcons, read, read)
+  const readDark = () => foundDarkProjectIcon(folders)
+  const dark = useSyncExternalStore(subscribeFoundIcons, readDark, readDark)
   useEffect(() => {
     if (!projectIcons || !frame.current) return
     return observeIntersections(
@@ -291,7 +294,25 @@ function AutomaticIcon({
   return (
     <span ref={frame} className={cn('inline-flex shrink-0', className)}>
       {data ? (
-        <Picture src={data} name={name} color={color} size={size} />
+        // Both are there and the theme shows one, so it changes with the page.
+        <>
+          <Picture
+            src={data}
+            name={name}
+            color={color}
+            size={size}
+            className={dark ? 'dark:hidden' : undefined}
+          />
+          {dark ? (
+            <Picture
+              src={dark}
+              name={name}
+              color={color}
+              size={size}
+              className="hidden dark:block"
+            />
+          ) : null}
+        </>
       ) : (
         <ProjectIconGlyph name={name} color={color} size={size} />
       )}

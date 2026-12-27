@@ -673,8 +673,9 @@ fn register_workspace(iii: &iii_sdk::IIIClient, state: &AppState) {
             )
             .description(
                 "Console-only: the icon a project has in its own repository (a favicon, an app \
-                 icon, or the one its index.html names), from the first of its `folders` that \
-                 has one. Returns { version, data, path }, `data` as a data URL, all null when \
+                 icon, a logo, or the one a page or a manifest names), from the first of its \
+                 `folders` that has one. Returns { version, data, dark, path }, `data` as a data \
+                 URL and `dark` the one for a dark theme where there are two, all null when \
                  there is none; `data` is null too when `version` is the caller's.",
             )
             .metadata(serde_json::json!({ "internal": true })),

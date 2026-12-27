@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import {
+  foundDarkProjectIcon,
   foundProjectIcon,
   loadFoundProjectIcon,
   resetFoundIconsForTests,
@@ -82,6 +83,28 @@ describe('the icon in a repository', () => {
     engine.call.mockResolvedValue(answer)
     await loadFoundProjectIcon(folders)
     expect(foundProjectIcon(folders)).toBeNull()
+  })
+
+  it('keeps the one for a dark theme with it', async () => {
+    engine.call.mockResolvedValue({ version: 'v1', data: PNG, dark: SVG })
+    await loadFoundProjectIcon(folders)
+    expect(foundDarkProjectIcon(folders)).toBe(SVG)
+
+    vi.advanceTimersByTime(10 * MINUTE)
+    engine.call.mockResolvedValue({ version: 'v1', data: null })
+    await loadFoundProjectIcon(folders)
+    expect(foundProjectIcon(folders)).toBe(PNG)
+    expect(foundDarkProjectIcon(folders)).toBe(SVG)
+
+    vi.advanceTimersByTime(10 * MINUTE)
+    engine.call.mockResolvedValue({
+      version: 'v2',
+      data: PNG,
+      dark: 'https://example.com/a.png',
+    })
+    await loadFoundProjectIcon(folders)
+    expect(foundProjectIcon(folders)).toBe(PNG)
+    expect(foundDarkProjectIcon(folders)).toBeNull()
   })
 
   it('asks again by itself after a failed call, and keeps what it has', async () => {

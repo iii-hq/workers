@@ -10,6 +10,15 @@
   `{ version, data, path }`. It takes a PNG, JPEG, WebP, ICO or a harmless SVG
   of at most 256 KB, only from inside the folder, and never asks the internet.
   Agents can't call it.
+- **More places for a project's icon.** After the favicons,
+  `shell::workspace::icon` looks at what the project declares (`package.json`,
+  `Cargo.toml`, `pyproject.toml`, a web app's or a browser extension's
+  manifest), at its iOS, macOS, Android, Expo, Electron and Tauri icons, at the
+  logo at the top of its README, at `logo.*` and `icon.*` in the usual folders,
+  and at the favicon of a site further down. It passes over badges,
+  screenshots, banners and the logo a template brings, and never searches
+  other people's code or another repository inside. `dark` is the one for a
+  dark theme, where the project has two.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When

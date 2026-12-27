@@ -1,13 +1,15 @@
 //! `shell::workspace::icon`: the icon a project brings in its own repository.
 //!
-//! Where it looks and in which order is T3 Code's
+//! Where it looks first and in which order is T3 Code's
 //! (`ProjectFaviconResolver.ts`), without its reading of JavaScript and of
-//! `.icns`. What counts as an icon is in [`picture`]. An address on the
-//! internet is never asked, and nothing is said about any other file.
+//! `.icns`; where it looks after that is in [`wider`]. What counts as an icon
+//! is in [`picture`]. An address on the internet is never asked, and nothing is
+//! said about any other file.
 //!
 //! Copyright (c) 2026 T3 Tools Inc. MIT License, see `ade/NOTICE`.
 
 mod picture;
+mod wider;
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -92,6 +94,9 @@ pub struct WorkspaceIconResponse {
     pub version: Option<String>,
     /// The picture as a data URL; null when `version` is the caller's.
     pub data: Option<String>,
+    /// The same for a dark theme, where the project has another one for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dark: Option<String>,
     /// The icon's canonical path.
     pub path: Option<String>,
 }
@@ -100,7 +105,41 @@ pub struct WorkspaceIconResponse {
 struct Icon {
     version: String,
     data: String,
+    dark: Option<String>,
     path: String,
+}
+
+/// A file that counts as an icon.
+struct Picture {
+    path: PathBuf,
+    bytes: Vec<u8>,
+    media_type: &'static str,
+}
+
+impl Picture {
+    fn into_icon(self, dark: Option<Self>) -> Icon {
+        let dark = dark.filter(|dark| dark.bytes != self.bytes);
+        let mut digest = Sha256::new_with_prefix(&self.bytes);
+        if let Some(dark) = &dark {
+            digest.update(&dark.bytes);
+        }
+        let digest = digest.finalize();
+        Icon {
+            version: digest
+                .iter()
+                .take(8)
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+            data: self.data_url(),
+            dark: dark.map(|dark| dark.data_url()),
+            path: self.path.to_string_lossy().into_owned(),
+        }
+    }
+
+    fn data_url(&self) -> String {
+        let body = base64::engine::general_purpose::STANDARD.encode(&self.bytes);
+        format!("data:{};base64,{body}", self.media_type)
+    }
 }
 
 /// What was found, and that nothing was, by folder.
@@ -126,6 +165,7 @@ pub async fn handle_icon(
             return WorkspaceIconResponse {
                 version: Some(icon.version.clone()),
                 data: (!known).then(|| icon.data.clone()),
+                dark: icon.dark.clone().filter(|_| !known),
                 path: Some(icon.path.clone()),
             };
         }
@@ -193,6 +233,11 @@ fn find_icon(folder: &str, cfg: &ShellConfig, deadline: Instant) -> Option<Icon>
         .find_map(|name| project.icon(name))
         .or_else(|| PAGES.iter().find_map(|page| project.icon_named_in(page)))
         .or_else(|| LAST_ICONS.iter().find_map(|name| project.icon(name)))
+        .map(|light| {
+            let dark = wider::dark_of(&project, &light);
+            light.into_icon(dark)
+        })
+        .or_else(|| wider::find(&project))
 }
 
 struct Project<'a> {
@@ -203,26 +248,23 @@ struct Project<'a> {
 }
 
 impl Project<'_> {
-    fn icon(&self, name: &str) -> Option<Icon> {
+    fn icon(&self, name: &str) -> Option<Picture> {
+        if wider::is_template_icon(name) {
+            return None;
+        }
         let (path, bytes) = self.read(name, MAX_ICON_BYTES + 1)?;
         if bytes.len() as u64 > MAX_ICON_BYTES {
             return None;
         }
         let media_type = picture::media_type(&bytes)?;
-        let version = Sha256::digest(&bytes)
-            .iter()
-            .take(8)
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        let body = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        Some(Icon {
-            version,
-            data: format!("data:{media_type};base64,{body}"),
-            path: path.to_string_lossy().into_owned(),
+        Some(Picture {
+            path,
+            bytes,
+            media_type,
         })
     }
 
-    fn icon_named_in(&self, page: &str) -> Option<Icon> {
+    fn icon_named_in(&self, page: &str) -> Option<Picture> {
         let (_, bytes) = self.read(page, PAGE_BYTES)?;
         icon_links(&String::from_utf8_lossy(&bytes))
             .iter()
@@ -260,6 +302,35 @@ impl Project<'_> {
         let mut bytes = Vec::new();
         file.take(limit).read_to_end(&mut bytes).ok()?;
         Some((path, bytes))
+    }
+
+    /// The files and folders in a folder of the project, by name, and which are
+    /// folders. Links and anything else are left out, and only the first
+    /// `limit` are looked at.
+    fn entries(&self, name: &str, limit: usize) -> Vec<(String, bool)> {
+        let folder = self
+            .inside(name)
+            .filter(|path| !self.is_over() && !is_denylisted(path, self.cfg));
+        let Some(Ok(folder)) = folder.map(std::fs::read_dir) else {
+            return Vec::new();
+        };
+        let mut entries: Vec<(String, bool)> = folder
+            .take(limit)
+            .filter_map(|entry| {
+                let entry = entry.ok()?;
+                let kind = entry.file_type().ok()?;
+                let name = entry.file_name().into_string().ok()?;
+                (kind.is_dir() || kind.is_file()).then_some((name, kind.is_dir()))
+            })
+            .collect();
+        entries.sort();
+        entries
+    }
+
+    /// What a file inside the project is called there, with `/` everywhere.
+    fn name_of(&self, path: &Path) -> Option<String> {
+        let name = path.strip_prefix(&self.root).ok()?.to_str()?;
+        Some(name.replace(std::path::MAIN_SEPARATOR, "/"))
     }
 }
 

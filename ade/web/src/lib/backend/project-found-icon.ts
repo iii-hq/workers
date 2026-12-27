@@ -23,11 +23,16 @@ interface Kept {
   version: string | null
   /** Null when there is no icon that can be shown. */
   data: string | null
+  /** The one for a dark theme, where the project has another one for it. */
+  dark: string | null
   at: number
 }
 
 const kept = new Map<string, Kept>()
 const asker = createAsker()
+
+const shown = (data: unknown): string | null =>
+  typeof data === 'string' && FOUND.test(data) ? data : null
 
 const keyOf = (folders: readonly string[]) => JSON.stringify(folders)
 
@@ -38,6 +43,13 @@ export function foundProjectIcon(
   folders: readonly string[],
 ): string | null | undefined {
   return kept.get(keyOf(folders))?.data
+}
+
+/** The icon for a dark theme; null when the other one stands for both. */
+export function foundDarkProjectIcon(
+  folders: readonly string[],
+): string | null | undefined {
+  return kept.get(keyOf(folders))?.dark
 }
 
 /** Ask for a project's icon, unless the answer is fresh or on its way. */
@@ -55,24 +67,20 @@ export async function loadFoundProjectIcon(
     const answer = await client.call<{
       version?: unknown
       data?: unknown
+      dark?: unknown
     } | null>(WORKSPACE_ICON_FUNCTION_ID, {
       folders,
       ...(before?.version ? { version: before.version } : {}),
     })
     const version = typeof answer?.version === 'string' ? answer.version : null
-    const data = answer?.data
-    kept.set(key, {
-      version,
-      data:
-        typeof data === 'string'
-          ? FOUND.test(data)
-            ? data
-            : null
-          : version !== null && version === before?.version
-            ? before.data
-            : null,
-      at: Date.now(),
-    })
+    // No bytes means that the version is still the same.
+    const same =
+      version !== null &&
+      version === before?.version &&
+      typeof answer?.data !== 'string'
+    const data = same ? before.data : shown(answer?.data)
+    const dark = same ? before.dark : shown(answer?.dark)
+    kept.set(key, { version, data, dark, at: Date.now() })
   })
 }
 

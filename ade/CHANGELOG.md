@@ -20,14 +20,15 @@
 
 ### Added
 
-- **A project has an icon of its own**: the favicon or app icon in its repository, else one or two
-  letters from its name, in its colour. It takes the coloured folder's place in the sidebar, the
-  chat header, "Move to project", Settings and the dialogs that list projects. **Edit project** has
-  an Icon row to choose another: a symbol or letters in the project's colour, an emoji, a picture,
-  or "Only the colour" for the folder; "Automatic" takes the choice away. A picture (PNG, JPEG, WebP
-  or SVG) is chosen with the button, dropped on the Picture tab or pasted while it is open, and
-  scaled to at most 128 by 128 pixels in the browser. The row shows only with a harness that takes
-  icons, and the repository's icon needs an `ide` with `shell::workspace::icon`.
+- **A project has an icon of its own**: the favicon, app icon or logo in its repository (the dark
+  one in the dark theme, where there are two), else one or two letters from its name, in its colour.
+  It takes the coloured folder's place in the sidebar, the chat header, "Move to project", Settings
+  and the dialogs that list projects. **Edit project** has an Icon row to choose another: a symbol
+  or letters in the project's colour, an emoji, a picture, or "Only the colour" for the folder;
+  "Automatic" takes the choice away. A picture (PNG, JPEG, WebP or SVG) is chosen with the button,
+  dropped on the Picture tab or pasted while it is open, and scaled to at most 128 by 128 pixels in
+  the browser. The row shows only with a harness that takes icons, and the repository's icon needs
+  an `ide` with `shell::workspace::icon`.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
