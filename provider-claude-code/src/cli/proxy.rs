@@ -28,6 +28,7 @@ use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, ready};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -56,11 +57,14 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::sign::CertifiedKey;
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
 use serde_json::Value;
+use socket2::{SockRef, TcpKeepalive};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, ToSocketAddrs};
 use tokio::sync::watch;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
+
+use crate::cli::util::now_ms;
 
 const UPSTREAM: &str = "api.anthropic.com";
 const CA_NAME: &str = "provider-claude-code local CA";
@@ -69,6 +73,20 @@ const LEAF_LIFETIME: time::Duration = time::Duration::days(825);
 /// A leaf this close to expiring is replaced, so a running proxy never serves an expired one.
 const RENEW_BEFORE: Duration = Duration::from_secs(30 * 86_400);
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a server may take to be reached, its TLS handshake included.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// A kept connection idle for longer gets no request: after sleep, or a change
+/// of Wi-Fi or VPN, it can be dead with nobody told.
+const REUSE_WITHIN: Duration = Duration::from_secs(30);
+/// A connection that says nothing is asked after this long, then every
+/// [`PROBE_EVERY`], and given up after [`PROBES`] without an answer.
+const PROBE_AFTER: Duration = Duration::from_secs(20);
+const PROBE_EVERY: Duration = Duration::from_secs(10);
+const PROBES: u32 = 3;
+/// What was sent and stays unconfirmed for this long ends the connection, too
+/// (Linux: without it a request on a dead one waits a quarter of an hour).
+#[cfg(target_os = "linux")]
+const UNCONFIRMED: Duration = Duration::from_secs(60);
 /// An event larger than this is dropped from the parser, which bounds its memory.
 const MAX_EVENT_BYTES: usize = 16 << 20;
 
@@ -372,14 +390,13 @@ async fn proxy_request(
     }
 
     // The target is reached before answering, so a refused one is a 502 rather than a dropped socket.
-    let mut target = match TcpStream::connect((host, port)).await {
+    let mut target = match dial((host, port)).await {
         Ok(target) => target,
         Err(error) => {
             tracing::debug!("tunnel target unreachable: {error}");
             return Ok(status(StatusCode::BAD_GATEWAY));
         }
     };
-    let _ = target.set_nodelay(true);
     spawn_until_stopped(&ctx.stopped, async move {
         if let Ok(client) = client.await {
             let _ = tokio::io::copy_bidirectional(&mut TokioIo::new(client), &mut target).await;
@@ -521,29 +538,51 @@ async fn forward(
         }
         None => body.boxed_unsync(),
     };
-    Ok(Response::from_parts(parts, body))
+    lane.heard();
+    let body = body.map_frame(move |frame| {
+        lane.heard();
+        frame
+    });
+    Ok(Response::from_parts(parts, body.boxed_unsync()))
 }
 
 /// The upstream connection that serves one client connection's requests, in
 /// the order the client sends them, so keep-alive on one side is keep-alive on the other.
 #[derive(Default)]
-struct Lane(Mutex<Option<SendRequest<UpBody>>>);
+struct Lane {
+    kept: Mutex<Option<SendRequest<UpBody>>>,
+    /// When the upstream last sent something, by the clock on the wall: the
+    /// other one stands still while the computer sleeps.
+    heard: AtomicU64,
+}
 
 impl Lane {
     async fn sender(&self, ctx: &Ctx) -> anyhow::Result<SendRequest<UpBody>> {
-        let idle = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
-        if let Some(mut sender) = idle
+        let kept = self
+            .kept
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let idle = now_ms().saturating_sub(self.heard.load(Ordering::Relaxed));
+        if let Some(mut sender) = kept
+            && u128::from(idle) < REUSE_WITHIN.as_millis()
             && sender.ready().await.is_ok()
         {
             return Ok(sender);
         }
-        open_upstream(ctx).await
+        let sender = open_upstream(ctx).await?;
+        self.heard();
+        Ok(sender)
     }
 
     fn keep(&self, sender: SendRequest<UpBody>) {
         if !sender.is_closed() {
-            *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
+            *self.kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
         }
+    }
+
+    fn heard(&self) {
+        self.heard.store(now_ms(), Ordering::Relaxed);
     }
 }
 
@@ -572,13 +611,33 @@ async fn send(
     }
 }
 
-async fn connect_upstream(upstream: &Upstream) -> anyhow::Result<TlsStream<TcpStream>> {
-    let tcp = TcpStream::connect(upstream.addr.as_str()).await?;
+/// Connects within [`CONNECT_TIMEOUT`], and notices when the other side is gone.
+async fn dial(addr: impl ToSocketAddrs) -> std::io::Result<TcpStream> {
+    let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await??;
     let _ = tcp.set_nodelay(true);
-    let tls = TlsConnector::from(upstream.tls.clone())
-        .connect(upstream.name.clone(), tcp)
-        .await?;
-    Ok(tls)
+    let socket = SockRef::from(&tcp);
+    let probes = TcpKeepalive::new()
+        .with_time(PROBE_AFTER)
+        .with_interval(PROBE_EVERY)
+        .with_retries(PROBES);
+    if let Err(error) = socket.set_tcp_keepalive(&probes) {
+        tracing::debug!("no keep-alive on a connection: {error}");
+    }
+    #[cfg(target_os = "linux")]
+    if let Err(error) = socket.set_tcp_user_timeout(Some(UNCONFIRMED)) {
+        tracing::debug!("no limit for unconfirmed data on a connection: {error}");
+    }
+    Ok(tcp)
+}
+
+async fn connect_upstream(upstream: &Upstream) -> anyhow::Result<TlsStream<TcpStream>> {
+    let connected = async {
+        let tcp = dial(upstream.addr.as_str()).await?;
+        TlsConnector::from(upstream.tls.clone())
+            .connect(upstream.name.clone(), tcp)
+            .await
+    };
+    Ok(tokio::time::timeout(CONNECT_TIMEOUT, connected).await??)
 }
 
 async fn open_upstream(ctx: &Ctx) -> anyhow::Result<SendRequest<UpBody>> {
@@ -977,7 +1036,7 @@ fn write_file(path: &Path, contents: &str, mode: u32) -> anyhow::Result<()> {
 mod tests {
     use std::net::{Ipv4Addr, SocketAddr};
     use std::os::unix::fs::PermissionsExt as _;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     use http_body_util::Full;
     use http_body_util::channel::Channel;
@@ -1733,6 +1792,59 @@ mod tests {
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
         record.wait_end().await;
         assert_eq!(record.ends(), vec![true]);
+    }
+
+    // Prevents: a chat that hangs for minutes after sleep or a change of Wi-Fi,
+    // its request sent into a connection that is dead with nobody told.
+    #[tokio::test]
+    async fn a_connection_idle_for_long_gets_no_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let no_certificate = Arc::new(rustls::server::ResolvesServerCertUsingSni::new());
+        let server = ServerConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_cert_resolver(no_certificate);
+        let (_stop, stopped) = watch::channel(false);
+        let mut ctx = Ctx {
+            acceptor: TlsAcceptor::from(Arc::new(server)),
+            upstream: test_upstream(dir.path()).await,
+            tap: recording_tap(&Record::default()),
+            signer: None,
+            stopped,
+        };
+        let lane = Lane::default();
+        lane.keep(lane.sender(&ctx).await.unwrap());
+        // From here on only the kept connection works.
+        ctx.upstream = unreachable_upstream();
+        lane.keep(lane.sender(&ctx).await.expect("a fresh one is used again"));
+        let long_ago = now_ms() - REUSE_WITHIN.as_millis() as u64;
+        lane.heard.store(long_ago, Ordering::Relaxed);
+        assert!(lane.sender(&ctx).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_went_silent_is_noticed() {
+        let listener = TcpListener::bind((LOCAL, 0)).await.unwrap();
+        let tcp = dial(listener.local_addr().unwrap()).await.unwrap();
+        let socket = SockRef::from(&tcp);
+        assert!(socket.keepalive().unwrap());
+        assert_eq!(socket.tcp_keepalive_time().unwrap(), PROBE_AFTER);
+        #[cfg(target_os = "linux")]
+        assert_eq!(socket.tcp_user_timeout().unwrap(), Some(UNCONFIRMED));
+    }
+
+    // Prevents: a request that waits for a server that takes the connection
+    // and then says nothing.
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_never_answers_the_handshake_is_given_up() {
+        let listener = TcpListener::bind((LOCAL, 0)).await.unwrap();
+        let upstream = Upstream {
+            addr: listener.local_addr().unwrap().to_string(),
+            ..unreachable_upstream()
+        };
+        let connected = tokio::time::timeout(CONNECT_TIMEOUT * 2, connect_upstream(&upstream));
+        assert!(connected.await.expect("it gives up by itself").is_err());
     }
 
     #[tokio::test]

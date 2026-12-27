@@ -140,6 +140,12 @@
 
 ### Fixed
 
+- **A conversation no longer hangs on a dead connection** after sleep, or a
+  change of Wi-Fi or VPN. The stream proxy kept its connection to the API and
+  sent the next request into it, with no limit, however long it had been idle.
+  It now opens a new one after 30 s without a word from the API, gives a server
+  10 s to be reached, and gives up a connection whose other side is gone within
+  about a minute; Claude Code then asks again.
 - **A message to a continued conversation is no longer left unsent.** When
   Claude Code had to be continued (after a restart of the computer, say), the
   message could be typed before Claude Code read its input: it stood in the
