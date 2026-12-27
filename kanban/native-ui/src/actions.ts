@@ -1,0 +1,245 @@
+/** What the person does to tickets from more than one screen: open, make, assign, move, answer, many at once. */
+
+import { iii, type NodeRef } from '@iii-dev/native-ui'
+import { kanban, type Summary, type Ticket } from './api'
+import { quickAnswers } from './asks'
+import { allRows } from './board'
+import { setLane, setOpened } from './choices'
+import { plural, priorityLabel, shareText } from './format'
+import { pick, pickAgent } from './pages/pick'
+import type { TicketRow } from './rows'
+import {
+  filters,
+  lanes,
+  meta,
+  moveTicket,
+  nameOf,
+  OFFLINE,
+  online,
+  projectOf,
+  projects,
+  readable,
+  scope,
+  setFilters,
+  toast,
+  wrote,
+} from './state'
+import { answer, asks } from './waiting'
+
+/** Does `work`; what fails is told in words. */
+export async function tell(work: () => unknown): Promise<void> {
+  try {
+    await work()
+  } catch (err) {
+    toast(readable(err), 'error')
+  }
+}
+
+/** The host counts the seconds of a touch, not of a page on its way: a second touch must not open it twice. */
+let opening = false
+export async function openTicket(key: string): Promise<void> {
+  if (opening) return
+  opening = true
+  setTimeout(() => {
+    opening = false
+  }, 400)
+  setOpened(key)
+  await iii.nav.push('ticket', { key })
+}
+
+export async function newTicket(status?: string | null): Promise<void> {
+  const m = meta()
+  if (!m) return
+  const project = projectOf(scope())
+  const result = await iii.nav.push<{ key: string; status: string }>('new', {
+    status: status ?? m.defaultStatus,
+    ...(project && !project.archived ? { project: project.id } : {}),
+  })
+  if (!result || typeof result.key !== 'string') return
+  if (typeof result.status === 'string') setLane(result.status)
+  await openTicket(result.key)
+}
+
+// ── The project on screen ───────────────────────────────────────────────────
+
+/** Projects in the header's menu: past these, a page with a search. */
+const PROJECTS_SHOWN = 9
+
+const showProject = (id: string | null) => setFilters({ ...filters(), projects: id === null ? [] : [id] })
+
+/** The projects with something open first, the ones with the most of it before. */
+export async function chooseProject(anchor: NodeRef | null): Promise<void> {
+  const now = scope()
+  const open = (p: { total: number; done: number }) => p.total - p.done
+  const live = projects()
+    .filter((p) => !p.archived)
+    .sort((a, b) => Number(open(b) > 0) - Number(open(a) > 0) || open(b) - open(a))
+  const current = projectOf(now)
+  const first = live.slice(0, PROJECTS_SHOWN)
+  if (current && !first.includes(current)) first.unshift(current)
+  const more = live.length > first.length
+  const choice = await iii.ui.actionMenu(anchor, {
+    title: 'Project',
+    actions: [
+      { label: 'All projects', icon: 'layers', checked: !filters().projects.length },
+      ...first.map((p) => ({
+        label: p.name,
+        icon: 'folder',
+        checked: p.id === now,
+        hint: open(p) > 0 ? `${open(p)} open` : undefined,
+      })),
+      ...(more ? [{ label: 'More projects…', icon: 'search' }] : []),
+    ],
+  })
+  if (choice === 0) showProject(null)
+  else if (first[choice - 1]) showProject(first[choice - 1].id)
+  else if (more && choice === first.length + 1) {
+    const picked = await pick({ kind: 'project', current: now })
+    if (picked) showProject(picked.value ?? '')
+  }
+}
+
+// ── One ticket ──────────────────────────────────────────────────────────────
+
+/** The ticket of a row as the board has it now: it may have gone since the touch. */
+const live = (id: string) => allRows(lanes()).find((r) => r.id === id)
+
+/** The long press on a card or a row (or a lift released without moving). `extra` goes first. */
+export async function ticketMenu(item: TicketRow, extra?: { label: string; icon: string; run: () => void }): Promise<void> {
+  const m = meta()
+  if (!m) return
+  const items: { label: string; icon: string; run: (row: Summary) => unknown }[] = [
+    ...(extra ? [extra] : []),
+    { label: 'Open', icon: 'arrow-right', run: (row) => openTicket(row.key) },
+    { label: 'Move to…', icon: 'columns-2', run: moveTo },
+    { label: 'Assign…', icon: 'user-plus', run: (row) => assign([row]) },
+    { label: 'Priority…', icon: 'signal-high', run: (row) => setPriority([row]) },
+    {
+      label: 'Copy key',
+      icon: 'copy',
+      run: async (row) => {
+        await iii.clipboard.writeText(row.key)
+        toast(`Copied ${row.key}`)
+      },
+    },
+    {
+      label: 'Share',
+      icon: 'share-2',
+      run: (row) => iii.share({ text: shareText(row.key, row.title), title: row.key }),
+    },
+  ]
+  const choice = await iii.ui.actionMenu(null, {
+    title: item.ticketKey,
+    subtitle: item.title,
+    actions: items.map(({ label, icon }) => ({ label, icon })),
+  })
+  const row = live(item.key)
+  if (row) await tell(() => items[choice]?.run(row))
+}
+
+async function moveTo(row: Summary): Promise<void> {
+  const column = await chooseColumn(`Move ${row.key} to`, row.status)
+  if (column && column !== row.status) await moveTicket(row.id, column)
+}
+
+async function chooseColumn(title: string, current: string | null): Promise<string | null> {
+  const columns = meta()?.columns ?? []
+  const to = await iii.ui.actionMenu(null, {
+    title,
+    actions: columns.map((c) => ({ label: c.label, checked: c.id === current })),
+  })
+  return columns[to]?.id ?? null
+}
+
+/** Answers with the option a card shows at `i`. */
+export function answerCard(item: TicketRow, i: number): void {
+  const ask = asks().get(item.ask ?? '')
+  const option = ask && quickAnswers(ask)?.[i]
+  // The question went between the drawing and the touch.
+  if (!ask || !option) return toast('That question is over')
+  void answer(ask, item.ticketKey, [{ header: ask.items[0].header, choice: option.label }], option.label)
+}
+
+// ── Many tickets ────────────────────────────────────────────────────────────
+
+/**
+ * One write after the other; what fails is told once, with the first reason, and the rest goes on. Resolves with the
+ * tickets that didn't take it.
+ */
+async function each(rows: readonly Summary[], done: string, work: (row: Summary) => Promise<Ticket>): Promise<Summary[]> {
+  if (!online()) {
+    toast(OFFLINE, 'error')
+    return [...rows]
+  }
+  const failed: Summary[] = []
+  let why = ''
+  for (const row of rows) {
+    try {
+      wrote(await work(row))
+    } catch (err) {
+      why ||= `${row.key}: ${readable(err)}`
+      failed.push(row)
+    }
+  }
+  if (failed.length)
+    toast(rows.length > 1 ? `${failed.length} of ${rows.length} didn't change. ${why}` : `Couldn't save ${why}`, 'error')
+  else toast(done, 'success')
+  return failed
+}
+
+const what = (rows: readonly Summary[]) => (rows.length === 1 ? rows[0].key : plural(rows.length, 'ticket'))
+
+/** The value all of `rows` have, or null. */
+const shared = <T,>(rows: readonly Summary[], of: (t: Summary) => T): T | null =>
+  rows.length && rows.every((r) => of(r) === of(rows[0])) ? of(rows[0]) : null
+
+/** Each of these resolves with the tickets that stay as they were (none = all of them changed), or null after Back. */
+export async function assign(rows: readonly Summary[]): Promise<Summary[] | null> {
+  const current = shared(rows, (t) => t.assignee ?? '')
+  const picked = await pickAgent(current || null)
+  if (picked === undefined || (picked ?? '') === current) return null
+  return each(rows, picked ? `${what(rows)} with ${nameOf(picked)}` : `${what(rows)} with nobody`, (row) =>
+    kanban.update(row.id, { assignee: picked }),
+  )
+}
+
+export async function setPriority(rows: readonly Summary[]): Promise<Summary[] | null> {
+  const priorities = meta()?.priorities ?? []
+  const current = shared(rows, (t) => t.priority)
+  const choice = await iii.ui.actionMenu(null, {
+    title: `Priority of ${what(rows)}`,
+    actions: priorities.map((p) => ({ label: priorityLabel(p), checked: p === current })),
+  })
+  const priority = priorities[choice]
+  if (!priority || priority === current) return null
+  return each(rows, `${what(rows)}: ${priority} priority`, (row) => kanban.update(row.id, { priority }))
+}
+
+export async function addLabel(rows: readonly Summary[]): Promise<Summary[] | null> {
+  const picked = await pick({ kind: 'label' })
+  const label = picked?.value
+  if (!label) return null
+  return each(rows, `${what(rows)} labelled ${label}`, (row) => kanban.update(row.id, { add_labels: [label] }))
+}
+
+export async function moveMany(rows: readonly Summary[]): Promise<Summary[] | null> {
+  const to = await chooseColumn(`Move ${what(rows)} to`, shared(rows, (t) => t.status))
+  if (!to) return null
+  const label = meta()?.columns.find((c) => c.id === to)?.label ?? to
+  const moving = rows.filter((r) => r.status !== to)
+  const failed: Summary[] = []
+  // Through each card's own queue: it says by itself why one didn't move.
+  for (const row of moving) if (!(await moveTicket(row.id, to, undefined, row.status))) failed.push(row)
+  if (!failed.length) toast(`${what(rows)} in ${label}`, 'success')
+  return failed
+}
+
+export async function removeMany(rows: readonly Summary[]): Promise<Summary[] | null> {
+  const ok = await iii.ui.confirm({
+    title: `Delete ${what(rows)}?`,
+    message: 'Off the board, but kept in the board file with the comments: each can be restored from its own page.',
+    confirm: 'Delete',
+    destructive: true,
+  })
+  return ok ? each(rows, `Deleted ${what(rows)}`, (row) => kanban.remove(row.id)) : null
+}

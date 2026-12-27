@@ -1,0 +1,125 @@
+/**
+ * The questions agents ask on tickets: which are open, which can be answered
+ * right on a card, what an answer is made of, and the words for one that is
+ * over. Pure: no `iii`.
+ */
+
+import type { AskAnswer, AskItem, ChangeEvent, Comment, OpenAsk, Outcome } from './api'
+import { openAsk } from './api'
+
+export type Asks = ReadonlyMap<string, OpenAsk>
+
+/** The most characters of each answer that fit side by side on a card, by how many there are. */
+const SHORT = [0, 36, 18, 10]
+
+/** The answers a card shows as buttons: one question, one choice, at most three short ones. Null = the ticket asks it. */
+export function quickAnswers(ask: OpenAsk): AskItem['options'] | null {
+  const [item, ...rest] = ask.items
+  if (!item || rest.length || item.multi) return null
+  const most = SHORT[item.options.length]
+  if (!most) return null
+  // The same words twice can't be told apart, in the answer neither.
+  if (new Set(item.options.map((o) => o.label)).size !== item.options.length) return null
+  return item.options.every((o) => [...o.label].length <= most) ? item.options : null
+}
+
+/** The question itself, and what the agent wrote after it: it ends at the first `?` with more behind it, or the line. */
+export function lead(question: string): { ask: string; more: string } {
+  const text = question.trim()
+  const marks = [text.indexOf('? ') + 1, text.indexOf('?\n') + 1, text.indexOf('\n')].filter((at) => at > 0)
+  if (!marks.length) return { ask: text, more: '' }
+  const at = Math.min(...marks)
+  return { ask: text.slice(0, at).trim(), more: text.slice(at).trim() }
+}
+
+/** What a card says of an ask. */
+export function headline(ask: OpenAsk): string {
+  const first = lead(ask.items[0]?.question ?? '').ask
+  return ask.items.length > 1 ? `${first} And ${ask.items.length - 1} more` : first
+}
+
+/** The person's picks for one question of an ask: options by their words, and words of their own. */
+export interface Pick {
+  options: readonly string[]
+  other: string
+}
+
+export const EMPTY_PICK: Pick = { options: [], other: '' }
+
+export const isAnswered = (pick: Pick | undefined) => !!pick && (pick.options.length > 0 || !!pick.other.trim())
+
+/** The answers to send, one per question in order; a question left alone goes as skipped. */
+export function answersOf(items: readonly AskItem[], picks: readonly (Pick | undefined)[]): AskAnswer[] {
+  return items.map((item, i) => {
+    const pick = picks[i]
+    const { header } = item
+    if (!pick || !isAnswered(pick)) return { header, skipped: true }
+    const other = pick.other.trim()
+    // One choice or words of one's own, never both; where several can be chosen, the words go with them.
+    if (!item.multi) return other ? { header, other } : { header, choice: pick.options[0] }
+    return { header, ...(pick.options.length ? { choices: [...pick.options] } : {}), ...(other ? { other } : {}) }
+  })
+}
+
+/** Why an answer was refused, as the harness says it, in words for a person. */
+export function refusal(message: string): string {
+  if (/withdrawn by the asker/.test(message)) return 'The question was taken back'
+  const by = /already answered(?: by ([a-z-]+))?/.exec(message)
+  if (!by) return message
+  if (by[1] === 'expiry') return 'It stopped waiting and went on by itself'
+  return by[1] === 'chat' ? 'It was already answered in the Chat' : 'It was already answered somewhere else'
+}
+
+/**
+ * The open questions after an event: its comment asks or closes one, and a
+ * ticket that says it has none has none. `null` when the ticket has more than
+ * the app knows of: they have to be read.
+ */
+export function applyAsk(asks: Asks, event: ChangeEvent, closed: ReadonlySet<string>): Asks | null {
+  const t = event.ticket
+  if (!t) return asks
+  let next: Map<string, OpenAsk> | undefined
+  const change = () => {
+    next ??= new Map(asks)
+    return next
+  }
+  const { comment } = event
+  if (comment?.answer && comment.parent_id && asks.has(comment.parent_id)) change().delete(comment.parent_id)
+  const asked = comment && !closed.has(comment.id) ? openAsk(comment, t.id) : null
+  if (asked && !asks.has(asked.id)) change().set(asked.id, asked)
+  const mine = [...(next ?? asks).values()].filter((a) => a.ticket_id === t.id)
+  if (t.deleted_at || !t.open_questions) for (const a of mine) change().delete(a.id)
+  else if (mine.length < t.open_questions) return null
+  return next ?? asks
+}
+
+/** How a question ended, for the one who was reading it. */
+export function endWords(answer: { text: string; outcome: Outcome }, who: string): string {
+  switch (answer.outcome) {
+    case 'withdrawn':
+      return 'The question was taken back'
+    case 'expired_default':
+      return 'Nobody answered in time, so it went on by itself'
+    case 'dismissed':
+      return who === 'You' ? 'You let it decide' : `${who} let it decide`
+    default: {
+      const said = plainAnswer(answer.text)
+      return said ? `${who} answered: ${said}` : `${who} answered`
+    }
+  }
+}
+
+/** `Overlap: 30 days` → `30 days`; several questions keep their headers. */
+export function plainAnswer(text: string): string {
+  const lines = text
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+  if (lines.length !== 1) return lines.join('; ')
+  const at = lines[0].indexOf(': ')
+  return at > 0 && at <= 40 ? lines[0].slice(at + 2) : lines[0]
+}
+
+/** The question a reply closed, or null. */
+export const closedBy = (comments: readonly Comment[], reply: Comment): Comment | null =>
+  (reply.answer && comments.find((c) => c.id === reply.parent_id && c.question)) || null

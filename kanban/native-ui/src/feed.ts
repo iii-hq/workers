@@ -8,9 +8,9 @@
  */
 
 import { type createList, untrack } from '@iii-dev/native-ui'
-import type { CardRow } from './cards'
+import type { TicketRow } from './rows'
 
-type Source = ReturnType<typeof createList<CardRow>>
+type Source = ReturnType<typeof createList<TicketRow>>
 
 /** Rows added per step when a lane grows a lot at once. */
 export const CHUNK = 300
@@ -18,7 +18,7 @@ export const CHUNK = 300
 export const FEED_PAUSE = 1
 
 /** `feed(source, items)`: nothing when the items are the ones it has, else a set, or a big growth in steps. */
-export function createFeeder(): (source: Source, items: CardRow[]) => void {
+export function createFeeder(): (source: Source, items: TicketRow[]) => void {
   const timers = new Map<Source, number>()
   return (source, items) => {
     const timer = timers.get(source)

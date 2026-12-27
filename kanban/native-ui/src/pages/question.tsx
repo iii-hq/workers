@@ -1,0 +1,260 @@
+/**
+ * A question on its ticket, answered in place: each option with its own
+ * words, the agent's advice marked, words of the person's own where the agent
+ * takes them. One question is answered by one touch; several are chosen, then
+ * sent together. When it is over (answered elsewhere, taken back) its place
+ * says how.
+ */
+
+import {
+  Button,
+  Card,
+  Column,
+  createSignal,
+  For,
+  Icon,
+  IconButton,
+  Row,
+  Show,
+  Spinner,
+  Text,
+  TextField,
+  Timestamp,
+} from '@iii-dev/native-ui'
+import type { AskItem, AskOption } from '../api'
+import { EMPTY_PICK, isAnswered, lead } from '../asks'
+import type { Desk, Question } from '../desk'
+import { plural } from '../format'
+import { isRoomy } from '../ui'
+import { refused, sending } from '../waiting'
+
+export function QuestionCard(props: { question: Question; desk: Desk }) {
+  const ask = () => props.question.ask
+  const going = () => sending().get(ask().id)
+  const single = () => ask().items.length === 1 && !ask().items[0].multi
+  const answered = () => ask().items.filter((_, i) => isAnswered(props.desk.picksOf(ask())[i])).length
+
+  return (
+    <Show
+      when={props.question.ended === null}
+      fallback={
+        <Card testTag="question-over" gap={4}>
+          <Text role="small" tone="muted">
+            {lead(ask().items[0].question).ask}
+          </Text>
+          <Text role="strong">{props.question.ended}</Text>
+        </Card>
+      }
+    >
+      <Card testTag="question" tone="attention" gap={12} padding={16}>
+        <Row gap={6}>
+          <Icon name="hand" size={16} tone="attention" />
+          <Text role="small" tone="secondary" maxLines={1} weight={1}>
+            {`${props.question.who} asks`}
+          </Text>
+          <Timestamp at={ask().asked_at || null} style="relative" role="small" tone="muted" visible={ask().asked_at > 0} />
+        </Row>
+        <For each={ask().items}>
+          {(item, i) => (
+            <Asked
+              item={item}
+              why={i() === ask().items.length - 1 ? ask().why : ''}
+              index={i()}
+              single={single()}
+              question={props.question}
+              desk={props.desk}
+            />
+          )}
+        </For>
+        <Show when={refused().get(ask().id)}>
+          {(why: () => string) => (
+            <Text testTag="refused" role="small" tone="danger">
+              {`Your answer didn't go: ${why()}`}
+            </Text>
+          )}
+        </Show>
+        <Row gap={8}>
+          <Show when={!single()}>
+            <Button
+              testTag="send-answers"
+              small
+              kind="primary"
+              loading={!!going()}
+              enabled={answered() > 0 && !going()}
+              onPress={() => void props.desk.sendPicks(ask())}
+            >
+              {answered() < ask().items.length && answered() > 0
+                ? `Send ${plural(answered(), 'answer')}, skip the rest`
+                : ask().items.length > 1
+                  ? 'Send the answers'
+                  : 'Send the answer'}
+            </Button>
+          </Show>
+          <Button
+            testTag="let-decide"
+            small
+            kind="ghost"
+            enabled={!going()}
+            onPress={() => void props.desk.letDecide(ask())}
+          >
+            Let it decide
+          </Button>
+        </Row>
+      </Card>
+    </Show>
+  )
+}
+
+function Asked(props: {
+  item: AskItem
+  why: string
+  index: number
+  single: boolean
+  question: Question
+  desk: Desk
+}) {
+  const ask = () => props.question.ask
+  const pick = () => props.desk.picksOf(ask())[props.index] ?? EMPTY_PICK
+  const going = () => sending().get(ask().id)
+  const words = () => lead(props.item.question)
+  const [writing, setWriting] = createSignal(!props.item.options.length || !!pick().other)
+
+  const choose = (option: AskOption) => {
+    if (going()) return
+    if (props.single) return void props.desk.answerWith(ask(), props.index, { options: [option.label], other: '' })
+    const on = pick().options.includes(option.label)
+    if (props.item.multi)
+      props.desk.setPick(ask(), props.index, {
+        options: on ? pick().options.filter((o) => o !== option.label) : [...pick().options, option.label],
+      })
+    // One choice, or words: never both.
+    else props.desk.setPick(ask(), props.index, { options: on ? [] : [option.label], other: '' })
+  }
+  const own = () => {
+    if (pick().other.trim()) void props.desk.answerWith(ask(), props.index, { options: [], other: pick().other })
+  }
+
+  return (
+    <Column gap={10}>
+      <Column gap={4}>
+        <Text testTag="asked" role="heading">
+          {words().ask}
+        </Text>
+        <Text role="body" tone="secondary" visible={!!words().more}>
+          {words().more}
+        </Text>
+        <Text role="body" tone="secondary" visible={!!props.why}>
+          {props.why}
+        </Text>
+      </Column>
+      <Column gap={8}>
+        <For each={props.item.options}>
+          {(option, i) => (
+            <Option
+              testTag={`option-${props.index}-${i()}`}
+              option={option}
+              // Several are chosen before they go: the mark says which.
+              chosen={!props.single && pick().options.includes(option.label)}
+              box={props.single ? '' : props.item.multi ? 'square' : 'circle'}
+              going={props.single && going() === option.label}
+              onPress={() => choose(option)}
+            />
+          )}
+        </For>
+      </Column>
+      <Show when={props.item.free}>
+        <Show
+          when={writing()}
+          fallback={
+            <Row>
+              <Button testTag={`own-${props.index}`} small kind="ghost" icon="pencil" onPress={() => setWriting(true)}>
+                In your own words
+              </Button>
+            </Row>
+          }
+        >
+          <Row gap={8}>
+            <TextField
+              testTag={`own-words-${props.index}`}
+              weight={1}
+              lines={2}
+              value={pick().other}
+              autofocus={props.item.options.length > 0}
+              placeholder="In your own words"
+              onChange={(other: string) =>
+                props.desk.setPick(ask(), props.index, props.item.multi ? { other } : { options: [], other })
+              }
+            />
+            <Show when={props.single}>
+              <IconButton
+                testTag="send-words"
+                icon="send"
+                label="Answer"
+                tone="accent"
+                enabled={!!pick().other.trim() && !going()}
+                onPress={own}
+              />
+            </Show>
+          </Row>
+        </Show>
+      </Show>
+    </Column>
+  )
+}
+
+/** An option with what the agent says of it. Its advice is the filled one, and says so. */
+function Option(props: {
+  testTag: string
+  option: AskOption
+  chosen: boolean
+  box: '' | 'square' | 'circle'
+  going: boolean
+  onPress: () => void
+}) {
+  const told = () =>
+    props.option.recommended
+      ? props.option.description
+        ? `Its advice: ${props.option.description}`
+        : 'Its advice'
+      : props.option.description
+  return (
+    <Card
+      testTag={props.testTag}
+      padding={[12, 14]}
+      tone={props.option.recommended ? 'accent' : 'default'}
+      selected={props.chosen}
+      onPress={props.onPress}
+    >
+      <Row gap={12}>
+        <Show when={props.box}>
+          <Icon
+            name={props.chosen ? (props.box === 'square' ? 'square-check' : 'circle-check') : props.box}
+            size={18}
+            tone={props.chosen ? 'accent' : 'muted'}
+          />
+        </Show>
+        <Show
+          when={isRoomy()}
+          fallback={
+            <Column gap={2} weight={1}>
+              <Text role="strong">{props.option.label}</Text>
+              <Text role="small" tone="secondary" visible={!!told()}>
+                {told()}
+              </Text>
+            </Column>
+          }
+        >
+          <Text role="strong" width={told() ? 150 : undefined} weight={told() ? undefined : 1}>
+            {props.option.label}
+          </Text>
+          <Text role="small" tone="secondary" weight={1} visible={!!told()}>
+            {told()}
+          </Text>
+        </Show>
+        <Show when={props.going}>
+          <Spinner size={16} />
+        </Show>
+      </Row>
+    </Card>
+  )
+}

@@ -1,0 +1,691 @@
+/**
+ * One open ticket: read once and then kept by the events it hears (it is
+ * read whole again only when one was missed), its questions, its links, and
+ * everything the person does to it. The pages draw it.
+ */
+
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  iii,
+  type JsonObject,
+  type MenuAction,
+  type NodeRef,
+  on,
+  onCleanup,
+  onMount,
+} from '@iii-dev/native-ui'
+import { tell } from './actions'
+import type { Who } from './activity'
+import { type AskAnswer, type Brief, type ChangeEvent, kanban, type OpenAsk, openAsk, type Summary, type Ticket } from './api'
+import { answersOf, EMPTY_PICK, endWords, type Pick } from './asks'
+import { allRows, subtaskStats, type WriteKind } from './board'
+import { scene } from './derived'
+import { type Around, follow } from './follow'
+import { cut, plural, priorityLabel, shareText, statusLabel } from './format'
+import { type Item, type TicketLink, ticketItems } from './items'
+import { type LinkedTicket, TICKET_HREF } from './links'
+import { faceHue } from './look'
+import { pick, pickAgent } from './pages/pick'
+import { subtaskDefaults } from './rules'
+import {
+  agentOf,
+  columns,
+  complete,
+  lanes,
+  meta,
+  moveTicket,
+  nameOf,
+  OFFLINE,
+  onChange,
+  online,
+  projects,
+  readable,
+  releases,
+  toast,
+  wrote,
+} from './state'
+import { answer, askerOf } from './waiting'
+
+/** One row per linked ticket, whichever side of the link it is on. */
+function mergeLinks(mentions: readonly Summary[], mentionedBy: readonly Summary[]): TicketLink[] {
+  const rows = new Map<string, TicketLink>()
+  for (const t of mentions) rows.set(t.id, { ticket: t, relation: 'mentioned here' })
+  for (const t of mentionedBy) rows.set(t.id, { ticket: t, relation: rows.has(t.id) ? 'both ways' : 'mentions this' })
+  return [...rows.values()]
+}
+
+/** Unsent comments by ticket: another ticket, or a page on top, keeps what was typed. */
+const drafts = new Map<string, string>()
+
+/** A question of the ticket: to answer, or over since the person has it on screen. */
+export interface Question {
+  ask: OpenAsk
+  who: string
+  /** How it ended; null while it waits. */
+  ended: string | null
+}
+
+/** Where an answer given outside the board says it came from. */
+const PERSON: readonly string[] = ['user', 'chat', 'message', 'kanban']
+
+/** An event that may change what cites what. */
+const cites = ({ event, activity }: ChangeEvent) =>
+  event !== 'ticket.moved' &&
+  (!activity || !activity.changes.length || activity.changes.some((c) => c.field === 'title' || c.field === 'description'))
+
+export type Desk = ReturnType<typeof createDesk>
+
+export function createDesk(key: string) {
+  const [ticket, setTicket] = createSignal<Ticket | null>(null)
+  const [error, setError] = createSignal<string | null>(null)
+  const [allLinks, setLinks] = createSignal<TicketLink[]>([])
+  const [parentRead, setParentRead] = createSignal<Ticket | null>(null)
+  const [replyTo, setReplyTo] = createSignal<{ id: string; who: string } | null>(null)
+  const [draft, setDraftSignal] = createSignal(drafts.get(key) ?? '')
+  const [sending, setSending] = createSignal(false)
+  const [busy, setBusy] = createSignal(0)
+  const [allSubtasks, setAllSubtasks] = createSignal(false)
+  /** Long comments shown whole, and changes listed one by one. */
+  const [expanded, setExpanded] = createSignal<ReadonlySet<string>>(new Set<string>())
+  const [unfolded, setUnfolded] = createSignal<ReadonlySet<string>>(new Set<string>())
+  /** What the person has chosen in each question so far. */
+  const [picks, setPicks] = createSignal<ReadonlyMap<string, readonly Pick[]>>(new Map<string, readonly Pick[]>())
+  /** The questions that waited while the ticket was on screen, and what the person answered here. */
+  const [met, setMet] = createSignal<ReadonlySet<string>>(new Set<string>())
+  const [answered, setAnswered] = createSignal<ReadonlyMap<string, string>>(new Map<string, string>())
+  const timers = new Map<string, number>()
+  let composer: NodeRef | undefined
+  let gone = false
+  onCleanup(() => {
+    gone = true
+    for (const timer of timers.values()) clearTimeout(timer)
+  })
+
+  const setDraft = (value: string) => {
+    setDraftSignal(value)
+    if (value) drafts.set(key, value)
+    else drafts.delete(key)
+  }
+
+  // ── Reading ───────────────────────────────────────────────────────────────
+
+  /** Shows `next` unless it is another ticket's or older than what is shown (an event can land first). */
+  const show = (next: Ticket): void => {
+    const shown = ticket()
+    if (shown) {
+      const [at, shownAt] = [Date.parse(next.updated_at), Date.parse(shown.updated_at)]
+      if (next.id !== shown.id || at < shownAt || (at === shownAt && next.activity_total < shown.activity_total)) return
+    }
+    setTicket(next)
+    setError(null)
+  }
+
+  let asked = 0
+  /** Reads the ticket; a `quiet` read keeps what is shown when it fails. */
+  const read = async (quiet = false) => {
+    const ask = ++asked
+    try {
+      const next = await kanban.ticket(ticket()?.id ?? key)
+      if (ask === asked && !gone) show(next)
+    } catch (err) {
+      if (ask === asked && !gone && (!quiet || !ticket())) setError(readable(err))
+    }
+  }
+
+  let linksAsked = 0
+  const readLinks = async () => {
+    const ask = ++linksAsked
+    try {
+      const { mentions, mentioned_by } = await kanban.links(ticket()?.id ?? key)
+      if (ask === linksAsked) setLinks(mergeLinks(mentions, mentioned_by))
+    } catch {
+      // An older worker has no links: nothing is tied to it.
+    }
+  }
+
+  let parentAsked = 0
+  /** How far a parent is, where the board doesn't hold every subtask. */
+  const readParent = async () => {
+    const id = ticket()?.parent_id
+    const ask = ++parentAsked
+    if (!id || complete()) return setParentRead(null)
+    try {
+      const parent = await kanban.ticket(id)
+      if (ask === parentAsked) setParentRead(parent)
+    } catch {
+      // The strip says whose subtask it is without it.
+    }
+  }
+
+  /** A burst of events is one read. */
+  const soon = (name: string, run: () => unknown, ms = 300) => {
+    const timer = timers.get(name)
+    if (timer !== undefined) clearTimeout(timer)
+    timers.set(
+      name,
+      setTimeout(() => {
+        timers.delete(name)
+        void run()
+      }, ms),
+    )
+  }
+  const again = () => {
+    void read(true)
+    void readLinks()
+  }
+
+  onMount(() => {
+    void read()
+    void readLinks()
+  })
+  createEffect(
+    on(
+      () => ticket()?.parent_id,
+      () => void readParent(),
+    ),
+  )
+  // The engine back, or the page: what was said meanwhile is lost; read again.
+  createEffect(
+    on(
+      () => iii.env.online && iii.env.visible,
+      (now, before) => {
+        if (now && before === false) again()
+      },
+    ),
+  )
+
+  const around = (): Around => ({
+    done: meta()?.done ?? '',
+    canceled: meta()?.canceled ?? null,
+    card: (id) => allRows(lanes()).find((r) => r.id === id),
+  })
+
+  onCleanup(
+    onChange((event) => {
+      const own = ticket()
+      const s = event.ticket
+      if (!s) return soon('self', () => read(true))
+      // Not read yet: the read on its way may have been answered before this.
+      if (!own) {
+        if (s.key.toLowerCase() === key.toLowerCase()) soon('self', () => read(true))
+        return
+      }
+      const { ticket: next, missing } = follow(own, event, around())
+      if (next !== own) setTicket(next)
+      if (missing) soon('self', () => read(true))
+      const parent = parentRead()
+      if (parent) setParentRead(follow(parent, event, around()).ticket)
+      if (allLinks().some((l) => l.ticket.id === s.id))
+        setLinks(allLinks().map((l) => (l.ticket.id === s.id ? { ...l, ticket: s } : l)))
+      if (cites(event)) soon('links', readLinks, 500)
+    }),
+  )
+
+  // ── What is drawn ─────────────────────────────────────────────────────────
+
+  const deleted = () => !!ticket()?.deleted_at
+  const editable = () => !!ticket() && !deleted() && online() && busy() === 0
+  const asker = (id: string) => askerOf({ author: id }, ticket()?.assignee)
+  const who: Who = {
+    name: (id) => (PERSON.includes(id) ? 'You' : nameOf(id)),
+    hue: (id) => {
+      const agent = agentOf(id) ?? agentOf(ticket()?.assignee)
+      return faceHue(agent?.name ?? id, agent?.color)
+    },
+    asker,
+  }
+
+  /** The tickets the text may link to: the ones the worker says it mentions or is mentioned by. */
+  const linked = createMemo<LinkedTicket[]>(() =>
+    allLinks().map(({ ticket: t }) => ({ key: t.key, title: t.title, status: statusLabel(columns(), t.status) })),
+  )
+  /** Without the parent and the subtasks, which have their places. */
+  const links = createMemo(() => {
+    const t = ticket()
+    return t
+      ? allLinks().filter((l) => l.ticket.id !== t.parent_id && !t.children.some((c) => c.id === l.ticket.id))
+      : []
+  })
+  /** `2 of 5` of the parent's subtasks, or nothing. */
+  const parentProgress = createMemo(() => {
+    const id = ticket()?.parent_id
+    const m = meta()
+    if (!id || !m) return ''
+    const read = parentRead()
+    const p =
+      read?.id === id
+        ? read.progress
+        : complete()
+          ? subtaskStats(allRows(lanes()), m.done, m.canceled).get(id)
+          : undefined
+    return p?.total ? `${p.done} of ${p.total}` : ''
+  })
+
+  const items = (withLinks: boolean): Item[] => {
+    const t = ticket()
+    const m = meta()
+    if (!t) return []
+    return ticketItems({
+      ticket: t,
+      columns: columns(),
+      stages: scene().stages,
+      done: m?.done ?? '',
+      canceled: m?.canceled ?? null,
+      who,
+      linked: linked(),
+      links: withLinks ? links() : [],
+      expanded: expanded(),
+      unfolded: unfolded(),
+      allSubtasks: allSubtasks(),
+      editable: editable(),
+    })
+  }
+
+  const flip = (set: ReadonlySet<string>, id: string) => {
+    const next = new Set(set)
+    if (!next.delete(id)) next.add(id)
+    return next
+  }
+
+  // ── Questions ─────────────────────────────────────────────────────────────
+
+  const questions = createMemo((): Question[] => {
+    const t = ticket()
+    if (!t || t.deleted_at) return []
+    const out: Question[] = []
+    for (const c of t.comments) {
+      const ask = openAsk(c, t.id)
+      if (!ask) continue
+      const reply = t.comments.find((r) => r.parent_id === c.id && r.answer)
+      const mine = answered().get(c.id)
+      if (reply?.answer && !met().has(c.id)) continue
+      const ended =
+        mine !== undefined ? mine : reply?.answer ? endWords(reply.answer, who.name(reply.author)) : null
+      out.push({ ask, who: asker(ask.author), ended })
+    }
+    return out
+  })
+  // One that goes while it is on screen says how it went, in its own place.
+  createEffect(() => {
+    const open = questions().filter((q) => q.ended === null && !met().has(q.ask.id))
+    if (open.length) setMet(new Set([...met(), ...open.map((q) => q.ask.id)]))
+  })
+
+  const picksOf = (ask: OpenAsk) => picks().get(ask.id) ?? []
+  const setPick = (ask: OpenAsk, i: number, change: Partial<Pick>) => {
+    const next = ask.items.map((_, at) => picksOf(ask)[at] ?? EMPTY_PICK)
+    next[i] = { ...next[i], ...change }
+    setPicks(new Map(picks()).set(ask.id, next))
+  }
+  const say = async (ask: OpenAsk, answers: AskAnswer[] | null, said: string) => {
+    const t = ticket()
+    if (!t || !(await answer(ask, t.key, answers, said))) return
+    setAnswered(new Map(answered()).set(ask.id, answers ? `You answered: ${said}` : 'You let it decide'))
+  }
+
+  // ── Writing ───────────────────────────────────────────────────────────────
+
+  /** One write of this ticket: on screen and on the board when it lands; a failure says why and reads again. */
+  const save = async (
+    work: () => Promise<Ticket | null>,
+    failure = "Couldn't save",
+    kind: WriteKind = {},
+  ): Promise<boolean> => {
+    if (!online()) {
+      toast(OFFLINE, 'error')
+      return false
+    }
+    setBusy((b) => b + 1)
+    try {
+      const next = await work()
+      if (next) {
+        wrote(next, kind)
+        show(next)
+      }
+      return !!next
+    } catch (err) {
+      toast(`${failure}: ${readable(err)}`, 'error')
+      void read(true)
+      return false
+    } finally {
+      setBusy((b) => b - 1)
+    }
+  }
+  const patch = (changes: JsonObject) => {
+    const t = ticket()
+    return t ? save(() => kanban.update(t.id, changes)) : Promise.resolve(false)
+  }
+
+  /** Writes on other tickets (subtasks), one after the other, until one fails. */
+  const onChildren = async (children: readonly Brief[], work: (child: Brief) => Promise<boolean>) => {
+    if (!online()) return toast(OFFLINE, 'error')
+    setBusy((b) => b + 1)
+    try {
+      for (const child of children) if (!(await work(child))) break
+    } catch (err) {
+      toast(readable(err), 'error')
+    } finally {
+      setBusy((b) => b - 1)
+      void read(true)
+    }
+  }
+  const detachAll = (children: readonly Brief[]) =>
+    onChildren(children, async (child) => {
+      wrote(await kanban.update(child.id, { parent: null }))
+      return true
+    })
+  const moveAll = (children: readonly Brief[], status: string) =>
+    onChildren(children, async (child) => !!(await moveTicket(child.id, status, undefined, child.status)))
+  const move = async (status: string) => {
+    const t = ticket()
+    const next = t && (await moveTicket(t.id, status, undefined, t.status))
+    if (next) show(next)
+  }
+
+  const changeStatus = async (anchor: NodeRef | null) => {
+    const t = ticket()
+    if (!t) return
+    const cols = columns()
+    const choice = await iii.ui.actionMenu(anchor, {
+      title: `Move ${t.key} to`,
+      actions: cols.map((c) => ({ label: c.label, checked: c.id === t.status })),
+    })
+    const column = cols[choice]
+    if (column && column.id !== t.status && editable()) await move(column.id)
+  }
+
+  const changePriority = async (anchor: NodeRef | null) => {
+    const t = ticket()
+    const priorities = meta()?.priorities ?? []
+    if (!t) return
+    const values = priorities.includes(t.priority) ? priorities : [...priorities, t.priority]
+    const choice = await iii.ui.actionMenu(anchor, {
+      title: 'Priority',
+      actions: values.map((p) => ({ label: priorityLabel(p), checked: p === t.priority })),
+    })
+    const priority = values[choice]
+    if (priority && priority !== t.priority) await patch({ priority })
+  }
+
+  const changeAssignee = async () => {
+    const t = ticket()
+    if (!t) return
+    const picked = await pickAgent(t.assignee)
+    if (picked !== undefined && picked !== t.assignee) await patch({ assignee: picked })
+  }
+
+  const changeFacet = async (kind: 'project' | 'release') => {
+    const t = ticket()
+    if (!t) return
+    const current = kind === 'project' ? t.project_id : t.release_id
+    const picked = await pick({ kind, current })
+    if (picked && picked.value !== current) await patch({ [kind]: picked.value })
+  }
+
+  /** A slot of the sentence of its state. */
+  const change = (slot: string, anchor: NodeRef | null) =>
+    tell(() => {
+      if (!online()) return toast(OFFLINE, 'error')
+      if (!editable()) return
+      if (slot === 'status') return changeStatus(anchor)
+      if (slot === 'priority') return changePriority(anchor)
+      if (slot === 'who') return changeAssignee()
+      return changeFacet(slot === 'project' ? 'project' : 'release')
+    })
+
+  const addLabel = async () => {
+    const t = ticket()
+    if (!t) return
+    const picked = await pick({ kind: 'label', exclude: t.labels })
+    if (picked?.value) await patch({ add_labels: [picked.value] })
+  }
+
+  const labelMenu = async (label: string) => {
+    const choice = await iii.ui.actionMenu(null, {
+      title: label,
+      actions: [{ label: `Remove label ${label}`, icon: 'x', destructive: true }],
+    })
+    if (choice === 0) await patch({ remove_labels: [label] })
+  }
+
+  const edit = async (field: 'title' | 'description') => {
+    const t = ticket()
+    if (!online()) return toast(OFFLINE, 'error')
+    if (!t || !editable()) return
+    const result = await iii.nav.push<{ text: string }>('text', {
+      title: field === 'title' ? 'Edit title' : 'Edit description',
+      initial: field === 'title' ? t.title : t.description,
+      multiline: field === 'description',
+    })
+    const text = typeof result?.text === 'string' ? result.text : null
+    if (text === null) return
+    const value = field === 'title' ? text.trim() : text
+    if ((field === 'title' && !value) || value === (field === 'title' ? t.title : t.description)) return
+    await patch({ [field]: value })
+  }
+
+  const addSubtask = async () => {
+    const t = ticket()
+    if (!t) return
+    const defaults = subtaskDefaults(t, projects(), releases(), columns()[0]?.id)
+    const result = await iii.nav.push<{ key: string }>('new', defaults)
+    if (result?.key) {
+      toast(`Created ${result.key}`, 'success')
+      void read(true)
+    }
+  }
+
+  const addExisting = async () => {
+    const t = ticket()
+    if (!t) return
+    const picked = await pick({ kind: 'ticket', mode: 'attach', self: t.id })
+    const child = picked?.value
+    if (!child) return
+    // The answer is the subtask: this ticket is read again for its list.
+    if (await save(() => kanban.update(child, { parent: t.key }))) void read(true)
+  }
+
+  const setParent = async () => {
+    const t = ticket()
+    if (!t) return
+    const picked = await pick({ kind: 'ticket', mode: 'parent', self: t.id })
+    if (picked?.value) await patch({ parent: picked.value })
+  }
+
+  const detach = async () => {
+    const t = ticket()
+    if (!t?.parent) return
+    const ok = await iii.ui.confirm({
+      title: `Detach from ${t.parent.key}?`,
+      message: 'It stays on the board as a ticket of its own, with its own project and release.',
+      confirm: 'Detach',
+    })
+    if (ok) await patch({ parent: null })
+  }
+
+  const toggleDeleted = async () => {
+    const t = ticket()
+    if (!t) return
+    const restoring = !!t.deleted_at
+    const ok = await iii.ui.confirm(
+      restoring
+        ? { title: 'Restore this ticket?', message: 'It returns to its column on the board.', confirm: 'Restore' }
+        : {
+            title: 'Delete this ticket?',
+            message: 'It disappears from the board but stays in the board file, and its comments are kept.',
+            confirm: 'Delete',
+            destructive: true,
+          },
+    )
+    if (!ok) return
+    await save(
+      () => (restoring ? kanban.restore(t.id) : kanban.remove(t.id)),
+      restoring ? "Couldn't restore" : "Couldn't delete",
+      restoring ? { entered: true } : {},
+    )
+  }
+
+  /** `first`: what the page adds before the ticket's own. */
+  const menu = async (anchor: NodeRef | null, first: [MenuAction, () => unknown][] = []) => {
+    const t = ticket()
+    if (!t) return
+    const entries: [MenuAction, () => unknown][] = [...first]
+    if (!t.deleted_at) {
+      entries.push([{ label: 'Edit title', icon: 'pencil' }, () => edit('title')])
+      entries.push([{ label: 'Edit description', icon: 'pencil' }, () => edit('description')])
+      if (!t.parent_id) {
+        entries.push([{ label: 'Add subtask', icon: 'circle-plus' }, addSubtask])
+        entries.push([{ label: 'Add existing ticket…', icon: 'list-tree' }, addExisting])
+      }
+      if (t.parent) entries.push([{ label: `Detach from ${t.parent.key}`, icon: 'list-tree' }, detach])
+      else if (!t.children.length) entries.push([{ label: 'Set parent…', icon: 'list-tree' }, setParent])
+    }
+    entries.push([
+      { label: 'Copy key', icon: 'copy' },
+      async () => {
+        await iii.clipboard.writeText(t.key)
+        toast(`Copied ${t.key}`)
+      },
+    ])
+    entries.push([
+      { label: 'Share', icon: 'share-2' },
+      () => iii.share({ text: shareText(t.key, t.title), title: t.key }),
+    ])
+    entries.push([{ label: 'Refresh', icon: 'refresh-cw' }, () => Promise.all([read(), readLinks()])])
+    entries.push(
+      t.deleted_at
+        ? [{ label: 'Restore ticket…', icon: 'rotate-ccw' }, toggleDeleted]
+        : [{ label: 'Delete ticket', icon: 'trash', destructive: true }, toggleDeleted],
+    )
+    const choice = await iii.ui.actionMenu(anchor, {
+      title: t.key,
+      subtitle: t.title,
+      actions: entries.map(([action]) => action),
+    })
+    await tell(() => entries[choice]?.[1]())
+  }
+
+  // ── The conversation ──────────────────────────────────────────────────────
+
+  const reply = (item: Item) => {
+    if (!item.canReply || !item.root) return
+    setReplyTo({ id: item.root, who: item.who ?? '' })
+    if (composer) iii.ui.focus(composer)
+  }
+
+  const commentMenu = async (item: Item) => {
+    if (!item.comment) return
+    const choice = await iii.ui.actionMenu(null, {
+      title: item.who,
+      actions: [
+        ...(item.canReply ? [{ label: 'Reply', icon: 'corner-down-right' }] : []),
+        { label: 'Copy text', icon: 'copy' },
+      ],
+    })
+    const body = ticket()?.comments.find((c) => c.id === item.comment)?.body ?? ''
+    if (choice === 0 && item.canReply) reply(item)
+    else if (choice >= 0)
+      await tell(async () => {
+        await iii.clipboard.writeText(body)
+        toast('Copied the comment')
+      })
+  }
+
+  const send = async () => {
+    const t = ticket()
+    const sent = draft()
+    const body = sent.trim()
+    if (!t || !body || sending()) return
+    if (!online()) return toast(OFFLINE, 'error')
+    setSending(true)
+    try {
+      const next = await kanban.comment(t.id, body, replyTo()?.id ?? null)
+      wrote(next)
+      show(next)
+      setReplyTo(null)
+      // What was sent leaves the field; what was typed meanwhile stays.
+      if (draft().startsWith(sent)) setDraft(draft().slice(sent.length).trimStart())
+    } catch (err) {
+      toast(`Couldn't send the comment: ${readable(err)}`, 'error')
+    } finally {
+      setSending(false)
+    }
+  }
+
+  const openLink = (href: string) => {
+    if (href.startsWith(TICKET_HREF)) {
+      const to = href.slice(TICKET_HREF.length)
+      if (linked().some((l) => l.key === to)) void iii.nav.push('ticket', { key: to })
+      else toast("This link can't be opened here")
+    } else if (/^(https?:\/\/|mailto:)/i.test(href) && !/^https?:\/\/[^/?#]*@/i.test(href)) {
+      // A web address with a user name or password in it (https://user:pw@host) is refused: it hides where it goes.
+      iii.openUrl(href).catch((err: unknown) => toast(readable(err), 'error'))
+    } else toast("This link can't be opened here")
+  }
+
+  return {
+    key,
+    ticket,
+    error,
+    read,
+    again: () => Promise.all([read(true), readLinks()]),
+    deleted,
+    editable,
+    free: () => online() && busy() === 0,
+    who,
+    links,
+    parentProgress,
+    items,
+    showSubtasks: () => setAllSubtasks(true),
+    toggleComment: (id: string) => setExpanded(flip(expanded(), id)),
+    toggleRun: (id: string) => setUnfolded(flip(unfolded(), id)),
+    /** Changes the worker keeps and this read didn't bring. */
+    hiddenChanges: () => {
+      const t = ticket()
+      return t ? Math.max(0, t.activity_total - t.activity.length) : 0
+    },
+    questions,
+    picksOf,
+    setPick,
+    answerWith: (ask: OpenAsk, i: number, pick: Pick) =>
+      say(
+        ask,
+        answersOf(
+          ask.items,
+          ask.items.map((_, at) => (at === i ? pick : undefined)),
+        ),
+        cut(pick.other.trim() || pick.options.join(', '), 60),
+      ),
+    sendPicks: (ask: OpenAsk) => {
+      const answers = answersOf(ask.items, picksOf(ask))
+      const given = answers.filter((a) => !a.skipped)
+      const words = given.map((a) => a.other ?? a.choice ?? (a.choices ?? []).join(', '))
+      return say(ask, answers, given.length > 1 ? plural(given.length, 'answer') : cut(words[0] ?? '', 60))
+    },
+    letDecide: (ask: OpenAsk) => say(ask, null, 'let it decide'),
+    move,
+    moveAll,
+    detachAll,
+    change,
+    addLabel,
+    labelMenu,
+    edit,
+    addSubtask,
+    toggleDeleted,
+    menu,
+    draft,
+    setDraft,
+    sending,
+    send,
+    replyTo,
+    cancelReply: () => setReplyTo(null),
+    reply,
+    commentMenu,
+    setComposer: (node: NodeRef) => {
+      composer = node
+    },
+    openLink,
+  }
+}

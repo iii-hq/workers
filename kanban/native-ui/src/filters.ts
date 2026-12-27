@@ -7,7 +7,7 @@
 
 import type { Summary } from './api'
 
-export type UpdatedWindow = 'any' | 'visit' | 'today' | 'week'
+export type UpdatedWindow = 'any' | 'visit' | 'today' | 'week' | 'older'
 
 export interface Filters {
   /** Key (`KAN-12`, `12`, `#12`) or title substring. */
@@ -51,6 +51,7 @@ export const UPDATED_WINDOWS: { id: UpdatedWindow; label: string }[] = [
   { id: 'visit', label: 'Since last visit' },
   { id: 'today', label: 'Today' },
   { id: 'week', label: '7 days' },
+  { id: 'older', label: 'Before that' },
 ]
 
 const DAY = 24 * 60 * 60 * 1000
@@ -60,7 +61,7 @@ export function validVisit(raw: unknown): string | null {
   return typeof raw === 'string' && raw && !Number.isNaN(Date.parse(raw)) ? raw : null
 }
 
-/** The cutoff in ms of a window, or null when it filters nothing. */
+/** The moment in ms a window turns on, or null when it filters nothing. */
 export function updatedSince(window: UpdatedWindow, ctx: MatchContext): number | null {
   switch (window) {
     case 'visit': {
@@ -73,6 +74,7 @@ export function updatedSince(window: UpdatedWindow, ctx: MatchContext): number |
       return start.getTime()
     }
     case 'week':
+    case 'older':
       return ctx.now - 7 * DAY
     default:
       return null
@@ -93,6 +95,7 @@ export function isChangedSinceVisit(ticket: Summary, ctx: MatchContext): boolean
 
 function updatedAfter(ticket: Summary, window: UpdatedWindow, since: number, ctx: MatchContext): boolean {
   const at = Date.parse(ticket.updated_at)
+  if (window === 'older') return !(at >= since)
   return window === 'visit' ? at > since && !isOwnWrite(ticket, ctx) : at >= since
 }
 
@@ -190,6 +193,9 @@ export function isEmpty(f: Filters): boolean {
     !f.releases.length
   )
 }
+
+/** The filters besides the one project the header names (several projects are a filter like any other). */
+export const withoutScope = (f: Filters): Filters => (f.projects.length === 1 ? { ...f, projects: [] } : f)
 
 /** How many filters are on (the text counts as one). */
 export function activeCount(f: Filters): number {

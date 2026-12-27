@@ -114,6 +114,30 @@ export function hueOf(color: string | null | undefined): Hue {
   return color && (HUES as readonly string[]).includes(color) ? (color as Hue) : 'none'
 }
 
+/** A project's colour: amber says "waits for you" and green "in time", so a project in one of them is grey. */
+export function projectHue(color: string | null | undefined): Hue {
+  const hue = hueOf(color)
+  return hue === 'amber' || hue === 'green' ? 'none' : hue
+}
+
+/** `text`, at most `max` characters, cut at a word where there is one near the end. */
+export function cut(text: string, max: number): string {
+  const chars = [...text]
+  if (chars.length <= max) return text
+  const start = chars.slice(0, max - 1).join('')
+  const word = start.lastIndexOf(' ')
+  return `${(word > max * 0.6 ? start.slice(0, word) : start).trimEnd()}…`
+}
+
+/** Words that stay on one line. */
+export const whole = (text: string) => text.replace(/ /g, '\u00a0')
+
+export const last = <T>(list: readonly T[]): T | undefined => list[list.length - 1]
+
+/** `a`, `a and b`, `a, b and c`. */
+export const listed = (words: readonly string[]) =>
+  words.length < 2 ? (words[0] ?? '') : `${words.slice(0, -1).join(', ')} and ${last(words)}`
+
 /**
  * Pill icons another worker names: the ones the app draws pass, any other
  * becomes `tag` (an unknown name draws a neutral square).

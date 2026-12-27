@@ -46,13 +46,13 @@ import {
   matchContext,
   meta,
   nameOf,
+  needWhole,
   online,
   projects,
   readAll,
   readingAll,
   releases,
   setFilters,
-  setFiltersOpen,
 } from '../state'
 
 /** Labels shown before "Show all". */
@@ -66,8 +66,8 @@ interface Option {
 
 export function FiltersPage() {
   // The counts need every card while the page is open (after Clear all, the board pages again).
-  setFiltersOpen(true)
-  onCleanup(() => setFiltersOpen(false))
+  needWhole('filters', true)
+  onCleanup(() => needWhole('filters', false))
   readAll()
   const [text, setText] = createSignal(filters().q)
   const [allLabelsShown, setAllLabelsShown] = createSignal(false)
@@ -228,13 +228,17 @@ export function FiltersPage() {
               <Text role="micro" tone="muted">
                 Updated
               </Text>
-              <Segmented
-                testTag="filter-updated"
-                compact
-                options={UPDATED_WINDOWS.map((w) => w.label)}
-                selected={UPDATED_WINDOWS.findIndex((w) => w.id === filters().updated)}
-                onSelect={(i: number) => update({ updated: UPDATED_WINDOWS[i]?.id ?? 'any' })}
-              />
+              <Row gap={6} wrap testTag="filter-updated">
+                <For each={UPDATED_WINDOWS}>
+                  {(w) => (
+                    <Chip
+                      text={w.label}
+                      selected={filters().updated === w.id}
+                      onPress={() => update({ updated: w.id })}
+                    />
+                  )}
+                </For>
+              </Row>
             </Column>
             {facet('Assignee', 'assignees', assigneeOptions)}
             {facet('Priority', 'priorities', priorityOptions)}

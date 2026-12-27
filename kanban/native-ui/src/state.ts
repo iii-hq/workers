@@ -1,10 +1,10 @@
 /**
  * The app's state (design §10): the board as lanes, the configuration that
  * came with it, the agents, projects and releases, the filters, the last
- * visit and this app's own writes, the lane on screen and the ticket open in
- * the root's detail; and the actions on them: reading the board and its
- * pages, the live `kanban::on-change` observer, moving a card. One VM per worker,
- * so module state is the app's.
+ * visit and this app's own writes; and the actions on them: reading the board
+ * and its pages, the live `kanban::on-change` observer, moving a card. One VM
+ * per worker, so module state is the app's. The open questions are in
+ * waiting.ts, how the person looks at it all in choices.ts.
  */
 
 import { batch, createSignal, IiiError, iii } from '@iii-dev/native-ui'
@@ -37,7 +37,15 @@ import {
   type Write,
   type WriteKind,
 } from './board'
-import { coerceFilters, EMPTY_FILTERS, type Filters, isEmpty, type MatchContext, validVisit } from './filters'
+import {
+  coerceFilters,
+  EMPTY_FILTERS,
+  type Filters,
+  isEmpty,
+  type MatchContext,
+  validVisit,
+  withoutScope,
+} from './filters'
 
 // ── Words ───────────────────────────────────────────────────────────────────
 
@@ -71,7 +79,8 @@ function clean(message: string): string {
       // Not JSON after all.
     }
   }
-  return text.replace(/^(Error|IiiError):\s*/, '')
+  // `harness/invalid_request: already answered`: the code is for programs.
+  return text.replace(/^(Error|IiiError|[a-z_-]+\/[a-z_-]+):\s*/, '')
 }
 
 export const toast = (text: string, kind?: 'info' | 'success' | 'error') => iii.ui.toast(text, kind)
@@ -96,16 +105,24 @@ const [agents, setAgents] = createSignal<Agent[]>([])
 const [projects, setProjects] = createSignal<Project[]>([])
 const [releases, setReleases] = createSignal<Release[]>([])
 const [paging, setPaging] = createSignal<ReadonlySet<string>>(new Set())
-/** The filters page is on screen: its counts need every card. */
-const [filtersOpen, setFiltersOpen] = createSignal(false)
 const [readingAll, setReadingAll] = createSignal(false)
-/** Read the whole board: a filter is on, or the filters page is open (after Clear all, reads page again). */
-const wantAll = () => filtering() || filtersOpen()
+/** What needs every card, besides a filter: the filters page's counts, the list, a question past the first rows. */
+const wholeFor = new Set<'filters' | 'list' | 'asks'>()
+const wantAll = () => filtering() || wholeFor.size > 0
+
+/** `why` needs the whole board (read now, when it isn't here), or no longer does (reads page again). */
+export function needWhole(why: 'filters' | 'list' | 'asks', on: boolean): void {
+  if (!on) wholeFor.delete(why)
+  else if (!wholeFor.has(why)) {
+    wholeFor.add(why)
+    if (meta()) readAll()
+  }
+}
 /** How far a lane was paged (the first page, then each Load more): a quiet read keeps that many rows. */
 let pagedTo = FIRST_PAGE
 const [now, setNow] = createSignal(Date.now())
 
-export { agents, lanes, loadError, loaded, meta, now, paging, projects, readingAll, releases, setFiltersOpen, setNow }
+export { agents, lanes, loadError, loaded, meta, now, paging, projects, readingAll, releases, setNow }
 
 const memo = newMemo()
 
@@ -152,12 +169,13 @@ export function summaryOf(t: Ticket): Summary {
     parent_id: t.parent_id,
     project_id: t.project_id,
     release_id: t.release_id,
+    open_questions: t.open_questions,
   }
 }
 
 function applyMeta(read: BoardRead): void {
   setMeta({
-    columns: read.columns.map((c) => ({ id: c.id, label: c.label })),
+    columns: read.columns.map((c) => ({ id: c.id, label: c.label, stage: c.stage })),
     priorities: read.priorities.length ? read.priorities : ['low', 'medium', 'high', 'urgent'],
     defaultStatus: read.default_status,
     done: read.done_status,
@@ -212,7 +230,7 @@ export async function load(quiet = false): Promise<LoadResult> {
   }
 }
 
-/** The whole board, when a filter or the filters page needs it. A failure shows (the filters would be short). */
+/** The whole board, when something needs it. A failure shows (what is on screen would be short). */
 export function readAll(): void {
   if (complete() || readingAll()) return
   void load()
@@ -300,13 +318,18 @@ function onEvent(event: ChangeEvent): void {
   }
 }
 
-/** Observes `kanban::on-change`, then reads the board (observe first, read after `ready`). The cleanup disposes the observer. */
-export function goLive(): () => void {
+/**
+ * Observes `kanban::on-change`, then reads the board, and what `also` reads (observe first, read after `ready`). The
+ * cleanup disposes the observer.
+ */
+export function goLive(also?: () => unknown): () => void {
   // An event the app cannot read still says the board changed: read it again, after the burst.
   const off = listen(onEvent, planSoon)
   let live = true
   void off.ready.then(() => {
-    if (live) void load(!!meta())
+    if (!live) return
+    void load(!!meta())
+    also?.()
   })
   return () => {
     live = false
@@ -426,15 +449,20 @@ export const matchContext = (): MatchContext => {
   return { lastVisit: lastVisit(), now: now(), own }
 }
 
-// ── Filters, the lane on screen, the open ticket ────────────────────────────
+// ── Filters ─────────────────────────────────────────────────────────────────
 
 const [filters, setFiltersSignal] = createSignal<Filters>(EMPTY_FILTERS)
-const [lane, setLaneSignal] = createSignal<string | null>(null)
-const [selected, setSelected] = createSignal<string | null>(null)
 
-export { filters, lane, selected, setSelected }
+export { filters }
 
 export const filtering = () => !isEmpty(filters())
+
+/** The one project on screen (`''` = the tickets of none), or null for every project, or several of them. */
+export const scope = (): string | null => (filters().projects.length === 1 ? filters().projects[0] : null)
+/** Filters besides the project the header names. */
+export const narrowed = () => !isEmpty(withoutScope(filters()))
+/** Takes the filters off; the project the header names stays. */
+export const clearFilters = () => setFilters({ ...EMPTY_FILTERS, projects: scope() === null ? [] : filters().projects })
 
 let saveTimer: number | undefined
 
@@ -487,29 +515,13 @@ export function setFilters(next: Filters): void {
   }, 500)
 }
 
-export function setLane(id: string): void {
-  if (lane() === id) return
-  setLaneSignal(id)
-  iii.storage.set('lane', id).catch(() => {})
-}
-
-/** Opens a card in the root's detail, its lane on screen in the same batch (D6). */
-export function openCard(row: { key: string; status: string }): void {
-  batch(() => {
-    setLaneSignal(row.status)
-    setSelected(row.key)
-  })
-}
-
-/** Filters and the lane as they were left on this device. */
+/** The filters as they were left on this device. */
 export async function restore(): Promise<void> {
   try {
-    const [stored, storedLane] = await Promise.all([iii.storage.get('filters'), iii.storage.get('lane')])
-    const f = coerceFilters(stored)
+    const f = coerceFilters(await iii.storage.get('filters'))
     if (!isEmpty(f)) setFiltersSignal(f)
-    if (typeof storedLane === 'string' && !lane()) setLaneSignal(storedLane)
   } catch {
-    // Nothing kept: the defaults.
+    // Nothing kept: none.
   }
 }
 
@@ -518,3 +530,4 @@ export async function restore(): Promise<void> {
 export const agentOf = (id: string | null | undefined) => (id ? agents().find((a) => a.id === id) : undefined)
 export const nameOf = (id: string) => agentOf(id)?.name ?? (id === 'user' ? 'You' : id)
 export const boardRows = () => allRows(lanes())
+export const projectOf = (id: string | null | undefined) => (id ? projects().find((p) => p.id === id) : undefined)
