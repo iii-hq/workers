@@ -76,10 +76,13 @@ export function SlashRow({
   name,
   detail,
   origin,
+  hint = true,
 }: {
   name: string
   detail?: string
   origin?: SkillOrigin
+  /** The browser's own tooltip; off where a card shows the row in full. */
+  hint?: boolean
 }) {
   const OriginIcon = origin && ORIGIN_ICON[origin.kind]
   return (
@@ -95,7 +98,7 @@ export function SlashRow({
       </span>
       {detail ? (
         <span
-          title={detail}
+          title={hint ? detail : undefined}
           className="min-w-0 flex-1 truncate font-inter text-sm text-muted-foreground"
         >
           {detail}

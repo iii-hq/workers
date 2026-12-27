@@ -1,0 +1,178 @@
+/// <reference lib="dom" />
+
+import { fileURLToPath, URL } from 'node:url'
+import { expect, type Page, test } from '@playwright/test'
+import tailwindcss from '@tailwindcss/vite'
+import react from '@vitejs/plugin-react'
+import { build, type Rollup } from 'vite'
+
+// The rich composer's menus in a real browser, without an engine: only a
+// browser lays rows out, cuts them off and finds room for a card beside them.
+const ADE = 'http://ade.test'
+const web = (path: string) =>
+  fileURLToPath(new URL(`../${path}`, import.meta.url))
+
+// One build for the file: the tests share a worker.
+test.describe.configure({ mode: 'default' })
+test.use({
+  channel: process.env.CONSOLE_E2E_BROWSER_CHANNEL,
+  video: 'off',
+  actionTimeout: 5_000,
+})
+
+const files = new Map<string, string | Uint8Array>()
+
+test.beforeAll(async () => {
+  test.setTimeout(240_000)
+  const result = (await build({
+    configFile: false,
+    root: web('.'),
+    base: './',
+    publicDir: false,
+    logLevel: 'error',
+    plugins: [react(), tailwindcss()],
+    resolve: {
+      alias: [
+        {
+          find: /^@\/lib\/iii-client$/,
+          replacement: web('e2e/composer-menus.client.ts'),
+        },
+        { find: '@', replacement: web('src') },
+      ],
+      dedupe: ['react', 'react-dom'],
+    },
+    build: {
+      write: false,
+      minify: false,
+      rollupOptions: { input: web('e2e/composer-menus.fixture.tsx') },
+    },
+  })) as Rollup.RollupOutput
+  let head = ''
+  for (const file of result.output) {
+    files.set(
+      `/${file.fileName}`,
+      file.type === 'chunk' ? file.code : file.source,
+    )
+    if (file.type === 'chunk' && file.isEntry) {
+      head += `<script type="module" src="./${file.fileName}"></script>`
+    } else if (file.fileName.endsWith('.css')) {
+      head += `<link rel="stylesheet" href="./${file.fileName}">`
+    }
+  }
+  const page = (theme: string) =>
+    `<!doctype html><html data-theme="${theme}"><head><meta name="viewport" content="width=device-width,initial-scale=1">${head}</head><body class="bg-bg text-ink font-sans"><div id="root"></div></body></html>`
+  files.set('/', page('light'))
+  files.set('/dark', page('dark'))
+})
+
+const TYPES: Record<string, string> = {
+  js: 'text/javascript',
+  css: 'text/css',
+  svg: 'image/svg+xml',
+}
+
+async function open(page: Page, path = '/') {
+  page.on('pageerror', (error) => {
+    throw error
+  })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url())
+    const body = url.origin === ADE ? files.get(url.pathname) : undefined
+    if (body === undefined) return route.fulfill({ status: 404 })
+    return route.fulfill({
+      contentType: TYPES[url.pathname.split('.').pop() ?? ''] ?? 'text/html',
+      body: typeof body === 'string' ? body : Buffer.from(body),
+    })
+  })
+  await page.goto(`${ADE}${path}`)
+  await editor(page).click()
+}
+
+const editor = (page: Page) => page.locator('.composer-rich')
+const menu = (page: Page) => page.locator('[data-composer-menu]')
+const card = (page: Page) => page.locator('[data-composer-menu-row]')
+const row = (page: Page, name: string) =>
+  menu(page).getByRole('option').filter({ hasText: name }).first()
+const shot = (page: Page, name: string) =>
+  page.screenshot({ path: test.info().outputPath(`${name}.png`) })
+const box = async (page: Page, what: ReturnType<typeof menu>) => {
+  const found = await what.boundingBox()
+  if (!found) throw new Error('nothing drawn')
+  const size = page.viewportSize()
+  expect(found.x).toBeGreaterThanOrEqual(0)
+  expect(found.y).toBeGreaterThanOrEqual(0)
+  expect(found.x + found.width).toBeLessThanOrEqual(size?.width ?? 0)
+  expect(found.y + found.height).toBeLessThanOrEqual(size?.height ?? 0)
+  return found
+}
+
+for (const path of ['/', '/dark']) {
+  test(`shows a cut off row in full beside the menu (${path})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 800 })
+    await open(page, path)
+    await page.keyboard.type('/')
+    await expect(row(page, 'review')).toBeVisible()
+    await expect(card(page)).toHaveCount(0)
+    await row(page, 'review').hover()
+    await expect(card(page)).toContainText('nothing to say.')
+    const [list, beside] = [
+      await box(page, menu(page)),
+      await box(page, card(page)),
+    ]
+    expect(beside.x).toBeGreaterThanOrEqual(list.x + list.width)
+    await shot(page, `card${path === '/' ? '' : '-dark'}`)
+
+    // The keys lead it on, and it is gone where a row has room for its words.
+    await page.keyboard.press('ArrowDown')
+    await expect(card(page)).toContainText('acme/release-notes')
+    await page.keyboard.press('ArrowUp')
+    await page.keyboard.press('ArrowUp')
+    await expect(row(page, 'plan')).toHaveAttribute('aria-selected', 'true')
+    await expect(card(page)).toHaveCount(0)
+    await page.keyboard.press('ArrowDown')
+    await expect(card(page)).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(card(page)).toHaveCount(0)
+  })
+}
+
+test('puts the card above the menu in a narrow window', async ({ page }) => {
+  await page.setViewportSize({ width: 700, height: 800 })
+  await open(page)
+  await page.keyboard.type('/')
+  await expect(row(page, 'review')).toBeVisible()
+  await row(page, 'acme/release-notes').hover()
+  await expect(card(page)).toContainText('nothing to say.')
+  const list = await box(page, menu(page))
+  const above = await box(page, card(page))
+  // No row is covered, or the arrow keys would lead behind the card.
+  expect(above.y + above.height).toBeLessThanOrEqual(list.y)
+  // As wide as the menu can be, and nothing of the text is lost.
+  expect(
+    await card(page).evaluate((el) => el.scrollHeight - el.clientHeight),
+  ).toBeLessThanOrEqual(0)
+  await shot(page, 'card-narrow')
+
+  await page.setViewportSize({ width: 1440, height: 800 })
+  await expect
+    .poll(async () => (await card(page).boundingBox())?.x ?? 0)
+    .toBeGreaterThanOrEqual(list.width)
+})
+
+test.describe('on a phone', () => {
+  test.use({ hasTouch: true, isMobile: true })
+  test('has no card over the rows', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 })
+    await open(page)
+    await page.keyboard.type('/')
+    await expect(row(page, 'review')).toBeVisible()
+    await box(page, menu(page))
+    await page.keyboard.type('rev')
+    await expect(row(page, 'review')).toHaveAttribute('aria-selected', 'true')
+    await expect(card(page)).toBeHidden()
+    await shot(page, 'phone')
+  })
+})

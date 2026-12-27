@@ -387,3 +387,27 @@ it('takes `(/` for a word, and a file in front of `/` for none', async () => {
   await type(' /')
   expect(rows()).toEqual(['compact', 'review'])
 })
+
+it('shows the highlighted row in full when it is cut off', async () => {
+  const wide = vi
+    .spyOn(HTMLElement.prototype, 'scrollWidth', 'get')
+    .mockImplementation(function (this: HTMLElement) {
+      return this.textContent?.startsWith('about') ? 400 : 0
+    })
+  const card = () => document.querySelector('[data-composer-menu-row]')
+  answers = { [SKILLS]: () => skills('review', 'plan') }
+  await open('/', undefined, [{ command: '/model', description: 'pick one' }])
+  expect(highlighted()).toBe('model')
+  expect(card()).toBeNull()
+  await press('ArrowDown')
+  await press('ArrowDown')
+  expect(highlighted()).toBe('review')
+  expect(card()?.textContent).toBe('reviewabout review')
+  // The row has the whole text, so a screen reader hears it once.
+  expect(card()?.getAttribute('aria-hidden')).toBe('true')
+  await press('ArrowDown')
+  expect(card()?.textContent).toBe('planabout plan')
+  await press('Escape')
+  expect(card()).toBeNull()
+  wide.mockRestore()
+})

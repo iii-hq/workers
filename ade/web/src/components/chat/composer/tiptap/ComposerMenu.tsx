@@ -12,6 +12,7 @@ import {
 } from 'react'
 import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import {
+  type MentionCandidate,
   mentionDetail,
   mentionKey,
   mentionName,
@@ -45,6 +46,7 @@ import { MenuFrame } from './MenuFrame'
 import type { MenuContent, MenuItem } from './menu-content'
 import { useHighlight } from './menu-highlight'
 import { insertDraftText } from './paste'
+import { RowInFull, type RowText } from './RowInFull'
 import { type ComposerTrigger, findTrigger } from './trigger'
 import { useSlashItems } from './use-slash-items'
 
@@ -268,8 +270,31 @@ export function ComposerMenu({
           {note}
         </div>
       ) : null}
+      <RowInFull
+        rowId={activeId}
+        text={items[active]?.text}
+        frameRef={frameRef}
+      />
     </MenuFrame>
   )
+}
+
+function candidateText(candidate: MentionCandidate): RowText {
+  return { name: mentionName(candidate), detail: mentionDetail(candidate) }
+}
+
+function mentionText(row: MentionMenuRow): RowText | undefined {
+  if (row.kind === 'more') return undefined
+  if (row.kind === 'candidate') return candidateText(row.candidate)
+  if (row.kind !== 'entity') {
+    const { name, label } = row.provider
+    return { name: `@${name}`, detail: label }
+  }
+  const { hint, label, description } = row.item
+  return {
+    name: hint ? `${hint} ${label}` : label,
+    detail: description ?? undefined,
+  }
 }
 
 function useMentionItems(
@@ -306,6 +331,7 @@ function useMentionItems(
   if (filesOnly) {
     const items: MenuItem[] = visible.map((candidate) => ({
       key: mentionKey(candidate),
+      text: candidateText(candidate),
       row: (
         <MentionRow
           icon={
@@ -363,6 +389,7 @@ function useMentionItems(
     section: sectioned ? menuSection(entry) : undefined,
     grows: entry.row.kind === 'more',
     row: renderMentionRow(entry.row),
+    text: mentionText(entry.row),
     pick: pickOf(entry.row),
   }))
   if (!scoped) return { items }

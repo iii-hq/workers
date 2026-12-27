@@ -34,6 +34,8 @@
 
 - **The rich text composer's `/` menu is today's** (Settings, Chat, "Rich text composer"): the same
   list, the same order, workers' commands, `/side` and `/model` included.
+- **A menu row that is cut off shows in full** on a card beside the rich text composer's menus, for
+  the row you are on. Not on a touch screen, where it would cover the others.
 - **Workers bring commands of their own.** A function with a `command` in its metadata is in the
   `/` menu while its worker runs, with the worker's name beside it. It gets what you write after
   the command and answers with words for the composer, which you send yourself, or a line in the

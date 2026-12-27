@@ -45,16 +45,15 @@ export function useSlashItems({
 
   const items = found.map((entry): MenuItem => {
     const act = entry.run
+    const text = {
+      name: slashCommandLabel(entry.command),
+      detail: entry.disabled ?? entry.description,
+    }
     return {
       key: entry.command,
       id: entry.id,
-      row: (
-        <SlashRow
-          name={slashCommandLabel(entry.command)}
-          detail={entry.disabled ?? entry.description}
-          origin={entry.origin}
-        />
-      ),
+      row: <SlashRow {...text} origin={entry.origin} hint={false} />,
+      text: { ...text, origin: entry.origin?.label },
       disabled: Boolean(entry.disabled),
       pick: act ? () => run(act) : `${entry.command} `,
     }

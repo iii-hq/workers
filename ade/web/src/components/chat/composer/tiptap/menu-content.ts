@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import type { MenuSection } from '../../lexical/FlipMenu'
+import type { RowText } from './RowInFull'
 
 /** One row of a composer menu. */
 export interface MenuItem {
@@ -8,6 +9,8 @@ export interface MenuItem {
   id?: string
   section?: MenuSection
   row: ReactNode
+  /** The row's words, to read in full when the row has no room for them. */
+  text?: RowText
   /** What replaces the trigger; a function acts instead. */
   pick: string | (() => void)
   /** Listed, but not to be picked now; its row says why. */
