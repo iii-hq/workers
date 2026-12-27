@@ -1,0 +1,110 @@
+// @vitest-environment jsdom
+
+import { act, useRef } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { usePullHidesKeyboard } from './use-pull-hides-keyboard'
+
+const ANDROID = 'Mozilla/5.0 (Linux; Android 16; Pixel 10) Chrome/143.0.0.0'
+const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_2 like Mac OS X)'
+
+let container: HTMLDivElement
+let root: Root
+
+function Chat() {
+  const list = useRef<HTMLElement>(null)
+  usePullHidesKeyboard(list)
+  return (
+    <>
+      <section ref={list} id="list">
+        <input id="inside" />
+      </section>
+      <textarea id="draft" defaultValue="half a message" />
+    </>
+  )
+}
+
+const byId = (id: string) => document.getElementById(id) as HTMLElement
+
+type Point = [x: number, y: number]
+
+function touch(type: string, ...points: Point[]) {
+  const event = new Event(type, { bubbles: true })
+  Object.assign(event, {
+    touches: points.map(([clientX, clientY]) => ({ clientX, clientY })),
+  })
+  byId('list').dispatchEvent(event)
+}
+
+function drag(from: Point, to: Point) {
+  touch('touchstart', from)
+  touch('touchmove', to)
+}
+
+function userAgent(value: string) {
+  Object.defineProperty(navigator, 'userAgent', { value, configurable: true })
+}
+
+/** iOS shrinks only the visual viewport for its keyboard. */
+function keyboardHeight(height: number) {
+  vi.stubGlobal('innerHeight', 800)
+  vi.stubGlobal('visualViewport', { height: 800 - height, scale: 1 })
+}
+
+beforeEach(async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  userAgent(ANDROID)
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+  await act(async () => root.render(<Chat />))
+  byId('draft').focus()
+})
+
+afterEach(async () => {
+  await act(async () => root.unmount())
+  container.remove()
+  vi.unstubAllGlobals()
+  Reflect.deleteProperty(navigator, 'userAgent')
+})
+
+const typing = () => document.activeElement === byId('draft')
+
+describe('pulling the conversation', () => {
+  it('puts the keyboard away and keeps the draft', () => {
+    drag([100, 200], [104, 230])
+    expect(typing()).toBe(false)
+    expect((byId('draft') as HTMLTextAreaElement).value).toBe('half a message')
+  })
+
+  it.each<[string, Point]>([
+    ['a tap that slips', [100, 210]],
+    ['a push up, to the newest', [100, 100]],
+    ['a drag across, in a table or code', [180, 230]],
+  ])('leaves it for %s', (_, to) => {
+    drag([100, 200], to)
+    expect(typing()).toBe(true)
+  })
+
+  it('leaves it for a pinch', () => {
+    touch('touchstart', [100, 200], [200, 300])
+    touch('touchmove', [100, 260], [200, 300])
+    expect(typing()).toBe(true)
+  })
+
+  it('leaves a field in the conversation itself', () => {
+    byId('inside').focus()
+    drag([100, 200], [100, 260])
+    expect(document.activeElement).toBe(byId('inside'))
+  })
+
+  it('on iOS, only while the keyboard covers the page', () => {
+    userAgent(IPHONE)
+    keyboardHeight(0)
+    drag([100, 200], [100, 260])
+    expect(typing()).toBe(true)
+    keyboardHeight(336)
+    drag([100, 200], [100, 260])
+    expect(typing()).toBe(false)
+  })
+})

@@ -4,6 +4,8 @@
 
 ### Changed
 
+- **On a phone, pulling the conversation down puts the keyboard away.** It covered half of what one
+  wanted to read back. The draft stays.
 - **On a phone, Return starts a new line, and the send button sends.** With the default
   send key Return sent, so half-written messages went out. A keyboard attached to a phone or tablet
   still follows the send key chosen in Settings.

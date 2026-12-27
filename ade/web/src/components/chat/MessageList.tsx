@@ -58,6 +58,7 @@ import { JumpPill } from '@/components/ui/JumpPill'
 import { ObserverIcon } from '@/components/ui/ObserverIcon'
 import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
+import { usePullHidesKeyboard } from '@/hooks/use-pull-hides-keyboard'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import {
@@ -581,6 +582,7 @@ export function MessageList({
   onShowObservers,
 }: MessageListProps) {
   const containerRef = useRef<HTMLElement>(null)
+  usePullHidesKeyboard(containerRef)
   const contentRef = useRef<HTMLDivElement>(null)
   const topSentinelRef = useRef<HTMLDivElement>(null)
   const didInitialScrollRef = useRef(false)

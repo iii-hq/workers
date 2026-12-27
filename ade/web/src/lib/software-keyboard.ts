@@ -10,7 +10,7 @@ const KEYBOARD_MIN_HEIGHT = 150
  * (index.html), shrinks both, so nothing shows here. Neither does an iPad's
  * small floating keyboard, which covers no edge of the page.
  */
-function isSoftwareKeyboardOpen(): boolean {
+export function isSoftwareKeyboardOpen(): boolean {
   const viewport = window.visualViewport
   if (!viewport) return false
   // Times the scale: a pinch-zoom shrinks the visual viewport as well.
