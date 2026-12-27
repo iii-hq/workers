@@ -858,7 +858,7 @@ or a computer:
   it), a ring with both, the plan of the agent on it, the milestones it is in
   and the day it is due, subtasks, tied tickets, and the conversation, with the
   changes between two comments on one line. A ticket whose lines are all met is
-  approved, or sent back with a word, at the foot of it. Write a comment or a reply as `user`, edit
+  approved, or sent back with a word, right under its title. Write a comment or a reply as `user`, edit
   the title and the description, delete and restore behind a confirmation. On a
   wide screen the other tickets stand on one side and what this one belongs to
   on the other; both can be closed.
