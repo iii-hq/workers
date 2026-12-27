@@ -25,6 +25,8 @@ test('the emails in a text somebody else wrote are found, and nothing of the tex
     ['ana@example.com--bob, ana@example.com-', ['ana@example.com', 'ana@example.com']],
     ["o'brien@example.com a@example.xn--p1ai", ["o'brien@example.com", 'a@example.xn--p1ai']],
     ['git@github.com:org/repo.git, @bo, a@b, react@19.2.6', []],
+    ['ssh://git@github.com/org/repo', []],
+    ['Ask git@example.com: they know. Or git@example.org.', ['git@example.com', 'git@example.org']],
     ['', []],
   ]) {
     assert.deepEqual(hidden(text), emails)

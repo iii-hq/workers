@@ -53,6 +53,22 @@ type Feed = Cloud<DeploymentList>
 const envNameOf = (p: NonNullable<Status['project']>, id: string) =>
   p.environments.find((e) => e.id === id)?.name ?? 'environment'
 
+/** Who is signed in. An entry of the menu, so that the keys, a finger and a screen reader reach it: it shows the email
+ *  and hides it again. A label of a group is hidden from all three. */
+function WhoItem({ lines }: { lines: string[] }) {
+  const [shown, setShown] = useState(false)
+  return (
+    <DropdownMenuItem closeOnClick={false} className="iii-cloud-selwho" onSelect={() => setShown(!shown)}>
+      <span>Signed in as</span>
+      {lines.map((line) => (
+        <span key={line}>
+          <PrivateEmails nested shown={shown} text={line} />
+        </span>
+      ))}
+    </DropdownMenuItem>
+  )
+}
+
 /** Reads one environment's `/deployments` and hands it up: the shell reads each once per refresh. */
 export function FeedReader({
   host,
@@ -299,17 +315,12 @@ export function ProjectShell({
           {c.api_key ? (
             <DropdownMenuLabel>{`API key ${c.api_key.secret}`}</DropdownMenuLabel>
           ) : (
-            <DropdownMenuLabel className="iii-cloud-selwho">
-              <span>Signed in as</span>
-              <span>
-                <PrivateEmails text={whoName(c, 'you')} />
-              </span>
-              {c.user?.name && c.user.email && c.user.name !== c.user.email ? (
-                <span>
-                  <PrivateEmails text={c.user.email} />
-                </span>
-              ) : null}
-            </DropdownMenuLabel>
+            <WhoItem
+              lines={[
+                whoName(c, 'you'),
+                ...(c.user?.name && c.user.email && c.user.name !== c.user.email ? [c.user.email] : []),
+              ]}
+            />
           )}
           {c.teams.map((t) => (
             <DropdownMenuRadioItem
@@ -532,10 +543,14 @@ export function ProjectShell({
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className={menuClass} aria-label="Account menu">
         <DropdownMenuGroup>
-          <DropdownMenuLabel className="iii-cloud-selwho">
-            <span>{c.api_key ? 'Using' : 'Signed in as'}</span>
-            <span>{c.api_key ? `API key ${c.api_key.secret}` : <PrivateEmails text={whoLine(status)} />}</span>
-          </DropdownMenuLabel>
+          {c.api_key ? (
+            <DropdownMenuLabel className="iii-cloud-selwho">
+              <span>Using</span>
+              <span>{`API key ${c.api_key.secret}`}</span>
+            </DropdownMenuLabel>
+          ) : (
+            <WhoItem lines={[whoLine(status)]} />
+          )}
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>

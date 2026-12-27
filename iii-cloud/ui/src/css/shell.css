@@ -71,6 +71,8 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-selwho {
   display: flex;
   flex-direction: column;
+  /* Also as an entry of the menu, whose own rule centres its row. */
+  align-items: flex-start;
   gap: 2px;
   padding: 8px;
   font-size: 12px;

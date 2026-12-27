@@ -127,6 +127,18 @@ function Menu({ label, value, children }: { label: string; value: string | null;
   )
 }
 
+/** An author to choose. The keys show an email as the pointer does: while they
+    are on it. */
+function AuthorItem({ author, chosen, onSelect }: { author: string; chosen: boolean; onSelect(): void }) {
+  const [focused, setFocused] = useState(false)
+  return (
+    <DropdownMenuItem onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onSelect={onSelect}>
+      <PrivateEmails nested shown={focused} text={author} />
+      {chosen ? <Check aria-hidden className="shui-git-filter-check" /> : null}
+    </DropdownMenuItem>
+  )
+}
+
 /** The text filter's field. What is typed stays here until typing
     settles, then goes to the log: a keystroke re-renders the field alone. */
 export function FilterText({
@@ -464,10 +476,12 @@ export const GitCommitList = memo(function GitCommitList({
       <Menu label="User" value={filter.author === undefined ? null : withoutEmails(filter.author)}>
         <DropdownMenuItem onSelect={() => onFilter({ ...filter, author: undefined })}>Anyone</DropdownMenuItem>
         {authors.map((author) => (
-          <DropdownMenuItem key={author} onSelect={() => onFilter({ ...filter, author })}>
-            <PrivateEmails nested text={author} />
-            {filter.author === author ? <Check aria-hidden className="shui-git-filter-check" /> : null}
-          </DropdownMenuItem>
+          <AuthorItem
+            key={author}
+            author={author}
+            chosen={filter.author === author}
+            onSelect={() => onFilter({ ...filter, author })}
+          />
         ))}
       </Menu>
       <Menu label="Date" value={filter.since === undefined ? null : (filter.sinceLabel ?? 'Custom')}>

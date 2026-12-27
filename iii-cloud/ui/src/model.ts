@@ -743,13 +743,15 @@ export function when(iso: string): string {
   return new Date(iso).toDateString() === new Date().toDateString() ? clock(iso) : shortDate(iso)
 }
 
+const A_TEAMMATE = 'a teammate'
+
 /** Who started a deployment, as iii cloud says: you, a teammate by name, an API key, or null for a push. */
 function whoStarted(cloud: CloudDeployment | null | undefined, s: Status, members: Members | null | undefined) {
   const uid = cloud?.triggered_by.user_id
   if (uid) {
     if (uid === s.connection.user?.id) return 'you'
     const u = members?.members.find((m) => m.user.id === uid)?.user
-    return u?.name ?? u?.github_login ?? 'a teammate'
+    return u?.name ?? u?.github_login ?? A_TEAMMATE
   }
   return cloud?.triggered_by.api_key_id ? 'an API key' : null
 }
@@ -757,6 +759,8 @@ function whoStarted(cloud: CloudDeployment | null | undefined, s: Status, member
 export type Origin = {
   /** Who started it, in words ("you", "bruno"); null when no one is named (a push). */
   by: string | null
+  /** The same person has the same one, also where two are only "a teammate". */
+  who: string | null
   /** Where it came from. */
   from: 'machine' | 'push' | 'console' | 'merge'
   /** A ready check of the deployed commit existed. */
@@ -799,6 +803,7 @@ export function deployOrigin(
         ? named
         : 'you'
       : named
+  const who = by === A_TEAMMATE ? (cloud?.triggered_by.user_id ?? by) : by
   const what =
     from === 'merge'
       ? `the merge of #${pr}`
@@ -813,7 +818,7 @@ export function deployOrigin(
               : ''
   const origin = from === 'push' ? (by ? `${what} by ${by}` : what) : `${by ? `${by}, ` : ''}from ${what}`
   const checked = !!local?.checked_ready
-  return { by, from, checked, pr, origin, line: `${origin}${checked ? ' · checked' : ', not checked'}` }
+  return { by, who, from, checked, pr, origin, line: `${origin}${checked ? ' · checked' : ', not checked'}` }
 }
 
 // Colour codes (with or without their escape character), and the lines that are only drawing.
