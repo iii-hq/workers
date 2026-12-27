@@ -14,6 +14,7 @@ use acp_client::agent_path::{END_MARKER, PathSources, START_MARKER};
 use acp_client::builtin::{
     BUILTINS, Builtin, CODEX_ACP, CODEX_ACP_MISSING, PI_ACP, PI_ACP_MISSING,
 };
+use acp_client::cache::SCOPE;
 use acp_client::config::RawConfig;
 use acp_client::manager::{Manager, ManagerOptions};
 use acp_client::process::BASE_ENV;
@@ -281,8 +282,10 @@ async fn an_agent_under_a_shared_name_shows_once_it_answered_and_stays() {
     assert_eq!(lab.row("found").await["state"], "soon");
     assert!(!lab.found_ids().is_empty());
     // Not after a restart of the worker either.
-    let path = path_of(&[dir.path()]);
-    let again = Manager::new(lab.host.clone(), shared_name(path));
+    let kept = lab.host.state_value(SCOPE, "found").unwrap();
+    let host = FakeHost::new();
+    host.set_state_value(SCOPE, "found", kept);
+    let again = Manager::new(host, shared_name(path_of(&[dir.path()])));
     let none = RawConfig::from_value(&json!({"agents": {}}));
     again.apply_config(none).await;
     let list = serde_json::to_value(again.list().await).unwrap();
