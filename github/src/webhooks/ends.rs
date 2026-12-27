@@ -74,6 +74,8 @@ pub struct Limits {
     head: Option<String>,
     /// The last one counted: several observers get one round each.
     round: String,
+    /// How often the watch was started again.
+    restarts: u64,
 }
 
 fn only_comments(digest: &CompactEvent) -> bool {
@@ -106,7 +108,10 @@ impl Watch {
     pub(crate) fn resume(&mut self) {
         self.status = WatchState::Preparing;
         self.stopped_because = None;
-        self.limits = Limits::default();
+        self.limits = Limits {
+            restarts: self.limits.restarts + 1,
+            ..Default::default()
+        };
         self.error = None;
         self.orphaned_at = None;
     }
@@ -181,7 +186,9 @@ pub(crate) fn end(d: &mut Data, id: &str, because: StoppedBecause, policy: &Noti
     };
     w.end(because);
     let event = make_event(w, Category::Pr, kind, "lifecycle", 0, true);
-    // One that goes on can end the same way again.
-    let source = format!("{kind}:{}", Utc::now().timestamp());
+    // One that goes on can end the same way again, with nothing else changed. A
+    // week after its end a watch is forgotten: a new one of its name counts anew.
+    let (restarts, until) = (w.limits.restarts, w.spec.expires_at.to_rfc3339());
+    let source = format!("{kind}:{restarts}:{until}");
     persist_event_with_policy(d, event, &source, policy);
 }
