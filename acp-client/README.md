@@ -314,6 +314,18 @@ Limits:
 - **The earlier messages cost tokens:** up to the harness's handoff budget (64 000 bytes by default) per new agent session, which for an agent that cannot resume means after every idle stop, and for every agent but the built-in Codex after each change of the chat's folder.
 - **A session opened without the note keeps going without it** when it is resumed or loaded: when `iii` was not on the agent's PATH then, `iii_cli` was off then, its first message never reached the agent, or its first message was a slash command and the agent process stopped before the next one, unless the earlier messages are still owed to it: then the note goes in front of them.
 
+## An agent's sub-agent in Codex
+
+An iii agent hands part of its work to Codex with `harness::spawn { task, harness: "acp-codex" }`: a chat of its own under the agent's, in the agent's folder or one inside it, whose last answer comes back to the agent. Where approval-gate runs, you approve each one. Its turns carry `parent_session_id`, and from the first one on, over restarts too:
+
+- **It starts in `read-only`**, whatever the entry's `mode`, `auto_allow` or the chat's permission mode say. In its chat you can pick `workspace-write`; `agent` and `agent-full-access` are refused, as Codex asks nobody there.
+- **Each of its permission requests is a card**, and only you answer it. It asks before it leaves its sandbox, not before each command: in `read-only` before it changes a file or uses the network, in `workspace-write` before it writes outside its folder and the temporary folders or uses the network. Commands inside the sandbox run without asking.
+- **It runs in no other mode.** When the agent does not offer or take the mode, the turn fails before the prompt. When the agent says it left the mode by itself, the worker stops it and the turn fails; what it did until it said so stays done.
+- **It stays in its folder.** The harness checks the folder and resolves its links; if it leads elsewhere later, the turn fails. The folder of attached files is not named to it.
+- A chat you started never becomes one, and `acp-<agent>::task` gives it no task.
+
+The worker declares this (`capabilities.delegation`) for an agent that offers `read-only`, `workspace-write` and `agent`, also behind an entry of your own, once the agent was checked. No other agent declares it: what they do without asking is not known, so `harness::spawn` refuses them.
+
 ## Delegating a task
 
 `acp-<agent>::task` hands one task to the agent, from another agent or a script, the way `claude::task` does for Claude Code (iii-directory's `agent-delegation` skill). Unlike the `harness::*` functions, it is not internal: agents can find it with `engine::functions::list {"search":"task"}` and call it.

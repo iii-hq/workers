@@ -17,6 +17,7 @@ use crate::allow::{self, ChatFolder, Named};
 use crate::between::{self, Between, Parked};
 use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::{AgentEntry, AutoAllow};
+use crate::delegated;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::launch::TurnEnd;
@@ -137,6 +138,8 @@ enum Ended {
     /// The agent sent nothing for the turn-idle timeout.
     Quiet,
     Removed(String),
+    /// A sub-agent left the mode it was given, and why that ends it.
+    LeftMode(String),
 }
 
 /// An update of the turn's own session whose pictures are being parked
@@ -496,7 +499,19 @@ impl Turn {
                 "The folder {cwd} does not exist any more: open the chat in another folder."
             )));
         }
+        self.unchanged(&cwd, ChatFolder::at(Path::new(&cwd)).as_ref())?;
         Ok(cwd)
+    }
+
+    /// An agent's sub-agent works only where `cwd` led when the harness
+    /// checked it; `folder` is where it leads now.
+    fn unchanged(&self, cwd: &str, folder: Option<&ChatFolder>) -> Result<(), Failure> {
+        let refusal = (self.row.delegated)
+            .then(|| delegated::folder_refusal(&self.entry.name, Path::new(cwd), folder));
+        match refusal.flatten() {
+            Some(why) => Err(Failure::Other(why)),
+            None => Ok(()),
+        }
     }
 
     /// True when the agent session last ran in another folder than `cwd`
@@ -579,6 +594,7 @@ impl Turn {
             // shortcut: off Unix a resolved path is a verbatim one, which programs
             // refuse as their folder; `cwd` as given there.
             let folder = ChatFolder::at(Path::new(cwd));
+            self.unchanged(cwd, folder.as_ref())?;
             let start = match &folder {
                 Some(folder) if cfg!(unix) => folder.path(),
                 _ => Path::new(cwd),
@@ -669,6 +685,8 @@ impl Turn {
                     subagents,
                     between,
                     named: Named::default(),
+                    delegated: self.row.delegated,
+                    given_mode: None,
                 }))
             }
             Err(_) if process.rpc.is_closed() => Err(self.exited(process).await),
@@ -871,9 +889,10 @@ impl Turn {
     /// agent takes that field and the folder can be used. It is the whole
     /// uploads root, every session's turn folders in it: the same person's
     /// files on the same machine, and a turn's folder doesn't exist yet when
-    /// the session opens. A folder per session would narrow it.
+    /// the session opens. A folder per session would narrow it. An agent's
+    /// sub-agent gets none: it works in its own folder alone.
     fn allow_uploads(&self, values: &AgentCache, params: &mut Value) {
-        if !values.caps.additional_directories {
+        if self.row.delegated || !values.caps.additional_directories {
             return;
         }
         let cache = self.manager.options.uploads_cache.clone();
@@ -1062,15 +1081,28 @@ impl Turn {
     /// its own. A picked or reset option the
     /// session does not list is taken from the agent's shared list; a permission one a
     /// person picked that the agent no longer offers, or does not take,
-    /// fails the turn, any other is skipped.
+    /// fails the turn, any other is skipped. A sub-agent's mode is what
+    /// `delegated::clamped` makes of the person's pick.
     async fn apply_options(&mut self, live: &mut Live) -> Result<(), Failure> {
         let (session_id, key) = (self.req.session_id.clone(), self.entry.key.clone());
         // Here, not when the turn is taken: the harness waits only so long for that.
         self.manager.settle_options(&session_id).await;
-        let record = self.manager.chat_record(&session_id, &key);
+        let stored = self.manager.chat_record(&session_id, &key);
         let shared = self.manager.cache(&key).await;
         let shared = shared.unwrap_or_else(|| AgentCache::new(""));
         let mode = live.values.mode_id().or_else(|| shared.mode_id());
+        let delegated = self.row.delegated;
+        let record = match &mode {
+            Some(mode) if delegated => delegated::clamped(&stored, mode),
+            None if delegated => {
+                return Err(Failure::Other(format!(
+                    "{} has no modes.{}",
+                    self.entry.name,
+                    delegated::NO_OTHER_MODE
+                )));
+            }
+            _ => stored.clone(),
+        };
         let theirs = self.entry.mode.is_none()
             && !(mode.as_ref()).is_some_and(|id| record.picks.contains(id));
         // Read only for an agent whose mode it can set.
@@ -1173,7 +1205,9 @@ impl Turn {
             };
             let person = record.picks.contains(&id);
             // The entry's own mode is changed in the settings, not the composer.
-            let mut again = if picked.is_some() || by_chat.is_some() {
+            let mut again = if delegated && is_mode {
+                delegated::NO_OTHER_MODE
+            } else if picked.is_some() || by_chat.is_some() {
                 " Pick a mode in the composer."
             } else {
                 ""
@@ -1293,8 +1327,10 @@ impl Turn {
                 true => live.values.listed(id),
                 false => live.values.reported(id),
             };
+            // A sub-agent's mode must be known.
+            let strict = delegated && Some(id) == mode.as_ref();
             let what = match reported {
-                Some((_, now)) if now.as_ref().is_none_or(|now| now == wanted) => continue,
+                Some((_, now)) if now.as_ref().map_or(!strict, |now| now == wanted) => continue,
                 Some((option, now)) => {
                     let label = if Some(id) == mode.as_ref() {
                         "mode"
@@ -1306,12 +1342,18 @@ impl Turn {
                 }
                 None => format!("has no {id} {}", json!(wanted)),
             };
-            return Err(Failure::Other(format!(
-                "{name} {what}. Pick a mode in the composer."
-            )));
+            let again = match strict {
+                true => delegated::NO_OTHER_MODE,
+                false => " Pick a mode in the composer.",
+            };
+            return Err(Failure::Other(format!("{name} {what}.{again}")));
+        }
+        if delegated {
+            let given = |id: &String| Some((id.clone(), record.values.get(id)?.clone()));
+            live.given_mode = mode.as_ref().and_then(given);
         }
         // A reset mode nobody lists now could not be set: it waits on.
-        let mut applied = record.clone();
+        let mut applied = stored;
         let reset = applied.waiting.contains("mode") && !applied.values.contains_key("mode");
         if reset && mode.is_none() && !never_a_mode(&live.values, "mode") {
             applied.waiting.remove("mode");
@@ -1427,6 +1469,7 @@ impl Turn {
         if let Some(event) = pending {
             return self.stopped_before_prompt(slot, event).await;
         }
+        self.keeps_mode(slot).await?;
         let (earlier, failed): (Option<Rendered>, Option<String>) = match handoff {
             Some(Handoff::Context(r)) => (Some(r), None),
             Some(Handoff::Nothing) => {
@@ -1579,6 +1622,12 @@ impl Turn {
                     };
                     if let Some(end) = end {
                         break Ended::Idle(end);
+                    }
+                    if let Some(why) = live.left_mode(&self.entry.name) {
+                        break match kill_at {
+                            Some(_) => Ended::Killed,
+                            None => Ended::LeftMode(why),
+                        };
                     }
                     self.writer.tick().await;
                     live.tick().await;
@@ -1759,7 +1808,7 @@ impl Turn {
                     kind: ErrorKind::AgentStalled,
                 });
             }
-            Ended::Removed(why) => {
+            Ended::Removed(why) | Ended::LeftMode(why) => {
                 self.stop_live(slot).await;
                 return Err(Failure::Other(why));
             }
@@ -1802,10 +1851,22 @@ impl Turn {
         if kill_at.is_some() {
             return Ok(StopReason::Aborted);
         }
+        self.keeps_mode(slot).await?;
         let answer = answer?;
         let acp = answer.get("stopReason").and_then(Value::as_str);
         self.early_stop = early_stop_notice(acp);
         Ok(stop_reason(acp))
+    }
+
+    /// Stops a sub-agent's process, and fails the turn, when its agent left
+    /// the mode it was given.
+    async fn keeps_mode(&mut self, slot: &mut Option<Live>) -> Result<(), Failure> {
+        let left = |live: &Live| live.left_mode(&self.entry.name);
+        let Some(why) = slot.as_ref().and_then(left) else {
+            return Ok(());
+        };
+        self.stop_live(slot).await;
+        Err(Failure::Other(why))
     }
 
     /// A stop before the prompt went out: the agent never gets it. The
@@ -1948,7 +2009,7 @@ impl Turn {
                 let before = live.values.chat_options();
                 live.values.absorb_update(&update);
                 let (session_id, key) = (&self.req.session_id, &self.entry.key);
-                let after = live.values.chat_options();
+                let after = live.agents_own();
                 // First, so the windows are told the list the new value is in.
                 self.manager
                     .update_cache(key, self.sign_ins, |c| {
@@ -2067,7 +2128,7 @@ impl Turn {
                 let _ = rpc.respond(id, Ok(permission::cancelled()));
                 return;
             }
-            level = self.manager.level_now(&self.req.session_id, &self.entry.key) => level,
+            level = self.level() => level,
         };
         // The folder the agent was started in: the stored row's can be an older one.
         let allow = allow::answer(level, &params, folder, named);
@@ -2106,6 +2167,18 @@ impl Turn {
         let data = json!({"reason": "permission_declined", "message": message, "tone": "warn"});
         let writes = self.mapper.notice(&format!("declined_{n}"), data);
         self.writer.apply(writes).await;
+    }
+
+    /// The level a request of the turn is judged by: an agent's sub-agent
+    /// asks the person each time.
+    async fn level(&self) -> AutoAllow {
+        match self.row.delegated {
+            true => AutoAllow::Off,
+            false => {
+                let (session_id, key) = (&self.req.session_id, &self.entry.key);
+                self.manager.level_now(session_id, key).await
+            }
+        }
     }
 
     /// True when the chat's permission mode changed since this turn began, and

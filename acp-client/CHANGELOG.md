@@ -41,6 +41,16 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **An iii agent starts a sub-agent in Codex.** `harness::spawn { harness:
+  "acp-codex" }` works as it does for Claude Code, for an agent that offers
+  Codex's modes (also behind an entry of your own): the worker declares
+  `capabilities.delegation` for it once it was checked. The sub-agent starts
+  in `read-only` whatever the entry's `mode`, `auto_allow` or the chat's
+  permission mode say, each of its permission requests is a card, and you can
+  let it run in `workspace-write`, in no other mode. It asks before it leaves
+  its sandbox, not before each command. An agent that does not take the mode,
+  or leaves it by itself, is stopped and the turn fails. Needs a harness that
+  goes by `delegation` alone; an earlier one refuses, as before.
 - **Files in a reply open on a click.** The note on iii asks for each file a
   reply names as a link to its absolute path, with the line, as
   `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without

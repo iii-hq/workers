@@ -25,10 +25,11 @@ use crate::allow::{ChatFolder, Named};
 use crate::between::{Between, Parked};
 use crate::cache::AgentCache;
 use crate::config::HARNESS_PREFIX;
+use crate::delegated;
 use crate::history::{HistoryAnswer, HistoryStatus, Loaded, write_history};
 use crate::host::{Host, state_get, state_list, state_set};
 use crate::manager::Manager;
-use crate::options::MOVED;
+use crate::options::{MOVED, OptionValue};
 use crate::permission::{ASK_WITHDRAW_FN, AnswerRequest, AnswerResponse};
 use crate::process::{self, AgentProcess};
 use crate::report::{self, ErrorKind, REPORT_BACKOFF, Report, TurnOutcome};
@@ -112,6 +113,9 @@ pub struct SessionRow {
     /// Absent: the agent's own (`~/.codex`), as every row before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<String>,
+    /// An iii agent started the conversation as its sub-agent (`delegated`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delegated: bool,
 }
 
 impl SessionRow {
@@ -199,6 +203,10 @@ pub struct TurnRequest {
     /// as before.
     #[serde(default)]
     pub account: Option<TurnAccount>,
+    /// The iii session whose agent started this conversation as its
+    /// sub-agent (chat-harnesses H32); the harness repeats it on each turn.
+    #[serde(default)]
+    pub parent_session_id: Option<String>,
 }
 
 /// `account` of a turn: as `harness::send` resolved it, frozen for the turn.
@@ -462,6 +470,10 @@ pub(crate) struct Live {
     /// What its running tool calls named, which a permission request may
     /// leave out.
     pub(crate) named: Named,
+    /// The conversation is an agent's sub-agent.
+    pub(crate) delegated: bool,
+    /// The mode a sub-agent's last turn gave it, with the option's id.
+    pub(crate) given_mode: Option<(String, OptionValue)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -590,6 +602,16 @@ impl Manager {
             ));
         }
         let (session_id, turn_id) = (req.session_id.clone(), req.turn_id.clone());
+        let parent = req.parent_session_id.as_deref();
+        let delegated = parent.is_some_and(|parent| !parent.trim().is_empty());
+        if delegated {
+            // Before anything of the chat changes. Any row counts, as for an adopt.
+            let row = load_row(self.host().as_ref(), &session_id).await;
+            let row = row.map_err(|e| format!("Could not read who started this chat: {e}"))?;
+            if row.is_some_and(|row| !row.delegated) {
+                return Err(delegated::TAKEN.to_string());
+            }
+        }
         let (conv, replaced) = self.runs.conversation(&session_id, key)?;
         let (events, events_rx) = TurnSender::channel();
         // The task waits for its row, so the slot is claimed before the
@@ -657,6 +679,7 @@ impl Manager {
                 assistant_entry_id: None,
                 question_id: None,
                 report: None,
+                delegated: delegated || row.delegated,
                 ..row
             };
             save_row(host, &row).await.map(|()| row)

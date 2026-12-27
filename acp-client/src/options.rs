@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::cache::AgentCache;
 use crate::config::{AgentEntry, AutoAllow, HARNESS_PREFIX};
+use crate::delegated;
 use crate::host::{
     Host, NOT_DURABLE, private_get, private_restore, private_restore_once, private_set,
 };
@@ -88,6 +89,12 @@ pub struct ChatRecord {
     pub waiting: BTreeSet<String>,
     /// The permission options a person picked: the chat asks while there is one.
     pub picks: BTreeSet<String>,
+}
+
+impl ChatRecord {
+    fn chosen(&self) -> bool {
+        !self.values.is_empty() || !self.picks.is_empty()
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -195,7 +202,7 @@ fn view(
         "rev": record.rev,
         "options": options,
         "mode_follows": follows,
-        "chosen": !record.values.is_empty() || !record.picks.is_empty(),
+        "chosen": record.chosen(),
         "asks": !record.picks.is_empty(),
         // A boolean, which an older ADE reads: true for a level that allows
         // any request alone, so it never shows that level as asking for each.
@@ -366,6 +373,14 @@ impl Manager {
             .find(|o| o.id == req.id)
             .ok_or_else(|| format!("{} has no option \"{}\".", entry.name, req.id))?;
         check(&entry.name, option, &req.value)?;
+        let mode = cache.as_ref().and_then(AgentCache::mode_id);
+        if Some(&req.id) == mode.as_ref() && !delegated::may_run_in(&req.value) {
+            let row = load_row(self.host().as_ref(), &req.session_id).await;
+            let row = row.map_err(|e| format!("Could not read who started this chat: {e}"))?;
+            if row.is_some_and(|row| row.delegated) {
+                return Err(delegated::refused_pick(&entry.name, &req.value));
+            }
+        }
         let record = self
             .write_options(key, &req.session_id, |record| {
                 record.values.insert(req.id.clone(), req.value.clone());
@@ -766,7 +781,17 @@ impl Manager {
             };
             let row = row.filter(|row| row.agent == entry.key);
             if self.auto_allow() == setting {
-                return view(entry, cache, record, setting, chat, row.as_ref());
+                let mode = cache.and_then(AgentCache::mode_id);
+                let delegated = row.as_ref().is_some_and(|row| row.delegated);
+                let Some(mode) = mode.filter(|_| delegated) else {
+                    return view(entry, cache, record, setting, chat, row.as_ref());
+                };
+                // As its turns run: the mode and the cards follow no setting.
+                let clamped = delegated::clamped(record, &mode);
+                let off = AutoAllow::Off;
+                let mut view = view(entry, cache, &clamped, off, None, row.as_ref());
+                view["chosen"] = json!(record.chosen());
+                return view;
             }
         }
     }
