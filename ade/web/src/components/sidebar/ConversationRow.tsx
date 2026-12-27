@@ -404,6 +404,9 @@ export function ConversationRow({
                           <ChatMenuRadioItem
                             key={project.id}
                             value={project.id}
+                            // Typing finds it by its name, not by the letters
+                            // of its icon.
+                            label={project.name}
                           >
                             <ProjectIcon project={project} />
                             <span className="truncate">{project.name}</span>

@@ -487,7 +487,12 @@ export function ConversationDetailsDialog({
                 </FormSelectTrigger>
                 <SelectContent align="end">
                   {projectItems.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
+                    // Typing finds it by its name, not by its icon's letters.
+                    <SelectItem
+                      key={item.value}
+                      value={item.value}
+                      label={item.label}
+                    >
                       {item.project ? (
                         <ProjectIcon project={item.project} />
                       ) : null}

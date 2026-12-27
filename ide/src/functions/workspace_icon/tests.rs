@@ -5,7 +5,7 @@ const SVG: &[u8] = b"<svg><path/></svg>";
 
 /// A PNG as far as anybody looks here; another `mark` is another picture.
 fn png(mark: u8) -> Vec<u8> {
-    let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0".to_vec();
     bytes.push(mark);
     bytes.extend(b"IEND");
     bytes
@@ -26,7 +26,11 @@ fn text(path: &Path) -> String {
 }
 
 fn find(folder: &TempDir) -> Option<Icon> {
-    find_icon(&text(folder.path()), &ShellConfig::default(), soon())
+    in_time(&text(folder.path()), &ShellConfig::default())
+}
+
+fn in_time(folder: &str, cfg: &ShellConfig) -> Option<Icon> {
+    find_icon(folder, cfg, soon()).unwrap()
 }
 
 /// The icon's path as it is called inside the project.
@@ -46,7 +50,8 @@ async fn ask(
         folders: folders.iter().map(|folder| text(folder.path())).collect(),
         version: version.map(str::to_string),
     };
-    handle_icon(req, Arc::new(ShellConfig::default()), cache.clone()).await
+    let cfg = Arc::new(ShellConfig::default());
+    handle_icon(req, cfg, cache.clone()).await.unwrap()
 }
 
 #[test]
@@ -122,13 +127,13 @@ fn a_link_in_a_page_leads_to_files_of_the_project_only() {
         b"<link rel=icon href=../secret.png>",
     );
     let app = text(&parent.path().join("app"));
-    assert!(find_icon(&app, &ShellConfig::default(), soon()).is_none());
+    assert!(in_time(&app, &ShellConfig::default()).is_none());
 
     let outside = text(&parent.path().join("secret.png")).replace('/', "%2F");
     // Two slashes in front, so one is left when the page's own is taken off.
     let page = format!("<link rel=icon href=\"%2F{outside}\">");
     put(&parent, "app/index.html", page.as_bytes());
-    assert!(find_icon(&app, &ShellConfig::default(), soon()).is_none());
+    assert!(in_time(&app, &ShellConfig::default()).is_none());
 }
 
 #[test]
@@ -209,14 +214,14 @@ fn a_folder_that_is_none_or_denied_has_no_icon() {
     put(&folder, "favicon.png", &png(1));
     let path = text(folder.path());
     let mut cfg = ShellConfig::default();
-    assert!(find_icon(&path, &cfg, soon()).is_some());
+    assert!(in_time(&path, &cfg).is_some());
     for none in ["", ".", "src", &format!("{path}/no-such")] {
-        assert!(find_icon(none, &cfg, soon()).is_none(), "{none}");
+        assert!(in_time(none, &cfg).is_none(), "{none}");
     }
     cfg.fs.denylist_paths = vec![folder.path().join("favicon.png")];
-    assert!(find_icon(&path, &cfg, soon()).is_none());
+    assert!(in_time(&path, &cfg).is_none());
     cfg.fs.denylist_paths = vec![folder.path().to_path_buf()];
-    assert!(find_icon(&path, &cfg, soon()).is_none());
+    assert!(in_time(&path, &cfg).is_none());
 }
 
 #[tokio::test]
@@ -252,9 +257,65 @@ fn only_so_many_answers_are_kept() {
         cache.keep(format!("/{index}"), None, now);
     }
     let now = start + Duration::from_secs(1);
-    assert_eq!(cache.lock().len(), MAX_KEPT);
+    assert_eq!(lock(&cache.folders).len(), MAX_KEPT);
     assert!(cache.kept("/0", now).is_none());
     assert!(cache.kept("/1", now).is_some());
+}
+
+#[test]
+fn a_name_that_leads_elsewhere_is_never_looked_at() {
+    for (name, steps) in [
+        ("a/b.png", Some(vec!["a", "b.png"])),
+        ("./a//b.png", Some(vec!["a", "b.png"])),
+        ("a/../b.png", Some(vec!["a", "..", "b.png"])),
+        ("/net/host/a.png", None),
+        ("//host/a.png", None),
+        ("\\\\host\\share\\a.png", None),
+        ("C:/a.png", None),
+        ("a.png:stream", None),
+        ("a\0.png", None),
+    ] {
+        let steps = steps.map(|steps| steps.into_iter().map(str::to_string).collect::<Vec<_>>());
+        assert_eq!(plain_steps(name), steps, "{name}");
+    }
+    let page =
+        r#"<link rel=icon href="\\host\share\a.png"><link rel=icon href="/%2Fnet/host/a.png">"#;
+    let ways: Vec<_> = icon_links(page)
+        .iter()
+        .flat_map(|link| files_of(link, "index.html"))
+        .filter_map(|name| plain_steps(&name))
+        .collect();
+    // What is left lies in the project: `public/`, then the name.
+    assert!(ways.iter().all(|steps| steps[0] == "public"), "{ways:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn links_are_followed_as_long_as_they_stay_inside() {
+    use std::os::unix::fs::symlink;
+    let folder = tempdir().unwrap();
+    let root = std::fs::canonicalize(folder.path()).unwrap();
+    put(&folder, "brand/dark/logo.png", &png(1));
+    let link = |to: &Path, name: &str| symlink(to, root.join(name)).unwrap();
+    link(Path::new("brand"), "assets");
+    link(&root.join("brand/dark"), "whole");
+    link(Path::new("whole/../dark/logo.png"), "favicon.png");
+    let cfg = ShellConfig::default();
+    let project = Project {
+        root: root.clone(),
+        cfg: &cfg,
+        deadline: soon(),
+    };
+    let real = Some(root.join("brand/dark/logo.png"));
+    for name in ["assets/dark/logo.png", "whole/logo.png", "favicon.png"] {
+        assert_eq!(project.inside(name), real, "{name}");
+    }
+    link(Path::new("../../etc"), "up");
+    link(Path::new("/net/host"), "away");
+    link(Path::new("round"), "round");
+    for name in ["up/a.png", "away/a.png", "round", "..", "brand/../../a.png"] {
+        assert_eq!(project.inside(name), None, "{name}");
+    }
 }
 
 #[test]
@@ -262,13 +323,14 @@ fn a_search_ends_when_its_time_is_over() {
     let folder = tempdir().unwrap();
     put(&folder, "favicon.png", &png(1));
     let path = text(folder.path());
-    assert!(find_icon(&path, &ShellConfig::default(), Instant::now()).is_none());
+    let answer = find_icon(&path, &ShellConfig::default(), Instant::now());
+    assert_eq!(answer.err(), Some(Slow), "it doesn't say there is none");
 }
 
 /// The only thread for files is held, as a drive that doesn't answer holds it.
 #[test]
 fn a_folder_that_does_not_answer_is_left_behind() {
-    let folder = tempdir().unwrap();
+    let (folder, other) = (tempdir().unwrap(), tempdir().unwrap());
     put(&folder, "favicon.png", &png(1));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .max_blocking_threads(1)
@@ -281,9 +343,27 @@ fn a_folder_that_does_not_answer_is_left_behind() {
             let _ = held.recv();
         });
         let cache = Arc::new(IconCache::default());
-        let answer = tokio::time::timeout(FOLDER_LIMIT * 5, ask(&cache, &[&folder], None)).await;
+        let asked = |folder: &TempDir| {
+            let folders = vec![text(folder.path())];
+            let req = WorkspaceIconRequest {
+                folders,
+                version: None,
+            };
+            handle_icon(req, Arc::new(ShellConfig::default()), cache.clone())
+        };
+        // Asked for by two, and once more: it is still one search.
+        let (one, two) = tokio::join!(asked(&folder), asked(&folder));
+        assert_eq!((one, two), (Err(Slow), Err(Slow)));
+        assert_eq!(asked(&folder).await, Err(Slow));
+        assert_eq!(lock(&cache.searched).len(), 1);
+        assert_eq!(cache.places.available_permits(), MAX_SEARCHES - 1);
+
         drop(release);
-        assert_eq!(answer.unwrap(), WorkspaceIconResponse::default());
         holder.await.unwrap();
+        // The search that was late has an answer for the next who asks.
+        let answer = asked(&folder).await.unwrap();
+        assert!(answer.path.unwrap().ends_with("favicon.png"));
+        assert_eq!(asked(&other).await, Ok(WorkspaceIconResponse::default()));
+        assert!(lock(&cache.searched).is_empty());
     });
 }

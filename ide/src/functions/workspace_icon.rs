@@ -9,7 +9,7 @@
 
 mod picture;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
@@ -20,6 +20,7 @@ use regex::Regex;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio::sync::{Semaphore, watch};
 
 use super::workspace::{canonical_workspace_dir, is_denylisted};
 use crate::config::ShellConfig;
@@ -72,6 +73,11 @@ const PAGE_BYTES: u64 = 128 * 1024;
 /// As many as a project can have.
 const MAX_FOLDERS: usize = 20;
 const FOLDER_LIMIT: Duration = Duration::from_secs(2);
+/// For all folders of a project.
+const LIMIT: Duration = Duration::from_secs(5);
+const MAX_SEARCHES: usize = 8;
+/// As many as Linux follows.
+const MAX_LINKS: usize = 40;
 const KEPT: Duration = Duration::from_secs(10 * 60);
 const KEPT_WITHOUT: Duration = Duration::from_secs(60);
 const MAX_KEPT: usize = 64;
@@ -103,10 +109,33 @@ struct Icon {
     path: String,
 }
 
+/// The time was over before anybody could say whether there is an icon.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Slow;
+
+type Found = Result<Option<Arc<Icon>>, Slow>;
+
 /// What was found, and that nothing was, by folder.
-#[derive(Default)]
 pub struct IconCache {
     folders: Mutex<HashMap<String, Kept>>,
+    /// The folders that are being searched. One that never answers (a network
+    /// drive that is gone) holds one thread, however often it is asked for.
+    searched: Mutex<HashSet<String>>,
+    /// So many threads at most, and none of them taken from anything else.
+    places: Arc<Semaphore>,
+    /// Told whenever a search ends.
+    ended: watch::Sender<()>,
+}
+
+impl Default for IconCache {
+    fn default() -> Self {
+        Self {
+            folders: Mutex::default(),
+            searched: Mutex::default(),
+            places: Arc::new(Semaphore::new(MAX_SEARCHES)),
+            ended: watch::Sender::new(()),
+        }
+    }
 }
 
 struct Kept {
@@ -114,53 +143,89 @@ struct Kept {
     until: Instant,
 }
 
-/// `shell::workspace::icon`.
+/// `shell::workspace::icon`. An error when no folder has an icon as far as it
+/// is known, and one of them didn't answer: the caller keeps what it has.
 pub async fn handle_icon(
     req: WorkspaceIconRequest,
     cfg: Arc<ShellConfig>,
     cache: Arc<IconCache>,
-) -> WorkspaceIconResponse {
+) -> Result<WorkspaceIconResponse, Slow> {
+    let end = tokio::time::Instant::now() + LIMIT;
+    let mut slow = false;
     for folder in req.folders.into_iter().take(MAX_FOLDERS) {
-        if let Some(icon) = cache.icon_in(folder, &cfg).await {
-            let known = req.version.as_ref() == Some(&icon.version);
-            return WorkspaceIconResponse {
-                version: Some(icon.version.clone()),
-                data: (!known).then(|| icon.data.clone()),
-                path: Some(icon.path.clone()),
-            };
+        match cache.icon_in(folder, &cfg, end).await {
+            Ok(None) => {}
+            Err(Slow) => slow = true,
+            Ok(Some(icon)) => {
+                let known = req.version.as_ref() == Some(&icon.version);
+                return Ok(WorkspaceIconResponse {
+                    version: Some(icon.version.clone()),
+                    data: (!known).then(|| icon.data.clone()),
+                    path: Some(icon.path.clone()),
+                });
+            }
         }
     }
-    WorkspaceIconResponse::default()
+    if slow {
+        return Err(Slow);
+    }
+    Ok(WorkspaceIconResponse::default())
 }
 
 impl IconCache {
-    async fn icon_in(&self, folder: String, cfg: &Arc<ShellConfig>) -> Option<Arc<Icon>> {
-        if let Some(icon) = self.kept(&folder, Instant::now()) {
-            return icon;
+    async fn icon_in(
+        self: &Arc<Self>,
+        folder: String,
+        cfg: &Arc<ShellConfig>,
+        end: tokio::time::Instant,
+    ) -> Found {
+        let end = end.min(tokio::time::Instant::now() + FOLDER_LIMIT);
+        let mut ended = self.ended.subscribe();
+        loop {
+            if let Some(icon) = self.kept(&folder, Instant::now()) {
+                // The folder can have been denied since.
+                return Ok(icon.filter(|icon| !is_denylisted(Path::new(&icon.path), cfg)));
+            }
+            self.search(&folder, cfg);
+            if tokio::time::timeout_at(end, ended.changed()).await.is_err() {
+                return Err(Slow);
+            }
         }
-        let search = {
-            let (folder, cfg) = (folder.clone(), cfg.clone());
-            tokio::task::spawn_blocking(move || {
-                find_icon(&folder, &cfg, Instant::now() + FOLDER_LIMIT)
-            })
-        };
-        // The search looks at the clock between two files. A folder that
-        // doesn't answer at all (a network drive that is gone) is left behind.
-        let found = tokio::time::timeout(FOLDER_LIMIT, search).await;
-        let icon = found.ok().and_then(Result::ok).flatten().map(Arc::new);
-        self.keep(folder, icon.clone(), Instant::now());
-        icon
+    }
+
+    /// Starts a search, unless this folder is being searched already.
+    fn search(self: &Arc<Self>, folder: &str, cfg: &Arc<ShellConfig>) {
+        if !lock(&self.searched).insert(folder.to_string()) {
+            return;
+        }
+        let (cache, folder, cfg) = (self.clone(), folder.to_string(), cfg.clone());
+        tokio::spawn(async move {
+            let place = cache.places.clone().acquire_owned().await;
+            let search = tokio::task::spawn_blocking(move || {
+                let _place = place;
+                // The search looks at the clock between two files.
+                let found = find_icon(&folder, &cfg, Instant::now() + FOLDER_LIMIT);
+                (folder, found)
+            });
+            if let Ok((folder, found)) = search.await {
+                if let Ok(icon) = found {
+                    cache.keep(folder.clone(), icon.map(Arc::new), Instant::now());
+                }
+                lock(&cache.searched).remove(&folder);
+                cache.ended.send_replace(());
+            }
+        });
     }
 
     /// The outer `None`: nobody looked, or it was too long ago.
     fn kept(&self, folder: &str, now: Instant) -> Option<Option<Arc<Icon>>> {
-        let folders = self.lock();
+        let folders = lock(&self.folders);
         let kept = folders.get(folder).filter(|kept| kept.until > now)?;
         Some(kept.icon.clone())
     }
 
     fn keep(&self, folder: String, icon: Option<Arc<Icon>>, now: Instant) {
-        let mut folders = self.lock();
+        let mut folders = lock(&self.folders);
         folders.retain(|_, kept| kept.until > now);
         if folders.len() >= MAX_KEPT {
             let first = folders.iter().min_by_key(|(_, kept)| kept.until);
@@ -172,27 +237,33 @@ impl IconCache {
         let until = now + time;
         folders.insert(folder, Kept { icon, until });
     }
-
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Kept>> {
-        self.folders.lock().unwrap_or_else(PoisonError::into_inner)
-    }
 }
 
-fn find_icon(folder: &str, cfg: &ShellConfig, deadline: Instant) -> Option<Icon> {
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn find_icon(folder: &str, cfg: &ShellConfig, deadline: Instant) -> Result<Option<Icon>, Slow> {
     if !Path::new(folder).is_absolute() {
-        return None;
+        return Ok(None);
     }
-    let root = canonical_workspace_dir(folder, cfg).ok()?;
+    let Ok(root) = canonical_workspace_dir(folder, cfg) else {
+        return Ok(None);
+    };
     let project = Project {
         root,
         cfg,
         deadline,
     };
-    ICONS
+    let icon = ICONS
         .iter()
         .find_map(|name| project.icon(name))
         .or_else(|| PAGES.iter().find_map(|page| project.icon_named_in(page)))
-        .or_else(|| LAST_ICONS.iter().find_map(|name| project.icon(name)))
+        .or_else(|| LAST_ICONS.iter().find_map(|name| project.icon(name)));
+    if icon.is_none() && project.is_over() {
+        return Err(Slow);
+    }
+    Ok(icon)
 }
 
 struct Project<'a> {
@@ -203,6 +274,10 @@ struct Project<'a> {
 }
 
 impl Project<'_> {
+    fn is_over(&self) -> bool {
+        Instant::now() >= self.deadline
+    }
+
     fn icon(&self, name: &str) -> Option<Icon> {
         let (path, bytes) = self.read(name, MAX_ICON_BYTES + 1)?;
         if bytes.len() as u64 > MAX_ICON_BYTES {
@@ -230,18 +305,58 @@ impl Project<'_> {
             .find_map(|name| self.icon(&name))
     }
 
-    /// The first `limit` bytes of an ordinary file that lies inside the
-    /// project once every link is followed.
+    /// Where `name` leads once every link is followed. The way there never
+    /// leaves the project: looking at a place outside of it can already do
+    /// something, such as asking for a network drive.
+    fn inside(&self, name: &str) -> Option<PathBuf> {
+        let mut path = self.root.clone();
+        let mut ahead = plain_steps(name)?;
+        ahead.reverse();
+        let mut links = 0;
+        while let Some(step) = ahead.pop() {
+            if step == ".." {
+                if path == self.root {
+                    return None;
+                }
+                path.pop();
+                continue;
+            }
+            let next = path.join(&step);
+            if !std::fs::symlink_metadata(&next).ok()?.is_symlink() {
+                path = next;
+                continue;
+            }
+            links += 1;
+            if links > MAX_LINKS {
+                return None;
+            }
+            let target = std::fs::read_link(&next).ok()?;
+            let rest = match target.strip_prefix(&self.root) {
+                Ok(rest) => {
+                    path = self.root.clone();
+                    rest
+                }
+                Err(_) if target.is_relative() => &target,
+                Err(_) => return None,
+            };
+            let mut steps = plain_steps(rest.to_str()?)?;
+            steps.reverse();
+            ahead.extend(steps);
+        }
+        Some(path)
+    }
+
+    /// The first `limit` bytes of an ordinary file inside the project.
     fn read(&self, name: &str, limit: u64) -> Option<(PathBuf, Vec<u8>)> {
-        if Instant::now() >= self.deadline {
+        if self.is_over() {
             return None;
         }
-        let path = std::fs::canonicalize(self.root.join(name)).ok()?;
-        if !path.starts_with(&self.root) || is_denylisted(&path, self.cfg) {
+        let path = self.inside(name)?;
+        if is_denylisted(&path, self.cfg) {
             return None;
         }
         // Asked before opening, as opening a device can do something.
-        if !std::fs::metadata(&path).ok()?.is_file() {
+        if !std::fs::symlink_metadata(&path).ok()?.is_file() {
             return None;
         }
         let mut open = std::fs::OpenOptions::new();
@@ -261,6 +376,18 @@ impl Project<'_> {
         file.take(limit).read_to_end(&mut bytes).ok()?;
         Some((path, bytes))
     }
+}
+
+/// The steps of a relative path. None for one that can lead anywhere else by
+/// itself: from the top, or by what only Windows reads as a drive or a server.
+fn plain_steps(path: &str) -> Option<Vec<String>> {
+    let elsewhere = path.starts_with('/') || path.contains([':', '\0']);
+    if elsewhere || (path.contains('\\') && !cfg!(windows)) || path.starts_with('\\') {
+        return None;
+    }
+    let steps = path.split(['/', '\\']);
+    let steps = steps.filter(|step| !step.is_empty() && *step != ".");
+    Some(steps.map(str::to_string).collect())
 }
 
 fn pattern(source: &str) -> Regex {

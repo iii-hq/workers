@@ -17,6 +17,7 @@ rules:
   - '!shell::pty::*'
   - '!shell::scm::*'
   - '!shell::ui-state::*'
+  - '!shell::workspace::icon'
   - '!shell::config-status'
   - '!shell::kill-session-jobs'
   - '!shell::on-config-change'
