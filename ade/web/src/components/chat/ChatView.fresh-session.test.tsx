@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
-import { insertIntoComposer } from '@/lib/composer-insert'
+import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
 import {
   armFreshSession,
   resetFreshSessionsForTests,
@@ -331,6 +331,56 @@ it('is not sent where nothing was said', async () => {
   expect(banner()).toBeNull()
 })
 
+/** A harness that works and keeps a queue, as the real one does. */
+function withQueue() {
+  const queue: { id: string; text: string; queuedAt: number }[] = []
+  let ring = () => {}
+  const put = (id: string, text: string) => {
+    queue.push({ id, text, queuedAt: queue.length })
+    ring()
+  }
+  const take = (id: string) => {
+    const at = queue.findIndex((row) => row.id === id)
+    return at < 0 ? undefined : queue.splice(at, 1)[0]
+  }
+  const moveQueued = vi.fn(
+    async (_session: string, id: string, before: string | null) => {
+      if (!queue.some((row) => row.id === before)) return false
+      const row = take(id)
+      if (!row) return false
+      queue.splice(
+        queue.findIndex((other) => other.id === before),
+        0,
+        row,
+      )
+      ring()
+      return true
+    },
+  )
+  const backend = harness({
+    queueMessage: async (text, _model, options) =>
+      put(`e_idem_${options?.messageId}`, text),
+    clearSession: async (_session, key) => {
+      put(`e_idem_${key}`, '/clear')
+      return true
+    },
+    listQueued: async () => [...queue],
+    removeQueued: async (_session, id) => Boolean(take(id)),
+    moveQueued,
+    onQueuedMessage: (_id, listener) => {
+      ring = listener
+      return () => {}
+    },
+  })
+  return {
+    backend,
+    moveQueued,
+    texts: () => queue.map((row) => row.text),
+    /** `/clear` leaves the queue: its turn came, or the person removed it. */
+    dropClear: () => take(queue.find((row) => row.text === '/clear')?.id ?? ''),
+  }
+}
+
 describe('in the queue', () => {
   // Prevents: a row out of its place, which tells the wrong messages apart, or
   // one that opens in the composer and is sent back as words.
@@ -360,26 +410,7 @@ describe('in the queue', () => {
 
   // Prevents: a strip that shows `/clear` behind the message it stands before.
   it('stands where the harness has it', async () => {
-    const rows: { id: string; text: string; queuedAt: number }[] = []
-    let ring = () => {}
-    const queue = (id: string, text: string) => {
-      rows.push({ id, text, queuedAt: rows.length })
-      ring()
-    }
-    const backend = harness({
-      queueMessage: async (text, _model, options) =>
-        queue(`e_idem_${options?.messageId}`, text),
-      clearSession: async (_session, key) => {
-        queue(`e_idem_${key}`, '/clear')
-        return true
-      },
-      listQueued: async () => [...rows],
-      onQueuedMessage: (_id, listener) => {
-        ring = listener
-        return () => {}
-      },
-    })
-    await open(backend, working)
+    await open(withQueue().backend, working)
     await say('Before.')
     await say('/clear')
     await say('After.')
@@ -535,6 +566,94 @@ describe('between `/clear` and its message', () => {
   })
 })
 
+describe('a message in front of `/clear` that is taken out while the chat works', () => {
+  const behind = 'behind /clear now, so the fresh session gets it'
+  /** [Before., /clear, After.], with "Before." in the composer. */
+  async function browse(over: Partial<ChatBackend> = {}) {
+    const queue = withQueue()
+    await open({ ...queue.backend, ...over }, working)
+    await say('Before.')
+    await say('/clear')
+    await say('After.')
+    await key('ArrowUp')
+    await key('ArrowUp')
+    expect(editor()).toBe('Before.')
+    return queue
+  }
+  const write = async (text: string, file?: string) => {
+    await act(async () => insertIntoComposer(text, { inline: true }))
+    if (file) await act(async () => attachToComposer([new File(['x'], file)]))
+    await settle()
+  }
+
+  // Prevents: an edit for the old session read by the fresh one.
+  it('goes back in front of it, edited', async () => {
+    const queue = await browse()
+    await write('Now.')
+    await press('queue message')
+    expect(queue.texts()).toEqual(['Before. Now.', '/clear', 'After.'])
+    expect(strip()).toEqual(['Before. Now.', '/clear', 'After.'])
+    expect(lastNotice()).toBeUndefined()
+  })
+
+  // Prevents: a message in another session because the person looked at it, and
+  // one from behind `/clear` pulled into the old session.
+  it('goes back in front of it, only looked at', async () => {
+    const queue = await browse()
+    await key('ArrowDown')
+    await key('ArrowDown')
+    expect(queue.texts()).toEqual(['Before.', '/clear', 'After.'])
+    expect(queue.moveQueued).toHaveBeenCalledTimes(1)
+    expect(lastNotice()).toBeUndefined()
+  })
+
+  // Prevents: a file, which no edit in place can take, losing the place.
+  it('goes back in front of it, with a file', async () => {
+    const queue = await browse()
+    await write('Read this.', 'plan.txt')
+    await act(async () =>
+      vi.waitFor(() => expect(editor()).toContain('plan.txt')),
+    )
+    await press('queue message')
+    await act(async () =>
+      vi.waitFor(() => expect(queue.moveQueued).toHaveBeenCalledTimes(1)),
+    )
+    await settle()
+    expect(queue.texts()).toEqual(['Before. Read this.', '/clear', 'After.'])
+  })
+
+  // Prevents: words in the fresh session without a word about it, or a warning
+  // about one that never began.
+  it.each([
+    ['ran', true],
+    ['was removed', false],
+  ])('says where it is when `/clear` %s meanwhile', async (_how, ran) => {
+    const queue = await browse({ hasMessage: async () => ran })
+    queue.dropClear()
+    await write('Now.')
+    await press('queue message')
+    expect(queue.texts()).toEqual(['After.', 'Before. Now.'])
+    if (ran) expect(lastNotice()).toContain(behind)
+    else expect(lastNotice()).toBeUndefined()
+  })
+
+  // Prevents: the same silence when the turn has ended by then, and the message
+  // goes out another way.
+  it('says so when the turn ended meanwhile', async () => {
+    const stream = vi.fn(async function* () {
+      yield { kind: 'turn-status', phase: 'accepted' }
+    }) as unknown as ChatBackend['stream']
+    const over = { stream, hasMessage: async () => true }
+    const queue = await browse(over)
+    queue.dropClear()
+    await open({ ...queue.backend, ...over })
+    await write('Now.')
+    await press('send message')
+    expect(stream).toHaveBeenCalledTimes(1)
+    expect(lastNotice()).toContain(behind)
+  })
+})
+
 // Prevents: a fresh session used up by the message that was sent before it.
 it('a message still on its way does not take it', async () => {
   let upload = () => {}
@@ -594,7 +713,7 @@ async function key(name: 'ArrowUp' | 'ArrowDown') {
 }
 
 // Prevents: the fresh session going to a message that was sent before it, only
-// because the person looked at it.
+// because the person looked at it or edited it.
 it('stays for the next message while older ones are looked at', async () => {
   await open(harness(), working)
   await say('Before.')
@@ -603,6 +722,11 @@ it('stays for the next message while older ones are looked at', async () => {
   expect(editor()).toContain('Before.')
   await key('ArrowDown')
   expect(sent).toEqual(['Before.', 'Before.'])
+  await key('ArrowUp')
+  await act(async () => insertIntoComposer('Now.', { inline: true }))
+  await settle()
+  await press('queue message')
+  expect(sent).toEqual(['Before.', 'Before.', 'Before. Now.'])
   expect(banner()).not.toBeNull()
 })
 

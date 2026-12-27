@@ -44,9 +44,10 @@ export interface QueuedEditsOptions {
   setQueuedDrafts: Dispatch<SetStateAction<UserMessage[]>>
   /**
    * Send a message the usual way (queued if the turn is still running).
-   * `reason` says whether it is the person's edit or the untouched original.
+   * `reason` says whether it is the person's edit or the untouched original
+   * of the message `id`.
    */
-  send: (payload: QueuedEditPayload, reason: KeptReason) => void
+  send: (payload: QueuedEditPayload, reason: KeptReason, id: string) => void
   /** False while the chat cannot send (no model, setup missing, switching). */
   canSend: () => boolean
   /** Put a payload into the chat's composer draft so nothing is lost. */
@@ -180,11 +181,16 @@ export function useQueuedEdits({
     [queuedDraftsRef, storedOriginal],
   )
   const deliver = useCallback(
-    (payload: QueuedEditPayload, reason: KeptReason, stops: number) => {
+    (
+      id: string,
+      payload: QueuedEditPayload,
+      reason: KeptReason,
+      stops: number,
+    ) => {
       // A Stop since then: the person asked for nothing more to go out on
       // its own, so it waits in the composer instead.
       const stoppedSince = stops !== stopsRef.current
-      if (!stoppedSince && canSend()) send(payload, reason)
+      if (!stoppedSince && canSend()) send(payload, reason, id)
       else keepAsDraft(conversationId, payload, reason)
     },
     [canSend, send, keepAsDraft, conversationId],
@@ -288,7 +294,12 @@ export function useQueuedEdits({
             // An unclear unqueue may have left the original queued: it goes
             // to the draft, never out a second time.
             if (outcome === 'removed') {
-              deliver(original, 'original', claim?.stops ?? stopsRef.current)
+              deliver(
+                id,
+                original,
+                'original',
+                claim?.stops ?? stopsRef.current,
+              )
             } else keepAsDraft(conversationId, original, 'original')
           }
         }
@@ -332,7 +343,7 @@ export function useQueuedEdits({
         unhold(id, claim)
         if (payload === null) return
         if (outcome === 'removed') {
-          deliver(payload, 'edit', stops)
+          deliver(id, payload, 'edit', stops)
           return
         }
         if (outcome === 'unknown') {

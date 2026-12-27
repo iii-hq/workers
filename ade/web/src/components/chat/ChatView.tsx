@@ -1365,7 +1365,7 @@ export function ChatView({
   // The send path is defined further down (it needs the turn machinery);
   // queued edits reach it through this ref.
   const sendQueuedEditRef = useRef<
-    (payload: QueuedEditPayload, reason: KeptReason) => void
+    (payload: QueuedEditPayload, reason: KeptReason, id: string) => void
   >(() => {})
   const caret =
     composerGeneration > 0 && refilled.generation === composerGeneration
@@ -1434,6 +1434,7 @@ export function ChatView({
     warn: (text) =>
       onAppendMessage(conversation.id, makeSystemNotice(text, 'warn')),
   })
+  const queuedStripRef = useRef<ReturnType<typeof queuedStripRows>>([])
   const { rows: serverQueued, setRows: setServerQueued } = heldQueue
   const serverQueuedRef = useRef(serverQueued)
   serverQueuedRef.current = serverQueued
@@ -1441,6 +1442,22 @@ export function ChatView({
     const row = serverQueuedRef.current.find((r) => r.id === id && r.plain)
     return row && { text: row.text, attachments: [] }
   }, [])
+  // The first `/clear` behind each message that was taken out to be edited: sent
+  // anew it goes back in front of that one, or the fresh session would read it.
+  const clearBehindRef = useRef(new Map<string, string | undefined>())
+  const { takeOut } = heldQueue
+  const takeOutToEdit = useMemo(
+    () =>
+      takeOut &&
+      ((conversationId: string, id: string) => {
+        const strip = queuedStripRef.current
+        const at = strip.findIndex((row) => row.id === id)
+        const clear = strip.slice(at).find((row) => isClearCommand(row.text))
+        if (at >= 0) clearBehindRef.current.set(id, clear?.id)
+        return takeOut(conversationId, id)
+      }),
+    [takeOut],
+  )
   const queuedEdits = useQueuedEdits({
     conversationId: conversation.id,
     isPaused: heldQueue.isHeld,
@@ -1475,14 +1492,14 @@ export function ChatView({
       },
       [backend, setServerQueued, storedOriginal],
     ),
-    removeQueued: heldQueue.takeOut,
+    removeQueued: takeOutToEdit,
     listQueued: backend.listQueued,
     storedOriginal,
     queuedDraftsRef,
     setQueuedDrafts,
     send: useCallback(
-      (payload: QueuedEditPayload, reason: KeptReason) =>
-        sendQueuedEditRef.current(payload, reason),
+      (payload: QueuedEditPayload, reason: KeptReason, id: string) =>
+        sendQueuedEditRef.current(payload, reason, id),
       [],
     ),
     canSend: useCallback(
@@ -1730,8 +1747,7 @@ export function ChatView({
       ),
     [queuedDrafts, serverQueued, conversation.messages, heldQueue.order],
   )
-  const clearWaitsRef = useRef(false)
-  clearWaitsRef.current = queuedStrip.some((row) => isClearCommand(row.text))
+  queuedStripRef.current = queuedStrip
 
   // The order the person last arranged (drag, send next), by id; rows it
   // does not name keep their place after the ones it does.
@@ -2975,10 +2991,12 @@ export function ChatView({
   const submit = useCallback(
     async (
       payload: ComposerSubmitPayload,
+      /** It waited in the queue before, in front of this `/clear` if any. */
+      requeued?: { clearBehind?: string },
+    ) => {
       // Known as it is sent: `/clear` typed while this one still gets ready
       // is for the next one.
-      startsFresh = startsFreshSession(conversation.id),
-    ) => {
+      const startsFresh = !requeued && startsFreshSession(conversation.id)
       if (submitBlockedRef.current || isStopGoingOut(conversation.id)) {
         await composerCleared()
         restoreDraft(payload)
@@ -3267,6 +3285,26 @@ export function ChatView({
         return true
       }
 
+      // Back in front of the `/clear` it stood before, once the harness has it.
+      const keepPlace = async () => {
+        const clear = requeued?.clearBehind
+        if (!clear) return
+        const moved = await backend
+          .moveQueued?.(conversationId, userMsg.id, clear)
+          .catch(() => false)
+        // One the person removed meanwhile started nothing.
+        if (moved || (await backend.hasMessage?.(sessionId, clear)) === false) {
+          return
+        }
+        onAppendMessage(
+          conversationId,
+          makeSystemNotice(
+            'that message is behind /clear now, so the fresh session gets it',
+            'warn',
+          ),
+        )
+      }
+
       // An agent selection resolves server-side (options.agent) and supplies
       // prompt + skills itself; suppressing the client-side selection also
       // covers pre-upgrade drafts whose persisted namedBody would otherwise
@@ -3543,7 +3581,8 @@ export function ChatView({
               trimmed,
               // A fresh session has not read any yet, also while its
               // `/clear` still waits in the queue.
-              fresh || clearWaitsRef.current
+              fresh ||
+                queuedStripRef.current.some((row) => isClearCommand(row.text))
                 ? undefined
                 : loadedSkillIds(messagesRef.current),
             )
@@ -3612,6 +3651,7 @@ export function ChatView({
             },
           )
           markQuoteSent()
+          await keepPlace()
         } catch (err) {
           if (await notSent(`could not queue the message — ${errText(err)}`)) {
             setQueuedDrafts((drafts) =>
@@ -3626,6 +3666,7 @@ export function ChatView({
                 'warn',
               ),
             )
+            await keepPlace()
           }
         } finally {
           answered()
@@ -3878,6 +3919,9 @@ export function ChatView({
             case 'turn-status': {
               // `queued` renders in the queued-messages strip, not the waiting indicator.
               setTurnPhase(event.phase === 'queued' ? null : event.phase)
+              if (event.phase === 'queued' || event.phase === 'accepted') {
+                void keepPlace()
+              }
               // The harness resolved a `lowest` request: show what it chose,
               // and later turns send it like any picked effort.
               if (event.reasoningEffort) {
@@ -4058,7 +4102,10 @@ export function ChatView({
   submitRef.current = submit
   const onQuoteSent = side?.onQuoteSent
   const submitWithQuote = useCallback(
-    async (payload: ComposerSubmitPayload) => {
+    async (
+      payload: ComposerSubmitPayload,
+      requeued?: { clearBehind?: string },
+    ) => {
       const stopsBefore = stops.get(conversation.id) ?? 0
       const message = messageRef.current?.trim() === payload.text
       messageRef.current = null
@@ -4076,7 +4123,7 @@ export function ChatView({
           return
         }
       }
-      if (!sideQuote) return submitRef.current(payload)
+      if (!sideQuote) return submitRef.current(payload, requeued)
       const prefix = sideChatQuote(sideQuote.text, sideQuote.full)
       sendingQuoteRef.current = {
         prefix,
@@ -4084,11 +4131,14 @@ export function ChatView({
       }
       try {
         // The chips' places were measured in the question alone.
-        await submitRef.current({
-          ...payload,
-          text: prefix + payload.text,
-          attachments: shiftOffsets(payload.attachments, prefix.length),
-        })
+        await submitRef.current(
+          {
+            ...payload,
+            text: prefix + payload.text,
+            attachments: shiftOffsets(payload.attachments, prefix.length),
+          },
+          requeued,
+        )
       } finally {
         // Blocked, turned away or failed before it went out: the quote stays.
         sendingQuoteRef.current = null
@@ -4102,18 +4152,13 @@ export function ChatView({
   )
 
   // An untouched original going back to the queue is not a new ask: a side
-  // chat's pending quote stays for the next deliberate send, and so does a
-  // fresh session.
-  const resendOriginal = useMemo(
-    () =>
-      withScreenWakeLock((payload: ComposerSubmitPayload) =>
-        submit(payload, false),
-      ),
-    [submit],
-  )
+  // chat's pending quote stays for the next deliberate send.
+  const resendOriginal = useMemo(() => withScreenWakeLock(submit), [submit])
   // Editing a queued message (`useQueuedEdits`) sends through here.
-  sendQueuedEditRef.current = (payload, reason) =>
-    void (reason === 'original' ? resendOriginal : handleSubmit)(payload)
+  sendQueuedEditRef.current = (payload, reason, id) =>
+    void (reason === 'original' ? resendOriginal : handleSubmit)(payload, {
+      clearBehind: clearBehindRef.current.get(id),
+    })
   // How the side panel hands this chat's agent an instruction: sent now, or
   // put in this chat's draft (the composer remounts to pick it up). The
   // composer buses are global, so neither goes through them.
