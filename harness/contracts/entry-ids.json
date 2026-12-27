@@ -1,5 +1,15 @@
 {
-  "description": "What the ADE reads from a transcript entry's id when it puts the steps of a finished turn behind one line, \"Worked for 9s\" (ade/web/src/components/chat/turn-folds.ts). An answer it took for a step would be hidden without a word, so whoever writes these ids and whoever reads them are held to the same lines. `sent`: a notice with such an id was sent to the agent, so it begins a turn, and what stands above it is answered. `replies`: a message of the model. `turn` is the turn its id names, null where it names none. `tells_its_end` says whether a reply with `stop_reason` `end` is believed to be an answer although a call comes right after it; where it is false, the reader looks for another reply in the chat that says `function_call`. `stopped`: the notice that the turn `turn` was stopped. `neither`: ids that must not be read as sent or as a stop. One entry holds one message of the model, its words and its calls: the ADE takes a call of the same entry for the reply's own step. `maker` is the worker that makes the id, and its tests hold the function that makes it to its lines; the ADE's test holds the reader to all of them. An id of a new form names no turn, sends nothing and stops nothing, and a reply with one is believed: its words stay in sight. Add a line before you write one.",
+  "description": "What the ADE reads from the id of a transcript entry when it puts the steps of a finished turn behind one line, \"Worked for 9s\" (ade/web/src/components/chat/turn-folds.ts). An answer that it took for a step would be hidden without a word. So the workers that write these ids and the ADE that reads them test against the same lines.",
+  "fields": {
+    "maker": "The worker that makes the id. Its tests hold the function that makes it to its lines here, and the ADE's test holds the reader to all of them.",
+    "sent": "A notice with such an id was sent to the agent. It begins a new turn, so the reply above it is the answer of the turn before, and stays in sight.",
+    "replies": "A message of the model. One entry holds its words and its calls: a call of the same entry is the reply's own step.",
+    "turn": "The turn that the id names, null where it names none.",
+    "tells_its_end": "What a reply with `stop_reason` `end` is, if a call comes right after it. True: an answer. False: this worker's steps say `end` too. Then the ADE looks for a reply in the same chat that says `function_call`. If there is one, every `end` in the chat is believed. If not, the reply is a step.",
+    "stopped": "The notice that the turn `turn` was stopped.",
+    "neither": "Examples of ids that must not be read as sent or as a stop.",
+    "new forms": "An id of another form names no turn and sends nothing, and a reply with one is believed: its words stay in sight. Only a notice whose id ends in `_stopped` is always read as a stop. Add a line here before you write a new form."
+  },
   "decision": "The id carries this, and not a field of its own, because the chats that exist already have no such field, and an answer in them must not be hidden either. A copy in a fork gets a new id and loses what the old one said: a copied notice reads as sent, which hides no answer.",
   "sent": [
     {
@@ -82,7 +92,7 @@
     },
     {
       "maker": "session-manager",
-      "what": "imported from another app, whose steps can say `end` too, or copied into a fork",
+      "what": "appended without an id, as the pi worker does, imported from another app, or copied into a fork",
       "entry_id": "e_00000000000000000000000000000000",
       "turn": null,
       "tells_its_end": false

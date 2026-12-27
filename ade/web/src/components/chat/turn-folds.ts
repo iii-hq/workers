@@ -205,8 +205,8 @@ function holdsMore({
 const entryOf = (message: Message) => message.id.replace(/:\d+$/, '')
 
 /** Replies whose steps can say `end` too: the claude-code worker's, and those
- *  imported from another app or copied into a fork
- *  (`harness/contracts/entry-ids.json`). Any other one is believed. */
+ *  written without an id (the pi worker), imported from another app or copied
+ *  into a fork (`harness/contracts/entry-ids.json`). Any other one is believed. */
 const SAYS_END_ALWAYS = /^(?:cc-|e_[0-9a-f]{32}(?::|$))/
 
 /**

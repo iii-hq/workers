@@ -246,7 +246,8 @@ pub(crate) mod contract {
 
     /// The id of the notice that `turn` was stopped.
     pub(crate) fn stopped(turn: &str) -> String {
-        let [line] = &lines("stopped")[..] else {
+        let lines = lines("stopped");
+        let [line] = &lines[..] else {
             panic!("one form of a stop")
         };
         let own = line["turn"].as_str().unwrap();
