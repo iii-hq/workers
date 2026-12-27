@@ -140,7 +140,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
       iconOnly={variant !== 'card'}
     />
   ) : props.hasWoken ? (
-    <WokeLabel />
+    <WokeLabel iconOnly={variant !== 'card'} />
   ) : (
     <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
   )
@@ -212,8 +212,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
           // A kept line holds its height with nothing on it.
           'mt-0.5 flex min-h-4 min-w-0 items-center gap-1.5 overflow-x-clip text-xs text-ink-faint',
           LINE_END_ROOM,
-          variant === 'card' &&
-            titleLine === 'bottom' &&
+          titleLine === 'bottom' &&
             (titleWraps
               ? titleGrows
                 ? 'min-h-5 items-start'
