@@ -148,6 +148,9 @@
 
 ### Fixed
 
+- **A capital letter no longer ends a dictation.** After the Dictate shortcut had
+  started one, the next Shift, Ctrl, Alt or Cmd that was let go finished it, also a
+  later one that was started with the mouse.
 - **A card in a talk that Claude Code has is said to wait, and what comes after the tap
   is spoken.** Its turn ends as the card opens, so the voice said "That ended without an
   answer" over a card that still waited, and nothing of the turn after it. The same when
