@@ -87,8 +87,8 @@ pub struct RouteConfig {
     /// Addresses `egress::verify` must see. Empty: the check page must see one of the exit
     /// node's public endpoints, as the route's own node reports them.
     pub expect_addresses: Vec<String>,
-    /// Whatever else the settings name here. It keeps the route down: a misspelled `locked` or
-    /// `ports` would leave it open without a word.
+    /// Whatever else the settings name here. It keeps the route down ([`Self::unknown`]): a
+    /// misspelled `locked` or `ports` would leave it open without a word.
     #[serde(flatten)]
     #[schemars(skip)]
     pub others: BTreeMap<String, serde_json::Value>,
@@ -125,6 +125,24 @@ pub fn valid_route_name(name: &str) -> bool {
 }
 
 impl RouteConfig {
+    /// The name of a setting a route does not have. One that is off (0, `false`, empty) asks for
+    /// nothing, and an earlier build of this worker stored some that way.
+    pub fn unknown(&self) -> Option<&str> {
+        use serde_json::Value;
+        let off = |value: &Value| match value {
+            Value::Null => true,
+            Value::Bool(on) => !on,
+            Value::Number(number) => number.as_f64() == Some(0.0),
+            Value::String(text) => text.is_empty(),
+            Value::Array(list) => list.is_empty(),
+            Value::Object(map) => map.is_empty(),
+        };
+        let mut others = self.others.iter();
+        others
+            .find(|(_, value)| !off(value))
+            .map(|(name, _)| name.as_str())
+    }
+
     /// The host name of the node of the route `name` on the tailnet.
     pub fn node_hostname(&self, name: &str) -> String {
         if self.hostname.is_empty() {
@@ -331,6 +349,28 @@ mod tests {
 
         config.routes.get_mut("home").unwrap().exit_nodes.clear();
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn a_setting_a_route_does_not_have_counts_only_when_it_asks_for_something() {
+        use serde_json::json;
+        let unknown = |value: serde_json::Value| {
+            let route: RouteConfig = serde_json::from_value(json!({ "loked": value })).unwrap();
+            route.unknown().map(str::to_string)
+        };
+        for off in [
+            json!(null),
+            json!(false),
+            json!(0),
+            json!(""),
+            json!([]),
+            json!({}),
+        ] {
+            assert_eq!(unknown(off.clone()), None, "{off}");
+        }
+        for on in [json!(true), json!(443), json!("yes"), json!([443])] {
+            assert_eq!(unknown(on.clone()).as_deref(), Some("loked"), "{on}");
+        }
     }
 
     #[test]

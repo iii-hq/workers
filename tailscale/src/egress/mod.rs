@@ -582,7 +582,7 @@ impl Egress {
         }
         for (name, route) in &settings.egress.routes {
             if !runtimes.contains_key(name) {
-                if let Some(other) = route.others.keys().next() {
+                if let Some(other) = route.unknown() {
                     let reason = format!("`{other}` is not a setting of an egress route");
                     self.publish(name, route, None, false, Some(reason), Hint::default());
                     continue;
