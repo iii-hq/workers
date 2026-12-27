@@ -4,8 +4,7 @@ import type {
   ProjectIconKind,
   ProjectIconWrite,
 } from '@/lib/backend/project-icon'
-import type { ChatProject } from '@/lib/backend/projects'
-import { ProjectIconPreview } from './ProjectIcon'
+import { type IconProject, ProjectIconPreview } from './ProjectIcon'
 import {
   ProjectIconPickerDialog,
   projectIconName,
@@ -25,7 +24,7 @@ export function ProjectIconSection({
   error,
 }: {
   /** With the name and colour the dialog has now. */
-  project: Pick<ChatProject, 'id' | 'name' | 'color' | 'icon'>
+  project: IconProject
   /** The kinds the harness takes (never empty: no row without them). */
   kinds: readonly ProjectIconKind[]
   /** Picked and not saved; undefined leaves the stored icon. */

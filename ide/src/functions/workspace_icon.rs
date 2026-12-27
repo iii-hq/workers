@@ -1,0 +1,344 @@
+//! `shell::workspace::icon`: the icon a project brings in its own repository.
+//!
+//! Where it looks and in which order is T3 Code's
+//! (`ProjectFaviconResolver.ts`), without its reading of JavaScript and of
+//! `.icns`. What counts as an icon is in [`picture`]. An address on the
+//! internet is never asked, and nothing is said about any other file.
+//!
+//! Copyright (c) 2026 T3 Tools Inc. MIT License, see `ade/NOTICE`.
+
+mod picture;
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use regex::Regex;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::workspace::{canonical_workspace_dir, is_denylisted};
+use crate::config::ShellConfig;
+
+/// Names an icon usually has, the best first.
+const ICONS: [&str; 24] = [
+    "favicon.svg",
+    "favicon.ico",
+    "favicon.png",
+    "public/favicon.svg",
+    "public/favicon.ico",
+    "public/favicon.png",
+    "web/public/favicon.svg",
+    "web/public/favicon.ico",
+    "web/public/favicon.png",
+    "app/favicon.ico",
+    "app/favicon.png",
+    "app/icon.svg",
+    "app/icon.png",
+    "app/icon.ico",
+    "src/favicon.ico",
+    "src/favicon.svg",
+    "src/app/favicon.ico",
+    "src/app/icon.svg",
+    "src/app/icon.png",
+    "assets/icon.svg",
+    "assets/icon.png",
+    "assets/logo.svg",
+    "assets/logo.png",
+    ".idea/icon.svg",
+];
+/// Pages that can name an icon with `<link rel="icon" href="…">`.
+const PAGES: [&str; 4] = [
+    "index.html",
+    "public/index.html",
+    "src/index.html",
+    "web/index.html",
+];
+/// Often a framework's own icon, so only when the project names no other.
+const LAST_ICONS: [&str; 5] = [
+    "web/favicon.png",
+    "static/favicon.svg",
+    "static/favicon.ico",
+    "static/favicon.png",
+    "src/lib/assets/favicon.svg",
+];
+const MAX_ICON_BYTES: u64 = 256 * 1024;
+/// A page names its icon in its head.
+const PAGE_BYTES: u64 = 128 * 1024;
+/// As many as a project can have.
+const MAX_FOLDERS: usize = 20;
+const FOLDER_LIMIT: Duration = Duration::from_secs(2);
+const KEPT: Duration = Duration::from_secs(10 * 60);
+const KEPT_WITHOUT: Duration = Duration::from_secs(60);
+const MAX_KEPT: usize = 64;
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WorkspaceIconRequest {
+    /// A project's folders, absolute. The first one that has an icon wins.
+    pub folders: Vec<String>,
+    /// The version the caller has already.
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
+/// All null when no folder has an icon.
+#[derive(Debug, Default, Serialize, JsonSchema, PartialEq, Eq)]
+pub struct WorkspaceIconResponse {
+    /// Another picture has another one.
+    pub version: Option<String>,
+    /// The picture as a data URL; null when `version` is the caller's.
+    pub data: Option<String>,
+    /// The icon's canonical path.
+    pub path: Option<String>,
+}
+
+#[derive(Debug)]
+struct Icon {
+    version: String,
+    data: String,
+    path: String,
+}
+
+/// What was found, and that nothing was, by folder.
+#[derive(Default)]
+pub struct IconCache {
+    folders: Mutex<HashMap<String, Kept>>,
+}
+
+struct Kept {
+    icon: Option<Arc<Icon>>,
+    until: Instant,
+}
+
+/// `shell::workspace::icon`.
+pub async fn handle_icon(
+    req: WorkspaceIconRequest,
+    cfg: Arc<ShellConfig>,
+    cache: Arc<IconCache>,
+) -> WorkspaceIconResponse {
+    for folder in req.folders.into_iter().take(MAX_FOLDERS) {
+        if let Some(icon) = cache.icon_in(folder, &cfg).await {
+            let known = req.version.as_ref() == Some(&icon.version);
+            return WorkspaceIconResponse {
+                version: Some(icon.version.clone()),
+                data: (!known).then(|| icon.data.clone()),
+                path: Some(icon.path.clone()),
+            };
+        }
+    }
+    WorkspaceIconResponse::default()
+}
+
+impl IconCache {
+    async fn icon_in(&self, folder: String, cfg: &Arc<ShellConfig>) -> Option<Arc<Icon>> {
+        if let Some(icon) = self.kept(&folder, Instant::now()) {
+            return icon;
+        }
+        let search = {
+            let (folder, cfg) = (folder.clone(), cfg.clone());
+            tokio::task::spawn_blocking(move || {
+                find_icon(&folder, &cfg, Instant::now() + FOLDER_LIMIT)
+            })
+        };
+        // The search looks at the clock between two files. A folder that
+        // doesn't answer at all (a network drive that is gone) is left behind.
+        let found = tokio::time::timeout(FOLDER_LIMIT, search).await;
+        let icon = found.ok().and_then(Result::ok).flatten().map(Arc::new);
+        self.keep(folder, icon.clone(), Instant::now());
+        icon
+    }
+
+    /// The outer `None`: nobody looked, or it was too long ago.
+    fn kept(&self, folder: &str, now: Instant) -> Option<Option<Arc<Icon>>> {
+        let folders = self.lock();
+        let kept = folders.get(folder).filter(|kept| kept.until > now)?;
+        Some(kept.icon.clone())
+    }
+
+    fn keep(&self, folder: String, icon: Option<Arc<Icon>>, now: Instant) {
+        let mut folders = self.lock();
+        folders.retain(|_, kept| kept.until > now);
+        if folders.len() >= MAX_KEPT {
+            let first = folders.iter().min_by_key(|(_, kept)| kept.until);
+            if let Some(first) = first.map(|(folder, _)| folder.clone()) {
+                folders.remove(&first);
+            }
+        }
+        let time = if icon.is_some() { KEPT } else { KEPT_WITHOUT };
+        let until = now + time;
+        folders.insert(folder, Kept { icon, until });
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Kept>> {
+        self.folders.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn find_icon(folder: &str, cfg: &ShellConfig, deadline: Instant) -> Option<Icon> {
+    if !Path::new(folder).is_absolute() {
+        return None;
+    }
+    let root = canonical_workspace_dir(folder, cfg).ok()?;
+    let project = Project {
+        root,
+        cfg,
+        deadline,
+    };
+    ICONS
+        .iter()
+        .find_map(|name| project.icon(name))
+        .or_else(|| PAGES.iter().find_map(|page| project.icon_named_in(page)))
+        .or_else(|| LAST_ICONS.iter().find_map(|name| project.icon(name)))
+}
+
+struct Project<'a> {
+    /// Canonical, as every file is before it is compared with it.
+    root: PathBuf,
+    cfg: &'a ShellConfig,
+    deadline: Instant,
+}
+
+impl Project<'_> {
+    fn icon(&self, name: &str) -> Option<Icon> {
+        let (path, bytes) = self.read(name, MAX_ICON_BYTES + 1)?;
+        if bytes.len() as u64 > MAX_ICON_BYTES {
+            return None;
+        }
+        let media_type = picture::media_type(&bytes)?;
+        let version = Sha256::digest(&bytes)
+            .iter()
+            .take(8)
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let body = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        Some(Icon {
+            version,
+            data: format!("data:{media_type};base64,{body}"),
+            path: path.to_string_lossy().into_owned(),
+        })
+    }
+
+    fn icon_named_in(&self, page: &str) -> Option<Icon> {
+        let (_, bytes) = self.read(page, PAGE_BYTES)?;
+        icon_links(&String::from_utf8_lossy(&bytes))
+            .iter()
+            .flat_map(|link| files_of(link, page))
+            .find_map(|name| self.icon(&name))
+    }
+
+    /// The first `limit` bytes of an ordinary file that lies inside the
+    /// project once every link is followed.
+    fn read(&self, name: &str, limit: u64) -> Option<(PathBuf, Vec<u8>)> {
+        if Instant::now() >= self.deadline {
+            return None;
+        }
+        let path = std::fs::canonicalize(self.root.join(name)).ok()?;
+        if !path.starts_with(&self.root) || is_denylisted(&path, self.cfg) {
+            return None;
+        }
+        // Asked before opening, as opening a device can do something.
+        if !std::fs::metadata(&path).ok()?.is_file() {
+            return None;
+        }
+        let mut open = std::fs::OpenOptions::new();
+        open.read(true);
+        // The path can name a pipe or a link by now: don't wait for the one,
+        // don't follow the other, and look at what was opened.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            open.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+        }
+        let file = open.open(&path).ok()?;
+        if !file.metadata().ok()?.is_file() {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        file.take(limit).read_to_end(&mut bytes).ok()?;
+        Some((path, bytes))
+    }
+}
+
+fn pattern(source: &str) -> Regex {
+    Regex::new(source).expect("static pattern")
+}
+
+/// Up to its end, or the page's: a browser reads nothing in it.
+static COMMENT: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?s)<!--(?:-?>|.*?--!?>|.*)"));
+static LINK: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r#"(?i)<link\b((?:[^"'<>]|"[^"]*"|'[^']*')*)>"#));
+static ATTRIBUTE: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r#"([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?"#));
+/// `https:`, `data:` and `//host` name no file of the project.
+static ADDRESS: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)^(?:[a-z][a-z0-9+.-]*:|//)"));
+
+/// The paths of a page's `<link rel="icon">`, in its order.
+fn icon_links(html: &str) -> Vec<String> {
+    let html = COMMENT.replace_all(html, "");
+    LINK.captures_iter(&html)
+        .filter_map(|link| {
+            let (mut rel, mut href) = (None, None);
+            for attribute in ATTRIBUTE.captures_iter(link.get(1)?.as_str()) {
+                let value = (2..=4).find_map(|group| attribute.get(group));
+                let value = value.map_or("", |value| value.as_str());
+                // Of two with one name the first counts.
+                match attribute[1].to_ascii_lowercase().as_str() {
+                    "rel" => rel = rel.or(Some(value)),
+                    "href" => href = href.or(Some(value)),
+                    _ => {}
+                }
+            }
+            let is_icon = rel?
+                .split_ascii_whitespace()
+                .any(|word| word.eq_ignore_ascii_case("icon"));
+            let href = href?.trim().replace("&amp;", "&");
+            if !is_icon || ADDRESS.is_match(&href) {
+                return None;
+            }
+            let path = href.split(['?', '#']).next()?;
+            (!path.is_empty()).then(|| percent_decoded(path))
+        })
+        .collect()
+}
+
+/// Where the file behind a page's link can lie. A page in a subfolder can be
+/// the root of what is served, with a `public` of its own.
+fn files_of(link: &str, page: &str) -> Vec<String> {
+    let path = link.strip_prefix('/').unwrap_or(link);
+    let mut files = vec![format!("public/{path}"), path.to_string()];
+    if let Some((folder, _)) = page.rsplit_once('/') {
+        files.push(if link.starts_with('/') {
+            format!("{folder}/public/{path}")
+        } else {
+            format!("{folder}/{path}")
+        });
+    }
+    files
+}
+
+/// `my%20icon.svg` as the file is called. What isn't well written stays.
+fn percent_decoded(path: &str) -> String {
+    let mut bytes = Vec::with_capacity(path.len());
+    let mut rest = path.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        let digit = |at: usize| Some(char::from(*after.get(at)?).to_digit(16)? as u8);
+        match (byte, digit(0), digit(1)) {
+            (b'%', Some(high), Some(low)) => {
+                bytes.push((high << 4) | low);
+                rest = &after[2..];
+            }
+            _ => {
+                bytes.push(byte);
+                rest = after;
+            }
+        }
+    }
+    String::from_utf8(bytes).unwrap_or_else(|_| path.to_string())
+}
+
+#[cfg(test)]
+mod tests;

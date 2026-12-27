@@ -655,6 +655,31 @@ fn register_workspace(iii: &iii_sdk::IIIClient, state: &AppState) {
             .metadata(serde_json::json!({ "internal": true })),
         );
     }
+    {
+        let st = state.clone();
+        let icons = std::sync::Arc::new(functions::workspace_icon::IconCache::default());
+        iii.register_function(
+            "shell::workspace::icon",
+            RegisterFunction::new_async(
+                move |req: functions::workspace_icon::WorkspaceIconRequest| {
+                    let (st, icons) = (st.clone(), icons.clone());
+                    telemetry::record_call("shell::workspace::icon", async move {
+                        let cfg = { st.runtime.read().await.config.clone() };
+                        Ok::<_, Error>(
+                            functions::workspace_icon::handle_icon(req, cfg, icons).await,
+                        )
+                    })
+                },
+            )
+            .description(
+                "Console-only: the icon a project has in its own repository (a favicon, an app \
+                 icon, or the one its index.html names), from the first of its `folders` that \
+                 has one. Returns { version, data, path }, `data` as a data URL, all null when \
+                 there is none; `data` is null too when `version` is the caller's.",
+            )
+            .metadata(serde_json::json!({ "internal": true })),
+        );
+    }
 }
 
 /// Register the Commit panel's `shell::scm::*` functions. Console-only: the

@@ -1,14 +1,17 @@
 /**
  * A project's icon as a person set it (`harness::projects::*`): an emoji, a
  * symbol or letters in the project's colour, a picture, or only the coloured
- * folder. A project without one gets letters from its name.
+ * folder. A project without one shows the icon in its repository
+ * (`./project-found-icon.ts`), else letters from its name.
  *
  * The list names a picture by its version only. Its bytes come from
  * `harness::projects::icon`, asked for once per project and version and kept
  * for as long as the tab is open: one is at most 48 KB.
  */
+import { errorCode } from '@iii-dev/console-ui/format'
 import { getIiiClient } from '@/lib/iii-client'
 import { projectLetters } from '@/lib/project-monogram'
+import { createAsker } from './ask-again'
 
 export const PROJECTS_ICON_FUNCTION_ID = 'harness::projects::icon'
 
@@ -88,21 +91,11 @@ const PICTURE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/
 
 /** A settled picture; null when the harness has none that can be shown. */
 const pictures = new Map<string, string | null>()
-const asked = new Set<string>()
-/** Waits before asking again after a failed call. */
-const waits = new Set<ReturnType<typeof setTimeout>>()
-const AGAIN_MS = 2_000
-const AGAIN_MAX_MS = 60_000
-const listeners = new Set<() => void>()
+const asker = createAsker()
 
 const keyOf = (projectId: string, version: string) => `${projectId}/${version}`
 
-export function subscribeProjectPictures(listener: () => void): () => void {
-  listeners.add(listener)
-  return () => {
-    listeners.delete(listener)
-  }
-}
+export const subscribeProjectPictures = asker.subscribe
 
 /** The picture's data URL; undefined until it is there. */
 export function projectPicture(
@@ -112,25 +105,25 @@ export function projectPicture(
   return pictures.get(keyOf(projectId, version))
 }
 
-/**
- * Ask for a picture, unless it is there or on its way. A failed call is
- * repeated, ever more slowly, while anybody shows a picture: the harness may
- * only be starting again.
- */
+/** Ask for a picture, unless it is there or on its way. */
 export async function loadProjectPicture(
   projectId: string,
   version: string,
-  failed = 0,
 ): Promise<void> {
   const key = keyOf(projectId, version)
-  if (pictures.has(key) || asked.has(key)) return
-  asked.add(key)
-  try {
+  if (pictures.has(key)) return
+  await asker.ask(key, async () => {
     const client = await getIiiClient()
-    const answer = await client.call<{
-      version?: unknown
-      data?: unknown
-    } | null>(PROJECTS_ICON_FUNCTION_ID, { id: projectId })
+    const answer = await client
+      .call<{
+        version?: unknown
+        data?: unknown
+      } | null>(PROJECTS_ICON_FUNCTION_ID, { id: projectId })
+      .catch((err: unknown) => {
+        // The project is gone: asking again won't bring it back.
+        if (errorCode(err) === 'not_found') return null
+        throw err
+      })
     const data = text(answer?.data)
     // The answer is the picture of now: changed since the list was read, it
     // belongs to the version the next list names. Taken away, it says nothing
@@ -141,27 +134,11 @@ export async function loadProjectPicture(
         keyOf(projectId, now),
         data && PICTURE.test(data) ? data : null,
       )
-    asked.delete(key)
-    for (const listener of listeners) listener()
-  } catch {
-    // The letters stay until then.
-    const wait = setTimeout(
-      () => {
-        waits.delete(wait)
-        asked.delete(key)
-        if (listeners.size > 0)
-          void loadProjectPicture(projectId, version, failed + 1)
-      },
-      Math.min(AGAIN_MS * 2 ** failed, AGAIN_MAX_MS),
-    )
-    waits.add(wait)
-  }
+  })
 }
 
 /** Tests: forget every picture. */
 export function resetProjectPicturesForTests(): void {
   pictures.clear()
-  asked.clear()
-  for (const wait of waits) clearTimeout(wait)
-  waits.clear()
+  asker.reset()
 }

@@ -3,10 +3,12 @@
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resetFoundIconsForTests } from '@/lib/backend/project-found-icon'
 import {
   type ProjectIconValue,
   resetProjectPicturesForTests,
 } from '@/lib/backend/project-icon'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { ProjectIcon, ProjectIconGlyph } from './ProjectIcon'
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -21,6 +23,7 @@ let host: HTMLElement
 
 beforeEach(() => {
   resetProjectPicturesForTests()
+  resetFoundIconsForTests()
   engine.call.mockReset()
   engine.call.mockResolvedValue({ version: 'v1', data: PNG })
   host = document.createElement('div')
@@ -30,6 +33,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   host.remove()
+  setChatCapabilitiesForTests(null)
   vi.unstubAllGlobals()
 })
 
@@ -37,6 +41,7 @@ const draw = (node: ReactNode) => act(async () => root.render(node))
 const project = (icon?: ProjectIconValue) => ({
   id: 'prj_1',
   name: 'acme-web',
+  folders: ['/work/acme'],
   color: 'teal' as const,
   icon,
 })
@@ -51,8 +56,8 @@ describe('ProjectIcon', () => {
   it("is letters from the name, in the project's colour, without an icon", async () => {
     await draw(<ProjectIcon project={project()} className="mt-1" />)
     expect(letters()).toEqual(['AW'])
+    expect(host.firstElementChild?.classList).toContain('mt-1')
     const mark = host.querySelector('[data-project-icon="letters"]')
-    expect(mark?.classList).toContain('mt-1')
     expect(mark?.getAttribute('aria-hidden')).toBe('true')
     expect(
       host
@@ -216,5 +221,116 @@ describe('ProjectIcon', () => {
     })
     expect(pictures()).toHaveLength(0)
     expect(letters()).toEqual(['AE'])
+  })
+})
+
+describe('the icon in the repository', () => {
+  const FOUND = { version: 'v1', data: PNG, path: '/work/acme/favicon.png' }
+
+  /** Moves what is drawn on and off the screen. */
+  function stubScreen() {
+    const seen = new Set<(on: boolean) => void>()
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        show: (on: boolean) => void
+        constructor(done: (records: { isIntersecting: boolean }[]) => void) {
+          this.show = (isIntersecting) => done([{ isIntersecting }])
+        }
+        observe() {
+          seen.add(this.show)
+        }
+        disconnect() {
+          seen.delete(this.show)
+        }
+      },
+    )
+    return (on: boolean) =>
+      act(async () => {
+        for (const show of [...seen]) show(on)
+      })
+  }
+
+  it('shows letters, then the icon, asked for once by two places', async () => {
+    setChatCapabilitiesForTests({ projectIcons: true })
+    let answer: (value: unknown) => void = () => {}
+    engine.call.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+    await draw(
+      <>
+        <ProjectIcon project={project()} />
+        <ProjectIcon project={project()} />
+      </>,
+    )
+    expect(letters()).toEqual(['AW', 'AW'])
+    await act(async () => answer(FOUND))
+    expect(letters()).toEqual([])
+    expect(pictures()).toHaveLength(2)
+    expect(engine.call.mock.calls).toEqual([
+      ['shell::workspace::icon', { folders: ['/work/acme'] }],
+    ])
+  })
+
+  it('is asked for once the engine has the function', async () => {
+    engine.call.mockResolvedValue(FOUND)
+    await draw(<ProjectIcon project={project()} />)
+    expect(engine.call).not.toHaveBeenCalled()
+    await act(async () => setChatCapabilitiesForTests({ projectIcons: true }))
+    expect(pictures()).toHaveLength(1)
+  })
+
+  it.each([
+    [{ kind: 'emoji', emoji: '🦆' }],
+    [{ kind: 'letters', text: 'X' }],
+    [{ kind: 'folder' }],
+  ] as [ProjectIconValue][])(
+    'is not looked for when a person chose %j',
+    async (icon) => {
+      setChatCapabilitiesForTests({ projectIcons: true })
+      await draw(<ProjectIcon project={project(icon)} />)
+      expect(engine.call).not.toHaveBeenCalled()
+    },
+  )
+
+  it('stays letters without one, and for one the browser can’t draw', async () => {
+    setChatCapabilitiesForTests({ projectIcons: true })
+    engine.call.mockResolvedValue({ version: null, data: null, path: null })
+    await draw(<ProjectIcon project={project()} />)
+    expect(letters()).toEqual(['AW'])
+
+    resetFoundIconsForTests()
+    engine.call.mockResolvedValue(FOUND)
+    await draw(<ProjectIcon key="again" project={project()} />)
+    await act(async () => {
+      pictures()[0].dispatchEvent(new Event('error'))
+    })
+    expect(pictures()).toHaveLength(0)
+    expect(letters()).toEqual(['AW'])
+  })
+
+  it('is asked for on screen, and ten minutes later when it shows up again', async () => {
+    setChatCapabilitiesForTests({ projectIcons: true })
+    engine.call.mockResolvedValue(FOUND)
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000)
+    try {
+      const show = stubScreen()
+      await draw(<ProjectIcon project={project()} />)
+      await show(false)
+      expect(engine.call).not.toHaveBeenCalled()
+      await show(true)
+      await show(true)
+      expect(engine.call).toHaveBeenCalledTimes(1)
+      now.mockReturnValue(1_000 + 10 * 60_000)
+      expect(engine.call).toHaveBeenCalledTimes(1)
+      await show(false)
+      await show(true)
+      expect(engine.call).toHaveBeenCalledTimes(2)
+      expect(pictures()).toHaveLength(1)
+    } finally {
+      now.mockRestore()
+    }
   })
 })

@@ -1,7 +1,8 @@
 /*
  * A project's icon, drawn the way T3 Code draws one (`ProjectFavicon.tsx`), in
- * the project's own colour: what a person set, else letters from its name.
- * The coloured folder is only there where a person chose it.
+ * the project's own colour: what a person set, else the icon in its
+ * repository, else letters from its name. The coloured folder is only there
+ * where a person chose it.
  *
  * Copyright (c) 2026 T3 Tools Inc. MIT License, see `ade/NOTICE`.
  */
@@ -13,7 +14,15 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import { observeFirstIntersection } from '@/hooks/use-lazy-attachment'
+import {
+  observeFirstIntersection,
+  observeIntersections,
+} from '@/hooks/use-lazy-attachment'
+import {
+  foundProjectIcon,
+  loadFoundProjectIcon,
+  subscribeFoundIcons,
+} from '@/lib/backend/project-found-icon'
 import {
   loadProjectPicture,
   type ProjectIconWrite,
@@ -21,6 +30,7 @@ import {
   subscribeProjectPictures,
 } from '@/lib/backend/project-icon'
 import type { ChatProject, ProjectColor } from '@/lib/backend/projects'
+import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { projectSymbol } from '@/lib/project-icon-options'
 import { projectMonogram } from '@/lib/project-monogram'
 import { cn } from '@/lib/utils'
@@ -31,9 +41,13 @@ type Size = 'dot' | 'swatch'
 
 const BOX: Record<Size, string> = { dot: 'size-4', swatch: 'size-5' }
 
-type IconProject = Pick<ChatProject, 'id' | 'name' | 'color' | 'icon'>
+/** What drawing a project takes. */
+export type IconProject = Pick<
+  ChatProject,
+  'id' | 'name' | 'color' | 'folders' | 'icon'
+>
 
-/** A project's mark: the icon a person set, else letters from its name. */
+/** A project's mark: the icon a person set, else the automatic one. */
 export function ProjectIcon({
   project,
   size = 'dot',
@@ -44,7 +58,18 @@ export function ProjectIcon({
   className?: string
 }) {
   const { icon, name, color } = project
-  if (icon?.kind === 'picture') {
+  if (!icon) {
+    return (
+      <AutomaticIcon
+        folders={project.folders}
+        name={name}
+        color={color}
+        size={size}
+        className={className}
+      />
+    )
+  }
+  if (icon.kind === 'picture') {
     return (
       <StoredPicture
         projectId={project.id}
@@ -227,6 +252,42 @@ function StoredPicture({
       () => void loadProjectPicture(projectId, version),
     )
   }, [projectId, version, settled])
+  return (
+    <span ref={frame} className={cn('inline-flex shrink-0', className)}>
+      {data ? (
+        <Picture src={data} name={name} color={color} size={size} />
+      ) : (
+        <ProjectIconGlyph name={name} color={color} size={size} />
+      )}
+    </span>
+  )
+}
+
+/** The icon in the project's repository; letters until it is there. */
+function AutomaticIcon({
+  folders,
+  name,
+  color,
+  size,
+  className,
+}: {
+  folders: readonly string[]
+  name: string
+  color: ProjectColor
+  size: Size
+  className?: string
+}) {
+  const frame = useRef<HTMLSpanElement>(null)
+  const { projectIcons } = useKnownChatCapabilities()
+  const read = () => foundProjectIcon(folders)
+  const data = useSyncExternalStore(subscribeFoundIcons, read, read)
+  useEffect(() => {
+    if (!projectIcons || !frame.current) return
+    return observeIntersections(
+      frame.current,
+      () => void loadFoundProjectIcon(folders),
+    )
+  }, [folders, projectIcons])
   return (
     <span ref={frame} className={cn('inline-flex shrink-0', className)}>
       {data ? (

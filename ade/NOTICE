@@ -45,7 +45,9 @@ A project's letters are T3 Code's as well (commit
 web/src/components/projects/ProjectMonogram.tsx (the file of the same name),
 web/src/components/projects/ProjectLettersPane.tsx (from
 ProjectIconPickerDialog.tsx) and web/src/lib/project-monogram.ts with its tests
-(projectMonogram.ts, isValidProjectMonogram of projectIconOptions.ts).
+(projectMonogram.ts, isValidProjectMonogram of projectIconOptions.ts). Where
+the ide worker looks for the icon in a project's repository is T3 Code's too, of
+the same commit: ide/src/functions/workspace_icon.rs (ProjectFaviconResolver.ts).
 
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at

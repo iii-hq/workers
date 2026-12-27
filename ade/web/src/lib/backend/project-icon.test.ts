@@ -140,6 +140,23 @@ describe('calls', () => {
     expect(call).toHaveBeenCalledTimes(1)
   })
 
+  it('does not ask again for a project that is gone', async () => {
+    vi.useFakeTimers()
+    const off = subscribeProjectPictures(() => {})
+    try {
+      call.mockRejectedValue({
+        code: 'invocation_failed',
+        message: 'handler error: {"code":"not_found","message":"no project p"}',
+      })
+      await loadProjectPicture('p', 'v1')
+      await vi.advanceTimersByTimeAsync(300_000)
+      expect(call).toHaveBeenCalledTimes(1)
+    } finally {
+      off()
+      vi.useRealTimers()
+    }
+  })
+
   it('says nothing of a version whose picture was taken away', async () => {
     call.mockResolvedValue({ version: null, data: null })
     await loadProjectPicture('p', 'v1')

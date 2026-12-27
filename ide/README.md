@@ -401,7 +401,8 @@ Conventions (hold these when adding functions to either surface):
   a denied path read differently from a missing one.
 - **Discovery**: `coder::info` is the agent-facing contract report.
   `shell::config-status` (reload health), `shell::workspace::*` (console
-  working-directory picker and the explorer's chunked byte reads) and
+  working-directory picker, the explorer's chunked byte reads and the icon in
+  a project's repository) and
   `shell::turns::*` (per-session change history and its `revert`) are
   operator/console control plane, not functions for agents to call.
 - **Sandbox**: `shell::fs::*`/`shell::exec` accept `target: sandbox`;

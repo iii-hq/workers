@@ -32,7 +32,6 @@ import type {
   ProjectIconValue,
   ProjectIconWrite,
 } from '@/lib/backend/project-icon'
-import type { ChatProject } from '@/lib/backend/projects'
 import { errText } from '@/lib/errors'
 import {
   filterProjectIconNames,
@@ -46,7 +45,7 @@ import {
 import { PICTURE_ACCEPT, projectPictureFrom } from '@/lib/project-icon-picture'
 import { projectLetters, projectMonogram } from '@/lib/project-monogram'
 import { cn } from '@/lib/utils'
-import { ProjectIconPreview } from './ProjectIcon'
+import { type IconProject, ProjectIconPreview } from './ProjectIcon'
 import { ProjectLettersPane } from './ProjectLettersPane'
 
 const DEFAULT_ICON = 'code'
@@ -356,7 +355,7 @@ function PicturePane({
 }
 
 export interface ProjectIconPickerDialogProps {
-  readonly project: Pick<ChatProject, 'id' | 'name' | 'color' | 'icon'>
+  readonly project: IconProject
   /** Picked before and not saved yet. */
   readonly picked?: ProjectIconWrite
   /** What the harness takes; at least one. */
