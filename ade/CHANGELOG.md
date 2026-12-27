@@ -4,6 +4,9 @@
 
 ### Changed
 
+- **A text file of any kind can be attached.** `main.tf`, `schema.prisma`, `Makefile`: a file the
+  console doesn't know by its name is recognised by its content. Before, the agent only got a
+  sentence that the file couldn't be read.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
