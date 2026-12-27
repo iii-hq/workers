@@ -43,6 +43,14 @@
             "description": "The person can go back in the chat, by the same function: what was picked for it stays either way, and the next session hears what came before.",
             "type": "boolean"
           },
+          "instructions": {
+            "description": "Claude Code is told a turn's `instructions` (chat-harnesses Part 9, H47).",
+            "type": "boolean"
+          },
+          "limits": {
+            "description": "The iii functions of a conversation with limits (`limited: true` in its turns) are held to them: `harness::limits::check` judges each shell command that calls one (chat-harnesses Part 9, H53).",
+            "type": "boolean"
+          },
           "model": {
             "type": "boolean"
           },
@@ -52,6 +60,10 @@
           },
           "retry": {
             "description": "`harness::retry` re-runs a failed turn.",
+            "type": "boolean"
+          },
+          "said": {
+            "description": "What was said aloud in the conversation reaches Claude Code beside the next message, as a turn's `said`.",
             "type": "boolean"
           },
           "side_chats": {
@@ -75,9 +87,12 @@
           "delegation",
           "effort",
           "go_back",
+          "instructions",
+          "limits",
           "model",
           "permissions",
           "retry",
+          "said",
           "side_chats",
           "steer",
           "stop"

@@ -3,6 +3,7 @@
 //! comes through observers, and what the machine decides is done here.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -21,7 +22,7 @@ use tokio::time::Instant;
 use super::machine::{Effect, How, LinkEnd, Machine, NotSent, Rules};
 use super::mouth::loud;
 use super::trouble::{self, Why};
-use super::{Bill, Speaker, TalkEvent, TalkOver, TalkState, prompt};
+use super::{Bill, Conversation, Speaker, TalkEvent, TalkOver, TalkState, prompt};
 use crate::call::Approval;
 use crate::call::driver::{
     READ_TIMEOUT_MS, SEND_TIMEOUT_MS, ask, dispose, observe, read_reply, ready, reply, text_of,
@@ -31,6 +32,7 @@ use crate::call::machine::Message;
 use crate::functions::{AppState, schema_of};
 use crate::line::Line;
 use crate::problem::{Problem, Service};
+use crate::router::code_in;
 use crate::session::now_ms;
 
 /// The observers of a talk call it. Only their activations count.
@@ -52,6 +54,8 @@ const LATE_FRAMES: Duration = Duration::from_secs(2);
 const TALK_TIMEOUT_MS: u64 = 3_660_000;
 /// How long the words of an ended talk wait for the turn that runs.
 const LEFTOVERS_WAIT: Duration = Duration::from_secs(180);
+/// The same in a conversation of the person's own, whose turns are work.
+const OWN_LEFTOVERS_WAIT: Duration = Duration::from_secs(1_800);
 const LEFTOVERS_EVERY: Duration = Duration::from_secs(2);
 /// Sound that came together leaves together, up to this.
 const MOST_SOUND: usize = 96 * 1024;
@@ -102,6 +106,15 @@ pub struct Digest {
     pub waits: bool,
 }
 
+/// Who answers words that were sent.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Took {
+    /// This turn.
+    Turn(String),
+    /// One of their own, once the work before them has ended.
+    Later,
+}
+
 /// What a talk needs from outside: a voice, its side chat, and the app.
 #[async_trait]
 pub trait World: Send + Sync + 'static {
@@ -111,7 +124,7 @@ pub trait World: Send + Sync + 'static {
     /// What was said in the side chat until now.
     async fn before(&self) -> Vec<(Speaker, String)>;
     /// Send the person's words; answers the turn that takes them.
-    async fn send(&self, text: &str, key: &str) -> Result<String, NotSent>;
+    async fn send(&self, text: &str, key: &str) -> Result<Took, NotSent>;
     async fn settle(&self, key: &str) -> Result<(), String>;
     async fn take_back(&self, key: &str) -> Result<bool, String>;
     /// Write a line of the talk. `false`: a turn runs.
@@ -142,7 +155,7 @@ enum Note {
     Linked(Opened),
     Sent {
         number: u64,
-        result: Result<String, NotSent>,
+        result: Result<Took, NotSent>,
     },
     TookBack {
         number: u64,
@@ -155,9 +168,16 @@ enum Note {
     /// The harness gave this message back.
     Returned(String),
     Messages(Vec<Message>),
+    TurnBegan {
+        turn: String,
+        /// The message it runs, where its harness says it.
+        entry: Option<String>,
+    },
     TurnEnded {
         turn: String,
         failed: bool,
+        /// Another turn goes on with it.
+        goes_on: bool,
     },
     Fetched {
         turn: String,
@@ -271,6 +291,8 @@ pub struct Start {
     pub limit_secs: f64,
     /// The talk that it goes on from.
     pub continues: Option<String>,
+    /// The talk is in this conversation, and not in a side chat of another.
+    pub own: Option<Conversation>,
 }
 
 /// The talks of this worker: the open ones, and those that ended lately.
@@ -338,7 +360,7 @@ impl Talks {
         };
         if let Err(error) = ready(&talk.observers).await {
             forget().await;
-            return Err(format!("the side chat cannot be followed: {error}"));
+            return Err(format!("the conversation cannot be followed: {error}"));
         }
         let rules = Rules {
             sample_rate: start.sample_rate,
@@ -346,10 +368,13 @@ impl Talks {
             limit_secs: start.limit_secs,
             usd_per_minute: start.usd_per_minute,
             before_secs: continues.map_or(0.0, |over| over.bill.seconds),
+            own: start.own.is_some(),
         };
         let world: Arc<dyn World> = Arc::new(Chat {
             state: Arc::downgrade(state),
             iii: state.iii.clone(),
+            // Whoever opened a side chat made it.
+            exists: AtomicBool::new(start.own.is_none()),
             start,
         });
         let before = world.before().await;
@@ -524,7 +549,11 @@ impl Run {
                 continue;
             }
             let since = *ended.get_or_insert_with(Instant::now);
-            if self.link.is_none() && !self.machine.owes() || since.elapsed() > LEFTOVERS_WAIT {
+            let most = match self.machine.is_own() {
+                true => OWN_LEFTOVERS_WAIT,
+                false => LEFTOVERS_WAIT,
+            };
+            if self.link.is_none() && !self.machine.owes() || since.elapsed() > most {
                 break;
             }
             // A turn may still run, and nothing is written between its steps.
@@ -561,12 +590,21 @@ impl Run {
             }
             Note::End(reason) => machine.end(reason),
             Note::Linked(opened) => self.linked(opened),
-            Note::Sent { number, result } => machine.sent(number, result),
+            Note::Sent { number, result } => match result {
+                Ok(Took::Turn(turn)) => machine.sent(number, Ok(turn)),
+                Ok(Took::Later) => machine.queued(number),
+                Err(error) => machine.sent(number, Err(error)),
+            },
             Note::TookBack { number, taken } => machine.took_back(number, taken),
             Note::Wrote { id, written } => machine.wrote(&id, written),
             Note::Returned(entry) => machine.returned(&entry),
             Note::Messages(messages) => machine.messages(messages),
-            Note::TurnEnded { turn, failed } => machine.turn_ended(&turn, failed),
+            Note::TurnBegan { turn, entry } => machine.turn_began(&turn, entry.as_deref()),
+            Note::TurnEnded {
+                turn,
+                failed,
+                goes_on,
+            } => machine.turn_ended(&turn, failed, goes_on),
             Note::Fetched { turn, messages } => machine.fetched(&turn, messages),
             Note::Look => self.look.notify_one(),
             Note::Looked(waiting) => machine.waiting(waiting),
@@ -796,12 +834,59 @@ struct Chat {
     state: Weak<AppState>,
     iii: Arc<IIIClient>,
     start: Start,
+    /// The conversation is there. From then on nothing of the talk makes it:
+    /// one that the person deletes stays deleted.
+    exists: AtomicBool,
 }
 
 impl Chat {
     async fn ask(&self, function_id: &str, mut payload: Value) -> Result<Value, String> {
         payload["session_id"] = json!(self.start.session_id);
         ask(&self.iii, function_id, payload, READ_TIMEOUT_MS).await
+    }
+
+    /// Make a conversation of the person's own that has no message yet, as its
+    /// first one would: what is said before that is in it too.
+    async fn made(&self) -> Result<(), String> {
+        let Some(own) = &self.start.own else {
+            return Ok(());
+        };
+        if self.exists.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let payload = json!({
+            "harness": own.send["harness"],
+            "title": own.send["session"]["title"],
+            "metadata": own.send["session"]["metadata"],
+        });
+        self.ask("session::ensure", payload).await?;
+        self.exists.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn message(&self) -> Value {
+        let Some(own) = &self.start.own else {
+            let mut options = json!({
+                // A talk never brings a deleted side chat back.
+                "require_existing_session": true,
+                // Words said must not go past what waits for a tap, and nothing
+                // that acts runs for half a phrase.
+                "voice": { "returnable": true, "settles": true },
+            });
+            if let Some(provider) = &self.start.consult {
+                options["consult"] = json!({ "agreed": provider });
+            }
+            return json!({ "session_id": self.start.session_id, "options": options });
+        };
+        let mut message = json!(own.send);
+        if !message["options"].is_object() {
+            message["options"] = json!({});
+        }
+        message["options"]["voice"] = json!({ "returnable": true });
+        if self.exists.load(Ordering::Relaxed) {
+            message["options"]["require_existing_session"] = json!(true);
+        }
+        message
     }
 
     fn problem(&self, why: Why) -> Box<Problem> {
@@ -843,11 +928,16 @@ impl World for Chat {
         let start = &self.start;
         let pipes = tokio::try_join!(self.iii.pipe(), self.iii.pipe());
         let (say, voice) = pipes.map_err(|error| self.failed(&error.to_string()))?;
+        let language = start.language.as_deref();
+        let instructions = match &start.own {
+            Some(own) => prompt::own_instructions(&own.name, &own.harness_name, language),
+            None => prompt::instructions(&start.harness, language),
+        };
         let payload = json!({
             "provider": start.service.id,
             "model": start.model,
             "voice": start.voice,
-            "instructions": prompt::instructions(&start.harness, start.language.as_deref()),
+            "instructions": instructions,
             "history": history,
             "sample_rate": start.sample_rate,
             "input": say.input,
@@ -948,6 +1038,12 @@ impl World for Chat {
     }
 
     async fn digest(&self, after: Option<&Value>) -> Result<Digest, String> {
+        if let Some(own) = &self.start.own {
+            return Ok(Digest {
+                text: after.is_none().then(|| own.brief.clone()),
+                ..Digest::default()
+            });
+        }
         let payload = json!({ "after": after });
         let told = self.ask("harness::side-chat::digest", payload).await?;
         Ok(Digest {
@@ -960,28 +1056,22 @@ impl World for Chat {
     async fn before(&self) -> Vec<(Speaker, String)> {
         let payload = json!({ "limit": BEFORE });
         let page = self.ask("session::messages-tail", payload).await;
+        if page.is_ok() {
+            self.exists.store(true, Ordering::Relaxed);
+        }
         let page = page.unwrap_or_default();
         let items = page["messages"].as_array().into_iter().flatten();
         items.filter_map(read_before).collect()
     }
 
-    async fn send(&self, text: &str, key: &str) -> Result<String, NotSent> {
-        let mut options = json!({
-            // A talk never brings a deleted side chat back.
-            "require_existing_session": true,
-            // Words said must not go past what waits for a tap, and nothing
-            // that acts runs for half a phrase.
-            "voice": { "returnable": true, "settles": true },
-        });
-        if let Some(provider) = &self.start.consult {
-            options["consult"] = json!({ "agreed": provider });
-        }
-        let payload = json!({
-            "session_id": self.start.session_id,
-            "message": text,
-            "idempotency_key": key,
-            "options": options,
-        });
+    async fn send(&self, text: &str, key: &str) -> Result<Took, NotSent> {
+        let mut payload = self.message();
+        payload["message"] = json!(text);
+        payload["idempotency_key"] = json!(key);
+        let failed = |error: &str| match &self.start.own {
+            Some(own) => not_taken(&own.harness_name, error),
+            None => look_up_failed(error),
+        };
         let answer = ask(&self.iii, "harness::send", payload, SEND_TIMEOUT_MS).await;
         let answer = answer.map_err(|error| {
             let has = |sign: &str| error.contains(sign);
@@ -990,11 +1080,11 @@ impl World for Chat {
             } else if has("session/not_found") || has("needs an existing session_id") {
                 NotSent::Gone
             } else {
-                NotSent::Failed(Box::new(look_up_failed(&error)))
+                NotSent::Failed(Box::new(failed(&error)))
             }
         })?;
-        text_of(&answer, "turn_id")
-            .ok_or_else(|| NotSent::Failed(Box::new(look_up_failed("no turn"))))
+        self.exists.store(true, Ordering::Relaxed);
+        read_took(&answer).ok_or_else(|| NotSent::Failed(Box::new(failed("no turn"))))
     }
 
     async fn settle(&self, key: &str) -> Result<(), String> {
@@ -1019,10 +1109,14 @@ impl World for Chat {
         text: &str,
         answers: Option<&str>,
     ) -> Result<bool, String> {
+        self.made().await?;
         let mut payload = json!({ "id": id, "text": text, "by": match who {
             Speaker::Person => "person",
             Speaker::Voice => "voice",
         } });
+        if self.start.own.is_some() {
+            payload["own"] = json!(true);
+        }
         if who == Speaker::Voice {
             payload["model"] = json!(self.start.model);
             payload["provider"] = json!(self.start.service.id);
@@ -1046,6 +1140,23 @@ impl World for Chat {
             state.emitter.deliver_direct(app, &event).await;
         }
     }
+}
+
+/// Which turn a send went to. One that waits in the queue joins the turn that
+/// runs where the harness says that it was merged.
+fn read_took(answer: &Value) -> Option<Took> {
+    if answer["queued"] == json!(true) && answer["merged"] != json!(true) {
+        return Some(Took::Later);
+    }
+    text_of(answer, "turn_id").map(Took::Turn)
+}
+
+/// Why the agent of a conversation of the person's own did not take one.
+fn not_taken(harness: &str, error: &str) -> Problem {
+    let code = "not_taken";
+    tracing::warn!(code, %error, "a request of a talk was not taken");
+    let message = format!("{harness} could not take this. Ask again, or type it in the chat.");
+    Problem::new(code, message, &[])
 }
 
 /// Why the side chat's agent did not take a request.
@@ -1073,7 +1184,11 @@ fn link_end(end: Result<Value, String>, service: Service) -> LinkEnd {
     let told = match end {
         Ok(told) => told,
         Err(error) => {
+            // Its code alone: the words may repeat what was said.
+            let code = code_in(&error).unwrap_or("none");
+            tracing::warn!(code, "the link of a talk ended with an error");
             let why = match trouble::why(&error) {
+                _ if code == "provider/invalid_input" => Why::Broke,
                 Why::Offline | Why::Failed => Why::Lost,
                 why => why,
             };
@@ -1122,9 +1237,14 @@ fn read_event(function_id: &str, event: &Value) -> Option<Note> {
             let now = event["message"]["streaming"] == json!(true);
             Some(Note::Messages(vec![read_reply(event, now)?]))
         }
+        "harness::on-turn-started" => Some(Note::TurnBegan {
+            turn: text_of(event, "turn_id")?,
+            entry: text_of(event, "entry_id"),
+        }),
         "harness::on-turn-completed" => Some(Note::TurnEnded {
             turn: text_of(event, "turn_id")?,
             failed: event["status"] == json!("failed"),
+            goes_on: event["terminal"] == json!(false),
         }),
         "harness::on-needs-you" => Some(Note::Look),
         "harness::on-message-returned" => Some(Note::Returned(text_of(event, "entry_id")?)),
