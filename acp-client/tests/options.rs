@@ -652,15 +652,53 @@ async fn only_a_new_copy_of_the_chat_takes_its_picks() {
         ask_fork(&s, "s1", "s2").await.unwrap_err();
         assert!(s.host.state_value(SCOPE, "s2").is_none());
     }
-    // A copy that has run, and one with a pick of its own.
+    // A copy that has run.
     s.host.answer_with("session::get", |_| Ok(json!({})));
     assert_eq!(run(&s, "s2", "t1").await["status"], "completed");
-    set(&s, "s4", "mode", json!("default")).await.unwrap();
-    for copy in ["s2", "s4"] {
-        let error = fork(&s, "s1", copy).await.unwrap_err();
-        assert_eq!(error, "This copy is already in use.");
-        assert_ne!(value(&get(&s, copy).await, "mode"), json!("auto"));
-    }
+    let error = fork(&s, "s1", "s2").await.unwrap_err();
+    assert_eq!(error, "This copy is already in use.");
+    assert_ne!(value(&get(&s, "s2").await, "mode"), json!("auto"));
+}
+
+// Prevents: a copy that is deleted, or loses what was picked in it, because
+// somebody had it open before the harness was done with it.
+#[tokio::test]
+async fn what_was_picked_or_reset_in_the_copy_meanwhile_stays() {
+    let s = boot(with_switch(), json!({}), fast_run()).await;
+    set(&s, "s1", "mode", json!("auto")).await.unwrap();
+    set(&s, "s1", "fast", json!(true)).await.unwrap();
+
+    set(&s, "s2", "mode", json!("default")).await.unwrap();
+    fork(&s, "s1", "s2").await.unwrap();
+    let view = get(&s, "s2").await;
+    assert_eq!(value(&view, "mode"), json!("default"));
+    assert_eq!(view["asks"], true);
+    assert_eq!(value(&view, "fast"), json!(true), "the rest comes along");
+
+    set(&s, "s3", "mode", json!("default")).await.unwrap();
+    let reset = s.host.invoke(RESET, json!({"session_id": "s3"})).await;
+    reset.unwrap();
+    fork(&s, "s1", "s3").await.unwrap();
+    assert_eq!(get(&s, "s3").await["chosen"], false);
+    let stored = s.host.state_value(SCOPE, "s3").unwrap();
+    assert_eq!(stored["values"], json!({}));
+}
+
+// Prevents: a window on the copy that goes on showing the settings' mode.
+#[tokio::test]
+async fn windows_on_the_copy_hear_what_it_got() {
+    let s = boot(with_switch(), json!({}), fast_run()).await;
+    set(&s, "s1", "mode", json!("auto")).await.unwrap();
+    assert_eq!(get(&s, "s2").await["rev"], 0);
+    fork(&s, "s1", "s2").await.unwrap();
+    let told = || on_changed(&s).into_iter().find(|v| v["session_id"] == "s2");
+    eventually("the copy's windows were told", || async {
+        told().is_some()
+    })
+    .await;
+    let view = told().unwrap();
+    assert_eq!(value(&view, "mode"), json!("auto"));
+    assert_eq!((&view["rev"], &view["asks"]), (&json!(1), &json!(true)));
 }
 
 #[tokio::test]
