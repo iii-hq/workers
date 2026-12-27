@@ -1776,7 +1776,8 @@ pub(crate) async fn finalize_locked(
 
 /// The queue goes on with a message that stands alone behind the ended turn `turn_id`,
 /// once the agent's worker has the answer to its report: until then the turn is not over
-/// for it, and it keeps its session.
+/// for it, and it keeps its session. A crash meanwhile leaves the queue as one before it
+/// does: held at the next start, or to the session's next message.
 fn go_on_behind_report(deps: &Deps, session_id: &str, turn_id: &str) {
     let deps = deps.clone();
     let (session_id, turn_id) = (session_id.to_string(), turn_id.to_string());
@@ -1798,10 +1799,29 @@ fn go_on_behind_report(deps: &Deps, session_id: &str, turn_id: &str) {
             }
             Ok::<(), HarnessError>(())
         };
-        if let Err(error) = gone_on.await {
-            tracing::warn!(%session_id, %error, "could not go on with a queue behind an ended turn");
+        let Err(error) = gone_on.await else {
+            return;
+        };
+        tracing::warn!(%session_id, %error, "could not go on with a queue behind an ended turn");
+        if let Err(error) = hold_waiting(&deps, &session_id).await {
+            tracing::warn!(%session_id, %error, "messages wait that nothing starts");
         }
     });
+}
+
+/// Nothing starts what waits in the session's queue: hold it, so that the person sees it
+/// and has Resume. The turn before it is told as the last one.
+async fn hold_waiting(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    if let Some(first) = waiting(deps, session_id, timeout).await?.first() {
+        crate::held_queue::hold_from(deps, first).await?;
+    }
+    if let Some(last) = get_record(deps, session_id).await?
+        && last.status != TurnStatus::Running
+    {
+        say_over(deps, &last).await;
+    }
+    Ok(())
 }
 
 /// How `harness::on-turn-completed` names an end.

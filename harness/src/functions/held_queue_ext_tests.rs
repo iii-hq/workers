@@ -440,6 +440,28 @@ async fn a_clear_the_agent_refuses_holds_the_queue() {
     assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
 }
 
+// Prevents: messages that look as if they wait, and nothing starts them, because
+// something failed right after the turn's report.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_cannot_go_on_behind_a_clear_is_held() {
+    let stack = clearable().await;
+    write(&stack, "/clear", "clear").await;
+    write(&stack, "New topic", "k1").await;
+    stack.data.lock().unwrap().fail_append_of = Some("e_idem_k1");
+
+    end(&stack).await;
+    until(&stack, async |stack| held(stack).await == 1).await;
+    assert_eq!(given(&stack), ["e_idem_k0"]);
+
+    stack.data.lock().unwrap().fail_append_of = None;
+    let session_id = "s1".into();
+    resume(&stack.deps, ResumeQueuedRequest { session_id })
+        .await
+        .unwrap();
+    assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k1"]);
+    assert_eq!(stack.calls("acp-fake::harness::release").len(), 1);
+}
+
 // Prevents: a message written after a pause given to the old session, ahead of a `/clear`
 // that waits.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

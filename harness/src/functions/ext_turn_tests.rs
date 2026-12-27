@@ -35,6 +35,8 @@ pub(crate) struct Data {
     pub(crate) fail_record_swap: bool,
     /// `session::append` answers an error.
     pub(crate) fail_append: bool,
+    /// Only the entry with this id cannot be appended.
+    pub(crate) fail_append_of: Option<&'static str>,
     /// `session::messages` answers an error.
     pub(crate) fail_messages: bool,
     /// A state row written when `session::messages` answers: what changed
@@ -257,7 +259,12 @@ impl Data {
                 .get(session)
                 .and_then(|entries| entries.iter().find(|e| e["entry_id"] == p["entry_id"]))
                 .map_or(json!({"entry": null}), |entry| json!({ "entry": entry }))),
-            "session::append" if self.fail_append => Err("store unavailable".into()),
+            "session::append"
+                if self.fail_append
+                    || self.fail_append_of.is_some_and(|id| p["entry_id"] == id) =>
+            {
+                Err("store unavailable".into())
+            }
             "session::append" => {
                 let id = p["entry_id"].as_str().ok_or("entry id missing")?;
                 let entries = self.messages.entry(session.into()).or_default();
