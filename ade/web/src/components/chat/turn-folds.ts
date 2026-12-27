@@ -36,7 +36,11 @@ const QUESTION_IDS: ReadonlySet<string> = new Set([
   'ade::working-directory::propose',
 ])
 
-const IMAGE_RE = /!\[[^\]]*\]/
+/** `![…]` anywhere. Not a pattern: that one reads the rest again at every `![`. */
+const hasImage = (text: string) => {
+  const at = text.indexOf('![')
+  return at !== -1 && text.includes(']', at + 2)
+}
 const LINK_RE = /\]\(\s*<?([^)\s>]+)/g
 /** As `parseStorageLink` reads it. */
 const STORAGE_RE = /^iii:\/\/storage\//i
@@ -188,7 +192,7 @@ function holdsMore({
   pictures,
   stopReason,
 }: AssistantMessage): boolean {
-  if (pictures?.length || IMAGE_RE.test(content)) return true
+  if (pictures?.length || hasImage(content)) return true
   if (QUESTION_RE.test(content.trim())) return true
   const links = Array.from(content.matchAll(LINK_RE), ([, href]) => href)
   if (links.some((href) => STORAGE_RE.test(href))) return true
@@ -205,15 +209,20 @@ function holdsMore({
 /** The entry a message is a block of: `<entry>:<index>`. */
 const entryOf = (message: Message) => message.id.replace(/:\d+$/, '')
 
+/** Replies whose steps can say `end` too: the claude-code worker's, and those
+ *  written without an id (the pi worker), imported from another app or copied
+ *  into a fork (`harness/contracts/entry-ids.json`). Any other one is believed. */
+const SAYS_END_ALWAYS = /^(?:cc-|e_[0-9a-f]{32}(?::|$))/
+
 /**
  * The replies the agent had come to an end on, though the turn goes on below:
  * something waited for it, or its harness went on by itself. With whatever there
  * is between, also nothing: not every harness writes down what woke it.
  *
  * A step ends on its calls, and they are blocks of the same entry. Where every
- * entry says `end` (the `claude-code` worker, a chat imported from Codex), a call
- * that comes next is taken for the step's own; `tellsSteps` rules that out. A
- * reply that the harness sent back for its form was no answer.
+ * entry says `end` (`SAYS_END_ALWAYS`), a call that comes next is taken for the
+ * step's own; `tellsSteps` rules that out. A reply that the harness sent back for
+ * its form was no answer.
  */
 function answersOnTheWay(
   messages: readonly Message[],
@@ -229,8 +238,7 @@ function answersOnTheWay(
       const ended =
         message.stopReason === 'end' || message.stopReason === 'length'
       const sameEntry = entryOf(next) === entryOf(message)
-      const tellsItsEnd =
-        tellsSteps || turnNameOf(message) || message.id.startsWith('cc_')
+      const tellsItsEnd = tellsSteps || !SAYS_END_ALWAYS.test(message.id)
       const isAnswer =
         sameEntry || (next.role === 'function-call' && !tellsItsEnd)
           ? found.has(next)
@@ -409,7 +417,7 @@ function foldsOf(
       partIndex === 0 || partIndex === turn.length - 1
         ? over
         : part.rows.flatMap(messagesOf).filter(isAgents).at(-1)
-    const time = timeBetween(part.opener, partEnd)
+    const time = timeBetween(part.opener, partEnd, partIndex > 0)
     // Not "You stopped": another chat or a limit can do it as well.
     const did = partIndex > 0 ? 'Continued' : stopped ? 'Stopped' : 'Worked'
     folds.push({
@@ -427,8 +435,15 @@ function foldsOf(
 function timeBetween(
   opener: Message | null,
   end: Message | null | undefined,
+  /** After a message sent into the turn: when the turn itself began, maybe for
+   *  a second time, says nothing about it. */
+  isLater: boolean,
 ): string | null {
   if (!end) return null
+  if (isLater && opener) {
+    const took = end.createdAt - opener.createdAt
+    return took > 0 ? formatTurnDuration(took) : null
+  }
   // It measures from a message of the person: a notice began this one as well.
   const start: Message[] = opener
     ? [

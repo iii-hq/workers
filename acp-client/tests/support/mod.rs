@@ -11,6 +11,19 @@ use serde_json::{Value, json};
 
 pub mod replays;
 
+/// `id`, once the contract with the console (`harness/contracts/entry-ids.json`) has it for
+/// acp-client in `list`, with its turn `t_1` named `turn`.
+pub fn contract_id(list: &str, id: &str, turn: &str) -> String {
+    let contract: Value =
+        serde_json::from_str(include_str!("../../../harness/contracts/entry-ids.json")).unwrap();
+    let mut lines = contract[list].as_array().unwrap().iter();
+    assert!(
+        lines.any(|line| line["maker"] == "acp-client" && line["entry_id"] == id),
+        "{id}"
+    );
+    id.replace("t_1", turn)
+}
+
 /// Polls `check` every 10 ms for 5 s, then panics with `what`. Copied from
 /// `mcp-client/tests/support/mod.rs`.
 pub async fn eventually<F, Fut>(what: &str, check: F)

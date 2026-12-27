@@ -4,6 +4,7 @@ import {
   observerActivityRows,
 } from '@/components/observer-activity/grouping'
 import { createModelTroubles } from '@/lib/model-trouble'
+import { clearTurnStartsForTests, noteTurnStart } from '@/lib/turn-starts'
 import type {
   AssistantMessage,
   FunctionCallMessage,
@@ -49,6 +50,8 @@ const say = (
   createdAt: second * 1000,
   ...over,
 })
+/** A reply of the claude-code worker, whose steps say `end` as well. */
+const EACH_ENDS = 'cc-00000000-0000-4000-8000-000000000000:0'
 const step = (id: string, second = 0, content = id) =>
   say(id, second, { stopReason: 'function_call', content })
 const call = (
@@ -491,6 +494,33 @@ describe('several stretches', () => {
     ])
   })
 
+  it('counts from the message that was sent into a turn that ran again', () => {
+    const [t, begun] = ['t_again', 0]
+    noteTurnStart(t, begun)
+    const messages = [
+      call(`e_${t}_0_assistant:0`),
+      ask('also', 10),
+      call(`e_${t}_1_assistant:0`),
+      say(`e_${t}_2_assistant:0`, 30),
+    ]
+    expect(drawn(messages)).toEqual([
+      '[Worked for 30s]',
+      'also',
+      '[Continued for 20s]',
+      messages[3].id,
+    ])
+    clearTurnStartsForTests()
+  })
+
+  it('looks for a picture once, however many brackets open', () => {
+    const open = step('open', 3, `${'!['.repeat(50_000)} and no end`)
+    const chat = [ask('ask'), call('c1'), open, call('c2'), say('answer', 9)]
+    const before = performance.now()
+    // It is by far the longest reply, so it stays.
+    expect(drawn(chat)).toEqual(['ask', '[Worked for 9s]', 'open', 'answer'])
+    expect(performance.now() - before).toBeLessThan(500)
+  })
+
   it('splits a turn at a message sent into it, with the whole time on top', () => {
     const messages = [
       ask('ask', 0),
@@ -670,20 +700,23 @@ describe('several stretches', () => {
         cc(2),
       ])
       // An imported chat: each block is an entry, and each entry an end.
-      const imported = [say('one', 1), call('c1'), say('two', 9)]
+      const imported = [say(EACH_ENDS, 1), call('c1'), say('two', 9)]
       expect(drawn([ask('ask', 0), ...imported])).toEqual([
         'ask',
         '[Worked for 9s]',
         'two',
       ])
-      const noted = [say('one', 1), notice('n'), call('c1'), say('two', 9)]
-      expect(drawn([ask('ask', 0), ...noted])).toContain('one')
+      const noted = [say(EACH_ENDS, 1), notice('n'), ...imported.slice(1)]
+      expect(drawn([ask('ask', 0), ...noted])).toContain(EACH_ENDS)
+      // Whose ids nobody has written down is believed: no answer may hide.
+      const unknown = [say('one', 1), ...imported.slice(1)]
+      expect(drawn([ask('ask', 0), ...unknown])).toContain('one')
     })
 
     it('believes an end where the chat tells its steps apart', () => {
       const chat = [
         ask('ask', 0),
-        say('one', 1),
+        say(EACH_ENDS, 1),
         call('c1'),
         say('two', 9),
         ask('next', 20),
@@ -693,7 +726,7 @@ describe('several stretches', () => {
         folds(rowsOf([...chat, ...more]), {
           idle: true,
           keepsInSight: () => false,
-        })[0].hidden.has('one')
+        })[0].hidden.has(EACH_ENDS)
       expect(hides(say('three', 21))).toBe(true)
       // A step anywhere in it that says so, also one that comes later.
       const told = [step('note', 21), call('c2'), say('three', 29)]
