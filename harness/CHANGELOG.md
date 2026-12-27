@@ -4,6 +4,13 @@
 
 ### Added
 
+- **A hook can tell another harness's agent something with a message**
+  (`harness::hook::on-pre-prompt`). The harness asks once per turn, before it
+  hands the message over. The text goes beside the message, as the turn's
+  `note`, and stays in the chat as a notice once the worker says that it goes with
+  the message (`note: true` in the turn's answer). It stops nothing: a deny is
+  ignored and a hook that fails is skipped. Only for harnesses that declare
+  `notes`; `harness::harnesses::list` names `pre_prompt` for them.
 - **An `on-pre-call` hook can cover the chats of other harnesses.** Its args
   take `harnesses` (globs; omit for iii's own chats, as before), and the worker
   of a harness asks through `harness::hook::report` (internal) before its agent

@@ -7,6 +7,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **What a hook of iii's tells the agent with a message** (`note` of a turn) is
+  a block after the person's words, and is left out of what is read back from
+  the agent's history. The description declares `notes`.
 - **Codex holds a conversation to its limits** (chat-harnesses Part 9). Where the
   harness says a conversation asks the person first (`limited`), the built-in
   `codex` runs in `workspace-write` or `read-only`, where a command has no network;

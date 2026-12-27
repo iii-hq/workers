@@ -2170,6 +2170,7 @@ async fn a_failed_relay_names_the_agent_when_known() {
         compact: false,
         steer: false,
         said: false,
+        notes: false,
         effort: false,
         permissions: false,
         delegation: false,

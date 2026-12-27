@@ -411,7 +411,8 @@ See `architecture/reactive-observers.md` for the full payload.
 
 The harness hosts synchronous, in-path hook functions (`harness::hooks::list` names each with what an
 observer may answer):
-`harness::hook::on-pre-turn`, `harness::hook::on-pre-generate`,
+`harness::hook::on-pre-turn`, `harness::hook::on-pre-prompt` (other harnesses'
+chats only), `harness::hook::on-pre-generate`,
 `harness::hook::on-post-generate`, `harness::hook::on-pre-call`,
 `harness::hook::on-post-call`, and `harness::hook::on-post-turn`. A sibling
 observes one with args `{ functions?, sessions?, harnesses?, priority?, timeout_ms?,

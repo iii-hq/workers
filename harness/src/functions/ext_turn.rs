@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iii_sdk::protocol::CallRequest;
 use schemars::JsonSchema;
@@ -27,6 +27,7 @@ use crate::clients::session::StoredSession;
 use crate::context_snapshot::ContextSnapshotV1;
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::hooks::prompt_note;
 use crate::ids;
 use crate::state::QueuedMessage;
 use crate::types::message::AgentMessage;
@@ -213,6 +214,9 @@ pub struct ExtTurnRecord {
     /// The harness declared `said` when the turn started.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub said: bool,
+    /// The harness declared `notes` when the turn started.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notes: bool,
     /// The account the turn runs on, or the pinned one that is gone
     /// (chat-harnesses H22): Claude Code's, or its family's (`family`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -311,6 +315,7 @@ impl ExtTurnRecord {
             compact: false,
             steer: self.steer,
             said: self.said,
+            notes: self.notes,
             // Read only when a turn is first sent: a delegated session's
             // later turns keep its parent through the record.
             effort: false,
@@ -1415,6 +1420,7 @@ async fn launch(
         retry: target.retry,
         steer: target.steer,
         said: target.said,
+        notes: target.notes,
         account: account.clone(),
         skip_permissions,
         failure: None,
@@ -1481,10 +1487,29 @@ async fn launch(
         "harness": target.harness,
     });
     let mut said = false;
+    let mut note = None;
     match message {
         Some((message, entry_id)) => {
             said = crate::said::put(deps, session_id, message, target.said, &mut payload).await;
             payload["user_entry_id"] = json!(entry_id);
+            // An agent that runs this message already reads nothing beside it.
+            if target.notes && !opts.already_runs {
+                let again = previous
+                    .as_ref()
+                    .and_then(|p| p.undelivered_entry_id.as_deref());
+                let until = Instant::now() + prompt_note::ASKED_FOR;
+                if again == Some(entry_id) {
+                    note = prompt_note::told_before(deps, session_id, entry_id, until).await;
+                }
+                if note.is_none() {
+                    let previous = previous.as_ref();
+                    note =
+                        prompt_note::ask(deps, &record, previous, message, entry_id, until).await;
+                }
+            }
+            if let Some(note) = &mut note {
+                note.put(&mut payload);
+            }
         }
         None => payload["retry"] = json!(true),
     }
@@ -1500,19 +1525,23 @@ async fn launch(
         payload["skip_permissions"] = json!(skip_permissions);
     }
     let function_id = format!("{}{TURN_SUFFIX}", target.namespace);
-    let failed = call_turn(deps, &function_id, payload)
-        .await
-        .err()
-        .map(|error| not_started(target, error));
+    let taken = call_turn(deps, &function_id, payload).await;
+    // Its agent gets the note with this message, not with a later one.
+    let noted = taken.as_ref().is_ok_and(|answer| answer["note"] == true);
+    let failed = taken.err().map(|error| not_started(target, error));
     if said && failed.is_none() {
         crate::said::told(deps, session_id).await;
+    }
+    if let (Some(note), Some((_, entry_id))) = (note.filter(|_| noted), message) {
+        let session = deps.session().await;
+        note.keep(&session, session_id, &turn_id, entry_id).await;
     }
     Ok((turn_id, failed))
 }
 
 /// An error, a timeout or an answer without `accepted: true` means the
 /// worker did not take the turn.
-async fn call_turn(deps: &Deps, function_id: &str, payload: Value) -> Result<(), String> {
+async fn call_turn(deps: &Deps, function_id: &str, payload: Value) -> Result<Value, String> {
     let call = deps.iii.call(CallRequest {
         function_id: function_id.to_string(),
         payload,
@@ -1525,7 +1554,7 @@ async fn call_turn(deps: &Deps, function_id: &str, payload: Value) -> Result<(),
             TURN_START_TIMEOUT_MS / 1000
         )),
         Ok(Err(error)) => Err(error.to_string()),
-        Ok(Ok(answer)) if answer.get("accepted") == Some(&Value::Bool(true)) => Ok(()),
+        Ok(Ok(answer)) if answer.get("accepted") == Some(&Value::Bool(true)) => Ok(answer),
         Ok(Ok(answer)) => Err(match answer["reason"].as_str() {
             Some(reason) => reason.to_string(),
             None => format!("it answered {answer}"),

@@ -56,6 +56,11 @@
             "description": "The model picker: the harness lists its models in `harness::harnesses::models`. Without it the harness picks its model and the composer shows no model control.",
             "type": "boolean"
           },
+          "notes": {
+            "default": false,
+            "description": "What a hook tells the agent with a message (`on-pre-prompt`) reaches it beside the message, as the turn's `note`; the worker answers `note: true` when it goes with that message. Without it the hook is not asked.",
+            "type": "boolean"
+          },
           "permissions": {
             "default": false,
             "description": "The permission rules its conversations use, listed and removed in `<id>::permissions::list|remove`, and a failed card relay retried in `<id>::permissions::retry-relay` (chat-harnesses H27–H29): the apps show the Permission rules screen when it is set. This harness keeps the flag and passes it on; iii's own loop has none.",
@@ -133,7 +138,7 @@
             "additionalProperties": {
               "$ref": "#/definitions/HookReach"
             },
-            "description": "What a hook (`harness::hooks::list`) can do in the harness's chats, by point: `can` is what an observer may answer. A point that is missing is never reported by the harness's worker, and without the field none is.",
+            "description": "What a hook (`harness::hooks::list`) can do in the harness's chats, by point: `can` is what an observer may answer. A point that is missing is never reported by the harness's worker, and without the field none is. `pre_prompt` is there for each that declares `notes`.",
             "type": [
               "object",
               "null"

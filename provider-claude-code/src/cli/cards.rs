@@ -874,6 +874,7 @@ impl Worker {
                 let notes: Vec<_> = notes
                     .into_iter()
                     .chain(self.take_said(&id, prompt))
+                    .chain(self.take_note(&id, prompt))
                     .collect();
                 (!notes.is_empty()).then(|| {
                     json!({ "hookSpecificOutput": {

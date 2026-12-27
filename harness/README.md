@@ -2572,7 +2572,9 @@ a policy that asks the person (see [A conversation's limits](#a-conversations-li
 harness that could and doesn't now says why in `limits_detail`, one or two sentences for the
 person (a rule of theirs in the agent), kept only while `limits` is not set.
 `said` says that a turn's `said`, what a voice call in the conversation said and heard and
-the agent has not read, reaches the agent apart from the message.
+the agent has not read, reaches the agent apart from the message. `notes` says that a turn's
+`note`, what a hook tells the agent (`on-pre-prompt`), does so too: the worker answers the turn
+with `note: true` when the note goes with that message, and only then the chat keeps it.
 A capability it does not
 name is one it does not support. The others come ready first, then
 `sign_in`, `install` and `soon`, each by name.
@@ -3065,6 +3067,7 @@ those the hook's `functions` leave out.
 | Function | Runs | Input adds | The harness gets back |
 |---|---|---|---|
 | `harness::hook::on-pre-turn` | First step of a turn, before any model spend. May veto. | — | `decision`, `reason?` |
+| `harness::hook::on-pre-prompt` | Only in a chat another harness runs, before a turn's message goes to its agent; in iii's own, `on-pre-generate` does this. May tell the agent something: the text goes beside the message, marked as a hook's, and stays in the chat as a notice once the agent's worker takes it. A turn that then fails or is stopped may end before its agent got either; `previous_turn` says how the chat's last one ended. All hooks together have 5 seconds and about 9,000 characters, less what was said aloud. A deny is ignored, a hook that fails is skipped. Not called for a command, a retry of a message the agent has, a message into a running turn, or a harness that does not declare `notes`. | `prompt [{ entry_id, text, attachments?, origin? }]`, `harness`, `previous_turn { turn_id, status }?`, `parent_session_id?`; no `step`, `depth` or `agent_id` | `decision`, `append_messages?` |
 | `harness::hook::on-pre-generate` | After context assembly, before generation. May extend the system prompt, append messages, or veto. An observer whose contribution is static passes it as the arg `inject_prompt`; the harness appends it before context assembly to the turns its `sessions` globs and filters select (filters see the input without the assembled `system_prompt`, `messages` and `tools`), so the budget and compaction count it, and its target is not called. It joins the stable prefix ahead of the per-session runtime aid, so every session it selects shares it from the provider's prompt cache. | `generate { system_prompt, messages, model, provider, functions_generation, tools, expose }`, `parent?`, `parent_session_id?` (a sub-agent turn's parent, as on `harness::on-turn-completed`) | `decision`, `reason?`, `system_prompt?`, `append_messages?`, `annotations?` |
 | `harness::hook::on-post-generate` | After the final assistant message. Observe only. | `generated { message }` | `decision: continue` |
 | `harness::hook::on-pre-call` | After the allow/deny policy passes, before the called function runs. May deny, hold, or rewrite arguments. Never consulted for `harness::ask` and `harness::todo`, which the turn loop answers itself, nor in a turn for an id the engine answers `not_found` for in the call's namespace: that call is refused first with a `function_not_found` error result naming the closest permitted id (asked only when the registry snapshot is loaded and lists no such id in any namespace; a failed lookup lets the call go on, and so does an id another namespace registers, which gets the engine's own answer naming where it is). | `call { id, function_id, namespace, implicit_namespace, arguments, description? }` (`namespace` is the engine namespace the call runs in; `implicit_namespace` is where this id runs when a call names none; `description`: the `agent_call` wrapper's display-only description of the call, when the model gave one; absent on a direct `harness::function::call`; a released hold recovers it from the transcript) | `decision`, `reason?`, `held_by?`, `arguments?`, `annotations?` |
@@ -3075,10 +3078,11 @@ Hook args: `{ functions?, sessions?, harnesses?, payload?, result_into?, retry_p
 priority?, timeout_ms?, on_error?, inject_prompt?, input? }` — `functions` globs select
 the called functions (`on-pre-call`, `on-post-call`), `sessions` globs the
 sessions (omit for every session), `harnesses` globs the harnesses
-(`on-pre-call`; omit for iii's own chats), `payload` + `result_into` call a plain
+(`on-pre-call`: omit for iii's own chats; `on-pre-prompt`: omit for every other
+harness's), `payload` + `result_into` call a plain
 composition function as an `on-post-turn` validator, `timeout_ms` bounds each
 call (default 5000), and `on_error` is `fail_closed` (default for the `pre`
-points and `on-post-turn`) or `fail_open`. A call that fails, times out, or is
+points and `on-post-turn`) or `fail_open`; `on-pre-prompt` always goes on. A call that fails, times out, or is
 refused (`OVERFLOW`, `OBSERVER_NOT_ACTIVE`) follows `on_error`. `input` lists the
 input fields the target reads as dotted paths, `[]` mapping over a list
 (`generate.tools[].name` sends each tool as `{ name }`); the target gets those

@@ -920,6 +920,7 @@ pub(crate) async fn run_chain(
         .and_then(|holder| holder.as_str().map(str::to_string));
     match point {
         HookPoint::PreTurn => chain_pre_turn(invoker, &bindings, input).await,
+        HookPoint::PrePrompt => chain_pre_prompt(invoker, &bindings, input).await,
         HookPoint::PreGenerate => chain_pre_generate(invoker, &bindings, input).await,
         HookPoint::PostGenerate => {
             for binding in &bindings {
@@ -946,6 +947,21 @@ async fn chain_pre_turn(
         }
     }
     HookChainOutcome::default()
+}
+
+async fn chain_pre_prompt(
+    invoker: &dyn HookInvoker,
+    bindings: &[HookBinding],
+    input: Value,
+) -> HookChainOutcome {
+    let mut outcome = HookChainOutcome::default();
+    for binding in bindings {
+        // It only adds: nothing to deny or hold.
+        if let HookOutcome::Continue(m) = invoke(invoker, binding, input.clone()).await {
+            outcome.append_messages.extend(m.append_messages);
+        }
+    }
+    outcome
 }
 
 async fn chain_pre_generate(

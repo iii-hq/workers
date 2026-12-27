@@ -99,6 +99,19 @@ pub struct Want {
     pub skip_permissions: Option<bool>,
 }
 
+/// What a hook of iii's tells Claude Code with one message (a turn's `note`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Note {
+    /// The transcript entry of that message. It may be typed much later than
+    /// its turn came: a card can open first.
+    pub entry: String,
+    pub text: String,
+    /// The message is being typed: the next prompt is it. Any prompt before
+    /// is another one, typed in the terminal.
+    #[serde(skip)]
+    pub due: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct Turn {
     pub id: String,
@@ -465,6 +478,8 @@ pub struct Sess {
     /// What was said aloud in it and Claude Code has not read, for the hook of
     /// its next prompt ([`crate::cli::turns::keep_said`]).
     pub said: Option<String>,
+    /// What a hook of iii's tells Claude Code with a message.
+    pub note: Option<Note>,
     /// What its client tells Claude Code about it, after the iii note in the
     /// system prompt (chat-harnesses Part 9, H47). Claude Code keeps the
     /// system prompt of the conversation's first request until it compacts
@@ -661,6 +676,7 @@ impl Sess {
             limited: false,
             instructions: None,
             said: None,
+            note: None,
             parent: None,
             agent_id: None,
             file: None,
@@ -806,6 +822,8 @@ pub struct SavedSession {
     pub instructions: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<Note>,
     /// Messages sent into the turn that Claude Code had not shown yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steers: Vec<Steer>,

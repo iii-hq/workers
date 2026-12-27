@@ -49,6 +49,7 @@ impl HookPoint {
 /// What a hook can do in iii's own chats: everything its point allows.
 pub fn own_reaches() -> HookReaches {
     HookPoint::all()
+        .filter(|point| *point != HookPoint::PrePrompt)
         .map(|point| {
             let can = point.answers().to_vec();
             (point.input_name().to_string(), HookReach { can })
@@ -74,6 +75,19 @@ pub fn declared_reaches(declared: &Value) -> HookReaches {
         .collect()
 }
 
+/// The reach of a harness that takes a hook's note with a message (`notes`): the
+/// harness itself asks `on-pre-prompt` there, whatever its worker declares.
+pub fn with_prompt_notes(declared: Option<HookReaches>, notes: bool) -> Option<HookReaches> {
+    if !notes {
+        return declared;
+    }
+    let mut reaches = declared.unwrap_or_default();
+    let can = vec![HookAnswer::Mutate];
+    let point = HookPoint::PrePrompt.input_name().to_string();
+    reaches.insert(point, HookReach { can });
+    Some(reaches)
+}
+
 impl HookBinding {
     /// Whether the observer is asked for the chats `harness` runs.
     pub fn covers(&self, harness: &str) -> bool {
@@ -94,8 +108,17 @@ pub(super) fn check_harnesses(
         .unwrap_or_default()
         .iter()
         .find(|harness| harness.as_str() != III);
+    if point == HookPoint::PrePrompt
+        && others.is_none()
+        && harnesses.is_some_and(|names| !names.is_empty())
+    {
+        return Err(format!(
+            "{} is asked in other harnesses' chats only; name one, or none for all",
+            point.function_id()
+        ));
+    }
     match others {
-        Some(other) if !point.reported() => Err(format!(
+        Some(other) if !point.reported() && point != HookPoint::PrePrompt => Err(format!(
             "{} does not take `harnesses` that name `{other}`",
             point.function_id()
         )),
@@ -140,29 +163,35 @@ impl HookRegistry {
     }
 }
 
-/// The hook input of `call`: a pre_call input with the harness it runs in,
-/// and without what that harness has no word for (`step`, `depth`).
-fn foreign_input(record: &ExtTurnRecord, call: &ForeignCall<'_>) -> Value {
-    let namespace = crate::clients::engine::resolve_namespace(call.function_id, None);
+/// What every hook input of another harness's turn has: no `step`, `depth` or
+/// `agent_id`, for that harness has no word for them.
+pub(super) fn envelope(point: HookPoint, record: &ExtTurnRecord) -> Value {
     let mut input = json!({
-        "point": HookPoint::PreCall.input_name(),
+        "point": point.input_name(),
         "harness": record.harness,
         "session_id": record.session_id,
         "turn_id": record.turn_id,
         "own_namespace": crate::clients::engine::own_namespace(),
-        "call": {
-            "id": call.id,
-            "function_id": call.function_id,
-            "namespace": namespace,
-            "implicit_namespace": namespace,
-            "arguments": call.arguments,
-        },
+    });
+    if let Some(cwd) = &record.cwd {
+        input["metadata"] = json!({ "fs_scope": { "root": cwd } });
+    }
+    input
+}
+
+/// The hook input of `call`: a pre_call input with the harness it runs in.
+fn foreign_input(record: &ExtTurnRecord, call: &ForeignCall<'_>) -> Value {
+    let namespace = crate::clients::engine::resolve_namespace(call.function_id, None);
+    let mut input = envelope(HookPoint::PreCall, record);
+    input["call"] = json!({
+        "id": call.id,
+        "function_id": call.function_id,
+        "namespace": namespace,
+        "implicit_namespace": namespace,
+        "arguments": call.arguments,
     });
     if record.limits.is_some() {
         input["limited"] = json!(true);
-    }
-    if let Some(cwd) = &record.cwd {
-        input["metadata"] = json!({ "fs_scope": { "root": cwd } });
     }
     if let Some(subagent) = call.subagent {
         input["subagent"] = subagent.clone();
@@ -262,9 +291,34 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_note_is_for_every_other_harness_that_takes_one() {
+        let parse = |args: Value| HookBinding::parse(HookPoint::PrePrompt, "o", "t", &args);
+        let all = parse(json!({})).unwrap();
+        assert!(all.covers("claude-code") && all.covers("acp-codex"));
+        let one = parse(json!({ "harnesses": ["claude-code"] })).unwrap();
+        assert!(one.covers("claude-code") && !one.covers("acp-codex"));
+        assert!(
+            parse(json!({ "harnesses": [] }))
+                .unwrap()
+                .covers("acp-codex")
+        );
+        assert!(parse(json!({ "harnesses": ["iii"] })).is_err());
+
+        let listed =
+            |declared, said| serde_json::to_value(with_prompt_notes(declared, said)).unwrap();
+        assert_eq!(listed(None, false), Value::Null);
+        let note = json!({ "pre_prompt": { "can": ["mutate"] } });
+        assert_eq!(listed(None, true), note);
+        let calls = declared_reaches(&json!({ "pre_call": { "can": ["deny"] } }));
+        assert_eq!(listed(Some(calls), true)["pre_prompt"], note["pre_prompt"]);
+    }
+
+    #[test]
     fn iii_itself_can_do_what_its_points_allow() {
         let own = own_reaches();
-        assert_eq!(own.len(), HookPoint::all().count());
+        // All but the one that is for other harnesses' chats alone.
+        assert_eq!(own.len(), HookPoint::all().count() - 1);
+        assert!(!own.contains_key("pre_prompt"));
         assert!(own["pre_call"].can.contains(&HookAnswer::Hold));
         assert!(own["post_generate"].can.is_empty());
     }

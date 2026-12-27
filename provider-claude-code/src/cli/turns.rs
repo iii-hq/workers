@@ -13,7 +13,7 @@ use crate::cli::bg::{self, Started};
 use crate::cli::config::{Config, NS, PROVIDER};
 use crate::cli::folder::{Start, attach_command, start_step};
 use crate::cli::pane::{self, Pane};
-use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Left, Sess, Turn, Want};
+use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Left, Note, Sess, Turn, Want};
 use crate::cli::util::{now_ms, sleep_ms};
 use crate::cli::worker::Worker;
 
@@ -1357,6 +1357,19 @@ impl Worker {
         Some(said)
     }
 
+    /// What a hook of iii's tells Claude Code with the message that was just
+    /// typed ([`keep_note`]): once.
+    pub(crate) fn take_note(self: &Arc<Self>, id: &str, prompt: &str) -> Option<String> {
+        if !crate::cli::background::notifications(prompt).is_empty() {
+            return None;
+        }
+        let note = self
+            .with(id, |s| s.note.take_if(|note| note.due))
+            .flatten()?;
+        self.save_state();
+        Some(note.text)
+    }
+
     /// `<ns>::harness::turn`.
     pub async fn on_turn(self: &Arc<Self>, payload: Value) -> Value {
         let session_id = payload["session_id"]
@@ -1459,6 +1472,7 @@ impl Worker {
                 .map(str::to_string),
             skip_permissions: crate::cli::skip::from_turn(&payload),
         };
+        let mut noted = false;
         let plan = self.with(&session_id, |s| {
             // A card opened since the check above: the message would answer
             // it, and only the person answers a sub-agent's cards.
@@ -1534,6 +1548,7 @@ impl Worker {
             // What a Run types is the person's message unless it is a retry's
             // "continue", or the message Claude Code already got.
             turn.untyped = delivers;
+            noted = keep_note(s, &payload, matches!(plan, Plan::Run) && delivers);
             // The entry of that message, recorded once it is typed.
             let entry = Some(entry_id)
                 .filter(|e| delivers && !e.is_empty())
@@ -1639,6 +1654,10 @@ impl Worker {
                 );
             }
             None => return json!({ "accepted": false }),
+        }
+        if noted {
+            self.save_state();
+            return json!({ "accepted": true, "note": true });
         }
         json!({ "accepted": true })
     }
@@ -1789,6 +1808,16 @@ impl Worker {
             });
             self.watch_slash(id, &turn_id);
         }
+        // Its note goes with this prompt; Claude Code asks no hook about a
+        // command.
+        let slash = prompt.trim_start().starts_with('/');
+        self.with(id, |s| {
+            s.note = s.note.take().and_then(|mut note| {
+                let its = entry.as_ref() == Some(&note.entry);
+                note.due = its;
+                (!its || !slash).then_some(note)
+            })
+        });
         let typed = match self.pane(id) {
             Some(pane) => pane
                 .paste_and_enter(&prompt, || !self.turn_runs(id, &turn_id))
@@ -1796,6 +1825,9 @@ impl Worker {
                 .map_err(|e| e.to_string()),
             None => Err("no terminal attached".to_string()),
         };
+        if !matches!(typed, Ok(true)) {
+            self.with(id, |s| s.note.iter_mut().for_each(|note| note.due = false));
+        }
         match typed {
             Ok(true) => {
                 // Handed over: a retry of this turn continues the conversation,
@@ -3797,6 +3829,26 @@ pub(crate) fn keep_said(s: &mut Sess, payload: &Value) -> bool {
     }
     kept.push_str(said);
     true
+}
+
+/// Keeps a turn's `note` for the hook of the prompt that is its message, when
+/// the turn types one (`types`): whether it did. It takes the place of an
+/// earlier message's. A turn that types nothing leaves that one, whose message
+/// may still wait for a card, and a retry types it without a note of its own.
+/// A message sent beside a card has none: it may be typed into other work.
+pub(crate) fn keep_note(s: &mut Sess, payload: &Value, types: bool) -> bool {
+    if !types || payload["retry"] == true {
+        return false;
+    }
+    let text = |key: &str| payload[key].as_str().filter(|text| !text.is_empty());
+    s.note = text("note")
+        .zip(text("user_entry_id"))
+        .map(|(note, entry)| Note {
+            entry: entry.to_string(),
+            text: note.to_string(),
+            due: false,
+        });
+    s.note.is_some()
 }
 
 /// What a turn types (or answers a card with), and whether that is the

@@ -2450,6 +2450,7 @@ pub(crate) mod tests {
             crate::events::ON_TURN_STARTED_FN,
             crate::events::ON_TURN_COMPLETED_FN,
             crate::hooks::ON_PRE_GENERATE_FN,
+            crate::hooks::ON_PRE_PROMPT_FN,
             "harness::notify_agent",
             "harness::child-report",
         ] {

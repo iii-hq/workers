@@ -210,6 +210,9 @@ pub struct TurnRequest {
     /// agent to know: a block of its own, after the person's words.
     #[serde(default)]
     pub said: Option<String>,
+    /// What a hook of iii's tells the agent with `message`: a block after that.
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 /// `account` of a turn: as `harness::send` resolved it, frozen for the turn.
@@ -245,6 +248,9 @@ impl TurnAccount {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct TurnResponse {
     pub accepted: bool,
+    /// The turn's `note` goes with its message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub note: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -560,6 +566,7 @@ impl Manager {
     }
 
     async fn accept(self: &Arc<Self>, key: &str, req: TurnRequest) -> Result<TurnResponse, String> {
+        let note = req.note.is_some();
         let entry = self
             .entry(key)
             .await
@@ -589,7 +596,10 @@ impl Manager {
             let previous = match slot.take() {
                 Some(h) if h.phase == Phase::Running && h.turn_id == turn_id => {
                     *slot = Some(h);
-                    return Ok(TurnResponse { accepted: true });
+                    return Ok(TurnResponse {
+                        accepted: true,
+                        note,
+                    });
                 }
                 Some(h) => Some(superseded(h)),
                 // A replaced conversation leaves this slot empty.
@@ -646,7 +656,10 @@ impl Manager {
         match saved.await {
             Ok(row) => {
                 let _ = go.send(row);
-                Ok(TurnResponse { accepted: true })
+                Ok(TurnResponse {
+                    accepted: true,
+                    note,
+                })
             }
             Err(error) => {
                 // Dropping `go` ends its task; a newer call may own the slot.

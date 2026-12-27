@@ -203,6 +203,7 @@ impl Worker {
             s.limited = saved.limited;
             s.instructions = saved.instructions;
             s.said = saved.said;
+            s.note = saved.note;
             s.steers = saved
                 .steers
                 .into_iter()
@@ -419,6 +420,7 @@ impl Worker {
                 limited: s.limited,
                 instructions: s.instructions.clone(),
                 said: s.said.clone(),
+                note: s.note.clone(),
                 steers: s.steers.clone(),
                 background: s.background.stored(),
                 in_use: s.in_use.clone(),
@@ -493,6 +495,7 @@ impl Worker {
                 steer: true,
                 // Its prompt hook gives it to Claude Code beside the message.
                 said: self.hooks_on.load(Ordering::SeqCst),
+                notes: self.hooks_on.load(Ordering::SeqCst),
                 // The background shells and monitors, from the transcript
                 // and the task files (`claude-code::background::*`, H26).
                 background: true,

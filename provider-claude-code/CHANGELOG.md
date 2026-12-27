@@ -4,6 +4,10 @@
 
 ### Added
 
+- **What a hook of iii's tells Claude Code with a message** (`note` of a turn)
+  reaches it through its prompt hook, beside the message. The turn's answer says
+  `note: true` when it goes with that message: not when the message answers a
+  card. The description declares `notes`, while the hooks are on.
 - **A conversation with limits** (chat-harnesses Part 9). Where the harness says
   a conversation asks the person first (`limited`), Claude Code runs in the mode
   `default`, and the gate asks the harness about every `Bash` and `Monitor`

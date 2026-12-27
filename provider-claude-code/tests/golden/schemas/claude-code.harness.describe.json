@@ -46,6 +46,10 @@
           "model": {
             "type": "boolean"
           },
+          "notes": {
+            "description": "What a hook of iii's tells Claude Code with a message reaches it beside the message, as a turn's `note`.",
+            "type": "boolean"
+          },
           "permissions": {
             "description": "Permission cards v2, their relay states and the rules screen (`claude-code::permissions::*`, permission-requests §7.3).",
             "type": "boolean"
@@ -80,6 +84,7 @@
           "instructions",
           "limits",
           "model",
+          "notes",
           "permissions",
           "retry",
           "said",

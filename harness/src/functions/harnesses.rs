@@ -41,7 +41,7 @@ use crate::clients::session::StoredSession;
 use crate::deps::Deps;
 use crate::discovery::FunctionsSnapshot;
 use crate::error::HarnessError;
-use crate::hooks::foreign::{HookReaches, declared_reaches, own_reaches};
+use crate::hooks::foreign::{HookReaches, declared_reaches, own_reaches, with_prompt_notes};
 use crate::observed::{Delivered, delivered_event};
 
 pub const LIST_ID: &str = "harness::harnesses::list";
@@ -263,6 +263,11 @@ pub struct HarnessCapabilities {
     /// message itself.
     #[serde(default)]
     pub said: bool,
+    /// What a hook tells the agent with a message (`on-pre-prompt`) reaches it
+    /// beside the message, as the turn's `note`; the worker answers `note: true`
+    /// when it goes with that message. Without it the hook is not asked.
+    #[serde(default)]
+    pub notes: bool,
     /// The conversation's background shells and monitors, in
     /// `<id>::background::list|read|stop|on-changed` with acp-client's wire
     /// (chat-harnesses H26): the Chat shows its background tray when the
@@ -346,7 +351,7 @@ pub struct HarnessEntry {
     /// What a hook (`harness::hooks::list`) can do in the harness's chats, by
     /// point: `can` is what an observer may answer. A point that is missing
     /// is never reported by the harness's worker, and without the field none
-    /// is.
+    /// is. `pre_prompt` is there for each that declares `notes`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hooks: Option<HookReaches>,
     pub capabilities: HarnessCapabilities,
@@ -424,6 +429,7 @@ pub fn iii_entry() -> HarnessEntry {
             retry: true,
             steer: true,
             said: true,
+            notes: false,
             background: false,
             permissions: false,
             delegation: false,
@@ -609,7 +615,10 @@ fn entry_from(function_id: &str, value: Value) -> Result<HarnessEntry, String> {
         icon_svg,
         account_family,
         limits_detail: detail(description.limits_detail).filter(|_| !capabilities.limits),
-        hooks: description.hooks.as_ref().map(declared_reaches),
+        hooks: with_prompt_notes(
+            description.hooks.as_ref().map(declared_reaches),
+            capabilities.notes,
+        ),
         capabilities,
     })
 }
@@ -1139,6 +1148,8 @@ pub struct ForeignTarget {
     /// The harness declares `said`: what was said aloud reaches its agent
     /// beside the message, as the turn's `said`.
     pub said: bool,
+    /// The harness declares `notes`: a turn may carry a hook's `note`.
+    pub notes: bool,
     /// The harness declares `effort`: a turn's `thinking_level` reaches its
     /// effort control.
     pub effort: bool,
@@ -1212,6 +1223,7 @@ pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> 
                 compact: entry.capabilities.compact,
                 steer: entry.capabilities.steer,
                 said: entry.capabilities.said,
+                notes: entry.capabilities.notes,
                 effort: entry.capabilities.effort,
                 permissions: entry.capabilities.permissions,
                 delegation: entry.capabilities.delegation,
@@ -2154,6 +2166,7 @@ mod tests {
                 compact: false,
                 steer: false,
                 said: false,
+                notes: false,
                 effort: false,
                 permissions: false,
                 delegation: false,

@@ -1,0 +1,404 @@
+{
+  "args_format": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "The args of an observer of a `harness::hook::on-<point>` function.",
+    "properties": {
+      "functions": {
+        "description": "on-pre-call / on-post-call only: called function id globs to consult on. A `<namespace>/<pattern>` entry matches one engine namespace; a bare pattern matches every namespace. A harness older than this one matches no call for a `<namespace>/<pattern>` entry and skips the hook; register one only after a hook input carried `own_namespace`.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "harnesses": {
+        "description": "on-pre-call and on-pre-prompt: globs of the harnesses whose chats this hook applies to, ids of `harness::harnesses::list` (`iii`, `claude-code`, `*`). Omit for iii's own chats alone, on on-pre-prompt for every other harness's. That list says under `hooks` what a hook can do in each. A harness older than this one refuses the field.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "inject_prompt": {
+        "description": "on-pre-generate only: a static system-prompt contribution. It joins the prompt before assembly of the turns the observer's `sessions` globs and filters select, and the observer's target is not called.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "input": {
+        "description": "The hook-input fields the target reads, as dotted paths; `[]` after a name maps over a list (`generate.tools[].name` sends each tool as `{ name }`). The target gets those plus the envelope (`point`, `session_id`, `turn_id`, `harness`, `step`, `depth`, `metadata`, `own_namespace`, `agent_id`). Omit to get the whole input. An on-pre-generate input carries the whole prompt, so a target that reads a few fields of it should list them.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "on_error": {
+        "description": "Failure policy, `fail_open` or `fail_closed` (default fail_closed for pre-* and post-turn, fail_open for the other post-*). on-pre-prompt always goes on.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "payload": {
+        "description": "on-post-turn only: template mode — send THIS argument object to the target instead of the hook input, with the turn's parsed result injected at `result_into`. Lets a plain composition function (`fp::pipe`) validate turns without speaking the hook contract; its receipt is read as the verdict (`valid`, or `short_circuited`)."
+      },
+      "priority": {
+        "description": "Chain order: ascending, ties broken by target function id (default 0).",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "result_into": {
+        "description": "on-post-turn template mode: JSON pointer where the result lands in `payload` (default `/value`).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "retry_prompt": {
+        "description": "on-post-turn only: custom corrective prompt sent VERBATIM when this validator denies (replaces the generic \"result was not accepted\" wrapper). Placeholders: `{value}` = the validator's measured value (fp::pipe receipt `value_preview`), `{reason}` = the deny reason. Validator ERRORS keep the generic text — a task-shaped prompt must not mask a broken validator.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "sessions": {
+        "description": "session_id globs this hook applies to (omit = every session).",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "timeout_ms": {
+        "description": "Per-call timeout (default 5000ms).",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "title": "HookArgs",
+    "type": "object"
+  },
+  "function_id": "harness::hook::on-pre-prompt",
+  "request_format": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "PreviousTurn": {
+        "description": "How a chat's turn ended.",
+        "properties": {
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/TurnStatus"
+              }
+            ],
+            "description": "`completed`, `cancelled` or `failed`."
+          },
+          "turn_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "turn_id"
+        ],
+        "type": "object"
+      },
+      "PromptAttachment": {
+        "description": "A file or picture of a message, without its bytes.",
+        "properties": {
+          "id": {
+            "description": "What `session::get-attachment` reads it by; absent on a picture that is only in the message (`session::get-message`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "description": "The file's name; a picture without a stored file has none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "mime"
+        ],
+        "type": "object"
+      },
+      "PromptMessage": {
+        "description": "One message a turn opens with.",
+        "properties": {
+          "attachments": {
+            "description": "The files and pictures that came with it.",
+            "items": {
+              "$ref": "#/definitions/PromptAttachment"
+            },
+            "type": "array"
+          },
+          "entry_id": {
+            "description": "Its transcript entry; `session::get-message` reads it in full.",
+            "type": "string"
+          },
+          "origin": {
+            "description": "Who wrote it, as its writer says: absent on a person's message, `notification: true` on an observer's. A note, not proof."
+          },
+          "text": {
+            "description": "Its words, without its files and pictures.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id",
+          "text"
+        ],
+        "type": "object"
+      },
+      "TurnStatus": {
+        "description": "The coarse, harness-internal turn lifecycle (harness.md § API Reference). Finer-grained than the session's `status`, which the loop derives from it.",
+        "enum": [
+          "running",
+          "awaiting_functions",
+          "completed",
+          "cancelled",
+          "failed"
+        ],
+        "type": "string"
+      }
+    },
+    "description": "`harness::hook::on-pre-prompt` input.",
+    "properties": {
+      "harness": {
+        "description": "The harness that runs the chat (`claude-code`).",
+        "type": "string"
+      },
+      "metadata": {
+        "description": "`{ fs_scope: { root } }`: the folder the turn runs in."
+      },
+      "own_namespace": {
+        "description": "The namespace the harness runs in.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "parent_session_id": {
+        "description": "The session of the iii agent that started the chat as its sub-agent.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "point": {
+        "description": "The hook point, as `harness::hooks::list` names it (`pre_prompt`).",
+        "type": "string"
+      },
+      "previous_turn": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/PreviousTurn"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The chat's turn before this one. When it did not complete, its agent may never have got its message, nor what hooks said with it."
+      },
+      "prompt": {
+        "description": "The message the turn opens with.",
+        "items": {
+          "$ref": "#/definitions/PromptMessage"
+        },
+        "type": "array"
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "turn_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "harness",
+      "point",
+      "prompt",
+      "session_id",
+      "turn_id"
+    ],
+    "title": "PrePromptInput",
+    "type": "object"
+  },
+  "response_format": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "PreviousTurn": {
+        "description": "How a chat's turn ended.",
+        "properties": {
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/TurnStatus"
+              }
+            ],
+            "description": "`completed`, `cancelled` or `failed`."
+          },
+          "turn_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "turn_id"
+        ],
+        "type": "object"
+      },
+      "PromptAttachment": {
+        "description": "A file or picture of a message, without its bytes.",
+        "properties": {
+          "id": {
+            "description": "What `session::get-attachment` reads it by; absent on a picture that is only in the message (`session::get-message`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "description": "The file's name; a picture without a stored file has none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "mime"
+        ],
+        "type": "object"
+      },
+      "PromptMessage": {
+        "description": "One message a turn opens with.",
+        "properties": {
+          "attachments": {
+            "description": "The files and pictures that came with it.",
+            "items": {
+              "$ref": "#/definitions/PromptAttachment"
+            },
+            "type": "array"
+          },
+          "entry_id": {
+            "description": "Its transcript entry; `session::get-message` reads it in full.",
+            "type": "string"
+          },
+          "origin": {
+            "description": "Who wrote it, as its writer says: absent on a person's message, `notification: true` on an observer's. A note, not proof."
+          },
+          "text": {
+            "description": "Its words, without its files and pictures.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id",
+          "text"
+        ],
+        "type": "object"
+      },
+      "TurnStatus": {
+        "description": "The coarse, harness-internal turn lifecycle (harness.md § API Reference). Finer-grained than the session's `status`, which the loop derives from it.",
+        "enum": [
+          "running",
+          "awaiting_functions",
+          "completed",
+          "cancelled",
+          "failed"
+        ],
+        "type": "string"
+      }
+    },
+    "description": "`harness::hook::on-pre-prompt` input.",
+    "properties": {
+      "harness": {
+        "description": "The harness that runs the chat (`claude-code`).",
+        "type": "string"
+      },
+      "metadata": {
+        "description": "`{ fs_scope: { root } }`: the folder the turn runs in."
+      },
+      "own_namespace": {
+        "description": "The namespace the harness runs in.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "parent_session_id": {
+        "description": "The session of the iii agent that started the chat as its sub-agent.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "point": {
+        "description": "The hook point, as `harness::hooks::list` names it (`pre_prompt`).",
+        "type": "string"
+      },
+      "previous_turn": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/PreviousTurn"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The chat's turn before this one. When it did not complete, its agent may never have got its message, nor what hooks said with it."
+      },
+      "prompt": {
+        "description": "The message the turn opens with.",
+        "items": {
+          "$ref": "#/definitions/PromptMessage"
+        },
+        "type": "array"
+      },
+      "session_id": {
+        "type": "string"
+      },
+      "turn_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "harness",
+      "point",
+      "prompt",
+      "session_id",
+      "turn_id"
+    ],
+    "title": "PrePromptInput",
+    "type": "object"
+  }
+}

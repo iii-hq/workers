@@ -17,7 +17,8 @@ pub const DESC: &str = "Internal control-plane: iii's hook points in the order a
      they run; one with `static_prompt` only adds its `inject_prompt` to the prompt, and its target is \
      never called. What a point's target is called with is its function's request_format \
      (engine::functions::info). An observer is asked for iii's own chats unless its `harnesses` names \
-     others; what a hook can do in each is under `hooks` in harness::harnesses::list.";
+     others, one of on-pre-prompt for every other harness's; what a hook can do in \
+     each is under `hooks` in harness::harnesses::list.";
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct HooksListRequest {}
