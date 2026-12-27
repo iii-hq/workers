@@ -1230,6 +1230,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-attachment-download"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde_json",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
 name = "iii-config-client"
 version = "0.1.0"
 dependencies = [
@@ -1982,6 +1992,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "iii-attachment-download",
  "iii-sdk",
  "libc",
  "llm-router",

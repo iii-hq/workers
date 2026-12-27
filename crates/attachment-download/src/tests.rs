@@ -46,7 +46,7 @@ impl Server {
         reply: impl Fn(usize, usize) -> Option<Result<Value, String>>,
     ) -> Result<Saved, NotSaved> {
         let temp = || Ok(self.dir.path().join(".part"));
-        download("s1", "a1", temp, |payload| {
+        download("s1", "a1", temp, &mut Limit::new(), |payload| {
             assert_eq!(payload["session_id"], "s1");
             assert_eq!(payload["attachment_id"], "a1");
             assert_eq!(payload["length"], PIECE);
@@ -56,6 +56,23 @@ impl Server {
                 .unwrap_or_else(|| Ok(self.answer(Some(offset as usize), P)));
             asked.push(offset);
             async { answer }
+        })
+        .await
+    }
+
+    /// Downloads it, each answer coming after `takes`.
+    async fn download_slowly(
+        &self,
+        takes: Duration,
+        answer: impl Fn(usize) -> Value,
+    ) -> Result<Saved, NotSaved> {
+        let temp = || Ok(self.dir.path().join(".part"));
+        download("s1", "a1", temp, &mut Limit::new(), |payload| {
+            let answer = answer(payload["offset"].as_u64().unwrap() as usize);
+            async move {
+                tokio::time::sleep(takes).await;
+                Ok::<_, String>(answer)
+            }
         })
         .await
     }
@@ -201,7 +218,9 @@ async fn a_full_disk_is_said_as_such_and_leaves_nothing_behind() {
         async { Ok::<_, String>(answer) }
     };
     assert_eq!(
-        fill(on_a_full_disk, read).await.unwrap_err(),
+        fill(on_a_full_disk, &mut Limit::new(), read)
+            .await
+            .unwrap_err(),
         NotSaved::NoSpace
     );
     assert!(server.files().is_empty());
@@ -212,7 +231,8 @@ async fn a_download_given_up_halfway_leaves_nothing_behind() {
     let server = Server::with(P + 1);
     let halfway = tokio::sync::Notify::new();
     let temp = || Ok(server.dir.path().join(".part"));
-    let given_up = download("s1", "a1", temp, |payload| {
+    let mut limit = Limit::new();
+    let given_up = download("s1", "a1", temp, &mut limit, |payload| {
         let offset = payload["offset"].as_u64().unwrap() as usize;
         let (server, halfway) = (&server, &halfway);
         async move {
@@ -229,4 +249,71 @@ async fn a_download_given_up_halfway_leaves_nothing_behind() {
         _ = halfway.notified() => {}
     }
     assert!(server.files().is_empty());
+}
+
+/// `files` downloads one after the other, each answer after `takes`: how long
+/// they took, and how many are there.
+async fn in_turn(files: usize, size: usize, takes: Duration) -> (Duration, usize) {
+    let server = Server::with(size);
+    let (began, mut limit) = (Instant::now(), Limit::new());
+    let mut there = Vec::new();
+    for n in 0..files {
+        let temp = || Ok(server.dir.path().join(n.to_string()));
+        let saved = download("s1", "a1", temp, &mut limit, |payload| {
+            let answer = server.answer(Some(payload["offset"].as_u64().unwrap() as usize), P);
+            let late = Duration::from_millis(TIMEOUT_MS);
+            async move {
+                // As the workers' calls: one that takes longer fails.
+                tokio::time::sleep(takes.min(late)).await;
+                (takes < late).then_some(answer).ok_or("timed out")
+            }
+        });
+        there.extend(saved.await.ok());
+    }
+    assert_eq!(server.files().len(), there.len());
+    (began.elapsed(), there.len())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_manager_that_hangs_holds_a_message_up_once() {
+    let hangs = in_turn(5, 5, Duration::from_secs(3600)).await;
+    assert_eq!(hangs, (SILENT, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_file_is_waited_for_but_not_any_number_of_them() {
+    let slow = Duration::from_millis(TIMEOUT_MS - 1);
+    // As many pieces as 200 MiB have, of a byte each.
+    let server = Server::with(25);
+    let began = Instant::now();
+    let saved = server
+        .download_slowly(slow, |offset| server.answer(Some(offset), 1))
+        .await;
+    assert!(std::fs::read(saved.unwrap().path()).unwrap() == server.bytes);
+    assert!(began.elapsed() > Duration::from_secs(12 * 60));
+    // More than fit in the time of a message: the last ones are not asked for.
+    let (took, there) = in_turn(40, 5, slow).await;
+    assert_eq!((took, there), (ALL, 30));
+}
+
+#[test]
+fn an_inline_file_is_not_written_on_the_thread_that_asks() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(".part");
+    runtime.block_on(async {
+        // The one thread for such work is busy: the write has to wait.
+        let (free, busy) = std::sync::mpsc::channel::<()>();
+        tokio::task::spawn_blocking(move || busy.recv());
+        let mut saving = std::pin::pin!(save(path.clone(), b"notes".to_vec()));
+        let first = std::future::poll_fn(|cx| std::task::Poll::Ready(saving.as_mut().poll(cx)));
+        assert!(first.await.is_pending());
+        assert!(!path.exists());
+        free.send(()).unwrap();
+        let saved = saving.await.unwrap();
+        assert_eq!(std::fs::read(saved.path()).unwrap(), b"notes");
+    });
 }

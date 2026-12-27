@@ -68,6 +68,7 @@ webpki-roots = "1"
 [target.'cfg(unix)'.dev-dependencies]
 http-body-util = { version = "0.1", features = ["channel"] }
 tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
 # An isolated engine for the harness's Chat writes (src/cli/subagents.rs
 # tests); iii-sdk already depends on it, so the lock gains no package.
 tokio-tungstenite = "0.28"

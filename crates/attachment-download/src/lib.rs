@@ -16,6 +16,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::time::Instant;
 
 pub const GET_ATTACHMENT: &str = "session::get-attachment";
 
@@ -31,6 +32,47 @@ const TRIES: u32 = 3;
 /// The wait before a piece is asked for again, times the tries so far: in all,
 /// long enough for a session-manager that restarts to come back.
 const TRY_AGAIN_AFTER: Duration = Duration::from_secs(1);
+
+/// How long session-manager may be silent before the rest of a message's
+/// attachments is given up: two answers that never come.
+const SILENT: Duration = Duration::from_secs(60);
+
+/// How long all the attachments of a message may take. 200 MiB are 25
+/// pieces: at the slowest that a piece may come ([`TIMEOUT_MS`]) they take
+/// 12.5 minutes.
+const ALL: Duration = Duration::from_secs(15 * 60);
+
+/// The time left for the attachments of one message, for all of them
+/// together: a session-manager that hangs holds the message up once, not once
+/// a file.
+#[derive(Debug)]
+pub struct Limit {
+    heard: Instant,
+    end: Instant,
+}
+
+impl Limit {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Limit {
+        let now = Instant::now();
+        Limit {
+            heard: now,
+            end: now + ALL,
+        }
+    }
+
+    /// What session-manager answers `ask`; `None` when the time is over, and
+    /// then it is not asked any more.
+    pub async fn within<T>(&mut self, ask: impl Future<Output = T>) -> Option<T> {
+        let end = self.end.min(self.heard + SILENT);
+        if Instant::now() >= end {
+            return None;
+        }
+        let answer = tokio::time::timeout_at(end, ask).await.ok()?;
+        self.heard = Instant::now();
+        Some(answer)
+    }
+}
 
 /// Why an attachment is not on the disk.
 #[derive(Debug, Clone, PartialEq)]
@@ -97,18 +139,19 @@ impl Saved {
 
 /// Saves the bytes of an attachment that a message carries to the new file
 /// `temp`, which only this user can read. No file is left when it fails.
-pub fn save(temp: PathBuf, bytes: &[u8]) -> Result<Saved, NotSaved> {
-    Partial::create(temp)?.write(bytes)?.finish(Value::Null)
+pub async fn save(temp: PathBuf, bytes: Vec<u8>) -> Result<Saved, NotSaved> {
+    blocking(move || Partial::create(temp)?.write(&bytes)?.finish(Value::Null)).await
 }
 
 /// Saves a stored attachment, as [`save`] does; `temp` is asked for the file
-/// once there is something to write. `call` sends a payload to
-/// [`GET_ATTACHMENT`]. No file is left when the future is dropped halfway
-/// either.
+/// once there is something to write. `limit` is the message's; `call` sends a
+/// payload to [`GET_ATTACHMENT`]. No file is left when the future is dropped
+/// halfway either.
 pub async fn download<T, C, A, E>(
     session_id: &str,
     attachment_id: &str,
     temp: T,
+    limit: &mut Limit,
     call: C,
 ) -> Result<Saved, NotSaved>
 where
@@ -123,11 +166,12 @@ where
             "offset": offset, "length": PIECE,
         }))
     };
-    fill(|| Ok(Partial::create(temp()?)?), read).await
+    fill(|| Ok(Partial::create(temp()?)?), limit, read).await
 }
 
 async fn fill<R, A, E>(
     create: impl FnOnce() -> Result<Partial, NotSaved>,
+    limit: &mut Limit,
     read: R,
 ) -> Result<Saved, NotSaved>
 where
@@ -135,7 +179,7 @@ where
     A: Future<Output = Result<Value, E>>,
     E: Display,
 {
-    let mut piece = next_piece(&read, 0).await?;
+    let mut piece = next_piece(&read, 0, limit).await?;
     let mut partial = create()?;
     loop {
         let bytes = std::mem::take(&mut piece.bytes);
@@ -143,7 +187,7 @@ where
         if piece.end >= piece.size {
             break;
         }
-        piece = next_piece(&read, piece.end).await?;
+        piece = next_piece(&read, piece.end, limit).await?;
     }
     let attachment = piece.attachment;
     blocking(move || partial.finish(attachment)).await
@@ -156,8 +200,21 @@ async fn blocking<T: Send + 'static>(
     done.unwrap_or_else(|error| Err(NotSaved::Failed(error.to_string())))
 }
 
+async fn next_piece<A, E>(
+    read: impl Fn(u64) -> A,
+    offset: u64,
+    limit: &mut Limit,
+) -> Result<Piece, NotSaved>
+where
+    A: Future<Output = Result<Value, E>>,
+    E: Display,
+{
+    let piece = limit.within(ask_for(read, offset)).await;
+    piece.unwrap_or_else(|| Err("session-manager took too long".to_string().into()))
+}
+
 /// The piece at `offset`, asked for again when it fails.
-async fn next_piece<A, E>(read: impl Fn(u64) -> A, offset: u64) -> Result<Piece, NotSaved>
+async fn ask_for<A, E>(read: impl Fn(u64) -> A, offset: u64) -> Result<Piece, NotSaved>
 where
     A: Future<Output = Result<Value, E>>,
     E: Display,

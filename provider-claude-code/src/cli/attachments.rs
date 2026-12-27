@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
 use base64::Engine as _;
-use iii_attachment_download::{GET_ATTACHMENT, NotSaved, TIMEOUT_MS, download, save};
+use iii_attachment_download::{GET_ATTACHMENT, Limit, NotSaved, TIMEOUT_MS, download, save};
 use regex::Regex;
 use serde_json::{Value, json};
 use unicode_normalization::UnicodeNormalization;
@@ -15,6 +15,7 @@ use crate::cli::util::{now_ms, random_hex};
 use crate::cli::worker::{Worker, slug_for};
 
 mod copies;
+pub use copies::SavedCopy;
 
 /// The extension a saved attachment gets, from its type.
 fn extension_for(mime: Option<&str>) -> &'static str {
@@ -139,6 +140,14 @@ pub struct MessageText {
     pub prompt: String,
 }
 
+/// Whether a Chat message has files to save.
+pub(crate) fn attaches(message: &Value) -> bool {
+    let blocks = message["content"].as_array().into_iter().flatten();
+    blocks
+        .filter_map(|b| b["type"].as_str())
+        .any(|kind| matches!(kind, "image" | "file"))
+}
+
 struct Attachment<'a> {
     data: Option<&'a str>,
     mime: Option<&'a str>,
@@ -185,7 +194,12 @@ impl Worker {
 
     /// Saves a file attached in the Chat ([`Self::attachments_dir`]) and
     /// answers its path: an inline image's own bytes, else the stored original.
-    async fn save_attachment(&self, id: &str, a: Attachment<'_>) -> Result<PathBuf, NotSaved> {
+    async fn save_attachment(
+        self: &Arc<Self>,
+        id: &str,
+        a: Attachment<'_>,
+        limit: &mut Limit,
+    ) -> Result<PathBuf, NotSaved> {
         let dir = self.attachments_dir(id)?;
         let temp = dir.join(format!(".{}-{}.part", now_ms(), random_hex(8)));
         let inline = a
@@ -193,10 +207,10 @@ impl Worker {
             .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
             .filter(|b| !b.is_empty());
         let saved = match (inline, a.attachment_id) {
-            (Some(bytes), _) => save(temp, &bytes)?,
+            (Some(bytes), _) => save(temp, bytes).await?,
             (None, Some(attachment_id)) => {
                 let call = |payload| self.call(GET_ATTACHMENT, payload, TIMEOUT_MS);
-                download(id, attachment_id, || Ok(temp), call).await?
+                download(id, attachment_id, || Ok(temp), limit, call).await?
             }
             (None, None) => return Err(NotSaved::Failed("the message has no bytes of it".into())),
         };
@@ -215,16 +229,18 @@ impl Worker {
         };
         let file = dir.join(format!("{}-{}-{}", now_ms(), random_hex(2), base));
         saved.rename(&file)?;
+        self.record_copy(id, &file);
         Ok(file)
     }
 
     /// [`Self::save_attachment`], which fetches a stored original once for a
     /// message: `fetched` has what became of the ones before.
     async fn save_once(
-        &self,
+        self: &Arc<Self>,
         id: &str,
         a: Attachment<'_>,
         fetched: &mut HashMap<String, Result<PathBuf, NotSaved>>,
+        limit: &mut Limit,
     ) -> Result<PathBuf, NotSaved> {
         let original = a
             .attachment_id
@@ -233,7 +249,7 @@ impl Worker {
         if let Some(known) = original.as_ref().and_then(|o| fetched.get(o)) {
             return known.clone();
         }
-        let saved = self.save_attachment(id, a).await;
+        let saved = self.save_attachment(id, a, limit).await;
         if let Err(error) = &saved {
             tracing::warn!(%error, "saving an attachment failed");
         }
@@ -263,6 +279,7 @@ impl Worker {
         let mut files = Vec::new();
         let mut missing = Vec::new();
         let mut fetched = HashMap::new();
+        let mut limit = Limit::new();
         for b in &content {
             match b["type"].as_str() {
                 Some("text") => {
@@ -277,7 +294,7 @@ impl Worker {
                         attachment_id: b["attachment_id"].as_str(),
                         name: None,
                     };
-                    match self.save_once(id, a, &mut fetched).await {
+                    match self.save_once(id, a, &mut fetched, &mut limit).await {
                         Ok(f) => files.push(f),
                         Err(why) => missing.push(missing_name(
                             shown_name(b["name"].as_str(), "an image"),
@@ -292,7 +309,7 @@ impl Worker {
                         attachment_id: b["attachment_id"].as_str(),
                         name: b["name"].as_str(),
                     };
-                    match self.save_once(id, a, &mut fetched).await {
+                    match self.save_once(id, a, &mut fetched, &mut limit).await {
                         Ok(f) => files.push(f),
                         Err(why) => missing
                             .push(missing_name(shown_name(b["name"].as_str(), "a file"), &why)),
@@ -303,7 +320,7 @@ impl Worker {
         }
         // After a full disk too: it may make the room the file needs.
         if !(files.is_empty() && missing.is_empty()) {
-            self.sweep_copies();
+            self.sweep_copies(files.clone());
         }
         if !missing.is_empty() {
             tracing::warn!(
@@ -434,7 +451,9 @@ mod tests {
 #[cfg(test)]
 mod stored_tests {
     use super::*;
+    use crate::cli::sess::Turn;
     use crate::cli::worker::tests_support;
+    use std::time::Duration;
 
     /// `w`'s session-manager has the attachments `bytes_of` knows, and answers
     /// their pieces.
@@ -537,5 +556,194 @@ mod stored_tests {
         );
         let other = NotSaved::Failed("it is away".into());
         assert_eq!(missing_name("clip.mp4".into(), &other), "clip.mp4");
+    }
+
+    /// `c1`, with Claude Code at its prompt and a turn `t1`, whose file comes
+    /// from a session-manager that answers its first piece only.
+    fn hanging(root: &std::path::Path) -> Arc<Worker> {
+        let w = crate::cli::owner::tests::fake_worker_with(
+            root,
+            r#"#!/bin/sh
+case "$1" in
+agents) echo '[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"idle"}]' ;;
+attach) printf '\342\235\257 \n'; sleep 30 ;;
+esac
+"#,
+        );
+        tests_support::reply(&w, "session::get-attachment", |payload| {
+            if payload["offset"] != 0 {
+                return json!({ "__wait_ms": 600_000 });
+            }
+            let first = vec![7; iii_attachment_download::PIECE as usize];
+            json!({
+                "attachment": { "name": "clip.mp4", "size": first.len() + 1 },
+                "data": base64::engine::general_purpose::STANDARD.encode(first),
+                "offset": 0,
+            })
+        });
+        w.with("c1", |s| {
+            s.turn = Some(Turn::new("t1", now_ms()));
+            // As it runs, so the turn does not start it again.
+            let launch = json!({
+                "version": crate::cli::sess::LAUNCH_VERSION, "hooks": false, "stream": false,
+                "own_settings": true,
+            });
+            s.launch = Some(serde_json::from_value(launch).unwrap());
+        });
+        w
+    }
+
+    fn left(w: &Worker) -> Vec<String> {
+        let folder = w.attachments_dir("c1").unwrap();
+        let files = std::fs::read_dir(folder).unwrap().flatten();
+        files
+            .map(|f| f.file_name().into_string().unwrap())
+            .collect()
+    }
+
+    /// The person stops `t1` while `work` waits for the rest of the first of
+    /// two files: it ends, and nothing of them is left, asked for or said.
+    /// `gone`: the turn ended before `work` looks again.
+    async fn stopped_halfway(
+        w: &Arc<Worker>,
+        gone: bool,
+        work: impl Future<Output = ()> + Send + 'static,
+    ) {
+        let asked = || {
+            let calls = tests_support::calls(w).into_iter();
+            calls
+                .filter(|(function, _)| function == "session::get-attachment")
+                .count()
+        };
+        let work = tokio::spawn(work);
+        for _ in 0..1000 {
+            if asked() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!((asked(), left(w).len()), (2, 1));
+        let stop = json!({ "session_id": "c1", "turn_id": "t1" });
+        assert_eq!(w.on_cancel(stop).await, json!({ "cancelling": true }));
+        if gone {
+            w.with("c1", |s| s.turn = None);
+        }
+        let ended = tokio::time::timeout(Duration::from_secs(5), work).await;
+        ended.expect("the download goes on").unwrap();
+        assert_eq!((asked(), left(w)), (2, Vec::new()));
+    }
+
+    #[tokio::test]
+    async fn a_stop_ends_the_download_of_the_turns_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = hanging(dir.path());
+        let message = json!({ "content": [sent("a1"), sent("a2")] });
+        let me = w.clone();
+        let run = async move {
+            me.run_turn("c1", "t1", &message, None, Default::default(), None)
+                .await;
+        };
+        stopped_halfway(&w, false, run).await;
+        assert!(tests_support::notices(&w).is_empty());
+        w.stop();
+    }
+
+    #[tokio::test]
+    async fn a_stop_ends_the_download_of_a_message_sent_into_the_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = hanging(dir.path());
+        w.with("c1", |s| {
+            s.steers.push(crate::cli::sess::Steer {
+                entry_id: "e2".into(),
+                turn_id: "t1".into(),
+                text: None,
+                held: false,
+            })
+        });
+        let message = json!({ "content": [sent("a1"), sent("a2")] });
+        let me = w.clone();
+        let steer = async move { me.type_steer("c1", "e2", &message, |_| true).await };
+        stopped_halfway(&w, false, steer).await;
+        // The Chat shows the message, and Claude Code never gets it.
+        assert_eq!(tests_support::notices(&w), [crate::cli::behind::STOPPED]);
+        assert_eq!(w.with("c1", |s| s.steers.len()), Some(0));
+    }
+
+    // Prevents: the Chat saying that a message was stopped when nobody stopped
+    // it, or when its words could still be typed.
+    #[tokio::test]
+    async fn only_a_stop_drops_a_message_and_only_one_with_files() {
+        let words = json!({ "type": "text", "text": "go on" });
+        let mut stopping = Turn::new("t1", now_ms());
+        stopping.stopping = true;
+        // Typed, but for the terminal, which there is not.
+        let typed = crate::cli::steer::LOST;
+        for (block, turn, said) in [
+            (words, Some(stopping.clone()), typed),
+            // Its turn ended for a card.
+            (sent("a1"), None, typed),
+            (sent("a1"), Some(stopping), crate::cli::behind::STOPPED),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let w = tests_support::worker(dir.path());
+            tests_support::record_calls(&w);
+            tests_support::reply(
+                &w,
+                "session::get-attachment",
+                |_| json!({ "attachment": { "size": 5 }, "data": "bm90ZXM=", "offset": 0 }),
+            );
+            let mut s = crate::cli::sess::Sess::new("s1", "/work");
+            s.turn = turn;
+            s.steers.push(crate::cli::sess::Steer {
+                entry_id: "e2".into(),
+                turn_id: "t1".into(),
+                text: None,
+                held: false,
+            });
+            w.world().sessions.insert("s1".into(), s);
+            let message = json!({ "content": [block] });
+            w.type_steer("s1", "e2", &message, |_| true).await;
+            assert_eq!(tests_support::notices(&w), [said]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stop_ends_the_download_of_a_cards_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = hanging(dir.path());
+        w.with("c1", |s| {
+            let card = crate::cli::sess::Pending {
+                request: json!({ "questions": [{ "header": "Color", "options": [] }] }),
+                tx: None,
+            };
+            s.asks.push(("q1".into(), card));
+        });
+        let message = json!({ "content": [sent("a1"), sent("a2")] });
+        let me = w.clone();
+        let answer = async move { me.answer_by_message("c1", &message).await };
+        stopped_halfway(&w, true, answer).await;
+        assert!(tests_support::notices(&w).is_empty());
+        let calls = tests_support::calls(&w);
+        assert!(calls.iter().all(|(f, _)| f != "harness::ask::answer"));
+    }
+
+    // Prevents: a session-manager that hangs holding a turn up for minutes a
+    // file.
+    #[tokio::test]
+    async fn the_files_of_a_message_share_one_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = tests_support::worker(dir.path());
+        tests_support::record_calls(&w);
+        tests_support::reply(
+            &w,
+            "session::get-attachment",
+            |_| json!({ "__wait_ms": 6_000_000 }),
+        );
+        let content = json!({ "content": [sent("a1"), sent("a2"), sent("a3"), sent("a4")] });
+        tokio::time::pause();
+        let began = tokio::time::Instant::now();
+        let prompt = w.prompt_for("s1", &content).await;
+        assert_eq!(prompt.matches("clip.mp4").count(), 4);
+        assert!(began.elapsed() < Duration::from_secs(90));
     }
 }
