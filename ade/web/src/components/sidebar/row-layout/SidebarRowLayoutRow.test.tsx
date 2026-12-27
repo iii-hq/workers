@@ -386,7 +386,11 @@ describe('the preview', () => {
     expect(forms()).toEqual(new Set(['card']))
     hide('projectIcon', 'projectName', 'agents')
     expect(names()).toBe(0)
-    expect(forms()).toEqual(new Set(['folder-multiline']))
+    // Then the model's name stands over the title.
+    expect(dialog.querySelectorAll('[data-model-name]')).toHaveLength(
+      samples(dialog).length,
+    )
+    expect(forms()).toEqual(new Set(['card']))
   })
 
   it('has a sample for a pin, an unread finish and sub-agents at work', async () => {
