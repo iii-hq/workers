@@ -65,6 +65,24 @@ async fn a_single_time_comes_after_a_run_by_hand() {
     keeper.shutdown();
 }
 
+/// Prevents: one saved whose only time came while it waited for another to be
+/// made.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_time_that_passes_before_it_is_saved_is_refused() {
+    let world = World::new();
+    let keeper = start(&world).await;
+    let another = keeper.membership.lock().await;
+    let (refused, ()) = tokio::join!(
+        keeper.create(None, wanted(&once_in(2200)), "test".to_string()),
+        async {
+            tokio::time::sleep(Duration::from_millis(2300)).await;
+            drop(another);
+        }
+    );
+    assert_eq!(code(refused), definition::codes::NO_FUTURE_FIRE);
+    keeper.shutdown();
+}
+
 /// A machine that started with its clock ahead, and was put right.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_clock_that_was_ahead_stops_nothing() {

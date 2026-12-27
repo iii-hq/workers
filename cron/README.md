@@ -163,14 +163,14 @@ iii call cron::schedules::create --json '{
 | `id` | made here | 32 hexadecimal digits in lower case, a new UUID without its hyphens. Asking again under the same id, the same schedule, answers the one there is: a form saved twice makes one, also when the first answer was lost. |
 | `name` | required | Up to 120 characters. |
 | `expression` | required, or `at` | As for `cron::on-tick`. |
-| `at` | none | Instead of `expression`: the one time it runs. `2026-12-31T16:00` is read on the clock of `timezone`; `2026-12-31T16:00:00-03:00` is that moment, and the schedule is in UTC without a `timezone`. It is kept as the expression that fires then and never again: another `timezone` alone moves it to that time on the other clock, also after it ran. Refused when `max_fires` or `expires_at` would end it before. |
+| `at` | none | Instead of `expression`: the one time it runs. `2026-12-31T16:00` is read on the clock of `timezone`; `2026-12-31T16:00:00-03:00` is that moment, and the schedule is in UTC without a `timezone`. Fractions of a second are dropped, before anything is checked. It is kept as the expression that fires then and never again: another `timezone` alone moves it to that time on the other clock, also after it ran. Refused when `max_fires` or `expires_at` would end it before. |
 | `timezone` | `UTC` | The IANA timezone the expression is read in ([daylight saving](#reading-the-schedules)). |
 | `target` | required | `{ function_id, namespace?, input? }`: calls the function with `input`, exactly as given; without one, or with `null`, with `{}`. Or `{ agent: { prompt, model?, profile?, session_id? } }`: sends the prompt to an agent, in a chat of the schedule's own unless `session_id` names one. A chat of its own needs a `model`, or a `profile` that names one: `cron::schedules::agents` lists both. |
 | `enabled` | `true` | |
 | `missed` | `skip`, `run_once` with `at` | What to do about fires that passed while nothing could run them: `skip`, or `run_once` on return, however many there were. The history shows them either way. |
 | `overlap` | `skip`, `queue` with `at` | What to do about a fire while a run is in progress: `skip`, or `queue` (up to 100 wait their turn). One run at a time, always. With `run_once`, a fire that comes while a late run waits for the one in progress is made up for by that late run, not skipped. |
 | `timeout_ms` | 10 min, 1 h for an agent | How long a run may take, all of it, from a second to a day. It ends the wait and not the work: what the target began goes on. A call that was on its way when the connection to the engine broke, and whose run is `interrupted`, may still be made when the connection is back, however long that takes: a target that must not work late looks at the clock itself. |
-| `max_fires`, `expires_at` | none | It ends after that many scheduled runs, or at that time (epoch ms, not in it). Given more of either after it ended, it starts again from then: what passed meanwhile is not made up for. |
+| `max_fires`, `expires_at` | none | It ends after that many scheduled runs, or at that time (epoch ms, not in it). A run that was due before `expires_at` and waits its turn (`overlap: queue`) still starts. Given more of either after it ended, it starts again from then: what passed meanwhile is not made up for. |
 
 | Function | Answers |
 |---|---|

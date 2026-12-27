@@ -314,9 +314,9 @@ pub struct CreateRequest {
     pub expression: Option<String>,
     /// Instead of `expression`: the one time it runs, on the clock of
     /// `timezone` (`2026-12-31T16:00`) or with its offset
-    /// (`2026-12-31T16:00:00-03:00`; in UTC without a `timezone`). It runs
-    /// late rather than never: `missed` is `run_once` and `overlap` is `queue`
-    /// then, unless they are given.
+    /// (`2026-12-31T16:00:00-03:00`; in UTC without a `timezone`). To the
+    /// second: fractions are dropped. It runs late rather than never: `missed`
+    /// is `run_once` and `overlap` is `queue` then, unless they are given.
     #[serde(default)]
     pub at: Option<String>,
     /// The IANA timezone the expression is read in. Default UTC.
