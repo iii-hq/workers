@@ -19,7 +19,7 @@ use std::sync::Arc;
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::FunctionRef;
 use iii_sdk::{Call, IIIClient, Match, Observer, RegisterFunction};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::model::{
     ContainersEvent, Empty, HistoryRequest, HistoryResponse, Options, ProcessesEvent, SampleEvent,
@@ -213,7 +213,8 @@ pub fn register(iii: &IIIClient, shared: Arc<Shared>, streams: Arc<Streams>) -> 
             iii.register_function(
                 SNAPSHOT_FN,
                 RegisterFunction::new(move |_: Empty| Ok::<Snapshot, Error>(shared.snapshot()))
-                    .description(SNAPSHOT_DESCRIPTION),
+                    .description(SNAPSHOT_DESCRIPTION)
+                    .metadata(json!({ "needs_human": false })),
             ),
         );
     }
@@ -225,7 +226,8 @@ pub fn register(iii: &IIIClient, shared: Arc<Shared>, streams: Arc<Streams>) -> 
                 RegisterFunction::new(move |request: HistoryRequest| {
                     Ok::<HistoryResponse, Error>(shared.state().history(&request))
                 })
-                .description(HISTORY_DESCRIPTION),
+                .description(HISTORY_DESCRIPTION)
+                .metadata(json!({ "needs_human": false })),
             ),
         );
     }
@@ -247,7 +249,8 @@ pub fn register(iii: &IIIClient, shared: Arc<Shared>, streams: Arc<Streams>) -> 
                 RegisterFunction::new(move |_: Empty| {
                     Ok::<Options, Error>(list(&mut shared.state()))
                 })
-                .description(description),
+                .description(description)
+                .metadata(json!({ "needs_human": false })),
             ),
         );
     }
@@ -269,7 +272,6 @@ pub fn clear_hooks(iii: &IIIClient) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn a_first_sample_goes_to_its_observer_alone() {

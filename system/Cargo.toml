@@ -49,6 +49,8 @@ sysinfo = { version = "0.38", default-features = false, features = ["system", "c
 [dev-dependencies]
 serial_test = "3"
 tempfile = "3"
+futures-util = "0.3"
+tokio-tungstenite = "0.28"
 
 # Release binary size (as memory/Cargo.toml): fat LTO and one codegen unit
 # let the optimizer drop and merge code across crates, opt-level "s" sizes
