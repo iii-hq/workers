@@ -76,7 +76,19 @@ const ANSWER_WAITS_MS: u64 = if cfg!(test) { 1_000 } else { HOOK_BACK_MS };
 const ANSWER_BY_MS: u64 = 8_000;
 /// The notice for an answer that found no hook: Claude Code went away, and
 /// its question with it, while the card was still open.
-const NOBODY_WAITED: &str = "Claude Code no longer waited for this answer, so it did not get it. If it still needs to know, it asks again; or send your answer as a message.";
+const NOBODY_WAITED: &str = "Claude Code no longer waited for this answer, so it did not get it. If it still needs to know, it asks again.";
+
+/// [`NOBODY_WAITED`]; with what the person answered a question, to send as a
+/// message. Not for a permission: "Allow once" says nothing without its call.
+fn nobody_waited(question: &str, answer: Option<&str>) -> String {
+    match answer.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(text) if question.starts_with("cc_q_") => {
+            format!("{NOBODY_WAITED} You can also send your answer as a message:\n{text}")
+        }
+        _ => NOBODY_WAITED.to_string(),
+    }
+}
+
 /// How long the gate waits for the transcript to say whose turn a call is:
 /// well inside the time its hook has (`hooks.rs`).
 const STOP_READ: std::time::Duration =
@@ -878,10 +890,11 @@ impl Worker {
         }
         let until = (now_ms() + ANSWER_WAITS_MS).min(since + ANSWER_BY_MS);
         let dismissed = answer.dismissed;
+        let lost = nobody_waited(question, answer.answer_text.as_deref());
         if !self.settle_or_wait(&id, question, answer, until).await {
             if is_hook_card(question) && !dismissed {
                 tracing::info!(session = %id, %question, "an answer found no hook waiting for it");
-                self.notice(&id, NOBODY_WAITED).await;
+                self.notice(&id, &lost).await;
             }
             return json!({ "delivered": false });
         }
@@ -2241,15 +2254,26 @@ mod tests {
     async fn an_answer_no_hook_comes_for_says_so_in_the_chat() {
         let root = tempfile::tempdir().unwrap();
         let w = worker(root.path());
-        let answer = |question: &str, dismissed: bool| json!({ "session_id": "c1", "question_id": question, "answers": [], "dismissed": dismissed });
+        let answer = |question: &str, dismissed: bool| {
+            json!({
+                "session_id": "c1", "question_id": question, "answers": [],
+                "answer_text": "Color: Blue", "dismissed": dismissed,
+            })
+        };
         let given = w.on_answer(answer("cc_q_gone", false)).await;
         assert_eq!(given["delivered"], false);
-        assert_eq!(tests_support::notices(&w), [NOBODY_WAITED]);
+        // What was answered stays there to send again; a permission does not.
+        let said = tests_support::notices(&w);
+        assert_eq!(said.len(), 1);
+        assert!(said[0].starts_with(NOBODY_WAITED), "{said:?}");
+        assert!(said[0].ends_with("as a message:\nColor: Blue"), "{said:?}");
+        w.on_answer(answer("cc_p_gone", false)).await;
+        assert_eq!(tests_support::notices(&w)[1..], [NOBODY_WAITED]);
         assert_eq!(w.with("c1", |s| s.early_answers.len()), Some(0));
         for told in [answer("cc_q_gone", true), answer("cc_trust_x", false)] {
             assert_eq!(w.on_answer(told).await["delivered"], false);
         }
-        assert_eq!(tests_support::notices(&w).len(), 1);
+        assert_eq!(tests_support::notices(&w).len(), 2);
     }
 
     // Prevents: a card withdrawn without a reason when Claude Code's hook
