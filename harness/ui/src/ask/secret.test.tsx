@@ -24,6 +24,8 @@ vi.mock('@iii-dev/console-ui', () => ({
 }))
 
 import { createAskRenderer } from '.'
+import { KEPT_KEYS_EVENT, SECRET_CARD_EVENT } from './secret/kept-keys'
+import { detectPastedSecret } from './secret/secretRequest'
 
 const NOW = Date.parse('2027-01-05T09:00:00Z')
 /** Made up, and in no fixture: wherever it turns up, the card put it there. */
@@ -1071,4 +1073,115 @@ describe('where the value must never be', () => {
     expect(writeText).not.toHaveBeenCalled()
     expect(execCommand).not.toHaveBeenCalled()
   })
+})
+
+describe('a key the person kept out of the message', () => {
+  /** The console's half: answers a card of this chat with what it holds. */
+  function holds(card: { section: HTMLElement }, kept: Record<string, string>) {
+    const heard: Payload[] = []
+    card.section.addEventListener(SECRET_CARD_EVENT, (event) => {
+      const { fill, ...detail } = (event as CustomEvent).detail
+      heard.push(detail)
+      fill?.(kept)
+    })
+    return heard
+  }
+  /** The card waits for its command until the chat listens. */
+  async function openLate(at: World, kept: Record<string, string>) {
+    let say = () => {}
+    at.on['harness::ask::secret-card'] = (_, next) => new Promise((done) => (say = () => done(next())))
+    const card = await open(at)
+    const heard = holds(card, kept)
+    await act(async () => say())
+    await wait(0)
+    return { card, heard }
+  }
+
+  it('is filled in, says so, and goes nowhere before Save', async () => {
+    const at = world()
+    const { card, heard } = await openLate(at, { NPM_TOKEN: MARKER })
+    expect(heard).toEqual([{ sessionId: 's1', names: ['NPM_TOKEN'], state: 'open' }])
+    expect(card.field().value).toBe(MARKER)
+    expect(card.field().type).toBe('password')
+    expect(card.text()).toContain('Filled in with the key you pasted into this chat. Only Save hands it over.')
+    expect(at.sent('secrets::once::set')).toEqual([])
+    await card.press('Save')
+    expect(at.sent('secrets::once::set')[0].fields[0].value).toBe(MARKER)
+    expect(heard.slice(1)).toEqual([{ sessionId: 's1', names: ['NPM_TOKEN'], state: 'saved' }])
+  })
+
+  it('fills hidden fields only, and nothing it was not asked for', async () => {
+    const at = world({ label: 'Shop login', fields: LOGIN })
+    const { card, heard } = await openLate(at, { SHOP_USER: 'sam', SHOP_PASSWORD: MARKER, ELSE: 'x' })
+    expect(heard[0].names).toEqual(['SHOP_PASSWORD', 'SHOP_CODE'])
+    expect(card.field('User name').value).toBe('')
+    expect(card.field('Password').value).toBe(MARKER)
+    expect(card.text()).toContain('Password: filled in with the key')
+  })
+
+  it('takes a key that is kept while it is already open', async () => {
+    const at = world()
+    const card = await open(at)
+    holds(card, { NPM_TOKEN: MARKER })
+    expect(card.field().value).toBe('')
+    await act(async () => void card.section.dispatchEvent(new CustomEvent(KEPT_KEYS_EVENT)))
+    expect(card.field().value).toBe(MARKER)
+  })
+
+  it('does not call it something the person typed', async () => {
+    const at = world({ label: 'Shop login', fields: LOGIN })
+    const kept: Record<string, string> = { SHOP_PASSWORD: MARKER }
+    const { card } = await openLate(at, kept)
+    kept.SHOP_CODE = KEY
+    await act(async () => void card.section.dispatchEvent(new CustomEvent(KEPT_KEYS_EVENT)))
+    expect(card.text()).toContain('Password, Backup code (optional): filled in')
+    at.entry.state = 'expired'
+    await at.announce()
+    await wait(0)
+    expect(card.text()).toBe('Shop login · not answered in time')
+  })
+
+  it('leaves a field empty that the person emptied', async () => {
+    const { card } = await openLate(world(), { NPM_TOKEN: MARKER })
+    await card.type('')
+    await act(async () => void card.section.dispatchEvent(new CustomEvent(KEPT_KEYS_EVENT)))
+    expect(card.field().value).toBe('')
+  })
+
+  it('no longer says it is that key once the person changed it, and tells nobody about a "Not now"', async () => {
+    const { card, heard } = await openLate(world(), { NPM_TOKEN: KEY })
+    await card.type('mine')
+    expect(card.text()).not.toContain('Filled in with')
+    await card.press('Not now')
+    expect(heard).toHaveLength(1)
+  })
+})
+
+it('leaves a key pasted as text to the message box', async () => {
+  const card = await open(world())
+  const keys = { code: 'KeyV', key: 'V', shiftKey: true, ctrlKey: true, bubbles: true }
+  await act(async () => void card.composer.dispatchEvent(new KeyboardEvent('keydown', keys)))
+  const event = await paste(card.composer, KEY)
+  expect(event.defaultPrevented).toBe(false)
+  expect(card.field().value).toBe('')
+  await act(async () => void card.composer.dispatchEvent(new KeyboardEvent('keydown', { ...keys, shiftKey: false })))
+  await paste(card.composer, KEY)
+  expect(card.field().value).toBe(KEY)
+})
+
+// ade/web/src/lib/pasted-keys/detect.test.ts has the same table: the two pages
+// can't import one another, so this is what keeps them alike.
+const RANDOM = 'aB3dEF5gH7jK9mN1pQ2rS4tU6vW8xY0zAbCd'
+it.each([
+  [`ghp_${RANDOM}`, 'GITHUB_TOKEN'],
+  [`npm_${RANDOM}`, 'NPM_TOKEN'],
+  [`sk-or-v1-${'0123456789abcdef'.repeat(4)}`, 'OPENROUTER_API_KEY'],
+  [`gsk_${RANDOM}${RANDOM.slice(0, 16)}`, 'GROQ_API_KEY'],
+  [`export MY_KEY="npm_${RANDOM}" # ci`, 'MY_KEY'],
+  [`VITE_KEY=npm_${RANDOM}`, null],
+  [`see npm_${RANDOM}`, null],
+  [`ghp_${'a'.repeat(36)}`, null],
+  ['npm publish', null],
+])('knows a key by its shape: %s', (text, name) => {
+  expect(detectPastedSecret(text)?.name ?? null).toBe(name)
 })

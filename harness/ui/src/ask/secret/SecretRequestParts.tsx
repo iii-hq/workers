@@ -36,11 +36,14 @@ export interface FileTaker {
 /**
  * Takes a key pasted into the message box of the same chat; `fill` says if it
  * took the value. Only when the whole paste is one known kind of key, and
- * before the message box sees it, so the key never gets into the draft.
+ * before the message box sees it, so the key never gets into the draft. "Paste
+ * as text" leaves it to the message box.
  */
 export function useSecretRequestPasteTarget(card: { readonly current: Element | null }, fill: FillSecret) {
+  const asTextUntil = useRef(0)
   const take = useEffectEvent((event: globalThis.ClipboardEvent) => {
     const target = event.target
+    if (Date.now() < asTextUntil.current) return
     if (!(target instanceof Element) || !target.closest('.learn-iii-composer')) return
     const chat = chatOf(card.current)
     if (chat === null || chatOf(target) !== chat) return
@@ -51,8 +54,16 @@ export function useSecretRequestPasteTarget(card: { readonly current: Element | 
   })
   useEffect(() => {
     const onPaste = (event: globalThis.ClipboardEvent) => take(event)
+    const onKeyDown = (event: KeyboardEvent) => {
+      const v = event.code === 'KeyV' || event.key?.toLowerCase() === 'v'
+      if (v) asTextUntil.current = event.shiftKey && (event.metaKey || event.ctrlKey) ? Date.now() + 1000 : 0
+    }
+    document.addEventListener('keydown', onKeyDown, true)
     document.addEventListener('paste', onPaste, true)
-    return () => document.removeEventListener('paste', onPaste, true)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown, true)
+      document.removeEventListener('paste', onPaste, true)
+    }
   }, [])
 }
 

@@ -25,7 +25,9 @@
   command runs, and the command, or another one the agent runs meanwhile, can
   show it the value; the card says so. A key of several lines keeps its line
   breaks, and a known kind of key pasted into the message while the card is open
-  goes into the card. The card is T3 Code's; its notice is in `NOTICE`.
+  goes into the card. A key the person kept out of the message is filled in by
+  itself when a hidden field has its name, and the card says so. The card is T3
+  Code's; its notice is in `NOTICE`.
 - **An answer can carry files.** A row of `harness::ask::answer`'s `answers`
   takes `attachments`, the `image` and `file` blocks of a user message; they
   arrive as blocks of the message the answer becomes. A harness worker says
