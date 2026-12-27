@@ -57,12 +57,21 @@ export function tellSecretCards(pane: Element | null | undefined): void {
   pane?.dispatchEvent(new CustomEvent(KEPT_KEYS_EVENT))
 }
 
-/** Hears the secret cards inside `pane`. */
+/** Around everything the harness worker draws (`ScopedExtension`). */
+const HARNESS_SCOPE = '[data-iii-ui="harness"]'
+
+/**
+ * Hears the secret cards inside `pane`, and nothing else that sends this event
+ * there: only the harness worker draws them. That keeps a mix-up out, not a
+ * worker's script that means harm: all of them share the page.
+ */
 export function onSecretCard(
   pane: Element,
   listener: (detail: SecretCardDetail) => void,
 ): () => void {
   const hear = (event: Event) => {
+    const from = event.target
+    if (!(from instanceof Element) || !from.closest(HARNESS_SCOPE)) return
     const detail: unknown = event instanceof CustomEvent ? event.detail : null
     if (isDetail(detail)) listener(detail)
   }

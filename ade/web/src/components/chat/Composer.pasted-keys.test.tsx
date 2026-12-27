@@ -112,19 +112,29 @@ const paste = (text: string) =>
     Object.defineProperty(event, 'clipboardData', { value: data })
     editor().dispatchEvent(event)
   })
+/** Where a worker's part of the chat stands, as `ScopedExtension` draws it. */
+function drawnBy(worker: string) {
+  const scope = pane.appendChild(document.createElement('div'))
+  scope.setAttribute('data-iii-ui', worker)
+  return scope.appendChild(document.createElement('div'))
+}
 /** What a card in the pane is given for these fields. */
-function cardGets(names: string[], sessionId = session) {
+function cardGets(names: string[], sessionId = session, from = 'harness') {
   const fill = vi.fn()
   const detail = { sessionId, names, state: 'open', fill }
   act(() => {
-    pane.dispatchEvent(new CustomEvent(SECRET_CARD_EVENT, { detail }))
+    drawnBy(from).dispatchEvent(
+      new CustomEvent(SECRET_CARD_EVENT, { detail, bubbles: true }),
+    )
   })
   return fill.mock.calls[0]?.[0]
 }
 const cardSaved = (names: string[]) =>
   act(() => {
     const detail = { sessionId: session, names, state: 'saved' }
-    pane.dispatchEvent(new CustomEvent(SECRET_CARD_EVENT, { detail }))
+    drawnBy('harness').dispatchEvent(
+      new CustomEvent(SECRET_CARD_EVENT, { detail, bubbles: true }),
+    )
   })
 const everSaid = () => JSON.stringify(onTextChange.mock.calls)
 
@@ -296,6 +306,12 @@ describe('the card that asks for it', () => {
     pane.addEventListener(KEPT_KEYS_EVENT, told)
     await press('Keep out of the chat')
     expect(told).toHaveBeenCalledOnce()
+    expect(cardGets(['NPM_TOKEN'])).toEqual({ NPM_TOKEN: NPM })
+  })
+
+  it('is one the harness worker drew: nothing else gets the key', async () => {
+    await kept()
+    expect(cardGets(['NPM_TOKEN'], session, 'shell')).toBeUndefined()
     expect(cardGets(['NPM_TOKEN'])).toEqual({ NPM_TOKEN: NPM })
   })
 
