@@ -560,7 +560,9 @@ side chat since this change (`conversation`).
   none.
 - **H64 A card waits for a tap.** While one waits, a spoken message is refused (`waits_for_person`) in any conversation,
   and nothing that is said answers it. iii is told so where a chat has limits: to call what was asked for and leave the
-  asking to the card, not to ask aloud for a yes that wouldn't count.
+  asking to the card, not to ask aloud for a yes that wouldn't count. The voice says once that it waits, and what comes
+  after the tap (a yes, a no, a choice, on any device) as any other answer. Claude Code's turn ends as its card opens, and
+  iii's when its agent asks something (`open_asks` of `harness::on-turn-completed`): there it is the answer of the next turn.
 - **H65** It hangs up after 60, 180 or 600 seconds with nobody speaking and nothing being done; there is no "never", as
   silence is billed. What an agent does counts for 5 minutes after its last sign: a harness that went away in the middle
   ends no turn. If it was only slow, its answer is in the chat without the call. It ends at the setting `talk.limit_minutes` of voice (1 to 55, 30 by default), and a tap gives as

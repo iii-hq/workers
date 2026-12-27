@@ -947,6 +947,8 @@ already. What differs from a side chat:
   for a second without speaking. What the person says while the agent works joins its turn as another message.
 - **A request that comes back** because a card opened is said to be so (`not_delivered`); it is not sent again after the
   tap.
+- **What comes after the tap is told as any other answer**, also where it is another turn: Claude Code's ends as its card
+  opens, and iii's when its agent asks something. Until then the voice only says, once, that it waits.
 - The conversation need not be there yet: the first request makes it, or the first words that are only written.
 - `pause_after_secs` of `start` (10 to 600) is how long nobody speaks before it ends, in place of the setting.
 

@@ -148,6 +148,10 @@
 
 ### Fixed
 
+- **A card in a talk that Claude Code has is said to wait, and what comes after the tap
+  is spoken.** Its turn ends as the card opens, so the voice said "That ended without an
+  answer" over a card that still waited, and nothing of the turn after it. The same when
+  iii's agent asks the person something.
 - **The question before a talk in a conversation itself says what is sent of what is
   typed there**: the answer, which isn't spoken, and not the message.
 - **The clean-up works with a model that must think.** Some refuse a question
