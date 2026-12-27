@@ -4,6 +4,8 @@ version: 1
 rules:
   # Plumbing between the page, the settings and the team, never an agent's.
   - '!chat-client::ui-content'
+  - '!chat-client::native-ui'
+  - '!chat-client::file::part'
   - '!chat-client::on-config-change'
   - '!chat-client::on-team-change'
   - '!chat-client::typing'

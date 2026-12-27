@@ -17,6 +17,7 @@ pub mod core;
 pub mod events;
 pub mod functions;
 pub mod link;
+pub mod native_ui;
 pub mod session;
 pub mod store;
 pub mod ui;
@@ -32,6 +33,7 @@ pub fn start(chat: &Arc<chat::Chat>) {
     events::register(&chat.iii);
     functions::register(chat);
     ui::register(&chat.iii);
+    native_ui::register(&chat.iii);
 }
 
 /// Milliseconds since 1970.

@@ -382,6 +382,28 @@ struct FilePart {
 
 const PART: usize = 1024 * 1024;
 
+/// How the iii app asks for a file: any part, in any order.
+#[derive(Debug, Deserialize, JsonSchema)]
+struct BytesInput {
+    message: String,
+    file: String,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default)]
+    length: Option<usize>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct Bytes {
+    /// Base64.
+    data: String,
+    /// Of the whole file.
+    size: usize,
+    mime: String,
+}
+
+const BYTES: usize = 768 * 1024;
+
 /* ── what they do ─────────────────────────────────────────────────────── */
 
 /// Whether an agent's turn made this call: the harness says so in the call's baggage.
@@ -674,6 +696,24 @@ async fn get_file(chat: Arc<Chat>, input: GetFileInput) -> Res<FilePart> {
         data: base64::engine::general_purpose::STANDARD.encode(part),
         part: input.part,
         parts,
+    })
+}
+
+/// The bytes from `offset` on, at most `length` and never more than the iii app takes at once.
+fn slice(data: &[u8], offset: usize, length: Option<usize>) -> &[u8] {
+    let rest = data.get(offset..).unwrap_or_default();
+    &rest[..rest.len().min(length.unwrap_or(BYTES)).min(BYTES)]
+}
+
+async fn file_bytes(chat: Arc<Chat>, input: BytesInput) -> Res<Bytes> {
+    use base64::Engine;
+    let session = chat.session()?;
+    let (file, data) = session.get_file(&input.message, &input.file).await?;
+    let part = slice(&data, input.offset, input.length);
+    Ok(Bytes {
+        data: base64::engine::general_purpose::STANDARD.encode(part),
+        size: data.len(),
+        mime: file.mime,
     })
 }
 
@@ -1205,6 +1245,13 @@ fn internal(chat: &Arc<Chat>) {
             Ok(DONE)
         },
     );
+    add(
+        chat,
+        "chat-client::file::part",
+        None,
+        "Internal: bytes of a file somebody sent, for the iii app to draw, share or save it.",
+        file_bytes,
+    );
     let state = chat.clone();
     chat.iii.register_function(
         "chat-client::on-team-change",
@@ -1224,6 +1271,16 @@ fn internal(chat: &Arc<Chat>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_given_from_any_place_and_never_too_much_at_once() {
+        let data = vec![7; BYTES + 10];
+        assert_eq!(slice(&data, 0, None).len(), BYTES);
+        assert_eq!(slice(&data, BYTES, None).len(), 10);
+        assert_eq!(slice(&data, 5, Some(3)).len(), 3);
+        assert_eq!(slice(&data, 0, Some(usize::MAX)).len(), BYTES);
+        assert!(slice(&data, BYTES + 11, Some(1)).is_empty());
+    }
 
     #[test]
     fn an_agent_is_known_by_its_session() {
