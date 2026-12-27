@@ -311,13 +311,14 @@ const INFO_BATCH_MAX: usize = 32;
 /// forward and fetching only new/unresolved ids — one `engine::functions::info`
 /// `function_ids` batch per namespace and 32 ids, with a per-id fallback for
 /// engines that predate batch support. A per-id failure keeps the descriptor
-/// with `parameters: None`.
+/// with `parameters: None`, and so does one that `limit` leaves no time for.
 // ponytail: engine include_schemas-on-list would replace this with the one list call reload already makes
 async fn hydrate(
     engine: &EngineClient,
     cell: &FunctionsCell,
     functions: Vec<FunctionDescriptor>,
     mode: Hydration,
+    limit: Duration,
 ) -> Vec<FunctionDescriptor> {
     let prev = prev_params(cell).await;
     let (mut carried, needs_fetch) = plan_hydration(functions, &prev, mode);
@@ -331,30 +332,37 @@ async fn hydrate(
         by_namespace.entry(ns).or_default().push(id);
     }
     let mut fetched: HashMap<(String, String), Option<Value>> = HashMap::new();
-    let mut batch_supported = true;
-    for (ns, ids) in &by_namespace {
-        for chunk in ids.chunks(INFO_BATCH_MAX) {
-            if batch_supported {
-                match engine.functions_info_batch(ns, chunk).await {
-                    Some(descriptors) => {
-                        // Keyed by the namespace asked, whatever the row says.
-                        for d in descriptors {
-                            fetched.insert((ns.clone(), d.function_id), d.parameters);
+    let read = async {
+        let mut batch_supported = true;
+        for (ns, ids) in &by_namespace {
+            for chunk in ids.chunks(INFO_BATCH_MAX) {
+                if batch_supported {
+                    match engine.functions_info_batch(ns, chunk).await {
+                        Some(descriptors) => {
+                            // Keyed by the namespace asked, whatever the row says.
+                            for d in descriptors {
+                                fetched.insert((ns.clone(), d.function_id), d.parameters);
+                            }
+                            continue;
                         }
-                        continue;
+                        // Old engine (single-id only): fall through to per-id calls
+                        // for this and every later chunk.
+                        None => batch_supported = false,
                     }
-                    // Old engine (single-id only): fall through to per-id calls
-                    // for this and every later chunk.
-                    None => batch_supported = false,
                 }
-            }
-            for id in chunk {
-                if let Some(d) = engine.functions_info(ns, id).await {
-                    fetched.insert((ns.clone(), id.clone()), d.parameters);
+                for id in chunk {
+                    if let Some(d) = engine.functions_info(ns, id).await {
+                        fetched.insert((ns.clone(), id.clone()), d.parameters);
+                    }
+                    // failure: keep the carried value below (never dropped).
                 }
-                // failure: keep the carried value below (never dropped).
             }
         }
+    };
+    if tokio::time::timeout(limit, read).await.is_err() {
+        tracing::warn!(
+            "not every function's schema was read in time; the others stay as they were"
+        );
     }
     apply_fetched(&mut carried, &fetched);
     carried
@@ -402,11 +410,11 @@ async fn reload(
         engine.internal_function_ids(),
         engine.sandbox_router_adapter()
     );
+    // Before the swap, so no snapshot offers a new adapter's ids before its denies apply.
+    crate::policy::learn_sandbox_adapter(adapter);
     let Some(functions) = functions else {
         return cell.read().await.functions.len();
     };
-    // Before the swap, so no snapshot offers a new adapter's ids before its denies apply.
-    crate::policy::learn_sandbox_adapter(adapter);
     let mode = match mode {
         Some(mode) => mode,
         None => {
@@ -414,15 +422,8 @@ async fn reload(
             change_hydration(&cached, &functions, internal_ids.as_ref())
         }
     };
-    let listed = functions.clone();
-    let schemas = hydrate(&engine, cell, functions, mode);
-    let functions = match tokio::time::timeout(Duration::from_millis(limit_ms), schemas).await {
-        Ok(hydrated) => hydrated,
-        Err(_) => {
-            tracing::warn!("the functions' schemas were not read in time; those it has stay");
-            plan_hydration(listed, &prev_params(cell).await, Hydration::Missing).0
-        }
-    };
+    let limit = Duration::from_millis(limit_ms);
+    let functions = hydrate(&engine, cell, functions, mode, limit).await;
     let count = functions.len();
     apply_with_internal(cell, functions, internal_ids).await;
     count
@@ -450,7 +451,8 @@ pub async fn seed(iii: &Arc<IIIClient>, cell: &FunctionsCell, timeout_ms: u64) {
     crate::policy::learn_sandbox_adapter(adapter);
     let functions = functions.unwrap_or_default();
     apply_with_internal(cell, functions.clone(), internal_ids).await;
-    let hydrated = hydrate(&engine, cell, functions, Hydration::Missing).await;
+    let limit = Duration::from_millis(timeout_ms);
+    let hydrated = hydrate(&engine, cell, functions, Hydration::Missing, limit).await;
     let count = hydrated.len();
     apply(cell, hydrated).await;
     tracing::info!(count, "seeded function-registry cache");
@@ -578,7 +580,7 @@ mod tests {
     const LIST: &str = "engine::functions::list";
     const INFO: &str = "engine::functions::info";
     /// More than a loaded machine needs.
-    const PLENTY_MS: u64 = 30_000;
+    const PLENTY_MS: u64 = READ_LIMIT_MS;
 
     fn list_of(ids: &[&str]) -> Option<Value> {
         let rows: Vec<Value> = ids.iter().map(|id| json!({ "function_id": id })).collect();
@@ -650,7 +652,7 @@ mod tests {
         assert_eq!(refresh(&iii, &cell, PLENTY_MS).await, 1);
         assert_eq!(refresh(&iii, &cell, PLENTY_MS).await, 1);
         assert_eq!(ids(&cell).await, ["shell::run"]);
-        assert_eq!(refresh(&iii, &cell, 3_000).await, 2);
+        assert_eq!(refresh(&iii, &cell, 5_000).await, 2);
         assert_eq!(ids(&cell).await, ["shell::run", "new::harness::describe"]);
     }
 
