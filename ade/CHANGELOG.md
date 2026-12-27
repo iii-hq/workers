@@ -22,6 +22,7 @@
 
 - **A project has an icon of its own**: the favicon, app icon or logo in its repository (the dark
   one in the dark theme, where there are two), else one or two letters from its name, in its colour.
+  A logo in one dark or one light colour gets a ground in the theme in which it couldn't be seen.
   It takes the coloured folder's place in the sidebar, the chat header, "Move to project", Settings
   and the dialogs that list projects. **Edit project** has an Icon row to choose another: a symbol
   or letters in the project's colour, an emoji, a picture, or "Only the colour" for the folder;

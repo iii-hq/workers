@@ -32,6 +32,7 @@ import {
 } from '@/lib/backend/project-icon'
 import type { ChatProject, ProjectColor } from '@/lib/backend/projects'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
+import { groundOf, type PictureGround } from '@/lib/picture-ground'
 import { projectSymbol } from '@/lib/project-icon-options'
 import { projectMonogram } from '@/lib/project-monogram'
 import { cn } from '@/lib/utils'
@@ -41,6 +42,12 @@ import { ProjectMonogram } from './ProjectMonogram'
 type Size = 'dot' | 'swatch'
 
 const BOX: Record<Size, string> = { dot: 'size-4', swatch: 'size-5' }
+
+/** Only in the theme in which the picture couldn't be seen. */
+const GROUND: Record<PictureGround, string> = {
+  light: 'dark:bg-white dark:p-px',
+  dark: 'bg-neutral-900 p-px dark:bg-transparent dark:p-0',
+}
 
 /** What drawing a project takes. */
 export type IconProject = Pick<
@@ -196,15 +203,19 @@ function Picture({
   name,
   color,
   size,
+  ofOneTheme = false,
   className,
 }: {
   src: string
   name: string
   color: ProjectColor
   size: Size
+  /** The project has another one for the other theme. */
+  ofOneTheme?: boolean
   className?: string
 }) {
   const [failed, setFailed] = useState<string | null>(null)
+  const [ground, setGround] = useState<PictureGround | null>(null)
   if (failed === src)
     return (
       <ProjectIconGlyph
@@ -221,7 +232,16 @@ function Picture({
       data-project-icon="picture"
       draggable={false}
       onError={() => setFailed(src)}
-      className={cn('shrink-0 rounded-xs object-contain', BOX[size], className)}
+      onLoad={(event) =>
+        setGround(ofOneTheme ? null : groundOf(event.currentTarget))
+      }
+      data-ground={ground ?? undefined}
+      className={cn(
+        'shrink-0 rounded-xs object-contain',
+        ground && GROUND[ground],
+        BOX[size],
+        className,
+      )}
     />
   )
 }
@@ -301,6 +321,7 @@ function AutomaticIcon({
             name={name}
             color={color}
             size={size}
+            ofOneTheme={Boolean(dark)}
             className={dark ? 'dark:hidden' : undefined}
           />
           {dark ? (
@@ -309,6 +330,7 @@ function AutomaticIcon({
               name={name}
               color={color}
               size={size}
+              ofOneTheme
               className="hidden dark:block"
             />
           ) : null}
