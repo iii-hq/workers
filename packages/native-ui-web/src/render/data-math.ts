@@ -296,16 +296,19 @@ export function areaOpacity(series: number): number {
 /** Below this a Stat's backdrop is not drawn (catalog.json › Stat.chart). */
 export const BACKDROP_MIN = 24
 
-/** A rect with its corners rounded on one side: the top (a bar going up) or the bottom (going down). */
-export function barPath(left: number, top: number, width: number, height: number, radius: number, up: boolean): string {
-  const r = Math.max(0, Math.min(radius, width / 2, height))
+/** The corners of a chart's bar: 2 px, or half its shorter side where that is less. A Meter's part has another `share` of it. */
+export function barCorner(width: number, height: number, share = 1 / 2): number {
+  return Math.max(0, Math.min(2, Math.min(width, height) * share))
+}
+
+/** A chart's bar in its box, with all four corners. */
+export function barPath(left: number, top: number, width: number, height: number): string {
+  const r = barCorner(width, height)
   const right = left + width
   const bottom = top + height
   const n = (v: number) => Number(v.toFixed(2))
-  if (up) {
-    return `M${n(left)} ${n(bottom)}V${n(top + r)}Q${n(left)} ${n(top)} ${n(left + r)} ${n(top)}H${n(right - r)}Q${n(right)} ${n(top)} ${n(right)} ${n(top + r)}V${n(bottom)}Z`
-  }
-  return `M${n(left)} ${n(top)}V${n(bottom - r)}Q${n(left)} ${n(bottom)} ${n(left + r)} ${n(bottom)}H${n(right - r)}Q${n(right)} ${n(bottom)} ${n(right)} ${n(bottom - r)}V${n(top)}Z`
+  const corner = (cx: number, cy: number, x: number, y: number) => `Q${n(cx)} ${n(cy)} ${n(x)} ${n(y)}`
+  return `M${n(left)} ${n(top + r)}${corner(left, top, left + r, top)}H${n(right - r)}${corner(right, top, right, top + r)}V${n(bottom - r)}${corner(right, bottom, right - r, bottom)}H${n(left + r)}${corner(left, bottom, left, bottom - r)}Z`
 }
 
 // ── Gauge and Meter ──────────────────────────────────────────────────────────
@@ -350,16 +353,66 @@ export function meterValues(raw: Json | undefined, max: number): number[] {
 }
 
 /**
- * Where each segment ends along the bar, as fractions of `max` (or of the sum when `max` is null or not more than 0),
- * clamped at 1; the track is what is left.
+ * How much of the bar each segment is, 0 to 1: of `max`, or of the sum when `max` is null or not more than 0. What goes
+ * past `max` is cut; what they leave of 1 is the track.
  */
-export function meterEnds(values: number[], max: number | null): number[] {
+export function meterShares(values: number[], max: number | null): number[] {
   const total = max !== null && max > 0 ? max : values.reduce((a, b) => a + b, 0)
   if (total <= 0) return values.map(() => 0)
   let acc = 0
   return values.map((v) => {
+    const from = Math.min(1, acc / total)
     acc += v
-    return Math.min(1, acc / total)
+    return Math.min(1, acc / total) - from
+  })
+}
+
+/** A part of a meter's bar as drawn: a segment by its place in `values`, or the track (null). */
+export interface MeterPart {
+  segment: number | null
+  from: number
+  width: number
+}
+
+/**
+ * The parts of a bar `width` px long: the segments above 0 in turn, then what they leave as the track. The
+ * gaps between them, 2 px, come off the width first, and the parts share the rest; a segment is 2 px long at least, and
+ * the longest parts give it that room. Where so much doesn't fit the gaps are 1 px (none in a bar shorter than those) and
+ * the parts share what is left as they are.
+ */
+export function meterParts(values: number[], max: number | null, width: number): MeterPart[] {
+  const least = 2
+  const shares = meterShares(values, max)
+  const drawn: { segment: number | null; share: number }[] = shares.flatMap((share, segment) =>
+    share > 0 ? [{ segment, share }] : [],
+  )
+  const left = 1 - shares.reduce((a, b) => a + b, 0)
+  // What is left by rounding alone (0.7 + 0.2 + 0.1) is no track.
+  if (!drawn.length || left > 1e-9) drawn.push({ segment: null, share: left })
+  const bar = width > 0 ? width : 0
+  const gaps = drawn.length - 1
+  const roomy = 2 * gaps + least * drawn.length <= bar
+  const gap = roomy ? 2 : gaps < bar ? 1 : 0
+  const room = bar - gap * gaps
+  let long = drawn.map((d) => (roomy && d.segment !== null ? Math.max(room * d.share, least) : room * d.share))
+  // What the short ones were given, off the longest: down to one length, as many of them as that takes.
+  const over = long.reduce((a, b) => a + b, 0) - room
+  if (roomy && over > 0) {
+    const sorted = [...long].sort((a, b) => b - a)
+    let sum = 0
+    let most = 0
+    for (let k = 0; k < sorted.length; k++) {
+      sum += sorted[k]
+      most = (sum - over) / (k + 1)
+      if (k === sorted.length - 1 || most >= sorted[k + 1]) break
+    }
+    long = long.map((l) => Math.min(l, most))
+  }
+  let at = 0
+  return drawn.map((d, k) => {
+    const from = Math.min(at, bar)
+    at += long[k] + gap
+    return { segment: d.segment, from, width: Math.min(long[k], bar - from) }
   })
 }
 

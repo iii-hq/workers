@@ -84,6 +84,13 @@ describe('Chart', () => {
     expect(
       all(r.byTag('bars'), 'g[data-series="0"] .nui-chart-bar').map((b) => (b as SVGElement).dataset.index),
     ).toEqual(['0', '2', '3'])
+    // Side by side, 1 px between the two of a point: two of a bar's corners end on its sides.
+    const sides = bars.flatMap((b) => {
+      if ((b as SVGElement).dataset.index !== '0') return []
+      const xs = [...(b.getAttribute('d') ?? '').matchAll(/Q\S+ \S+ (\S+) /g)].map((m) => Number(m[1]))
+      return [[Math.min(...xs), Math.max(...xs)]]
+    })
+    expect(sides[1][0] - sides[0][1]).toBeCloseTo(1, 1)
     r.unmount()
     current = null
 
@@ -405,11 +412,33 @@ describe('Meter', () => {
     expect(segments.length).toBe(2)
     expect(segments[0].style.background).toBe('var(--nui-hue-rose)')
     expect(segments[1].style.background).toBe('var(--nui-hue-purple)')
-    expect(segments[0].style.width).toBe('30%')
+    // 320 px here, where nothing measures: 2 px between the three parts, which share the 316 left.
+    expect(segments.map((s) => [s.style.insetInlineStart, s.style.width])).toEqual([
+      ['0%', '29.625%'],
+      ['30.25%', '19.75%'],
+    ])
     expect(m.querySelector('[data-track]')).not.toBeNull()
     expect((m.querySelector('.nui-meter-bar') as HTMLElement).style.height).toBe('12px')
     expect(all(m, '.nui-data-legend-item').map((e) => e.textContent)).toEqual(['CPU3', 'Mem2'])
     expect(m.getAttribute('aria-label')).toBe('CPU 3, Mem 2, total 10')
+  })
+
+  it('rounds each part by its own size: 2 px, or a third of the shorter side', async () => {
+    const r = await app(
+      ['Meter'],
+      `defineApp({ pages: { root: () => (
+        <Meter testTag="m" values={[476, 1, 3]} max={960} />
+      ) } })`,
+    )
+    const radii = () =>
+      (all(r.byTag('m'), '.nui-meter-piece') as HTMLElement[]).map((e) => [e.dataset.segment, e.style.borderRadius])
+    // 320 by 8 px: the second and the third are the 2 px a segment is at least, and the track is as the first.
+    expect(radii()).toEqual([
+      ['0', '2px'],
+      ['1', '0.667px'],
+      ['2', '0.667px'],
+      [undefined, '2px'],
+    ])
   })
 
   it('fills the bar with the sum when there is no max', async () => {
