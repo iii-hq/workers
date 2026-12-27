@@ -1360,8 +1360,10 @@ chat is stopped, archived or deleted. Then the harness calls
 `secrets::once::forget { request_id }`, whether or not anything was saved, so
 that a client still saving is refused, and again in the background until the
 `secrets` worker answers, for a few minutes at most. It does the same for an
-answered card when the chat is archived or deleted. The deadline runs on over a
-restart.
+answered card when the chat is archived or deleted. After a restart it asks
+again for the cards that are still stored; those of a deleted chat are gone, and
+what was saved for them ends by its own time, within the hour. The deadline runs
+on over a restart.
 
 Only a turn of the chat itself withdraws the card (`harness::ask::withdraw`).
 Any other caller is refused with `ask.secret_not_withdrawn`: the card closes by

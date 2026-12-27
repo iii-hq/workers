@@ -6,9 +6,11 @@ import {
   type FormEvent,
   Fragment,
   type ReactNode,
+  type Ref,
   useCallback,
   useEffect,
   useId,
+  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
@@ -33,6 +35,8 @@ import { useAskWatch, useSettlement } from '../use-settlement'
 import { commandSize, commandWords, quoted, unusualWords } from './command-text'
 import {
   chatOf,
+  type FileTaker,
+  noFile,
   SecretRequestAlert,
   SecretRequestBody,
   SecretRequestField,
@@ -90,6 +94,9 @@ export function SecretRequestCard(props: { readonly host: Host; readonly view: S
   const [saved, setSaved] = useState(false)
   const [over, setOver] = useState<OverState | null>(null)
   const [note, setNote] = useState('')
+  /** What the card showed when it refused a file while no form stood here to say so. */
+  const [refusedAt, setRefusedAt] = useState('')
+  const form = useRef<FileTaker>(null)
   /** Whether the form holds text, never which. */
   const [typed, setTyped] = useState(false)
   const [blocked, setBlocked] = useState<Blocked>('loading')
@@ -185,25 +192,37 @@ export function SecretRequestCard(props: { readonly host: Host; readonly view: S
     }
   }, [telling, connected, host, questionId, sessionId, turnId, acceptEntry, read])
 
-  const said = note || (typed ? NOT_SAVED : '')
+  // Once it is closed, a file goes where it goes anywhere else in the chat.
+  const takesFiles = closed === null
+  const stage = [inCopy, entry === undefined, readFailed, item === null, saved, answering, over, targetFailed].join()
+  useSecretRequestFilesStayOut(card, {
+    enabled: takesFiles,
+    refuse: () => (form.current ? form.current.refuse() : setRefusedAt(stage)),
+    fill: (text) => form.current?.fill(text) ?? false,
+  })
+
+  const said = [note || (typed ? NOT_SAVED : ''), takesFiles && refusedAt === stage ? noFile(false) : '']
+    .filter(Boolean)
+    .join(' ')
   let content: ReactNode
   if (closed !== null) {
     const answered = entry?.state === 'answered'
     const first = answered && typed && !note ? `Already answered. ${NOT_SAVED}` : said
     content = <Line icon={answered ? Check : Minus} label={item?.label} text={closed} note={first} />
   } else if (inCopy) {
-    content = <Line icon={Lock} label={item?.label} text="answer it in the chat that asked" />
+    content = <Line icon={Lock} label={item?.label} text="answer it in the chat that asked" note={said} />
   } else if (entry === undefined) {
     content = (
       <Line
         icon={Lock}
         label={item?.label}
         text={readFailed ? 'could not be loaded' : 'loading…'}
+        note={said}
         action={readFailed ? { label: 'Try again', run: () => void read() } : undefined}
       />
     )
   } else if (item === null) {
-    content = <Line icon={Lock} text="can't be shown here. Reload the page, or update the console." />
+    content = <Line icon={Lock} text="can't be shown here. Reload the page, or update the console." note={said} />
   } else if (saved || answering) {
     content = <Line icon={Check} label={item.label} text={`${saved ? 'saved, ' : ''}telling the agent…`} note={said} />
   } else if (over !== null) {
@@ -211,10 +230,11 @@ export function SecretRequestCard(props: { readonly host: Host; readonly view: S
     content = <Line icon={Minus} label={item.label} text={text} note={said} />
   } else if (targetFailed) {
     const action = { label: 'Try again', run: () => setTargetFailed(false) }
-    content = <Line icon={Lock} label={item.label} text="its command could not be loaded" action={action} />
+    content = <Line icon={Lock} label={item.label} text="its command could not be loaded" note={said} action={action} />
   } else {
     content = (
       <PendingSecretRequestForm
+        files={form}
         host={host}
         view={view}
         item={item}
@@ -290,6 +310,7 @@ const BLOCKED_TEXT = {
 } as const
 
 function PendingSecretRequestForm(props: {
+  readonly files: Ref<FileTaker>
   readonly host: Host
   readonly view: SecretAskView
   readonly item: SecretAsk
@@ -314,12 +335,14 @@ function PendingSecretRequestForm(props: {
   const commandId = useId()
   const goesToId = useId()
   const errorId = useId()
+  const fileId = useId()
   const inputs = secretRequestInputs(item)
   // A lone field is labelled by what the card asks for, unless it has a label of its own.
   const multiple = item.fields.length > 1 || item.fields[0].label !== item.label || item.fields[0].optional
   const [values, setValues] = useState<Readonly<Record<string, string>>>({})
   const [submitting, setSubmitting] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const [fileRefused, setFileRefused] = useState(false)
   // New fields for each try: hidden again, and with nothing to undo.
   const [round, setRound] = useState(0)
   // Enter and click can both submit before a render.
@@ -361,6 +384,7 @@ function PendingSecretRequestForm(props: {
 
   const change = (next: Readonly<Record<string, string>>) => {
     setError(null)
+    setFileRefused(false)
     setValues(next)
     props.onTyped(Object.values(next).some((value) => value !== ''))
   }
@@ -380,12 +404,9 @@ function PendingSecretRequestForm(props: {
       value,
     ),
   )
-  useSecretRequestFilesStayOut(
-    formRef,
-    () => {
-      if (!inFlight.current) setError("A file can't go in here. Open it and paste its text.")
-    },
-    (text) => {
+  useImperativeHandle(props.files, () => ({
+    refuse: () => setFileRefused(true),
+    fill: (text) => {
       const active = formRef.current?.ownerDocument.activeElement as HTMLInputElement | HTMLTextAreaElement | null
       const at = inputs.findIndex((_, index) => inputId(index) === active?.id)
       const index = at < 0 ? inputs.findIndex((input) => !secretRequestValue(values, input.key).trim()) : at
@@ -396,7 +417,7 @@ function PendingSecretRequestForm(props: {
       const end = whole ? held.length : (active.selectionEnd ?? held.length)
       return fill(index, held.slice(0, start) + text + held.slice(end))
     },
-  )
+  }))
 
   /** Runs one try with the fields empty, and puts the text back unless it is `done`. */
   const attempt = async (doing: string, run: () => Promise<{ done: true } | { done: false; text: string }>) => {
@@ -406,6 +427,7 @@ function PendingSecretRequestForm(props: {
     // A password field that leaves the page with text in it can prompt to save a login,
     // so the card is emptied before it closes; a failed answer puts the values back.
     const typed = values
+    setFileRefused(false)
     // The field goes with its text. The caret stays in the card meanwhile: what
     // the person types on must not reach the message box.
     const form = formRef.current
@@ -515,6 +537,7 @@ function PendingSecretRequestForm(props: {
         </p>
         {blocked === null ? <div className="harness-ui-secret-inputs">{inputs.map(field)}</div> : null}
         {alert === null ? null : <SecretRequestAlert id={errorId}>{alert}</SecretRequestAlert>}
+        {fileRefused ? <SecretRequestAlert id={fileId}>{noFile(blocked === null && !busy)}</SecretRequestAlert> : null}
         <div className="harness-ui-secret-foot">
           <p role="status" className="harness-ui-secret-note">
             {submitting || (connected ? '' : 'Not connected. You can save once it is again.')}

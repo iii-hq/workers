@@ -707,6 +707,64 @@ describe('a file on the card', () => {
     expect(card.box.querySelector('[role=alert]')).toBeNull()
   })
 
+  it('is refused in words also where a field takes nothing now, and the words go with the next try', async () => {
+    const at = world()
+    const alerts = (card: Awaited<ReturnType<typeof open>>) =>
+      [...card.box.querySelectorAll('[role=alert]')].map((each) => each.textContent)
+    at.on['secrets::once::status'] = () => {
+      throw new WireError('TIMEOUT')
+    }
+    const card = await open(at)
+    await carry(card.box.querySelector('pre') as Element, 'drop', FILE)
+    expect(alerts(card)).toEqual(['No answer from the secrets worker.', "A file can't go in here."])
+    delete at.on['secrets::once::status']
+
+    const other = await open(world())
+    await carry(other.field(), 'drop', FILE)
+    expect(alerts(other)).toEqual(["A file can't go in here. Open it and paste its text."])
+    await other.type('v')
+    expect(alerts(other)).toEqual([])
+  })
+
+  it('is refused in words while it saves', async () => {
+    const at = world()
+    let fail = (_: unknown) => {}
+    at.on['secrets::once::set'] = () => new Promise((_, reject) => (fail = reject))
+    const card = await open(at)
+    await card.type('v')
+    await card.press('Save')
+    await carry(card.box.querySelector('pre') as Element, 'paste', FILE)
+    expect(card.box.querySelector('[role=alert]')?.textContent).toBe("A file can't go in here.")
+    await act(async () => fail(new WireError('ONCE_FULL')))
+    expect(card.field().value).toBe('v')
+  })
+
+  it('stays out of the chat also while no form stands there, and only until the card is closed', async () => {
+    const at = world()
+    let hear = () => {}
+    at.on['harness::ask::answer'] = (_, next) =>
+      new Promise((resolve) => {
+        hear = () => resolve(next())
+      })
+    const card = await open(at)
+    const seen = attaching(card.section)
+    await card.type(MARKER)
+    await card.submit()
+    await wait(0)
+    const line = () => card.box.querySelector('[role=status]') as HTMLElement
+    expect(card.text()).toBe('npm token · saved, telling the agent…')
+    for (const type of ['drop', 'paste']) {
+      expect((await carry(line(), type, FILE)).event.defaultPrevented).toBe(true)
+    }
+    expect(seen).toEqual([])
+    expect(card.text()).toBe("npm token · saved, telling the agent… A file can't go in here.")
+    await act(async () => hear())
+    await wait(0)
+    expect(card.text()).toBe('npm token · saved for this command, once')
+    await carry(line(), 'drop', FILE)
+    expect(seen).toEqual(['drop'])
+  })
+
   it('goes on being attached anywhere else in the chat, and text still goes into the field', async () => {
     const card = await open(world())
     const seen = attaching(card.section)

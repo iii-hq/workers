@@ -615,6 +615,34 @@ async fn a_value_is_forgotten_once_the_secrets_worker_is_back() {
     server.abort();
 }
 
+// Prevents: a value that outlives the card's time because the chat can't be told
+// that the time is up.
+#[tokio::test]
+async fn a_value_is_forgotten_also_when_the_agent_cannot_be_told() {
+    for how in ["timed out", "declined"] {
+        let (deps, db, server) = with_shell().await;
+        let entry = asks(&deps, "q", json!({})).await.unwrap();
+        saved(&db, &entry, json!({"NPM_TOKEN": ONCE}));
+        db.lock().unwrap().fail_sends = 1_000;
+        if how == "declined" {
+            answered(&deps, json!({"dismissed": true}))
+                .await
+                .unwrap_err();
+        } else {
+            let due = entry.expires_at.unwrap();
+            expire(&deps, "s", "q", due).await.unwrap_err();
+        }
+        forgets(&db, &entry).await;
+        assert_eq!(state_of(&db, "s", "q"), "answering", "{how}");
+        // A restart meanwhile: it is forgotten again, and still not told.
+        db.lock().unwrap().forgotten.clear();
+        recover(&deps).await.unwrap();
+        forgets(&db, &entry).await;
+        assert_eq!(state_of(&db, "s", "q"), "answering", "{how}");
+        server.abort();
+    }
+}
+
 // Prevents: a stop that closes ordinary questions, or the card of what the
 // person started after it.
 #[tokio::test]
@@ -659,7 +687,12 @@ async fn a_stop_closes_only_the_stopped_chats_secret_card() {
 // chat, also when the agent has been told of it.
 #[tokio::test]
 async fn an_archived_or_deleted_chat_forgets_what_it_saved_for_one_use() {
-    for how in ["archived", "deleted", "archived while the harness was off"] {
+    for how in [
+        "archived",
+        "deleted",
+        "archived while the harness was off",
+        "answered, then archived while the harness was off",
+    ] {
         let (deps, db, server) = with_shell().await;
         let entry = asks(&deps, "q", json!({})).await.unwrap();
         if how != "archived while the harness was off" {
@@ -672,10 +705,18 @@ async fn an_archived_or_deleted_chat_forgets_what_it_saved_for_one_use() {
         match how {
             "archived" => close_later(&deps, "s", Closing::Archived),
             "deleted" => purge(&deps, "s").await.unwrap(),
-            _ => {
+            "archived while the harness was off" => {
                 db.lock().unwrap().metadata = Some(json!({"archived_at": 1}));
                 recover(&deps).await.unwrap();
                 settles_to(&db, "s", "q", "withdrawn").await;
+            }
+            _ => {
+                // The chat goes on: a restart leaves the value to the agent.
+                recover(&deps).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                assert!(db.lock().unwrap().forgotten.is_empty());
+                db.lock().unwrap().metadata = Some(json!({"archived_at": 1}));
+                recover(&deps).await.unwrap();
             }
         }
         forgets(&db, &entry).await;

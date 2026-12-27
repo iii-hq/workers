@@ -4969,7 +4969,24 @@ mod after_a_stop {
     /// an ordinary question to its answer.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stop_closes_the_card_for_a_secret() {
+        for clock_set_back in [false, true] {
+            closes_the_card_for_a_secret(clock_set_back).await;
+        }
+    }
+
+    /// With the clock set back over a restart, the turn's stamps lie ahead of
+    /// the stop.
+    async fn closes_the_card_for_a_secret(clock_set_back: bool) {
         let stack = running().await;
+        if clock_set_back {
+            let mut ahead = turn(&stack).await;
+            let at = crate::types::message::AgentMessage::now_ms() + 3_600_000;
+            ahead.opened_at = Some(at);
+            ahead.written_at = Some(at);
+            crate::state::put_turn(&stack.deps.iii, &ahead, 1000)
+                .await
+                .unwrap();
+        }
         let ask = json!({"questions": [{"header": "Builds", "question": "How?",
             "options": [{"label": "Isolate"}, {"label": "Allow-list"}]}]});
         let ask = serde_json::from_value(ask).unwrap();

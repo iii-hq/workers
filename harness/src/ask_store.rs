@@ -985,6 +985,7 @@ pub async fn answer(deps: &Deps, req: AnswerRequest) -> Result<Entry, HarnessErr
         drop(images);
         drop(guard);
         if reserved {
+            secret::let_go(deps, &next);
             deps.ask_timers
                 .cancel(&format!("ask-expiry:{}", next.key()));
             // A question without an entry was never on the Needs-you index.
@@ -2853,6 +2854,7 @@ async fn expire(deps: &Deps, session: &str, question: &str, due: i64) -> Result<
         expiry_reservation(&entry)?
     };
     if cas(deps, Some(&entry), &next).await? {
+        secret::let_go(deps, &next);
         deliver_once(deps, next).await?;
     }
     Ok(())

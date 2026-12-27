@@ -24,6 +24,15 @@ export function chatOf(node: Element | null | undefined): Element | null {
 
 type FillSecret = (value: string) => boolean
 
+/** What the card says to a file; `field` when its text could go into one. */
+export const noFile = (field: boolean) => `A file can't go in here.${field ? ' Open it and paste its text.' : ''}`
+
+/** What becomes of a file, or a spreadsheet's cells, let go on the card. */
+export interface FileTaker {
+  readonly refuse: () => void
+  readonly fill: FillSecret
+}
+
 /**
  * Takes a key pasted into the message box of the same chat; `fill` says if it
  * took the value. Only when the whole paste is one known kind of key, and
@@ -55,11 +64,10 @@ export function useSecretRequestPasteTarget(card: { readonly current: Element | 
  */
 export function useSecretRequestFilesStayOut(
   card: { readonly current: Element | null },
-  refuse: () => void,
-  fill: FillSecret,
+  { enabled, refuse, fill }: FileTaker & { readonly enabled: boolean },
 ) {
   const take = useEffectEvent((event: globalThis.ClipboardEvent | globalThis.DragEvent) => {
-    if (!(event.target instanceof Node) || !card.current?.contains(event.target)) return
+    if (!enabled || !(event.target instanceof Node) || !card.current?.contains(event.target)) return
     const data = 'clipboardData' in event ? event.clipboardData : event.dataTransfer
     if (!data?.types.includes('Files')) return
     // Without this a browser leaves the page to open the file.

@@ -357,8 +357,10 @@ pub(super) fn closed_text(entry: &Entry) -> Option<String> {
     entry.secret.as_ref().map(|_| CLOSED_TEXT.into())
 }
 
-/// A card that closes unanswered lets go of what is saved under it: also when nothing seems to be saved, since a client may
-/// still be saving, and an id that is forgotten takes nothing any more.
+/// A card that closes unanswered lets go of what is saved under it: also when
+/// nothing seems to be saved, since a client may still be saving, and an id that
+/// is forgotten takes nothing any more. Done as soon as it takes no answer, not
+/// only once the agent has been told, and harmless twice.
 pub(super) fn let_go(deps: &Deps, entry: &Entry) {
     if entry.outcome != Some(Outcome::Answered) {
         forget(deps, entry);
@@ -471,8 +473,9 @@ pub(super) async fn close(deps: &Deps, session_id: &str, why: Closing) -> Result
     Ok(())
 }
 
-/// After a restart: a card whose chat was archived meanwhile closes, and one
-/// that closed lately lets go of its value again, which the restart may have
+/// After a restart: a card whose chat was archived meanwhile closes, and what it
+/// saved goes, answered or not. One that closed lately, or whose end the agent
+/// has not been told yet, lets go of its value again, which the restart may have
 /// cut short.
 pub(super) async fn recover(deps: &Deps, entry: &Entry) {
     if entry.secret.is_none() {
@@ -480,10 +483,13 @@ pub(super) async fn recover(deps: &Deps, entry: &Entry) {
     }
     if !entry.is_open() {
         let day_ago = AgentMessage::now_ms() - ONCE_MAX_MS;
-        if entry.settled_at.is_some_and(|at| at > day_ago) {
-            let_go(deps, entry);
+        if entry.settled_at.is_some_and(|at| at <= day_ago) {
+            return;
         }
-        return;
+        let_go(deps, entry);
+        if entry.outcome != Some(Outcome::Answered) {
+            return;
+        }
     }
     match deps.session().await.metadata_of(&entry.session_id).await {
         Ok(Some(metadata)) if is_archived(&metadata) => {
@@ -491,7 +497,7 @@ pub(super) async fn recover(deps: &Deps, entry: &Entry) {
         }
         Ok(_) => {}
         Err(error) => {
-            tracing::warn!(session_id = %entry.session_id, %error, "could not read whether a chat with an open secret card is archived");
+            tracing::warn!(session_id = %entry.session_id, %error, "could not read whether a chat with a secret card is archived");
         }
     }
 }

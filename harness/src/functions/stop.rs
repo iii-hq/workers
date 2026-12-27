@@ -92,6 +92,8 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
         asked.push((asked_at, found));
     }
     let session_ids: Vec<String> = tree.sessions.iter().map(|n| n.session_id.clone()).collect();
+    // The time each turn is stopped by, where it could be read.
+    let stops: Vec<i64> = asked.iter().map(|(asked_at, _)| *asked_at).collect();
     let noted_at = asked_at;
     for (node, (asked_at, found)) in tree.sessions.into_iter().zip(asked) {
         // A sub-agent another harness runs (chat-harnesses H32): its worker
@@ -152,8 +154,8 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
         crate::child_report::close_parked(deps, session_id, reports).await;
     }
     // Nobody waits for a secret any more. An ordinary question stays open.
-    let stopped = crate::ask_store::secret::Closing::Stopped { asked_at: noted_at };
-    for session_id in &session_ids {
+    for (session_id, asked_at) in session_ids.iter().zip(stops) {
+        let stopped = crate::ask_store::secret::Closing::Stopped { asked_at };
         crate::ask_store::secret::close_later(deps, session_id, stopped);
     }
     kill_session_jobs(deps, session_ids).await;
