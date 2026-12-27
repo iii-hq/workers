@@ -249,8 +249,13 @@ fn with_parent(entry: &SessionEntry, parent_id: Option<String>) -> SessionEntry 
 }
 
 /// Encode a session id into a safe filename stem: `[A-Za-z0-9._-]`
-/// pass through, everything else becomes `%XX` (uppercase hex).
+/// pass through, everything else becomes `%XX` (uppercase hex). The ids `.`
+/// and `..` are encoded whole: as a folder's name they are another folder,
+/// and deleting a session removes its folder.
 pub fn encode_session_id(id: &str) -> String {
+    if matches!(id, "." | "..") {
+        return id.replace('.', "%2E");
+    }
     let mut out = String::with_capacity(id.len());
     for byte in id.bytes() {
         match byte {
@@ -1927,9 +1932,41 @@ mod tests {
 
         // Safe ids pass through unchanged.
         assert_eq!(encode_session_id("s_abc-123.x"), "s_abc-123.x");
+        // The two names that are another folder do not.
+        for (id, encoded) in [(".", "%2E"), ("..", "%2E%2E"), ("...", "...")] {
+            assert_eq!(encode_session_id(id), encoded);
+            assert_eq!(decode_session_id(encoded).as_deref(), Some(id));
+        }
         // Malformed escapes are rejected, not mangled.
         assert_eq!(decode_session_id("%ZZ"), None);
         assert_eq!(decode_session_id("%4"), None);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_session_named_dot_or_dot_dot_leaves_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        for id in ["s_1", ".", ".."] {
+            store.put_meta(&meta(id, "t")).await.unwrap();
+            let file = attachment(id, "a_1", "notes.txt", id.as_bytes());
+            store.put_attachment(&file, id.as_bytes()).await.unwrap();
+        }
+
+        for id in [".", ".."] {
+            store.delete_attachments(id).await.unwrap();
+            store.delete_meta(id).await.unwrap();
+            assert!(store.get_attachment(id, "a_1").await.unwrap().is_none());
+        }
+
+        let restarted = FsStore::new(dir.path()).unwrap();
+        assert!(restarted.get_meta("s_1").await.unwrap().is_some());
+        let (_, bytes) = restarted
+            .get_attachment("s_1", "a_1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(bytes, b"s_1");
+        assert_eq!(restarted.attachment_owners("a_1").await.unwrap(), ["s_1"]);
     }
 
     #[tokio::test]
