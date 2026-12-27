@@ -3,6 +3,7 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { canComeBack, listTerminals, type TerminalSummary, terminalsOfChat, terminalUi } from './chat-terminals'
 import { workspaceValidate } from './coder'
+import { terminalPageKeys } from './terminal-layout'
 import type { TerminalOutputRouter } from './terminal-output-router'
 import { terminalOpenedByHand } from './terminal-view'
 
@@ -238,14 +239,20 @@ export function useTerminalPlace(options: {
         () => undefined,
       )
     }
+    // Another window's shell is up: its lease is what moves the terminal here.
+    const onStorage = ({ key }: StorageEvent) => {
+      if (chat !== null && !movable && key === terminalPageKeys(chat).leases) again()
+    }
     const timer = window.setInterval(again, LOOK_AGAIN_MS)
     document.addEventListener('visibilitychange', again)
+    window.addEventListener('storage', onStorage)
     return () => {
       cancelled = true
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', again)
+      window.removeEventListener('storage', onStorage)
     }
-  }, [look, place, settle])
+  }, [chat, look, movable, place, settle])
 
   const showHere = useCallback(() => {
     wishRef.current = place !== 'waiting' ? 'open' : movable ? 'take' : 'another'
