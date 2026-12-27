@@ -50,6 +50,12 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **Codex loads a picked skill itself.** With `codex_app_server` on, a skill
+  picked in the chat goes to Codex as one of its own when Codex lists the same
+  file with the same text and has it switched on, so it knows the skill's
+  folder and its other files. Otherwise, and in a message sent into a running
+  turn, Codex gets the skill's text as before. Through the adapter nothing
+  changes.
 - **Files in a reply open on a click.** The note on iii asks for each file a
   reply names as a link to its absolute path, with the line, as
   `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without

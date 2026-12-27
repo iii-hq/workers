@@ -620,6 +620,7 @@ impl Turn {
                     codex::bridge::Options {
                         initial_mode: env.get("INITIAL_AGENT_MODE").cloned(),
                         iii_url: engine_url.clone(),
+                        host: Some(self.manager.host().clone()),
                     },
                 ),
                 None => process::spawn(&spec),

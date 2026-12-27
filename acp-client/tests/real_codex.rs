@@ -271,8 +271,16 @@ requires_openai_auth = false
     }
 
     async fn start(&self, turn: &str, text: &str) {
-        let message =
-            json!({"role": "user", "content": [{"type": "text", "text": text}], "timestamp": 0});
+        self.start_with(turn, &[text]).await;
+    }
+
+    /// `start`, with a message of these text blocks.
+    async fn start_with(&self, turn: &str, texts: &[&str]) {
+        let texts = texts.iter();
+        let texts: Vec<Value> = texts
+            .map(|text| json!({"type": "text", "text": text}))
+            .collect();
+        let message = json!({"role": "user", "content": texts, "timestamp": 0});
         let payload = json!({"session_id": "s1", "turn_id": turn, "harness": "acp-found",
             "message": message, "user_entry_id": format!("e_{turn}_user"), "cwd": self.folder});
         self.host
@@ -468,4 +476,53 @@ async fn the_persons_settings_dont_widen_the_sandbox() {
         assert!(!sandbox.to_string().contains("/opt"), "{turn}");
     }
     lab.end().await;
+}
+
+/// Prevents: a picked skill that reaches the model twice, or not at all: a
+/// thread goes by the settings it was opened with, whatever the list says.
+#[ignore = "needs a real Codex, see the top of the file"]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picked_skill_reaches_the_model_once() {
+    for (at_opening, now) in [(true, true), (false, false), (false, true), (true, false)] {
+        let lab = Lab::new("").await;
+        let file = lab.home.join("skills/made-up/SKILL.md");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let text = "---\nname: made-up\ndescription: A test\n---\nTHE-STEPS\n";
+        std::fs::write(&file, text).unwrap();
+        let config = lab.home.join("config.toml");
+        let settings = std::fs::read_to_string(&config).unwrap();
+        let switch = |on: bool| {
+            let path = json!(file);
+            let skill = format!("[[skills.config]]\npath = {path}\nenabled = {on}\n");
+            std::fs::write(&config, format!("{settings}{skill}")).unwrap();
+        };
+        let known = json!({"id": "made-up", "path": file, "body": "THE-STEPS\n"});
+        lab.host.answer("directory::skills::get", known);
+        let lead =
+            "This skill is already loaded. Follow it directly; do not search for or reload it.";
+        let block = format!("<skill id=\"made-up\">\n{lead}\n\nTHE-STEPS\n\n</skill>");
+        let words = "/skill:made-up for the heron, please";
+
+        // The first turn starts Codex and opens the thread.
+        switch(at_opening);
+        lab.model.will([Step::Say("hello"), Step::Say("ok")]);
+        lab.start("t1", "hello").await;
+        assert_eq!(lab.ended("t1").await["status"], "completed");
+        switch(now);
+        lab.start_with("t2", &[words, &block]).await;
+        assert_eq!(lab.ended("t2").await["status"], "completed");
+
+        let asked = lab.model.asked.lock().unwrap().last().unwrap()["input"].clone();
+        let blocks = asked.as_array().unwrap().iter();
+        let mut blocks = blocks.flat_map(|item| item["content"].as_array().into_iter().flatten());
+        assert!(blocks.any(|block| block["text"] == words), "{asked}");
+        let asked = asked.to_string();
+        let count = |text: &str| asked.matches(text).count();
+        let case = format!("on when opened: {at_opening}, on now: {now}");
+        assert_eq!(count("THE-STEPS"), 1, "{case}: {asked}");
+        // Codex's own words around it, or the chat's.
+        let as_text = !(at_opening && now);
+        assert_eq!(count(lead), usize::from(as_text), "{case}: {asked}");
+        lab.end().await;
+    }
 }

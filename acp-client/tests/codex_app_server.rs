@@ -15,7 +15,7 @@ use acp_client::manager::{Manager, ManagerOptions};
 use acp_client::runtime::SESSION_SCOPE;
 use serde_json::{Value, json};
 use support::fake_agent::Scripted;
-use support::{FakeHost, eventually, fast_run};
+use support::{FakeHost, HANG, eventually, fast_run};
 use tempfile::TempDir;
 
 const THREAD: &str = "made-up-thread";
@@ -140,23 +140,14 @@ impl Lab {
 
     /// Runs a turn to its end and gives what the agent said in it.
     async fn says(&self, turn: &str) -> String {
-        let folder: &Path = self.folder.path();
-        let message =
-            json!({"role": "user", "content": [{"type": "text", "text": "hi"}], "timestamp": 0});
-        let payload = json!({"session_id": "s1", "turn_id": turn, "harness": "acp-found",
-            "message": message, "user_entry_id": format!("e_{turn}_user"), "cwd": folder});
-        let function = "acp-found::harness::turn";
-        self.host.invoke(function, payload).await.unwrap();
-        let ended = || {
-            let reports = self.host.reports("s1").into_iter();
-            let mut ended = reports.filter(|r| r["turn_id"] == turn && r["kind"] == "completed");
-            ended.next()
-        };
-        eventually(&format!("turn {turn} ended"), || async {
-            ended().is_some()
-        })
-        .await;
-        assert_eq!(ended().unwrap()["status"], "completed", "{:?}", ended());
+        self.says_to(turn, &["hi"]).await
+    }
+
+    /// `says`, to a message with these text blocks.
+    async fn says_to(&self, turn: &str, texts: &[&str]) -> String {
+        self.start(turn, texts).await;
+        let end = self.ended(turn).await;
+        assert_eq!(end["status"], "completed", "{end}");
         let entries = self.host.transcript("s1").into_iter();
         let own = format!("e_{turn}_");
         let own = entries.filter(|e| e["id"].as_str().is_some_and(|id| id.starts_with(&own)));
@@ -167,6 +158,34 @@ impl Lab {
         };
         let said: Vec<&str> = ["adapter", "direct"].into_iter().filter(said).collect();
         said.join(" and ")
+    }
+
+    /// Sends the chat a message with these text blocks.
+    async fn start(&self, turn: &str, texts: &[&str]) {
+        let folder: &Path = self.folder.path();
+        let texts = texts.iter();
+        let texts: Vec<Value> = texts
+            .map(|text| json!({"type": "text", "text": text}))
+            .collect();
+        let message = json!({"role": "user", "content": texts, "timestamp": 0});
+        let payload = json!({"session_id": "s1", "turn_id": turn, "harness": "acp-found",
+            "message": message, "user_entry_id": format!("e_{turn}_user"), "cwd": folder});
+        let function = "acp-found::harness::turn";
+        self.host.invoke(function, payload).await.unwrap();
+    }
+
+    /// The report of the turn's end.
+    async fn ended(&self, turn: &str) -> Value {
+        let ended = || {
+            let reports = self.host.reports("s1").into_iter();
+            let mut ended = reports.filter(|r| r["turn_id"] == turn && r["kind"] == "completed");
+            ended.next()
+        };
+        eventually(&format!("turn {turn} ended"), || async {
+            ended().is_some()
+        })
+        .await;
+        ended().unwrap()
     }
 
     /// The agent session of the chat, by the row the worker keeps.
@@ -200,6 +219,71 @@ async fn a_chat_runs_through_the_app_server_and_back_through_the_adapter() {
     lab.set(true).await;
     assert_eq!(lab.says("t4").await, "direct");
     assert_eq!(sent(&lab.codex, "thread/resume")[0]["threadId"], THREAD);
+}
+
+#[tokio::test]
+async fn codex_loads_a_picked_skill_itself_and_the_adapter_gets_its_text() {
+    let skills = tempfile::tempdir().unwrap();
+    let file = skills.path().join("SKILL.md");
+    std::fs::write(&file, "---\nname: one\n---\nDo it.\n").unwrap();
+    let mut codex = app_server("0.179.0");
+    let listed = json!({"name": "one", "path": file, "enabled": true});
+    codex["answers"]["skills/list"] = json!({"result": {"data": [{"skills": [listed]}]}});
+    let lab = Lab::new(Some(codex)).await;
+    let get = "directory::skills::get";
+    let known = json!({"id": "one", "path": file, "body": "Do it.\n"});
+    lab.host.answer(get, known);
+    let block = "<skill id=\"one\">\nThis skill is already loaded. Follow it directly; do not search for or reload it.\n\nDo it.\n\n</skill>";
+    let texts = ["/skill:one please", block];
+
+    assert_eq!(lab.says_to("t1", &texts).await, "direct");
+    let input = json!([
+        {"type": "text", "text": texts[0], "text_elements": []},
+        {"type": "skill", "name": "one", "path": file},
+    ]);
+    assert_eq!(sent(&lab.codex, "turn/start")[0]["input"], input);
+
+    // Through the adapter the message goes as it is, and nobody is asked.
+    lab.set(false).await;
+    assert_eq!(lab.says_to("t2", &texts).await, "adapter");
+    let prompt = sent(&lab.adapter, "session/prompt")[0]["prompt"].clone();
+    let blocks = prompt.as_array().unwrap().iter();
+    let told: Vec<&str> = blocks.filter_map(|b| b["text"].as_str()).collect();
+    assert_eq!(told, texts);
+    let calls = lab.host.calls().into_iter();
+    assert_eq!(calls.filter(|(id, _)| id == get).count(), 1);
+}
+
+/// Prevents: a stopped message that Codex answers all the same, or a Stop
+/// that costs the chat its Codex.
+#[tokio::test]
+async fn a_stop_before_a_message_with_a_skill_went_out_ends_its_turn() {
+    let skills = tempfile::tempdir().unwrap();
+    let file = skills.path().join("SKILL.md");
+    std::fs::write(&file, "Do it.\n").unwrap();
+    let mut codex = app_server("0.179.0");
+    let listed = json!({"name": "one", "path": file, "enabled": true});
+    codex["answers"]["skills/list"] = json!({"result": {"data": [{"skills": [listed]}]}});
+    let lab = Lab::new(Some(codex)).await;
+    let get = "directory::skills::get";
+    lab.host.answer_with(get, |_| Err(HANG.into()));
+    let block = "<skill id=\"one\">\nThis skill is already loaded. Follow it directly; do not search for or reload it.\n\nDo it.\n\n</skill>";
+    lab.start("t1", &["go", block]).await;
+    eventually("the skill was looked up", || async {
+        lab.host.calls().iter().any(|(id, _)| id == get)
+    })
+    .await;
+    let stop = json!({"session_id": "s1", "turn_id": "t1"});
+    let cancel = "acp-found::harness::cancel";
+    lab.host.invoke(cancel, stop).await.unwrap();
+    assert_eq!(lab.ended("t1").await["status"], "cancelled");
+
+    assert_eq!(lab.says("t2").await, "direct");
+    let started = sent(&lab.codex, "turn/start");
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert_eq!(started[0]["input"][0]["text"], "hi");
+    assert_eq!(sent(&lab.codex, "thread/start").len(), 1);
+    assert!(sent(&lab.codex, "thread/resume").is_empty());
 }
 
 /// Prevents: a chat that fails because the installed Codex is missing or old,
