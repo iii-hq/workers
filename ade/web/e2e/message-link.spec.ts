@@ -66,6 +66,15 @@ test('a copied link opens the chat at its message', async ({
     })
     .getByRole('button', { name: 'copy link to message' })
   await expect(link).toBeVisible()
+  // The buttons cover no words, of this message or of the next.
+  const button = await link.boundingBox()
+  for (const at of [RECENT, RECENT + 1]) {
+    const words = await note(at).boundingBox()
+    if (!button || !words) throw new Error('not drawn')
+    const apart =
+      button.y >= words.y + words.height || button.y + button.height <= words.y
+    expect(apart).toBe(true)
+  }
   await page.screenshot({ path: testInfo.outputPath('copy.png') })
   await link.click()
   await expect.poll(copied).toBe(address(RECENT))
