@@ -280,6 +280,44 @@ describe('turnTimes', () => {
     ).toEqual({ [first('t_1')]: 19_000 })
   })
 
+  it('times what a notice woke the agent for from that notice', () => {
+    const wake = (createdAt: number, id = `e_idem_cc_wake_${createdAt}`) =>
+      ({
+        id,
+        role: 'system',
+        kind: 'notice',
+        content: 'Background work finished',
+        createdAt,
+      }) as Message
+    const named = [
+      user(1_000),
+      calls('t_1', 1, 2_000),
+      reply('t_1', 2, 10_000),
+      wake(200_000),
+      calls('t_2', 1, 201_000),
+      reply('t_2', 2, 205_000),
+    ]
+    const first = named[1]?.id ?? ''
+    const second = named[4]?.id ?? ''
+    expect(worked(named)).toEqual({ [first]: 9_000, [second]: 5_000 })
+    // In the middle of a turn it begins nothing new.
+    const mid = [...named.slice(0, 2), wake(5_000), ...named.slice(2, 3)]
+    expect(worked(mid)).toEqual({ [first]: 9_000 })
+    // Nor while a message still waits for its answer.
+    const waiting = [user(1_000), wake(1_500), ...named.slice(1, 3)]
+    expect(worked(waiting)).toEqual({ [first]: 9_000 })
+    // A line that was only written down wakes nobody.
+    const noted = named.map((m) =>
+      m.role === 'system' ? { ...m, id: 'e_t_1_note' } : m,
+    )
+    expect(worked(noted)).toEqual({ [first]: 9_000, [second]: null })
+    // Without the harness's names the wake isn't counted to the turn before.
+    const cc = named.map((m, at) =>
+      m.role === 'system' ? m : { ...m, id: `cc-${at}:1` },
+    )
+    expect(worked(cc)).toEqual({ 'cc-1:1': 9_000, 'cc-4:1': 5_000 })
+  })
+
   // A sub-agent the `claude-code` worker runs: its entries are `cc-<uuid>`.
   it('times a Claude Code sub-agent’s turns from their messages', () => {
     const cc = (m: Message, uuid: string): Message => ({
