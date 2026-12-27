@@ -4,6 +4,7 @@ import {
   type Platform,
   shortcutPlatform,
 } from '@/lib/keybindings/bindings'
+import { isSoftwareKeyboardEnter } from '@/lib/software-keyboard'
 
 /**
  * The key that sends a chat message from the composer (and the quick New
@@ -16,6 +17,9 @@ import {
  *
  * Mod+Enter sends whatever the choice, so it is never a stray newline for
  * anyone with the habit. Per browser, like the theme; Enter is the default.
+ *
+ * An on-screen keyboard's Return breaks the line whatever the choice, and the
+ * send button sends: see `lib/software-keyboard`.
  */
 export type SendKey = 'enter' | 'mod-enter' | 'alt-enter' | 'shift-enter'
 
@@ -50,6 +54,7 @@ export function isSendEvent(
   event: KeyboardEvent | React.KeyboardEvent,
   platform: Platform = shortcutPlatform(),
 ): boolean {
+  if (isSoftwareKeyboardEnter(event)) return false
   return (
     bindingMatchesEvent(sendBinding(sendKey), event, platform) ||
     bindingMatchesEvent(SEND_CHORD, event, platform)
@@ -57,16 +62,17 @@ export function isSendEvent(
 }
 
 /**
- * True for an Enter that breaks the line under `sendKey`: Shift+Enter when
- * Enter sends, otherwise a bare Enter (and Shift+Enter too while ⌘↵ or ⌥↵
- * sends). Any other chord (Alt+Enter unless it sends, Ctrl+Enter on a Mac)
- * is neither.
+ * True for an Enter that breaks the line under `sendKey`: an on-screen
+ * keyboard's always, Shift+Enter when Enter sends, otherwise a bare Enter
+ * (and Shift+Enter too while ⌘↵ or ⌥↵ sends). Any other chord (Alt+Enter
+ * unless it sends, Ctrl+Enter on a Mac) is neither.
  */
 export function isNewLineEvent(
   sendKey: SendKey,
   event: KeyboardEvent | React.KeyboardEvent,
   platform: Platform = shortcutPlatform(),
 ): boolean {
+  if (isSoftwareKeyboardEnter(event)) return true
   const enter = bindingMatchesEvent('Enter', event, platform)
   const shiftEnter = bindingMatchesEvent('Shift+Enter', event, platform)
   if (sendKey === 'enter') return shiftEnter
