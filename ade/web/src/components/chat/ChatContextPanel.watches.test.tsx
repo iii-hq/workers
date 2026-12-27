@@ -372,6 +372,31 @@ describe('turning a watch off', () => {
     )
   })
 
+  it('stays off when a read from before the stop is answered after it', async () => {
+    // Its observer stays, so nothing else reads it again.
+    answers['harness::observers::dispose'] = new Error('no network')
+    const slow: ((state: unknown) => void)[] = []
+    await open()
+    const answer = mocks.call.getMockImplementation()
+    mocks.call.mockImplementation((id: string, ...rest) =>
+      id === 'parcels::parcel::watch-status'
+        ? new Promise((resolve) => slow.push(resolve))
+        : answer?.(id, ...rest),
+    )
+    await act(async () => void window.dispatchEvent(new Event('focus')))
+    expect(slow).toHaveLength(1)
+    await confirm()
+    expect(watchRows()[0].dataset.watchRow).toBe('ended')
+    slow[0](ACTIVE)
+    await settle()
+    expect(watchRows()[0].dataset.watchRow).toBe('ended')
+    // One that is asked after it counts again.
+    await act(async () => void window.dispatchEvent(new Event('focus')))
+    slow[1](ACTIVE)
+    await settle()
+    expect(watchRows()[0].dataset.watchRow).toBe('live')
+  })
+
   it('keeps the observer when the watch cannot be stopped', async () => {
     answers['parcels::parcel::unwatch'] = new Error('store is locked')
     await open()
