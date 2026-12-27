@@ -496,6 +496,16 @@ call `harness::observe` with `{ function_id: 'cron::on-tick', args: {
 expression } }`; schedules created there live in a session of their own, so
 each routine keeps its own transcript.
 
+## Beside a chat
+
+In a Console whose chat has a Context panel, the worker adds a **Schedules**
+section to it: the saved schedules whose prompts go to that chat, chosen or the
+schedule's own. Each has a line with when it runs and what comes next, a dot for
+how its latest run went, a button that runs it now and a switch that pauses or
+resumes it. A chat without one has no section, unless the schedules cannot be
+read: then the section says so. A schedule that calls a function writes into no
+chat and is in none.
+
 ## Console observer activity
 
 The worker injects a cron-specific source section into Consoles that support

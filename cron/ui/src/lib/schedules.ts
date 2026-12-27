@@ -1,0 +1,208 @@
+/**
+ * What `cron::schedules::list` answers, as far as the console shows it, and
+ * how it reads. An entry that is not what it should be is left out and the
+ * others stay, so an older or a newer worker never empties a list.
+ */
+
+import { formatDateTime } from '@iii-dev/console-ui/format'
+
+type Json = Record<string, unknown>
+
+const asRecord = (value: unknown): Json | undefined =>
+  typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Json) : undefined
+const asText = (value: unknown): string | undefined => (typeof value === 'string' && value ? value : undefined)
+const asNumber = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) ? value : undefined
+const asList = (value: unknown): unknown[] => (Array.isArray(value) ? value : [])
+
+/** When a schedule fires, as the worker says it. `custom`: only the expression says it. */
+export type Cadence =
+  | { kind: 'every'; everyMs: number }
+  /** Days count from Monday, 0; times are `HH:MM` or `HH:MM:SS` on the clock of `timezone`. */
+  | { kind: 'days'; days: number[]; times: string[]; timezone: string }
+  | { kind: 'once'; at: number }
+  | { kind: 'custom' }
+
+export type RunStatus = 'running' | 'ok' | 'failed' | 'blocked' | 'interrupted' | 'skipped' | 'missed'
+
+/** A saved schedule. */
+export interface Schedule {
+  id: string
+  name: string
+  expression: string
+  timezone: string
+  cadence: Cadence
+  enabled: boolean
+  /** The state worker is not there, and without it no saved schedule runs. */
+  stopped: boolean
+  /** Its next run, epoch ms. Absent when there is none to come. */
+  nextAt?: number
+  /** How many of its runs are in progress. */
+  running: number
+  /** How its latest run went. */
+  last?: { status: RunStatus; error?: string }
+  /** The chat its prompts go to. One that calls a function has none. */
+  chat?: string
+}
+
+const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6]
+const RUN_STATUSES: readonly string[] = ['running', 'ok', 'failed', 'blocked', 'interrupted', 'skipped', 'missed']
+
+function readCadence(value: unknown): Cadence {
+  const raw = asRecord(value)
+  if (raw?.kind === 'every') {
+    const everyMs = asNumber(raw.every_ms)
+    if (everyMs && everyMs > 0) return { kind: 'every', everyMs }
+  }
+  if (raw?.kind === 'once') {
+    const at = asNumber(raw.at)
+    if (at !== undefined) return { kind: 'once', at }
+  }
+  const days =
+    raw?.kind === 'daily'
+      ? EVERY_DAY
+      : raw?.kind === 'weekdays'
+        ? EVERY_DAY.slice(0, 5)
+        : raw?.kind === 'weekly'
+          ? EVERY_DAY.filter((day) => asList(raw.days).includes(DAYS[day]))
+          : []
+  const times = asList(raw?.times).filter((time): time is string => typeof time === 'string')
+  if (days.length === 0 || times.length === 0) return { kind: 'custom' }
+  return { kind: 'days', days, times, timezone: asText(raw?.timezone) ?? 'UTC' }
+}
+
+function readLast(value: unknown): Schedule['last'] {
+  const raw = asRecord(value)
+  const status = asText(raw?.status)
+  if (!status || !RUN_STATUSES.includes(status)) return undefined
+  return { status: status as RunStatus, error: asText(raw?.error) }
+}
+
+/** The saved schedules of a `cron::schedules::list` answer, the next to run first. */
+export function readSchedules(answer: unknown): Schedule[] {
+  const stopped = asRecord(answer)?.store === 'none'
+  return asList(asRecord(answer)?.schedules).flatMap((entry) => {
+    const row = asRecord(entry)
+    const id = asText(row?.id)
+    const expression = asText(row?.expression)
+    if (!row || !id || !expression || row.origin !== 'saved') return []
+    const agent = asRecord(asRecord(row.target)?.agent)
+    return [
+      {
+        id,
+        name: asText(row.name) ?? 'Untitled schedule',
+        expression,
+        timezone: asText(row.timezone) ?? 'UTC',
+        cadence: readCadence(row.description),
+        enabled: row.enabled === true,
+        stopped,
+        nextAt: asNumber(row.next_at),
+        running: asNumber(row.running) ?? 0,
+        last: readLast(row.last),
+        chat: asText(agent?.chat) ?? asText(agent?.session_id),
+      },
+    ]
+  })
+}
+
+/** The timezone of this browser. */
+export const viewerTimezone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+
+/** `UTC`, `GMT+9`, `PDT`: a timezone in short, as it is called at `at`. */
+export function zoneLabel(timezone: string, at: number): string {
+  if (timezone === 'UTC' || timezone === 'Etc/UTC') return 'UTC'
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone: timezone, timeZoneName: 'short' }).formatToParts(at)
+    return parts.find((part) => part.type === 'timeZoneName')?.value ?? timezone
+  } catch {
+    return timezone
+  }
+}
+
+/** `09:00` as the person reads times. */
+function clockTime(time: string): string {
+  const [hour, minute, second] = time.split(':').map(Number)
+  const at = new Date(2000, 0, 1, hour, minute, second ?? 0)
+  const shown = formatDateTime(at, {
+    date: false,
+    time: { hour: '2-digit', minute: '2-digit', ...(second === undefined ? {} : { second: '2-digit' }) },
+  })
+  return shown || time
+}
+
+function daysLabel(days: readonly number[]): string {
+  const key = days.join('')
+  if (key === '0123456') return 'Daily'
+  if (key === '01234') return 'Weekdays'
+  return days.map((day) => DAYS[day]).join(', ')
+}
+
+/** `Every 30 min`, `Every 2 h`, `Every 45 sec`: a length in its largest whole unit. */
+function everyLabel(ms: number): string {
+  const seconds = ms / 1000
+  if (seconds % 86_400 === 0) return seconds === 86_400 ? 'Every day' : `Every ${seconds / 86_400} days`
+  if (seconds % 3600 === 0) return seconds === 3600 ? 'Every hour' : `Every ${seconds / 3600} h`
+  if (seconds % 60 === 0) return seconds === 60 ? 'Every minute' : `Every ${seconds / 60} min`
+  return seconds === 1 ? 'Every second' : `Every ${seconds} sec`
+}
+
+/**
+ * When it runs: `Every 30 min`, `Weekdays at 09:00`, `Once, 24 Dec 2026, 16:00`.
+ * A timezone is named only where it is not the reader's.
+ */
+export function cadenceLabel(schedule: Schedule, viewer: string, now: number): string {
+  const { cadence } = schedule
+  const zone = (timezone: string) => (timezone === viewer ? '' : ` ${zoneLabel(timezone, schedule.nextAt ?? now)}`)
+  switch (cadence.kind) {
+    case 'every':
+      return everyLabel(cadence.everyMs)
+    case 'once':
+      return `Once, ${formatDateTime(cadence.at, { date: { dateStyle: 'medium' }, time: { timeStyle: 'short' } })}`
+    case 'days':
+      return `${daysLabel(cadence.days)} at ${cadence.times.map(clockTime).join(', ')}${zone(cadence.timezone)}`
+    case 'custom':
+      return `${schedule.expression}${zone(schedule.timezone)}`
+  }
+}
+
+/** `in under a minute`, `in 12m`, `in 3h`, `in 5d`. */
+export function untilRun(at: number, now: number): string {
+  const minutes = Math.ceil((at - now) / 60_000)
+  if (minutes < 2) return 'in under a minute'
+  if (minutes < 60) return `in ${minutes}m`
+  const hours = Math.round(minutes / 60)
+  return hours < 24 ? `in ${hours}h` : `in ${Math.round(hours / 24)}d`
+}
+
+/** A schedule's second line: when it runs, and what comes next. */
+export function scheduleLine(schedule: Schedule, viewer: string, now: number): string {
+  const cadence = cadenceLabel(schedule, viewer, now)
+  if (!schedule.enabled) return `${cadence} · paused`
+  if (schedule.stopped) return `${cadence} · waits for the state worker`
+  return schedule.nextAt === undefined
+    ? `${cadence} · no more runs`
+    : `${cadence} · next ${untilRun(schedule.nextAt, now)}`
+}
+
+/** Whether a run did not do its work. */
+export const wentWrong = (status: RunStatus | undefined): boolean =>
+  status === 'failed' || status === 'blocked' || status === 'interrupted'
+
+const RUN_WORDS: Record<RunStatus, string> = {
+  running: 'Running now',
+  ok: 'Last run went well',
+  failed: 'Last run failed',
+  blocked: 'Last run was blocked',
+  interrupted: 'Last run was interrupted',
+  skipped: 'Last run was skipped',
+  missed: 'Last run was missed',
+}
+
+/** How it is doing, in words: what the dot on its icon shows. */
+export function runWords(schedule: Schedule): string {
+  if (schedule.running > 0) return RUN_WORDS.running
+  if (!schedule.last) return 'Has not run yet'
+  const { status, error } = schedule.last
+  return error ? `${RUN_WORDS[status]}: ${error}` : RUN_WORDS[status]
+}
