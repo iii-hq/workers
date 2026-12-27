@@ -1346,6 +1346,7 @@ async fn an_agent_cannot_forge_the_withdrawal_session() {
         allow: vec!["*".into()],
         deny: vec![],
         expose: Default::default(),
+        ..Default::default()
     }));
     let result = crate::functions::observe::invoke(
         &deps,
@@ -2564,10 +2565,14 @@ async fn a_failed_relay_names_the_agent_when_known() {
         retry: false,
         compact: false,
         steer: false,
+        said: false,
         effort: false,
         permissions: false,
         delegation: false,
         side_chats: false,
+        instructions: false,
+        limits: false,
+        limits_detail: None,
     };
     deps.routes.remember(
         &deps.functions().await,
