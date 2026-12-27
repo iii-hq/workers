@@ -3,6 +3,10 @@
 
 use super::*;
 use crate::fork::{ForkResponse, handle};
+use crate::functions::delete_session_tree;
+
+type Sending = tokio::task::JoinHandle<Result<String, HarnessError>>;
+type Seen = Arc<Mutex<Option<(bool, Sending)>>>;
 
 impl Fake {
     async fn fork(&self, request: Value) -> Result<ForkResponse, HarnessError> {
@@ -16,6 +20,23 @@ impl Fake {
     fn set_metadata(&self, key: &str, value: Value) {
         let mut data = self.data.lock().unwrap();
         data.sessions.get_mut(MAIN).unwrap()["metadata"][key] = value;
+    }
+
+    /// Send `message` into the next copy the moment `session::fork` makes it.
+    /// Tells whether the copy was held by then, and what came of the send.
+    fn send_when_seen(self: &Arc<Self>, message: &'static str) -> Seen {
+        let (seen, fake) = (Seen::default(), self.clone());
+        let (notes, runtime) = (seen.clone(), tokio::runtime::Handle::current());
+        self.data.lock().unwrap().on_fork = Some(Box::new(move |id: &str| {
+            let (fake, id) = (fake.clone(), id.to_string());
+            let held = is_unready(&fake.deps, &id);
+            let sending = runtime.spawn(async move {
+                let sent = fake.send(&id, json!({ "message": message })).await;
+                sent.map(|_| id)
+            });
+            *notes.lock().unwrap() = Some((held, sending));
+        }));
+        seen
     }
 
     fn cut_at(&self) -> Value {
@@ -279,17 +300,34 @@ async fn the_copy_is_created_with_its_words() {
     assert!(fake.calls_to("session::set-draft").is_empty());
 }
 
-// Prevents: a copy without the words that were meant for it.
+// Prevents: a copy without the words that were meant for it, or one that takes a
+// message before it is ready, as nobody knew its id.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_store_that_takes_no_words_makes_no_copy_with_them() {
+async fn an_older_session_manager_makes_no_copy() {
     let fake = Fake::with_conversation().await;
     fake.data.lock().unwrap().old_store = true;
-    let request = json!({ "session_id": MAIN, "draft": "With Postgres" });
-    let error = fake.fork(request).await.unwrap_err();
-    assert_eq!(error.rejected_code().as_deref(), Some("cannot_fork"));
-    assert_eq!(fake.sessions(), 1, "the copy is gone again");
-    fake.fork(json!({ "session_id": MAIN })).await.unwrap();
+    for draft in [Value::Null, json!("With Postgres")] {
+        let request = json!({ "session_id": MAIN, "draft": draft });
+        let error = fake.fork(request).await.unwrap_err();
+        assert_eq!(code(&error).as_deref(), Some("cannot_fork"));
+    }
+    assert!(fake.calls_to("session::fork").is_empty());
+    // Asked about the one the call would reach, not another namespace's.
+    let own = crate::clients::engine::own_namespace();
+    assert_eq!(
+        fake.calls_to("engine::functions::info")[0]["namespace"],
+        json!(own)
+    );
+    // Side chats go on as they did.
+    fake.open().await;
     assert_eq!(fake.sessions(), 2);
+
+    // An engine that doesn't answer is no session-manager that is too old.
+    let fake = Fake::with_conversation().await;
+    fake.data.lock().unwrap().broken = vec!["engine::functions::info".into()];
+    let error = fake.fork(json!({ "session_id": MAIN })).await.unwrap_err();
+    assert_eq!(code(&error), None, "{error}");
+    assert!(fake.calls_to("session::fork").is_empty());
 }
 
 // Prevents: a message sent into the copy before it is ready, whose turn the
@@ -304,6 +342,216 @@ async fn a_send_into_the_copy_waits_until_it_is_ready() {
     assert!(early.is_err(), "it went on beside a send");
     drop(sending);
     assert_eq!(fork.await.unwrap().session_id, "s_fork1");
+}
+
+// Prevents: a message sent the moment the copy shows up, whose turn runs without
+// the original's instructions, model and policy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_sent_as_soon_as_the_copy_is_seen_runs_as_the_original_does() {
+    for side_chat in [false, true] {
+        let fake = Arc::new(Fake::with_conversation().await);
+        let seen = fake.send_when_seen("And with Postgres?");
+        let copy = match side_chat {
+            true => fake.open().await.session_id,
+            false => {
+                let main = json!({ "session_id": MAIN });
+                fake.fork(main).await.unwrap().session_id
+            }
+        };
+        let (held, sending) = seen.lock().unwrap().take().unwrap();
+        assert!(held, "the copy was announced before it was held");
+        assert_eq!(sending.await.unwrap().unwrap(), copy);
+        let (turn, original) = (fake.turn(&copy).await.unwrap(), main_record().options);
+        assert_eq!(turn.options.system_prompt, original.system_prompt);
+        assert_eq!(turn.options.model, original.model);
+        assert_eq!(turn.options.thinking_level, original.thinking_level);
+        // It holds the fake, which holds it.
+        fake.data.lock().unwrap().on_fork = None;
+    }
+}
+
+// Prevents: the same in another harness, whose worker takes the picked mode and
+// options over with its own fork: a turn before that would run without them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_sent_as_soon_as_the_copy_is_seen_comes_after_the_workers_fork() {
+    for side_chat in [false, true] {
+        let fake = Arc::new(Fake::with_codex(TurnStatus::Completed).await);
+        let seen = fake.send_when_seen("And with Postgres?");
+        let copy = match side_chat {
+            true => fake.try_open().await.unwrap().session_id,
+            false => {
+                let main = json!({ "session_id": MAIN });
+                fake.fork(main).await.unwrap().session_id
+            }
+        };
+        let (held, sending) = seen.lock().unwrap().take().unwrap();
+        assert!(held, "the copy was announced before it was held");
+        assert_eq!(sending.await.unwrap().unwrap(), copy);
+        if side_chat {
+            let turn = &fake.calls_to("acp-codex::harness::turn")[0];
+            let runs_on = [&turn["model"], &turn["thinking_level"]];
+            assert_eq!(runs_on, ["gpt-5.5", "high"]);
+        }
+        let mut data = fake.data.lock().unwrap();
+        let in_order = ["acp-codex::harness::fork", "acp-codex::harness::turn"];
+        let mut asked: Vec<&str> = data
+            .calls
+            .iter()
+            .map(|(called, _)| called.as_str())
+            .collect();
+        asked.retain(|called| in_order.contains(called));
+        assert_eq!(asked, in_order);
+        data.on_fork = None;
+    }
+}
+
+// Prevents: a message that runs in a copy without the original's mode, because
+// the copy could be neither made ready nor deleted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_that_can_not_be_deleted_takes_no_message() {
+    let fake = Fake::with_codex(TurnStatus::Completed).await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        data.codex_fork = json!({ "status": "unknown" });
+        data.broken = vec!["session::delete".into()];
+        data.on_fork = Some(Box::new(|_: &str| {}));
+    }
+    let error = fake.fork(json!({ "session_id": MAIN })).await.unwrap_err();
+    assert!(error.to_string().contains("Codex could not copy the chat"));
+    assert_eq!(fake.sessions(), 2, "it is still there");
+    let copy = &fake.calls_to("session::fork")[0]["new_session_id"];
+    let copy = copy.as_str().unwrap();
+    let error = fake.send(copy, json!({ "message": "Go on" })).await;
+    let error = error.expect_err("the copy took a message");
+    assert!(error.to_string().contains("tombstoned"), "{error}");
+    assert!(fake.calls_to("acp-codex::harness::turn").is_empty());
+
+    // Tried once more, and again at the next start, until it is gone.
+    let run = async || {
+        let asked = fake.calls_to(delete_session_tree::RUN_ID).pop().unwrap();
+        let request = serde_json::from_value(asked).unwrap();
+        let ran = delete_session_tree::run(&fake.deps, request).await;
+        ran.unwrap().unwrap()
+    };
+    let failed = run().await;
+    assert!(failed.deleted_session_ids.is_empty(), "{failed:?}");
+    fake.data.lock().unwrap().broken.clear();
+    delete_session_tree::recover(&fake.deps).await.unwrap();
+    let ran = run().await;
+    assert_eq!(ran.deleted_session_ids, [copy], "{ran:?}");
+    assert_eq!(fake.sessions(), 1);
+}
+
+// Prevents: the same after the harness stopped halfway, when nothing else tells
+// that the copy was never ready; and a ready one deleted at the next start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_nobody_finished_goes_at_the_next_start() {
+    let fake = Fake::with_conversation().await;
+    let ready = fake.fork(json!({ "session_id": MAIN })).await.unwrap();
+    delete_session_tree::recover(&fake.deps).await.unwrap();
+    assert!(fake.calls_to(delete_session_tree::RUN_ID).is_empty());
+    let on = json!({ "message": "Go on" });
+    fake.send(&ready.session_id, on.clone()).await.unwrap();
+
+    let halfway = copy_session(&fake.deps, MAIN, III, "e_a2", "Fork", None).await;
+    let (copy, _, unready) = halfway.unwrap();
+    // While it is being made, neither a start nor a person deletes it.
+    delete_session_tree::recover(&fake.deps).await.unwrap();
+    let delete = json!({ "session_id": copy });
+    let delete = serde_json::from_value(delete).unwrap();
+    let deleting = delete_session_tree::handle(&fake.deps, delete);
+    let soon = std::time::Duration::from_millis(300);
+    let early = tokio::time::timeout(soon, deleting).await;
+    assert!(early.is_err(), "it did not wait");
+    assert!(fake.calls_to(delete_session_tree::RUN_ID).is_empty());
+    drop(unready);
+    let error = fake.send(&copy, on).await.unwrap_err();
+    assert!(error.to_string().contains("tombstoned"), "{error}");
+    delete_session_tree::recover(&fake.deps).await.unwrap();
+    let asked = fake.calls_to(delete_session_tree::RUN_ID).pop().unwrap();
+    let request = serde_json::from_value(asked).unwrap();
+    let ran = delete_session_tree::run(&fake.deps, request).await.unwrap();
+    assert_eq!(ran.unwrap().deleted_session_ids, [copy]);
+}
+
+// Prevents: a chat that can't be deleted, as a copy that hangs on it was never
+// finished.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_nobody_finished_goes_with_the_chat_it_hangs_on() {
+    let fake = Fake::with_conversation().await;
+    let halfway = copy_session(&fake.deps, MAIN, III, "e_a2", "Fork", None).await;
+    let (copy, _, unready) = halfway.unwrap();
+    drop(unready);
+    {
+        let mut data = fake.data.lock().unwrap();
+        let metadata = &mut data.sessions.get_mut(&copy).unwrap()["metadata"];
+        metadata["parent_session_id"] = json!(MAIN);
+    }
+    let mut idle = main_record();
+    idle.calls.clear();
+    fake.put_turn(&idle).await;
+    let main = serde_json::from_value(json!({ "session_id": MAIN })).unwrap();
+    let accepted = delete_session_tree::handle(&fake.deps, main).await.unwrap();
+    assert!(accepted.error.is_none(), "{accepted:?}");
+    let asked = fake.calls_to(delete_session_tree::RUN_ID).pop().unwrap();
+    let request = serde_json::from_value(asked).unwrap();
+    let ran = delete_session_tree::run(&fake.deps, request).await.unwrap();
+    let ran = ran.unwrap();
+    assert_eq!(ran.deleted_session_ids, [copy.as_str(), MAIN], "{ran:?}");
+    // Its own deletion is done with.
+    let before = fake.calls_to(delete_session_tree::RUN_ID).len();
+    delete_session_tree::recover(&fake.deps).await.unwrap();
+    assert_eq!(fake.calls_to(delete_session_tree::RUN_ID).len(), before);
+}
+
+// Prevents: a copy that runs in one harness and was made ready for another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_that_moves_to_another_harness_meanwhile_is_not_copied() {
+    let fake = Fake::with_conversation().await;
+    fake.data.lock().unwrap().after_tail = Some(Box::new(|data| {
+        data.sessions.get_mut(MAIN).unwrap()["harness"] = json!("acp-codex");
+    }));
+    let error = fake.try_open().await.unwrap_err();
+    assert_eq!(code(&error).as_deref(), Some("cannot_fork"));
+    assert_eq!(fake.sessions(), 1);
+}
+
+// Prevents: a click that failed on the way back and makes a second fork when it
+// is tried again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fork_whose_key_could_not_be_stored_is_none() {
+    let fake = Fake::with_conversation().await;
+    let scope = crate::state::IDEM_SCOPE;
+    fake.data.lock().unwrap().broken = vec![format!("harness::state::compare-and-set {scope}")];
+    let click = json!({ "session_id": MAIN, "idempotency_key": "click-1" });
+    fake.fork(click.clone()).await.unwrap_err();
+    assert_eq!(fake.sessions(), 1);
+    fake.fork(json!({ "session_id": MAIN })).await.unwrap();
+    fake.data.lock().unwrap().broken.clear();
+    fake.fork(click).await.unwrap();
+    assert_eq!(fake.sessions(), 3);
+}
+
+// Prevents: a chat that gets another chat's copy, as their ids and keys read
+// the same in a row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_is_of_one_chat() {
+    let fake = Fake::with_conversation().await;
+    let other = format!("{MAIN}:b");
+    {
+        let mut data = fake.data.lock().unwrap();
+        let mut session = data.sessions[MAIN].clone();
+        session["session_id"] = json!(other);
+        data.sessions.insert(other.clone(), session);
+        let entries = data.entries[MAIN].clone();
+        data.entries.insert(other.clone(), entries);
+    }
+    let one = json!({ "session_id": MAIN, "idempotency_key": "b:c" });
+    let two = json!({ "session_id": other, "idempotency_key": "c" });
+    let one = fake.fork(one).await.unwrap();
+    let two = fake.fork(two).await.unwrap();
+    assert_ne!(one.session_id, two.session_id);
+    assert_eq!(two.meta["forked_from"], json!(other));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

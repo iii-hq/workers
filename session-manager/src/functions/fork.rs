@@ -19,6 +19,10 @@ pub struct ForkRequest {
     /// Unsent composer text the new session starts with (default: none; the
     /// source's own draft never travels).
     pub draft: Option<String>,
+    /// The new session's id (default: a fresh one), so that a caller can hold
+    /// back what comes for it before it is announced. Refused when a session
+    /// has it.
+    pub new_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]

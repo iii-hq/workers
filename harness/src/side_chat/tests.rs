@@ -17,6 +17,7 @@ pub(super) const MAIN: &str = "s_main";
 const TIMEOUT: u64 = 2_000;
 
 type Change = Box<dyn FnOnce(&mut Data) + Send>;
+type OnFork = Box<dyn Fn(&str) + Send>;
 
 #[derive(Default)]
 pub(super) struct Data {
@@ -30,8 +31,13 @@ pub(super) struct Data {
     codex: Value,
     /// What `acp-codex::harness::fork` answers.
     codex_fork: Value,
-    /// A session-manager whose `session::fork` takes no draft.
+    /// A session-manager whose `session::fork` takes no draft and no id.
     old_store: bool,
+    /// Told the copy's id while `session::fork` makes it; with it, the store
+    /// takes the id it is given.
+    on_fork: Option<OnFork>,
+    /// What fails: a function's name, for a state function with its scope.
+    broken: Vec<String>,
     /// What changes right after the next `session::messages-tail`: a turn
     /// that ran while it was read.
     after_tail: Option<Change>,
@@ -68,6 +74,10 @@ impl Data {
         let scope = p["scope"].as_str().unwrap_or_default().to_string();
         let key = p["key"].as_str().unwrap_or_default().to_string();
         let sid = p["session_id"].as_str().unwrap_or_default().to_string();
+        let called = format!("{function} {scope}");
+        if self.broken.iter().any(|broken| broken == called.trim()) {
+            return Err(("down".into(), format!("{called} is down")));
+        }
         Ok(match function {
             "state::get" | "harness::state::get" => self.get(&scope, &key),
             "state::set" | "harness::state::set" => {
@@ -101,6 +111,14 @@ impl Data {
             }
             "state::claim-namespace" => json!({ "claimed": true }),
             "engine::functions::list" => json!({ "functions": [] }),
+            "engine::functions::info" if p["function_id"] == "session::fork" => {
+                let mut takes = json!({ "session_id": {}, "entry_id": {}, "title": {} });
+                if !self.old_store {
+                    takes["draft"] = json!({});
+                    takes["new_session_id"] = json!({});
+                }
+                json!({ "function_id": "session::fork", "request_schema": { "properties": takes } })
+            }
             "engine::workers::register" => json!({ "success": true }),
             "session::get" => self
                 .sessions
@@ -151,13 +169,19 @@ impl Data {
                 let entry = p["entry_id"].as_str().unwrap_or_default();
                 let source = self.entries.get(&sid).cloned().unwrap_or_default();
                 let Some(at) = source.iter().position(|e| e["entry_id"] == entry) else {
+                    // As the SDK sends a worker's error.
+                    let gone = format!("entry {entry} does not exist in session {sid}");
                     return Err((
-                        "session/entry_not_found".into(),
-                        format!("entry {entry} does not exist in session {sid}"),
+                        "invocation_failed".into(),
+                        format!("handler error: session/entry_not_found: {gone}"),
                     ));
                 };
                 self.forks += 1;
-                let new_id = format!("s_fork{}", self.forks);
+                let mut new_id = format!("s_fork{}", self.forks);
+                if let Some(on_fork) = &self.on_fork {
+                    new_id = p["new_session_id"].as_str().unwrap().to_string();
+                    on_fork(&new_id);
+                }
                 let copies: Vec<Value> = source[..=at]
                     .iter()
                     .enumerate()
@@ -172,7 +196,7 @@ impl Data {
                 meta["session_id"] = json!(new_id);
                 meta["title"] = p.get("title").cloned().unwrap_or(meta["title"].clone());
                 meta["forked_from"] = json!(sid);
-                if let Some(draft) = p.get("draft").filter(|_| !self.old_store) {
+                if let Some(draft) = p.get("draft") {
                     meta["draft"] = draft.clone();
                 }
                 meta["status"] = json!("idle");
@@ -227,6 +251,10 @@ impl Data {
                     }
                 }
                 json!({ "entry_id": id })
+            }
+            // No approval gate here.
+            "approval::on-session-deleted" => {
+                return Err(("function_not_found".into(), function.into()));
             }
             "session::delete" => json!({ "deleted": self.sessions.remove(&sid).is_some() }),
             "acp-codex::harness::describe" => self.codex.clone(),

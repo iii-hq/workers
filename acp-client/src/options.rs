@@ -81,6 +81,10 @@ pub struct ChatRecord {
     pub waiting: BTreeSet<String>,
     /// The permission options a person picked: the chat asks while there is one.
     pub picks: BTreeSet<String>,
+    /// A person took the picks back: a copy that is only then given its
+    /// original's leaves it at that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub was_reset: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -238,6 +242,7 @@ impl Manager {
                 let dropped = std::mem::take(&mut record.values);
                 record.waiting.extend(dropped.into_keys());
                 record.picks.clear();
+                record.was_reset = true;
             })
             .await?;
         Ok(self.changed(&entry, cache.as_ref(), &record))
@@ -246,10 +251,10 @@ impl Manager {
     /// A copy of a chat starts with all its record keeps, before its first
     /// turn: also a pick of the agent's own default, since a picked mode makes
     /// a chat ask. Only for a chat `session::fork` made from that one, which
-    /// has neither run nor got a record yet. An error leaves the copy without
-    /// a record.
+    /// has not run yet. Who had it open before this keeps what they picked or
+    /// reset there. An error leaves the copy as it was.
     pub async fn fork(&self, key: &str, req: ForkRequest) -> Result<Value, String> {
-        self.snapshot(key)?;
+        let (entry, cache) = self.snapshot(key)?;
         if req.from_session_id.is_empty() || req.from_session_id == req.session_id {
             return Err("from_session_id names the chat the copy was made from.".into());
         }
@@ -259,7 +264,7 @@ impl Manager {
         if copy["meta"]["forked_from"].as_str() != Some(req.from_session_id.as_str()) {
             return Err("This chat is no copy of from_session_id.".into());
         }
-        if self.has_run(&req.session_id).await? || self.options_rev(&req.session_id).await? > 0 {
+        if self.has_run(&req.session_id).await? {
             return Err("This copy is already in use.".into());
         }
         self.settle_options(&req.from_session_id).await;
@@ -267,6 +272,7 @@ impl Manager {
         let mut from = self.chat_record(&req.from_session_id, key);
         // The copy's agent has been told none of it yet.
         from.waiting = from.values.keys().cloned().collect();
+        from.was_reset = false;
         let nothing_kept = ChatRecord {
             session_id: from.session_id.clone(),
             agent: from.agent.clone(),
@@ -274,8 +280,10 @@ impl Manager {
             ..ChatRecord::default()
         };
         if from != nothing_kept {
-            self.write_options(key, &req.session_id, |record| {
-                // What was picked in the copy since the check above stays.
+            let write = self.write_options(key, &req.session_id, |record| {
+                if record.was_reset {
+                    return;
+                }
                 let picked = std::mem::take(record);
                 *record = ChatRecord {
                     session_id: picked.session_id,
@@ -285,8 +293,9 @@ impl Manager {
                 record.values.extend(picked.values);
                 record.picks.extend(picked.picks);
                 record.waiting.extend(picked.waiting);
-            })
-            .await?;
+            });
+            let record = write.await?;
+            self.changed(&entry, cache.as_ref(), &record);
         }
         Ok(json!({"status": "forked"}))
     }

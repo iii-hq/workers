@@ -338,7 +338,9 @@ events keep appending at the tail.
 // tail_start_entry_id and a message_order record's after/moved ids are
 // rewritten to the copied entries' ids. Fully independent
 // afterwards. Calls session::on-created (with forked_from). title defaults to the source's.
-{ session_id, entry_id, title? } -> { session_id, meta }
+// draft: words the copy starts with, unsent. new_session_id: the copy's id
+// (default: a fresh one); refused when a session has it.
+{ session_id, entry_id, title?, draft?, new_session_id? } -> { session_id, meta }
 
 // session::set-active-leaf — branch switch: the active path now ends here;
 // subsequent appends chain from it. No event (the spec'd exception).

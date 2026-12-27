@@ -210,7 +210,7 @@ async fn a_long_turn_before_the_persons_message_never_pushes_out_the_newest_repl
         assert!(text.contains("thanks"), "{calls} calls");
         assert!(text.contains(&format!("[call p] c{}", calls - 1)));
         assert!(answer.omitted > 0 && answer.omitted < calls, "{answer:?}");
-        assert!(text.len() < BUDGET + 1_000, "{}", text.len());
+        assert!(text.len() <= BUDGET, "{}", text.len());
     }
 }
 
@@ -249,8 +249,31 @@ async fn a_long_report_arrives_whole_or_says_what_is_missing() {
         assert!(text.contains(" bytes omitted]"), "{text}");
         assert!(text.contains("Items left out or cut for size: 1 (entries f3 to f3)."));
         assert_eq!(text.contains("thanks"), !after.is_empty());
-        assert!(text.len() > BUDGET - 1_000 && text.len() < BUDGET + 1_000);
+        assert!(
+            (BUDGET - 1_000..=BUDGET).contains(&text.len()),
+            "{}",
+            text.len()
+        );
     }
+}
+
+// Prevents: a text over the limit by its own frame, just where a reply still
+// fits or no longer does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_whole_text_is_never_over_the_limit() {
+    let mut whole = 0;
+    let sizes = (BUDGET - 1_200..=BUDGET + 100).step_by(50);
+    let tries = sizes.clone().count();
+    for bytes in sizes {
+        let stack = forked().await;
+        add(&stack, "fork", &[reply("f3", &report(bytes))]);
+        let omitted = merge(&stack).await.unwrap().omitted;
+        let text = merged(&stack)["text"].as_str().unwrap().to_string();
+        assert!(text.len() <= BUDGET, "{bytes}: {}", text.len());
+        assert_eq!(text.contains(&report(bytes)), omitted == 0, "{bytes}");
+        whole += usize::from(omitted == 0);
+    }
+    assert!(whole > 0 && whole < tries, "{whole} of {tries}");
 }
 
 // Prevents: a long fork that fills the source's context.
@@ -265,7 +288,7 @@ async fn a_long_fork_is_cut_and_says_so() {
     assert_eq!(answer.messages, 57);
     assert!(answer.omitted > 0);
     let text = merged(&stack)["text"].as_str().unwrap().to_string();
-    assert!(text.len() < BUDGET + 1_000, "{}", text.len());
+    assert!(text.len() <= BUDGET, "{}", text.len());
     assert!(text.contains("Items left out or cut for size:"), "{text}");
 }
 
