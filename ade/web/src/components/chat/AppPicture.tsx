@@ -1,0 +1,217 @@
+/**
+ * The app an MCP server's tool brought, as a still picture under its call.
+ *
+ * The app is a stranger's page and never runs here: the browser worker draws
+ * it on the server, and this shows the image. The border and every word
+ * around it are the console's own. The server's name is the one it has in this
+ * installation's settings, and nothing the app calls itself is repeated.
+ * Below it stands the call's plain result, so nobody needs the picture to
+ * read the answer.
+ */
+
+import { Loader2 } from '@iii-workers/icons'
+import { useEffect, useRef } from 'react'
+import { Button } from '@/components/shadcn/button'
+import {
+  observeFirstIntersection,
+  useLazyAttachment,
+} from '@/hooks/use-lazy-attachment'
+import { useTheme } from '@/hooks/use-theme'
+import {
+  type AppPicture as App,
+  type NoPictureReason,
+  requestAppPicture,
+  useAppPicture,
+  useAppPictures,
+} from '@/lib/app-pictures'
+import type { FunctionCallMessage } from '@/types/chat'
+
+/** Why there is no picture. `again`: trying again can help. */
+const REASONS: Record<
+  NoPictureReason,
+  { words: (server: string, addresses: string) => string; again?: true }
+> = {
+  needs_internet: {
+    words: (server, addresses) =>
+      `The app from ${server} needs something from the internet (${addresses}), so there is no picture`,
+  },
+  unread: {
+    words: (server) => `No picture: the app from ${server} couldn't be read`,
+    again: true,
+  },
+  no_browser: {
+    words: () => 'No picture: the browser worker that draws apps is missing',
+    again: true,
+  },
+  no_chromium: {
+    words: () => "No picture: the browser worker's Chromium isn't installed",
+    again: true,
+  },
+  no_sandbox: {
+    words: () =>
+      'No picture: an app is only drawn in a sandboxed Chromium, and this machine has none',
+    again: true,
+  },
+  too_big: { words: () => 'No picture: the app is too big' },
+  too_slow: {
+    words: () => 'No picture: the app took too long',
+    again: true,
+  },
+  too_many: {
+    words: () => 'No picture: this chat had 20 in the last hour',
+    again: true,
+  },
+  left_its_page: { words: () => 'No picture: the app left its page' },
+  empty: { words: () => 'No picture: the app showed nothing', again: true },
+  withheld: {
+    words: () =>
+      "No picture: a hook changed this call or didn't clear it, and the app can't draw from what is left",
+  },
+  failed: { words: () => 'No picture: the app crashed', again: true },
+}
+
+/** The text of a call's result, as the model got it. */
+export function resultText(output: unknown): string {
+  const content = (output as { content?: unknown } | null | undefined)?.content
+  const blocks = Array.isArray(output) ? output : content
+  if (typeof output === 'string') return output
+  if (!Array.isArray(blocks)) return ''
+  return blocks
+    .filter((block) => block?.type === 'text' && typeof block.text === 'string')
+    .map((block) => block.text)
+    .join('\n')
+    .trim()
+}
+
+/** `text`: show the result below the picture, unless the open row does. */
+export function AppPicture({
+  message,
+  text,
+}: {
+  message: FunctionCallMessage
+  text: boolean
+}) {
+  const { sessionId, resultEntryId: entryId, functionId } = message
+  const [theme] = useTheme()
+  const on = useAppPictures()
+  const state = useAppPicture(sessionId, entryId)
+  const place = useRef<HTMLDivElement>(null)
+  const dark = theme === 'dark'
+  const ask = (again: boolean) => {
+    if (sessionId && entryId)
+      void requestAppPicture({ sessionId, entryId, functionId, dark, again })
+  }
+  const wanted = on && !!sessionId && !!entryId
+  // The theme of the moment it comes into view: a picture keeps its own.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: asked once per call
+  useEffect(() => {
+    if (!wanted || !place.current) return
+    return observeFirstIntersection(place.current, () => ask(false))
+  }, [wanted, sessionId, entryId])
+
+  if (!wanted) return null
+  return (
+    <div ref={place} data-app-picture={state.phase}>
+      {state.phase === 'drawing' ? (
+        <p
+          role="status"
+          className="flex items-center gap-2 px-3 py-2 text-meta text-ink-faint"
+        >
+          <Loader2 aria-hidden className="size-3.5 animate-spin" />
+          Drawing the app
+        </p>
+      ) : state.phase === 'done' ? (
+        <>
+          {state.app.picture ? (
+            <Framed app={state.app} sessionId={sessionId} />
+          ) : (
+            <Without app={state.app} onAgain={() => ask(true)} />
+          )}
+          {text && state.app.picture && !message.unloaded ? (
+            <p
+              data-app-result-text=""
+              className="mt-2 line-clamp-6 whitespace-pre-wrap break-words px-3 text-meta text-ink-muted"
+            >
+              {resultText(message.output) || 'This tool gave no text'}
+            </p>
+          ) : null}
+        </>
+      ) : null}
+    </div>
+  )
+}
+
+function Framed({ app, sessionId }: { app: App; sessionId: string }) {
+  const picture = app.picture
+  const stored = useLazyAttachment(sessionId, picture?.attachment_id, true)
+  if (!picture) return null
+  const label = `Picture of an app from ${app.server}`
+  const notes = [
+    picture.cut && 'The picture ends here, the app goes on',
+    picture.reduced && "Drawn without data a hook changed or didn't clear",
+    app.left_out?.length && `Left out: ${app.left_out.join(', ')}`,
+  ].filter(Boolean)
+  return (
+    <figure
+      ref={stored.ref}
+      className="mx-0 mt-2 mb-0 max-w-full overflow-hidden rounded-lg border-2 border-edge bg-surface"
+      style={{ width: picture.width }}
+    >
+      <figcaption className="border-b border-edge px-3 py-1.5 text-meta text-ink-muted">
+        {label}
+      </figcaption>
+      {stored.state.phase === 'ready' ? (
+        <img
+          src={stored.state.dataUrl}
+          alt={`${label}. The result is below as text.`}
+          width={picture.width}
+          height={picture.height}
+          data-image-zoom=""
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: MessageList opens the focused picture in the viewer with Enter or Space
+          tabIndex={0}
+          className="block h-auto w-full cursor-zoom-in focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+        />
+      ) : (
+        <div
+          className="flex w-full items-center justify-center text-meta text-ink-faint"
+          style={{ aspectRatio: `${picture.width} / ${picture.height}` }}
+        >
+          {stored.state.phase === 'failed' ? (
+            stored.state.retryable ? (
+              <Button variant="secondary" size="sm" onClick={stored.request}>
+                Load the picture again
+              </Button>
+            ) : (
+              "Can't load the picture"
+            )
+          ) : (
+            <Loader2 aria-hidden className="size-4 animate-spin" />
+          )}
+        </div>
+      )}
+      {notes.length > 0 ? (
+        <div className="border-t border-edge px-3 py-1.5 text-meta break-words text-ink-faint">
+          {notes.map((note) => (
+            <p key={String(note)} className="m-0">
+              {note}
+            </p>
+          ))}
+        </div>
+      ) : null}
+    </figure>
+  )
+}
+
+function Without({ app, onAgain }: { app: App; onAgain: () => void }) {
+  const { words, again } = REASONS[app.reason ?? 'failed'] ?? REASONS.failed
+  return (
+    <p className="m-0 flex flex-wrap items-center gap-x-2 px-3 py-1 text-meta break-words text-ink-faint">
+      <span>{words(app.server, (app.left_out ?? []).join(', '))}</span>
+      {again ? (
+        <Button variant="link" size="sm" onClick={onAgain}>
+          Try again
+        </Button>
+      ) : null}
+    </p>
+  )
+}
