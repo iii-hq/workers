@@ -488,7 +488,8 @@ There are two sources, and a message that both find is one event with one
   filter or a watch names: a channel, a thread, a person, or what is for you (the
   last two through Slack's search, which needs a `user_token`, and for a filter
   `observe_as_person`). An observer that names none of them hears only of what
-  Slack's events bring.
+  Slack's events bring, and where none come `on_message_problems` in
+  `slack::config-status` says so.
 
 How often it may read is Slack's decision, per method, workspace and app
 ([rate limits](https://docs.slack.dev/apis/web-api/rate-limits/), as of December
