@@ -62,8 +62,14 @@ impl HookRegistry {
         let stored = crate::state::state_get(&self.iii, SCOPE, &key, timeout_ms).await;
         let mut opened: Opened = match stored {
             Ok(Value::Null) => Opened::default(),
-            Ok(row) => serde_json::from_value(row).unwrap_or_default(),
             // Unknown whether they ran: a second install is worse than a late one.
+            Ok(row) => match serde_json::from_value(row) {
+                Ok(opened) => opened,
+                Err(error) => {
+                    tracing::warn!(folder, scope = SCOPE, %key, %error, "the note of which hooks ran for this folder is damaged; none runs until it is deleted from State");
+                    return Vec::new();
+                }
+            },
             Err(error) => {
                 tracing::warn!(folder, %error, "could not read which hooks ran for this folder; none runs now");
                 return Vec::new();

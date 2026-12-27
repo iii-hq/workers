@@ -578,4 +578,18 @@ async fn a_folder_is_set_up_once() {
     let told: Vec<&Value> = told.map(|n| &n["custom"]["data"]["text"]).collect();
     let note = "NOTE from a hook that set this folder up, not from the person:\nInstalled.";
     assert_eq!(told, [note, note]);
+    drop(store);
+
+    // A note nobody can read says nothing about what ran: none runs, and it stays.
+    let damaged = json!({"folder": "/work/b", "ran": "yes"});
+    {
+        let mut store = stack.store.lock().unwrap();
+        let mut notes = store.state.iter_mut();
+        let (_, row) = notes.find(|(_, row)| row["folder"] == "/work/b").unwrap();
+        *row = damaged.clone();
+    }
+    turn_in("/work/b").await;
+    assert_eq!(asked().len(), 3, "not again");
+    let store = stack.store.lock().unwrap();
+    assert!(store.state.values().any(|row| *row == damaged));
 }
