@@ -19,11 +19,19 @@
   its preview card say the new name at once, in every open tab; delete it and the pill stops being
   a link. Before, a pill kept the title it had read until it was drawn again. A title that is
   cleared goes away too, also in the chat list, where the old one stayed until a reload.
+- A pin or an archived chat shows in every open chat list of the tab at once. Two lists side by side
+  each kept their own, and the last one to change saved over the other.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
 ### Added
 
+- **The chat's header says where the chat belongs: project / parent / this chat.** The parent is the
+  chat a sub-agent or a side chat belongs to, the one it was forked from, or the one whose agent
+  started it. A click opens it, and it folds to "…" when there is no room. The project starts a new
+  chat in it. The title opens the chat's menu, the same as in the list, with **Conversation
+  details** in it; a double-click or F2 renames the chat in place. A chat that a schedule started
+  says so behind its title and opens the schedule. The project's chip under the header is gone.
 - **A chat an agent started names the chat it came from.** "Started by Fix login bug", where it
   begins: the name is that chat's title of now, and opens it.
 - **A chat says who started it, when no person did.** Where it begins: "Started by the schedule
