@@ -1474,7 +1474,9 @@ test.describe('quiet tool rows', () => {
     await settle(page)
     await expect(rowOf(page, 'long-5')).toHaveCount(0)
     await page.evaluate(() => window.__transcript?.focus('long-5'))
-    await page.waitForTimeout(900)
+    await expect(rowOf(page, 'long-5')).toBeInViewport({ ratio: 0.9 })
+    // It stays there once everything has come to rest.
+    await settle(page)
     await expect(rowOf(page, 'long-5')).toBeInViewport({ ratio: 0.9 })
   })
 
