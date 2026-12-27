@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use crate::client::DEFAULT_CALL_TIMEOUT_MS;
 use crate::deadline::Deadline;
+use crate::discovery;
 use crate::probe::latest_terminal_observation;
 use crate::runtime::{RunError, RunPhase};
 use crate::services::RunServices;
@@ -45,7 +46,7 @@ impl ScenarioRunner<'_> {
         if !self.fixture.probe_actions.is_empty() {
             let mut actions = self.fixture.probe_actions.clone();
             actions.sort_by_key(|a| a.after_turns);
-            for action in actions {
+            for (place, action) in actions.iter().enumerate() {
                 let boundary = match action.after_parked {
                     Some(parked) => {
                         services
@@ -100,9 +101,20 @@ impl ScenarioRunner<'_> {
                     let down_ms = action.payload["down_ms"].as_u64().unwrap_or_default();
                     self.restart_harness(stack, services, active, down_ms)
                         .await?;
+                    // It registers its functions one by one.
+                    let next: Vec<&str> = actions[place + 1..]
+                        .iter()
+                        .map(|action| action.function_id.as_str())
+                        .filter(|id| id.starts_with("harness::"))
+                        .collect();
+                    discovery::wait_for_functions(services.client(), &next, deadline)
+                        .await
+                        .map_err(|error| {
+                            RunError::runner(phase, "wait for the restarted harness", error)
+                        })?;
                     continue;
                 }
-                self.fire_probe_action(services, &action, deadline).await?;
+                self.fire_probe_action(services, action, deadline).await?;
             }
         }
 

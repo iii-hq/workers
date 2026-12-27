@@ -137,27 +137,19 @@ async fn a_stop_that_comes_while_the_turn_ends_at_the_limit_counts() {
     let stack = agent().await;
     let turn = start(&stack, "hello").await;
     let ending = stack.deps.locks.guard("s1").await;
-    let before = stack.deps.cancels.tick(None);
     let deps = stack.deps.clone();
     let stop = tokio::spawn(async move {
         crate::functions::stop::handle(&deps, stop_req(None))
             .await
             .unwrap()
     });
-    // It has noted itself, and now waits for the lock: nothing else is between the two.
-    let noted = async {
-        while stack
-            .deps
-            .cancels
-            .stopped_since("s1", Some(before))
-            .is_none()
-        {
+    let waits = async {
+        while !stack.deps.locks.wanted("s1") {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     };
-    let noted = tokio::time::timeout(Duration::from_secs(10), noted).await;
-    noted.expect("the stop reaches the harness");
-    assert!(!stop.is_finished());
+    let waits = tokio::time::timeout(Duration::from_secs(10), waits).await;
+    waits.expect("the stop waits for the turn's end");
     let resets_at_ms = u64::try_from(AgentMessage::now_ms() + HOUR).ok();
     let end = TurnEnd {
         status: TurnStatus::Failed,
