@@ -1,5 +1,5 @@
 import { Check, Copy, WrapText } from '@iii-workers/icons'
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { CodeHighlight } from '@/lib/syntax'
 import { cn } from '@/lib/utils'
@@ -55,6 +55,8 @@ interface CodeBlockProps {
   code: string
   /** The fence's language id as written, lower-cased; undefined for a bare fence. */
   language?: string
+  /** Which file the code is from, instead of the language's name. */
+  file?: ReactNode
   className?: string
 }
 
@@ -67,7 +69,7 @@ interface CodeBlockProps {
  * from output while selection and the copy button only ever carry the
  * source itself.
  */
-export function CodeBlock({ code, language, className }: CodeBlockProps) {
+export function CodeBlock({ code, language, file, className }: CodeBlockProps) {
   const shell = isShellLanguage(language)
   const prismLanguage = language
     ? (LANGUAGE_ALIASES[language] ?? language)
@@ -84,7 +86,7 @@ export function CodeBlock({ code, language, className }: CodeBlockProps) {
     >
       <div className="chat-code-block__head">
         <span className="chat-code-block__lang">
-          {language ?? (shell ? 'shell' : '')}
+          {file ?? language ?? (shell ? 'shell' : '')}
         </span>
         <IconButton
           label="Wrap lines"

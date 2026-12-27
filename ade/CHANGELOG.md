@@ -25,6 +25,8 @@
 
 ### Added
 
+- A code block that says which file it is from (```` ```ts src/app.ts ````) shows the file's name and
+  symbol over the code, and a click opens the file.
 - **Contrast, chat width and panel animation in Settings, Appearance.** Contrast follows the device
   (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
   wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and
