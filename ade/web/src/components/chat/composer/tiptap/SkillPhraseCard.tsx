@@ -8,7 +8,9 @@ import {
 } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Popover, PopoverContent } from '@/components/shadcn/popover'
-import type { SkillEntry } from '@/lib/backend/directory-prompts'
+import { getSkill, type SkillEntry } from '@/lib/backend/directory-prompts'
+import type { FileMentionRef } from '@/lib/file-mention-token'
+import { getIiiClient } from '@/lib/iii-client'
 import { useSkillPhrases } from '@/lib/skill-phrase-source'
 import {
   type LitPhrase,
@@ -60,12 +62,61 @@ function originOf({ source, phrases_by }: SkillEntry): string {
   return phrases_by === 'person' ? `${from} · your phrase` : from
 }
 
+/** The skill whose file is being opened, or why it can't be. */
+type Opening = { id: string; problem?: string } | null
+
 /**
- * What a lit phrase stands for: the skill, what it does, and "Not this time".
+ * Opens a skill's file beside the chat; only its worker knows where that is.
+ * It belongs to the message box and not to the card, which closes as soon as
+ * the pointer leaves it: the file still opens then, but not once the person is
+ * in another chat, and of two presses only for the last.
+ */
+function useSkillFile(
+  openFile: ((ref: FileMentionRef) => void) | undefined,
+  opened: () => void,
+) {
+  const [opening, setOpening] = useState<Opening>(null)
+  const last = useRef(0)
+  useEffect(
+    () => () => {
+      last.current += 1
+    },
+    [],
+  )
+  const open = async (id: string) => {
+    last.current += 1
+    const mine = last.current
+    setOpening({ id })
+    let path: string | undefined
+    let problem = 'Its file could not be found.'
+    try {
+      path = (await getSkill(await getIiiClient(), id)).path
+    } catch {
+      problem = 'Its file could not be looked up. Try again.'
+    }
+    if (mine !== last.current) return
+    setOpening(path ? null : { id, problem })
+    if (!path) return
+    openFile?.({ path })
+    opened()
+  }
+  return { opening, open }
+}
+
+/**
+ * What a lit phrase stands for: the skill, what it does, its file, and "Not
+ * this time".
  * Opened by the pointer or a tap; the caret stays in the text. The keyboard
  * has Escape and Tab in the words themselves, and hears of them here.
  */
-export function SkillPhraseCard({ editor }: { editor: Editor | null }) {
+export function SkillPhraseCard({
+  editor,
+  openFile,
+}: {
+  editor: Editor | null
+  /** Absent where the page can't open files. */
+  openFile?: (ref: FileMentionRef) => void
+}) {
   const lit = useEditorState(editor, litPhrases, NONE)
   const takenBack = useEditorState(editor, skillsTakenBack, NO_SKILLS)
   const { skills } = useSkillPhrases()
@@ -130,6 +181,7 @@ export function SkillPhraseCard({ editor }: { editor: Editor | null }) {
     announce(`Not this time: ${names}.`)
   }, [takenBack, skills])
 
+  const file = useSkillFile(openFile, () => setAt(null))
   const phrase = lit.find((one) => one.from === at)
   // Its words are gone: the next ones at this place open nothing by themselves.
   const gone = at !== null && phrase === undefined
@@ -184,6 +236,28 @@ export function SkillPhraseCard({ editor }: { editor: Editor | null }) {
                       <p className="text-xs text-ink-faint">
                         {originOf(skill)}
                       </p>
+                      {openFile ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="self-start"
+                          disabled={
+                            file.opening?.id === id && !file.opening.problem
+                          }
+                          onClick={() => {
+                            void file.open(id)
+                            // The caret belongs in the words.
+                            editor.view.focus()
+                          }}
+                        >
+                          View instructions
+                        </Button>
+                      ) : null}
+                      {file.opening?.id === id && file.opening.problem ? (
+                        <p role="alert" className="text-xs text-ink-faint">
+                          {file.opening.problem}
+                        </p>
+                      ) : null}
                     </>
                   ) : null}
                   {goes ? null : (
