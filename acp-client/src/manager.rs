@@ -1,7 +1,7 @@
 //! The agents the worker runs: the configuration as loaded, each agent's
 //! cached probe, the probes themselves, and the per-agent functions.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -15,7 +15,9 @@ use serde_json::{Map, Value};
 use tokio::task::JoinHandle;
 
 use crate::agent_path::{PathSources, build, read_shell_path, usable_folders};
-use crate::builtin::{Builtin, Found, declared_files, detect, iii_cli_env, merge, missing_adapter};
+use crate::builtin::{
+    Builtin, Found, declared_files, detect, iii_cli_env, merge, missing_adapter, shares_name,
+};
 use crate::cache::{AgentCache, ProbeStatus, SCOPE};
 use crate::config::{AgentEntry, AutoAllow, Issue, RawConfig, Settings, parse};
 use crate::describe;
@@ -111,6 +113,10 @@ struct Inner {
     /// file changed, so a program that only shares a row's name is not
     /// started on every recheck.
     failed_files: HashMap<String, FileStamp>,
+    /// The agents that answered a probe as one, by key: what shows a built-in
+    /// whose command's name other programs have too. It stays shown when a
+    /// later probe fails.
+    answered: HashSet<String>,
     /// How many whole results each agent's cache took: a probe's, or what a
     /// turn's `initialize` and `session/new` found. A probe started before
     /// the latest one is older than it.
@@ -187,6 +193,7 @@ impl Manager {
                 shell: ShellRead::default(),
                 found_files: HashMap::new(),
                 failed_files: HashMap::new(),
+                answered: HashSet::new(),
                 outcomes: HashMap::new(),
             }),
             applying: tokio::sync::Mutex::default(),
@@ -319,6 +326,7 @@ impl Manager {
                 .chain(fresh.iter().map(|e| &e.key))
             {
                 inner.caches.remove(key);
+                inner.answered.remove(key);
             }
             inner.settings = new;
             let Inner {
@@ -345,15 +353,17 @@ impl Manager {
         for entry in fresh {
             self.load_cache(&entry).await;
             let manager = self.clone();
-            tokio::spawn(async move { manager.run_probe(&entry.key, false).await });
+            tokio::spawn(async move {
+                let hidden = manager.is_hidden(&entry);
+                manager.run_probe(&entry.key, false).await;
+                manager.show_answered(&entry, hidden).await;
+            });
         }
         let wanted = {
             let inner = self.lock();
-            inner
-                .settings
-                .agents
-                .values()
-                .filter(|e| !e.disabled)
+            let agents = inner.settings.agents.values();
+            agents
+                .filter(|e| !e.disabled && !self.hides(&inner, e))
                 .flat_map(|e| agent_functions(self, e))
                 .collect()
         };
@@ -498,13 +508,36 @@ impl Manager {
         match serde_json::from_value::<AgentCache>(stored) {
             Ok(mut cache) if cache.fingerprint == entry.fingerprint() => {
                 cache.drop_thinking_level_modes();
+                let mut inner = self.lock();
+                if cache.status != ProbeStatus::Failed {
+                    inner.answered.insert(entry.key.clone());
+                }
                 // The runtime may have filled it meanwhile, and that is newer.
-                self.lock().caches.entry(entry.key.clone()).or_insert(cache);
+                inner.caches.entry(entry.key.clone()).or_insert(cache);
             }
             Ok(_) => {}
             Err(error) => {
                 tracing::warn!(agent = %entry.key, %error, "ignoring an unreadable cached probe")
             }
+        }
+    }
+
+    /// Whether `entry` is a built-in that may be another program under its
+    /// command's name, as it has not answered as an agent yet: it is not
+    /// listed and is no harness.
+    fn hides(&self, inner: &Inner, entry: &AgentEntry) -> bool {
+        shares_name(self.options.builtins, entry) && !inner.answered.contains(&entry.key)
+    }
+
+    fn is_hidden(&self, entry: &AgentEntry) -> bool {
+        self.hides(&self.lock(), entry)
+    }
+
+    /// Registers the functions of `entry`, `hidden` before its probe, once
+    /// that found an agent.
+    async fn show_answered(self: &Arc<Self>, entry: &AgentEntry, hidden: bool) {
+        if hidden && !self.is_hidden(entry) {
+            self.reapply().await;
         }
     }
 
@@ -596,6 +629,9 @@ impl Manager {
                     .filter(|old| old.fingerprint == cache.fingerprint)
                     .and_then(|old| old.available_commands.clone());
             }
+            if cache.status != ProbeStatus::Failed {
+                inner.answered.insert(key.to_string());
+            }
             inner.caches.insert(key.to_string(), cache.clone());
             match file.filter(|_| entry.builtin && cache.status == ProbeStatus::Failed) {
                 Some(file) => inner.failed_files.insert(key.to_string(), file),
@@ -627,7 +663,12 @@ impl Manager {
                 continue;
             }
             tracing::debug!(agent = %key, "the recheck probes the agent again");
+            let entry = self.entry(&key).await;
+            let hidden = entry.as_ref().is_some_and(|e| self.is_hidden(e));
             self.probe_held(&key, false).await;
+            if let Some(entry) = entry {
+                self.show_answered(&entry, hidden).await;
+            }
         }
         true
     }
@@ -718,6 +759,7 @@ impl Manager {
             .settings
             .agents
             .values()
+            .filter(|e| !self.hides(&inner, e))
             .map(|e| row(e, inner.caches.get(&e.key), self.runs.live_sessions(&e.key)))
             .collect();
         AgentsList {
@@ -728,10 +770,15 @@ impl Manager {
 
     /// Probes the agent now, after any probe already running for it.
     pub async fn probe(self: &Arc<Self>, key: &str) -> Result<AgentRow, String> {
-        self.snapshot(key)?;
+        let (entry, _) = self.snapshot(key)?;
+        let hidden = self.is_hidden(&entry);
         let one = self.probe_lock(key);
-        let _one = one.lock().await;
-        self.probe_row(key).await
+        let row = {
+            let _one = one.lock().await;
+            self.probe_row(key).await
+        };
+        self.show_answered(&entry, hidden).await;
+        row
     }
 
     /// A probe no person asked for, after any already running for the agent:

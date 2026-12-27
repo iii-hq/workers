@@ -31,6 +31,11 @@ pub struct Builtin {
     /// that holds the family names each account's folder, and the agent
     /// starts with it ([`account_home`]).
     pub account_family: Option<&'static str>,
+    /// Set for the agent whatever else is on, as its registry entry says.
+    pub env: &'static [(&'static str, &'static str)],
+    /// Other programs have the command's name too: the row shows only once
+    /// the program answered as an ACP agent.
+    pub shared_name: bool,
 }
 
 /// The variable that names an account's folder, by family.
@@ -170,6 +175,13 @@ pub fn replaces_family(table: &[Builtin], entry: &AgentEntry) -> bool {
     row.is_some_and(|r| r.account_family.is_some())
 }
 
+/// Whether `entry` is the built-in of a row in `table` whose command's name
+/// other programs have too.
+pub fn shares_name(table: &[Builtin], entry: &AgentEntry) -> bool {
+    let row = table.iter().find(|r| entry.builtin && r.key == entry.key);
+    row.is_some_and(|r| r.shared_name)
+}
+
 /// Whether `entry` is the built-in of a row in `table` whose sessions move
 /// to the folder they are resumed in.
 pub fn moves_sessions(table: &[Builtin], entry: &AgentEntry) -> bool {
@@ -240,6 +252,10 @@ pub const BUILTINS: &[Builtin] = &[
     row("kiro", "Kiro CLI", "kiro-cli", &["acp"]),
     row("minimax", "MiniMax Code", "code-acp", &["acp"]),
     Builtin {
+        env: &[("MUSE_EXPERIMENTAL_ACP", "on")],
+        ..shared("muse", "Muse Code", "muse", &["acp"])
+    },
+    Builtin {
         fallback: Some(Fallback {
             needs: "pi",
             package: PI_ACP,
@@ -277,6 +293,20 @@ const fn row(
         protocol: 1,
         moves_sessions: false,
         account_family: None,
+        env: &[],
+        shared_name: false,
+    }
+}
+
+const fn shared(
+    key: &'static str,
+    name: &'static str,
+    command: &'static str,
+    args: &'static [&'static str],
+) -> Builtin {
+    Builtin {
+        shared_name: true,
+        ..row(key, name, command, args)
     }
 }
 
@@ -431,6 +461,7 @@ pub fn merge(
             .filter(|f| f.runs_needs)
             .zip(found.needs.as_deref().and_then(Path::to_str));
         let env = needs.map(|(f, needs)| (f.env.to_string(), needs.to_string()));
+        let rows = row.env.iter().map(|(k, v)| (k.to_string(), v.to_string()));
         settings.agents.insert(
             row.key.to_string(),
             AgentEntry {
@@ -438,7 +469,7 @@ pub fn merge(
                 name: row.name.to_string(),
                 command: path.to_string(),
                 args,
-                env: env.into_iter().collect(),
+                env: rows.chain(env).collect(),
                 mode: None,
                 cwd: None,
                 disabled: false,
@@ -580,6 +611,8 @@ mod tests {
             protocol: 1,
             moves_sessions: false,
             account_family: None,
+            env: &[],
+            shared_name: false,
         },
         Builtin {
             key: "k2",
@@ -591,6 +624,8 @@ mod tests {
             protocol: 1,
             moves_sessions: false,
             account_family: None,
+            env: &[],
+            shared_name: false,
         },
     ];
 
@@ -678,7 +713,7 @@ mod tests {
 
     #[test]
     fn the_table_is_the_designs() {
-        assert_eq!(BUILTINS.len(), 32);
+        assert_eq!(BUILTINS.len(), 33);
         let spot = [
             ("antigravity", "Antigravity", "agy", &["acp"][..]),
             ("codex", "Codex", "codex-acp", &[][..]),
@@ -712,9 +747,15 @@ mod tests {
                     protocol: row.protocol,
                     moves_sessions: row.moves_sessions,
                     account_family: row.account_family,
+                    env: &[],
+                    shared_name: false,
                 }
             );
         }
+        // A name a person may have another program under.
+        let shared = BUILTINS.iter().filter(|r| r.shared_name);
+        let shared: Vec<_> = shared.map(|r| r.key).collect();
+        assert_eq!(shared, ["muse"]);
         // Only Codex's accounts are held by a worker (harness-hub W8).
         let on_accounts: Vec<_> = BUILTINS
             .iter()
@@ -765,7 +806,7 @@ mod tests {
         assert!(CODEX_III_CLI_ENV[0].1.contains(r#""III_URL":"{III_URL}""#));
         assert_eq!(with_env[0].key, "codex");
         assert_eq!(BUILTINS[0].key, "antigravity");
-        assert_eq!(BUILTINS[31].key, "vibe");
+        assert_eq!(BUILTINS[32].key, "vibe");
         // Claude Code is the `claude-code` Chat harness of provider-claude-code, not a built-in.
         assert!(BUILTINS.iter().all(|r| r.key != "claude"));
     }
@@ -789,7 +830,8 @@ mod tests {
                     .chain(r.args.iter().copied())
                     .collect::<Vec<_>>()
                     .join(" ");
-                let mut command = format!("`{command}`");
+                let env = r.env.iter().map(|(k, v)| format!("{k}={v} "));
+                let mut command = format!("`{}{command}`", env.collect::<String>());
                 if let Some(f) = r.fallback {
                     let args = fallback_args(&f, "<prefix>").join(" ");
                     command += &format!(
@@ -829,6 +871,8 @@ mod tests {
                     protocol: 1,
                     moves_sessions: false,
                     account_family: None,
+                    env: &[],
+                    shared_name: false,
                 })
                 .collect()
         };
@@ -933,6 +977,23 @@ mod tests {
         );
         assert_eq!(builtins(&s), vec!["k"]);
         assert!(!s.agents["mine"].builtin);
+    }
+
+    #[test]
+    fn a_row_s_variables_are_the_entry_s() {
+        let table = [Builtin {
+            env: &[("AGENT_SPEAKS_ACP", "on")],
+            ..row("muse", "Muse Code", "muse", &["acp"])
+        }];
+        let files = [found("muse", "/bin/muse", "/bin/muse")];
+        let raw = raw(json!({}));
+        let mut settings = parse(&raw);
+        merge(&mut settings, &raw, &table, &files, &[], &empty(), &|_| {
+            false
+        });
+        let entry = &settings.agents["muse"];
+        assert_eq!(entry.env["AGENT_SPEAKS_ACP"], "on");
+        assert!(!shares_name(&table, entry));
     }
 
     #[test]

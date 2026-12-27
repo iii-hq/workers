@@ -7,6 +7,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **Muse Code is found when it is installed.** The worker starts it as
+  `muse acp`, with `MUSE_EXPERIMENTAL_ACP=on`, as the ACP registry says.
+  Other programs are called `muse` too, so it shows only once the program has
+  answered as an ACP agent.
 - **Files in a reply open on a click.** The note on iii asks for each file a
   reply names as a link to its absolute path, with the line, as
   `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
