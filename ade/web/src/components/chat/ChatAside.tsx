@@ -216,6 +216,8 @@ interface ChatAsideProps {
   onAskAgent?: (text: string, send: boolean) => void
   /** Open a new chat in this chat's folder (see ChatContextPanel). */
   onNewChatHere?: () => void
+  /** Open one with a text and a worktree of its own (see ChatContextPanel). */
+  onNewChatWith?: (text: string) => void
   /** The engine's context items (`harness::context-items`), when it has them. */
   contextItems?: ContextItems | null
   /** The checklists the agent finished, newest first (ChatView's read). */
@@ -263,6 +265,7 @@ export function ChatAside({
   onJumpToMessage,
   onAskAgent,
   onNewChatHere,
+  onNewChatWith,
   contextItems = null,
   finishedChecklists,
   itemCount = 0,
@@ -991,6 +994,7 @@ export function ChatAside({
       kanbanAvailable={ctx.kanbanAvailable}
       onAskAgent={onAskAgent}
       onNewChatHere={onNewChatHere}
+      onNewChatWith={onNewChatWith}
       onAutoFixChange={(key, seen) => {
         const { [key]: _old, ...rest } = autoFixState(conversation)
         ctx.setSessionMetadata(conversation.id, {

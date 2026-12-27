@@ -4967,20 +4967,28 @@ export function ChatView({
       attachments: [],
     })
   }
-  // Another chat in this one's folder, on its model, left unsent.
-  const newChatHere =
-    onOpenNewChat && conversation.workingDir
-      ? () =>
-          onOpenNewChat({
-            text: '',
-            model: conversation.model ?? null,
-            thinkingLevel,
-            workingDir: conversation.workingDir ?? null,
-            keepFolder: true,
-            projectId: conversation.projectId,
-            systemPrompt: DEFAULT_SYSTEM_PROMPT_STATE,
-            attachments: [],
-          })
+  // Another chat on this one's folder and model, left unsent.
+  const openAnother = (
+    more: Pick<NewChatDraft, 'text' | 'keepFolder' | 'ownWorktree'>,
+  ) =>
+    onOpenNewChat?.({
+      ...more,
+      model: conversation.model ?? null,
+      thinkingLevel,
+      workingDir: conversation.workingDir ?? null,
+      projectId: conversation.projectId,
+      systemPrompt: DEFAULT_SYSTEM_PROMPT_STATE,
+      attachments: [],
+    })
+  const canOpenAnother = Boolean(onOpenNewChat && conversation.workingDir)
+  const newChatHere = canOpenAnother
+    ? () => openAnother({ text: '', keepFolder: true })
+    : undefined
+  // With a task that switches branches it needs a worktree. A harness without
+  // them has no such setting.
+  const newChatWith =
+    canOpenAnother && chatSettings.worktrees
+      ? (text: string) => openAnother({ text, ownWorktree: true })
       : undefined
   const handoffDialog = (
     <ConfirmDialog
@@ -5809,6 +5817,7 @@ export function ChatView({
               }}
               onAskAgent={askAgent}
               onNewChatHere={newChatHere}
+              onNewChatWith={newChatWith}
             />
           </>
         ) : null}

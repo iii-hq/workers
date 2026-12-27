@@ -1,6 +1,6 @@
 /**
- * "Fix" and "Resolve": the task goes into this chat's composer, for the person
- * to read and to send.
+ * "Fix" and "Resolve": the task goes into this chat's composer, or into that of
+ * a new chat, for the person to read and to send.
  */
 import { type ReactNode, useState } from 'react'
 import type { GhRunner, PullRequestRow } from '@/lib/chat-aside'
@@ -17,24 +17,36 @@ export type PullRequestTask = 'fix' | 'resolve'
 export function usePullRequestTasks({
   withGh,
   onAskAgent,
+  onNewChatWith,
 }: {
   withGh: () => Promise<GhRunner | null>
   onAskAgent?: (text: string, send: boolean) => void
+  onNewChatWith?: (text: string) => void
 }): {
-  write: (pr: PullRequestRow, kind: PullRequestTask) => Promise<void>
+  write: (
+    pr: PullRequestRow,
+    kind: PullRequestTask,
+    newChat?: boolean,
+  ) => Promise<void>
   notice: ReactNode
 } {
   const { failedLog } = useKnownChatCapabilities()
   const [said, setSaid] = useState(0)
 
-  const write = async (pr: PullRequestRow, kind: PullRequestTask) => {
+  const write = async (
+    pr: PullRequestRow,
+    kind: PullRequestTask,
+    newChat = false,
+  ) => {
     let task: string
-    if (kind === 'resolve') task = resolveConflictsTask(pr)
+    if (kind === 'resolve') task = resolveConflictsTask(pr, newChat)
     else {
       const gh = await withGh()
       const checks = gh && (await readFailedChecks(gh, pr, failedLog))
-      task = fixChecksTask(pr, checks)
+      task = fixChecksTask(pr, checks, newChat)
     }
+    // It opens there, with the task in front of the person.
+    if (newChat) return onNewChatWith?.(task)
     onAskAgent?.(task, false)
     setSaid((seq) => seq + 1)
   }

@@ -3,6 +3,10 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import {
+  resetChatSettingsForTests,
+  seedChatSettingsForTests,
+} from '@/hooks/use-chat-settings'
 import type { ChatBackend } from '@/lib/backend'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { type ChatStart, isChatStarting, stopChatStart } from '@/lib/chat-start'
@@ -37,6 +41,7 @@ const mocks = vi.hoisted(() => ({
     yield* []
   }),
   newChatHere: undefined as undefined | (() => void),
+  newChatWith: undefined as undefined | ((text: string) => void),
   open: vi.fn(),
   composer: null as null | {
     onSubmit: (payload: ComposerSubmitPayload) => Promise<void>
@@ -115,8 +120,12 @@ vi.mock('./Composer', () => ({
 }))
 vi.mock('./ChatAside', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  ChatAside: (props: { onNewChatHere?: () => void }) => {
+  ChatAside: (props: {
+    onNewChatHere?: () => void
+    onNewChatWith?: (text: string) => void
+  }) => {
     mocks.newChatHere = props.onNewChatHere
+    mocks.newChatWith = props.onNewChatWith
     return null
   },
 }))
@@ -208,6 +217,7 @@ afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
   setChatCapabilitiesForTests(null)
+  resetChatSettingsForTests()
   vi.unstubAllGlobals()
 })
 const file = { id: 'f', name: 'a.txt', size: 1, type: 'text/plain' }
@@ -366,6 +376,41 @@ it('opens another chat in this folder as it is, in the same project', async () =
       text: '',
     }),
   )
+})
+
+it('writes a task into another chat with a worktree of its own, and sends nothing', async () => {
+  const chat = { ...draft, draft: undefined, started: true, projectId: 'prj_a' }
+  const seed = (worktrees?: object) =>
+    act(async () =>
+      seedChatSettingsForTests({
+        descriptions: { agent_writes: true },
+        ...(worktrees ? { worktrees } : {}),
+      }),
+    )
+  // A harness that makes none: two chats would share the folder.
+  await seed()
+  await show(chat)
+  expect(mocks.newChatWith).toBeUndefined()
+  expect(mocks.newChatHere).toBeDefined()
+  // One that can, also where new chats get none by themselves.
+  await seed({ new_chats: false, from_remote: true })
+  await show({ ...chat, workingDir: null })
+  expect(mocks.newChatWith).toBeUndefined()
+  await show(chat)
+  await act(async () => mocks.newChatWith?.('Fix it'))
+  expect(mocks.open).toHaveBeenCalledOnce()
+  const [opened] = mocks.open.mock.calls[0] ?? []
+  expect(opened).toMatchObject({
+    text: 'Fix it',
+    model: 'openai::one',
+    workingDir: '/w/acme',
+    projectId: 'prj_a',
+    ownWorktree: true,
+  })
+  expect(opened).not.toHaveProperty('keepFolder')
+  expect(mocks.stream).not.toHaveBeenCalled()
+  // What is typed in this chat stays there.
+  expect(mocks.setDraftText).not.toHaveBeenCalled()
 })
 
 it('stays where it was when its worktree is gone, and says so at the next message', async () => {

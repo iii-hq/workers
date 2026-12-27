@@ -77,6 +77,23 @@ describe('the tasks', () => {
   })
 })
 
+describe('the tasks for a new chat', () => {
+  it('say how to get to the branch from a worktree that starts elsewhere', () => {
+    for (const [here, there] of [
+      [resolveConflictsTask(pr), resolveConflictsTask(pr, true)],
+      [fixChecksTask(pr, []), fixChecksTask(pr, [], true)],
+    ]) {
+      expect(there).toContain('fetch it and check it out here')
+      expect(there).toContain('push it to `fix/till`')
+      expect(there).toContain('leave that folder as it is')
+      expect(there).toContain('change nothing, stop and say so')
+      // In this chat's own folder there is no other one to leave alone.
+      expect(here).not.toContain('another folder')
+      expect(here).toContain('switching to it or checking it out first')
+    }
+  })
+})
+
 describe('appendTask', () => {
   it('goes below what is typed, with an empty line between', () => {
     expect(appendTask('', 'Fix it')).toBe('Fix it')

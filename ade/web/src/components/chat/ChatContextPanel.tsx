@@ -257,6 +257,12 @@ interface ChatContextPanelProps {
   onRestorePullRequest?: (key: string) => void
   /** Open a new chat that works in this chat's folder, a worktree included. */
   onNewChatHere?: () => void
+  /**
+   * Open a new chat with this text in its composer and a git worktree of its
+   * own. Absent where the harness makes none: two chats that switch branches
+   * can't share a folder.
+   */
+  onNewChatWith?: (text: string) => void
   /** Stop listing a pull request in this chat's panel (`repo#number`). */
   onDismissPullRequest?: (key: string) => void
   /** Start (a baseline) or stop (null) auto-fix on a PR (`repo#number`). */
@@ -392,6 +398,7 @@ export function ChatContextPanel({
   onAskAgent,
   onRestorePullRequest,
   onNewChatHere,
+  onNewChatWith,
   onDismissPullRequest,
   onAutoFixChange,
   items = null,
@@ -794,6 +801,7 @@ export function ChatContextPanel({
   const { write: writeTask, notice: taskNotice } = usePullRequestTasks({
     withGh,
     onAskAgent,
+    onNewChatWith,
   })
   const actOnPr = async (pr: PullRequestRow, action: PrAction) => {
     const gh = await withGh()
@@ -844,10 +852,14 @@ export function ChatContextPanel({
     const row = listedPrs.find((pr) => pullRequestKey(pr) === key)
     return whyNoLonger(row, subject, builtOn(asked, allPrs, subject.base))
   })
-  const writePrTask = async (pr: PullRequestRow, kind: PullRequestTask) => {
+  const writePrTask = async (
+    pr: PullRequestRow,
+    kind: PullRequestTask,
+    newChat = false,
+  ) => {
     busy(pr, true)
     try {
-      await writeTask(pr, kind)
+      await writeTask(pr, kind, newChat)
     } finally {
       busy(pr, false)
     }
@@ -1515,7 +1527,10 @@ export function ChatContextPanel({
           {prRows.shown.map((pr) => {
             const stateRead = !unknownState.has(pullRequestKey(pr))
             const next = buttonOf(pr)
-            const needsAgent = next?.kind === 'fix' || next?.kind === 'resolve'
+            const task =
+              next?.kind === 'fix' || next?.kind === 'resolve'
+                ? next.kind
+                : null
             return (
               <Row
                 key={`${pr.repo}#${pr.number}`}
@@ -1553,7 +1568,7 @@ export function ChatContextPanel({
                   )
                 }
                 button={
-                  next && (!needsAgent || onAskAgent) ? (
+                  next && (!task || onAskAgent) ? (
                     <PullRequestButton
                       state={next}
                       number={pr.number}
@@ -1590,6 +1605,18 @@ export function ChatContextPanel({
                         : undefined
                     }
                     busy={!!prBusy[pullRequestKey(pr)]}
+                    newChatTask={
+                      // `summary`: the folder is in a git repository.
+                      task && onNewChatWith && summary
+                        ? {
+                            label:
+                              task === 'fix'
+                                ? 'Fix in a new chat'
+                                : 'Resolve in a new chat',
+                            onSelect: () => void writePrTask(pr, task, true),
+                          }
+                        : undefined
+                    }
                     canMerge={next?.kind === 'merge' && !next.blocked}
                     onTopOf={builtOn(pr, allPrs)}
                     queues={hasQueue(pr, pr.merge?.base)}
@@ -2511,6 +2538,7 @@ type PrAction = MenuAction | 'merge'
 function PullRequestMenu({
   pr,
   busy,
+  newChatTask,
   canMerge,
   canWrite,
   onTopOf,
@@ -2528,6 +2556,8 @@ function PullRequestMenu({
   onShow?: () => void
   pr: PullRequestRow
   busy: boolean
+  /** What the row's "Fix" or "Resolve" does, in a new chat. */
+  newChatTask?: { label: string; onSelect: () => void }
   /** The row's button merges it now. */
   canMerge: boolean
   canWrite: boolean
@@ -2602,6 +2632,17 @@ function PullRequestMenu({
         {live ? (
           <>
             <DropdownMenuSeparator />
+            {newChatTask ? (
+              <DropdownMenuItem
+                disabled={busy || old !== null}
+                aria-describedby={old ? `${ids}-new` : undefined}
+                onSelect={newChatTask.onSelect}
+              >
+                <Plus aria-hidden className="size-4 text-ink-faint" />
+                {newChatTask.label}
+                {reason('new', old)}
+              </DropdownMenuItem>
+            ) : null}
             <DropdownMenuCheckboxItem
               box
               checked={autoFix}

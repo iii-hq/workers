@@ -32,6 +32,8 @@ const github = vi.hoisted(() => ({
   cutOff: false as boolean | 'call',
   /** Nothing can be read. */
   down: false,
+  /** The chat's folder is in a git repository. */
+  repository: true,
   /** What a merge makes of it. */
   after: {} as Record<string, unknown>,
   calls: [] as string[],
@@ -44,7 +46,7 @@ vi.mock('@/lib/iii-client', () => ({
       if (fn === 'ade::context::list') return { items: [] }
       if (fn === 'shell::exec')
         return {
-          exit_code: 0,
+          exit_code: github.repository ? 0 : 128,
           stdout: args.includes('status')
             ? '## fix/till...origin/fix/till\n'
             : args.includes('remote')
@@ -94,6 +96,7 @@ vi.mock('@/lib/panel-context', () => ({ requestPanelOpen: vi.fn() }))
 import { ChatContextPanel } from './ChatContextPanel'
 
 const ask = vi.fn()
+const newChat = vi.fn()
 const restore = vi.fn()
 let root: Root | null = null
 let view: HTMLElement
@@ -107,8 +110,11 @@ const settle = () =>
 async function render({
   metadata,
   capabilities = {},
+  worktrees = true,
 }: {
   metadata?: Record<string, unknown>
+  /** The harness can give a new chat one. */
+  worktrees?: boolean
   capabilities?: Partial<ChatCapabilities>
 } = {}) {
   await act(async () => setChatCapabilitiesForTests(capabilities))
@@ -149,6 +155,7 @@ async function render({
           shellAvailable
           githubAvailable
           onAskAgent={ask}
+          onNewChatWith={worktrees ? newChat : undefined}
           onDismissPullRequest={() => {}}
           onRestorePullRequest={restore}
           onAutoFixChange={() => {}}
@@ -213,6 +220,7 @@ beforeEach(() => {
   window.localStorage.clear()
   resetFoldedGroups()
   ask.mockReset()
+  newChat.mockReset()
   restore.mockReset()
   Object.assign(github, {
     pr: {
@@ -236,6 +244,7 @@ beforeEach(() => {
     refuse: null,
     cutOff: false,
     down: false,
+    repository: true,
     after: { state: 'MERGED' },
     calls: [],
   })
@@ -347,6 +356,84 @@ describe('Fix and Resolve', () => {
       expect.stringMatching(/conflicts[\s\S]*`fix\/till`[\s\S]*`main`/),
       false,
     )
+  })
+})
+
+describe('Fix and Resolve in a new chat', () => {
+  const inNewChat = () =>
+    [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (el) => / in a new chat/.test(el.textContent ?? ''),
+    )
+
+  it.each([
+    ['Fix', {}, /- `lint`/],
+    ['Resolve', { mergeable: 'CONFLICTING' }, /^Resolve the conflicts of/],
+  ])('hand "%s" to it, and write nothing here', async (word, pr, task) => {
+    github.checks = FAILED
+    Object.assign(github.pr, pr)
+    await render()
+    await press('Actions for o/r#9')
+    expect(inNewChat()?.textContent).toBe(`${word} in a new chat`)
+    await act(async () => inNewChat()?.click())
+    await settle()
+    expect(newChat).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(task))
+    expect(newChat.mock.calls[0]?.[0]).toContain('If another folder already')
+    expect(ask).not.toHaveBeenCalled()
+    expect(document.body.textContent).not.toContain("It's in the composer.")
+    expect(wrote()).toEqual([])
+  })
+
+  it('are left out where the button is another one', async () => {
+    for (const [checks, over] of [
+      [PASSED, {}],
+      [[{ bucket: 'pending' }], {}],
+      [PASSED, { isDraft: true }],
+    ] as const) {
+      github.checks = [...checks]
+      Object.assign(github.pr, over)
+      await (root ? reread() : render())
+      await press('Actions for o/r#9')
+      expect(mergeItem()).toBeDefined()
+      expect(inNewChat()).toBeUndefined()
+      await press('Actions for o/r#9')
+    }
+  })
+
+  it('are left out where a new chat gets no worktree', async () => {
+    github.checks = FAILED
+    await render({ worktrees: false })
+    expect(next()).toEqual(['Fix #9'])
+    await press('Actions for o/r#9')
+    expect(mergeItem()).toBeDefined()
+    expect(inNewChat()).toBeUndefined()
+  })
+
+  it('are left out in a folder that is no repository', async () => {
+    github.repository = false
+    github.checks = FAILED
+    github.below = {
+      ...github.pr,
+      number: 8,
+      url: 'https://github.com/o/r/pull/8',
+    }
+    await render()
+    expect(next()).toEqual(['Fix #8'])
+    await press('Actions for o/r#8')
+    expect(mergeItem()).toBeDefined()
+    expect(inNewChat()).toBeUndefined()
+  })
+
+  it('wait, with the reason, on a row that is old', async () => {
+    github.checks = FAILED
+    await render()
+    github.down = true
+    await reread()
+    await press('Actions for o/r#9')
+    expect(inNewChat()?.getAttribute('aria-disabled')).toBe('true')
+    expect(inNewChat()?.textContent).toContain('GitHub gave no answer.')
+    await act(async () => inNewChat()?.click())
+    await settle()
+    expect(newChat).not.toHaveBeenCalled()
   })
 })
 
