@@ -322,6 +322,21 @@ async fn many_chats_are_answered_with_one_call_and_only_those_that_were_read() {
 }
 
 #[tokio::test]
+async fn a_chat_that_cannot_be_read_is_not_taken_for_one_that_is_gone() {
+    let fixture = fixture(&[("s", json!({}))]).await;
+    link_as(&fixture, "Tills", true, LinkSource::Branch).await;
+    assert_eq!(ask(&fixture, &["s"]).await.len(), 1);
+    fixture.readers.lock().unwrap().no_sessions = true;
+    let session_ids = vec!["s".to_string()];
+    let answer = standing(&fixture.deps, StandingRequest { session_ids }).await;
+    assert!(answer.is_err(), "{answer:?}");
+    // Gone for real, it is left out.
+    fixture.readers.lock().unwrap().no_sessions = false;
+    fixture.sessions.lock().unwrap().remove("s");
+    assert!(ask(&fixture, &["s"]).await.is_empty());
+}
+
+#[tokio::test]
 async fn an_agent_is_answered_for_its_own_chat_and_for_what_it_could_ask_itself() {
     // Its own chat is `s`, with one item of GitHub and one of GitLab.
     let fixture = seeing::chat(&["github::linked-items::read"], None).await;
