@@ -189,6 +189,9 @@ const lit = (n = 0) =>
       editor(n).state.doc.textBetween(from, to, ' ') +
       (going.length ? '' : '?'),
   )
+/** Everything a judge was called for. The box asks the engine other things. */
+const judged = () =>
+  call.mock.calls.filter(([id]) => String(id).startsWith('judge::'))
 const questions = () =>
   call.mock.calls.filter(([id]) => id === 'judge::evaluate')
 /** The sentences that left the page. */
@@ -233,7 +236,7 @@ it('asks nothing while it is off, by itself or with the phrases', async () => {
   })
   await type(' today')
   await rest()
-  expect(call).not.toHaveBeenCalled()
+  expect(judged()).toEqual([])
 })
 
 it('asks the judge of its chat, and none when the chat has it off', async () => {
@@ -438,7 +441,7 @@ it('calls no judge that isn’t there', async () => {
   await open()
   await type(CI)
   await rest()
-  expect(call).not.toHaveBeenCalled()
+  expect(judged()).toEqual([])
 })
 
 it('offers a judge no more skills than it takes', async () => {
@@ -743,10 +746,11 @@ describe('an offer that was taken is for its sentence alone', () => {
 
   // Prevents: an offer taken in a waiting message is lost on the way out.
   it('and goes along with a message that waits', async () => {
-    await openQueued('Look at it.')
+    await openQueued('Look at it!')
     await type(` ${CI}`)
     await rest()
     await press('Tab')
+    expect(lit()).toEqual([CI])
     expect((await edited()).skills).toEqual(['babysit-pr'])
   })
 })
