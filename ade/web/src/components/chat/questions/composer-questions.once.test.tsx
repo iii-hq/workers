@@ -208,9 +208,10 @@ describe('around the question', () => {
   it('keys pick, a held key once, and folded away nothing is picked', async () => {
     await show()
     await arrives(ask({ questions: [tree, place] }))
-    const press = (init: KeyboardEventInit, target: Element = document.body) =>
+    // Where the browser sends a key: to what has the focus.
+    const press = (init: KeyboardEventInit) =>
       act(async () => {
-        target.dispatchEvent(
+        document.activeElement?.dispatchEvent(
           new KeyboardEvent('keydown', {
             key: '2',
             code: 'Digit2',
@@ -220,24 +221,33 @@ describe('around the question', () => {
           }),
         )
       })
-    await act(async () =>
-      (panels()[0].querySelector('[aria-expanded]') as HTMLElement).click(),
-    )
+    const row = panels()[0].querySelector('[aria-expanded]') as HTMLElement
+    await act(async () => {
+      row.focus()
+      row.click()
+    })
     // One row: nothing to press but unfold and dismiss.
     expect(panels()[0].querySelectorAll('button')).toHaveLength(2)
     expect(panels()[0].textContent).not.toContain('unsent message')
     await press({})
     await advanced()
     expect(panels()[0].textContent).toContain('1/2')
-    await act(async () =>
-      (panels()[0].querySelector('[aria-expanded]') as HTMLElement).click(),
-    )
+    await act(async () => row.click())
+    // The caret nowhere: the digit is somebody's text.
+    await act(async () => row.blur())
+    await press({})
+    await advanced()
+    expect(panels()[0].textContent).toContain('Which tree?')
+    const option = panels()[0].querySelector('fieldset button') as HTMLElement
+    await act(async () => option.focus())
     await press({ repeat: true })
     await advanced()
     expect(panels()[0].textContent).toContain('Which tree?')
     await press({})
     await advanced()
     expect(panels()[0].textContent).toContain('Where?')
+    const next = panels()[0].querySelector('fieldset button')
+    expect(document.activeElement).toBe(next)
     await press({ key: '1', code: 'Digit1' })
     await advanced()
     expect(sent()).toEqual([

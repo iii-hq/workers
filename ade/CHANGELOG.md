@@ -4,18 +4,18 @@
 
 ### Changed
 
-- **A question from the agent takes the composer's place.** It sits on top of the message box, so
-  it can't scroll away. Pick an option (number keys work, on a Mac with Option while you type) and
-  the next question follows; the last one sends. What you type in the box answers the question on
-  screen instead. The X closes a question without an answer, and the row folds away. A message you
-  were writing is set aside and comes back afterwards, with anything you typed as an answer and
-  didn't send. While iii's own agent waits for an answer, no message goes out by itself: it would be
-  taken for one. A question that arrives while you type waits until you pause or press send; if you
-  type on after it came, the first Enter sends nothing and says why. What a
-  page hands to the chat meanwhile (a picked element, a file) joins your message, not the answer.
-  Files and pictures can go with an answer where the agent takes them. Questions from Claude Code
-  and other agents show there too; a sub-agent's only once the agent above it has passed it on. The
-  card in the chat stays as a record.
+- **A question from the agent takes the composer's place.** It sits on top of the message box, so it
+  can't scroll away. Pick an option (the number keys work with the focus in the question, on a Mac
+  with Option while you type) and the next question follows; the last one sends. What you type in
+  the box answers the question on screen instead. The X closes a question without an answer, and the
+  row folds away. A message you were writing is set aside and comes back afterwards, with anything
+  you typed as an answer and didn't send. While iii's own agent waits for an answer, no message goes
+  out by itself: it would be taken for one. A question that arrives while you type waits until you
+  pause or press send; if you type on after it came, the first Enter sends nothing and says why.
+  What a page hands to the chat meanwhile (a picked element, a file) joins your message, not the
+  answer. Files and pictures can go with an answer where the agent takes them. Questions from Claude
+  Code and other agents show there too; a sub-agent's only once the agent above it has passed it on.
+  The card in the chat stays as a record.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP

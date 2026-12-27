@@ -26,7 +26,12 @@ import { cn } from '@/lib/utils'
 import type { PendingUserInput } from './pending-user-inputs'
 import type { PendingUserInputDraftAnswer } from './pendingUserInput'
 import { derivePendingUserInputProgress } from './pendingUserInputProgress'
-import { isAnswerBox, optionKeyLabel, optionPicked } from './question-keys'
+import {
+  isAnswerBox,
+  optionKeyLabel,
+  optionKeysAt,
+  optionPicked,
+} from './question-keys'
 import { CheckboxMark, OptionRadio } from './question-marks'
 
 /** Single line breaks stay breaks, as the agent wrote them. */
@@ -172,10 +177,10 @@ function ComposerPendingUserInputCard({
     activeQuestion && !responseDisabled && !isCollapsed
       ? Math.min(activeQuestion.options.length, 9)
       : 0
-  const answerBoxFocused = useSyncExternalStore(
+  const keys = useSyncExternalStore(
     subscribeToDocumentFocus,
-    () => isAnswerBox(document.activeElement, chatRef.current),
-    () => false,
+    () => optionKeysAt(document.activeElement, chatRef.current),
+    () => null,
   )
 
   const onShortcut = useEffectEvent((event: KeyboardEvent) => {
@@ -297,6 +302,10 @@ function ComposerPendingUserInputCard({
               className="-ms-1.5 mt-1.5 min-w-0"
             >
               {activeQuestion.options.map((option, index) => {
+                const cap =
+                  index < shortcutOptionCount
+                    ? optionKeyLabel(index + 1, keys)
+                    : null
                 const isSelected =
                   (optimisticSingleSelect?.questionId === activeQuestion.id &&
                     optimisticSingleSelect.optionValue === option.value) ||
@@ -344,12 +353,7 @@ function ComposerPendingUserInputCard({
                       </span>
                       {index < 9 ? (
                         <span className="flex h-5 min-w-6 shrink-0 items-center justify-end pointer-coarse:hidden">
-                          <Kbd>
-                            {optionKeyLabel(
-                              index + 1,
-                              shortcutOptionCount > 0 && answerBoxFocused,
-                            )}
-                          </Kbd>
+                          {cap ? <Kbd>{cap}</Kbd> : null}
                         </span>
                       ) : null}
                     </Pressable>

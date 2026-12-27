@@ -163,12 +163,12 @@ const key = (target: Element, init: KeyboardEventInit) =>
     )
   })
 
-it('says on the caps which keys pick, by where the caret is', async () => {
+it('says on the caps which keys pick, by where the focus is', async () => {
   vi.stubGlobal('navigator', { userAgent: 'Macintosh' })
   await show(prompt())
   const box = chat.querySelector<HTMLElement>('footer div') as HTMLElement
   const cap = () => chat.querySelector('kbd')?.textContent
-  expect(cap()).toBe('1')
+  expect(cap()).toBeUndefined()
   await act(async () => box.focus())
   expect(cap()).toBe('⌥1')
   await key(box, { key: '1', code: 'Digit1' })
@@ -176,19 +176,42 @@ it('says on the caps which keys pick, by where the caret is', async () => {
   await key(box, { key: '¡', code: 'Digit1', altKey: true })
   expect(button('Incremental').getAttribute('aria-pressed')).toBe('true')
   await act(async () => box.blur())
+  expect(cap()).toBeUndefined()
+  await act(async () => button('Incremental').focus())
   expect(cap()).toBe('1')
+  await show(prompt(), true)
+  expect(cap()).toBeUndefined()
 })
 
-it('leaves the focus where it is when a digit picks', async () => {
+it('picks with a digit while the focus is in the question', async () => {
   await show(prompt())
-  const elsewhere = document.createElement('button')
-  chat.append(elsewhere)
-  elsewhere.focus()
-  await key(elsewhere, { key: '1', code: 'Digit1' })
+  button('Dismiss question').focus()
+  await key(button('Dismiss question'), { key: '1', code: 'Digit1' })
   await later()
   expect(chat.textContent).toContain('Choose for question 2')
-  expect(document.activeElement).toBe(elsewhere)
 })
+
+// Prevents: a message somebody begins as the question comes up answers it.
+it.each([
+  ['1', 'Digit1', 49],
+  ['Enter', 'Enter', 13],
+  [' ', 'Space', 32],
+])(
+  'leaves %j alone with the caret nowhere, or in the box',
+  async (...typed) => {
+    const [name, code, keyCode] = typed
+    await show(prompt())
+    const box = chat.querySelector<HTMLElement>('footer div') as HTMLElement
+    for (const target of [document.body, box]) {
+      target.focus()
+      await key(target, { key: name, code, keyCode })
+      await later()
+    }
+    expect(button('Incremental').getAttribute('aria-pressed')).toBe('false')
+    expect(onAdvance).not.toHaveBeenCalled()
+    expect(chat.textContent).toContain('Choose for question 1')
+  },
+)
 
 it('shows the next question from its top', async () => {
   await show(prompt())

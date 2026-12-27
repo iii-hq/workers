@@ -3,11 +3,11 @@
  *
  * The rules are T3 Code's (`ComposerPendingUserInputPanel.tsx`,
  * https://github.com/pingdotgg/t3code, MIT, Copyright (c) 2026 T3 Tools Inc.),
- * with panes in place of its side chat, and without its Control+digit on a
- * Mac and Alt+digit elsewhere, which go to workspaces here.
+ * without its Control+digit on a Mac and Alt+digit elsewhere, which go to
+ * workspaces here. And a bare digit picks only with the focus in the question:
+ * elsewhere it may be the first letter of a message.
  */
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
-import { paneRootOf } from '@/lib/pane-focus'
 
 const EDITABLE = [
   'input',
@@ -50,6 +50,11 @@ export function isAnswerBox(
   )
 }
 
+/** Whether `target` is in the question that `chat` shows. */
+function isInQuestion(target: Element, chat: Element): boolean {
+  return target.closest(PANEL)?.closest(CHAT) === chat
+}
+
 /** Whether the composer has a menu open (`@`, `/`), which takes the keys. */
 export function picksFromMenu(event: KeyboardEvent): boolean {
   return elementOf(event.target)?.closest('[aria-activedescendant]') != null
@@ -66,22 +71,6 @@ export function isFileInputOf(
     chat !== null &&
     target.closest(CHAT) === chat
   )
-}
-
-/**
- * Whether a bare key pressed at `target` is for `chat`'s question: pressed
- * inside that chat or elsewhere in its pane, or nowhere in particular while no
- * other question on screen could be meant.
- */
-function isForChat(target: Element, chat: Element): boolean {
-  const pressedIn = target.closest(CHAT)
-  if (pressedIn) return pressedIn === chat
-  const pane = paneRootOf(target)
-  if (pane) return pane === paneRootOf(chat)
-  const shown = [...document.querySelectorAll(PANEL)].filter(
-    (panel) => !panel.closest('[inert]'),
-  )
-  return shown.length === 1 && shown[0].closest(CHAT) === chat
 }
 
 /**
@@ -110,13 +99,27 @@ export function optionPicked(
   if (isAnswerBox(target, chat)) return digitWhileTyping(event)
   if (event.metaKey || event.ctrlKey || event.altKey) return null
   if (isEditable(target) || target.closest(POPUPS)) return null
-  if (!isForChat(target, chat)) return null
+  if (!isInQuestion(target, chat)) return null
   return /^[1-9]$/.test(event.key) ? Number(event.key) : null
 }
 
-/** What the key cap beside option `position` says. */
-export function optionKeyLabel(position: number, typing: boolean): string {
-  return typing && shortcutPlatform() === 'mac'
-    ? `⌥${position}`
-    : String(position)
+/** Where the focus is, for the keys that pick: in the question, in the box. */
+export type OptionKeys = 'question' | 'box' | null
+
+export function optionKeysAt(
+  focused: Element | null,
+  chat: Element | null,
+): OptionKeys {
+  if (!focused || !chat) return null
+  if (isInQuestion(focused, chat)) return 'question'
+  return isAnswerBox(focused, chat) ? 'box' : null
+}
+
+/** What the key cap beside option `position` says; `null` = no key picks it. */
+export function optionKeyLabel(
+  position: number,
+  keys: OptionKeys,
+): string | null {
+  if (keys === 'question') return String(position)
+  return keys === 'box' && shortcutPlatform() === 'mac' ? `⌥${position}` : null
 }
