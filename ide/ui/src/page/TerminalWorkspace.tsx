@@ -274,7 +274,8 @@ const TerminalPaneSlot = memo(function TerminalPaneSlot({
       className={`shui-terminal-pane-slot${focused ? ' focused' : ''}`}
       data-terminal-pane-id={paneId}
       style={paneStyle(left, top, width, height)}
-      onPointerDown={() => context.dispatch({ type: 'pane-focused', paneId })}
+      // Captured: the terminal keeps a press on a link to itself.
+      onPointerDownCapture={() => context.dispatch({ type: 'pane-focused', paneId })}
     >
       <TerminalPane
         session={session}

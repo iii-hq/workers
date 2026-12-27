@@ -2096,7 +2096,8 @@ export interface SharedTerminalProps {
       the rest goes to the program. */
   pageShortcuts?: readonly PageShortcut[]
   /** File paths in the output, as in a compiler's errors, open by this. Give it
-      from the first render on. An older console ignores it. */
+      from the first render on. An older console ignores it, and so does the
+      xterm fallback. */
   files?: {
     /** Where the paths without a leading `/` start. */
     folder: string

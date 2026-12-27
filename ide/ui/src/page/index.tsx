@@ -1912,8 +1912,12 @@ export function ShellExplorerPage({
     [root, frameEl, openFileTab, requestOpen, uncoverEditor],
   )
   const openTerminalFile = useCallback<OpenTerminalFile>(
-    ({ path, line, column }) => void openContextFile(path, line, undefined, column),
-    [openContextFile],
+    ({ path, line, column }) => {
+      // The sidebar stays as it is: the terminal is where the person looks.
+      uncoverEditor()
+      requestOpen(path, line, undefined, column)
+    },
+    [requestOpen, uncoverEditor],
   )
 
   // "Add to Chat" (⌘L): the selection's `#file(path:from-to)` reference goes

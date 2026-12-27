@@ -44,7 +44,9 @@ Stricter than T3, and to be kept when `src/` is brought up to date:
   (`openableLink` in `SharedTerminal.tsx`). File paths and `file:` links go to the
   page that has the terminal and never to the browser, and only when it gives
   `files`. It is asked whether a file is there for a path under the pointer or
-  clicked, not for one that only stands in the output (`file-links.ts`).
+  clicked, not for one that only stands in the output (`file-links.ts`). A link
+  opens on the first click, so a double click opens it too; dragging marks its
+  text. The xterm fallback opens addresses only.
 - **The clipboard** is never read. T3's `surface.ts` calls
   `navigator.clipboard.readText` on the paste shortcut; that block is taken out.
   Paste is the browser's own paste event. OSC 52 neither reads nor writes.

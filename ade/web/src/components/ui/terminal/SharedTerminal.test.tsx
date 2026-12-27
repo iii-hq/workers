@@ -9,6 +9,7 @@ import {
 } from '@/hooks/use-keybindings'
 import { isConsoleShortcut } from './console-keys'
 import { SharedTerminal, type SharedTerminalHandle } from './SharedTerminal'
+import type { TerminalFiles } from './file-links'
 import {
   GhosttyTerminalSurface,
   type GhosttyTerminalSurfaceOptions,
@@ -143,10 +144,15 @@ afterEach(() => {
   onResize.mockReset()
 })
 
-function mount(strict = false): SharedTerminalHandle {
+function mount(strict = false, files?: TerminalFiles): SharedTerminalHandle {
   const ref = createRef<SharedTerminalHandle>()
   const terminal = (
-    <SharedTerminal ref={ref} onError={onError} onResize={onResize} />
+    <SharedTerminal
+      ref={ref}
+      onError={onError}
+      onResize={onResize}
+      files={files}
+    />
   )
   act(() =>
     root.render(strict ? <StrictMode>{terminal}</StrictMode> : terminal),
@@ -218,6 +224,54 @@ describe('SharedTerminal', () => {
       )
       open.mockClear()
     }
+  })
+
+  it('hands a clicked file to the page, and never to the browser', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const files = {
+      folder: '/repo',
+      exists: vi.fn(async (path: string) => path === '/repo/a.ts'),
+      open: vi.fn(),
+    }
+    const handle = mount(false, files)
+    await surfaces[0].ready()
+    const options = surfaces[0].options
+    handle.write('a.ts:3 gone.ts file:///etc/passwd\r\n')
+    // Printed, and that is all.
+    expect(files.exists).not.toHaveBeenCalled()
+    expect(options.canActivateLink?.('a.ts:3')).toBe(false)
+    expect(await options.validateLink?.('a.ts:3')).toBe(true)
+    expect(await options.validateLink?.('gone.ts')).toBe(false)
+    const click = new MouseEvent('pointerup')
+    options.onLinkActivate('a.ts:3', click)
+    options.onLinkActivate('file:///etc/passwd', click)
+    expect(files.open.mock.calls).toEqual([
+      [{ path: '/repo/a.ts', line: 3 }],
+      [{ path: '/etc/passwd' }],
+    ])
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('asks the page it has now, and is not built anew for it', async () => {
+    const files = () => ({
+      folder: '/repo',
+      exists: vi.fn(async () => true),
+      open: vi.fn(),
+    })
+    const [first, second] = [files(), files()]
+    mount(false, first)
+    await surfaces[0].ready()
+    mount(false, second)
+    expect(surfaces).toHaveLength(1)
+    await surfaces[0].options.validateLink?.('a.ts')
+    expect(first.exists).not.toHaveBeenCalled()
+    expect(second.exists).toHaveBeenCalledOnce()
+  })
+
+  it('looks after no paths for a page that opens none', () => {
+    mount()
+    expect(surfaces[0].options.validateLink).toBeUndefined()
+    expect(surfaces[0].options.onLinkHover).toBeUndefined()
   })
 
   it('refuses a failed download of the engine', async () => {

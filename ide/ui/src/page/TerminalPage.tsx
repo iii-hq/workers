@@ -247,7 +247,7 @@ function Terminals({
     [commands],
   )
 
-  const openFile = useMemo(() => openFileInIde(host), [host])
+  const openFile = useMemo(() => openFileInIde(host, conversationId), [host, conversationId])
   const coordinators = useRef(new Map<string, TerminalConnectionCoordinator>()).current
   const [frame, setFrame] = useState<HTMLDivElement | null>(null)
   const [narrow, setNarrow] = useState(false)

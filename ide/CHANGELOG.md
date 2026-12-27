@@ -10,8 +10,9 @@
   a folder asks for one first. In a second window with the same chat it asks before it takes the
   terminal over. Side chats and chats you can only read have no button.
 - **Click a file in the terminal.** A path in a test failure or a compiler's error opens in the editor,
-  at its line. From the chat's terminal the IDE opens beside the chat. Paths without a leading `/`
-  start at the folder the terminal was opened in.
+  at its line. From the chat's terminal the IDE opens beside the chat. Only files in the folder the
+  terminal was opened in are links, and paths without a leading `/` start there, also after a `cd`.
+- A click on a link in one of several terminals side by side makes that terminal the active one.
 - **Find in the terminal.** ⌘F (Ctrl+Shift+F off a Mac) searches the screen and everything the
   terminal still has above it, the newest match first; Enter and Shift+Enter step through them. Text
   that wraps over two rows isn't found.

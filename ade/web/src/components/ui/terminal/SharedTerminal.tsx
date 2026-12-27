@@ -457,9 +457,11 @@ export function SharedTerminal({
       // is asked for the one under the pointer only.
       canActivateLink: (text) =>
         openableLink(text) !== null || fileLinks.isKnown(text),
-      validateLink: latestRef.current.files && fileLinks.check,
-      onLinkHover: (text, ...others) =>
-        void fileLinks.hover(text === null ? [] : [text, ...others]),
+      ...(latestRef.current.files && {
+        validateLink: fileLinks.check,
+        onLinkHover: (text: string | null, ...others: string[]) =>
+          void fileLinks.hover(text === null ? [] : [text, ...others]),
+      }),
       onLinkActivate: (text) =>
         openableLink(text) === null ? fileLinks.open(text) : openLink(text),
     })
