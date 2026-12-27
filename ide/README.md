@@ -357,7 +357,7 @@ localhost? }`, sorted by port:
 | `group` | Names its process group, to compare with another worker's list of commands that has the same key (`iii_processes::group_key`). Absent when the group's first process has ended. |
 | `can_stop`, `why_not` | `false` when a signal to its process group would also reach a part of iii, an agent or a terminal's shell, or when the system doesn't let the worker look into it, with the reason in words. An agent is known when iii started it. Of those somebody starts by hand, Claude Code, Codex, OpenCode and Gemini CLI are known by their program's name; any other is a program like the rest, and ends with a server in its group. |
 | `also_ends` | The ports of the other servers in its process group, which end with it, sorted. Counted are all that could be listed, whichever chat they belong to and also without `{ all: true }`. Left out when there are none. |
-| `ask_first` | It, or one that ends with it, was started from no chat: stop it only after a question to the person that names the program and its folder. |
+| `ask_first` | It, or one that ends with it, was started from no chat, or its process group has a program of another chat, whether that one listens or not: stop it only after a question to the person that names the program and its folder. |
 
 **Whose it is** it says itself: a command of this worker has
 [`III_STARTED_FROM_SESSION`](#per-call-cwd-env-and-stdin-host-target), an ACP
@@ -396,11 +396,19 @@ so that what a caller may do never depends on its arguments:
   the worker refuses a call that comes from a chat (`not_for_agents`). Without
   `asked: true`, one with `ask_first` is refused with `ask_first`.
 - `shell::servers::stop-own` is an agent's and reaches what was started in its
-  own chat, anything else is `not_this_chat`, also when only one that ends with
-  it is another chat's or nobody's. The chat comes from the harness, in
-  the call's metadata, and only on the calls of its own turns: a call by
-  another harness's agent, a script or a shell is refused with `no_chat`. A
-  sub-agent's servers are not its parent's.
+  own chat, anything else is `not_this_chat`, also when only a program that ends
+  with it is another chat's or nobody's. That counts every process in its group,
+  not only those that listen; one whose environment can't be read is not taken
+  for a stranger's. The chat comes from the harness, in
+  the call's metadata, and only on the calls of its own turns. It counts only
+  when the harness itself makes the call: the worker asks the engine
+  (`engine::workers::info`) whether the calling connection is the one that
+  registered `harness::send` in this worker's namespace. A call by another
+  harness's agent, a script, a shell or an observer is refused with `no_chat`,
+  whatever its metadata says, and so is every call on an engine that doesn't say
+  who calls. When the engine doesn't answer the question, it is
+  `caller_unknown`, and nothing is stopped. A sub-agent's servers are not its
+  parent's.
 
 Both refuse a server with `can_stop: false` as `cannot_stop`. A background job
 stopped by a person ends as `killed` with `stopped_by: "person"` in its record

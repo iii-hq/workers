@@ -62,6 +62,15 @@ pub(super) struct Env {
     pub worker: bool,
 }
 
+impl Env {
+    /// The chat the process was started from.
+    fn chat(&self) -> Option<&str> {
+        self.started_from
+            .as_deref()
+            .or(self.agent_session.as_deref())
+    }
+}
+
 /// What is asked of the system about one process, when it is needed. A test
 /// answers for a machine it made up.
 pub(super) trait Machine {
@@ -174,6 +183,15 @@ pub(super) struct Found {
     pub pid: u32,
     pub start: u64,
     pub group: Option<u32>,
+    pub strangers: Strangers,
+}
+
+/// What is known to be in a server's group and wasn't started from its chat,
+/// listening or not. One whose environment can't be read is not known to be.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Strangers {
+    pub of_another_chat: bool,
+    pub of_no_chat: bool,
 }
 
 /// Names a process and a port: its number, when it started, the port.
@@ -247,6 +265,7 @@ fn without_program(foreign: &[ForeignPort]) -> impl Iterator<Item = Found> {
         pid: 0,
         start: 0,
         group: None,
+        strangers: Strangers::default(),
     })
 }
 
@@ -255,7 +274,8 @@ fn url(port: u16) -> String {
 }
 
 /// A stop ends a whole process group, so each server says which others go with
-/// it, and one that iii didn't start is asked about whichever is clicked.
+/// it, and one that iii didn't start is asked about whichever is clicked. So is
+/// whatever another chat has in the group.
 fn say_what_ends_together(found: &mut [Found]) {
     let mut groups: HashMap<u32, (BTreeSet<u16>, bool)> = HashMap::new();
     for it in found.iter() {
@@ -265,11 +285,17 @@ fn say_what_ends_together(found: &mut [Found]) {
             *from_no_chat |= it.server.session_id.is_none();
         }
     }
-    for Found { server, group, .. } in found.iter_mut().filter(|it| it.server.can_stop) {
+    for it in found.iter_mut().filter(|it| it.server.can_stop) {
+        let Found {
+            server,
+            group,
+            strangers,
+            ..
+        } = it;
         if let Some((ports, from_no_chat)) = group.and_then(|group| groups.get(&group)) {
             let others = ports.iter().filter(|port| **port != server.port);
             server.also_ends = others.copied().collect();
-            server.ask_first = *from_no_chat;
+            server.ask_first = *from_no_chat || strangers.of_another_chat;
         }
     }
 }
@@ -329,6 +355,7 @@ impl<'a> Look<'a> {
         } else {
             Some(OF_ANOTHER_USER)
         };
+        let strangers = self.strangers(group, session_id.as_deref());
         let server = Server {
             id: server_id(pid, start, port),
             port,
@@ -352,7 +379,26 @@ impl<'a> Look<'a> {
             pid,
             start,
             group,
+            strangers,
         })
+    }
+
+    /// What `group` has beside the programs of `chat`.
+    fn strangers(&self, group: Option<u32>, chat: Option<&str>) -> Strangers {
+        let members = group.and_then(|group| self.members.get(&group));
+        let mut found = Strangers::default();
+        for env in members
+            .into_iter()
+            .flatten()
+            .filter_map(|pid| self.machine.env(*pid))
+        {
+            match env.chat() {
+                None => found.of_no_chat = true,
+                Some(its) if chat.is_some_and(|chat| chat != its) => found.of_another_chat = true,
+                Some(_) => {}
+            }
+        }
+        found
     }
 
     /// iii's own processes, an agent's process with its helper programs, and
@@ -422,7 +468,7 @@ impl<'a> Look<'a> {
                 return None;
             }
             if let Some(env) = self.machine.env(*pid) {
-                return env.started_from.or(env.agent_session);
+                return env.chat().map(str::to_string);
             }
             let job = self.roots.jobs.iter().find(|job| job.pid == *pid);
             if let Some(job) = job {

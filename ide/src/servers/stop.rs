@@ -3,7 +3,7 @@
 //! The person's click and an agent's call come in through two functions. The
 //! person may stop every server that can be stopped, one iii didn't start after
 //! a question. An agent may stop what was started in its own chat, and which
-//! chat that is the harness says, never the call's input.
+//! chat that is the harness says, never the call's input nor another caller.
 //!
 //! The `id` a caller has can be old, so everything is read again, also who has
 //! the port: a program that took over the process number has another id, and one
@@ -22,7 +22,11 @@
 use std::time::Duration;
 
 use iii_processes::{group_members, start_token};
+use iii_sdk::errors::Error;
+use iii_sdk::protocol::CallRequest;
+use serde_json::{Value, json};
 
+use super::rows::Strangers;
 use super::{Found, Server, Servers, StopOwnRequest, StopRequest, StopResponse, StopState};
 use crate::calling;
 use crate::exec::error::ExecError;
@@ -33,6 +37,9 @@ const LOOK_EVERY: Duration = Duration::from_millis(250);
 const LOOKS: u32 = 12;
 /// How long an ended process may take to be gone: a second.
 const LOOKS_AFTER_KILL: u32 = 4;
+
+/// How long the engine may take to say who calls.
+const ENGINE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Who wants a server stopped.
 enum By {
@@ -63,7 +70,18 @@ impl Servers {
     /// `shell::servers::stop-own`.
     pub async fn stop_own(&self, req: StopOwnRequest) -> Result<StopResponse, ExecError> {
         // Here, in the handler's own task: a spawned one has no invocation.
-        let Some(chat) = calling::own_turn() else {
+        let chat = calling::own_turn(|name| self.worker_info(name))
+            .await
+            .map_err(|error| {
+                ExecError::new(
+                    "caller_unknown",
+                    format!(
+                        "the engine didn't say who calls, so nothing was stopped; try again: \
+                         {error}"
+                    ),
+                )
+            })?;
+        let Some(chat) = chat else {
             return Err(ExecError::new(
                 "no_chat",
                 "this call is not one of a chat's own turn, so it has no servers of its own; the \
@@ -71,6 +89,27 @@ impl Servers {
             ));
         };
         self.stop_for(&req.id, By::Chat(chat)).await
+    }
+
+    /// What the engine knows of the worker called `name` in this one's namespace.
+    async fn worker_info(&self, name: String) -> Result<Value, Error> {
+        let Some(iii) = &self.0.iii else {
+            #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+            return super::tests::worker_info(&name);
+            #[cfg(not(all(test, any(target_os = "linux", target_os = "macos"))))]
+            return Err(Error::Timeout);
+        };
+        let namespace = iii.namespace().unwrap_or_else(|| "default".to_string());
+        let request = CallRequest {
+            function_id: "engine::workers::info".to_string(),
+            payload: json!({ "name": name, "namespace": namespace }),
+            action: None,
+            timeout_ms: Some(ENGINE_TIMEOUT.as_millis() as u64),
+        };
+        // Also when the connection is down, and nothing is sent.
+        tokio::time::timeout(ENGINE_TIMEOUT, iii.call(request))
+            .await
+            .unwrap_or(Err(Error::Timeout))
     }
 
     async fn stop_for(&self, id: &str, by: By) -> Result<StopResponse, ExecError> {
@@ -107,11 +146,20 @@ impl Servers {
         if let Some(why_not) = &server.why_not {
             return Err(ExecError::new("cannot_stop", why_not.as_str()));
         }
+        // What doesn't listen ends with it as well.
+        if matches!(by, By::Chat(_)) && found.strangers != Strangers::default() {
+            return Err(ExecError::new(
+                "not_this_chat",
+                "a program that wasn't started in your chat runs in one process group with this \
+                 server and would end with it, so only the person can stop it",
+            ));
+        }
         if server.ask_first && !matches!(by, By::Person { asked: true }) {
             return Err(ExecError::new(
                 "ask_first",
-                "iii didn't start this server, or one that ends with it: ask the person, naming \
-                 the program and its folder, then pass asked: true",
+                "iii didn't start this server, or one that ends with it, or something of another \
+                 chat ends with it: ask the person, naming the program and its folder, then pass \
+                 asked: true",
             ));
         }
         let ended = end(found, matches!(by, By::Person { .. })).await;

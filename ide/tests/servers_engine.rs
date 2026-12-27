@@ -1,7 +1,7 @@
 //! `shell::servers::on-changed` through a real engine (`III_ENGINE_BIN`; the
 //! test skips when it is not set): an observer gets the answer as it is, hears
 //! of a server that starts and of one that ends, and nothing more once it is
-//! disposed.
+//! disposed. And `shell::servers::stop-own`: whom the engine says it is called by.
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::net::TcpListener;
@@ -10,11 +10,12 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ide::servers::{self, ON_CHANGED_FN, Servers};
+use ide::servers::{self, ON_CHANGED_FN, STOP_OWN_FN, Servers};
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{
-    Capture, IIIClient, InitOptions, ObserverHandle, RegisterFunction, Source, register_worker,
+    CallRequest, Capture, IIIClient, InitOptions, ObserverHandle, RegisterFunction, Source,
+    register_worker,
 };
 use serde_json::{Value, json};
 
@@ -193,4 +194,44 @@ async fn an_observer_is_told_at_once_of_each_change_and_nothing_after_the_end() 
     second_handle.dispose().await.unwrap();
     page.shutdown_async().await;
     owner.shutdown_async().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_the_worker_that_is_the_harness_says_whose_turn_it_is() {
+    let folder = tempfile::tempdir().unwrap();
+    let Some((_engine, url)) = engine(folder.path()) else {
+        eprintln!("skipped: III_ENGINE_BIN is not set");
+        return;
+    };
+    let owner = client(&url, "ide-servers-owner").await;
+    servers::register(&owner, Servers::new(Some(owner.clone()), None));
+    let harness = client(&url, "ide-servers-harness").await;
+    harness.register_function(
+        "harness::send",
+        RegisterFunction::new(|_: Value| Ok::<_, Error>(json!({}))),
+    );
+    let stranger = client(&url, "ide-servers-stranger").await;
+
+    // No server has this id. `gone` says so, once the caller is believed.
+    let stop = async |iii: &IIIClient| {
+        let request = CallRequest::new(STOP_OWN_FN, json!({ "id": "1-1-1" }))
+            .metadata(json!({ "__harness_own_turn": "chat" }));
+        iii.call(request).await
+    };
+    // What was registered a moment ago may take one.
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let by_harness = loop {
+        let answer = stop(&harness).await;
+        if answer.is_ok() || tokio::time::Instant::now() > deadline {
+            break answer;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(by_harness.unwrap(), json!({ "state": "gone" }));
+    let refused = stop(&stranger).await.unwrap_err().to_string();
+    assert!(refused.contains("no_chat"), "{refused}");
+
+    for iii in [stranger, harness, owner] {
+        iii.shutdown_async().await;
+    }
 }

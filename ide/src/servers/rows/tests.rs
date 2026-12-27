@@ -456,6 +456,32 @@ fn another_users_server_is_shown_and_cant_be_stopped() {
     }
 }
 
+/// Who else is in a server's group, as far as that can be read.
+#[test]
+fn a_group_has_strangers_only_when_it_is_known() {
+    for (env, of_another_chat, of_no_chat) in [
+        (Some(started_from("chat")), false, false),
+        (Some(agent_session("chat")), false, false),
+        (None, false, false),
+        (Some(started_from("other")), true, false),
+        (Some(Env::default()), false, true),
+    ] {
+        let mut made = Made::new();
+        made.runs(300, 1, 300, "node", Some(started_from("chat")));
+        made.listens(300, "127.0.0.1", 5173);
+        made.runs(301, 1, 300, "sleep", env.clone());
+        made.runs(302, 1, 302, "sleep", Some(started_from("elsewhere")));
+        let table = ProcTable::from_procs(made.procs.clone());
+        let found = found(&table, &made.listeners, &[], &made.roots, &made);
+        let strangers = Strangers {
+            of_another_chat,
+            of_no_chat,
+        };
+        assert_eq!(found[0].strangers, strangers, "{env:?}");
+        assert_eq!(found[0].server.ask_first, of_another_chat, "{env:?}");
+    }
+}
+
 #[test]
 fn servers_of_one_group_say_that_they_end_together() {
     let mut made = Made::new();

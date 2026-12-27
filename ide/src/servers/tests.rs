@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use iii_sdk::protocol::{Activation, Caller};
 use serde_json::{Value, json};
 
 use super::*;
@@ -235,12 +236,20 @@ impl Bench {
             .map_err(|error| error.code.to_string())
     }
 
-    /// A call of `shell::servers::stop-own` with `metadata`.
+    /// The harness's call of `shell::servers::stop-own` with `metadata`.
     async fn stop_own(&self, id: &str, metadata: Option<Value>) -> Result<StopState, String> {
+        self.stop_own_in(id, call_with(metadata, None)).await
+    }
+
+    async fn stop_own_in(
+        &self,
+        id: &str,
+        call: iii_sdk::InvocationCtx,
+    ) -> Result<StopState, String> {
         // What the caller writes itself never counts.
         let request = json!({ "id": id, "session_id": "a", "__harness_own_turn": "a" });
         iii_sdk::scope(
-            call_with(metadata, None),
+            call,
             self.servers
                 .stop_own(serde_json::from_value(request).unwrap()),
         )
@@ -250,11 +259,44 @@ impl Bench {
     }
 }
 
+/// The engine these tests have, asked who is called `name`. `decoy` is connected
+/// and has functions, `slow` gets no answer.
+pub(super) fn worker_info(name: &str) -> Result<Value, Error> {
+    let function = match name {
+        "harness" => "harness::send",
+        "decoy" => "decoy::send",
+        "slow" => return Err(Error::Timeout),
+        _ => {
+            return Err(Error::Remote {
+                code: "NOT_FOUND".to_string(),
+                message: format!("Worker '{name}' is not connected."),
+                stacktrace: None,
+            });
+        }
+    };
+    Ok(json!({ "worker": { "id": connection(name), "name": name },
+        "functions": [{ "function_id": function, "namespace": "default" }] }))
+}
+
+fn connection(name: &str) -> String {
+    format!("connection-of-{name}")
+}
+
+/// A caller as the engine names it.
+fn caller(id: Option<&str>, name: Option<&str>) -> Option<Caller> {
+    Some(Caller {
+        worker_id: id.map(connection),
+        worker_name: name.map(str::to_string),
+        ..Caller::default()
+    })
+}
+
+/// A call by the harness.
 fn call_with(metadata: Option<Value>, baggage: Option<&str>) -> iii_sdk::InvocationCtx {
     iii_sdk::InvocationCtx {
         function_id: STOP_OWN_FN.to_string(),
         invocation_id: "invocation".to_string(),
-        caller: None,
+        caller: caller(Some("harness"), Some("harness")),
         activation: None,
         observe_depth: 0,
         metadata,
@@ -582,7 +624,7 @@ async fn servers_that_end_together_say_so_and_are_all_asked_about() {
         ("", false, Ok(StopState::Stopped)),
         (
             "export III_STARTED_FROM_SESSION=b;",
-            false,
+            true,
             Err("not_this_chat".to_string()),
         ),
         (
@@ -613,6 +655,63 @@ async fn servers_that_end_together_say_so_and_are_all_asked_about() {
         assert!(!runs(first.pid) && !runs(second.pid), "{before}");
         finished(&job).await;
         jobs::JOBS.map.lock().await.remove(&job);
+    }
+}
+
+/// A server's group can have something that listens on nothing.
+#[tokio::test]
+async fn an_agent_doesnt_end_what_others_have_in_its_servers_group() {
+    let bench = Bench::new().await;
+    let not_this_chat = || Err("not_this_chat".to_string());
+    for (before, ask_first, own) in [
+        ("", false, Ok(StopState::Stopped)),
+        ("export III_STARTED_FROM_SESSION=b;", true, not_this_chat()),
+        (
+            "unset III_STARTED_FROM_SESSION III_SESSION_ID;",
+            false,
+            not_this_chat(),
+        ),
+    ] {
+        let (report, beside) = (bench.report(), bench.report());
+        // The other one says its number once it is what it stays.
+        let script = format!(
+            r#"({before} exec sh -c 'echo $$ > "$BESIDE.half"; mv "$BESIDE.half" "$BESIDE"; while :; do sleep 1; done') & exec "$0" "$@""#
+        );
+        let env = json!({ LISTEN: "127.0.0.1:0", REPORT: report, "BESIDE": beside });
+        let job = bench.shell_job(&script, env).await;
+        let server = running(&written(&report).await);
+        let beside: u32 = written(&beside).await.trim().parse().unwrap();
+
+        let found = bench.at(server.port).await.unwrap();
+        let by_agent = bench.stop_own(&found.id, own_turn("a")).await;
+        let still = (runs(server.pid), runs(beside));
+        let unasked = match &own {
+            Ok(_) => None,
+            Err(_) => Some(bench.click(&found.id, false).await),
+        };
+        let asked = match ask_first {
+            true => Some(bench.click(&found.id, true).await),
+            false => None,
+        };
+        let left = runs(server.pid) || runs(beside);
+        for pid in [server.pid, beside].into_iter().filter(|pid| runs(*pid)) {
+            end_now(pid);
+        }
+        finished(&job).await;
+        jobs::JOBS.map.lock().await.remove(&job);
+
+        assert_eq!(found.session_id.as_deref(), Some("a"), "{before}");
+        assert_eq!(found.ask_first, ask_first, "{before}");
+        assert_eq!(by_agent, own, "{before}");
+        let stays = own.is_err();
+        assert_eq!(still, (stays, stays), "{before}");
+        let expected = match ask_first {
+            true => Err("ask_first".to_string()),
+            false => Ok(StopState::Stopped),
+        };
+        assert_eq!(unasked, stays.then_some(expected), "{before}");
+        assert_eq!(asked, ask_first.then_some(Ok(StopState::Stopped)));
+        assert!(!left, "{before}");
     }
 }
 
@@ -722,6 +821,57 @@ async fn a_job_that_ended_by_itself_was_stopped_by_nobody() {
     assert_eq!(record.stopped_by, None);
 }
 
+/// A job's command has ended, its output is still collected, and its number is
+/// another program's by now.
+#[tokio::test]
+async fn a_server_that_got_a_jobs_number_is_not_the_jobs() {
+    let bench = Bench::new().await;
+    let (mut hand, report) = by_hand(&bench, true);
+    let server = running(&written(&report).await);
+    let start = iii_processes::start_token(server.pid).unwrap();
+    let job = "job-whose-number-was-given-away";
+    let handle = jobs::JobHandle {
+        record: jobs::JobRecord {
+            id: job.to_string(),
+            argv: vec!["sh".to_string()],
+            started_at_ms: jobs::now_ms(),
+            finished_at_ms: None,
+            status: JobStatus::Running,
+            exit_code: None,
+            stdout: String::new(),
+            stderr: String::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+            stopped_by: None,
+        },
+        finalized: false,
+        child: None,
+        host_pid: Some(server.pid),
+        owner_session_id: Some("a".to_string()),
+    };
+    let reserved = jobs::try_reserve_and_insert(handle, usize::MAX).await;
+    let (signals, requests) = jobs::register_kill_signal(job, Some(start - 1));
+    // As when the command has ended.
+    drop(requests);
+
+    let found = bench.at(server.port).await.unwrap();
+    // One who read the list before still names the job.
+    let credited = jobs::unfinished(job, server.pid).await.is_some();
+    let stopped = bench.click(&found.id, true).await;
+    if runs(server.pid) {
+        end_now(server.pid);
+    }
+    hand.wait().unwrap();
+    jobs::unregister_kill_signal(job);
+    jobs::JOBS.map.lock().await.remove(job);
+    drop(reserved);
+
+    assert_eq!(found.job_id, None);
+    assert!(!credited);
+    assert_eq!(stopped, Ok(StopState::Stopped));
+    assert!(!signals.asked_to_end.load(Ordering::Relaxed));
+}
+
 /// The first answer to a new observer, and a change: both wait for a round in
 /// which they can be sent, and what is shown moves on meanwhile.
 #[tokio::test]
@@ -778,11 +928,16 @@ async fn after_a_failed_answer_the_one_before_it_is_sent_again() {
     let servers = &bench.servers;
     let (stays_job, stays) = bench.job("a", "127.0.0.1:0", &[]).await;
     let stays = running(&stays);
-    let for_all = || {
-        let sent = servers.sent();
-        let mut calls = sent.iter().filter(|(to, _)| *to == json!({ "all": false }));
-        let count = calls.clone().count();
-        (count, calls.next_back().map(|(_, it)| it.servers.len()))
+    // Every answer sent to all. This machine may have servers of other chats, so
+    // their number says nothing.
+    let for_all = || -> Vec<Vec<Server>> {
+        let sent = servers.sent().into_iter();
+        let calls = sent.filter(|(to, _)| *to == json!({ "all": false }));
+        calls.map(|(_, answer)| answer.servers).collect()
+    };
+    let last_has = |calls: &[Vec<Server>], port: u16| {
+        let last = calls.last().expect("an answer was sent");
+        last.iter().any(|it| it.port == port)
     };
     servers.observe_for_test(true);
     servers.look().await;
@@ -808,9 +963,63 @@ async fn after_a_failed_answer_the_one_before_it_is_sent_again() {
         finished(&job).await;
         jobs::JOBS.map.lock().await.remove(&job);
     }
-    assert_eq!(before, (1, Some(1)));
-    assert_eq!(after, (2, Some(1)));
-    assert_eq!(once, after);
+    assert!(last_has(&before, stays.port));
+    assert!(after.len() > before.len(), "it is sent again");
+    assert!(last_has(&after, stays.port) && !last_has(&after, goes.port));
+    // Once: whatever came after it says something else.
+    let mut later = once[after.len() - 1..].windows(2);
+    assert!(later.all(|two| two[0] != two[1]));
+}
+
+/// The mark that names the chat counts in the harness's own call, and in no other.
+#[tokio::test]
+async fn only_the_harness_says_whose_turn_it_is() {
+    let bench = Bench::new().await;
+    let (job, server) = bench.job("a", "127.0.0.1:0", &[]).await;
+    let server = running(&server);
+    let id = bench.at(server.port).await.unwrap().id;
+    let mut refused = Vec::new();
+    for (who, by) in [
+        ("another worker", caller(Some("decoy"), Some("decoy"))),
+        // Its name in another namespace, or one that has left.
+        ("the name alone", caller(Some("decoy"), Some("harness"))),
+        ("nobody there", caller(Some("gone"), Some("gone"))),
+        ("without a connection", caller(None, Some("harness"))),
+        ("without a name", caller(Some("harness"), None)),
+        ("an engine that doesn't say", None),
+        ("no answer", caller(Some("harness"), Some("slow"))),
+    ] {
+        let call = iii_sdk::InvocationCtx {
+            caller: by,
+            ..call_with(own_turn("a"), None)
+        };
+        refused.push((who, bench.stop_own_in(&id, call).await));
+    }
+    let observed = iii_sdk::InvocationCtx {
+        activation: Some(Activation {
+            observer_id: "observer".to_string(),
+            activation_id: None,
+        }),
+        ..call_with(own_turn("a"), None)
+    };
+    refused.push(("an observer", bench.stop_own_in(&id, observed).await));
+    let still = runs(server.pid);
+    let stopped = bench.stop_own(&id, own_turn("a")).await;
+    if runs(server.pid) {
+        end_now(server.pid);
+    }
+    finished(&job).await;
+    jobs::JOBS.map.lock().await.remove(&job);
+
+    for (who, result) in refused {
+        let code = match who {
+            "no answer" => "caller_unknown",
+            _ => "no_chat",
+        };
+        assert_eq!(result, Err(code.to_string()), "{who}");
+    }
+    assert!(still);
+    assert_eq!(stopped, Ok(StopState::Stopped));
 }
 
 /// Which chat an agent calls from is the harness's word, in the metadata of

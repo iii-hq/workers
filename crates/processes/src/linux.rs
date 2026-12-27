@@ -63,9 +63,21 @@ pub fn open_files(pids: &[u32], keep: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     out
 }
 
-/// The whole environment `pid` was started with.
+/// The whole environment `pid` was started with, empty when there was none.
 pub fn environ(pid: u32) -> Option<Vec<String>> {
-    let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let read = |file: &str| std::fs::read(format!("/proc/{pid}/{file}")).ok();
+    let mut environ = read("environ")?;
+    if environ.is_empty() {
+        // So reads one that has ended or is just being started, too. Those have no
+        // command line either.
+        if read("cmdline")?.is_empty() {
+            return None;
+        }
+        environ = read("environ")?;
+    }
+    if environ.is_empty() {
+        return Some(Vec::new());
+    }
     Some(
         environ
             .split(|byte| *byte == 0)
@@ -359,5 +371,28 @@ mod tests {
             None
         );
         assert!(start_ticks(std::process::id()).is_some_and(|ticks| ticks > 0));
+    }
+
+    #[test]
+    fn an_empty_environment_is_read_and_an_ended_programs_is_not() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .env_clear()
+            .spawn()
+            .unwrap();
+        let read = || super::super::environ_vars(child.id(), &["PATH"]);
+        let while_it_runs = read();
+        // Ended, and not waited for: it is still there, and reads as empty.
+        // SAFETY: a process this test started and has not waited for.
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGKILL) };
+        let ended = (0..200).any(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            stat_field(child.id(), 0).as_deref() == Some("Z")
+        });
+        let after = read();
+        child.wait().unwrap();
+        assert_eq!(while_it_runs, Some(HashMap::new()));
+        assert!(ended);
+        assert_eq!(after, None);
     }
 }

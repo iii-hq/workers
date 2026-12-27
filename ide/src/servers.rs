@@ -113,8 +113,9 @@ pub struct Server {
     /// process group. Sorted, without its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also_ends: Vec<u16>,
-    /// iii didn't start it, or one that ends with it: `shell::servers::stop`
-    /// wants a question to the person first (`asked: true`).
+    /// iii didn't start it, or one that ends with it, or a program of another chat
+    /// ends with it: `shell::servers::stop` wants a question to the person first
+    /// (`asked: true`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ask_first: bool,
     /// Why it can't be stopped, for the person.
@@ -410,7 +411,8 @@ pub fn register(iii: &IIIClient, servers: Servers) {
                  shell::servers::list, with what it started. It is asked to end, and ended after \
                  3 seconds. Returns { state }: stopped, or gone when it no longer ran. Errors \
                  return { code, message }: cannot_stop (it shares a process group with something \
-                 that must stay), ask_first (iii didn't start it, or one that ends with it: ask \
+                 that must stay), ask_first (iii didn't start it, or one that ends with it, or \
+                 a program of another chat ends with it: ask \
                  the person, then pass asked: true), not_for_agents (use shell::servers::stop-own), S216 (it could not \
                  be read or ended).",
             ),
@@ -430,8 +432,9 @@ pub fn register(iii: &IIIClient, servers: Servers) {
                 "Stop one running server that was started in your own chat, by its id from \
                  shell::servers::list, with what it started. It is asked to end, and ended after \
                  3 seconds. Returns { state }: stopped, or gone when it no longer ran. Errors \
-                 return { code, message }: not_this_chat (it, or one that ends with it, is \
-                 another chat's or was started from none: only the person stops it), no_chat (the call is not one of a chat's own turn), \
+                 return { code, message }: not_this_chat (it, or a program that ends with it, \
+                 is another chat's or was started from none: only the person stops it), no_chat (the call is not one of a chat's own turn), \
+                 caller_unknown (the engine didn't say who calls: try again), \
                  cannot_stop (it shares a process group with something that must stay), S216 (it \
                  could not be read or ended).",
             ),
