@@ -81,9 +81,11 @@ pub struct FunctionPolicy {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ask_each: Vec<String>,
     /// Which edition of the policy this is, for a sender that changes it while
-    /// messages sent under an earlier one are still on their way: one that
-    /// asks and has a lower number does not replace the conversation's. One
-    /// without a number does, as over one without.
+    /// messages sent under an earlier one are still on their way: over a
+    /// conversation's that asks and has a number, one with a lower number, or
+    /// with none, changes nothing. It is a small counter of whoever owns the
+    /// policy, from 1 on, and never a clock: any other sender's would be behind
+    /// it for good.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rev: Option<u64>,
     #[serde(default)]
@@ -100,8 +102,8 @@ impl FunctionPolicy {
     /// Whether a message that brings this takes `kept`, the conversation's,
     /// away from it.
     pub fn replaces(&self, kept: &Self) -> bool {
-        let older = matches!((self.rev, kept.rev), (Some(sent), Some(kept)) if sent < kept);
-        !kept.asks() || self.asks() && !older
+        // `None` is below every number.
+        !kept.asks() || self.asks() && self.rev >= kept.rev
     }
 
     /// The globs that wait for a yes.

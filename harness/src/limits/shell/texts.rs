@@ -145,13 +145,14 @@ pub fn lines(name: &str, args: &[Word]) -> Vec<String> {
             let named = long
                 .strip_prefix('-')
                 .is_some_and(|long| !long.is_empty() && full.starts_with(long));
-            if named {
-                let next = args.get(at + 1).map(|word| word.text.as_str());
-                let value = Some(value).filter(|value| !value.is_empty());
-                lines.extend(value.or(next).map(str::to_string));
-            } else if let Some((_, value)) = letter.and_then(|letter| option.split_once(letter)) {
-                lines.push(value.to_string());
-            }
+            let value = match letter.and_then(|letter| option.split_once(letter)) {
+                _ if named => value,
+                Some((_, value)) => value,
+                None => continue,
+            };
+            let next = args.get(at + 1).map(|word| word.text.as_str());
+            let value = Some(value).filter(|value| !value.is_empty());
+            lines.extend(value.or(next).map(str::to_string));
         }
     }
     lines
@@ -235,36 +236,40 @@ pub fn redirects_programs(word: &Word) -> bool {
 /// How many words after `iii` are looked at for its subcommand.
 const FAR: usize = 16;
 
-/// Whether a program that runs `text`, or some of it, may run iii: `iii`,
-/// whatever is glued before it, and a subcommand after it; or a call, under
-/// any name.
+/// `text` as a program that runs it, or some of it, may read it: without its
+/// backslashes, and with `\n` and the like for what `printf` and most languages
+/// make of them.
+pub fn as_run(text: &str) -> [String; 2] {
+    [false, true].map(|escapes| unescaped(text, escapes))
+}
+
+/// Whether what a program runs of `text` may be iii: `iii`, whatever is glued
+/// before it, and a subcommand after it; or a call, under any name.
 pub fn may_run_iii(text: &str) -> bool {
-    [false, true].into_iter().any(|escapes| {
-        let text = unquoted(text, escapes);
-        let is_word = |c: char| c.is_alphanumeric() || "_-./:=@~".contains(c);
-        let mut rest = text.as_str();
-        while let Some(start) = rest.find(is_word) {
-            let run = &rest[start..];
-            let (word, after) = run.split_at(run.find(|c| !is_word(c)).unwrap_or(run.len()));
-            rest = after;
-            // `*.iii` is a file's ending.
-            let word = word.to_ascii_lowercase();
-            let named = word
-                .strip_suffix("iii")
-                .is_some_and(|it| !it.ends_with('.'));
-            if named && a_subcommand_follows(after) {
-                return true;
-            }
+    let text = text.replace(['\'', '"'], "");
+    let is_word = |c: char| c.is_alphanumeric() || "_-./:=@~".contains(c);
+    let mut rest = text.as_str();
+    while let Some(start) = rest.find(is_word) {
+        let run = &rest[start..];
+        let (word, after) = run.split_at(run.find(|c| !is_word(c)).unwrap_or(run.len()));
+        rest = after;
+        // `*.iii` is a file's ending.
+        let word = word.to_ascii_lowercase();
+        let named = word
+            .strip_suffix("iii")
+            .is_some_and(|it| !it.ends_with('.'));
+        if named && a_subcommand_follows(after) {
+            return true;
         }
-        let mut words = parts(&text).peekable();
-        while let Some(word) = words.next() {
-            let call = CALLS[..2].contains(&word);
-            if call && words.peek().is_some_and(|next| next.contains("::")) {
-                return true;
-            }
+    }
+    let mut words = parts(&text).peekable();
+    while let Some(word) = words.next() {
+        let call = CALLS[..2].contains(&word);
+        if call && words.peek().is_some_and(|next| next.contains("::")) {
+            return true;
         }
-        false
-    })
+    }
+    false
 }
 
 fn a_subcommand_follows(after: &str) -> bool {
@@ -301,20 +306,27 @@ fn parts(text: &str) -> impl Iterator<Item = &str> {
     parts.filter(move |word| word.contains(is_part) && *word != "Space")
 }
 
-/// `text` without its quotes and backslashes. `escapes`: with `\n` and the
-/// like for what `printf` and most languages make of them.
-fn unquoted(text: &str, escapes: bool) -> String {
+/// `text` without its backslashes. `escapes`: they may say a character.
+fn unescaped(text: &str, escapes: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         match (c, chars.peek()) {
-            ('\'' | '"', _) => {}
-            ('\\', Some('n' | 't' | 'r' | 'f' | 'v')) if escapes => {
+            // The line goes on.
+            ('\\', Some('\n')) => {
+                chars.next();
+                out.push(' ');
+            }
+            ('\\', Some('n' | 'r')) if escapes => {
+                chars.next();
+                out.push('\n');
+            }
+            ('\\', Some('t' | 'f' | 'v')) if escapes => {
                 chars.next();
                 out.push(' ');
             }
             // One more letter that is not written out.
-            ('\\', Some('x' | 'u' | 'U' | '0'..='7')) if escapes => out.push('$'),
+            ('\\', Some('x' | 'u' | 'U' | '0'..='7')) if escapes => out.push('%'),
             ('\\', _) => {}
             _ => out.push(c),
         }

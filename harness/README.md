@@ -1700,7 +1700,7 @@ Needs you too, and any device answers it: **Allow once**, **Always allow this he
 in the private state scope `harness_limits/<session id>`; a function `ask_each` names is
 never offered it, one that is denied later is denied all the same, and neither a sub-agent
 nor a new conversation has it. `deny` is read again when the answer comes. What no agent may
-ever call (`harness::ask::answer`, these functions, another harness's controls) is refused with
+ever call (`harness::ask::answer`, these functions, `approval::*`, another harness's controls) is refused with
 no card, whatever the lists say. Where nobody can
 be asked (`harness::function::call`, an observer that calls a function, its conditions),
 what would ask is refused; an observer set up earlier calls only what runs by itself in the
@@ -1711,7 +1711,8 @@ answered inside it and ask nothing: `deny` takes them away.
 
 **With approval-gate**, or any other `pre_call` hook, the hooks come first, and are told
 that the conversation has limits (`limited: true`, as `approval::evaluate` is). What they
-deny or hold is theirs; a call the person has just allowed on the gate's card is not asked
+deny or hold is theirs (a call typed in a shell passes only these limits, whatever the gate's
+`never` and `always_ask` say); a call the person has just allowed on the gate's card is not asked
 about again; one the gate lets through by a rule of its own is, when the policy asks. The
 gate's default mode holds every call, and its card has no "Always allow this here": a client
 that starts such a conversation calls `approval::let-through { session_id, limits: true }`,
@@ -1723,8 +1724,9 @@ conversation's from the message that brings it on, for the turn that is running 
 send whose policy does not ask (a chat client's `allow: ["*"]`), a notification and a queued
 message do not replace it; only another that asks does. A client that changes the policy
 while messages sent under an earlier one may be on their way (a call that sends it with every
-sentence) numbers its editions, `rev: 7`: one with a lower number than the conversation's is
-left out. No agent sends one (`limits_not_yours`), and in such a conversation no agent writes
+sentence) numbers its editions, `rev: 7`: one with a lower number than the conversation's, or
+with none, is left out. It is a small counter of whoever owns the policy, never a clock, which
+no other sender would ever be past. No agent sends one (`limits_not_yours`), and in such a conversation no agent writes
 the `harness_*` and `approval_*` scopes of the state worker, whatever the policy allows. A
 sub-agent gets its parent's: what it is given on top can only narrow it.
 
@@ -1763,7 +1765,9 @@ What a text says of iii counts by who gets it. Programs that only read or write 
 that says `iii start` is no concern of `check`, unless an option of theirs runs something
 (`git -c`, `rg --pre`), what they write goes to a program that is not on the list, or a
 `$(…)` inside it runs. Any other program (`make -f -`, `python3 -c`, `awk`, `sed`) given a
-text with `iii` and a subcommand after it asks.
+text with `iii` and a subcommand after it asks, and so does one with a name there that a
+shell puts in (`awk 'BEGIN{system("$T compose down")}'`), unless it is what an option is
+given (`make -C $DIR build`).
 
 `calls_iii: false` is a command that does nothing with iii that can be read: the agent's own
 rules judge it. It reads the text it is given: what a script file, an alias, a program with an

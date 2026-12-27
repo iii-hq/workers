@@ -625,6 +625,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             // What a conversation asks the person about, and what the person
             // always allows in it.
             "harness::limits::",
+            // What the gate asks the person, and how. It refuses these to
+            // agents too, but a call typed in a shell doesn't pass there.
+            "approval::",
             "provider::openai-codex::login::",
             "provider::openai-codex::auth::",
             "provider-openai-codex::state::",
@@ -3558,6 +3561,8 @@ pub(crate) mod tests {
             "voice::talk::options",
             "voice::talk::start",
             "voice::talk::push",
+            "approval::let-through",
+            "approval::set-mode",
         ] {
             assert!(agent_call_forbidden(id), "{id} must be forbidden");
         }

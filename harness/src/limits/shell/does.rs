@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use super::line::{Command, Line, Word, after_prefixes, is_assignment, program};
 use super::programs::{Runs, what_it_runs};
-use super::{CALLS, ENGINE_VARIABLES, is_iii, subcommands, texts};
+use super::{CALLS, ENGINE_VARIABLES, is_iii, opened, subcommands, texts};
 
 /// Lines handed on inside lines handed on. Past this the name counts as hidden.
 const DEEPEST: usize = 8;
@@ -28,7 +28,8 @@ pub struct Does {
     pub uses: bool,
     /// It says which engine the command line speaks to.
     pub engine: bool,
-    /// The name of a command in it is known only when it runs.
+    /// The name of a command in it, or in a text it gives to a program that may
+    /// run it, is known only when it runs.
     pub unnamed: bool,
     left: usize,
 }
@@ -226,7 +227,10 @@ impl Does {
     /// `text` reaches a program that may run it.
     fn given(&mut self, text: &str) {
         self.engine |= ENGINE_VARIABLES.iter().any(|name| text.contains(name));
-        self.uses |= !self.uses && texts::may_run_iii(text);
+        let texts = texts::as_run(text);
+        let any = |may: fn(&str) -> bool| texts.iter().any(|text| may(text));
+        self.uses |= !self.uses && any(texts::may_run_iii);
+        self.unnamed |= !self.unnamed && any(opened::may_name_iii);
     }
 }
 
