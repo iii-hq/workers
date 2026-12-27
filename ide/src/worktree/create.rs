@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::base::{self, Start};
 use super::fast_checkout::{CheckoutCache, Filled};
-use super::git::{At, QUICK, git, hold};
+use super::git::{At, QUICK, git, hold, hooks_of};
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
 use crate::functions::workspace::{WorkspaceValidateRequest, handle_validate};
@@ -246,11 +246,14 @@ pub async fn create(
 
 const HOOK_FAILED: &str = "The repository's post-checkout hook failed.";
 
-/// `git worktree add --no-checkout` skips the hook a plain one runs.
-async fn post_checkout(folder: At<'_>) -> Result<Option<String>, FsError> {
+/// `git worktree add --no-checkout` skips the hook a plain one runs. `hooks` as
+/// [`hooks_of`] has it.
+async fn post_checkout(folder: At<'_>, hooks: &str) -> Result<Option<String>, FsError> {
     let head = git(folder, &["rev-parse", "HEAD"], QUICK).await?;
     let none = "0".repeat(40);
     let args = [
+        "-c",
+        hooks,
         "hook",
         "run",
         "--ignore-missing",
@@ -286,23 +289,25 @@ async fn add(
         Some(start) => vec!["-b", branch, "--", &path, &start.rev],
         None => vec!["--", &path, branch],
     };
-    let mut plain = [&["worktree", "add"][..], &what[..]].concat();
+    let hooks = hooks_of(repo).await?;
+    let add = ["-c", &hooks, "worktree", "add"];
+    let mut plain = [&add[..], &what[..]].concat();
     let mut refusal = None;
     if let Some(cache) = cache {
-        let empty = [&["worktree", "add", "--no-checkout"][..], &what[..]].concat();
+        let empty = [&add[..], &["--no-checkout"][..], &what[..]].concat();
         let made = git(repo, &empty, QUICK).await?;
         if made.ok() {
             if cache.fill(folder, repo.cfg).await == Filled::Yes {
-                return post_checkout(At {
+                let worktree = At {
                     dir: folder,
                     ..repo
-                })
-                .await;
+                };
+                return post_checkout(worktree, &hooks).await;
             }
             // The branch stays, so the plain checkout below only opens it.
             let args = ["worktree", "remove", "--force", "--force", "--", &path];
             git(repo, &args, CHECKOUT_LIMIT).await?;
-            plain = vec!["worktree", "add", "--", &path, branch];
+            plain = [&add[..], &["--", &path, branch][..]].concat();
         } else {
             // A plain one is refused for the same reason, but would find the
             // branch this one made and take it for somebody else's.
