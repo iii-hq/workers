@@ -99,17 +99,17 @@ it('closes with its button where it was, not far down the chat', async () => {
   expect(scrollBy).toHaveBeenCalledWith(0, -2800)
 })
 
+/** Not inside the test: the compiler takes a component for one of the module. */
+function List({ measure }: { measure: () => void }) {
+  useLayoutEffect(() => measure(), [measure])
+  return <FoldedText>A long text</FoldedText>
+}
+
 it('is folded in the commit that draws it, before the list measures', async () => {
-  let seen: boolean | undefined
-  const List = () => {
-    useLayoutEffect(() => {
-      seen = folded()
-    }, [])
-    return <FoldedText>A long text</FoldedText>
-  }
+  const measure = vi.fn(folded)
   height = 900
-  await act(() => root.render(<List />))
-  expect(seen).toBe(true)
+  await act(() => root.render(<List measure={() => void measure()} />))
+  expect(measure.mock.results[0]).toMatchObject({ value: true })
 })
 
 it('opens for a hit it hides, and not for one it shows', async () => {

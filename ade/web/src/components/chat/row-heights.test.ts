@@ -3,7 +3,7 @@ import type { Message } from '@/types/chat'
 import { createRowHeights, guessTextHeight } from './row-heights'
 import type { FlatTimelineRow } from './transcript-window'
 
-const WIDTH = 760
+const WIDTH = 736
 const reply = (key: string, letters: number): FlatTimelineRow => ({
   kind: 'message',
   key,
@@ -28,10 +28,13 @@ describe('guessTextHeight', () => {
     )
   })
 
-  it('does not wrap code, and does wrap what follows it', () => {
+  it('has lower lines for code, which wrap too, and not for what follows', () => {
     const long = 'y'.repeat(2_000)
-    const code = guessTextHeight(`\`\`\`\n${long}\n\`\`\``, WIDTH)
-    expect(code).toBeLessThan(guessTextHeight(long, WIDTH))
+    const lines = 'y\n'.repeat(40)
+    const code = (text: string) =>
+      guessTextHeight(`\`\`\`\n${text}\n\`\`\``, WIDTH)
+    expect(code(lines)).toBeLessThan(guessTextHeight(lines, WIDTH))
+    expect(code(long)).toBeGreaterThan(code('y') * 4)
     expect(
       guessTextHeight(`\`\`\`\na\n\`\`\`\n${long}`, WIDTH),
     ).toBeGreaterThan(guessTextHeight(long, WIDTH))
