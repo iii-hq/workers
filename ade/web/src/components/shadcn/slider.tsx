@@ -42,6 +42,7 @@ function Slider({
         {Array.from({ length: _values.length }, (_, index) => (
           <SliderPrimitive.Thumb
             data-slot="slider-thumb"
+            // biome-ignore lint/suspicious/noArrayIndexKey: a thumb is its place among the values.
             key={index}
             // The name belongs on what takes the focus, not on the group.
             aria-label={label}
