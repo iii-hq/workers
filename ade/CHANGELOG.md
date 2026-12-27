@@ -6,7 +6,7 @@
 
 - **Folder and branch leave the composer once a chat has started.** The row above the message box is
   there while you choose them, and goes with your first message. It comes back when that message
-  was refused, and when the folder is gone or can't be reached. A chat keeps the folder it was
+  was refused, and when the folder can't be reached. A chat keeps the folder it was
   started in; one that was started without gets a folder once, in the Context pane. The pane says
   which it is, under Project, and has the branch; "Change branch" in the palette leads there.
 - **The model's name stays readable in a narrow composer.** In the message box itself the harness
@@ -23,6 +23,12 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **A chat whose folder is gone stays where it is.** Opening it, or sending in it, used to move it to
+  the default folder, and the next message then worked there. Now nothing is sent, the text stays in
+  the composer, and a notice above it offers "Check again", "Choose folder" and "Go on without a
+  project". A folder that is back is noticed at the next message. A new chat still starts in the
+  default folder when the one it was given is gone. Messages that were already queued are the
+  harness's and still run.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 

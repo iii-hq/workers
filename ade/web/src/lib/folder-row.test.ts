@@ -59,7 +59,7 @@ describe('shouldShowFolderRow', () => {
     expect(shows({ spawnedBy: {} as Conversation['spawnedBy'] })).toBe(false)
   })
 
-  it('comes back for a folder that is gone', () => {
+  it("comes back for a folder that can't be reached", () => {
     const chat = { started: true, messages: [said] }
     expect(shows(chat, { folderProblem: true })).toBe(true)
   })

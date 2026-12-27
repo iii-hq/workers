@@ -18,7 +18,10 @@ export function shouldShowFolderRow(input: {
    * message is on its way). No row then, rather than one that goes again.
    */
   undecided: boolean
-  /** The chat's folder is gone or can't be reached: the person has to pick. */
+  /**
+   * The chat's folder can't be reached: the person may pick another. For one
+   * that is gone `MissingFolderNotice` asks, without this row.
+   */
   folderProblem: boolean
 }): boolean {
   const { chat } = input

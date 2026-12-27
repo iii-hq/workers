@@ -1,14 +1,20 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import type { Conversation } from '@/types/chat'
 
 const mocks = vi.hoisted(() => ({
   call: vi.fn(),
   activateWorkingDir: vi.fn(),
+  moveToProject: vi.fn(async () => {}),
+  defaultWorkingDir: '/home/default' as string | null | Promise<string>,
+  picked: '/work/other',
+  shell: true,
+  focus: vi.fn(),
   composerWorkingDir: undefined as string | null | undefined,
   composerModel: undefined as string | null | undefined,
   composerSubmit: undefined as
@@ -39,7 +45,8 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
     getDraftAttachments: () => undefined,
     setDraftText: mocks.setDraftText,
     setDraftAttachments: mocks.setDraftAttachments,
-    shellAvailable: true,
+    moveToProject: mocks.moveToProject,
+    shellAvailable: mocks.shell,
     worktreeAvailable: false,
     memoryAvailable: false,
     approvalGateAvailable: false,
@@ -48,6 +55,18 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
 vi.mock('@/lib/working-dir', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   activateWorkingDir: mocks.activateWorkingDir,
+  fetchDefaultWorkingDir: async () => mocks.defaultWorkingDir,
+}))
+vi.mock('@/lib/composer-insert', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  requestComposerFocus: mocks.focus,
+}))
+vi.mock('./OpenFolderPicker', () => ({
+  OpenFolderPicker: (props: { onAdded: (path: string) => void }) => (
+    <button type="button" onClick={() => props.onAdded(mocks.picked)}>
+      other
+    </button>
+  ),
 }))
 vi.mock('./Composer', () => ({
   Composer: (props: {
@@ -98,6 +117,7 @@ const onAppendMessage = vi.fn()
 async function open(
   session: Conversation,
   modelOptions = [{ id: 'anthropic::claude', label: 'Claude' }],
+  side?: ComponentProps<typeof ChatView>['side'],
 ) {
   const noop = vi.fn()
   await act(async () => {
@@ -116,6 +136,7 @@ async function open(
           onAppendMessage={onAppendMessage}
           onPatchMessage={noop}
           onCompactConversation={noop}
+          side={side}
         />
       </TooltipProvider>,
     )
@@ -131,6 +152,12 @@ beforeEach(() => {
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true
   mocks.call.mockReset().mockResolvedValue(null)
+  mocks.moveToProject.mockReset().mockResolvedValue()
+  mocks.defaultWorkingDir = '/home/default'
+  mocks.shell = true
+  mocks.picked = '/work/other'
+  mocks.focus.mockClear()
+  setChatCapabilitiesForTests({ projects: true })
   // The run's worktree is gone: activation would fall back to the default.
   mocks.activateWorkingDir
     .mockReset()
@@ -149,6 +176,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   host.remove()
+  setChatCapabilitiesForTests(null)
 })
 
 it('shows a sub-agent its own project and never moves it when the folder is gone', async () => {
@@ -159,10 +187,158 @@ it('shows a sub-agent its own project and never moves it when the folder is gone
   expect(onAppendMessage).not.toHaveBeenCalled()
 })
 
-it('still recovers a root chat whose folder is gone', async () => {
-  await open(conversation())
-  expect(mocks.activateWorkingDir).toHaveBeenCalledWith(WORKTREE)
+it('gives a new chat whose folder is gone the default one', async () => {
+  await open({ ...conversation(), draft: true, started: undefined })
+  await act(async () => {
+    await mocks.composerSubmit?.({ text: 'hello', attachments: [] })
+  })
   expect(onUpdateWorkingDir).toHaveBeenCalledWith('root', '/home/default')
+  expect(notice()).toBeNull()
+})
+
+const notice = () => host.querySelector('[data-missing-folder]')
+const press = (label: string) =>
+  act(async () => {
+    ;[...host.querySelectorAll('button')]
+      .find((button) => button.textContent === label)
+      ?.click()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+
+describe('a chat whose folder is gone', () => {
+  it('stays where it is and sends nothing until somebody says where', async () => {
+    await open(conversation())
+    expect(mocks.activateWorkingDir).toHaveBeenCalledWith(WORKTREE)
+    expect(notice()?.textContent).toContain(WORKTREE)
+    await act(async () => {
+      await mocks.composerSubmit?.({ text: 'continue', attachments: [] })
+    })
+    expect(mocks.stream).not.toHaveBeenCalled()
+    expect(mocks.setDraftText).toHaveBeenCalledWith('root', 'continue')
+    expect(onUpdateWorkingDir).not.toHaveBeenCalled()
+  })
+
+  const send = (text: string) =>
+    act(async () => {
+      await mocks.composerSubmit?.({ text, attachments: [] })
+    })
+  const back = () =>
+    mocks.activateWorkingDir.mockResolvedValue({
+      status: 'valid',
+      path: WORKTREE,
+    })
+
+  it('goes on once the folder is back, by itself at the next message too', async () => {
+    await open(conversation())
+    await press('Check again')
+    expect(notice()).not.toBeNull()
+    expect(mocks.focus).not.toHaveBeenCalled()
+    back()
+    await send('continue')
+    expect(mocks.stream.mock.calls[0]?.[2]).toMatchObject({
+      workingDir: WORKTREE,
+    })
+    expect(notice()).toBeNull()
+    expect(onUpdateWorkingDir).not.toHaveBeenCalled()
+  })
+
+  it('goes away when a check finds the folder, and the cursor is in the message', async () => {
+    await open(conversation())
+    back()
+    await press('Check again')
+    expect(notice()).toBeNull()
+    expect(mocks.focus).toHaveBeenCalled()
+  })
+
+  it('still sends nothing when nobody can look any more', async () => {
+    await open(conversation())
+    mocks.activateWorkingDir.mockResolvedValue({
+      status: 'unavailable',
+      path: WORKTREE,
+    })
+    await send('continue')
+    mocks.shell = false
+    await open(conversation())
+    expect(notice()).not.toBeNull()
+    await send('continue')
+    expect(mocks.stream).not.toHaveBeenCalled()
+  })
+
+  it('goes on in the folder somebody picks', async () => {
+    await open(conversation())
+    await press('Choose folder')
+    await press('other')
+    expect(onUpdateWorkingDir).toHaveBeenCalledWith('root', '/work/other')
+    expect(mocks.moveToProject).not.toHaveBeenCalled()
+    expect(mocks.focus).toHaveBeenCalled()
+  })
+
+  it('leaves its project and takes the default folder when asked to', async () => {
+    await open(conversation())
+    await press('Go on without a project')
+    expect(mocks.moveToProject).toHaveBeenCalledWith('root', 'none')
+    expect(onUpdateWorkingDir).toHaveBeenCalledWith('root', '/home/default')
+  })
+
+  it('goes on in the same folder when somebody made it again', async () => {
+    mocks.picked = WORKTREE
+    await open(conversation())
+    await press('Choose folder')
+    back()
+    await press('other')
+    expect(notice()).toBeNull()
+  })
+
+  it('stays in its project when a folder was picked meanwhile', async () => {
+    let answer = (_path: string) => {}
+    mocks.defaultWorkingDir = new Promise<string>((resolve) => {
+      answer = resolve
+    })
+    await open(conversation())
+    await press('Go on without a project')
+    await press('Choose folder')
+    await press('other')
+    await open({ ...conversation(), workingDir: '/work/other' })
+    await act(async () => answer('/home/default'))
+    expect(onUpdateWorkingDir.mock.calls).toEqual([['root', '/work/other']])
+    expect(mocks.moveToProject).not.toHaveBeenCalled()
+  })
+
+  it('stays when there is no default folder, or it cannot leave its project', async () => {
+    const said = () => JSON.stringify(onAppendMessage.mock.calls.at(-1)?.[1])
+    await open(conversation())
+    // Without a folder in the message, the harness goes on in the last one.
+    mocks.defaultWorkingDir = null
+    await press('Go on without a project')
+    expect(said()).toContain('no default folder')
+    expect(mocks.moveToProject).not.toHaveBeenCalled()
+    mocks.defaultWorkingDir = '/home/default'
+    mocks.moveToProject.mockRejectedValue(new Error('no answer'))
+    await press('Go on without a project')
+    expect(said()).toContain('no answer')
+    expect(onUpdateWorkingDir).not.toHaveBeenCalled()
+    expect(notice()).not.toBeNull()
+  })
+
+  it('offers a side chat no other folder: the harness holds it to its own', async () => {
+    await open(conversation(), undefined, {
+      since: 0,
+      empty: null,
+      locked: { label: 'Claude', model: 'anthropic::claude' },
+    })
+    const buttons = [...(notice()?.querySelectorAll('button') ?? [])]
+    expect(buttons.map((b) => b.textContent)).toEqual(['Check again'])
+  })
+
+  it('says nothing while the check has no answer', async () => {
+    // A worker outage is not a missing folder.
+    mocks.activateWorkingDir.mockResolvedValue({
+      status: 'unavailable',
+      path: WORKTREE,
+    })
+    await open(conversation())
+    expect(notice()).toBeNull()
+  })
 })
 
 it('shows a profile plain router model as its catalog entry', async () => {
@@ -181,9 +357,9 @@ it('does not send a sub-agent whose folder is gone; it asks for a folder', async
   })
   expect(mocks.stream).not.toHaveBeenCalled()
   expect(onUpdateWorkingDir).not.toHaveBeenCalled()
-  const notice = onAppendMessage.mock.calls.at(-1)?.[1] as { content: string }
-  expect(notice.content).toContain(WORKTREE)
-  expect(notice.content).toContain('Pick a folder')
+  const said = onAppendMessage.mock.calls.at(-1)?.[1] as { content: string }
+  expect(said.content).toContain(WORKTREE)
+  expect(notice()?.textContent).toContain('Choose folder')
   // The text is not lost: it goes back into the composer.
   expect(mocks.setDraftText).toHaveBeenCalledWith('child', 'continue')
 })

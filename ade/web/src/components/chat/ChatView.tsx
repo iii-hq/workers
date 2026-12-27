@@ -166,13 +166,6 @@ import {
   limitCardModel,
   limitDismissed,
 } from '@/lib/limit-card'
-import {
-  isAnswered,
-  isSettled,
-  type LostFolder,
-  lostFolderOf,
-  lostFolderPatch,
-} from '@/lib/lost-folder'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
 import {
   type ProviderListEntry,
@@ -305,15 +298,16 @@ import { checklistRefreshKey, checklistShown } from './checklist/checklist'
 import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { bindComposerHandoff } from './composer-handoff'
-import { basename } from './FolderBrowser'
 import type { FolderRequest } from './folder-request'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
 import { MessageList, resolveEmptyState } from './MessageList'
+import { MissingFolderNotice } from './MissingFolderNotice'
 import { formatModelLabel } from './model-picker-presentation'
 import type { NewChatDraft } from './NewChatDialog'
+import { OpenFolderPicker } from './OpenFolderPicker'
 import { QuestionNotice } from './QuestionNotice'
 import { QueuedStrip } from './QueuedStrip'
 import type { OffscreenQuestions, QuestionJumps } from './question-jump'
@@ -1069,39 +1063,8 @@ export function ChatView({
     dir: string
     message: string
   } | null>(null)
-  // A lost folder is still to be chosen after a reload, or on another device.
-  const lostFolder = lostFolderOf(conversation)
-  const lostFolderRef = useRef(lostFolder)
-  lostFolderRef.current = lostFolder
-  /** The message whose send is checking the folder. */
-  const lostFolderFinderRef = useRef<string>(undefined)
-  const saveMetadata = conversationsCtx?.setSessionMetadata
-  const setLostFolder = useCallback(
-    (lost: LostFolder | null) => {
-      lostFolderRef.current = lost
-      saveMetadata?.(conversation.id, lostFolderPatch(conversation.id, lost))
-    },
-    [conversation.id, saveMetadata],
-  )
-  // Known only with the messages: until then nothing is said, nor forgotten.
-  const messagesKnown = conversation.hydrated !== false
-  const asksForFolder =
-    messagesKnown &&
-    lostFolder?.dir === conversationWorkingDir &&
-    !isSettled(lostFolder, conversation.messages)
-  const folderError = asksForFolder
-    ? lostFolder.message
-    : folderProblem?.dir === conversationWorkingDir
-      ? folderProblem.message
-      : null
-  // Not over with a message that is only on its way: it may still be refused.
-  const folderAnswered =
-    messagesKnown &&
-    lostFolder !== null &&
-    isAnswered(lostFolder, conversation.messages)
-  useEffect(() => {
-    if (folderAnswered) setLostFolder(null)
-  }, [folderAnswered, setLostFolder])
+  const folderError =
+    folderProblem?.dir === conversationWorkingDir ? folderProblem.message : null
   const harnessBlocked = conversationsCtx
     ? isChatBlockedByHarness(conversationsCtx.harnessStatus)
     : false
@@ -1947,10 +1910,6 @@ export function ChatView({
     },
     [claudeAccounts],
   )
-  const retryFailedTurn = useCallback(async () => {
-    await retryTurn(conversation.id)
-  }, [conversation.id])
-
   const modelSwitch = useModelSwitch({
     backend,
     sessionId: conversation.id,
@@ -2444,10 +2403,15 @@ export function ChatView({
     conversation.id,
   ])
 
-  // A sub-agent's folder is the one its spawn chose (often a run worktree):
-  // when it is gone, the chat is never moved to the default project behind
-  // the person's back. `undefined` tells the caller the folder is missing.
-  const keepMissingWorkingDir = Boolean(conversation.parentId)
+  // A chat whose folder is gone is never moved to another one behind the
+  // person's back: its next message would work in the wrong place. Only a new
+  // chat, which has none of its own yet, takes the default. `undefined` tells
+  // the caller the folder is missing.
+  const keepMissingWorkingDir = !conversation.draft
+  const [missingDir, setMissingDir] = useState<string | null>(null)
+  const missingDirRef = useRef<string | null>(null)
+  const folderMissing =
+    missingDir !== null && missingDir === conversation.workingDir
   const reconcileWorkingDir = useCallback(
     (dir: string): Promise<string | null | undefined> => {
       const active = workingDirActivationRef.current
@@ -2459,24 +2423,26 @@ export function ChatView({
         .then((result) => {
           if (workingDirRef.current !== dir) return workingDirRef.current
 
-          // Confirmed gone, whether or not a fallback resolved: a
-          // sub-agent's send stops here.
+          // Confirmed gone, whether or not a fallback resolved: a send
+          // stops here. A check without an answer changes nothing, so a
+          // folder known to be gone stays gone.
           if (
             keepMissingWorkingDir &&
             (result.status === 'recovered' ||
-              (result.status === 'unavailable' && result.missing))
+              (result.status === 'unavailable' &&
+                (result.missing || missingDirRef.current === dir)))
           ) {
-            setFolderProblem({
-              dir,
-              message: 'This folder is gone. Choose another one.',
-            })
+            setFolderProblem(null)
+            missingDirRef.current = dir
+            setMissingDir(dir)
             return undefined
+          }
+          if (result.status === 'valid') {
+            missingDirRef.current = null
+            setMissingDir(null)
           }
           const next = result.path
           if (result.status === 'unavailable') {
-            // The folder the chat was put into is gone as well.
-            if (result.missing && lostFolderRef.current?.dir === dir)
-              setLostFolder(null)
             setFolderProblem({
               dir,
               message: result.missing
@@ -2491,30 +2457,6 @@ export function ChatView({
           if (result.status === 'recovered' || next !== dir) {
             workingDirRef.current = next
             onUpdateWorkingDir(conversation.id, next)
-            if (result.status === 'recovered')
-              setLostFolder({
-                dir: next,
-                message:
-                  next === null
-                    ? `${basename(dir)} is gone. Choose a folder.`
-                    : `${basename(dir)} is gone. The chat works here now.`,
-                at: Date.now(),
-                foundBy: lostFolderFinderRef.current,
-              })
-            if (
-              result.status === 'recovered' &&
-              !conversation.draft &&
-              next !== dir
-            ) {
-              onAppendMessage(
-                conversation.id,
-                makeWorkingDirNotice({
-                  path: next,
-                  previousPath: dir,
-                  cause: next === null ? 'unavailable' : 'recovered',
-                }),
-              )
-            }
           }
           return next
         })
@@ -2526,14 +2468,17 @@ export function ChatView({
       workingDirActivationRef.current = { path: dir, token, promise }
       return promise
     },
-    [
-      conversation.draft,
-      conversation.id,
-      keepMissingWorkingDir,
-      onAppendMessage,
-      onUpdateWorkingDir,
-      setLostFolder,
-    ],
+    [conversation.id, keepMissingWorkingDir, onUpdateWorkingDir],
+  )
+
+  /** The folder a turn may start in, looked at first. A known gone one stays
+ so without a worker to look; `undefined` means it is gone. */
+  const folderForSend = useCallback(
+    async (dir: string) =>
+      workingDirEnabled || missingDirRef.current === dir
+        ? await reconcileWorkingDir(dir)
+        : dir,
+    [reconcileWorkingDir, workingDirEnabled],
   )
 
   // Temporary Harness projects can disappear between turns. Reconcile only
@@ -2892,24 +2837,16 @@ export function ChatView({
       }
 
       let workingDirForSend = conversation.workingDir
-      // `harness::send` carries `idempotency_key: messageId`, so the harness
-      // appends the user message with the deterministic entry id
-      // `e_idem_<messageId>`; using the same id here lets the
-      // session::on-message-added snapshot reconcile this optimistic row in place.
-      const messageId = newMessageId()
-      if (workingDirEnabled && workingDirForSend) {
-        // Found gone only now, this message doesn't go on there knowingly.
-        lostFolderFinderRef.current = predictedUserEntryId(messageId)
-        const reconciled = await reconcileWorkingDir(workingDirForSend)
-        lostFolderFinderRef.current = undefined
+      if (workingDirForSend) {
+        const reconciled = await folderForSend(workingDirForSend)
         if (reconciled === undefined) {
-          // A sub-agent's folder is gone: nothing is sent, the text goes
-          // back into the composer, and the person picks where it runs.
+          // The folder is gone: nothing is sent, the text goes back into the
+          // composer, and the notice above it asks where the chat goes on.
           restoreDraft(payload)
           onAppendMessage(
             conversationId,
             makeSystemNotice(
-              `this sub-agent's folder no longer exists (${workingDirForSend}). Pick a folder in the composer to continue.`,
+              `nothing was sent: this chat's folder isn't there any more (${workingDirForSend}). Your message is back in the composer.`,
               'warn',
             ),
           )
@@ -2918,6 +2855,11 @@ export function ChatView({
         workingDirForSend = reconciled
       }
 
+      // `harness::send` carries `idempotency_key: messageId`, so the harness
+      // appends the user message with the deterministic entry id
+      // `e_idem_<messageId>`; using the same id here lets the
+      // session::on-message-added snapshot reconcile this optimistic row in place.
+      const messageId = newMessageId()
       const trimmed = payload.text.trim()
       // `/compact` starts no turn (the harness runs it as a compaction), so
       // the row is flagged `command` and never marks the session working.
@@ -3741,8 +3683,7 @@ export function ChatView({
       onAppendMessage,
       onPatchMessage,
       onCompactConversation,
-      reconcileWorkingDir,
-      workingDirEnabled,
+      folderForSend,
       markQuoteSent,
       sideLocked,
       sideLockedModel,
@@ -4304,7 +4245,9 @@ export function ChatView({
       // A folder picked for a new chat is the default for the next one.
       if (conversation.draft) saveNewChatNoProject(false)
       setFolderProblem(null)
-      if (lostFolderRef.current) setLostFolder(null)
+      // Also when it is the same one, made again in the picker.
+      missingDirRef.current = null
+      setMissingDir(null)
       workingDirRef.current = next
       onUpdateWorkingDir(id, next)
       // The editor follows the chat: picking a folder here repoints the
@@ -4328,9 +4271,72 @@ export function ChatView({
       conversation.draft,
       onUpdateWorkingDir,
       onAppendMessage,
-      setLostFolder,
     ],
   )
+
+  // The three ways on from a folder that is gone (`MissingFolderNotice`).
+  // Each takes the notice with it, so the cursor goes to the message.
+  const [choosingFolder, setChoosingFolder] = useState(false)
+  const checkFolderAgain = useCallback(async () => {
+    if (!missingDir) return
+    if ((await reconcileWorkingDir(missingDir)) === undefined)
+      announcer.announce("The folder still isn't there.")
+    else requestComposerFocus(composerId)
+  }, [missingDir, reconcileWorkingDir, announcer, composerId])
+  const goOnInFolder = useCallback(
+    (path: string) => {
+      handleWorkingDirChange(path)
+      requestComposerFocus(composerId)
+    },
+    [handleWorkingDirChange, composerId],
+  )
+  const goOnWithoutProject = useCallback(async () => {
+    const gone = conversation.workingDir
+    const stays = (why: string) =>
+      onAppendMessage(
+        conversation.id,
+        makeSystemNotice(`${why} The chat stays where it is.`, 'warn'),
+      )
+    const next = await fetchDefaultWorkingDir()
+    // With no folder at all, the harness would go on in the missing one.
+    if (!next) {
+      stays('there is no default folder to go on in; choose one.')
+      return
+    }
+    // Another folder was picked meanwhile.
+    if (workingDirRef.current !== gone) return
+    // The project first: when that fails, nothing has changed.
+    if (
+      chatCaps.projects &&
+      !conversation.parentId &&
+      conversation.projectId !== NO_PROJECT
+    ) {
+      try {
+        await conversationsCtx?.moveToProject(conversation.id, NO_PROJECT)
+      } catch (err) {
+        stays(`the chat could not leave its project: ${errText(err)}.`)
+        return
+      }
+    }
+    if (workingDirRef.current === gone) goOnInFolder(next)
+  }, [
+    chatCaps.projects,
+    conversation.id,
+    conversation.parentId,
+    conversation.projectId,
+    conversation.workingDir,
+    conversationsCtx,
+    goOnInFolder,
+    onAppendMessage,
+  ])
+  const retryFailedTurn = useCallback(async () => {
+    if (
+      conversation.workingDir &&
+      (await folderForSend(conversation.workingDir)) === undefined
+    )
+      throw new Error("this chat's folder isn't there any more")
+    await retryTurn(conversation.id)
+  }, [conversation.id, conversation.workingDir, folderForSend])
 
   // "No project" in a new chat's folder picker: the chat starts unscoped,
   // and so does the next new chat until a folder is picked again.
@@ -5446,6 +5452,29 @@ export function ChatView({
                 >
                   {side.metaLine}
                 </p>
+              ) : null}
+              {folderMissing ? (
+                <MissingFolderNotice
+                  path={missingDir}
+                  checking={workingDirResolving}
+                  onCheck={() => void checkFolderAgain()}
+                  // A side chat works where its chat did: the harness holds it.
+                  elsewhere={
+                    sideLocked
+                      ? undefined
+                      : {
+                          onChoose: () => setChoosingFolder(true),
+                          onWithoutProject: () => void goOnWithoutProject(),
+                        }
+                  }
+                />
+              ) : null}
+              {choosingFolder ? (
+                <OpenFolderPicker
+                  open
+                  onOpenChange={setChoosingFolder}
+                  onAdded={goOnInFolder}
+                />
               ) : null}
               {limitCard ? (
                 <LimitCard

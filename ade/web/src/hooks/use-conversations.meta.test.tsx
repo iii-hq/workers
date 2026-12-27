@@ -226,13 +226,13 @@ describe('session metadata writes', () => {
     await act(async () => api.setModel(id, NEW_MODEL))
     await vi.waitFor(() => expect(setSessionMeta).toHaveBeenCalledTimes(1))
     await act(async () =>
-      api.setSessionMetadata(id, { lost_folder: { chat: id } }),
+      api.setSessionMetadata(id, { judge_provider: 'semif' }),
     )
     await act(async () => answer())
     await vi.waitFor(() => expect(setSessionMeta).toHaveBeenCalledTimes(2))
     expect(lastMetadata()).toMatchObject({
       model: NEW_MODEL,
-      lost_folder: { chat: id },
+      judge_provider: 'semif',
     })
   })
 
