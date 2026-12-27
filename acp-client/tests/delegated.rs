@@ -261,6 +261,7 @@ async fn a_sub_agent_stays_one_after_a_restart() {
     let row = s.host.state_value(SESSION_SCOPE, "s1").unwrap();
     assert_eq!(row["delegated"], true, "{row}");
 
+    s.manager.shutdown().await;
     let manager = Manager::new(s.host.clone(), options(fast_run(), None));
     manager.apply_config(RawConfig::from_value(&s.config)).await;
     eventually("the first probe ended", || async {
