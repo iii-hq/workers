@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::aside::{Aside, bring_back};
 use super::base::default_branch;
 use super::create::allowed;
-use super::elsewhere::Remotes;
+use super::elsewhere::{Known, Remotes};
 use super::git::{At, QUICK, git, hold};
 use super::list::{Listed, cannot, drop_branch, gone, listed, real, refuse};
 use super::losses::{last_look, losses};
@@ -149,7 +149,8 @@ pub(super) async fn take_away(
 ) -> Result<Fate, FsError> {
     allowed(&wt.path, repo.cfg)?;
     let folder = real(&wt.path);
-    let mut lost = losses(repo, all, wt, &marked.admin, order.remotes).await?;
+    let remotes = Known::new(order.remotes, &marked.mark.remotes);
+    let mut lost = losses(repo, all, wt, &marked.admin, &remotes).await?;
     lost.extend(running(&folder, &folder, order).await);
     let path = wt.path.to_string_lossy().into_owned();
     let mut branch = own_branch(repo, wt, marked).await?;

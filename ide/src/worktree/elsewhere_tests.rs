@@ -119,3 +119,29 @@ async fn a_bare_repository_is_judged_the_same() {
     sh(&r.repo, &["update-ref", "refs/heads/main", &tip]);
     assert_eq!(goes(&folder).await.branch.as_deref(), Some("a"));
 }
+
+#[tokio::test]
+async fn only_the_remotes_it_was_made_with_are_asked() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    commit(&folder, "a.txt", "a");
+    let other = r.repo.with_file_name("other");
+    let to = other.to_string_lossy().into_owned();
+    sh(&r.remote, &["clone", "-q", "--bare", ".", &to]);
+    let own = sh(&r.repo, &["config", "remote.origin.url"]);
+    // The same name at another address, in the settings or by a rule there.
+    sh(&r.repo, &["remote", "set-url", "origin", &to]);
+    sh(&folder, &["push", "-q", "origin", "a"]);
+    stays(&folder, "or with another address: origin").await;
+    sh(&r.repo, &["remote", "set-url", "origin", &own]);
+    let rule = format!("url.{to}.insteadOf");
+    sh(&r.repo, &["config", &rule, &own]);
+    stays(&folder, "or with another address: origin").await;
+    sh(&r.repo, &["config", "--unset", &rule]);
+    // One that was added since.
+    sh(&r.repo, &["remote", "add", "new", &to]);
+    sh(&r.repo, &["fetch", "-q", "new"]);
+    stays(&folder, "or with another address: new").await;
+    sh(&folder, &["push", "-q", "origin", "a"]);
+    goes(&folder).await;
+}

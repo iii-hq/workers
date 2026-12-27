@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::aside::all_back;
 use super::base::{self, Start};
+use super::elsewhere;
 use super::fast_checkout::{CheckoutCache, Filled};
 use super::git::{At, QUICK, git, hold};
 use super::list::{Listed, cannot, drop_branch, holder, listed, real, refuse};
@@ -186,7 +187,9 @@ pub async fn create(
     };
     let hook_note = add(repo, &folder, &branch, start.as_ref(), cache.as_deref()).await?;
     let made_at = start.as_ref().map(|start| start.commit.clone());
-    let made = Mark::new(branch.clone(), made_at);
+    // Without them no remote is asked later, and the worktree stays.
+    let remotes = elsewhere::digests(repo).await.unwrap_or_default();
+    let made = Mark::new(branch.clone(), made_at, remotes);
     mark::write(at(&folder), &made).await;
     if let Some(cache) = cache {
         // Writes a whole checkout the first time: nobody waits for it.

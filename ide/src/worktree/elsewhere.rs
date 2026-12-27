@@ -1,55 +1,103 @@
 //! Whether a commit is anywhere but in its worktree.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
-use tokio::sync::OnceCell;
+use tokio::sync::{Mutex, OnceCell};
 
 use super::base::{FETCH_LIMIT, default_branch, exists};
 use super::clone_dir::is_hex;
+use super::fast_checkout::digest;
 use super::git::{At, LOOK_LIMIT, QUICK, git};
 use crate::fs::error::FsError;
 
-/// The commits a repository's remote-tracking branches are at and a remote
-/// has a branch at too, right now. A branch that was deleted there stays here
-/// until somebody prunes it, and then what only it had is gone. The remotes
-/// are asked once, and only when a commit is not on the default branch.
+/// The commits each remote has a branch at, right now, by its name. One is asked
+/// once, and only when a commit is not on the default branch.
 #[derive(Default)]
-pub struct Remotes(OnceCell<BTreeSet<String>>);
+pub struct Remotes(Mutex<HashMap<String, BTreeSet<String>>>);
 
-impl Remotes {
+/// The remotes one worktree was made with. Only those are asked, and only while
+/// their address is the same: another one is another remote.
+pub struct Known<'a> {
+    remotes: &'a Remotes,
+    noted: &'a BTreeMap<String, String>,
+    commits: OnceCell<BTreeSet<String>>,
+}
+
+impl<'a> Known<'a> {
+    pub fn new(remotes: &'a Remotes, noted: &'a BTreeMap<String, String>) -> Self {
+        Self {
+            remotes,
+            noted,
+            commits: OnceCell::new(),
+        }
+    }
+
+    /// The commits the remote-tracking branches here are at and such a remote
+    /// has a branch at too. A branch that was deleted there stays here until
+    /// somebody prunes it, and then what only it had is gone.
+    ///
+    /// Asks and does not fetch: that would change the person's branches and run
+    /// their hooks. One that moved on there is at another commit, and does not
+    /// count until the person fetches it. Nor does a remote that does not
+    /// answer.
     async fn commits(&self, repo: At<'_>) -> Result<&BTreeSet<String>, FsError> {
-        self.0.get_or_try_init(|| on_remotes(repo)).await
+        self.commits.get_or_try_init(|| self.look(repo)).await
+    }
+
+    async fn look(&self, repo: At<'_>) -> Result<BTreeSet<String>, FsError> {
+        let args = ["for-each-ref", "--format=%(objectname)", "refs/remotes"];
+        let here = git(repo, &args, QUICK).await?;
+        let here: BTreeSet<&str> = here.all()?.lines().collect();
+        let mut both = BTreeSet::new();
+        if here.is_empty() {
+            return Ok(both);
+        }
+        for (name, address) in digests(repo).await? {
+            if self.noted.get(&name) != Some(&address) {
+                continue;
+            }
+            let mut asked = self.remotes.0.lock().await;
+            if !asked.contains_key(&name) {
+                let args = ["ls-remote", "--heads", "--quiet", "--", &name];
+                let there = git(repo, &args, FETCH_LIMIT).await?;
+                // `<commit> TAB <branch>`
+                let there = there.all().unwrap_or_default().lines();
+                let there = there.filter_map(|line| line.split('\t').next());
+                asked.insert(name.clone(), there.map(str::to_string).collect());
+            }
+            let there = asked.get(&name).into_iter().flatten();
+            both.extend(there.filter(|c| here.contains(c.as_str())).cloned());
+        }
+        Ok(both)
+    }
+
+    /// The remotes that were not asked: added since, or at another address.
+    pub async fn not_asked(&self, repo: At<'_>) -> Result<Vec<String>, FsError> {
+        let all = digests(repo).await?.into_iter();
+        let other = all.filter(|(name, address)| self.noted.get(name) != Some(address));
+        Ok(other.map(|(name, _)| name).collect())
     }
 }
 
-/// Asks and does not fetch: that would change the person's branches and run
-/// their hooks. One that moved on there is at another commit, and does not
-/// count until the person fetches it. Nor does a remote that does not answer.
-async fn on_remotes(repo: At<'_>) -> Result<BTreeSet<String>, FsError> {
-    let args = ["for-each-ref", "--format=%(objectname)", "refs/remotes"];
-    let here = git(repo, &args, QUICK).await?;
-    let here: BTreeSet<&str> = here.all()?.lines().collect();
-    let mut both = BTreeSet::new();
-    if here.is_empty() {
-        return Ok(both);
-    }
+/// The remotes by name, with a digest of the address git asks: with the
+/// person's `insteadOf`, that is another than the one in the settings.
+pub async fn digests(repo: At<'_>) -> Result<BTreeMap<String, String>, FsError> {
+    let mut all = BTreeMap::new();
     let remotes = git(repo, &["remote"], QUICK).await?;
-    for remote in remotes.all()?.lines() {
-        let args = ["ls-remote", "--heads", "--quiet", "--", remote];
-        let there = git(repo, &args, FETCH_LIMIT).await?;
-        // `<commit> TAB <branch>`
-        let there = there.all().unwrap_or_default().lines();
-        let there = there.filter_map(|line| line.split('\t').next());
-        both.extend(there.filter(|c| here.contains(c)).map(str::to_string));
+    for name in remotes.all()?.lines() {
+        let address = git(repo, &["remote", "get-url", "--", name], QUICK).await?;
+        if let Some(address) = address.line() {
+            all.insert(name.to_string(), digest([address.as_bytes()]));
+        }
     }
-    Ok(both)
+    Ok(all)
 }
 
 /// How many commits of `tip` neither the default branch nor a branch of a
 /// remote has. 0 as well when the default branch, here or as last fetched, has
 /// all their changes: a squash-merged pull request.
-pub async fn only_here(repo: At<'_>, tip: &str, remotes: &Remotes) -> Result<u64, FsError> {
+pub async fn only_here(repo: At<'_>, tip: &str, remotes: &Known<'_>) -> Result<u64, FsError> {
     let mut elsewhere = default_refs(repo).await?;
     let count = missing(repo, tip, &elsewhere).await?;
     if count == 0 {
@@ -85,7 +133,7 @@ async fn missing(repo: At<'_>, tip: &str, elsewhere: &[String]) -> Result<u64, F
 pub async fn left_behind(
     repo: At<'_>,
     admin: &Path,
-    remotes: &Remotes,
+    remotes: &Known<'_>,
 ) -> Result<Option<String>, FsError> {
     let git_dir = format!("--git-dir={}", admin.display());
     let args = [
@@ -128,7 +176,7 @@ pub async fn left_behind(
 pub async fn stash(
     repo: At<'_>,
     branch: Option<&str>,
-    remotes: &Remotes,
+    remotes: &Known<'_>,
 ) -> Result<Option<String>, FsError> {
     if !exists(repo, "refs/stash").await? {
         return Ok(None);
