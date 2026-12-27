@@ -128,6 +128,10 @@ harness::spawn {
 ```
 
 - `agent` is a profile id from `directory::agents::list`, never a display name.
+- A child that runs in another harness (Claude Code, Codex) calls with `iii call`, which says
+  nothing of its conversation. Tell it in the task to pass `session_id` on every `kanban::` write:
+  what `printenv III_SESSION_ID` prints in its shell, written out. Without it the board shows
+  nobody at work on the ticket.
 - One fresh `session_id` per ticket: the console tree stays legible, and the child cannot
   inherit another ticket's context.
 - The task names the ticket key, the exact claim/report/hand-off calls, the observe-the-pair duty,

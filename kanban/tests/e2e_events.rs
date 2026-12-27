@@ -1023,6 +1023,174 @@ async fn lookup_and_session_ids_over_the_engine() {
     owner.shutdown_async().await;
 }
 
+/// Claude Code and Codex call with the `iii` command: nothing of their turn
+/// comes with the call, so they say their conversation in it.
+#[tokio::test]
+async fn an_agent_outside_iii_says_its_conversation() {
+    let _slot = ENGINE_SLOT.lock().await;
+    let Some(consumer) = connect("kanban-e2e-outside-consumer").await else {
+        return;
+    };
+    for event in ["session::on-status-changed", "harness::on-turn-completed"] {
+        recorder(&consumer, event);
+    }
+    let Some(owner) = connect("kanban-e2e-outside-owner").await else {
+        consumer.shutdown_async().await;
+        return;
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let ctx = boot_owner(&owner, folder.path());
+    iii_kanban::working::register(&ctx);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let refused = |function_id: &'static str, payload: Value| {
+        let consumer = consumer.clone();
+        async move {
+            let request = CallRequest {
+                function_id: function_id.to_string(),
+                payload,
+                action: None,
+                timeout_ms: Some(5_000),
+            };
+            match consumer.call(request).await {
+                Err(Error::Remote { code, message, .. }) => format!("{code} {message}"),
+                other => panic!("{function_id} was not refused: {other:?}"),
+            }
+        }
+    };
+
+    call(
+        &consumer,
+        "kanban::project::create",
+        json!({ "name": "Webhooks v2" }),
+    )
+    .await;
+    // Every function of the ticket loop takes it.
+    let at_work = |mut payload: Value| {
+        payload["session_id"] = json!("claude-1");
+        payload
+    };
+    let agent = "backend-engineer";
+    call(
+        &consumer,
+        "kanban::milestone::create",
+        at_work(json!({ "project": "Webhooks v2", "name": "Signed payloads" })),
+    )
+    .await;
+    let ticket = at_work(
+        json!({ "title": "Sign", "criteria": ["Refuses a wrong signature"], "milestones": ["Signed payloads"], "actor": agent }),
+    );
+    let key = call(&consumer, "kanban::ticket::create", ticket).await["key"].clone();
+    for (function_id, payload) in [
+        (
+            "kanban::ticket::update",
+            json!({ "id": key, "priority": "high", "actor": agent }),
+        ),
+        (
+            "kanban::ticket::move",
+            json!({ "id": key, "status": "in_progress", "actor": agent }),
+        ),
+        (
+            "kanban::ticket::criterion",
+            json!({ "id": key, "criterion": "Refuses a wrong signature", "met": true, "proof": "9 tests", "actor": agent }),
+        ),
+        (
+            "kanban::comment::create",
+            json!({ "ticket_id": key, "body": "Signed.", "author": agent }),
+        ),
+        (
+            "kanban::ticket::plan",
+            json!({ "id": key, "doing": "Running the tests", "actor": agent }),
+        ),
+        (
+            "kanban::question::record",
+            json!({ "ticket_id": key, "questions": [{ "header": "Hash", "question": "Which?" }], "answer_text": "SHA-256", "recorded_by": agent }),
+        ),
+        (
+            "kanban::milestone::update",
+            json!({ "milestone": "Signed payloads", "project": "Webhooks v2", "target_at": "2027-01-20" }),
+        ),
+    ] {
+        call(&consumer, function_id, at_work(payload)).await;
+    }
+    let ticket = call(&consumer, "kanban::ticket::get", json!({ "id": key })).await;
+    let activity = ticket["activity"].as_array().unwrap();
+    assert!(activity.len() >= 6, "{activity:?}");
+    for entry in activity {
+        assert_eq!(entry["session_id"], "claude-1", "{entry}");
+    }
+    let asked = ticket["comments"].as_array().unwrap();
+    assert!(
+        asked
+            .iter()
+            .any(|comment| comment["question"]["session_id"] == "claude-1")
+    );
+    let links = call(
+        &consumer,
+        "kanban::sessions::links",
+        json!({ "session_id": "claude-1" }),
+    )
+    .await;
+    assert_eq!(
+        (&links["count"], &links["links"][0]["ticket_key"]),
+        (&json!(1), &key)
+    );
+
+    // Linked, and not at work: nobody said that it runs. Then the harness does.
+    assert_eq!(ticket["working"], Value::Null);
+    let ms = chrono::Utc::now().timestamp_millis();
+    let begins = json!({ "session_id": "claude-1", "previous_status": "idle", "status": "working", "timestamp": ms });
+    call(&consumer, "session::on-status-changed", begins).await;
+    let mut working = Value::Null;
+    for _ in 0..50 {
+        working =
+            call(&consumer, "kanban::ticket::get", json!({ "id": key })).await["working"].clone();
+        if !working.is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        (
+            &working["session_id"],
+            &working["who"],
+            &working["doing"],
+            &working["since"]
+        ),
+        (
+            &json!("claude-1"),
+            &json!(agent),
+            &json!("Running the tests"),
+            &json!(ms)
+        )
+    );
+
+    // What is a person's is refused to whoever says a conversation, and not to who says none.
+    let step =
+        json!({ "milestone": "Signed payloads", "project": "Webhooks v2", "move_open_to": null });
+    for function_id in [
+        "kanban::milestone::complete",
+        "kanban::milestone::reopen",
+        "kanban::milestone::delete",
+    ] {
+        let error = refused(function_id, at_work(step.clone())).await;
+        assert!(error.contains("MILESTONE_PERSON_ONLY"), "{error}");
+    }
+    let agents = at_work(json!({ "project": "Webhooks v2", "agents": 3, "dry_run": true }));
+    let error = refused("kanban::project::agents", agents).await;
+    assert!(error.contains("PROJECT_PERSON_ONLY"), "{error}");
+    let quoted = json!({ "id": key, "doing": "x", "session_id": "$III_SESSION_ID" });
+    let error = refused("kanban::ticket::plan", quoted).await;
+    assert!(
+        error.starts_with("invalid_request") && error.contains("printenv"),
+        "{error}"
+    );
+    let done = call(&consumer, "kanban::milestone::complete", step).await;
+    assert_eq!(done["milestone"]["state"], "completed");
+
+    owner.shutdown_async().await;
+    consumer.shutdown_async().await;
+}
+
 /// The sessions come from the session-manager and the harness, which the
 /// consumer stands in for: the ones that run when the worker boots, then one
 /// that begins, one that goes on, one that ends.

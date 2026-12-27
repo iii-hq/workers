@@ -80,6 +80,8 @@ loop, spelled out.
   `ade-worker-designer` and `"ticket": "summary"`, the `kanban::on-change` done-watch that
   removes it, and a `cron::on-tick` backstop, each with `harness::observe`. Reporting first is exactly why a rejection lands on a session
   that has already stopped.
+- **Outside iii** (you call with `iii call`), write this conversation's iii session id, what
+  `printenv III_SESSION_ID` prints, as `session_id` in every `kanban::` write.
 - **Write your plan before the work** with `kanban::ticket::plan`: the steps, and in `doing` what
   you are doing now, a few words kept true while you work ("Drawing the empty state").
 - **Mark each criterion when you have seen it hold**, with `kanban::ticket::criterion` and the

@@ -159,9 +159,21 @@ Every change also records **which agent session made it**. The harness runs
 each agent turn with `iii.session.id` (and the turn id, `iii.message.id`) in
 the call's baggage; the activity entry a write appends carries them as
 `session_id` and `turn_id`. A change made outside an agent turn — a person on
-the console board, cron, a workflow — carries neither, and nor does one a
-Claude Code or Codex session makes: they call with the `iii` command, which
-says nothing of the session.
+the console board, cron, a workflow — carries neither.
+
+An agent that runs outside iii (Claude Code, Codex) calls with the `iii`
+command, which says nothing of its turn: it gives its conversation in
+`session_id`, what `printenv III_SESSION_ID` prints. What an agent writes takes
+it: `kanban::ticket::create`, `update`, `move`, `criterion` and `plan`,
+`kanban::comment::create`, `kanban::question::record`,
+`kanban::milestone::create` and `update`. The session of the turn wins when
+both are there. An id the harness doesn't know is kept as a link, and never
+shows as working:
+
+```bash
+iii call kanban::ticket::plan --json '{"id":"KAN-64","doing":"Reading the header","actor":"frontend-engineer","session_id":"<what printenv III_SESSION_ID prints>"}'
+```
+
 `kanban::sessions::links` turns that into one row per ticket and session
 (first and latest change, how many, the latest kind, actor and turn),
 filtered by `project_id` (id or name; `""` = no project), `ticket_id`,
@@ -420,13 +432,13 @@ iii call kanban::milestone::list project="Webhooks v2" zone=America/Sao_Paulo
 - Its state is worked out, never stored: `planned` (nothing started), `active`,
   `ready` (every ticket done), `completed`. A completed one whose ticket comes
   back says how many in `reopened`.
-- Only a person completes, reopens or deletes one: inside an agent's turn these
-  fail with `MILESTONE_PERSON_ONLY`, whatever its permissions. With tickets not
+- Only a person completes, reopens or deletes one: inside an agent's turn, and
+  in a call that gives a `session_id`, these fail with `MILESTONE_PERSON_ONLY`,
+  whatever its permissions. With tickets not
   done, `complete` fails, saying how many, until `move_open_to` names another
   open milestone of the project or `null`. Delete takes its tickets out of it.
-  The turn is known by its session: a call with the `iii` command (Claude Code,
-  Codex) doesn't carry one, and there only `iii-permissions.yaml`, or what the
-  agent itself asks before a command, stands in the way.
+  A call that names no session is taken for a person's: the engine can't tell
+  an agent outside iii that keeps it to itself from you.
 
 ## Criteria and plans
 
@@ -488,7 +500,8 @@ work on a project at once: the sum of `max_running` of the dispatch rules that
 name it. One more goes to the rule with the longest queue, one less comes from
 the one with the fewest running, and each keeps one. `kanban::overview::get`
 with `agents` shows first when the project would land. It writes the `kanban`
-entry of the configuration, which only a person does. The configuration worker
+entry of the configuration, which only a person does: an agent's call fails
+with `PROJECT_PERSON_ONLY`. The configuration worker
 cannot write only over what was read, so the entry is read right before it is
 written: an edit made to it in that instant, from the settings form or a file,
 is lost, and has to be made again.

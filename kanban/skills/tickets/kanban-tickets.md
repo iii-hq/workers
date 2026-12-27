@@ -77,6 +77,15 @@ and on a comment so does `author`. Pass your own agent-profile id in both:
 the activity timeline then reads honestly, and — the part that matters — the
 comment filters below key on exactly that string.
 
+**Say which conversation you are, if you run outside iii** (Claude Code, Codex,
+any agent that calls with `iii call`). Read this conversation's iii session id
+once, with `printenv III_SESSION_ID || true`, and write it out as `session_id`
+in every write: `ticket::create`, `update`, `move`, `plan` and `criterion`,
+`comment::create`, `question::record`, `milestone::create` and `update`. Without
+it the board shows nobody at work on your ticket. Don't put the variable in the
+command: a command with one may ask the person every time. If it printed
+nothing, leave it out. An agent of iii's own leaves it out too: its turn says it.
+
 ### Criteria and the plan
 
 A ticket's `criteria` are what done means: one line each, in the order they are
@@ -398,7 +407,8 @@ ids from `kanban::config::info` if the board has been reconfigured.
 - Write what done means as `criteria`; mark each with its proof when you have
   seen it hold, and never reword one to make it pass.
 - Say your plan before the work and keep `doing` true while it goes on.
-- Pass `actor` on writes and `author` on comments — your agent-profile id.
+- Pass `actor` on writes and `author` on comments — your agent-profile id — and,
+  only outside iii, `session_id`: what `printenv III_SESSION_ID` prints.
 - Read column ids and priorities from the board instead of assuming them.
 - Finish by moving the ticket: `in_review` when it needs a check, `done` when
   it is finished and verified. **Never delete a ticket** — only a human does.

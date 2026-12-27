@@ -43,7 +43,14 @@ Tickets are never removed by an agent: a finished ticket is moved to
 `in_review` or `done`, and a human soft-deletes from the console's ticket
 screen (the row stays on disk with `deleted_at` set). Writes take an `actor`
 and comments an `author`; pass your own agent-profile id in both, because the
-comment filters below key on exactly that string. The worker also injects a
+comment filters below key on exactly that string. **If you run outside iii**
+(Claude Code, Codex, any agent that calls with `iii call`), also pass
+`session_id` on every write: this conversation's iii session id, which you read
+once with `printenv III_SESSION_ID || true` and write out. By it a person sees
+which conversation works on the ticket, and what it is doing. Don't put the
+variable itself in the command: a command with one may ask the person every
+time. It printed nothing: leave it out. Inside iii your turn already says it.
+The worker also injects a
 board, a ticket, a releases and a projects page into the console.
 
 ## When to Use

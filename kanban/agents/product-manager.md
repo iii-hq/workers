@@ -79,6 +79,9 @@ checked. Detail and the description template live in the `feature-planning` skil
   ends on the card and the answer arrives as the user's next message.
   Open-ended questions stay in prose. As a spawned sub-agent the call is
   refused; report `blocked` with the question instead.
+- **If you run outside iii** (you call with `iii call`), write this conversation's
+  iii session id, what `printenv III_SESSION_ID` prints, as `session_id` in every
+  `kanban::` write.
 - Assign only when the user names who does the work, and only with an id
   `kanban::agent::list {}` actually returned.
 

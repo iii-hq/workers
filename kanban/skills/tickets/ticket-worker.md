@@ -34,6 +34,10 @@ Your profile id is the string in your frontmatter (`backend-engineer`, `frontend
 Use it verbatim as `actor` on every write and `author` on every comment — it is also the string
 the comment observer's args key on, so a typo silently breaks the loop.
 
+If you run outside iii (Claude Code, Codex: you call with `iii call`), read this conversation's
+iii session id once with `printenv III_SESSION_ID || true` and write it out as `session_id` in
+every `kanban::` write below, the claim first: it is how the board shows that you are at work.
+
 1. **Check the parent.** If the ticket has a `parent` whose `status` is the `done_status`
    column, the feature it belongs to already closed: do not claim. Comment on **your own ticket** saying the parent is done and that you stopped, and
    stop. The dispatcher decides whether the ticket is cut or the parent reopens.
@@ -193,7 +197,8 @@ kanban::comment::list {
 - [ ] Ticket read whole — description, comments, activity — before any write.
 - [ ] If the ticket has a `parent`, its `status` was read; a parent in the done column means
       comment on your own ticket and stop, no claim.
-- [ ] Claimed with `assignee`, `status`, and `actor` all set to your profile id.
+- [ ] Claimed with `assignee`, `status`, and `actor` all set to your profile id (and, outside
+      iii, `session_id` on this and every write).
 - [ ] `kanban::on-comment` observer created with `exclude_author` = your `author`, labelled
       `<KEY>-comments`, bounded by `lifecycle`.
 - [ ] `kanban::on-change` done-watch created on the same ticket, labelled `<KEY>-teardown`,

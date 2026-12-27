@@ -5,6 +5,7 @@
 use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
@@ -40,6 +41,7 @@ use crate::plan::{
 };
 use crate::progress;
 use crate::schedule;
+use crate::session_links::{self, Said};
 use crate::stages::Stage;
 use crate::store::{
     Activity, Board, BoardStore, Comment, ConfigCell, Pill, Ticket, config_snapshot,
@@ -341,7 +343,7 @@ pub struct TicketUpdateInput {
     /// The day it should be done, `YYYY-MM-DD`, or null to clear it.
     #[serde(default, deserialize_with = "double_option")]
     pub due_at: Option<Option<String>>,
-    /// Replaces the whole list of what done means. An entry with the id or the same words as one there keeps whether it is met and its proof; the rest are new and not met.
+    /// Replaces the whole list of what done means. An entry with the same words as one there keeps whether it is met and its proof; with other words, whatever its id, it is a new one, not met.
     #[serde(default)]
     pub criteria: Option<Vec<CriterionInput>>,
     #[serde(default)]
@@ -1989,6 +1991,22 @@ fn register_with<I, O, F, Fut>(
     ctx.iii.register_function(id, function);
 }
 
+/// The answer of a function, on its way.
+type Answer<O> = Pin<Box<dyn Future<Output = Result<O, Error>> + Send>>;
+
+/// The handler of a function an agent writes or asks with: it also takes the conversation of an agent outside iii,
+/// and [`crate::session_links::caller`] is that one while it runs.
+fn said<I, O, F, Fut>(handler: F) -> impl Fn(Arc<Ctx>, Said<I>) -> Answer<O> + Send + Sync + 'static
+where
+    F: Fn(Arc<Ctx>, I) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<O, Error>> + Send + 'static,
+{
+    move |ctx, Said { asked, session_id }| {
+        let work = handler(ctx, asked);
+        Box::pin(async move { session_links::serve(session_id.as_deref(), work).await })
+    }
+}
+
 /// Registration metadata of the mention search function: console plumbing,
 /// hidden from agents and traces like the get function that declares it.
 pub fn mention_search_metadata() -> Value {
@@ -2019,7 +2037,7 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         ctx,
         "kanban::ticket::create",
         "Create a ticket on the board and return it; pass compact to get back only its compact row (id, key, title, status, priority, assignee, comment_count, open_questions). Say what done means in criteria, one line each. Optionally make it a subtask (parent), file it under a project or release (id or name), put it in milestones of its project, or give it a due date (due_at, YYYY-MM-DD).",
-        ticket_create,
+        said(ticket_create),
     );
     register(
         ctx,
@@ -2049,13 +2067,13 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         ctx,
         "kanban::ticket::update",
         "Update a ticket field (title, description, status, priority, assignee, labels, parent, project, release, milestones, due_at, criteria) and return the ticket (compact returns only its compact row). To change labels pass add_labels / remove_labels (they edit the current labels, so concurrent edits do not overwrite each other); labels replaces the whole set. parent makes the ticket a subtask (one level: the parent must be live and not a subtask, a ticket with subtasks cannot become one) and null detaches it; the activity is recorded on both tickets. project and release take an id or a name; null clears. add_milestones / remove_milestones put the ticket in milestones of its project; a ticket that changes project leaves the old one's, and left_milestones in the answer lists them. criteria sets the whole list of what done means, and kanban::ticket::criterion marks one as met. A patch that changes nothing records and fires nothing.",
-        ticket_update,
+        said(ticket_update),
     );
     register(
         ctx,
         "kanban::ticket::move",
         "Move a ticket to a column (and position inside it); used by the board drag and drop. Moving a ticket to where it already is changes nothing; a deleted ticket cannot be moved. Returns the ticket, or only its compact row with compact.",
-        ticket_move,
+        said(ticket_move),
     );
     register(
         ctx,
@@ -2074,20 +2092,20 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         "kanban::ticket::criterion",
         "Mark what is done on a ticket",
         "Say that one of a ticket's criteria (its id, or its words) is met, with the proof: a few words about how you know (\"12 tests pass\") and a link when there is something to open. Mark each one as soon as it is met; when all are, move the ticket to review. met: false takes it back. Returns how the ticket stands, not the whole ticket. The list itself is set with criteria on kanban::ticket::update.",
-        progress::ticket_criterion,
+        said(progress::ticket_criterion),
     );
     register_titled(
         ctx,
         "kanban::ticket::plan",
         "Write the plan of a ticket",
         "Write the plan of the ticket you work on: steps is the whole list, in order, each todo, doing or done; doing says in a few words what you are doing now (\"Running the tests, 61 of 96\") and can be sent alone, as often as it changes. A person follows both live, so write the plan before you start and keep it true. It leaves no line in the ticket's activity. Returns how the ticket stands, with the ids of the steps.",
-        progress::ticket_plan,
+        said(progress::ticket_plan),
     );
     register(
         ctx,
         "kanban::comment::create",
         "Comment on a ticket, or reply to a comment by passing parent_id. Returns the new comment and the ticket (only its compact row with compact).",
-        comment_create,
+        said(comment_create),
     );
     register(
         ctx,
@@ -2122,7 +2140,7 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
     register(
         ctx,
         "kanban::sessions::links",
-        "Which agent sessions changed which tickets: one row per ticket and session (first and latest change, how many, the latest kind and turn), recorded from the session of the agent turn that made each change. Filter by project (id or name; an empty string = no project), by ticket (uuid or key), by session, or by several sessions at once with session_ids (at most 50, e.g. a conversation and its subagents; each row names its session_id; more is invalid_request). Changes made outside an agent turn (a person in the console) carry no session.",
+        "Which agent sessions changed which tickets: one row per ticket and session (first and latest change, how many, the latest kind and turn), recorded from the session of the agent turn that made each change. Filter by project (id or name; an empty string = no project), by ticket (uuid or key), by session, or by several sessions at once with session_ids (at most 50, e.g. a conversation and its subagents; each row names its session_id; more is invalid_request). An agent outside iii (Claude Code, Codex) is known by the session_id it gave with the change. A change by a person carries no session.",
         sessions_links,
     );
     register(
@@ -2166,7 +2184,7 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         "kanban::project::agents",
         "Change how many agents a project has",
         "Set how many agents may work on a project at once, by changing the dispatch rules that name it in the kanban configuration. A person decides this, never an agent. One more goes to the rule with the longest queue, one less comes from the one with the fewest running, and each keeps at least one. Returns the number before and after, and each rule's part; dry_run answers the same without changing anything.",
-        limits::project_agents,
+        said(limits::project_agents),
     );
     register_titled(
         ctx,
@@ -2187,35 +2205,35 @@ pub fn register_functions(ctx: &Arc<Ctx>) {
         "kanban::milestone::create",
         "Add a milestone to a project",
         "Add a milestone to a project: a step with a name and a due date (target_at, YYYY-MM-DD), last unless after says which one it follows (null = first). Names are unique in a project. Then put tickets in it with add_milestones on kanban::ticket::update, or milestones on kanban::ticket::create.",
-        milestones::milestone_create,
+        said(milestones::milestone_create),
     );
     register_titled(
         ctx,
         "kanban::milestone::update",
         "Change a milestone",
         "Rename a milestone, or change its description, its dates (null clears one) or its place in the project (order, from 1; the others make room). Give its id, or its name with the project.",
-        milestones::milestone_update,
+        said(milestones::milestone_update),
     );
     register_titled(
         ctx,
         "kanban::milestone::complete",
         "Complete a milestone",
         "Mark a milestone as completed. A person decides this, never an agent. Its tickets that are not done must go somewhere: move_open_to is another open milestone of the project (id or name), or null to leave them in none; it is required when there are such tickets. Returns the milestone and the tickets moved.",
-        milestones::milestone_complete,
+        said(milestones::milestone_complete),
     );
     register_titled(
         ctx,
         "kanban::milestone::reopen",
         "Reopen a completed milestone",
         "Open a completed milestone again. A person decides this, never an agent. Tickets moved out when it was completed do not come back.",
-        milestones::milestone_reopen,
+        said(milestones::milestone_reopen),
     );
     register_titled(
         ctx,
         "kanban::milestone::delete",
         "Delete a milestone",
         "Delete a milestone and take its tickets out of it; they stay in the project. A person decides this, never an agent. A completed one is reopened first.",
-        milestones::milestone_delete,
+        said(milestones::milestone_delete),
     );
     register(
         ctx,

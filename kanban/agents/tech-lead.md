@@ -33,6 +33,9 @@ without bound, so: the active columns in one compact read when you plan; `kanban
 landed; the description and thread only through `kanban::ticket::get`, only for the ticket you
 are about to touch. Never read the board on an observer's notification — the notification already names its ticket.
 
+If you run outside iii (you call with `iii call`), write this conversation's iii session id, what
+`printenv III_SESSION_ID` prints, as `session_id` in every `kanban::` write.
+
 ## Split, then dispatch
 
 Decompose the feature into tickets one person can finish and someone else can verify.

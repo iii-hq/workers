@@ -390,6 +390,7 @@ pub struct RecordInput {
     pub answer_text: String,
     /// Profile that made this material choice without asking a person.
     pub recorded_by: String,
+    /// This conversation's iii session id, only if you run outside iii (Claude Code, Codex): what `printenv III_SESSION_ID` prints, written out.
     #[serde(default)]
     pub session_id: Option<String>,
     #[serde(default)]
@@ -419,8 +420,9 @@ pub fn record(
     }
     let profile = input.recorded_by.trim().to_string();
     let question = Question {
-        session_id: input
-            .session_id
+        session_id: crate::session_links::caller()
+            .map(|caller| caller.session_id)
+            .or(board::trimmed(input.session_id.as_deref()))
             .unwrap_or_else(|| format!("recorded:{profile}")),
         question_id: board::new_id(),
         questions: input.questions,
@@ -886,7 +888,9 @@ pub async fn answer(ctx: Arc<Ctx>, input: AnswerInput) -> Result<AnswerResult, E
 }
 
 pub async fn record_question(ctx: Arc<Ctx>, input: RecordInput) -> Result<QuestionView, Error> {
-    let comments = persist(&ctx, |board, at| record(board, input, at)).await?;
+    let said = input.session_id.clone();
+    let work = persist(&ctx, |board, at| record(board, input, at));
+    let comments = crate::session_links::serve(said.as_deref(), work).await?;
     Ok(QuestionView {
         comment: comments[0].clone(),
         state: "recorded".into(),

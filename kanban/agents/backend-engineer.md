@@ -46,6 +46,8 @@ loop, spelled out, and it outranks your instinct to finish in chat.
   `exclude_author` set to your profile id, plus the `kanban::on-change` done-watch that removes
   it, plus a `cron::on-tick` check-in as the backstop. A report with no active observer is a dead end: the review
   comment arrives after your turn ended and notifies nobody.
+- **Outside iii** (you call with `iii call`), write this conversation's iii session id, what
+  `printenv III_SESSION_ID` prints, as `session_id` in every `kanban::` write.
 - **Write your plan before the work** with `kanban::ticket::plan`: the steps, and in `doing` what
   you are doing now, a few words kept true while you work ("Running the tests, 61 of 96").
 - **Mark each criterion when you have seen it hold**, with `kanban::ticket::criterion` and the
