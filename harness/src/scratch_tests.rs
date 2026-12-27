@@ -39,7 +39,7 @@ fn a_folder_made_here_is_known_by_its_name() {
         "/srv/chats/scratch/2026-12-27-regex-for-logs-0a1b2c3d",
         "/elsewhere/scratch/2026-12-27-0a1b2c3d",
     ] {
-        assert!(is_own(own), "{own}");
+        assert!(is_own(&WorkerConfig::default(), own), "{own}");
     }
     for other in [
         "",
@@ -52,8 +52,86 @@ fn a_folder_made_here_is_known_by_its_name() {
         "/srv/chats/scratch/2026-12-27-regex-0a1b2c3d/deeper",
         "/srv/chats/2026-12-27-regex-0a1b2c3d",
     ] {
-        assert!(!is_own(other), "{other}");
+        assert!(!is_own(&WorkerConfig::default(), other), "{other}");
     }
+}
+
+#[test]
+fn a_chats_own_folder_says_what_it_shares() {
+    let default = "/srv/scratch/2026-12-27-old-0a1b2c3d";
+    let cfg = config(Path::new(default));
+    let own = format!("{default}/scratch/2026-12-27-regex-1a2b3c4d");
+    let full = json!({ "root": own, "own": true, "shared_root": default });
+    let of = |metadata: Value, root: &str| scope(&cfg, metadata.as_object(), root);
+    let none = json!({ "project_id": "none" });
+    assert_eq!(of(none.clone(), &own), Some(full.clone()));
+    assert_eq!(of(none.clone(), default), None, "the default, by any name");
+    assert_eq!(of(none, "/srv/repo"), None);
+    assert_eq!(of(json!({}), &own), None, "no chat for such a folder");
+    assert_eq!(scope(&cfg, None, &own), None);
+
+    // What the metadata says holds, also after the chat went into a project.
+    let moved = json!({ "project_id": "prj_a", "fs_scope": full });
+    assert_eq!(of(moved.clone(), &own), Some(full.clone()));
+    assert_eq!(of(moved, "/srv/repo"), None, "of that folder only");
+
+    // A client created the chat with the folder alone.
+    let sent =
+        json!({ "project_id": "none", "fs_scope": { "root": own, "boundary": "workspace" } });
+    let marked = mark_metadata(&cfg, Some(sent)).unwrap();
+    assert_eq!(marked["fs_scope"]["shared_root"], default);
+    assert_eq!(marked["fs_scope"]["own"], true);
+    assert_eq!(marked["fs_scope"]["boundary"], "workspace");
+    let other = Some(json!({ "project_id": "none", "fs_scope": { "root": "/srv/repo" } }));
+    assert_eq!(mark_metadata(&cfg, other.clone()), other);
+    assert_eq!(mark_metadata(&cfg, None), None);
+}
+
+/// A disk that fails for one message settles it for the next: both have the
+/// folder that is there, or both go without.
+#[tokio::test]
+async fn an_error_settles_it_for_every_message_of_the_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    // Ids of their own: what is agreed is kept by id, for all tests at once.
+    let broken = config(&root.join("missing"));
+
+    let next = Wait::of(&short_id("s_fails"));
+    assert_eq!(made(&broken, Some("s_fails"), "hi").await, None);
+    assert!(make(&root, "day", &short_id("s_fails"), &next).is_err());
+    assert!(!root.join(FOLDER).exists());
+
+    let next = Wait::of(&short_id("s_has_one"));
+    let folder = make(&root, "day", &short_id("s_has_one"), &next)
+        .unwrap()
+        .unwrap();
+    let found = made(&broken, Some("s_has_one"), "hi").await;
+    assert_eq!(found.as_deref(), folder.to_str());
+}
+
+/// Finding a folder follows the rules of making one.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_is_not_found_where_none_may_be_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let cfg = config(&root);
+    let own = made(&cfg, Some("s_1"), "hi").await;
+    assert!(own.is_some());
+    assert_eq!(find_or_make(&cfg, Some("s_1"), None).await, own);
+
+    // Through somebody's link.
+    let linked = root.join("linked");
+    std::fs::create_dir(&linked).unwrap();
+    std::os::unix::fs::symlink(root.join(FOLDER), linked.join(FOLDER)).unwrap();
+    let found = find_or_make(&config(&linked), Some("s_1"), None).await;
+    assert_eq!(found, None);
+
+    // In what became a repository; one in the folder itself is the chat's.
+    std::fs::create_dir(Path::new(own.as_ref().unwrap()).join(".git")).unwrap();
+    assert_eq!(find_or_make(&cfg, Some("s_1"), None).await, own);
+    std::fs::create_dir(root.join(".git")).unwrap();
+    assert_eq!(find_or_make(&cfg, Some("s_1"), None).await, None);
 }
 
 /// One message gives up while the next still waits: both go without.
@@ -88,7 +166,7 @@ async fn through_a_link_the_folder_has_its_real_name() {
     let cfg = config(&link);
     let own = made(&cfg, Some("s_1"), "hi").await.unwrap();
     assert_eq!(Path::new(&own).parent().unwrap(), real.join(FOLDER));
-    assert!(is_own(&own));
+    assert!(is_own(&cfg, &own));
     assert_eq!(find_or_make(&cfg, Some("s_1"), None).await, Some(own));
 
     // `scratch` itself is somebody's link.

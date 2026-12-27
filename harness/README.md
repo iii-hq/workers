@@ -300,14 +300,20 @@ folder can become a project later.
 - A chat that says nothing of a project, as a schedule or a workflow starts it,
   shares the default folder, so that one run finds what the last one left.
 - A chat that exists keeps its folder. Deleting a chat leaves its folder there.
-- `metadata.fs_scope` carries the folder as `{ root, own: true }`, for a client
-  that shows none yet. A message finds it there, else where the chat's last turn
-  ran, else by the end of its name, which stands for the session's id (a chat
-  that `harness::send` itself creates has no id yet, so its name can't).
-- When the disk doesn't answer within five seconds, the chat works in the
-  default folder, and stays there.
-- Memory treats these chats as one place: what they learn is shared among them
-  and with chats in the default folder, as before.
+- `metadata.fs_scope` carries the folder as `{ root, own: true, shared_root }`,
+  in the session and in each iii turn. A client that shows no folder yet takes
+  it over by `own`; `shared_root` is the default folder these chats have in
+  common. Go by those two, never by the folder's name. A folder the person
+  picks while the first message is on its way wins.
+- A later message finds the folder there, else where the chat's last turn ran,
+  else by the end of its name, which stands for the session's id (a chat that
+  `harness::send` itself creates has no id yet, so its name can't).
+- When the disk fails or doesn't answer within five seconds, the chat works in
+  the default folder, and stays there.
+- Memory treats these chats as one place, by `shared_root`: what they learn is
+  shared among them and with chats in the default folder, as before. Update
+  `memory` together with the harness. Until then each of these chats gets a bank
+  of its own; nothing is lost, what it learned stays in that bank.
 - Files elsewhere in the default folder are now outside the chat's folder:
   where the boundary is `workspace`, reading them asks the person.
 - `scratch_folders: false` in `harness-chat` turns this off.

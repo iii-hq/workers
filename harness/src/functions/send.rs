@@ -1196,6 +1196,7 @@ async fn start_with_delivery_lock(
 
     // The first message of a chat under "No project" makes its folder; what
     // follows treats it as one the send named.
+    let mut takes_own_folder = false;
     if prev.is_none() && options.filesystem_root().is_none() {
         let id = req.session_id.as_deref();
         let own = crate::scratch::folder(deps, &cfg, id, settings, None, &message).await?;
@@ -1203,8 +1204,10 @@ async fn start_with_delivery_lock(
             && !is_held_copy(deps, &cfg, id).await?
         {
             options.set_filesystem_root(&own);
+            takes_own_folder = true;
         }
     }
+    crate::scratch::mark_turn(&cfg, settings, &mut options);
 
     // Resolve the session (ensure if id given, else create).
     let (title, metadata, kind) = req
@@ -1226,13 +1229,13 @@ async fn start_with_delivery_lock(
         cfg.resolved_default_filesystem_root().as_deref(),
         is_side_chat,
     );
-    if let Some(scope) = mirror.get_mut(crate::types::turn::FS_SCOPE_KEY)
-        && let Some(root) = scope[crate::types::turn::FS_SCOPE_ROOT_KEY].as_str()
-        && crate::scratch::is_marked(settings, root)
-    {
-        scope[crate::types::turn::FS_SCOPE_OWN_KEY] = true.into();
+    let own_scope = crate::scratch::named_root(&mirror)
+        .and_then(|root| crate::scratch::scope(&cfg, settings, root));
+    if let Some(scope) = &own_scope {
+        mirror.insert(crate::types::turn::FS_SCOPE_KEY.into(), scope.clone());
     }
     let metadata = session_metadata_with_mirror(metadata, &mirror);
+    let metadata = crate::scratch::mark_metadata(&cfg, metadata);
     let topology = deps.topology.lock().await;
     if let Some(parent) = metadata
         .as_ref()
@@ -1245,7 +1248,17 @@ async fn start_with_delivery_lock(
         super::delete_session_tree::ensure_live(deps, id).await?;
     }
     let session_id = match &req.session_id {
-        Some(id) if require_existing => id.clone(),
+        Some(id) if require_existing => {
+            if let Some(scope) = &own_scope {
+                let mut known = existing_metadata.clone().unwrap_or_default();
+                let options = takes_own_folder.then_some(&mut options);
+                Box::pin(settle_folder(
+                    &session, &cfg, id, &mut known, scope, options,
+                ))
+                .await;
+            }
+            id.clone()
+        }
         Some(id) => {
             let ensured = session
                 .ensure(
@@ -1257,6 +1270,14 @@ async fn start_with_delivery_lock(
                 )
                 .await?;
             super::harnesses::check_session_harness(req.harness.as_deref(), id, &ensured.harness)?;
+            let mut known = ensured.metadata;
+            if let Some(scope) = &own_scope {
+                let options = takes_own_folder.then_some(&mut options);
+                Box::pin(settle_folder(
+                    &session, &cfg, id, &mut known, scope, options,
+                ))
+                .await;
+            }
             // Console materialises its draft before calling harness::send, so
             // ensure cannot apply the authoritative Directory snapshot, nor a
             // response language pinned by this send, on creation. Merge them
@@ -1264,21 +1285,21 @@ async fn start_with_delivery_lock(
             let agent_snapshot = agent
                 .as_ref()
                 .map(|agent| agent.session_metadata())
-                .filter(|snapshot| ensured.metadata.get("agent_profile") != Some(snapshot));
+                .filter(|snapshot| known.get("agent_profile") != Some(snapshot));
             let language = options
                 .response_language
                 .as_ref()
                 .map(crate::language::metadata_value)
-                .filter(|value| ensured.metadata.get(crate::language::METADATA_KEY) != Some(value));
+                .filter(|value| known.get(crate::language::METADATA_KEY) != Some(value));
             // The folder and model mirror, for a session created by the
             // caller's own `session::create` (a workflow node) before this
             // send: `ensure` keeps its metadata as stored.
             let missing_mirror: Vec<(&String, &Value)> = mirror
                 .iter()
-                .filter(|(key, _)| !ensured.metadata.contains_key(key.as_str()))
+                .filter(|(key, _)| !known.contains_key(key.as_str()))
                 .collect();
             if agent_snapshot.is_some() || language.is_some() || !missing_mirror.is_empty() {
-                let mut stored = ensured.metadata;
+                let mut stored = known;
                 let agent_stale = agent_snapshot.is_some();
                 if let Some(snapshot) = agent_snapshot {
                     stored.insert("agent_profile".into(), snapshot);
@@ -3054,6 +3075,7 @@ fn inherit_prior_filesystem_root(options: &mut TurnOptions, prev: &TurnOptions) 
     }
     if let Some(root) = prev.filesystem_root() {
         options.set_filesystem_root(root);
+        options.set_shared_root(prev.shared_root());
     }
 }
 
@@ -3113,6 +3135,27 @@ async fn hold_of_a_copy(
         at = source;
     }
     Ok(None)
+}
+
+/// Write the chat's own folder into the session's metadata. A turn that takes
+/// that folder (`options`) goes where the metadata says by then: a person's
+/// pick made in between wins.
+async fn settle_folder(
+    session: &crate::clients::SessionClient,
+    cfg: &WorkerConfig,
+    session_id: &str,
+    metadata: &mut serde_json::Map<String, Value>,
+    scope: &Value,
+    options: Option<&mut TurnOptions>,
+) {
+    crate::scratch::settle(session, session_id, metadata, scope).await;
+    if let Some(options) = options
+        && let Some(root) = crate::scratch::named_root(metadata)
+        && options.filesystem_root() != Some(root)
+    {
+        options.set_filesystem_root(root);
+        crate::scratch::mark_turn(cfg, Some(&*metadata), options);
+    }
 }
 
 /// Whether the session is a copy that is held to what another one could reach.

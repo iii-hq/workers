@@ -71,9 +71,14 @@ pub(crate) struct Data {
     /// `session::ensure` answer one listed here with its own row.
     pub(crate) own_sessions: bool,
     pub(crate) sessions: BTreeMap<String, Value>,
-    /// `session::patch-meta` merges its `set`/`unset` into the session's row
-    /// in `sessions`, else into `metadata`; unset, it is not registered.
+    /// `session::patch-meta` merges its `set`/`set_new`/`unset` into the
+    /// session's row in `sessions`, else into `metadata`; unset, it is not
+    /// registered.
     pub(crate) patch_meta: bool,
+    /// The session-manager predates `set_new` and ignores it.
+    pub(crate) without_set_new: bool,
+    /// The `fs_scope` a person's pick stores just before the next patch.
+    pub(crate) picked_meanwhile: Option<Value>,
     /// A stop that comes during a call: answering the function named here
     /// fires the cancel of the turn named here first.
     pub(crate) stop_during: Option<(String, crate::locks::TurnCancels, String)>,
@@ -240,11 +245,18 @@ impl Data {
                     *metadata = json!({});
                 }
                 let map = metadata.as_object_mut().unwrap();
+                if let Some(scope) = self.picked_meanwhile.take() {
+                    map.insert("fs_scope".into(), scope);
+                }
                 for key in p["unset"].as_array().into_iter().flatten() {
                     map.remove(key.as_str().unwrap_or_default());
                 }
                 for (key, value) in p["set"].as_object().into_iter().flatten() {
                     map.insert(key.clone(), value.clone());
+                }
+                let set_new = p["set_new"].as_object().filter(|_| !self.without_set_new);
+                for (key, value) in set_new.into_iter().flatten() {
+                    map.entry(key.clone()).or_insert_with(|| value.clone());
                 }
                 Ok(json!({"meta":{"session_id":session,"metadata":metadata.clone()}}))
             }
@@ -1831,7 +1843,7 @@ async fn a_chat_without_a_project_works_in_a_folder_of_its_own() {
     let folders = root.join(crate::scratch::FOLDER);
     assert_eq!(std::path::Path::new(&own).parent(), Some(folders.as_path()));
     assert!(own.contains("-regex-for-log-lines-"), "{own}");
-    let scope = json!({ "root": own, "own": true });
+    let scope = json!({ "root": own, "own": true, "shared_root": root });
     let written = || stack.data.lock().unwrap().metadata["fs_scope"].clone();
     assert_eq!(written(), scope);
 
@@ -1861,10 +1873,9 @@ async fn a_created_chat_without_a_project_keeps_its_folder() {
         "session_id": first.session_id, "turn_id": first.turn_id, "kind": "completed"
     });
     report(&stack.deps, report_req(done)).await.unwrap();
-    assert_eq!(
-        stack.calls("session::create")[0]["metadata"]["fs_scope"]["own"],
-        true
-    );
+    let scope = stack.calls("session::create")[0]["metadata"]["fs_scope"].clone();
+    assert_eq!(scope["own"], true);
+    assert_eq!(scope["shared_root"], root.to_str().unwrap());
 
     stack.data.lock().unwrap().metadata = none;
     let next = request(json!({ "session_id": first.session_id, "message": "go on" }));
@@ -1872,6 +1883,88 @@ async fn a_created_chat_without_a_project_keeps_its_folder() {
     let turns = stack.calls("acp-fake::harness::turn");
     assert!(turns[0]["cwd"].as_str().unwrap().contains("-hello-"));
     assert_eq!(turns[1]["cwd"], turns[0]["cwd"]);
+}
+
+// Prevents: a folder the person picks while the first message is on its way
+// being lost to the one the harness made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_picked_meanwhile_wins_over_the_chats_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let picked = json!({ "root": "/picked" });
+
+    // Before the harness writes, and before it reads what the session has.
+    let stack = chat_without_a_project(&root).await;
+    stack.data.lock().unwrap().picked_meanwhile = Some(picked.clone());
+    assert_eq!(ran_in(&stack, "hello").await, "/picked");
+    assert_eq!(stack.data.lock().unwrap().metadata["fs_scope"], picked);
+
+    let stack = chat_without_a_project(&root).await;
+    stack.data.lock().unwrap().ensured_metadata =
+        json!({ "project_id": "none", "fs_scope": picked });
+    assert_eq!(ran_in(&stack, "hello").await, "/picked");
+    let patches = stack.calls("session::patch-meta");
+    assert!(patches.iter().all(|patch| patch["set_new"].is_null()));
+}
+
+// Prevents: a chat losing its folder beside a session-manager that doesn't
+// know `set_new`, or has no `session::patch-meta` at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_session_manager_leaves_the_chat_in_its_folder() {
+    for patch_meta in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let stack = chat_without_a_project(&root).await;
+        {
+            let mut data = stack.data.lock().unwrap();
+            data.patch_meta = patch_meta;
+            data.without_set_new = true;
+        }
+        let own = ran_in(&stack, "Regex for log lines").await;
+        assert!(own.contains("-regex-for-log-lines-"), "{own}");
+        let metadata = stack.data.lock().unwrap().metadata.clone();
+        assert_eq!(metadata, json!({ "project_id": "none" }));
+
+        assert_eq!(ran_in(&stack, "And dates?").await, own);
+        // By its name, once the last turn is forgotten too.
+        forget(&stack.deps, "s1").await.unwrap();
+        assert_eq!(ran_in(&stack, "And zones?").await, own);
+    }
+}
+
+// Prevents: a refused message leaving a folder, and a chat bound to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_message_makes_no_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let too_long = "x".repeat(INSTRUCTIONS_MAX + 1);
+    for (options, code) in [
+        (
+            json!({ "system_prompt": too_long }),
+            "instructions_too_long",
+        ),
+        // The harness doesn't hold its agent to what a conversation asks for.
+        (
+            json!({ "functions": { "allow": ["home::*"], "ask": ["*"] } }),
+            LIMITS_NOT_HELD,
+        ),
+    ] {
+        let stack = chat_without_a_project(&root).await;
+        stack.data.lock().unwrap().describe.insert(
+            "acp-fake".into(),
+            json!({ "id": "acp-fake", "name": "Fake", "worker": "fake", "state": "ready",
+                "capabilities": { "instructions": true } }),
+        );
+        let sent = json!({ "session_id": "s1", "message": "hello", "options": options });
+        let error = handle(&stack.deps, request(sent)).await.unwrap_err();
+        assert_eq!(error.rejected_code().as_deref(), Some(code));
+        assert!(!root.join(crate::scratch::FOLDER).exists(), "{error}");
+        assert_eq!(
+            stack.data.lock().unwrap().metadata,
+            json!({ "project_id": "none" })
+        );
+        assert!(stack.calls("session::ensure").is_empty());
+    }
 }
 
 // Prevents: a chat from before these folders moving into an empty one.

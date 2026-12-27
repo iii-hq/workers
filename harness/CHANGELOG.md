@@ -10,8 +10,12 @@
   set and in no Git repository. Before, all of these chats shared the default
   folder. Existing chats, and chats that say nothing of a project, stay where
   they are. `scratch_folders: false` in `harness-chat` turns it off.
-  Memory keeps one bank for all of them, which takes a `memory` of the same
-  release; an older one gives each chat a bank of its own.
+  The session's and each iii turn's `fs_scope` say so: `own: true`, and
+  `shared_root`, the default folder these chats have in common. A folder the
+  person picks meanwhile wins, which takes a `session-manager` with `set_new`.
+  **Update `memory` with the harness**: it keeps one bank for all of these
+  chats by `shared_root`, and until it is updated each of them gets a bank of
+  its own. Nothing is lost: what such a chat learned stays in that bank.
 - **A conversation can ask the person first** (chat-harnesses Part 9).
   `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
   call only they reach waits for a permission card in the conversation, which

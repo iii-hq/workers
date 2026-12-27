@@ -230,6 +230,9 @@ pub struct MetaPatch {
     pub title: Option<String>,
     pub description: Option<String>,
     pub set: serde_json::Map<String, Value>,
+    /// Keys written only where the session has none; the answer says what
+    /// holds. A session-manager that predates it writes none of them.
+    pub set_new: serde_json::Map<String, Value>,
     pub unset: Vec<String>,
     /// Bump the session's `updated_at` (the default). `false` for writes that
     /// are not activity and must not re-order lists sorted by it: project
@@ -244,6 +247,7 @@ impl Default for MetaPatch {
             title: None,
             description: None,
             set: serde_json::Map::new(),
+            set_new: serde_json::Map::new(),
             unset: Vec::new(),
             touch: true,
         }
@@ -261,6 +265,13 @@ impl MetaPatch {
     pub fn set(key: &str, value: Value) -> Self {
         let mut patch = Self::default();
         patch.set.insert(key.to_string(), value);
+        patch
+    }
+
+    /// A patch that writes one key where the session has none.
+    pub fn set_new(key: &str, value: Value) -> Self {
+        let mut patch = Self::default();
+        patch.set_new.insert(key.to_string(), value);
         patch
     }
 
@@ -283,6 +294,9 @@ impl MetaPatch {
         if !self.set.is_empty() {
             payload["set"] = Value::Object(self.set.clone());
         }
+        if !self.set_new.is_empty() {
+            payload["set_new"] = Value::Object(self.set_new.clone());
+        }
         if !self.unset.is_empty() {
             payload["unset"] = json!(self.unset);
         }
@@ -299,6 +313,9 @@ impl MetaPatch {
         }
         for (key, value) in &self.set {
             metadata.insert(key.clone(), value.clone());
+        }
+        for (key, value) in &self.set_new {
+            metadata.entry(key.clone()).or_insert_with(|| value.clone());
         }
     }
 }
@@ -1338,6 +1355,24 @@ mod tests {
             "custom records must not be message-wrapped (stored as kind: message, \
              returned with custom: None, invisible to the read-back)"
         );
+    }
+
+    // Prevents: a session-manager without `session::patch-meta` writing a
+    // default over what the session already says.
+    #[test]
+    fn set_new_writes_only_where_there_is_none() {
+        let patch = MetaPatch::set_new("fs_scope", json!({ "root": "/own" }));
+        assert_eq!(
+            patch.payload("s_1"),
+            json!({ "session_id": "s_1", "set_new": { "fs_scope": { "root": "/own" } } })
+        );
+        let picked = json!({ "fs_scope": { "root": "/picked" } });
+        let mut stored = picked.as_object().cloned().unwrap();
+        patch.apply(&mut stored);
+        assert_eq!(Value::Object(stored), picked);
+        let mut empty = serde_json::Map::new();
+        patch.apply(&mut empty);
+        assert_eq!(empty["fs_scope"]["root"], "/own");
     }
 
     // Prevents: the session kind being dropped between harness::send and

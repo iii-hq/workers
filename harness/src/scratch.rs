@@ -12,7 +12,10 @@
 //!
 //! The folder's name ends with what stands for the session, and that is how a
 //! later message finds it: a client may have written the chat's metadata
-//! without its folder, or the chat may have changed its harness.
+//! without its folder, or the chat may have changed its harness. Nobody else
+//! reads the name: `fs_scope` says whose the folder is ([`mark`]).
+
+mod mark;
 
 use std::collections::BTreeMap;
 use std::io;
@@ -29,6 +32,8 @@ use crate::error::HarnessError;
 use crate::projects::{METADATA_KEY, NONE};
 use crate::types::message::AgentMessage;
 use crate::types::turn::{FS_SCOPE_KEY, FS_SCOPE_ROOT_KEY};
+
+pub use mark::{mark_metadata, mark_turn, scope, settle};
 
 /// The folder these folders lie in.
 pub const FOLDER: &str = "scratch";
@@ -62,8 +67,11 @@ pub fn named_root(metadata: &Map<String, Value>) -> Option<&str> {
 /// Whether a folder was made here, told by its name alone
 /// (`scratch/<date>-…-<id>`): no disk to wait for, and the same through a link,
 /// after another default folder was set, and when a client wrote it back
-/// without the mark.
-pub fn is_own(folder: &str) -> bool {
+/// without the mark. The default folder never is, whatever its name.
+fn is_own(cfg: &WorkerConfig, folder: &str) -> bool {
+    if cfg.resolved_default_filesystem_root().as_deref() == Some(folder) {
+        return false;
+    }
     let folder = Path::new(folder);
     let named = |path: Option<&Path>| path?.file_name()?.to_str().map(str::to_string);
     let Some(name) = named(Some(folder)) else {
@@ -80,11 +88,6 @@ pub fn is_own(folder: &str) -> bool {
         })
     });
     is_id && is_date && named(folder.parent()).as_deref() == Some(FOLDER)
-}
-
-/// Whether the session's metadata says `own` beside this root.
-pub fn is_marked(metadata: Option<&Map<String, Value>>, root: &str) -> bool {
-    metadata.is_some_and(wants_one) && is_own(root)
 }
 
 /// The folder of a chat whose message names none: the one it has, or a new one
@@ -104,10 +107,10 @@ pub async fn folder(
     };
     // In a copy of a chat this is that chat's.
     if let Some(root) = named_root(metadata) {
-        return Ok(is_own(root).then(|| root.to_string()));
+        return Ok(is_own(cfg, root).then(|| root.to_string()));
     }
     if let Some(last) = last {
-        return Ok(is_own(last).then(|| last.to_string()));
+        return Ok(is_own(cfg, last).then(|| last.to_string()));
     }
     let first = match session_id {
         Some(id) => deps.session().await.is_unwritten(id).await?,
@@ -142,18 +145,20 @@ async fn find_or_make(
     let waited_for = wait.clone();
     let work = tokio::task::spawn_blocking(move || match start {
         Some(start) => make(&within, &start, &id, &waited_for),
-        None => find(&std::fs::canonicalize(&within)?.join(FOLDER), &id),
+        None => look_up(&within, &id),
     });
     let as_text = |folder: PathBuf| folder.to_string_lossy().into_owned();
     let error = match tokio::time::timeout(DISK, work).await {
         Ok(Ok(Ok(folder))) => return folder.map(as_text),
         Ok(Ok(Err(error))) => error.to_string(),
         Ok(Err(error)) => error.to_string(),
-        Err(_) => match wait.give_up() {
-            Some(folder) => return Some(as_text(folder)),
-            None => format!("no answer in {} s", DISK.as_secs()),
-        },
+        Err(_) => format!("no answer in {} s", DISK.as_secs()),
     };
+    // Whatever went wrong here, another message of the chat may still get a
+    // folder made: the two agree, or its turn would move away from its files.
+    if let Some(folder) = wait.give_up() {
+        return Some(as_text(folder));
+    }
     tracing::warn!(root = %root.display(), %error, "a chat without a project goes without its own folder");
     None
 }
@@ -196,7 +201,8 @@ impl Wait {
         self.agreed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The time is over: the folder the chat has by now, else it has none.
+    /// The time is over, or the disk failed: the folder the chat has by now,
+    /// else it has none.
     fn give_up(&self) -> Option<PathBuf> {
         let mut agreed = self.agreed();
         if let Agreed::Folder(folder) = &*agreed {
@@ -227,14 +233,26 @@ impl Wait {
     }
 }
 
+/// The folder made for `id` earlier, where one may be made.
+fn look_up(root: &Path, id: &str) -> io::Result<Option<PathBuf>> {
+    let folders = std::fs::canonicalize(root)?.join(FOLDER);
+    match may_hold_them(&folders) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Ok(true) => find(&folders, id),
+        other => other.map(|_| None),
+    }
+}
+
+/// Whether chats may have their folders in `folders`: not through a link,
+/// which leads to a place of somebody's own, and in no repository.
+fn may_hold_them(folders: &Path) -> io::Result<bool> {
+    Ok(std::fs::symlink_metadata(folders)?.is_dir() && !in_repository(folders))
+}
+
 /// The folder whose name ends with `id`.
 fn find(folders: &Path, id: &str) -> io::Result<Option<PathBuf>> {
-    let entries = match std::fs::read_dir(folders) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        entries => entries?,
-    };
     let end = format!("-{id}");
-    for entry in entries {
+    for entry in std::fs::read_dir(folders)? {
         let entry = entry?;
         if entry.file_name().to_string_lossy().ends_with(&end) && entry.file_type()?.is_dir() {
             return Ok(Some(entry.path()));
@@ -258,8 +276,7 @@ fn make(root: &Path, start: &str, id: &str, wait: &Wait) -> io::Result<Option<Pa
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
         _ => {}
     }
-    // A link leads to a place of somebody's own.
-    if !std::fs::symlink_metadata(&folders)?.is_dir() || in_repository(&folders) {
+    if !may_hold_them(&folders)? {
         return Ok(None);
     }
     if let Some(folder) = find(&folders, id)? {

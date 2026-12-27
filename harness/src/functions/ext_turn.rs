@@ -23,7 +23,7 @@ use super::send::{DeliveryChannel, SendRequest, SendResponse};
 use super::status::{StatusReport, StatusRequest};
 use super::stop::{StopRequest, StopResponse};
 use crate::accounts_facade::conversations;
-use crate::clients::session::{MetaPatch, StoredSession};
+use crate::clients::session::StoredSession;
 use crate::context_snapshot::ContextSnapshotV1;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -642,47 +642,6 @@ pub(crate) async fn swap_record(
     Ok(swapped?.is_none())
 }
 
-/// The own folder of a chat under "No project" ([`crate::scratch`]). A session
-/// that exists gets it in its metadata here, since `session::ensure` doesn't
-/// write there; a later message finds it without that, too.
-async fn own_folder(
-    deps: &Deps,
-    cfg: &crate::config::WorkerConfig,
-    session_id: Option<&str>,
-    metadata: Option<&serde_json::Map<String, Value>>,
-    message: &AgentMessage,
-) -> Result<Option<String>, HarnessError> {
-    // Read under the session's lock, unlike `metadata`.
-    let record = match session_id {
-        Some(id) => get_record(deps, id).await?,
-        None => None,
-    };
-    let last = record.as_ref().and_then(|record| record.cwd.as_deref());
-    let folder = crate::scratch::folder(deps, cfg, session_id, metadata, last, message).await?;
-    let (Some(folder), Some(id)) = (&folder, session_id) else {
-        return Ok(folder);
-    };
-    let session = deps.session().await;
-    if let Some(stored) = session.stored(id).await? {
-        // The person picked one meanwhile, or another message wrote this one.
-        if let Some(root) = crate::scratch::named_root(&stored.metadata) {
-            return Ok(Some(root.to_string()));
-        }
-        let patch = MetaPatch::set(crate::types::turn::FS_SCOPE_KEY, own_scope(folder));
-        if let Err(error) = session.patch_meta(id, &patch.quiet()).await {
-            tracing::warn!(session_id = id, %error, "a chat's own folder could not be written into its metadata");
-        }
-    }
-    Ok(Some(folder.clone()))
-}
-
-fn own_scope(folder: &str) -> Value {
-    json!({
-        crate::types::turn::FS_SCOPE_ROOT_KEY: folder,
-        crate::types::turn::FS_SCOPE_OWN_KEY: true,
-    })
-}
-
 /// `harness::send` for a harness another worker runs (6.3 steps 1 to 5).
 /// Of the send's options only `thinking_level`, `require_existing_session`,
 /// `metadata.fs_scope.root`, `system_prompt` where the harness declares
@@ -755,27 +714,12 @@ pub async fn send(
     // Membership on send (D8) takes the default folder only for a session
     // this send creates, as an iii send does.
     let folder_known = sent_root.is_some() || init_root.is_some() || stored_root().is_some();
-    let own_folder = if folder_known {
-        None
-    } else {
-        let metadata = match &stored {
-            Some(stored) => Some(&stored.metadata),
-            None => init.metadata.as_ref().and_then(Value::as_object),
-        };
-        own_folder(deps, &cfg, req.session_id.as_deref(), metadata, &message).await?
-    };
-    // With no folder anywhere, the default an iii chat gets, so a new ADE
-    // chat without a folder works on any harness.
-    let cwd = sent_root
-        .or(init_root)
-        .or_else(stored_root)
-        .or_else(|| own_folder.clone())
-        .or_else(|| cfg.resolved_default_filesystem_root());
     let mut opts = TurnOpts {
         model: req.model,
         provider: req.provider,
         thinking_level: options.thinking_level,
-        cwd: cwd.clone(),
+        // Below, once nothing refuses the message any more.
+        cwd: None,
         parent_session_id: None,
         instructions: instructions(&target, options.system_prompt.as_deref())?,
         limits: options.functions.filter(FunctionPolicy::asks),
@@ -791,6 +735,29 @@ pub async fn send(
         let kept = last.as_ref().and_then(|last| last.limits.as_ref());
         refuse_unheld(deps, &target, in_force(kept, opts.limits.as_ref())).await?;
     }
+    let chat = match &stored {
+        Some(stored) => Some(&stored.metadata),
+        None => init.metadata.as_ref().and_then(Value::as_object),
+    };
+    // Found or made only now: a refused message leaves no folder behind.
+    let own_folder = if folder_known {
+        None
+    } else {
+        // Read under the session's lock, unlike `chat`.
+        let ran_in = last.as_ref().and_then(|last| last.cwd.as_deref());
+        let id = req.session_id.as_deref();
+        crate::scratch::folder(deps, &cfg, id, chat, ran_in, &message).await?
+    };
+    // With no folder anywhere, the default an iii chat gets, so a new ADE
+    // chat without a folder works on any harness.
+    let mut cwd = sent_root
+        .or(init_root)
+        .or_else(stored_root)
+        .or_else(|| own_folder.clone())
+        .or_else(|| cfg.resolved_default_filesystem_root());
+    let own_scope = cwd
+        .as_deref()
+        .and_then(|cwd| crate::scratch::scope(&cfg, chat, cwd));
     // Stored with the session it creates, so a follow-up without options
     // runs in the same folder. `session::ensure` keeps an existing session's.
     // A scope the client sent keeps its keys: it only gains a missing root.
@@ -805,16 +772,14 @@ pub async fn send(
                 .or_insert_with(|| cwd.clone().into());
         }
     } else {
-        let scope = match (&own_folder, &cwd) {
-            (Some(own), _) => Some(json!({ crate::types::turn::FS_SCOPE_KEY: own_scope(own) })),
-            (None, cwd) => cwd.as_deref().map(crate::types::turn::fs_scope_metadata),
-        };
+        let scope = cwd.as_deref().map(crate::types::turn::fs_scope_metadata);
         init.metadata = crate::subagent::session_metadata_with_scope(init.metadata, scope.as_ref());
     }
+    init.metadata = crate::scratch::mark_metadata(&cfg, init.metadata);
     let session = deps.session().await;
     let topology = deps.topology.lock().await;
     // The metadata the session holds now, for membership on send.
-    let (session_id, known_metadata) = match req.session_id {
+    let (session_id, mut known_metadata) = match req.session_id {
         Some(id) => {
             super::delete_session_tree::ensure_live(deps, &id).await?;
             // A send that requires an existing session never ensures it:
@@ -875,6 +840,16 @@ pub async fn send(
     if guard.is_none() {
         guard = Some(deps.locks.guard(&session_id).await);
     }
+    // `session::ensure` writes nothing into a session that exists.
+    if let (Some(scope), Some(known)) = (&own_scope, known_metadata.as_mut()) {
+        crate::scratch::settle(&session, &session_id, known, scope).await;
+        if own_folder.is_some()
+            && let Some(root) = crate::scratch::named_root(known)
+        {
+            cwd = Some(root.to_string());
+        }
+    }
+    opts.cwd = cwd.clone();
     // Membership on send (D8), as for an iii turn: a conversation without
     // `project_id` whose working folder belongs to a project joins it before
     // its turn starts, so the turn's account and skip_permissions follow that
