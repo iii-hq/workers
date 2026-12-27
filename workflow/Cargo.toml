@@ -46,6 +46,8 @@ tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "test-util"] }
 # tests/orchestration.rs runs function nodes through fp's own transforms.
 fp = { path = "../fp" }
+futures-util = "0.3"
+tokio-tungstenite = "0.28"
 
 # Release profile for published binaries: thin LTO with one codegen unit runs
 # faster than Cargo's default, and strip drops the symbol table for a smaller

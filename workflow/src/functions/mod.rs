@@ -265,7 +265,8 @@ pub fn register_start(iii: &Arc<IIIClient>, deps: &Deps, gate: StartGate) {
              omits `model` to run on your model. To get the result make the `harness::observe` \
              call that `next` gives and END YOUR TURN — it arrives as a `[notification]` when the \
              run ends; workers pass `notify`. Never poll workflow::status in a loop.",
-        ),
+        )
+        .metadata(serde_json::json!({ "needs_human": true })),
     );
     let d = deps.clone();
     iii.register_function(
@@ -381,7 +382,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
             let d = d.clone();
             async move { objective::handle(&d, req).await }
         })
-        .description(objective::RAISE_DESC),
+        .description(objective::RAISE_DESC)
+        .metadata(serde_json::json!({ "needs_human": true })),
     );
     let d = deps.clone();
     iii.register_function(
