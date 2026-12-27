@@ -5,7 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
-use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
+use iii_sdk::{CallRequest, IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -95,8 +95,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
     ]
 }
 
-/// Registers the private event `tailscale::egress::on-changed` and returns its emitter: a
-/// fire-and-forget call, skipped while nobody observes.
+/// Registers the private event `tailscale::egress::on-changed` and returns its emitter, which
+/// does not wait and is skipped while nobody observes. One task makes the calls, each after the
+/// one before has ended, so a route's down reaches the engine before its up.
 pub fn register_event(iii: &IIIClient) -> Emit {
     let function = iii.register_function(
         ON_CHANGED_ID,
@@ -111,23 +112,25 @@ pub fn register_event(iii: &IIIClient) -> Emit {
             .private(),
     );
     let iii = iii.clone();
-    Arc::new(move |state: RouteState| {
-        if !function.is_observed() {
-            return;
-        }
-        let iii = iii.clone();
-        let payload = serde_json::to_value(&state).unwrap_or_default();
-        tokio::spawn(async move {
+    let (changes, mut queue) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+    tokio::spawn(async move {
+        while let Some(payload) = queue.recv().await {
+            // Not a void call: the SDK runs those side by side.
             let request = CallRequest {
                 function_id: ON_CHANGED_ID.to_string(),
                 payload,
-                action: Some(CallAction::Void),
+                action: None,
                 timeout_ms: None,
             };
             if let Err(error) = iii.call(request).await {
                 tracing::warn!(%error, "an egress route's change was not emitted");
             }
-        });
+        }
+    });
+    Arc::new(move |state: RouteState| {
+        if function.is_observed() {
+            let _ = changes.send(serde_json::to_value(&state).unwrap_or_default());
+        }
     })
 }
 

@@ -1398,3 +1398,180 @@ async fn an_exit_node_cleared_from_outside_replaces_the_daemon_when_only_a_pass_
     report(&rig, &[("home", true, true)]).await;
     assert_ne!(daemon_gone::pid(&rig.dir).unwrap(), first);
 }
+
+/// How many exit node changes the daemon's bus has told the worker of.
+fn bus_changes(rig: &Rig) -> usize {
+    std::fs::read_to_string(rig.dir.join("bus.changes")).map_or(0, |told| told.lines().count())
+}
+
+/// Waits until the bus has told of `count` changes, and the worker has had time to read that.
+async fn bus_told(rig: &Rig, count: usize) {
+    for _ in 0..500 {
+        if bus_changes(rig) >= count {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the bus told of {} changes, not {count}", bus_changes(rig));
+}
+
+/// Every published state's `up`, from the `from`th on.
+fn ups_since(rig: &Rig, from: usize) -> Vec<bool> {
+    let events = rig.events.lock().unwrap();
+    events[from..].iter().map(|state| state.up).collect()
+}
+
+#[tokio::test]
+async fn a_gate_closed_and_opened_between_two_passes_is_published_as_down_then_up() {
+    let rig = rig(OnDown::FailClosed, &["home"]).await;
+    bring_up(&rig, &[("home", true, true)]).await;
+    let published = rig.events.lock().unwrap().len();
+    let told = bus_changes(&rig);
+    let mut open = open_through_gate(rig.port).await;
+
+    // The route's node leaves its exit node and is back on it before the next pass.
+    write_status(&rig.dir, &[("home", true, false)]).await;
+    assert!(closed(&mut open).await, "what went through it was cut");
+    bus_told(&rig, told + 1).await;
+    write_status(&rig.dir, &[("home", true, true)]).await;
+    bus_told(&rig, told + 2).await;
+    assert!(!status(&rig).up);
+    rig.egress.tick().await;
+    assert!(status(&rig).up, "{:?}", status(&rig));
+
+    assert_eq!(ups_since(&rig, published), [false, true]);
+    let events = rig.events.lock().unwrap();
+    let down = &events[published];
+    assert!(
+        down.reason.as_deref().unwrap().contains("gate is closed"),
+        "{down:?}"
+    );
+    assert_eq!(events[published + 1].cause, Cause::ExitNodeBack);
+}
+
+#[tokio::test]
+async fn another_name_of_the_exit_node_in_use_does_not_interrupt_the_route() {
+    another_name_goes_on(0).await;
+}
+
+#[tokio::test]
+async fn another_name_of_the_exit_node_in_use_needs_no_probe_of_its_own() {
+    another_name_goes_on(600).await;
+}
+
+async fn another_name_goes_on(probe_seconds: u64) {
+    let rig = rig_with(OnDown::FailClosed, &["home", "100.64.0.1"], |route| {
+        route.probe_seconds = probe_seconds;
+    })
+    .await;
+    bring_up(&rig, &[("home", true, true)]).await;
+    // A probe now would fail.
+    rig.check.reset().await;
+    let published = rig.events.lock().unwrap().len();
+    let mut open = open_through_gate(rig.port).await;
+
+    let state = functions::use_exit_node(
+        &rig.egress,
+        UseInput {
+            route: "home".into(),
+            exit_node: Some("100.64.0.1".into()),
+            hold_minutes: Some(30),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(state.up, "{state:?}");
+    assert_eq!(state.exit_node.name, "100.64.0.1");
+    for _ in 0..3 {
+        rig.egress.tick().await;
+        assert!(status(&rig).up, "{:?}", status(&rig));
+    }
+
+    assert!(!rig.dir.join("set.args").exists(), "nothing to switch");
+    assert_eq!(ups_since(&rig, published), [true], "only the name changed");
+    let mut byte = [0u8; 1];
+    let read = tokio::time::timeout(std::time::Duration::from_millis(200), open.read(&mut byte));
+    assert!(read.await.is_err(), "the open connection goes on");
+}
+
+#[tokio::test]
+async fn a_probe_during_which_the_exit_node_changed_does_not_count() {
+    let rig = rig_with(OnDown::FailClosed, &["home"], |route| {
+        route.probe_seconds = 600;
+        route.probe_failures = 1;
+    })
+    .await;
+    let answers = async |code: u16, delay_ms: u64| {
+        rig.check.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/ip"))
+            .respond_with(
+                ResponseTemplate::new(code).set_delay(std::time::Duration::from_millis(delay_ms)),
+            )
+            .mount(&rig.check)
+            .await;
+    };
+    // The node uses another exit node for a moment, and the worker hears of both changes.
+    let away_and_back = async || {
+        let told = bus_changes(&rig);
+        write_status(&rig.dir, &[("home", true, false), ("hub", true, true)]).await;
+        bus_told(&rig, told + 1).await;
+        write_status(&rig.dir, &[("home", true, true), ("hub", true, false)]).await;
+        bus_told(&rig, told + 2).await;
+    };
+    // Meanwhile a probe is under way, and `code` is its answer.
+    let probe_across_a_change = async |code: u16| {
+        answers(code, 2500).await;
+        let egress = rig.egress.clone();
+        let pass = tokio::spawn(async move { egress.tick().await });
+        for _ in 0..200 {
+            if !rig.check.received_requests().await.unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(!pass.is_finished(), "the probe is under way");
+        away_and_back().await;
+        assert!(!pass.is_finished(), "the change came during the probe");
+        pass.await.unwrap();
+    };
+    let args = start(&rig).await;
+    let told = bus_changes(&rig);
+    write_status(&rig.dir, &[("home", true, true), ("hub", true, false)]).await;
+    bus_told(&rig, told + 1).await;
+    // The daemon's own proxy answers, so the first probe reaches the check page.
+    let proxy = args
+        .split_whitespace()
+        .find_map(|arg| arg.strip_prefix("--socks5-server="))
+        .unwrap();
+    for _ in 0..200 {
+        if tokio::net::TcpStream::connect(proxy).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    // It passed, perhaps through hub: the route is not up on it, now or at the next pass.
+    probe_across_a_change(200).await;
+    assert!(!status(&rig).up);
+    answers(502, 0).await;
+    rig.egress.tick().await;
+    let state = status(&rig);
+    assert!(!state.up, "home itself has passed nothing: {state:?}");
+
+    // It failed, perhaps through hub: home does not count as down for it.
+    answers(200, 0).await;
+    tick_until(&rig, 50, |state| state.up).await;
+    away_and_back().await;
+    let published = rig.events.lock().unwrap().len();
+    probe_across_a_change(502).await;
+    let events = rig.events.lock().unwrap();
+    assert!(
+        events[published..]
+            .iter()
+            .all(|state| state.cause != Cause::ProbeFailed),
+        "{:?}",
+        &events[published..]
+    );
+}
