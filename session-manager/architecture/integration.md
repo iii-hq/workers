@@ -101,6 +101,8 @@ type SessionMeta = {
   status_failure?: { code: string; resets_at_ms?: number };
                                           // why the last turn failed, on "error" only:
                                           // "llm.usage_limit" with the limit's reset
+  status_since?: number;                  // when the status last changed (ms); not moved by a
+                                          // new reason, a rename or a message
   kind: SessionKind;                      // who the session is for; fixed at creation
                                           // ("user" for records written before it existed)
   harness?: string;                       // the harness that runs it ("iii", "claude-code"); set at

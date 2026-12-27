@@ -178,8 +178,46 @@ Feature: session::set-status — the coarse lifecycle status
       """
     Then the response field "meta.status_failure.code" is "llm.usage_limit"
     And the response field "meta.updated_at" is 1000000
+    And the response field "meta.status_since" is 1000000
     And function "ui::status" received 1 "session::on-status-changed" deliveries
     And delivery 0 to "ui::status" has "timestamp" = 1000000
+
+  # Prevents: "Working 12m" starting again with every phase of the turn, and a
+  # list that can't tell a new failure from a renamed chat.
+  Scenario: status_since moves with the status alone
+    Given an observer "b1" of "session::on-status-changed" delivering to "ui::status"
+    When I call "session::get" with:
+      """
+      { "session_id": "s_001" }
+      """
+    Then the response has no field "meta.status_since"
+    When I call "session::set-status" with:
+      """
+      { "session_id": "s_001", "status": "working", "reason": "thinking" }
+      """
+    And the clock advances by 60000 ms
+    And I call "session::set-status" with:
+      """
+      { "session_id": "s_001", "status": "working", "reason": "running tools" }
+      """
+    And I call "session::set-meta" with:
+      """
+      { "session_id": "s_001", "title": "Another name" }
+      """
+    And I call "session::get" with:
+      """
+      { "session_id": "s_001" }
+      """
+    Then the response field "meta.status_since" is 1000000
+    And the response field "meta.updated_at" is 1060000
+    And delivery 1 to "ui::status" has "status_since" = 1000000
+    When I call "session::set-status" with:
+      """
+      { "session_id": "s_001", "status": "done" }
+      """
+    And I call "session::list" with "{}"
+    Then the response field "sessions.0.status_since" is 1060000
+    And delivery 2 to "ui::status" has "status_since" = 1060000
 
   # Prevents: a chat that works again, or failed for another reason, still
   # reading as limited.

@@ -1891,6 +1891,7 @@ mod tests {
             status: SessionStatus::Idle,
             status_reason: None,
             status_failure: None,
+            status_since: None,
             kind: SessionKind::User,
             harness: None,
             metadata: None,

@@ -160,6 +160,14 @@
               "null"
             ]
           },
+          "status_since": {
+            "description": "When the status last changed, in milliseconds since epoch. A new reason or failure of the same status, a rename or a message leaves it. Absent until the first change, on a fork, and on records written before this field existed.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "title": {
             "type": "string"
           },
