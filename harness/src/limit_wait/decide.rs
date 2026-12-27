@@ -151,6 +151,14 @@ fn unclear(wait: Wait, ended: &Ended, now: i64) -> Option<Wait> {
 /// What the ended turn and its failure say, whatever follows from it.
 fn describe(wait: &mut Wait, ended: &Ended, limit: &Limit, now: i64) {
     let shown = &mut wait.shown;
+    if shown.harness != ended.harness
+        || shown.provider != ended.provider
+        || shown.model != ended.model
+        || shown.account != ended.account
+    {
+        // Another limit: what was said about the last one is not about it.
+        (shown.window, shown.resets_at_ms) = (None, None);
+    }
     shown.turn_id = ended.turn_id.clone();
     shown.harness = ended.harness.clone();
     shown.provider = ended.provider.clone();

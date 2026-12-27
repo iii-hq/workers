@@ -7,17 +7,18 @@ use serde::{Deserialize, Serialize};
 use super::{LimitWait, Wait, WaitState, store};
 use crate::deps::Deps;
 use crate::error::HarnessError;
+use crate::functions::harnesses::III;
 use crate::types::message::AgentMessage;
 
 // No `deny_unknown_fields`: the engine injects `_caller_worker_id`.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct CheckRequest {
-    /// The chat that would get the message; absent for a new one. Its own last
-    /// answer decides, unless the message would run on something else than that
-    /// answer did.
+    /// The chat that would get the message; absent for a new one. One that
+    /// failed at a limit is taken to run on what it ran on then, where the other
+    /// fields don't say.
     #[serde(default)]
     pub session_id: Option<String>,
-    /// The harness it would run in; absent for iii's own.
+    /// The harness it would run in; absent or `iii` for iii's own.
     #[serde(default)]
     pub harness: Option<String>,
     /// With `model`: what the message would run on.
@@ -28,8 +29,8 @@ pub struct CheckRequest {
     /// The account it would run on, where its harness or provider has several.
     #[serde(default)]
     pub account: Option<String>,
-    /// When an answer last got through there (epoch ms), as the caller knows: a
-    /// limit met before that is lifted.
+    /// When an answer last got through there (epoch ms), as far as the caller
+    /// knows: a limit met by then is lifted.
     #[serde(default)]
     pub answered_at_ms: Option<i64>,
 }
@@ -128,7 +129,7 @@ fn elsewhere(shown: &LimitWait, req: &CheckRequest) -> bool {
 }
 
 /// Whether the limit is certainly the one the message would meet. An account
-/// unknown on either side is not certain.
+/// that only one side names is not certain.
 fn same(shown: &LimitWait, req: &CheckRequest) -> bool {
     req.provider.is_some()
         && req.model.is_some()
@@ -139,17 +140,27 @@ fn same(shown: &LimitWait, req: &CheckRequest) -> bool {
 }
 
 fn answer(waits: &[Wait], mut req: CheckRequest, now: i64) -> CheckResponse {
-    let of_chat = |wait: &&Wait| Some(&wait.shown.session_id) == req.session_id.as_ref();
-    if let Some(wait) = waits.iter().find(of_chat) {
-        if wait.shown.state == WaitState::Waiting {
+    req.harness = req.harness.filter(|id| !id.trim().is_empty() && id != III);
+    let id = req.session_id.clone();
+    let of_chat = |wait: &&Wait| Some(&wait.shown.session_id) == id.as_ref();
+    // The chat's own limit, unless the message would not meet that one.
+    let mut own = waits.iter().find(of_chat);
+    if let Some(wait) = own {
+        let shown = &wait.shown;
+        if shown.state == WaitState::Waiting {
             return of_waiting(wait, now);
         }
-        if !elsewhere(&wait.shown, &req) {
-            return of_met(std::iter::once(wait), req.answered_at_ms, now);
+        req.harness = req.harness.or_else(|| shown.harness.clone());
+        if elsewhere(shown, &req) {
+            own = None;
+        } else {
+            req.provider = req.provider.or_else(|| shown.provider.clone());
+            req.model = req.model.or_else(|| shown.model.clone());
+            req.account = req.account.or_else(|| shown.account.clone());
         }
-        req.harness = req.harness.or_else(|| wait.shown.harness.clone());
     }
-    let met = waits.iter().filter(|wait| same(&wait.shown, &req));
+    let others = waits.iter().filter(|wait| !of_chat(wait));
+    let met = others.filter(|wait| same(&wait.shown, &req)).chain(own);
     of_met(met, req.answered_at_ms, now)
 }
 

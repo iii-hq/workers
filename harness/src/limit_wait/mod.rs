@@ -49,8 +49,9 @@ pub const CHECK_ID: &str = "harness::usage-limits::check";
 pub const CHECK_DESC: &str = "Internal control-plane: whether a message sent now would meet a usage limit the \
      harness knows of. For a chat, `session_id`; for a new one, or a chat whose model may be another by \
      now, `provider` and `model`, with `harness` and `account` where it has them. `answered_at_ms`: a \
-     limit met before it is lifted. `{ ready: true, met_at_ms? }`, also when nothing is known, or \
-     `{ ready: false, reason, until_ms?, provider_named }`: ask again then. Starts and changes nothing.";
+     limit met by then is lifted. `{ ready: true, met_at_ms? }`, also when nothing is known, or `{ ready: \
+     false, reason, until_ms?, provider_named?, met_at_ms }`: ask again at `until_ms`; absent, nobody \
+     knows when. Starts and changes nothing.";
 pub const CARRY_ON_ID: &str = "harness::usage-limits::carry-on";
 pub const CARRY_ON_DESC: &str = "Internal control-plane: a chat that stands at a usage limit carries on by itself \
      when the limit is back (`resets_at_ms`), whatever the setting says. `turn_id` is the failed turn \

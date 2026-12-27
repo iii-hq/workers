@@ -45,13 +45,23 @@ fn a_new_chat_waits_only_for_what_is_certainly_its_own() {
 #[test]
 fn the_latest_time_counts() {
     let waits = [
-        wait(json!({ "resets_at_ms": NOW + 9 * HOUR })),
-        wait(json!({ "session_id": "s2" })),
+        wait(json!({})),
+        wait(json!({ "session_id": "s2", "resets_at_ms": NOW + 9 * HOUR, "met_at_ms": 40 })),
         wait(json!({ "session_id": "s3", "resets_at_ms": null })),
     ];
-    let answer = answer(&waits, asked(json!({})), NOW);
-    assert_eq!(answer.until_ms, Some(NOW + 9 * HOUR));
-    assert!(answer.provider_named);
+    let expected = CheckResponse {
+        ready: false,
+        reason: Some(NotReady::Limit),
+        until_ms: Some(NOW + 9 * HOUR),
+        provider_named: true,
+        met_at_ms: Some(40),
+        provider: Some("openai".into()),
+        account: None,
+    };
+    for id in [None, Some("s1"), Some("s4")] {
+        let req = asked(json!({ "session_id": id, "harness": "iii" }));
+        assert_eq!(answer(&waits, req, NOW), expected, "{id:?}");
+    }
 }
 
 // Prevents: a limit without a time looking like none at all.
@@ -69,8 +79,11 @@ fn a_limit_nobody_gave_a_time_says_when_it_was_met() {
         (answer.ready, answer.met_at_ms)
     };
     assert_eq!(of(json!({})), (true, Some(70)));
-    assert_eq!(of(json!({ "session_id": "s1" })), (true, Some(40)));
+    assert_eq!(of(json!({ "session_id": "s1" })), (true, Some(70)));
     assert_eq!(of(json!({ "model": "gpt-6-luna" })), (true, None));
+    // Stored before the harness kept it.
+    let old = [wait(json!({ "resets_at_ms": null }))];
+    assert_eq!(answer(&old, asked(json!({})), NOW).met_at_ms, Some(1));
     // Its time is over: the limit is back.
     let over = [wait(json!({ "resets_at_ms": NOW - 1, "met_at_ms": 40 }))];
     assert_eq!(answer(&over, asked(json!({})), NOW), READY);
@@ -111,6 +124,16 @@ fn a_chat_goes_by_its_own_wait() {
     assert!(of(json!({ "resets_at_ms": null })).ready);
 }
 
+// Prevents: a chat sent into the week's limit because its own five hours are over.
+#[test]
+fn a_chat_whose_own_limit_is_over_goes_by_the_others() {
+    let own = json!({ "account": "work", "resets_at_ms": NOW - 1 });
+    let week = json!({ "session_id": "s2", "account": "work" });
+    let waits = [wait(own), wait(week)];
+    let req = json!({ "session_id": "s1", "provider": null, "model": null });
+    assert!(!answer(&waits, asked(req), NOW).ready);
+}
+
 // Prevents: a chat held back by the limit of a model it has left.
 #[test]
 fn a_chat_on_another_model_goes_by_that_model() {
@@ -125,10 +148,17 @@ fn a_chat_on_another_model_goes_by_that_model() {
     assert!(!to(json!({ "model": "sonnet" }), &waits));
     assert!(!to(json!({ "model": null }), &waits), "not certain");
     assert!(to(json!({}), &waits));
+    let same = json!({ "model": "sonnet", "provider": "anthropic" });
+    assert!(to(same, &waits), "another provider");
     // Another chat met that one's limit, in the harness this chat runs in.
     let of_opus = json!({ "session_id": "s2", "harness": "claude-code", "model": "opus" });
     waits.push(wait(of_opus));
     assert!(!to(json!({}), &waits));
+    // The same model on another account.
+    let of_work = [wait(json!({ "account": "work" }))];
+    let on = |account: &str| json!({ "model": "gpt-6-sol", "account": account });
+    assert!(!to(on("work"), &of_work));
+    assert!(to(on("home"), &of_work));
     // A chat that waits is held by its wait first.
     let waiting = json!({ "state": "waiting", "due_at_ms": NOW + 5 });
     assert!(!to(json!({}), &[wait(waiting)]));

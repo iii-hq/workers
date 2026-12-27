@@ -241,6 +241,26 @@ fn a_try_that_never_got_through_is_none() {
     assert_eq!(next(Some(&wait), &unreached, true, NOW), None);
 }
 
+// Prevents: a model held back by the time of the one the chat ran on before.
+#[test]
+fn a_time_is_kept_only_for_the_limit_it_was_said_of() {
+    let week = NOW + 72 * HOUR;
+    let wait = waiting(Some(week));
+    assert_eq!(again(&wait, None, NOW).shown.resets_at_ms, Some(week));
+    let changes: [fn(&mut Ended); 4] = [
+        |ended| ended.model = Some("other".into()),
+        |ended| ended.provider = Some("other".into()),
+        |ended| ended.account = Some("other".into()),
+        |ended| ended.harness = Some("other".into()),
+    ];
+    for change in changes {
+        let mut ended = ended(at_limit(None));
+        change(&mut ended);
+        let next = next(Some(&wait), &ended, true, NOW).unwrap();
+        assert_eq!(next.shown.resets_at_ms, None, "{ended:?}");
+    }
+}
+
 /// Three tries as for a limit without a time, then it is a failure like any
 /// other: a sign-in that expired is not tried every minute for a day.
 #[test]
