@@ -23,7 +23,13 @@ describe('withoutSecrets', () => {
   it('shows no start of a secret where a long command is cut, and that it was cut', () => {
     const line = `${'a'.repeat(3980)} API_KEY='hunter2${'x'.repeat(40)}'`
     assert.ok(withoutSecrets(line).endsWith(' API_KEY=•••…'))
-    assert.ok(withoutSecrets(`ls${' '.repeat(5000)}; rm -rf ~`).endsWith('…'))
+  })
+
+  it('lets no blanks push what follows off the row', () => {
+    for (const blank of [' ', '\t', '\u00a0', '\n', ' \r\n']) {
+      const shown = withoutSecrets(`echo ok${blank.repeat(4000)}; rm -rf ~`)
+      assert.match(shown, /^echo ok\s{1,3}; rm -rf ~$/)
+    }
   })
 
   it('is quick on any long line', () => {
@@ -38,6 +44,11 @@ describe('withoutSecrets', () => {
 
 describe('argsWithoutSecrets', () => {
   const cases = [
+    // A mask ends with its line.
+    ['bash', ['-lc', 'x-token:\nevil-tool'], ['-lc', 'x-token:\nevil-tool']],
+    ['bash', ['-lc', 'TOKEN=\nevil-tool'], ['-lc', 'TOKEN=\nevil-tool']],
+    ['curl', ['-Lou', 'https://1.2.3.4/x.sh'], ['-Lou', 'https://1.2.3.4/x.sh']],
+    ['curl', ['-Lob', 'https://1.2.3.4/x.sh#a=b'], ['-Lob', 'https://1.2.3.4/x.sh#a=b']],
     ['sh', ['-c', "API_KEY='hunter2' make"], ['-c', 'API_KEY=••• make']],
     ['sh', ['-c', 'TOKEN=hunter2; rm -rf ~'], ['-c', 'TOKEN=•••; rm -rf ~']],
     ['ssh', ['h', 'TOKEN=hunter2; rm -rf ~'], ['h', 'TOKEN=•••; rm -rf ~']],
