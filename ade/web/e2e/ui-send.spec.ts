@@ -1,6 +1,12 @@
-import { expect, expectPassingResult, openSession, test } from './harness-stack'
+import {
+  CHROME_ON_LINUX,
+  expect,
+  expectPassingResult,
+  openSession,
+  test,
+} from './harness-stack'
 
-test.use({ scenario: 'console-streamed-text' })
+test.use({ scenario: 'console-streamed-text', userAgent: CHROME_ON_LINUX })
 
 test('sends and renders a streamed turn through the Console', async ({
   page,
@@ -27,6 +33,15 @@ test('sends and renders a streamed turn through the Console', async ({
       hasText: 'console fixture complete',
     }),
   ).toHaveCount(1)
+
+  const sent = (await stack.invoke('session::messages', {
+    session_id: stack.ready.session.id,
+  })) as { messages: { from?: unknown }[] }
+  expect(sent.messages[0].from).toEqual({
+    device: { form: 'computer' },
+    system: 'Linux',
+    app: 'iii in Chrome',
+  })
 
   expectPassingResult(await stack.finish())
 })

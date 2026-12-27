@@ -88,7 +88,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                         Message::function_call(CALL_ID, &record, arguments.clone(), &model, 8, 4),
                         Message::function_result(CALL_ID, &record, "recorded"),
                         Message::assistant_text(FIRST_TEXT, &model, 18, 2),
-                        Message::user(SECOND_MESSAGE),
+                        Message::user_in_console(SECOND_MESSAGE),
                     ])
                     .tools_subset([Tool::named("agent_call")]),
             )

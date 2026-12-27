@@ -1,9 +1,15 @@
 import type { Page } from '@playwright/test'
-import { expect, expectPassingResult, openSession, test } from './harness-stack'
+import {
+  CHROME_ON_LINUX,
+  expect,
+  expectPassingResult,
+  openSession,
+  test,
+} from './harness-stack'
 
 const SECOND_MESSAGE = 'Return the second trace phrase.'
 
-test.use({ scenario: 'multi-turn-traces' })
+test.use({ scenario: 'multi-turn-traces', userAgent: CHROME_ON_LINUX })
 
 test('shows two traces and exposes function arguments in trace events', async ({
   page,

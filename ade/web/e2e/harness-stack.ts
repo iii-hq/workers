@@ -310,6 +310,14 @@ export const test = base.extend<FixtureValues>({
 
 export { expect }
 
+/**
+ * A browser that says the same of itself on every machine, for a scenario whose
+ * model is told where a message sent through the page was written
+ * (`Message::user_in_console` in harness-integration).
+ */
+export const CHROME_ON_LINUX =
+  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36'
+
 /** Open and hydrate a session by its label, avoiding nested row action buttons. */
 export async function openSession(
   page: Page,
