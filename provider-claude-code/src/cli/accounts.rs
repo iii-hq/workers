@@ -1554,6 +1554,7 @@ mod tests {
                     mode_reset: false,
                     waits_ms: None,
                     own_settings: true,
+                    limited: false,
                 });
             });
             record_calls(&w);
