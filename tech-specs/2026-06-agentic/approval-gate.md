@@ -105,7 +105,9 @@ matches and the policy denies or cannot answer for, stays denied). No mode, `alw
 `allow` rule or policy answer lifts either. A third list, **`needs_no_human`**, makes the gate ignore
 a worker's own mark and allows nothing by itself. The mark is `metadata.needs_human`: `true` is held
 in every mode unless an `approved_always` grant covers it, `"each_time"` also past such a grant, and
-any other value but `false` and `null` counts as `"each_time"`. The pending record of a function
+any other value but `false` and `null` counts as `"each_time"`. With
+`ask_unmarked_in_full`, mode `full` also holds a function without a mark, unless an `allow` rule, an
+`approved_always` grant or `needs_no_human` covers it. The pending record of a function
 with the `"each_time"` mark carries `each_time: true`, so a surface offers no "always", and `summary`,
 the first paragraph of the function's description. When a function's metadata names an
 `approval_describe` (a `read_only` function of the same worker), the gate asks it about each call it
@@ -447,6 +449,7 @@ not configuration (see [The `approval::gate` hook](#the-approvalgate-hook)).
 | `policy` | `{ function_id, timeout_ms? } \| null` | Optional policy function asked about a call no rule matched (see [Yaml policy dependency](#yaml-policy-dependency)). `function_id` must not be an `approval::*` function; `timeout_ms` defaults to `2000` and must be at least 1 and below `4000`. Absent or `null`: a call no rule matched holds. |
 | `never` | `string[]` (function patterns) | The floor: denied in every mode, whatever the grants, rules or policy. Patterns use the `rules` grammar without `!` and without whitespace (globs, the `<namespace>/` qualifier). Default `[]`. |
 | `always_ask` | `string[]` (function patterns) | The floor: held in every mode; only an `approved_always` grant for the exact function lets a call through, and a call whose first matching inline rule is a `deny`, or that no inline rule matches and the `policy` denies or cannot answer for, is still denied. Same grammar as `never`. Default `[]`. |
+| `ask_unmarked_in_full` | `boolean` | Mode `full` also holds a call of a function whose worker does not say whether a person must allow it. An `allow` rule, an `approved_always` grant and `needs_no_human` let it run. Default `false`. |
 
 A `never` or `always_ask` list with an invalid pattern is refused as a whole (the schema refuses the
 common mistakes, the worker the rest): dropping it the way a bad `rules` list is dropped would lift

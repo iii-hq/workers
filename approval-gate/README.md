@@ -71,7 +71,7 @@ stored, as on a restart, and boot goes on with that entry. On a first boot,
 with nothing stored, boot fails instead: registering would seed the
 built-in defaults, not what the file was for. On a restart the stored entry
 wins over a seed that loads, too; when the seed's `never`, `always_ask`,
-`needs_no_human` or `policy` differ from it, the gate logs that they were not applied. Change a
+`needs_no_human`, `ask_unmarked_in_full` or `policy` differ from it, the gate logs that they were not applied. Change a
 running gate's floor with `configuration::set`, not with its seed.
 
 Hold → decide → release, from any client:
@@ -120,6 +120,8 @@ implementation):
     needing a person (`metadata.needs_human`) → **hold**, in every mode. An
     `approved_always` grant lifts the mark unless it is `"each_time"` or cannot
     be read; `needs_no_human` lifts it always (below)
+11. with `ask_unmarked_in_full`, a call that only mode `full` allows, of a
+    function without a mark → **hold** (below)
 
 Step 8 restores the spec's policy step
 ([§ Yaml policy dependency](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/approval-gate.md#yaml-policy-dependency)).
@@ -295,7 +297,8 @@ there as before. Human-only, as the rest of `approval::*`.
 Unless `needs_no_human` lists it, a function its worker marks (`needs_human`)
 holds wherever this table says allow, except in the columns with
 `approved_always`. There only `"each_time"` and a mark that cannot be read hold
-it.
+it. With `ask_unmarked_in_full`, the last two columns of `full` hold a function
+nobody marked, unless a `rules` line allows the call.
 
 ¹ Unless the `policy` denies it, or the `rules` list is not valid as a whole
 (below), which holds the call. An `approval::evaluate` probe of such a call
@@ -369,6 +372,12 @@ an error then (`approval/mark_unavailable`), not with a verdict.
 - **You have the last word.** `always_ask` makes a function ask whatever its
   worker says, and `needs_no_human` ignores the mark. That allows nothing by
   itself: mode, grants, `rules` and `policy` still decide.
+- **Mode `full` can ask about functions nobody marked:** set
+  `ask_unmarked_in_full` (default `false`). A call that nothing but the mode
+  allows then waits when its function has no mark or `false`. An `allow` line in
+  `rules`, an "always" given in the chat and `needs_no_human` are your own word
+  about a function, so those calls run. `manual` and `auto` ask about unmarked
+  functions either way.
 - **A worker can see whether this gate heeds its mark:** the metadata of
   `approval::gate` lists `marks`: `needs_human`, `needs_human:each_time` and
   `approval_describe`. An
@@ -546,7 +555,8 @@ stored values are never overwritten except to add a missing `rules` field.
   },
   "never": ["secrets::*"],         // denied in every mode; no grant lifts it (default [])
   "always_ask": ["shell::*"],      // held in every mode unless "approve always" (default [])
-  "needs_no_human": ["mail::draft"] // ignore these functions' own needs_human mark (default [])
+  "needs_no_human": ["mail::draft"], // ignore these functions' own needs_human mark (default [])
+  "ask_unmarked_in_full": false    // true: mode full asks about functions nobody marked (default false)
 }
 ```
 

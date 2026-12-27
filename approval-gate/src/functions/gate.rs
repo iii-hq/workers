@@ -320,7 +320,7 @@ async fn hold(
         match cause {
             // The mark was read just now.
             HoldCause::MarkedEachTime { description } => Ok(Mark::EachTime { description }),
-            HoldCause::Marked | HoldCause::MarkUnread => Ok(Mark::None),
+            HoldCause::Marked | HoldCause::MarkUnread | HoldCause::Unmarked => Ok(Mark::None),
             _ if ladder::mark_is_ignored(cfg, namespace, &call.function_id) => Ok(Mark::None),
             _ => iii.needs_human(&call.function_id, namespace, mark_ms).await,
         }
