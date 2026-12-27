@@ -1,5 +1,6 @@
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import type { EditorState } from '@tiptap/pm/state'
+import type { AtCaret } from '@/lib/mentions/at-trigger'
 import { findMentionProvider } from '@/lib/mentions/providers'
 import { hashTriggerFn } from '../../lexical/FileMentionsPlugin'
 import { atTriggerFn } from '../../lexical/MentionsPlugin'
@@ -89,4 +90,23 @@ export function findTrigger(
       ? found('file', { matchingString: '', replaceableString: '#' })
       : null)
   )
+}
+
+/**
+ * The caret in its text block, for an `@` search that goes on past a space;
+ * null where nothing is searched. `start` is where the block's text begins.
+ */
+export function atCaret(
+  state: EditorState,
+): (AtCaret & { start: number }) | null {
+  const { $from, empty } = state.selection
+  if (!empty || !$from.parent.isTextblock || isInCode(state)) return null
+  const start = $from.start()
+  const text = $from.parent.textBetween(
+    0,
+    $from.parent.content.size,
+    undefined,
+    '\uFFFC',
+  )
+  return { start, block: start, text, caret: $from.parentOffset }
 }

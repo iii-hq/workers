@@ -37,6 +37,8 @@
   boxes keep the same draft, so an unsent message and its files stay when you switch. If it can't be
   loaded, the usual one takes over and says so. A build starts everybody on it with
   `VITE_ADE_COMPOSER=rich`; a choice made in Settings wins.
+- **The rich text composer's `@` menu finds names with spaces** too, as today's does: `@Fix login`
+  stays open as long as a found name contains it, and in ordinary prose Enter sends.
 - **The rich text composer's `/` menu is today's** (Settings, Chat, "Rich text composer"): the same
   list, the same order, workers' commands, `/side` and `/model` included.
 - **A menu row that is cut off shows in full** on a card beside the rich text composer's menus, for

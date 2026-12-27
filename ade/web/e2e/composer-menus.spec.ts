@@ -243,3 +243,25 @@ test('finds pull requests behind #', async ({ page }) => {
   await page.keyboard.press('Enter')
   await expect(sent(page)).toHaveText('fixes #12')
 })
+
+test('goes on past a space behind @ while a name fits', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 800 })
+  await open(page)
+  await page.keyboard.type('See @Opening ho', { delay: 40 })
+  await expect(row(page, 'Opening hours.md')).toHaveAttribute(
+    'aria-selected',
+    'true',
+  )
+  await shot(page, 'at-space')
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Enter')
+  await expect(sent(page)).toHaveText('See #file(docs/Opening hours.md)')
+
+  // A sentence is none, at any speed.
+  for (const delay of [0, 60]) {
+    const text = `ask @anna about the trees ${delay}`
+    await page.keyboard.type(text, { delay })
+    await page.keyboard.press('Enter')
+    await expect(sent(page)).toHaveText(text)
+  }
+})

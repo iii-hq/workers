@@ -27,7 +27,7 @@ const pulls = {
     number === 7 ? pull(7, 'The first page', 'merged') : null,
 }
 const searchFiles = async (query: string) =>
-  ['src/login.ts', 'docs/login-page.md']
+  ['src/login.ts', 'docs/login-page.md', 'docs/Opening hours.md']
     .filter((path) => path.includes(query))
     .map((path) => ({ path, kind: 'file' as const }))
 
