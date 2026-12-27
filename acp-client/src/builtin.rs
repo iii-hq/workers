@@ -234,7 +234,6 @@ pub const BUILTINS: &[Builtin] = &[
     row("corust", "Corust Agent", "corust-agent-acp", &[]),
     row("crow", "crow-cli", "crow-cli", &["acp"]),
     row("cursor", "Cursor", "cursor-agent", &["acp"]),
-    row("deepagents", "DeepAgents", "deepagents-acp", &[]),
     row("devin", "Devin", "devin", &["acp"]),
     row("dimcode", "DimCode", "dimcode", &["acp"]),
     row("dirac", "Dirac", "dirac", &["--acp"]),
@@ -726,7 +725,7 @@ mod tests {
 
     #[test]
     fn the_table_is_the_designs() {
-        assert_eq!(BUILTINS.len(), 43);
+        assert_eq!(BUILTINS.len(), 42);
         let spot = [
             ("antigravity", "Antigravity", "agy", &["acp"][..]),
             ("codex", "Codex", "codex-acp", &[][..]),
@@ -822,7 +821,7 @@ mod tests {
         assert!(CODEX_III_CLI_ENV[0].1.contains(r#""III_URL":"{III_URL}""#));
         assert_eq!(with_env[0].key, "codex");
         assert_eq!(BUILTINS[0].key, "antigravity");
-        assert_eq!(BUILTINS[42].key, "vtcode");
+        assert_eq!(BUILTINS[41].key, "vtcode");
         // Claude Code is the `claude-code` Chat harness of provider-claude-code, not a built-in.
         assert!(BUILTINS.iter().all(|r| r.key != "claude"));
     }

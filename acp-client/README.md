@@ -145,7 +145,6 @@ The agent CLIs the worker knows:
 | `corust` | Corust Agent | `corust-agent-acp` | ACP registry |
 | `crow` | crow-cli | `crow-cli acp` | ACP registry |
 | `cursor` | Cursor | `cursor-agent acp` | ACP registry |
-| `deepagents` | DeepAgents | `deepagents-acp` | ACP registry |
 | `devin` | Devin | `devin acp` | ACP registry |
 | `dimcode` | DimCode | `dimcode acp` | ACP registry |
 | `dirac` | Dirac | `dirac --acp` | ACP registry |
@@ -174,7 +173,7 @@ The agent CLIs the worker knows:
 | `vibe` | Mistral Vibe | `vibe-acp` | ACP registry |
 | `vtcode` | VT Code | `VT_ACP_ENABLED=1 VT_ACP_ZED_ENABLED=1 vtcode acp` | ACP registry |
 
-The `pi` built-in also needs the `pi` CLI on the agent PATH, and pi runs its tools without asking: see [pi](#pi). A signed-out `omp` still shows as `ready`, and omp asks before only some of what it does: see [omp](#omp). DeepAgents sends no permission requests: it changes files without asking, whatever the chat's mode. Muse Code calls its own ACP mode experimental: sign in with `muse login` in a terminal first.
+The `pi` built-in also needs the `pi` CLI on the agent PATH, and pi runs its tools without asking: see [pi](#pi). A signed-out `omp` still shows as `ready`, and omp asks before only some of what it does: see [omp](#omp). DeepAgents is not in the list: it sends no permission requests and changes files without asking, whatever the chat's mode. An entry of your own can run it (`deepagents-acp`). Muse Code calls its own ACP mode experimental: sign in with `muse login` in a terminal first.
 
 ## Conversations
 

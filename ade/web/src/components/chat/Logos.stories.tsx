@@ -64,7 +64,6 @@ export const HARNESSES: readonly HarnessEntry[] = [
   harness('acp-corust', 'Corust Agent'),
   harness('acp-crow', 'crow-cli'),
   harness('acp-cursor', 'Cursor'),
-  harness('acp-deepagents', 'DeepAgents'),
   harness('acp-devin', 'Devin'),
   harness('acp-dimcode', 'DimCode'),
   harness('acp-dirac', 'Dirac'),
