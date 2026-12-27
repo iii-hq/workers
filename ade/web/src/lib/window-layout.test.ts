@@ -27,6 +27,7 @@ type Update = (value: WorkspaceLayoutValue) => WorkspaceLayoutValue
 let stored: WorkspaceLayoutValue | null = null
 let reads = 0
 let away = false
+let focused = true
 /** Runs once between a window's read and its write. */
 let between: (() => void) | null = null
 
@@ -152,7 +153,9 @@ beforeEach(() => {
   store({ tabs: [tab('home', HOME)], activeTabId: 'home' })
   reads = 0
   away = false
+  focused = true
   between = null
+  vi.spyOn(document, 'hasFocus').mockImplementation(() => focused)
 })
 afterEach(() => vi.unstubAllGlobals())
 
@@ -248,19 +251,77 @@ describe('a window has its own layout', () => {
     ).toBe(parseWorkspaceTabs(twin.layout.initial() ?? {})[1].id)
   })
 
-  it('two first windows on an empty store share no ids', async () => {
+  it('two windows that both start before either was used share no ids', async () => {
     stored = {}
     const a = new Window()
-    await a.use()
-    vi.stubGlobal('localStorage', memoryStorage())
     const b = new Window()
-    await b.look()
+    await Promise.all([a.look(), b.look()])
     expect(screens(b.layout.initial() ?? {})).toEqual([HOME])
     expect(shared(a, b)).toEqual([])
   })
 })
 
 describe('what a function opens or closes', () => {
+  it('is shown once in a window that is reloaded or copied before it is used', async () => {
+    const a = new Window()
+    await a.use()
+    a.close()
+    agentOpens('agent', ['ext:browser'], 900)
+    vi.stubGlobal('localStorage', memoryStorage())
+    const b = new Window()
+    await b.look()
+    const c = new Window()
+    await b.reload().use()
+    expect(screens(stored ?? {})).toEqual([HOME, ['ext:browser']])
+    await c.use()
+    expect(screens(await c.look())).toEqual([HOME, ['ext:browser']])
+  })
+
+  it('adds one column to a tab that was changed here meanwhile', async () => {
+    const a = new Window()
+    await a.use()
+    away = true
+    await a.use((value) => ({
+      ...value,
+      tabs: parseWorkspaceTabs(value).map((entry) => ({
+        ...entry,
+        name: 'Mine',
+      })),
+    }))
+    away = false
+    agentEdits('home', [...HOME, 'ext:ide'], 900)
+    await a.use()
+    const shown = parseWorkspaceTabs(await a.look())
+    expect(shown).toHaveLength(1)
+    expect(shown[0]).toMatchObject({
+      name: 'Mine',
+      screens: [...HOME, 'ext:ide'],
+    })
+  })
+
+  it('is shown when the stored layout was reset and no window wrote it yet', async () => {
+    const a = new Window()
+    await a.use()
+    stored = null
+    store({ tabs: [tab('home', HOME)], activeTabId: 'home' })
+    agentOpens('agent', ['ext:browser'], 900)
+    await a.use()
+    expect(screens(await a.look())).toEqual([HOME, ['ext:browser']])
+  })
+
+  it('goes on reaching the window in use when another one writes late', async () => {
+    const a = new Window()
+    await a.use()
+    const b = new Window()
+    await b.use()
+    focused = false
+    await a.use(withTab('late', ['workers']))
+    expect(screens(await a.look())).toEqual([HOME, ['workers']])
+    expect(stored?.windowId).toBe(b.layout.windowId)
+    agentOpens('agent', ['ext:browser'], 900)
+    expect(screens(await b.look())).toEqual([HOME, ['ext:browser']])
+  })
+
   it('lands in the window used last and in no other', async () => {
     const a = new Window()
     await a.use()
@@ -361,6 +422,24 @@ describe('what a function opens or closes', () => {
 })
 
 describe('without the ADE worker', () => {
+  it('still follows an agent after a write that failed', async () => {
+    const a = new Window()
+    await a.use()
+    between = () => {
+      away = true
+    }
+    await a.use(withTab('mine', ['workers']))
+    away = false
+    focused = false
+    expect(a.layout.needsWrite()).toBe(true)
+    agentOpens('agent', ['ext:browser'], 900)
+    expect(screens(await a.look())).toEqual([
+      HOME,
+      ['workers'],
+      ['ext:browser'],
+    ])
+  })
+
   it('keeps a change made while the engine is away, applies it once, and stores it later', async () => {
     const a = new Window()
     await a.use()

@@ -13,7 +13,7 @@
 //! Writes are atomic (temp file + rename) so a browser re-reading the file
 //! through `ade::workspace::get` never observes a half-written document.
 //! Every save and re-point bumps [`WorkspaceStore::subscribe`], which
-//! `ade::workspace::on-changed` turns into a ring to each browser.
+//! `ade::workspace::on-changed` turns into a ring to the console window used last.
 //! Every save also stamps the document's [`revision`], so a read-modify-write
 //! can tell whether another writer moved it in between.
 

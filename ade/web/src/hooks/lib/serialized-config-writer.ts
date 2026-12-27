@@ -29,6 +29,8 @@ export interface SerializedConfigWriterOptions {
   /** The write failed because another writer moved the document after it
    *  was read: read again and re-apply the same change. */
   retryOn?: (error: unknown) => boolean
+  /** Writes one change may take while `retryOn` says so. */
+  maxAttempts?: number
 }
 
 /**
@@ -129,7 +131,8 @@ export class SerializedConfigWriter {
         await this.options.writeRemote(committed, current)
         return committed
       } catch (error) {
-        if (attempt >= MAX_WRITE_ATTEMPTS || !this.options.retryOn?.(error)) {
+        const most = this.options.maxAttempts ?? MAX_WRITE_ATTEMPTS
+        if (attempt >= most || !this.options.retryOn?.(error)) {
           throw error
         }
       }

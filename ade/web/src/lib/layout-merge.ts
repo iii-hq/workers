@@ -15,6 +15,7 @@ import {
   tabColumns,
   tabPaneIds,
   type WorkspaceTab,
+  withColumnAdded,
   withPaneRemoved,
   withScreenDetached,
 } from '@/lib/workspace-tabs'
@@ -48,8 +49,10 @@ export function writtenLayout(
   }
 }
 
-/** Keys in one order: the ADE worker sorts them when it stores a layout. */
+/** What is left once the ADE worker has stored a layout: it sorts the keys, and
+    a column's width may change in its last digit. */
 function sorted(value: unknown): unknown {
+  if (typeof value === 'number') return Math.round(value * 1e9) / 1e9
   if (Array.isArray(value)) return value.map(sorted)
   if (!value || typeof value !== 'object') return value
   return Object.fromEntries(
@@ -81,6 +84,18 @@ function without(tab: WorkspaceTab, screens: readonly string[]): WorkspaceTab {
   }, tab)
 }
 
+function withColumns(tab: WorkspaceTab, screens: readonly string[]) {
+  return screens.reduce((next, screen) => {
+    const wider = withColumnAdded(next, 'right')
+    if (wider === next) return next
+    const columns = tabColumns(wider)
+    const list = Array.from({ length: columns }, (_, i) =>
+      i === columns - 1 ? screen : (wider.screens[i] ?? null),
+    )
+    return { ...wider, screens: list }
+  }, tab)
+}
+
 /** `own` with everything functions changed from `known` to `stored`. */
 export function withFunctionChanges(
   own: WorkspaceLayoutValue,
@@ -109,18 +124,18 @@ export function withFunctionChanges(
       tabs = tabs.map((entry) => (entry === mine ? tab : entry))
       continue
     }
-    // Changed here too, or from another window: only what was opened comes
-    // along, and what was closed goes only where it was shown.
+    const opened = shown(tab).filter((s) => !before.screens.includes(s))
     if (mine) {
+      // Changed here too: only the opened and closed screens come along.
       const closed = shown(before).filter((s) => !tab.screens.includes(s))
+      const missing = opened.filter((s) => !mine.screens.includes(s))
       tabs = tabs.map((entry) =>
-        entry === mine ? without(entry, closed) : entry,
+        entry === mine ? withColumns(without(entry, closed), missing) : entry,
       )
+    } else if (opened.length > 0) {
+      // From another window: the tab it was opened in, beside this one's.
+      add(tab)
     }
-    const opened = shown(tab).filter(
-      (s) => !before.screens.includes(s) && !mine?.screens.includes(s),
-    )
-    if (opened.length > 0) add(tab)
   }
 
   const activation = parseActivation(stored)

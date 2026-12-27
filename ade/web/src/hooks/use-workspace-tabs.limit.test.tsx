@@ -163,8 +163,8 @@ describe('workspace tab limit', () => {
     await mount({ tabLimit: 2 })
     await settle()
     expect(api.canCreateTab).toBe(true)
-    // Another browser opened a tab between our last read and this write.
-    server = strip(2)
+    // An agent opened a tab between our last read and this write.
+    server = { ...strip(2), windowId: server.windowId }
     vi.mocked(fetchWorkspaceLayout).mockImplementation(async () =>
       structuredClone(server),
     )
@@ -174,5 +174,6 @@ describe('workspace tab limit', () => {
     for (const [value] of vi.mocked(setWorkspaceLayout).mock.calls) {
       expect((value.tabs as unknown[]).length).toBeLessThanOrEqual(2)
     }
+    expect(api.tabs.map((tab) => tab.id)).toEqual(['tab-1', 'tab-2'])
   })
 })

@@ -1,5 +1,5 @@
 /**
- * The unsent chat drafts the shared workspace layout keeps for its columns (`chatDrafts`, see
+ * The unsent chat drafts this window's workspace layout keeps for its columns (`chatDrafts`, see
  * `ScreenPlacement.draft`), as the latest layout read or write saw them. The workspace hook publishes them; a chat
  * column that cannot find its conversation reads its seed here and brings the draft back.
  */
@@ -11,7 +11,7 @@ const listeners = new Set<() => void>()
 
 let retire: ((sessionId: string) => void) | null = null
 
-/** The workspace hook's writer that drops one seed from the shared layout. */
+/** The workspace hook's writer that drops one seed from this window's layout. */
 export function registerChatDraftRetirer(
   next: ((sessionId: string) => void) | null,
 ): void {

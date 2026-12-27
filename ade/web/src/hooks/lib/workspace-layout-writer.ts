@@ -66,6 +66,7 @@ export function workspaceLayoutWriter(qc: QueryClient): SerializedConfigWriter {
     },
     // An agent's open or another window wrote between this read and write.
     retryOn: (error) => errorCode(error) === WORKSPACE_CONFLICT,
+    maxAttempts: 10,
   })
   writers.set(qc, writer)
   return writer

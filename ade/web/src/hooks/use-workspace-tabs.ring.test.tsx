@@ -214,4 +214,33 @@ describe('workspace layout ring', () => {
     expect(api.layoutSource).toBe('server')
     expect(api.tabs[0]).toMatchObject({ id: 'tab-home', name: 'Mine' })
   })
+
+  it('recovers when the first read finds no store, also without focus', async () => {
+    vi.useFakeTimers()
+    vi.mocked(document.hasFocus).mockReturnValue(false)
+    vi.mocked(fetchWorkspaceLayout).mockResolvedValueOnce(null)
+    server = home(['workers'])
+    await mount()
+    await settle()
+    expect(api.layoutSource).toBe('local')
+    await settle(6_000)
+    expect(api.layoutSource).toBe('server')
+    expect(api.tabs[0].screens).toEqual(['workers'])
+  })
+
+  it('stores a change again whose write failed, also without focus', async () => {
+    vi.useFakeTimers()
+    await mount()
+    await settle()
+    vi.mocked(document.hasFocus).mockReturnValue(false)
+    vi.mocked(setWorkspaceLayout).mockRejectedValueOnce(new Error('restarting'))
+    await act(async () => api.renameTab('tab-home', 'Mine'))
+    await settle()
+    expect(api.tabs[0].name).toBe('Mine')
+    await settle(3_000)
+    expect(server.tabs).toEqual([expect.objectContaining({ name: 'Mine' })])
+    const writes = vi.mocked(setWorkspaceLayout).mock.calls.length
+    await settle(60_000)
+    expect(setWorkspaceLayout).toHaveBeenCalledTimes(writes)
+  })
 })

@@ -363,6 +363,8 @@ export function useWorkspaceTabs({
     initialData: () => layout.initial(),
     staleTime: Number.POSITIVE_INFINITY,
     refetchOnWindowFocus: false,
+    // Nothing to show yet, and the store not there: ask again until it is.
+    refetchInterval: ({ state }) => (state.data ? false : 5_000),
     retry: 1,
   })
   useEffect(() => {
@@ -385,15 +387,20 @@ export function useWorkspaceTabs({
       writer.enqueue((value) => value)
       void writer.whenIdle().then(() => {
         queued = false
-        if (layout.isNamed()) failures = 0
+        if (layout.isNamed() && !layout.needsWrite()) failures = 0
         else askAgain()
       })
     }
-    // The engine is not there yet: ask again while the window is in use.
+    // The engine is not there: ask again while the window is in use, or while
+    // the stored layout is still this window's.
     const askAgain = () => {
       window.clearTimeout(retry)
       retry = window.setTimeout(
-        comeBack,
+        () => {
+          layout.retryStore()
+          if (layout.isNamed()) use()
+          else comeBack()
+        },
         Math.min(RING_RETRY_MAX_MS, 1_000 * 2 ** failures++),
       )
     }
@@ -403,7 +410,7 @@ export function useWorkspaceTabs({
       use()
     }
     comeBack()
-    // A change that could not be stored: the window lost its name with it.
+    // A change that could not be stored.
     const offLayout = layout.subscribe(() => {
       if (!queued && layout.needsWrite()) askAgain()
     })

@@ -10,8 +10,8 @@
  *
  * A window has an id, the same after a reload and new in a duplicate, and so
  * have its tabs and panes: a copy of a window that is still open gets its own
- * (`lib/layout-ids.ts`). A window that goes away marks its state as left, so
- * one that is not marked belongs to a window that is still there.
+ * (`lib/layout-ids.ts`). A window that goes away marks its state as left. One
+ * that is not marked may still be there, so its ids are not used again.
  *
  * The ADE worker keeps one layout (`lib/workspace-layout.ts`): that of the
  * window used last, named by its `windowId`. It is what agents read with
@@ -39,6 +39,8 @@ const STORAGE_KEY = 'iii-workspace-window'
 /** Windows whose tab and pane ids another window has taken over. */
 const TAKEN_KEY = 'iii-workspace-window-taken'
 const MAX_TAKEN = 64
+/** Taken by the first window that starts from a stored layout no window named. */
+const UNNAMED = 'stored'
 
 export interface WindowLayoutOptions {
   /** The stored layout; `null` when the ADE worker keeps none. */
@@ -59,6 +61,8 @@ interface Kept {
   named?: boolean
   /** It has changes the stored layout lacks. */
   unsaved?: boolean
+  /** The stored layout it has taken over, when that doesn't say so yet. */
+  known?: KnownLayout
   /** That window is gone, so its ids are free. */
   left?: boolean
 }
@@ -86,10 +90,23 @@ function load(name: StorageName): Kept | null {
   return { ...(kept as Kept), layout: usable ? (kept.layout ?? null) : null }
 }
 
+const takenIds = () => read<string[]>('localStorage', TAKEN_KEY) ?? []
+
+/** Take the ids of `windowId` over; false when another window has them. */
+function take(windowId: string): boolean {
+  const taken = takenIds()
+  if (taken.includes(windowId)) return false
+  save('localStorage', TAKEN_KEY, [...taken, windowId].slice(-MAX_TAKEN))
+  return true
+}
+
+/** Whether the person is in this window right now. */
+const inUse = () =>
+  document.visibilityState === 'visible' && document.hasFocus()
+
 /** What this window starts with: its own state from before a reload, else a
     copy of the window last used on this device. */
 function firstState(): Kept {
-  const taken = read<string[]>('localStorage', TAKEN_KEY) ?? []
   const last = load('localStorage')
   const mine = load('sessionStorage')
   if (mine) {
@@ -97,7 +114,7 @@ function firstState(): Kept {
     const gone =
       mine.left ||
       (document as { wasDiscarded?: boolean }).wasDiscarded === true
-    if (gone && !taken.includes(mine.windowId)) {
+    if (gone && !takenIds().includes(mine.windowId)) {
       const state = { ...mine, left: false }
       if (last?.windowId === mine.windowId)
         save('localStorage', STORAGE_KEY, state)
@@ -107,10 +124,10 @@ function firstState(): Kept {
   const windowId = newTabId().replace(/^tab-/, 'window-')
   const from = mine ?? last
   if (!from?.layout) return { windowId, layout: null }
-  if (mine || !from.left || taken.includes(from.windowId))
-    return { windowId, layout: withOwnIds(from.layout) }
-  const state = { windowId, layout: from.layout }
-  save('localStorage', TAKEN_KEY, [...taken, from.windowId].slice(-MAX_TAKEN))
+  const { known } = from
+  if (mine || !from.left || !take(from.windowId))
+    return { windowId, layout: withOwnIds(from.layout), known }
+  const state = { windowId, layout: from.layout, known }
   save('localStorage', STORAGE_KEY, state)
   return state
 }
@@ -143,6 +160,8 @@ export class WindowLayout {
     WorkspaceLayoutValue,
     WorkspaceLayoutValue
   >()
+  /** Bases of changes that are not for the stored layout: it is another window's. */
+  private readonly onlyHere = new WeakSet<WorkspaceLayoutValue>()
 
   constructor(private readonly options: WindowLayoutOptions) {
     const state = firstState()
@@ -151,10 +170,14 @@ export class WindowLayout {
     this.shown = state.layout
     this.named = state.named === true
     this.unsaved = state.unsaved === true
+    this.known = state.known
     this.saveOwn()
     window.addEventListener('pagehide', () => this.mark(true))
     window.addEventListener('pageshow', (event) => {
-      if (event.persisted) this.mark(false)
+      if (!event.persisted) return
+      // Another window has taken the ids over meanwhile: start with new ones.
+      if (takenIds().includes(this.windowId)) window.location.reload()
+      else this.mark(false)
     })
   }
 
@@ -164,6 +187,7 @@ export class WindowLayout {
       layout: this.shown,
       named: this.named,
       unsaved: this.unsaved || !same(this.shown, this.settled),
+      known: this.known,
       left,
     }
   }
@@ -215,7 +239,7 @@ export class WindowLayout {
 
   /** Whether an empty change is due, to store what this window took over or kept. */
   needsWrite(): boolean {
-    return !this.storeless && (this.unconfirmed || this.unsaved)
+    return this.named && (this.unconfirmed || this.unsaved)
   }
 
   /** The person came back to the window: ask again for a store that was missing. */
@@ -234,7 +258,13 @@ export class WindowLayout {
   async read(): Promise<WorkspaceLayoutValue | null> {
     if (this.settled && !this.named) return this.settled
     const before = this.settled
-    const stored = await this.options.readStored()
+    let stored: WorkspaceLayoutValue | null
+    try {
+      stored = await this.options.readStored()
+    } catch (error) {
+      if (this.settled) return this.settled
+      throw error
+    }
     // A change settled meanwhile is newer than this answer.
     if (!stored || this.settled !== before) return this.settled
     if (!before) return this.copyOf(stored)
@@ -246,6 +276,7 @@ export class WindowLayout {
     this.known = knownLayout(stored)
     this.unconfirmed = !same(knownLayout(stored), writtenLayout(stored))
     this.settled = next
+    this.saveOwn()
     return next
   }
 
@@ -261,15 +292,19 @@ export class WindowLayout {
     const known =
       this.known && this.known.writeId === written?.writeId
         ? this.known
-        : written
-    return known ? withFunctionChanges(own, known, stored) : own
+        : // Never written by a window: only what was opened last is known.
+          (written ?? { ...knownLayout(stored), activatedAt: 0 })
+    return withFunctionChanges(own, known, stored)
   }
 
   /** The stored layout for a window that has none yet. */
   private copyOf(stored: WorkspaceLayoutValue): WorkspaceLayoutValue {
     const content = contentOf(stored)
     if (parseWorkspaceTabs(content).length === 0) content.tabs = defaultTabs()
-    this.settled = stored.windowId === undefined ? content : withOwnIds(content)
+    this.settled =
+      stored.windowId === undefined && take(UNNAMED)
+        ? content
+        : withOwnIds(content)
     this.known = knownLayout(stored)
     return this.settled
   }
@@ -288,6 +323,13 @@ export class WindowLayout {
     this.storeless = stored === null
     if (!stored) return this.settled && { ...this.settled }
     const own = this.settled ?? this.copyOf(stored)
+    if (stored.windowId !== this.windowId && !inUse()) {
+      // Another window was used since, and this one isn't now (a write that
+      // came late, a deleted draft): the stored layout stays that one's.
+      const base = { ...own }
+      this.onlyHere.add(base)
+      return base
+    }
     const base = { ...this.takenOver(own, stored) }
     this.readFrom.set(base, stored)
     return base
@@ -300,10 +342,11 @@ export class WindowLayout {
   ): Promise<void> {
     const stored = this.readFrom.get(base)
     if (!stored) {
-      // Nothing to store it in, or nobody there: the next change does it.
       this.settled = value
-      this.unsaved = true
-      this.setNamed(false)
+      if (this.onlyHere.has(base)) this.named = false
+      // Nothing to store it in, or nobody there: stored with a later write.
+      else this.unsaved = true
+      this.changed()
       return
     }
     const { writeId: _before, ...written } = knownLayout(value)
@@ -323,7 +366,7 @@ export class WindowLayout {
         this.settled = value
         this.known = knownLayout(stored)
         this.unsaved = true
-        this.setNamed(false)
+        this.changed()
       }
       throw error
     }
@@ -336,10 +379,12 @@ export class WindowLayout {
   }
 
   private setNamed(named: boolean): void {
-    const changed = this.named !== named
     this.named = named
+    this.changed()
+  }
+
+  private changed(): void {
     this.saveOwn()
-    if (!changed) return
     for (const listener of [...this.listeners]) listener()
   }
 }
