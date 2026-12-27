@@ -227,7 +227,15 @@ async fn a_clear_waits_along_in_its_place() {
     let second = stack.record("s1").await.turn_id;
     end(&stack, "s1", &second, json!({})).await;
 
-    assert_eq!((released(), rows(&stack).await), (1, Vec::new()));
+    // Once the agent's worker has the answer to its report.
+    let gone_on = async {
+        while !rows(&stack).await.is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    let gone_on = tokio::time::timeout(std::time::Duration::from_secs(5), gone_on);
+    gone_on.await.expect("the queue goes on");
+    assert_eq!(released(), 1);
     assert_eq!(state(&stack).await, None);
     assert_eq!(stack.calls(TURN).len(), 3);
 }

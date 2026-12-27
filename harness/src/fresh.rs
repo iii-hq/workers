@@ -7,6 +7,8 @@
 //! along, going back to a message before it leaves it behind, and a harness
 //! from before this module honours it too.
 
+use std::time::Duration;
+
 use serde_json::{Map, Value, json};
 
 use crate::clients::session::LoadedEntry;
@@ -16,6 +18,11 @@ use crate::error::HarnessError;
 use crate::functions::harnesses::{ForeignTarget, RELEASE_SUFFIX};
 use crate::functions::switch::{Released, busy_words, call_release, observers};
 use crate::types::message::AgentMessage;
+
+/// How long an agent's worker is asked again that says its turn still runs. For the
+/// harness it is over, so the worker only has to finish up. No call starts after that.
+const LET_GO: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+const LET_GO_EVERY: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 100 });
 
 /// The command, alone in a message.
 pub const COMMAND: &str = "/clear";
@@ -236,7 +243,18 @@ async fn let_go(deps: &Deps, session_id: &str, target: &ForeignTarget) -> Result
     let name = target.name.as_str();
     let refuse = |reason: &str, message: String| Err(refused(session_id, reason, message));
     let release = format!("{}{RELEASE_SUFFIX}", target.namespace);
-    match call_release(deps, &release, session_id).await {
+    let until = tokio::time::Instant::now() + LET_GO;
+    let answer = loop {
+        match call_release(deps, &release, session_id).await {
+            Ok(Released::Busy(reason))
+                if reason == "turn" && tokio::time::Instant::now() < until =>
+            {
+                tokio::time::sleep(LET_GO_EVERY).await;
+            }
+            answer => break answer,
+        }
+    };
+    match answer {
         Ok(Released::Released) => crate::functions::ext_turn::start_over(deps, session_id).await,
         Ok(Released::Busy(reason)) => refuse("agent_busy", busy_words(name, &reason, "clear")),
         Err(detail) => refuse(

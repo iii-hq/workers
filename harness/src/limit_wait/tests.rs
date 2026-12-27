@@ -157,7 +157,7 @@ async fn a_stop_that_comes_while_the_turn_ends_at_the_limit_counts() {
         detail: None,
         undelivered: false,
     };
-    finalize_locked(&stack.deps, "s1", &turn, end)
+    finalize_locked(&stack.deps, "s1", &turn, end, false)
         .await
         .unwrap();
     assert_eq!(state(&stack).await, Some(WaitState::Waiting));
