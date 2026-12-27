@@ -448,26 +448,28 @@ function ProjectButton() {
       <Show when={scope()} fallback={<Icon name="layers" size={16} tone="secondary" />}>
         <Square hue={projectHue(projectOf(scope())?.color)} />
       </Show>
-      <Text
-        testTag="project"
-        role="heading"
-        maxLines={1}
-        weight={long() ? 1 : undefined}
-        a11yLabel={`${projectName()}. Choose a project`}
-        ref={(node) => {
-          anchor = node
-        }}
-        onPress={choose}
-      >
-        {projectName()}
-      </Text>
-      <IconButton
-        testTag="project-menu"
-        icon="chevrons-up-down"
-        label="Choose a project"
-        tone="muted"
-        onPress={choose}
-      />
+      <Row weight={long() ? 1 : undefined}>
+        <Text
+          testTag="project"
+          role="heading"
+          maxLines={1}
+          weight={long() ? 1 : undefined}
+          a11yLabel={`${projectName()}. Choose a project`}
+          ref={(node) => {
+            anchor = node
+          }}
+          onPress={choose}
+        >
+          {projectName()}
+        </Text>
+        <IconButton
+          testTag="project-menu"
+          icon="chevrons-up-down"
+          label="Choose a project"
+          tone="muted"
+          onPress={choose}
+        />
+      </Row>
     </Row>
   )
 }
