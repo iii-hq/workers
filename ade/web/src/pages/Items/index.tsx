@@ -71,19 +71,20 @@ export default function ItemsPage({
     },
     [shellRef],
   )
-  const openId = open?.id ?? null
+  // The same all along: a move takes nothing away that somebody is at.
+  const openId = open ? (open.openedAs ?? open.id) : null
   const before = useRef(openId)
+  /** Of the item that was closed; the row may still have its older `id`. */
+  const closedRow = useRef<HTMLElement | null>(null)
   useEffect(() => {
-    const closed = before.current
+    if (before.current === openId) return
     before.current = openId
-    if (closed === openId) return
-    const next = openId
-      ? narrow && '[data-item-pane]'
-      : `[data-item-id="${CSS.escape(closed ?? '')}"]`
-    if (next)
-      place.current
-        ?.querySelector<HTMLElement>(next)
-        ?.focus({ preventScroll: true })
+    const next = !openId
+      ? closedRow.current
+      : narrow
+        ? place.current?.querySelector<HTMLElement>('[data-item-pane]')
+        : null
+    next?.focus({ preventScroll: true })
   }, [openId, narrow])
 
   return (
@@ -134,7 +135,7 @@ export default function ItemsPage({
                 sourceProblems={failed}
                 readsSources={readsSources}
                 visible={visible && !(open && narrow)}
-                selectedId={open?.id ?? null}
+                selected={open}
                 onSelect={setOpen}
               />
             </PageMain>
@@ -147,12 +148,26 @@ export default function ItemsPage({
                 }
               >
                 <ItemDetail
-                  key={open.id}
+                  key={openId}
                   worker={open.worker}
                   id={open.id}
                   row={open.row}
                   visible={visible}
-                  onClose={() => setOpen(null)}
+                  onMoved={(row) =>
+                    setOpen({
+                      worker: row.worker,
+                      id: row.id,
+                      row,
+                      openedAs: open.openedAs ?? open.id,
+                    })
+                  }
+                  onClose={() => {
+                    closedRow.current =
+                      place.current?.querySelector<HTMLElement>(
+                        '[data-item-id][aria-current]',
+                      ) ?? null
+                    setOpen(null)
+                  }}
                 />
               </PageMain>
             ) : null}

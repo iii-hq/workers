@@ -11,6 +11,7 @@ import { Separator } from '@/components/shadcn/separator'
 import { useRelativeClock } from '@/hooks/use-relative-clock'
 import { formatRelative } from '@/lib/relative-age'
 import type { ItemRow } from '../types'
+import { isSame, type OpenItem } from './address'
 import { SharedHints } from './hint'
 import { ItemListRow } from './ItemListRow'
 import { FOUND_ELSEWHERE, type Group, matchScore } from './rows'
@@ -37,14 +38,14 @@ function firstOf(groups: readonly Group[]): Group[] {
 export function ItemGroups({
   groups,
   text,
-  selectedId,
+  selected,
   serviceOf,
   onSelect,
 }: {
   groups: readonly Group[]
   /** What was searched for. */
   text: string
-  selectedId: string | null
+  selected: OpenItem | null
   /** The service's name, or nothing when there is only one. */
   serviceOf: (row: ItemRow) => string | undefined
   onSelect: (row: ItemRow) => void
@@ -79,7 +80,7 @@ export function ItemGroups({
                   <ItemListRow
                     row={row}
                     age={formatRelative(Date.parse(row.updated_at), now)}
-                    selected={row.id === selectedId}
+                    selected={isSame(row, selected)}
                     service={serviceOf(row)}
                     foundElsewhere={
                       text !== '' && matchScore(row, text) <= FOUND_ELSEWHERE

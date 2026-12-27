@@ -100,7 +100,12 @@ export function ListToolbar({
           sources={asked}
           onChange={onChange}
         />
-        <SavedViewsMenu kind={kind} view={view} onApply={onChange} />
+        <SavedViewsMenu
+          kind={kind}
+          view={view}
+          sources={sources}
+          onApply={onChange}
+        />
         {/* One that is gone can still be the chosen one. */}
         {sources.length > 1 || view.source ? (
           <DropdownMenu>

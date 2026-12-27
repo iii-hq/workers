@@ -31,6 +31,7 @@ import {
   filterCount,
   filtersOf,
   mineOf,
+  ownView,
   type View,
   withFilter,
 } from './view'
@@ -113,19 +114,19 @@ export function FiltersMenu({
       <DropdownMenuContent align="end" className="w-72">
         <RadioSubmenu
           label="State"
-          value={view.state}
+          value={view.theirs ? null : view.state}
           options={STATES[kind]}
           sources={sources}
-          onChange={(state) => onChange({ ...view, state })}
+          onChange={(state) => onChange({ ...ownView(view), state })}
         />
         <RadioSubmenu
           label="Whose"
-          value={mineOf(view, typed)}
+          value={view.theirs ? null : mineOf(view, typed)}
           options={MINE[kind]}
           sources={sources}
           onChange={(mine) =>
             onChange({
-              ...view,
+              ...ownView(view),
               query: withoutTyped(view.query, 'mine'),
               mine,
             })

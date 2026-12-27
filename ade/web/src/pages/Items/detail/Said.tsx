@@ -12,6 +12,7 @@ import { CommentBody } from './CommentBody'
 import { EditButton } from './EditButton'
 import { useEdit } from './edits'
 import { textField } from './files/actions'
+import { InternalMark } from './InternalMark'
 import { useItemActions } from './item-actions'
 import { TextEditor } from './TextEditor'
 import { placeOf, verdictOf } from './talk-order'
@@ -32,6 +33,7 @@ export function SaidHead({
         <span className={cn('font-medium', verdict.tone)}>{verdict.label}</span>
       ) : null}
       <Ago at={entry.at} />
+      <InternalMark entry={entry} />
       {children}
     </h3>
   )

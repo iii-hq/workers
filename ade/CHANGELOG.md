@@ -47,6 +47,10 @@
   the keyboard; they wait until you send them. After a push they stay, say that they were written on
   an earlier commit, and go to the same lines again while those say the same. Answer and resolve
   conversations where they stand, and tick files as viewed, on the service as well.
+- **The issues page reads Jira.** An issue looks as it was written there, and the filters you saved in
+  Jira stand among your saved views. An issue that is moved to another project stays open under its
+  new key, with what you had begun. A comment only the team may read is marked "Internal", in Jira
+  and in GitLab, and no longer folded away.
 - **One set of diff settings, for every diff.** Settings has a "Diffs" section: stacked or side by
   side, red and green or blue and orange, and whether changes in spaces, tabs and line ends are
   hidden. The chat, the IDE, the Workers page and worker pages follow it at once. It is kept on

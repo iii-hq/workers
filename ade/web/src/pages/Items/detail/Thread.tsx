@@ -11,6 +11,7 @@ import { readDrafts, useDrafts } from './files/review-drafts'
 import { useItemActions } from './item-actions'
 import { SaidBody, SaidHead } from './Said'
 import { ServiceLink } from './ServiceLink'
+import { hiddenAs } from './talk-order'
 
 /** Resolves a thread, or opens it again. */
 export function ResolveButton({ thread }: { thread: Talk }) {
@@ -123,9 +124,9 @@ export function Answers({ thread }: { thread: Talk }) {
           {thread.replies.map((reply) => (
             <li key={reply.id} className="min-w-0">
               <SaidHead entry={reply}>
-                {reply.hidden ? <span>Hidden as {reply.hidden}</span> : null}
+                {hiddenAs(reply) ? <span>{hiddenAs(reply)}</span> : null}
               </SaidHead>
-              {reply.hidden ? (
+              {hiddenAs(reply) ? (
                 <details
                   open={reply.id in edits || undefined}
                   className="mt-1 text-xs text-ink-faint"

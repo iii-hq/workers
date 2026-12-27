@@ -1,4 +1,4 @@
-import type { ItemRow, Late, ListAnswer, Problem } from '../types'
+import type { Item, ItemRow, Late, ListAnswer, Problem } from '../types'
 
 /** One worker's part of a page of the list. */
 export interface WorkerPage {
@@ -29,6 +29,10 @@ export interface MergedList {
 const SOONEST_MS = 15_000
 const DEFAULT_MS = 60_000
 
+/** One that was moved has another `id`, but the same `ref` on its host. */
+export const rowKey = ({ provider, host, ref, id }: Item): string =>
+  ref ? [provider, host, ref].join('\0') : id
+
 /** One trouble, however often it is told: a `source` is one account. */
 export const problemKey = ({
   worker,
@@ -46,6 +50,8 @@ export const problemKey = ({
  */
 export function mergeLists(pages: readonly ListPage[]): MergedList {
   const rows = new Map<string, ItemRow>()
+  // Of two workers with the same item, perhaps only one knows its `ref`.
+  const keys = new Map<string, string>()
   const problems = new Map<string, Problem & { worker: string }>()
   const late: MergedList['late'] = []
   const unsupported = new Map<string, Set<string>>()
@@ -72,9 +78,11 @@ export function mergeLists(pages: readonly ListPage[]): MergedList {
         unsupported.set(worker, names.add(name))
       }
       for (const item of shown.items) {
-        const before = rows.get(item.id)
+        const key = keys.get(item.id) ?? rowKey(item)
+        keys.set(item.id, key)
+        const before = rows.get(key)
         if (!before || before.updated_at < item.updated_at)
-          rows.set(item.id, { ...item, worker })
+          rows.set(key, { ...item, worker })
       }
       if (readAt === null || shown.read_at < readAt) readAt = shown.read_at
       refreshAfterMs = Math.min(

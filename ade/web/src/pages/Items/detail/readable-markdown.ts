@@ -1,3 +1,5 @@
+import { type AdfNode, plainWords, readAdf } from './adf'
+
 /** Code stays as it was written. */
 const CODE =
   /((?:^|\n) {0,3}(`{3,}|~{3,})[\s\S]*?(?:\n {0,3}\2[^\n]*|$)|`+[^`\n]+`+)/
@@ -47,13 +49,6 @@ export function readableMarkdown(source: string): string {
     .join('')
 }
 
-interface AdfNode {
-  type?: string
-  text?: string
-  content?: AdfNode[]
-  attrs?: { text?: string; shortName?: string; url?: string }
-}
-
 const BLOCKS = new Set([
   'paragraph',
   'heading',
@@ -64,22 +59,22 @@ const BLOCKS = new Set([
   'mediaSingle',
 ])
 
-function adfWords({ type, text, content, attrs }: AdfNode): string {
-  if (type === 'hardBreak') return '\n'
-  const words =
-    text ??
-    content?.map(adfWords).join(type === 'tableRow' ? ' | ' : '') ??
-    attrs?.text ??
-    attrs?.shortName ??
-    attrs?.url ??
-    ''
-  return type && BLOCKS.has(type) ? `${words.trimEnd()}\n` : words
+function adfWords(node: AdfNode): string {
+  const { type, content, attrs } = node
+  if (content.length === 0) return ends(type, plainWords(node))
+  const title = typeof attrs.title === 'string' ? `${attrs.title}\n` : ''
+  const inner = content.map(adfWords).join(type === 'tableRow' ? ' | ' : '')
+  return ends(type, title + inner)
 }
+
+const ends = (type: string, words: string) =>
+  BLOCKS.has(type) ? `${words.trimEnd()}\n` : words
 
 /** The words of Atlassian's format, without its looks. */
 export function adfText(value: string): string {
   try {
-    return adfWords(JSON.parse(value) as AdfNode).trim()
+    const doc = readAdf(value)
+    return doc ? adfWords(doc).trim() : value
   } catch {
     return value
   }
