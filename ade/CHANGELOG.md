@@ -4,9 +4,9 @@
 
 ### Changed
 
-- **A phone's keyboard leaves names, commands and addresses as typed.** The console's one-line fields,
-  and those of the worker pages, no longer start with a capital or get corrected: `npx` became `Npx`,
-  and the command failed. Text areas and the message box keep both.
+- **A phone's keyboard leaves names, commands and addresses as typed.** The one-line field
+  the console and the worker pages share no longer starts with a capital or gets corrected: `npx`
+  became `Npx`, and the command failed. Answers, notes and other sentences keep both.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP

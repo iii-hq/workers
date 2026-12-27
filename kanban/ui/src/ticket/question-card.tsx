@@ -209,6 +209,8 @@ export function QuestionCard({
                       </label>
                       <Input
                         aria-describedby={`${uid}-question-${index}`}
+                        autoCapitalize="sentences"
+                        autoCorrect="on"
                         disabled={disabled}
                         id={`${uid}-other-${index}`}
                         onChange={(text) =>
