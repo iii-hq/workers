@@ -209,6 +209,10 @@ async fn a_token_that_is_not_for_this_listener_is_refused() {
             provider.token(json!({"scope": "openid"})),
         ),
         (
+            "an agent that acts for the person",
+            provider.token(json!({"act": {"sub": "agent-7"}})),
+        ),
+        (
             "an access token by its use",
             provider.token(json!({"token_use": "access"})),
         ),

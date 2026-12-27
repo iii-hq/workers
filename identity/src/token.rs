@@ -167,6 +167,11 @@ pub fn check(
     if !is_id_token(&payload) {
         return Err(refused("an access or logout token"));
     }
+    // RFC 8693: somebody else, an agent for example, acts for the person. That
+    // is not the person signing in.
+    if payload.contains_key("act") {
+        return Err(refused("somebody acts for the person"));
+    }
     let groups = groups(&payload, &rules.groups_claim)?;
     if !rules.everyone {
         let Some(groups) = &groups else {

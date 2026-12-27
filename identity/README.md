@@ -78,7 +78,7 @@ iii call compose::add worker=identity
    This worker doesn't run the sign-in itself. Any OpenID Connect client gets
    you the token, as with `kubectl`.
 
-## Settings
+## Configuration
 
 | Setting | Default | |
 |---|---|---|
@@ -92,9 +92,8 @@ iii call compose::add worker=identity
 | `data_dir` | `data/identity` | Where `people.json` lies |
 
 **While something is missing or wrong, nobody gets in.** That goes for the
-list of people too. A change of the settings counts from the next connection,
-and
-`identity::status` says what is missing.
+list of people too. `identity::status` says what is missing. A change of the
+settings counts from the next connection.
 
 Notes for some providers:
 
@@ -110,7 +109,8 @@ Notes for some providers:
 
 The signature, with the keys the provider lists; the issuer; the audience,
 which must be the client id and nothing beside it; the expiry; how long ago the
-token was issued; that it is an ID token and not an access or logout token; and
+token was issued; that it is an ID token and not an access or logout token; that
+it is the person's own and not one with which somebody acts for them (`act`); and
 the groups. No header but `Authorization` counts, and neither do the address or
 the URL.
 
