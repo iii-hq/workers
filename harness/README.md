@@ -1819,10 +1819,12 @@ and takes the words and what was answered to them off the conversation's path.
 `said` writes what a live voice heard and said itself, never while a turn runs.
 `digest` is the conversation for a voice that cannot hold it whole: how it began
 and its last messages, word for word with their command lines, at most 18 KB;
-with `after`, what is new since.
+with `after`, a note of what is new since, at most 1.2 KB, also when the
+conversation went back to an earlier message.
 
 **Secrets of a known shape** are masked (`[masked]`) in all that a model gets of
-the conversation and in the results of the side chat's calls. It is a help, not a
+the conversation and in the results of the side chat's calls. A search looks in the
+masked text too, so a guessed piece of one finds nothing. It is a help, not a
 promise, and it does not touch what the person says to the side chat.
 
 ## Claude Code accounts

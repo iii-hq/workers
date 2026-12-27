@@ -43,9 +43,27 @@ pub const NOTICE_SECS: f64 = 300.0;
 /// that didn't ends the talk, or a service that hangs up would be called for
 /// ever.
 const LASTED_SECS: f64 = 60.0;
-/// Characters of an answer told at a time, after its first sentence. A text of
-/// theirs has 500 tokens at most.
+/// Characters of an answer told at a time, after its first sentence.
 const PIECE_CHARS: usize = 400;
+/// Characters of any text told in a talk that goes on. A text of theirs has 500
+/// tokens at most, and a token three characters or more in most languages.
+const MOST_TOLD: usize = 1_500;
+
+/// `text`, cut between two words where it is longer than they take.
+fn fitting(text: &str) -> String {
+    let Some((end, _)) = text.char_indices().nth(MOST_TOLD) else {
+        return text.to_string();
+    };
+    let room = text
+        .char_indices()
+        .nth(MOST_TOLD - 2)
+        .map_or(end, |(at, _)| at);
+    let kept = &text[..room];
+    let kept = kept
+        .rfind(char::is_whitespace)
+        .map_or(kept, |at| &kept[..at]);
+    format!("{} …", kept.trim_end())
+}
 
 /// What the driver has to do, in this order.
 #[derive(Debug, Clone, PartialEq)]
@@ -1018,7 +1036,7 @@ impl Machine {
             id: format!("t{}", self.tells),
             how,
             of,
-            text: text.to_string(),
+            text: fitting(text),
         });
     }
 
