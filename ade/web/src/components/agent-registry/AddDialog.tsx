@@ -165,17 +165,19 @@ function Views({ store, start, onUsed, onSignIn, onClose }: Props) {
   }
   if (install && install.step !== 'done') {
     const failed = install.step === 'failed'
+    const now = agent?.now?.version ?? null
+    const again = install.version === now
     return (
-      <View title={failed ? `${name} wasn’t installed` : `Installing ${name}`}>
+      <View title={failed ? W.notInstalled(name, again) : `Installing ${name}`}>
         <InstallView
           key={install.fingerprint}
           install={install}
-          now={agent?.now?.version ?? null}
+          now={now}
           onChange={store.put}
           onStopped={() => store.drop(id)}
           onAgain={() => {
             store.dismiss(install)
-            setOpened({ ...opened, view: 'page' })
+            setOpened({ ...opened, now, again, view: 'page' })
           }}
           onClose={onClose}
         />

@@ -93,8 +93,11 @@ export function installs(
 }
 export const DONT_START = 'Don’t start it'
 
+export function notInstalled(what: string, again: boolean): string {
+  return `${what} wasn’t installed${again ? ' again' : ''}`
+}
 /** How an install stands, in a few words for its row. */
-export function stands(install: Install): string {
+export function stands(install: Install, now: string | null): string {
   switch (install.step) {
     case 'downloading':
       return install.size
@@ -103,7 +106,7 @@ export function stands(install: Install): string {
     case 'unsigned':
       return `${UNSIGNED_TITLE}. It waits for your answer.`
     case 'failed':
-      return `${install.version} wasn’t installed. ${install.problem ?? ''}`
+      return `${notInstalled(install.version, install.version === now)}. ${install.problem ?? ''}`
     default:
       return `Installing ${install.version}`
   }
@@ -119,13 +122,19 @@ export function waits(next: string, now: string): string {
     ? `${next} was installed again and waits for you.`
     : `${next} is installed and waits for you. Chats use ${now}.`
 }
+export function goBack(before: string, now: string | undefined): string {
+  return before === now
+    ? 'Go back to the files from before'
+    : `Go back to ${before}`
+}
 export const WAITS_FOR_YES = 'Installed. No chat uses it before you say so.'
 export function gone(name: string): string {
   return `${name} isn’t being installed any more. It was stopped, removed or taken into use in another window.`
 }
 
 export const KEPT_NOTHING = 'Nothing of it was kept.'
-export function keptOld(version: string): string {
+export function keptOld(version: string, failed: string): string {
+  if (version === failed) return 'The files from before stay as they are.'
   return `${version} stays as it is.`
 }
 

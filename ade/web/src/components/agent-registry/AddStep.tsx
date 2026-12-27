@@ -76,6 +76,8 @@ export function AddStep({
     words.every((word) => name.toLowerCase().includes(word))
   const here = waiting.filter(({ harness }) => fits(harness.name))
   const { installs } = store
+  const nowOf = (id: string) =>
+    store.agents.find((agent) => agent.id === id)?.now?.version ?? null
   const moving = Object.values(installs).filter(
     (install) => install.step !== 'done' && fits(install.name),
   )
@@ -166,7 +168,7 @@ export function AddStep({
                   key={install.id}
                   id={install.id}
                   name={install.name}
-                  text={W.stands(install)}
+                  text={W.stands(install, nowOf(install.id))}
                   action="Show"
                   disabled={busy}
                   onClick={() =>
@@ -174,7 +176,7 @@ export function AddStep({
                       id: install.id,
                       name: install.name,
                       npm: install.npm,
-                      now: null,
+                      now: nowOf(install.id),
                       view: 'install',
                     })
                   }
@@ -185,7 +187,9 @@ export function AddStep({
                   key={id}
                   id={id}
                   name={next.name}
-                  text={W.WAITS_FOR_YES}
+                  text={
+                    now ? W.waits(next.version, now.version) : W.WAITS_FOR_YES
+                  }
                   action={W.takeLabel(next.version, now?.version ?? null)}
                   disabled={busy}
                   onClick={() =>

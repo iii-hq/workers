@@ -570,6 +570,26 @@ describe('an installed agent', () => {
     expect(find('Use the new files')).toBeDefined()
   })
 
+  it('that could not be installed again says that the old files stay', async () => {
+    const now = version('1.3.0')
+    const failed = { ...INSTALL, step: 'failed', problem: 'Why.' }
+    engine.answers.installed = {
+      agents: [agent({ now, before: { ...now, fingerprint: 'older' } })],
+      installs: [failed],
+    }
+    engine.answers.status = failed
+    await render()
+    expect(text()).toContain('1.3.0 wasn’t installed again. Why.')
+    await click('More for ONE')
+    expect(find('Go back to the files from before', 'menuitem')).toBeDefined()
+    await click('Show the install of ONE')
+    expect(text()).toContain('ONE wasn’t installed again')
+    expect(text()).toContain('The files from before stay as they are.')
+    await click('Look at it again')
+    expect(text()).toContain('Install ONE again')
+    expect(find('Install 1.3.0 again')).toBeDefined()
+  })
+
   it('offers no second way beside an update or a version that waits', async () => {
     const now = version('1.2.0')
     for (const more of [{ listed: '1.3.0' }, { new: version('1.3.0') }]) {

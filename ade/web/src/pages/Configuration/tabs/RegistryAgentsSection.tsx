@@ -183,7 +183,7 @@ function InstallRow({
       label={<Name id={install.id} name={install.name} />}
       description={
         <span className={failed ? 'text-alert' : undefined}>
-          {W.stands(install)}
+          {W.stands(install, null)}
         </span>
       }
       control={
@@ -236,7 +236,7 @@ function AgentRow({
   const opened = { id, name, npm: agent.npm, now: now?.version ?? null }
   const moves = install && install.step !== 'done'
   const text = moves
-    ? W.stands(install)
+    ? W.stands(install, opened.now)
     : next
       ? now
         ? W.waits(next.version, now.version)
@@ -336,7 +336,7 @@ function AgentRow({
             ) : null}
             {before && !(install && isRunning(install)) ? (
               <DropdownMenuItem onClick={() => onBack(before.fingerprint)}>
-                Go back to {before.version}
+                {W.goBack(before.version, now?.version)}
               </DropdownMenuItem>
             ) : null}
             <DropdownMenuItem

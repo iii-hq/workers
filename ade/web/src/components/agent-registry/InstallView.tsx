@@ -76,7 +76,11 @@ export function InstallView({
             {install.problem ?? 'It doesn’t say why.'}
           </p>
           <p className="mt-2 text-sm text-ink-faint">
-            {now ? W.keptOld(now) : install.lost ? null : W.KEPT_NOTHING}
+            {now
+              ? W.keptOld(now, install.version)
+              : install.lost
+                ? null
+                : W.KEPT_NOTHING}
           </p>
         </Scrolled>
         <Actions>
