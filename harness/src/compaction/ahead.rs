@@ -37,7 +37,7 @@ use tokio::sync::watch;
 
 use self::limits::{added_since, limits, starts_at};
 pub use self::slots::Ahead;
-use self::slots::{Claim, Prepared, Slot, latest_record, order_of, rest_after};
+use self::slots::{Claim, Prepared, Slot, contents_of, latest_record, order_of, rest_after};
 pub use self::step_request::StepRequest;
 use super::{Outcome, Request, Status, Summarised, Summary, Trigger};
 use crate::autocompact::{self, Rule, TurnAutocompact};
@@ -137,14 +137,17 @@ async fn write(
     let slot = match summarised.await {
         Summarised::Done(summary) => {
             let record = latest_record(&entries).map(str::to_string);
-            let covers = covered(&session_id, &entries, &summary);
+            let covered = covered(&session_id, &entries, &summary);
+            let covers = covered.iter().map(|entry| entry.entry_id.clone()).collect();
             Slot::Ready(Arc::new(Prepared {
                 id,
                 summary,
                 model: request.model.clone(),
                 record,
                 covers,
+                contents: contents_of(covered),
                 read_to: entries.last().map(|entry| entry.entry_id.clone()),
+                instructions: request.instructions.clone(),
             }))
         }
         Summarised::Failed(reason, _) => {
@@ -167,7 +170,11 @@ async fn write(
 /// one its verbatim tail opens at (or the last one read, without a tail).
 /// Every one read when messages were moved: the tail's first one then says
 /// nothing about which others were summarised.
-fn covered(session_id: &str, entries: &[LoadedEntry], summary: &Summary) -> Vec<String> {
+fn covered<'a>(
+    session_id: &str,
+    entries: &'a [LoadedEntry],
+    summary: &Summary,
+) -> &'a [LoadedEntry] {
     let start = crate::turn_loop::compaction_anchor(session_id, entries).window_start;
     let last = summary
         .tail_start_entry_id
@@ -178,8 +185,7 @@ fn covered(session_id: &str, entries: &[LoadedEntry], summary: &Summary) -> Vec<
         .position(|entry| Some(&entry.entry_id) == last)
         .filter(|_| !entries.iter().skip(start).any(|e| order_of(e).is_some()))
         .unwrap_or(entries.len().saturating_sub(1));
-    let window = entries.get(start..=end).unwrap_or_default();
-    window.iter().map(|entry| entry.entry_id.clone()).collect()
+    entries.get(start..=end).unwrap_or_default()
 }
 
 fn request_of(
@@ -352,13 +358,15 @@ pub(super) async fn for_command(
     req: &Request,
     entries: &[LoadedEntry],
 ) -> Option<Summary> {
-    if !takes_one(req) || !deps.cfg().await.compaction.background {
+    let cfg = deps.cfg().await;
+    if !takes_one(req) || !cfg.compaction.background {
         return None;
     }
     let Some(Slot::Ready(prepared)) = deps.ahead.get(&req.session_id) else {
         return None;
     };
     let usable = prepared.model == req.model
+        && prepared.instructions == autocompact::global_instructions(&cfg.autocompact)
         && prepared.still_holds(entries)
         && deps.ahead.take(&req.session_id, &prepared.id);
     usable.then(|| prepared.summary.clone())
@@ -380,7 +388,17 @@ async fn swap(
     due: u64,
 ) -> Option<Outcome> {
     let session_id = request.session_id.clone();
+    // A `/compact` that runs now writes the newer summary.
+    let _running = deps.compactions.begin(&session_id, &prepared.id)?;
     if !deps.ahead.take(&session_id, &prepared.id) {
+        return None;
+    }
+    let guidance = autocompact::global_instructions(&deps.cfg().await.autocompact);
+    if prepared.instructions != guidance {
+        tracing::info!(
+            session_id,
+            "the summary ahead was dropped: what a summary keeps was changed"
+        );
         return None;
     }
     // As it is now: a branch switch or a `/compact` may have come meanwhile.

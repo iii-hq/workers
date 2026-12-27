@@ -1,6 +1,8 @@
 //! What is kept of the summaries written ahead: one slot per conversation.
 
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::sync::watch;
@@ -9,6 +11,7 @@ use crate::autocompact;
 use crate::clients::session::LoadedEntry;
 use crate::compaction::{RECORD, Summary};
 use crate::ids;
+use crate::types::message::AgentMessage;
 use crate::window::{MESSAGE_ORDER, MessageOrder};
 
 /// Conversations with a slot; the oldest one goes first.
@@ -61,8 +64,12 @@ pub(super) struct Prepared {
     pub(super) record: Option<String>,
     /// The entries it covers, and the one its verbatim tail opens at.
     pub(super) covers: Vec<String>,
+    /// What was in them ([`contents_of`]): an update keeps an entry's id.
+    pub(super) contents: u64,
     /// The last entry there was when it was started.
     pub(super) read_to: Option<String>,
+    /// The guidance it was written with.
+    pub(super) instructions: Option<String>,
 }
 
 impl Ahead {
@@ -202,8 +209,12 @@ impl Prepared {
         let Some(start) = entries.iter().position(|entry| entry.entry_id == *first) else {
             return false;
         };
-        let held = entries[start..].iter().map(|entry| &entry.entry_id);
-        if !held.take(self.covers.len()).eq(self.covers.iter()) {
+        let held = &entries[start..entries.len().min(start + self.covers.len())];
+        let same = held
+            .iter()
+            .map(|entry| &entry.entry_id)
+            .eq(self.covers.iter());
+        if !same || contents_of(held) != self.contents {
             return false;
         }
         // The window is cut in the order the model saw. A message this one
@@ -237,6 +248,23 @@ impl Prepared {
             .saturating_add(self.summary.text.len() as u64 / 4);
         after < due && autocompact::gained_enough(next, after)
     }
+}
+
+/// A hash of what `entries` say to the model.
+pub(super) fn contents_of(entries: &[LoadedEntry]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for message in entries.iter().filter_map(|entry| entry.message.as_ref()) {
+        let content = match message {
+            AgentMessage::User(message) => &message.content,
+            AgentMessage::Assistant(message) => &message.content,
+            AgentMessage::FunctionResult(message) => &message.content,
+            AgentMessage::Custom(_) => continue,
+        };
+        serde_json::to_string(content)
+            .unwrap_or_default()
+            .hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// The messages an entry moved behind a reply, if it is such an entry.

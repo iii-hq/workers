@@ -262,6 +262,29 @@ it('stays at Keep when the message did not go out', async () => {
   expect(chip()?.textContent).toBe('Keep216k')
 })
 
+it('stays at Keep when a stopped message turns out not to have gone out', async () => {
+  await open(report())
+  await click()
+  // After a Stop the stream ends before the harness answered the send.
+  await send('And the docs.')
+  expect(chip()?.textContent).toBe('Compact216k')
+  await act(async () =>
+    stream.mock.calls.at(-1)?.[2].onSendFailed(new Error('down')),
+  )
+  expect(chip()?.textContent).toBe('Keep216k')
+})
+
+it('is used up by a message that waits behind a running turn', async () => {
+  await open(report())
+  await click()
+  // Another tab started a turn meanwhile.
+  await open(report(), { ...chat, status: 'working' })
+  await send('And the docs.')
+  expect(queueMessage).toHaveBeenCalledTimes(1)
+  await open(report(), { ...chat, status: 'done' })
+  expect(chip()?.textContent).toBe('Compact216k')
+})
+
 it('stays at Keep while the person looks at another chat', async () => {
   await open(report())
   await click()

@@ -1015,8 +1015,8 @@ contract. It becomes the `compaction` record when it is due:
 
 What was written since it was started stays word for word after it. It is
 thrown away, and the conversation compacts as without it, when the messages
-it covers changed (an edit, another branch, a new order), when the conversation
-was compacted meanwhile, when it would gain an automatic compaction less than
+it covers changed (an edit, another branch, a new order), when `instructions`
+did, when the conversation was compacted meanwhile, when it would gain an automatic compaction less than
 10 %, or when the setting is turned off. After a failed one, or one that gained
 too little, the next is written once the context grew by another 10 %. A restart loses it. Its tokens count toward the account's usage whether
 or not it is used.

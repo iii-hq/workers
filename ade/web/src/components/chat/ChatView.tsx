@@ -3345,6 +3345,8 @@ export function ChatView({
           queueingSends.set(userMsg.id, queueing)
           await queueing
           markQuoteSent()
+          // "Keep" was for this one message.
+          if (keep) setKeepsHistory(conversationId, false)
         } catch (err) {
           if (await notSent(`could not queue the message — ${errText(err)}`)) {
             setQueuedDrafts((drafts) =>
@@ -3411,6 +3413,8 @@ export function ChatView({
             approvalEventsExternallyManaged: true,
             onSendFailed: (error) => {
               sendFailed = true
+              // After a Stop the stream ended before its send was refused.
+              if (keep) setKeepsHistory(conversationId, true)
               void notSent(`could not send the message — ${error.message}`)
             },
             ...(compactFirst ? { compactFirst: true } : {}),
