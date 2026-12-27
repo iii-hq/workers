@@ -4,6 +4,11 @@
 
 ### Added
 
+- **What a merge starts with, for all projects and for one.** The Chat setting
+  `repositories {merge_method: "merge" | "squash" | "rebase" | null}`
+  (`harness::chat-settings::get|set`) and the same object on a project
+  (`harness::projects::create|update`), where a field that is missing follows
+  the Chat setting. The harness only keeps them: the console merges.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
