@@ -23,6 +23,7 @@ use crate::clients::slack::{Route, credentials};
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
 use crate::httpio::now_unix;
+use crate::workspaces::Workspace;
 
 const TICK: Duration = Duration::from_secs(1);
 
@@ -83,6 +84,36 @@ pub fn workspaces(filters: &Value, cfg: &WorkerConfig) -> (Vec<String>, Vec<Stri
     (named, unknown)
 }
 
+/// Whether an observer asks for a search although nobody let observers read as
+/// the person, who has a token.
+fn not_allowed(ws: &Workspace<'_>) -> bool {
+    ws.has_user() && !ws.observers_read_as_person()
+}
+
+/// What observers do not hear because of that, in words for a person.
+fn searches_not_allowed(deps: &Deps, cfg: &WorkerConfig) -> BTreeSet<String> {
+    let observers = deps.iii.observers(ON_MESSAGE_FN).into_iter();
+    let searches = observers.flat_map(|observer| named_places(observer.filters(), cfg));
+    searches
+        .filter_map(|place| {
+            let ws = cfg.workspace(Some(place.workspace())).ok()?;
+            let field = match place {
+                Place::ForMe { .. } => "input.for_me",
+                Place::Person { .. } => "input.user",
+                Place::Channel { .. } | Place::Thread { .. } => return None,
+            };
+            not_allowed(&ws).then(|| {
+                format!(
+                    "Whoever observes slack::on-message with {field} hears only of what the bot can read in workspace {}. Turn on {} to have it searched with {}.",
+                    ws.name,
+                    ws.field("observe_as_person"),
+                    ws.field("user_token"),
+                )
+            })
+        })
+        .collect()
+}
+
 /// In words for a person, as [`no_user_token`].
 fn not_configured(deps: &Deps, cfg: &WorkerConfig) -> Vec<String> {
     let observers = deps.iii.observers(ON_MESSAGE_FN).into_iter();
@@ -98,7 +129,17 @@ fn not_configured(deps: &Deps, cfg: &WorkerConfig) -> Vec<String> {
         .collect()
 }
 
+/// The places of a filter that may be read.
 fn places(filters: &Value, cfg: &WorkerConfig) -> Vec<Place> {
+    let mut places = named_places(filters, cfg);
+    places.retain(|place| {
+        let ws = cfg.workspace(Some(place.workspace()));
+        place.channel().is_some() || !ws.is_ok_and(|ws| not_allowed(&ws))
+    });
+    places
+}
+
+fn named_places(filters: &Value, cfg: &WorkerConfig) -> Vec<Place> {
     let named = |path: &str| strings(filters, path);
     let for_me = values(filters, "input.for_me") == [json!(true)];
     let (mut workspaces, unknown) = workspaces(filters, cfg);
@@ -110,6 +151,8 @@ fn places(filters: &Value, cfg: &WorkerConfig) -> Vec<Place> {
     let channels = named("input.channel");
     let mut places = Vec::new();
     for workspace in &workspaces {
+        let ws = cfg.workspace(Some(workspace));
+        let bot_only = ws.is_ok_and(|ws| not_allowed(&ws));
         if for_me {
             places.push(Place::ForMe {
                 workspace: workspace.clone(),
@@ -125,6 +168,7 @@ fn places(filters: &Value, cfg: &WorkerConfig) -> Vec<Place> {
                 places.push(Place::Channel {
                     workspace: workspace.clone(),
                     channel: channel.clone(),
+                    bot_only,
                 });
                 continue;
             }
@@ -132,6 +176,7 @@ fn places(filters: &Value, cfg: &WorkerConfig) -> Vec<Place> {
                 workspace: workspace.clone(),
                 channel: channel.clone(),
                 thread_ts: thread_ts.clone(),
+                bot_only,
             }));
         }
     }
@@ -162,6 +207,7 @@ pub async fn step_for(
 ) -> Vec<MessageArrived> {
     let cfg = deps.cfg().await;
     let mut problems = not_configured(deps, &cfg);
+    problems.extend(searches_not_allowed(deps, &cfg));
     wanted.retain(|place, _| {
         let missing = no_user_token(place, &cfg);
         let readable = missing.is_none();
@@ -271,6 +317,10 @@ fn unreadable(place: &Place, refused: &Refused, cfg: &WorkerConfig) -> Option<St
     };
     let user_token = ws.field("user_token");
     let join = match (ws.has_bot(), ws.has_user()) {
+        _ if place.bot_only() => format!(
+            "invite the bot there, or turn on {} to have it read with {user_token} as well",
+            ws.field("observe_as_person")
+        ),
         (true, true) => format!("invite the bot there, or the person behind {user_token}"),
         (true, false) => {
             format!("invite the bot there, or configure {user_token} of somebody who is in it")
@@ -441,7 +491,12 @@ impl Poll {
                 pace.refused(now, wait);
                 return Ok(Vec::new());
             }
-            Err(refusal) if refusal.is_about_access() && !use_user_token && ws.has_user() => {
+            Err(refusal)
+                if refusal.is_about_access()
+                    && !use_user_token
+                    && ws.has_user()
+                    && !place.bot_only() =>
+            {
                 reading.ask_the_person(&refusal);
                 return Ok(Vec::new());
             }
@@ -502,6 +557,7 @@ mod tests {
         Place::Channel {
             workspace: "default".into(),
             channel: name.into(),
+            bot_only: false,
         }
     }
 
@@ -524,7 +580,8 @@ mod tests {
             [Place::Thread {
                 workspace: "default".into(),
                 channel: "C1".into(),
-                thread_ts: "10.1".into()
+                thread_ts: "10.1".into(),
+                bot_only: false,
             }]
         );
         let person = json!({ "$and": [{ "input.user": { "$eq": "U1" } }] });
@@ -563,6 +620,28 @@ mod tests {
         // The events of a default workspace with a name carry that name.
         cfg.default_workspace = Some("acme".into());
         assert_eq!(unknown(json!({ "$eq": "default" }), &cfg), ["default"]);
+    }
+
+    #[test]
+    fn an_observer_alone_has_nothing_read_as_the_person() {
+        let mut cfg = WorkerConfig {
+            user_token: Some("xoxp-1".into()),
+            ..cfg()
+        };
+        let there = json!({ "$and": [{ "input.for_me": { "$eq": true } }, { "input.channel": { "$eq": "C1" } }] });
+        let by = json!({ "$and": [{ "input.user": { "$eq": "U1" } }] });
+        let as_bot = places(&there, &cfg);
+        assert_eq!(as_bot.len(), 1);
+        assert!(as_bot[0].channel() == Some("C1") && as_bot[0].bot_only());
+        assert!(places(&by, &cfg).is_empty());
+        cfg.observe_as_person = true;
+        let as_person = places(&there, &cfg);
+        assert!(as_person.len() == 2 && !as_person.iter().any(Place::bot_only));
+        assert_eq!(places(&by, &cfg).len(), 1);
+        // A user token alone reads everything, as every function does then.
+        cfg.observe_as_person = false;
+        cfg.bot_token = String::new();
+        assert_eq!(places(&there, &cfg), as_person);
     }
 
     #[test]

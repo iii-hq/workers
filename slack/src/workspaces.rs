@@ -25,6 +25,9 @@ pub struct WorkspaceConfig {
     /// User token (`xoxp-`) for this workspace. Literal, `${ENV}`, or `secret://NAME`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_token: Option<String>,
+    /// The top-level `observe_as_person`, for this workspace.
+    #[serde(default)]
+    pub observe_as_person: bool,
     /// Slack Web API root for this workspace; the top-level `api_base_url` when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_base_url: Option<String>,
@@ -40,6 +43,7 @@ pub struct Workspace<'a> {
     pub top_level: bool,
     pub bot_token: Option<&'a str>,
     pub user_token: Option<&'a str>,
+    observe_as_person: bool,
     pub api_base_url: &'a str,
 }
 
@@ -50,6 +54,12 @@ impl Workspace<'_> {
 
     pub fn has_user(&self) -> bool {
         self.user_token.is_some()
+    }
+
+    /// Whether an observer may have something read with the user token: only
+    /// when a person said so. Without a bot it is all there is.
+    pub fn observers_read_as_person(&self) -> bool {
+        self.observe_as_person || !self.has_bot()
     }
 
     /// The configuration path of one of this workspace's fields, for messages.
@@ -89,6 +99,7 @@ impl WorkerConfig {
             top_level: true,
             bot_token: set(Some(self.bot_token.as_str())),
             user_token: set(self.user_token.as_deref()),
+            observe_as_person: self.observe_as_person,
             api_base_url: &self.api_base_url,
         }
     }
@@ -100,6 +111,7 @@ impl WorkerConfig {
             top_level: false,
             bot_token: set(entry.bot_token.as_deref()),
             user_token: set(entry.user_token.as_deref()),
+            observe_as_person: entry.observe_as_person,
             api_base_url: entry
                 .api_base_url
                 .as_deref()
@@ -216,6 +228,7 @@ mod tests {
         WorkspaceConfig {
             bot_token: bot.map(str::to_string),
             user_token: user.map(str::to_string),
+            observe_as_person: false,
             api_base_url: None,
         }
     }

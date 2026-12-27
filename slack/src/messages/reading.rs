@@ -46,21 +46,19 @@ pub enum Place {
     Channel {
         workspace: String,
         channel: String,
+        /// Not to be read as the person when the bot cannot: nobody said so.
+        bot_only: bool,
     },
     Thread {
         workspace: String,
         channel: String,
         thread_ts: String,
+        bot_only: bool,
     },
     /// What one person writes, wherever the user token can read.
-    Person {
-        workspace: String,
-        user: String,
-    },
+    Person { workspace: String, user: String },
     /// What others write to the person behind the user token, wherever that is.
-    ForMe {
-        workspace: String,
-    },
+    ForMe { workspace: String },
 }
 
 impl Place {
@@ -77,6 +75,13 @@ impl Place {
         match self {
             Self::Channel { channel, .. } | Self::Thread { channel, .. } => Some(channel),
             Self::Person { .. } | Self::ForMe { .. } => None,
+        }
+    }
+
+    pub fn bot_only(&self) -> bool {
+        match self {
+            Self::Channel { bot_only, .. } | Self::Thread { bot_only, .. } => *bot_only,
+            Self::Person { .. } | Self::ForMe { .. } => false,
         }
     }
 }

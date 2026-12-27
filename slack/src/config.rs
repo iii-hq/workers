@@ -48,6 +48,14 @@ pub struct WorkerConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_token: Option<String>,
 
+    /// Lets observers of `slack::on-message` read with the `user_token`: a
+    /// channel or thread the bot cannot read, what one person writes anywhere
+    /// (`input.user`), and what is for the person behind it (`input.for_me`).
+    /// Off, they hear of what the bot can read. Without a `bot_token` the user
+    /// token reads everything anyway.
+    #[serde(default)]
+    pub observe_as_person: bool,
+
     /// Optional Slack app-level token (`xapp-`). When set, the inbound bridge runs
     /// in **Socket Mode** (the worker dials out to Slack over a WebSocket; no
     /// public URL, signing secret, or Event Subscriptions URL needed). Takes
@@ -134,7 +142,8 @@ pub struct WorkerConfig {
     pub max_download_bytes: u64,
 
     /// More Slack workspaces, by name (`^[a-z0-9][a-z0-9_-]{0,63}$`). Each has
-    /// its own `bot_token` and/or `user_token` and optionally `api_base_url`.
+    /// its own `bot_token` and/or `user_token` and optionally `api_base_url` and
+    /// `observe_as_person`.
     /// Functions pick one with their `workspace` argument. The top-level tokens
     /// remain the default workspace.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -177,6 +186,7 @@ impl Default for WorkerConfig {
         Self {
             bot_token: String::new(),
             user_token: None,
+            observe_as_person: false,
             app_token: None,
             signing_secret: None,
             api_base_url: default_api_base_url(),
@@ -896,6 +906,7 @@ mod workspace_env_tests {
                 WorkspaceConfig {
                     bot_token: None,
                     user_token: Some("${ACME_USER}".into()),
+                    observe_as_person: false,
                     api_base_url: None,
                 },
             )]

@@ -22,6 +22,7 @@ fn reading(channels: &[&str]) -> BTreeMap<Place, Look> {
     let place = |name: &&str| Place::Channel {
         workspace: "default".into(),
         channel: name.to_string(),
+        bot_only: false,
     };
     let look = Look::from(&slack_now());
     channels
@@ -195,6 +196,7 @@ async fn the_lower_limit_is_a_problem_until_its_hour_is_over() {
         workspace: "default".into(),
         channel: "C1".into(),
         thread_ts: ts(-60),
+        bot_only: false,
     };
     let thread = BTreeMap::from([(thread, Look::from(&slack_now()))]);
     at(&thread, 97).await;
@@ -228,6 +230,33 @@ async fn a_conversation_the_bot_cannot_read_is_read_as_the_person() {
     assert!(
         found[0].use_user_token,
         "the reader of the text needs the same token"
+    );
+}
+
+/// Nobody said that it may be.
+#[tokio::test]
+async fn a_place_for_the_bot_only_is_not_read_as_the_person() {
+    let (slack, _) =
+        slack(|_| Response::json(json!({ "ok": false, "error": "channel_not_found" }))).await;
+    let deps = standin::deps(with_person(&slack), Arc::default());
+    let place = Place::Channel {
+        workspace: "default".into(),
+        channel: "C1".into(),
+        bot_only: true,
+    };
+    let wanted = BTreeMap::from([(place, Look::from(&slack_now()))]);
+    let now = Instant::now();
+    for seconds in [0, 15, 45] {
+        step_for(&deps, wanted.clone(), now + Duration::from_secs(seconds)).await;
+    }
+    let asked = reads(&slack);
+    assert_eq!(asked.len(), 3);
+    let by_bot = |r: &Request| r.header("authorization") == Some("Bearer xoxb-bot");
+    assert!(asked.iter().all(by_bot));
+    let problems = deps.messages.problems();
+    assert!(
+        problems[0].contains("turn on observe_as_person"),
+        "{problems:?}"
     );
 }
 
@@ -634,6 +663,7 @@ async fn a_thread_that_is_not_there_is_named() {
         workspace: "default".into(),
         channel: "C1".into(),
         thread_ts: "10.1".into(),
+        bot_only: false,
     };
     let wanted = BTreeMap::from([(place, Look::from(&slack_now()))]);
     step_for(&deps, wanted, Instant::now()).await;

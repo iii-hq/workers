@@ -15,7 +15,8 @@ fn a_conversation_that_fails_is_asked_less_and_less() {
             .jobs(
                 &Place::Channel {
                     workspace: "default".into(),
-                    channel: "C1".into()
+                    channel: "C1".into(),
+                    bot_only: false,
                 },
                 now
             )
