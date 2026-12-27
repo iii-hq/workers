@@ -308,7 +308,7 @@ async fn what_is_switched_off_is_off_in_codex_from_the_next_message_on() {
     lab.start_without("t1", &[block], Some(off)).await;
     assert_eq!(lab.heard("t1").await, "direct");
     let config = sent(&lab.codex, "thread/start")[0]["config"].clone();
-    let rule = json!([{"path": file, "enabled": false}]);
+    let rule = json!([{"path": file, "enabled": false}, {"name": "one", "enabled": false}]);
     assert_eq!(config["skills.config"], rule);
     assert_eq!(config["mcp_servers"], json!({"Linear": {"enabled": false}}));
     let text = json!([{"type": "text", "text": block, "text_elements": []}]);
@@ -406,6 +406,31 @@ async fn a_stop_before_a_message_with_a_skill_went_out_ends_its_turn() {
     assert_eq!(started[0]["input"][0]["text"], "hi");
     assert_eq!(sent(&lab.codex, "thread/start").len(), 1);
     assert!(sent(&lab.codex, "thread/resume").is_empty());
+}
+
+/// Prevents: a chat that started while Codex was missing keeps what is off for
+/// good, although every other chat leaves it out by now.
+#[tokio::test]
+async fn a_chat_on_the_adapter_goes_over_to_codex_with_a_switch_once_it_can_run() {
+    let mut lab = Lab::new(None).await;
+    let off: (&[&str], &[&str]) = (&["one"], &[]);
+    assert_eq!(lab.says_without("t1", off).await, "adapter");
+    lab.codex = Scripted::new(app_server("0.179.0"));
+    lab.codex.wrapper(lab.bin.path(), "fake-codex");
+    // Nobody has seen it run yet.
+    assert_eq!(lab.says_without("t2", off).await, "adapter");
+
+    let message = json!({"role": "user", "timestamp": 0,
+        "content": [{"type": "text", "text": "hi"}]});
+    let other = json!({"session_id": "s2", "turn_id": "o1", "harness": "acp-found",
+        "message": message, "user_entry_id": "e_o1_user", "cwd": lab.folder.path()});
+    let turn = "acp-found::harness::turn";
+    lab.host.invoke(turn, other).await.unwrap();
+    eventually("Codex ran another chat", || async {
+        lab.leaves_out().await
+    })
+    .await;
+    assert_eq!(lab.says_without("t3", off).await, "direct");
 }
 
 /// Prevents: a chat that fails because the installed Codex is missing or old,

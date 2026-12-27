@@ -549,10 +549,15 @@ impl Turn {
     /// which reads that only then. An agent that still works by itself goes on;
     /// the switch counts from a later turn.
     fn switched(&self, left: &Live) -> bool {
-        let (Some(then), Some(now)) = (&left.tools_off, &self.req.tools_off) else {
+        let Some(now) = &self.req.tools_off else {
             return false;
         };
-        !then.same_as(now) && !left.own_turn && !left.subagents.working()
+        let changed = match &left.tools_off {
+            Some(then) => !then.same_as(now),
+            // Its app server could not run when it started, and can by now.
+            None => !now.is_empty() && self.manager.leaves_out(&self.entry),
+        };
+        changed && !left.own_turn && !left.subagents.working()
     }
 
     /// The sub-agents still working end as lost, their cards written in
@@ -642,6 +647,7 @@ impl Turn {
                 // Not there, or not one this computer can run.
                 Err(_) if direct.is_some() => {
                     direct = None;
+                    self.manager.app_server_ran(&self.entry.key, false);
                     continue;
                 }
                 Err(SpawnError::NotFound(_)) => {
@@ -670,6 +676,7 @@ impl Turn {
             // It never got through the handshake: too old, or no app server at all.
             let strange = opened.is_err() && process.rpc.wire() != Wire::V2;
             if strange && direct.take().is_some() {
+                self.manager.app_server_ran(&self.entry.key, false);
                 // shortcut: it is asked again at the next start, which takes a
                 // moment; keep its version when that shows.
                 process.stop(self.timings().stop_grace).await;
@@ -685,9 +692,8 @@ impl Turn {
             }
             break (process, inbound, opened, folder);
         };
-        if app_server.is_some() {
-            self.manager
-                .app_server_ran(&self.entry.key, direct.is_some());
+        if direct.is_some() {
+            self.manager.app_server_ran(&self.entry.key, true);
         }
         match opened {
             Ok((acp_session_id, values, new)) => {
@@ -1636,6 +1642,7 @@ impl Turn {
                             }
                         }
                         Inbound::State { session_id, state } => {
+                            live.own_turn = state["state"] != "idle";
                             tracker.state(&session_id, &state).map(|end| v2_end(end, failed.take()))
                         }
                         message => {

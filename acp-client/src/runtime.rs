@@ -447,7 +447,7 @@ pub(crate) struct Live {
     /// What was switched off when it started; `None` for an agent the worker
     /// can't tell that.
     pub(crate) tools_off: Option<ToolsOff>,
-    /// Between turns: the agent runs one it began itself.
+    /// The agent said last that it works. Between turns: on one it began itself.
     pub(crate) own_turn: bool,
     /// The agent's sign-in count when the process started.
     pub(crate) sign_ins: u64,

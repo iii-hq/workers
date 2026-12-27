@@ -227,7 +227,6 @@ pub(crate) async fn park(
     turn: &mut Mapper,
 ) {
     let Some(live) = slot.as_mut() else { return };
-    live.own_turn = false;
     live.between.close().await;
     live.between.mapper.take_compactions(turn);
     // A call still running keeps the mapper that wrote its card.

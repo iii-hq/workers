@@ -895,7 +895,7 @@ impl Manager {
 
     /// Whether `entry`'s turns leave out the skills and servers a person
     /// switched off: ACP has no way to say so, only Codex's app server has.
-    fn leaves_out(&self, entry: &AgentEntry) -> bool {
+    pub(crate) fn leaves_out(&self, entry: &AgentEntry) -> bool {
         self.app_server_of(entry).is_some() && !self.lock().no_app_server.contains(&entry.key)
     }
 

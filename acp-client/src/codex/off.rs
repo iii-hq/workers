@@ -31,6 +31,10 @@ fn keys(names: &[String]) -> BTreeSet<String> {
 }
 
 impl ToolsOff {
+    pub fn is_empty(&self) -> bool {
+        self.skills.is_empty() && self.servers.is_empty()
+    }
+
     /// The same names, in whatever order.
     pub fn same_as(&self, other: &ToolsOff) -> bool {
         keys(&self.skills) == keys(&other.skills) && keys(&self.servers) == keys(&other.servers)
@@ -59,24 +63,32 @@ impl ToolsOff {
         settings
     }
 
-    /// One rule for each skill: by the path where Codex lists it, for every
-    /// copy of it, else by the name, which Codex compares exactly. A rule with
-    /// both counts for nothing there, and one that fits no skill does no harm.
+    /// The rules for each skill: by the path of every copy Codex lists, and by
+    /// the name for one that comes later. Codex compares names exactly: one it
+    /// doesn't list goes as it was sent and in small letters. A rule with a
+    /// path and a name counts for nothing there; one that fits no skill does no
+    /// harm.
     fn rules(&self, on: &mut Enabled) -> Vec<Value> {
         let off = keys(&self.skills);
         let (mut rules, mut listed) = (Vec::new(), BTreeSet::new());
+        let mut names = BTreeSet::new();
         on.retain(|path, name| {
-            let name = key(name);
-            let stays = !off.contains(&name);
+            let stays = !off.contains(&key(name));
             if !stays {
                 rules.push(json!({"path": path, "enabled": false}));
-                listed.insert(name);
+                listed.insert(key(name));
+                names.insert(name.clone());
             }
             stays
         });
-        let unlisted = self.skills.iter().map(|name| name.trim());
-        let unlisted = unlisted.filter(|name| !name.is_empty() && !listed.contains(&key(name)));
-        rules.extend(unlisted.map(|name| json!({"name": name, "enabled": false})));
+        for name in &self.skills {
+            let small = key(name);
+            if !small.is_empty() && !listed.contains(&small) {
+                names.extend([name.trim().to_string(), small]);
+            }
+        }
+        let names = names.into_iter();
+        rules.extend(names.map(|name| json!({"name": name, "enabled": false})));
         rules
     }
 }
@@ -107,6 +119,8 @@ mod tests {
         let expected = json!({"skills.config": [
             {"path": "/home/skills/review/SKILL.md", "enabled": false},
             {"path": "/repo/.agents/skills/review/SKILL.md", "enabled": false},
+            {"name": "Review", "enabled": false},
+            {"name": "review", "enabled": false},
         ]});
         assert_eq!(Value::Object(settings), expected);
         // A picked one that is off goes as text, so it is no longer among these.
@@ -120,9 +134,11 @@ mod tests {
     #[test]
     fn a_skill_codex_does_not_list_goes_off_by_its_name() {
         let mut skills = on(&[("/a/SKILL.md", "a")]);
-        let settings = off(&["b", "a", ""], &[]).settings(&Value::Null, &mut skills);
+        let settings = off(&["B", "a", ""], &[]).settings(&Value::Null, &mut skills);
         let expected = json!([
             {"path": "/a/SKILL.md", "enabled": false},
+            {"name": "B", "enabled": false},
+            {"name": "a", "enabled": false},
             {"name": "b", "enabled": false},
         ]);
         assert_eq!(settings["skills.config"], expected);
