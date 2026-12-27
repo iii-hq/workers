@@ -17,6 +17,7 @@ pub mod probe;
 pub mod proxy;
 pub mod server;
 pub mod telemetry;
+pub mod theme_store;
 pub mod ui;
 pub mod ui_assets;
 pub mod ui_files;

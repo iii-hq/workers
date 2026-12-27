@@ -161,6 +161,13 @@ rules:
   - '!shell::scm::*'
   - '!run::start'
   - '!ade::conversations::*'
+  # The console's own calls for the themes people added. `save` and `delete`
+  # change a person's theme; an agent has ade::themes::set (allowed below).
+  - '!ade::themes::read'
+  - '!ade::themes::save'
+  - '!ade::themes::delete'
+  - '!ade::themes::shown'
+  - '!ade::themes::on-changed'
   # session-manager: deny-by-default for in-run agents (integration.md §2).
   # An agent that can write here can rewrite its own transcript; the raw
   # store protocol (session::store::*) bypasses every invariant. Reads stay
@@ -450,6 +457,11 @@ rules:
   # local base URL), the engine URL it proxies and its version: read-only, so
   # agents build ADE URLs from it instead of assuming port 3113.
   - ade::status
+  # ade::themes::list reads the console's colour themes. ade::themes::set makes
+  # or shows one: known names and plain colours only, never a theme a person
+  # made or kept, a few changes a minute, with Undo on the screen.
+  - ade::themes::list
+  - ade::themes::set
   # browser::chromium::status only reports which Chromium the worker would
   # launch (path, version, where it searched) and the latest install job:
   # read-only, never starts a browser. browser::chromium::install downloads

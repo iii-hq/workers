@@ -42,13 +42,51 @@
         } catch (_) {
           theme = prefersDark() ? 'dark' : 'light';
         }
-        const color = theme === 'dark' ? DARK : LIGHT;
+        let color = theme === 'dark' ? DARK : LIGHT;
+        let chrome = theme === 'dark' ? CHROME_DARK : CHROME_LIGHT;
+        const root = document.documentElement;
+        // The chosen theme's colours, worked out by the console the last time
+        // (src/lib/theme/paint.ts). Known names and plain colours only.
+        const NAMES = (
+          'background foreground card card-foreground popover ' +
+          'popover-foreground primary primary-foreground secondary ' +
+          'secondary-foreground muted muted-foreground accent ' +
+          'accent-foreground destructive destructive-foreground ' +
+          'destructive-ink border input ring sidebar sidebar-foreground ' +
+          'sidebar-primary sidebar-primary-foreground sidebar-accent ' +
+          'sidebar-accent-foreground sidebar-border sidebar-ring success ' +
+          'warning skill chart-1 chart-2 chart-3 chart-4 chart-5 ' +
+          'accent-ink ink-ghost'
+        ).split(' ');
+        const PLAIN =
+          /^oklch\([01](?:\.\d{1,4})? 0(?:\.\d{1,4})? \d{1,3}(?:\.\d{1,2})?(?: \/ [01](?:\.\d{1,3})?)?\)$/;
+        try {
+          const paint = JSON.parse(localStorage.getItem('iii-theme-paint'))?.[
+            theme
+          ];
+          if (paint && /^[a-z0-9-]{1,48}$/.test(paint.id)) {
+            const plain = NAMES.filter((name) =>
+              PLAIN.test(paint.colors?.[name]),
+            );
+            // Half a theme could be unreadable: all of it, or none.
+            if (plain.length === NAMES.length) {
+              for (const name of plain) {
+                root.style.setProperty(`--${name}`, paint.colors[name]);
+              }
+              root.dataset.themeId = paint.id;
+              color = paint.colors.background;
+              chrome = paint.colors.sidebar;
+            }
+          }
+        } catch (_) {
+          /* nothing to paint: iii's own look */
+        }
         document.documentElement.dataset.theme = theme;
         document.documentElement.style.colorScheme = theme;
         document.documentElement.style.backgroundColor = color;
         document
           .querySelector('meta[name="theme-color"]')
-          ?.setAttribute('content', theme === 'dark' ? CHROME_DARK : CHROME_LIGHT);
+          ?.setAttribute('content', chrome);
       })();
     </script>
   </head>

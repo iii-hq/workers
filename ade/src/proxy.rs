@@ -483,6 +483,7 @@ fn secret_change(text: &str) -> Option<serde_json::Value> {
 const PROVIDER_FUNCTIONS: &[&str] = &[
     crate::ui_assets::ASSET_FN,
     crate::ui_assets::ON_ASSETS_CHANGED_FN,
+    crate::functions::themes::ON_CHANGED_FN,
     crate::functions::workspace::ON_CHANGED_FN,
     crate::compose::ON_CHANGED_FN,
 ];

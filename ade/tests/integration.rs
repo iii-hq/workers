@@ -588,10 +588,82 @@ async fn end_to_end_http_ws_proxy_and_configuration_rebind() {
     assert_eq!(next_event(&mut rung, "the workspace ring").await, json!({}));
     observer.dispose().await.expect("dispose failed");
 
-    // 7. Injectable UI.
+    // 7. A theme an agent sets, up to the window that shows it.
+    themes(client).await;
+
+    // 8. Injectable UI.
     ui_assets(client, &rebound_base).await;
 
     harness.client.shutdown_async().await;
+}
+
+/// `ade::themes::*` against the engine: a window observes the doorbell, reads
+/// the change an agent made in its chat, says that it shows it, and the
+/// agent's call answers so.
+async fn themes(client: &IIIClient) {
+    async fn call(client: &IIIClient, name: &str, payload: Value) -> Value {
+        client
+            .call(CallRequest {
+                function_id: format!("ade::themes::{name}"),
+                payload,
+                action: None,
+                timeout_ms: Some(10_000),
+            })
+            .await
+            .unwrap_or_else(|error| panic!("ade::themes::{name} failed: {error}"))
+    }
+    let mut rung = output_target(client, "integration::themes-rung");
+    let observer = client.observe(
+        Source::function("ade::themes::on-changed").capture([Capture::Output]),
+        "integration::themes-rung",
+    );
+    active(&observer, "the ade::themes::on-changed observer").await;
+    assert_eq!(next_event(&mut rung, "the first ring").await, json!({}));
+
+    // As the harness calls it for a chat.
+    let asked = async {
+        let request = CallRequest::new(
+            "ade::themes::set",
+            json!({ "name": "Forest", "dark": { "background": "#102018" } }),
+        )
+        .metadata(json!({ "__harness_session": "chat-1" }))
+        .timeout(Duration::from_secs(10));
+        client.call(request).await.expect("ade::themes::set failed")
+    };
+    let window = async {
+        loop {
+            next_event(&mut rung, "the ring of a change").await;
+            let read = call(client, "read", json!({})).await;
+            let Some(change) = read.get("change") else {
+                continue;
+            };
+            assert_eq!(change["session_id"], "chat-1");
+            assert_eq!(read["themes"][0]["id"], change["theme_id"]);
+            let shown = json!({ "change": change["id"], "adjusted": ["warning"], "visible": true });
+            assert_eq!(call(client, "shown", shown).await, json!({ "ok": true }));
+            return;
+        }
+    };
+    let (said, ()) = tokio::join!(asked, window);
+    assert_eq!(said["shown"], true, "{said:#}");
+    assert_eq!(said["adjusted"], json!(["warning"]));
+    // The engine's own keys in a call are fine, a misspelled one is refused.
+    let wrong = json!({ "id": said["id"], "drak": { "background": "#200000" } });
+    match client
+        .call(CallRequest::new("ade::themes::set", wrong))
+        .await
+    {
+        Err(Error::Remote { code, message, .. }) => {
+            assert_eq!(code, "THEMES_INVALID");
+            assert!(message.contains("`drak`"), "{message}");
+        }
+        other => panic!("a misspelled field was taken: {other:?}"),
+    }
+    assert_eq!(
+        call(client, "delete", json!({ "id": said["id"] })).await,
+        json!({ "ok": true })
+    );
+    observer.dispose().await.expect("dispose failed");
 }
 
 /// `ade::ui::on-assets-changed` and `ade::ui::asset` against the

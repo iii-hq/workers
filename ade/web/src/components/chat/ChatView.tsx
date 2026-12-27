@@ -175,6 +175,7 @@ import {
   onboardingWizardAvailable,
   requestOnboardingWizard,
 } from '@/lib/onboarding/open'
+import { useOpenChat } from '@/lib/open-chats'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
@@ -548,6 +549,7 @@ export function ChatView({
   side,
   asideSide = 'right',
 }: ChatViewProps) {
+  useOpenChat(conversation.id)
   const readOnly = conversation.sessionMetadata?.read_only === true
   // Beside the title in the header: read-only, or a non-default agent.
   const headerAside = readOnly
@@ -5173,7 +5175,7 @@ export function ChatView({
         {harnessSwitch.dialog}
         {readOnly ? (
           <footer className={footerPad}>
-            <div className="mx-auto max-w-190">
+            <div className="mx-auto max-w-(--chat-column)">
               {modelSwitchPanel}
               {/* A sub-agent's transcript is read-only, and its
                   background items are its own: their tray, and the view its
@@ -5192,12 +5194,12 @@ export function ChatView({
             {fileOpenError ? (
               <p
                 role="alert"
-                className="mx-auto max-w-190 break-words text-xs text-alert"
+                className="mx-auto max-w-(--chat-column) break-words text-xs text-alert"
               >
                 {fileOpenError}
               </p>
             ) : null}
-            <div className="mx-auto max-w-190">
+            <div className="mx-auto max-w-(--chat-column)">
               {modelSwitchPanel}
               {conversationsCtx ? (
                 <ActiveSubagentChips

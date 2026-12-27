@@ -117,6 +117,22 @@ fn a_providers_key_is_checked_by_the_person() {
     }
 }
 
+/// An agent may show a theme when asked; what the person made stays the
+/// person's to change.
+#[test]
+fn an_agent_sets_a_theme_and_touches_no_persons() {
+    let decide = |name: &str| {
+        let id = format!("ade::themes::{name}");
+        repository_permissions().check(&id, &json!({}), PermissionMode::Manual)
+    };
+    for name in ["list", "set"] {
+        assert!(matches!(decide(name), Decision::Allow { .. }), "{name}");
+    }
+    for name in ["read", "save", "delete", "shown", "on-changed"] {
+        assert!(matches!(decide(name), Decision::Deny { .. }), "{name}");
+    }
+}
+
 /// The queue worker has its functions under two names. Its own give an agent no
 /// more than the engine's names for the same calls, whoever's rules are read.
 #[test]

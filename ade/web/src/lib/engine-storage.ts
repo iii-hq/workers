@@ -30,6 +30,9 @@ const FORGET_KEY = 'iii-engine-forget'
 export const SHARED_STORAGE_KEYS: ReadonlySet<string> = new Set([
   ...ENGINE_LIST_KEYS,
   'iii-theme',
+  'iii-appearance',
+  // Read by index.html, which knows nothing of engines.
+  'iii-theme-paint',
   'iii-send-key',
   'iii-ui-sounds-enabled',
   'iii-completion-bell-enabled',
