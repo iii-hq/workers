@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { expect, it } from 'vitest'
@@ -5,13 +6,9 @@ import { autoFixMessage, autoFixNews } from './auto-fix'
 import { fixChecksTask } from './pull-request-task'
 
 /** The eval of these messages with real models: `ade/evals/auto-fix`. */
-const read = (name: string) =>
-  JSON.parse(
-    readFileSync(
-      path.resolve(import.meta.dirname, '../../../evals/auto-fix', name),
-      'utf8',
-    ),
-  )
+const file = (name: string) =>
+  path.resolve(import.meta.dirname, '../../../evals/auto-fix', name)
+const read = (name: string) => JSON.parse(readFileSync(file(name), 'utf8'))
 interface Case {
   id: string
   failing: string[]
@@ -49,4 +46,11 @@ it('are asked of a model as the console writes them', () => {
   )
   // After a change of a message: put this into ade/evals/auto-fix/prompts.json.
   expect(read('prompts.json')).toEqual(prompts)
+})
+
+it('has cases and a grading that hold, which needs no model', () => {
+  const said = execFileSync('python3', [file('run.py'), '--self-test'], {
+    encoding: 'utf8',
+  })
+  expect(said).toContain('self-test ok')
 })
