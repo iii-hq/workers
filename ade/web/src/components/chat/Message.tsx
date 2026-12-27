@@ -744,8 +744,8 @@ function UserMessage({
                 <CopyMessageButton
                   text={link}
                   label="copy link to message"
+                  action="copy-link"
                   icon={Link}
-                  className="chat-user-copy"
                 />
               }
             />
@@ -759,7 +759,6 @@ function UserMessage({
                 text={message.content}
                 attachments={chips}
                 sessionId={sessionId}
-                className="chat-user-copy"
               />
             }
           />

@@ -40,6 +40,8 @@ export const CopyMessageButton = forwardRef<
     /** Accessible name while idle; flips to "copied". The caller wraps
  the button in a `Hint` for the hover label. */
     label?: string
+    /** What the chat's commands press it by: "Copy message" is `copy`. */
+    action?: string
     icon?: typeof Copy
     className?: string
     /** Files sent with the message: they go on the clipboard beside the
@@ -52,6 +54,7 @@ export const CopyMessageButton = forwardRef<
   {
     text,
     label = 'copy message',
+    action = 'copy',
     icon: Icon = Copy,
     className,
     attachments,
@@ -78,7 +81,7 @@ export const CopyMessageButton = forwardRef<
     <MotionPressable
       ref={ref}
       whileTap={reduceMotion ? undefined : { scale: 0.9 }}
-      data-message-action="copy"
+      data-message-action={action}
       onClick={copy}
       className={cn(actionClassName, className)}
       aria-label={copied ? 'copied' : label}
