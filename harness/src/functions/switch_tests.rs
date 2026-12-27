@@ -77,7 +77,7 @@ async fn finished_turn(stack: &Stack) -> String {
     .unwrap();
     turn
 }
-fn observer(label: &str, created_at: i64) -> Binding {
+pub(crate) fn observer(label: &str, created_at: i64) -> Binding {
     Binding {
         id: format!("sub_{created_at}"),
         observer_id: Some(format!("sub_{created_at}")),
@@ -100,7 +100,7 @@ fn observer(label: &str, created_at: i64) -> Binding {
         created_at,
     }
 }
-async fn store_observer(stack: &Stack, binding: &Binding) {
+pub(crate) async fn store_observer(stack: &Stack, binding: &Binding) {
     crate::state::cas_binding(&stack.deps.iii, None, binding, 1000)
         .await
         .unwrap();
@@ -347,6 +347,27 @@ async fn queued_messages_refuse_the_switch() {
     untouched(&stack);
 }
 
+// Prevents: a chat that can't be switched for a message no client shows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_notification_a_stop_held_does_not_refuse_it() {
+    let stack = switch_stack().await;
+    let turn = start(&stack, "first").await;
+    let text = AgentMessage::user_text("[notification] fired");
+    let origin = json!({ "notification": true, "binding": "sub_1" });
+    crate::functions::send::inject(&stack.deps, "s1", text, Some("e_fire_sub_1"), Some(&origin))
+        .await
+        .unwrap();
+    let stopped = crate::functions::stop::handle(&stack.deps, stop_req(None)).await;
+    assert!(stopped.unwrap().stopping);
+    let ended = json!({ "session_id": "s1", "turn_id": turn, "kind": "completed",
+        "status": "cancelled" });
+    ext_turn::report(&stack.deps, report_req(ended))
+        .await
+        .unwrap();
+
+    handle(&stack.deps, req("acp-two")).await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_open_card_refuses_the_switch() {
     let stack = switch_stack().await;
@@ -544,6 +565,18 @@ async fn a_busy_agent_refuses_and_nothing_changes() {
         (
             "subagent",
             "Fake still has a sub-agent working in the background. Wait for it to finish or stop it, then switch.",
+        ),
+        (
+            "background",
+            "Fake still runs a command in the background. Wait for it to finish or stop it, then switch.",
+        ),
+        (
+            "card",
+            "Fake waits for your answer. Answer or dismiss it, then switch.",
+        ),
+        (
+            "message",
+            "A message for Fake still waits in this chat. Let it through or remove it, then switch.",
         ),
     ] {
         stack.data.lock().unwrap().release = json!({"status":"busy","reason":reason});

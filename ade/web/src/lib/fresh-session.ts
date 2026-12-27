@@ -11,6 +11,10 @@ const armed = new Set<string>()
 const starting = new Map<string, Promise<void>>()
 const listeners = new Set<() => void>()
 
+function tell() {
+  for (const listener of listeners) listener()
+}
+
 function subscribe(listener: () => void) {
   listeners.add(listener)
   return () => {
@@ -22,7 +26,7 @@ function subscribe(listener: () => void) {
 export function armFreshSession(conversationId: string, on = true): void {
   if (on) armed.add(conversationId)
   else armed.delete(conversationId)
-  for (const listener of listeners) listener()
+  tell()
 }
 
 /** Whether a message sent now belongs to a fresh session. */
@@ -45,9 +49,11 @@ export async function startFreshSession(
     return true
   }
   if (!armed.has(conversationId)) return false
-  armFreshSession(conversationId, false)
+  // Told once, with both changed: the banner stays.
+  armed.delete(conversationId)
   const going = clear()
   starting.set(conversationId, going)
+  tell()
   try {
     await going
     return true
@@ -56,6 +62,7 @@ export async function startFreshSession(
     throw error
   } finally {
     starting.delete(conversationId)
+    tell()
   }
 }
 
@@ -80,10 +87,16 @@ export function saidSinceFresh(messages: readonly Message[]): boolean {
   )
 }
 
-export function useFreshSessionArmed(conversationId: string): boolean {
+/** Whether the chat waits for its next message, or for the harness. */
+export function useFreshSession(
+  conversationId: string,
+): 'armed' | 'starting' | null {
   return useSyncExternalStore(
     subscribe,
-    () => armed.has(conversationId),
-    () => false,
+    () => {
+      if (armed.has(conversationId)) return 'armed'
+      return starting.has(conversationId) ? 'starting' : null
+    },
+    () => null,
   )
 }

@@ -149,6 +149,7 @@ async fn end(stack: &Stack, child: &ChildIds, status: ReportStatus, error: Optio
             turn_id: child.turn_id.clone(),
             kind: ReportKind::Completed,
             status: Some(status),
+            stopped_by: None,
             reason: None,
             result_error: error.map(str::to_string),
             error_kind: None,

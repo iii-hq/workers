@@ -1,7 +1,25 @@
 query($search: String!, $after: String) {
   search(query: $search, type: ISSUE, first: 10, after: $after) { issueCount pageInfo { endCursor } nodes { ...PullCard ... on PullRequest { id repository { ...Counts } } } }
 }
-fragment PullCard on PullRequest {
+fragment PullCard on PullRequest { ...PullText ...PullMerge ...PullChecks }
+fragment PullMerge on PullRequest { mergeable mergeStateStatus reviewDecision }
+fragment PullChecks on PullRequest { commits(last: 1) { nodes { commit { oid statusCheckRollup { ...Checks } } } } }
+fragment Checks on StatusCheckRollup {
+  contexts(first: 100) {
+    totalCount
+    checkRunCountsByState { state count }
+    statusContextCountsByState { state count }
+    nodes {
+      __typename
+      ... on CheckRun {
+        name status conclusion startedAt
+        checkSuite { workflowRun { databaseId event workflow { name } } }
+      }
+      ... on StatusContext { context state createdAt }
+    }
+  }
+}
+fragment PullText on PullRequest {
   __typename number title url state isDraft createdAt updatedAt body
   repository { nameWithOwner }
   author { ...Who }
@@ -9,7 +27,6 @@ fragment PullCard on PullRequest {
   labels(first: 20) { ...Labels }
   milestone { number title }
   additions deletions changedFiles
-  mergeable mergeStateStatus reviewDecision
   autoMergeRequest { mergeMethod }
   comments(last: 1) { totalCount nodes { author { ...Who } body createdAt } }
   reviewRequests(first: 10) { nodes { requestedReviewer {
@@ -24,25 +41,9 @@ fragment PullCard on PullRequest {
   asked: timelineItems(last: 10, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes {
     ... on ReviewRequestedEvent { createdAt actor { ...Who } requestedReviewer { ... on User { login } } }
   } }
-  commits(last: 1) { nodes { commit { oid statusCheckRollup { ...Checks } } } }
 }
 fragment Who on Actor { __typename login ... on User { name } }
 fragment Labels on LabelConnection { nodes { name color } }
-fragment Checks on StatusCheckRollup {
-  contexts(first: 100) {
-    totalCount
-    checkRunCountsByState { state count }
-    statusContextCountsByState { state count }
-    nodes {
-      __typename
-      ... on CheckRun {
-        databaseId name status conclusion startedAt completedAt detailsUrl
-        checkSuite { workflowRun { databaseId event workflow { name } } }
-      }
-      ... on StatusContext { context state targetUrl createdAt }
-    }
-  }
-}
 fragment Counts on Repository {
   nameWithOwner
   pullRequests(states: OPEN) { totalCount }

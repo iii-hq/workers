@@ -28,6 +28,7 @@ pub struct Deps {
     pub hooks: HookRegistry,
     pub locks: SessionLocks,
     pub cancels: TurnCancels,
+    pub expected_held: crate::functions::stop_and_hold::ExpectedHeld,
     pub topology: Arc<tokio::sync::Mutex<()>>,
     pub deletion_commands: SessionLocks,
     pub turn_activity: SessionLocks,
@@ -41,6 +42,12 @@ pub struct Deps {
     /// Bindings, by id, whose delivery runs in this process from its claim to
     /// its retirement; the binding pass leaves those records to the delivery.
     pub deliveries: crate::inflight::InflightSteps,
+    /// Sessions a message is being written into without the session's lock.
+    pub arriving: crate::inflight::InflightSteps,
+    /// Sessions that start afresh ([`crate::fresh`]). Set before `arriving`
+    /// is looked at, as `arriving` is before this: one of the two sees the
+    /// other, so no message lands above the line of the session it is for.
+    pub clearing: crate::inflight::InflightSteps,
     /// Harness-owned JSON saved-folder catalogue (`harness::folders`),
     /// serialized across concurrent console requests while allowing its
     /// configured file path to hot-reload.
@@ -77,6 +84,12 @@ pub struct Deps {
     /// The state of `harness::accounts::*` (harness-hub W1): the sign-ins,
     /// the accounts made for them, and the event's coalescing.
     pub accounts_facade: crate::accounts_facade::Hub,
+    /// Which sessions are side chats that consult another harness's
+    /// conversation, as read so far; see [`crate::side_chat::consult`].
+    pub consults: crate::side_chat::consult::Consults,
+    /// The spoken messages whose person stopped speaking; see
+    /// [`crate::side_chat::consult::talk`].
+    pub settled: crate::side_chat::consult::talk::Settled,
 }
 
 impl Deps {
@@ -104,8 +117,11 @@ impl Deps {
             hooks,
             locks: SessionLocks::new(),
             cancels: TurnCancels::new(),
+            expected_held: Default::default(),
             inflight: crate::inflight::InflightSteps::new(),
             deliveries: crate::inflight::InflightSteps::new(),
+            arriving: crate::inflight::InflightSteps::new(),
+            clearing: crate::inflight::InflightSteps::new(),
             folders: FolderStore::default(),
             projects: ProjectsStore::default(),
             context_items: crate::context_items::ContextIndex::default(),
@@ -119,6 +135,8 @@ impl Deps {
             ext_turns: crate::functions::ext_turn::ExtTurns::default(),
             needs_you: crate::needs_you::NeedsYou::default(),
             accounts_facade: crate::accounts_facade::Hub::default(),
+            consults: crate::side_chat::consult::Consults::default(),
+            settled: crate::side_chat::consult::talk::Settled::default(),
         }
     }
 

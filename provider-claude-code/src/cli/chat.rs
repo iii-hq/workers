@@ -29,6 +29,8 @@ pub struct CallError {
     text: String,
     /// The function's own answer, not a worker or an engine out of reach.
     pub answered: bool,
+    /// Nobody offers the function.
+    pub missing: bool,
 }
 
 impl CallError {
@@ -38,9 +40,12 @@ impl CallError {
         let away = ["function_not_found", "invocation_stopped", "timeout"];
         let answered = matches!(error, iii_sdk::Error::Remote { code, .. }
             if !away.iter().any(|a| code.eq_ignore_ascii_case(a)));
+        let missing = matches!(error, iii_sdk::Error::Remote { code, .. }
+            if code.eq_ignore_ascii_case(away[0]));
         Self {
             text: format!("{function_id}: {error}"),
             answered,
+            missing,
         }
     }
 }

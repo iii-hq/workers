@@ -705,6 +705,10 @@ async fn deliver(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> {
 async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> {
     let block = entry.outcome.is_none();
     let delivered = match entry.deliver_to.as_deref() {
+        // A side chat's own card: its call is held here.
+        Some(crate::side_chat::consult::judge::DELIVER_TO) => {
+            crate::side_chat::consult::judge::answered(deps, &entry).await
+        }
         Some(namespace) => answer_worker(deps, &entry, namespace).await,
         None => send_answer(deps, &entry, block).await?,
     };
@@ -1331,6 +1335,65 @@ fn joins_in_order(labels: &[&str], answer: &str) -> bool {
                     .is_some_and(|rest| joins_in_order(&labels[at + 1..], rest))
         })
     })
+}
+
+/// Whether `text` has the form a card's answer is sent in: one
+/// `Header: answer` line per question, in order. Unlike
+/// [`is_formatted_answer`] it takes any answer: a skipped question, or an
+/// Other text over several lines.
+fn has_answer_form(entry: &Entry, text: &str) -> bool {
+    let answers = |line: &str, question: &AskQuestion| {
+        line.strip_prefix(question.header.as_str())
+            .is_some_and(|rest| rest.starts_with(": "))
+    };
+    let text = text.trim();
+    let mut lines = text.lines();
+    let first = (entry.questions.first()).zip(text.lines().next());
+    first.is_some_and(|(question, line)| answers(line, question))
+        && (entry.questions.iter()).all(|question| lines.any(|line| answers(line, question)))
+}
+
+/// Whether the person's message `text` is their answer to an open card of
+/// `session_id`. Unreadable cards count as one it may answer: what is held
+/// stays held, and a later message or Resume still releases it.
+pub(crate) async fn answers_open_card(deps: &Deps, session_id: &str, text: &str) -> bool {
+    let entries = match all(deps).await {
+        Ok(entries) => entries,
+        Err(error) => {
+            tracing::warn!(session_id, %error, "could not look for open cards");
+            return true;
+        }
+    };
+    entries.iter().any(|entry| {
+        entry.session_id == session_id
+            && entry.is_open()
+            && answered_by_next_message(entry)
+            && has_answer_form(entry, text)
+    })
+}
+
+/// Whether a card of `session_id` is open that the person's next message answers, whatever
+/// it says ([`settle_by_message`]). Unreadable cards count as none.
+pub(crate) async fn waits_for_next_message(deps: &Deps, session_id: &str) -> bool {
+    let entries = all(deps).await.unwrap_or_else(|error| {
+        tracing::warn!(session_id, %error, "could not look for open cards");
+        Vec::new()
+    });
+    entries.iter().any(|entry| {
+        entry.session_id == session_id && entry.is_open() && answered_by_next_message(entry)
+    })
+}
+
+/// Whether the message with the entry id `entry_id` answers a card of `session_id`: the
+/// harness delivers a card's answer, or a `person` typed it while one waits for that.
+pub(crate) async fn is_answer(
+    deps: &Deps,
+    session_id: &str,
+    entry_id: Option<&str>,
+    person: bool,
+) -> bool {
+    entry_id.is_some_and(is_ask_delivery)
+        || (person && waits_for_next_message(deps, session_id).await)
 }
 
 /// `entry` closed as answered by the person's message `text`: no answers

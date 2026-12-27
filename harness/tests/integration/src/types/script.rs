@@ -214,6 +214,12 @@ pub struct SteerSendV1 {
     pub session_id: String,
     /// User-message text steered into the session before streaming.
     pub message: String,
+    /// Only a send with one counts as a person's own message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+    /// `options.hold_on_restart`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hold_on_restart: bool,
 }
 
 /// A named barrier shared by the runner and one or more scripted calls.

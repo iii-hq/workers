@@ -1,0 +1,107 @@
+//! The end of a turn when the next message in the queue stands alone
+//! ([`crate::stands_alone`]). The turn is stored with [`TurnRecord::queue_next`], so the
+//! queue goes on after a crash as well.
+
+use super::*;
+
+/// Whether the ending turn `record` is followed by a message that stands alone. An
+/// unreadable queue answers no: it waits for the end of the next turn.
+pub(super) async fn follows(deps: &Deps, record: &TurnRecord) -> bool {
+    match crate::stands_alone::is_next(deps, &record.session_id).await {
+        Ok(next) => next,
+        Err(error) => {
+            tracing::warn!(session_id = %record.session_id, %error, "could not read the queue behind an ended turn");
+            false
+        }
+    }
+}
+
+/// Goes on with the queue behind the finished turn `record`: each message that stands
+/// alone does its part, and the first ordinary one gets a turn with what follows it. The
+/// caller holds the session lock and has stored `record`, hydrated here.
+pub(super) fn go_on<'a>(
+    deps: &'a Deps,
+    record: &'a mut TurnRecord,
+) -> BoxFuture<'a, Result<(), HarnessError>> {
+    Box::pin(async move {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        let session = deps.session().await;
+        let mut tried: Option<crate::state::QueuedMessage> = None;
+        loop {
+            let rows = crate::state::list_queued(&deps.iii, &record.session_id, timeout).await?;
+            let next = crate::stands_alone::due(rows).into_iter().next();
+            // The same row again: it can't be delivered, and stays for the next turn.
+            let Some(row) = next.filter(|row| tried.as_ref() != Some(row)) else {
+                if !record.queue_next {
+                    return over(deps, record, timeout).await;
+                }
+                // Stored first, then looked at once more: a send that came meanwhile left its
+                // message to this turn while the mark stood. A crash from here on only
+                // leaves its end to tell.
+                record.queue_next = false;
+                record.continues = false;
+                record.owes_completion = !record.exchange_finished;
+                crate::state::put_turn(&deps.iii, record, timeout).await?;
+                continue;
+            };
+            if row.alone.is_some() {
+                let done = crate::stands_alone::begin(deps, None, &row).await?;
+                // The fresh session changed the stored turn.
+                match crate::state::get_turn(&deps.iii, &record.session_id, timeout).await? {
+                    Some(stored) if stored.turn_id == record.turn_id => *record = stored,
+                    _ => return Ok(()),
+                }
+                // Let go after a Stop: so is what follows, and that Stop is not about it.
+                let written = row.written_at.filter(|_| done).max(record.written_at);
+                if !record.queue_next || written > record.written_at {
+                    record.written_at = written;
+                    record.queue_next = true;
+                    record.continues = true;
+                    record.owes_completion = false;
+                    crate::state::put_turn(&deps.iii, record, timeout).await?;
+                }
+            } else {
+                // Before anything is written: from here on a crash leaves an ordinary turn to
+                // seed, which reads the queue itself.
+                record.queue_next = false;
+                record.continues = true;
+                record.owes_completion = false;
+                record.exchange_finished = false;
+                crate::state::put_turn(&deps.iii, record, timeout).await?;
+                if drain_queued_best_effort(deps, &session, record, None).await {
+                    return reseed_after_finalize_drain(deps, record).await;
+                }
+            }
+            tried = Some(row);
+        }
+    })
+}
+
+/// Nothing follows after all. A turn whose end was told already keeps it.
+async fn over(deps: &Deps, record: &mut TurnRecord, timeout_ms: u64) -> Result<(), HarnessError> {
+    if !record.exchange_finished {
+        return settle_unreseeded(deps, record, timeout_ms).await;
+    }
+    record.continues = false;
+    crate::state::put_turn(&deps.iii, record, timeout_ms).await
+}
+
+/// The queue of an idle session goes on, with whatever is next. The caller holds the
+/// session lock. Nothing happens when a turn runs or nothing is due.
+pub(crate) async fn start_waiting(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let Some(mut last) = crate::state::get_turn(&deps.iii, session_id, timeout).await? else {
+        return Ok(());
+    };
+    let over = last.status.is_terminal() && !last.continues;
+    let rows = crate::state::list_queued(&deps.iii, session_id, timeout).await?;
+    if !over || crate::stands_alone::due(rows).is_empty() {
+        return Ok(());
+    }
+    last.continues = true;
+    last.queue_next = true;
+    last.updated_at = AgentMessage::now_ms();
+    crate::state::put_turn(&deps.iii, &last, timeout).await?;
+    crate::inflight::suspect_unenqueued(session_id, &last.turn_id, last.step);
+    go_on(deps, &mut last).await
+}

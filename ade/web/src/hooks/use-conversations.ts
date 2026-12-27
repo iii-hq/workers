@@ -1984,6 +1984,15 @@ export interface ConversationsApi {
    */
   setDraftText: (id: string, text: string) => void
   /**
+   * Save the draft now, not a moment later; answers whether it is saved.
+   * `next`: what it is about to become, so that it is safe before the
+   * composer shows it.
+   */
+  saveDraftNow: (
+    id: string,
+    next?: { text: string; attachments: Attachment[] },
+  ) => Promise<boolean>
+  /**
    * The composer text to seed when (re)opening a conversation: what this tab
    * last recorded via `setDraftText`, else the server-restored
    * `SessionMeta.draft`. `undefined` when there is nothing to restore.
@@ -4751,11 +4760,13 @@ export function useConversations(
     const pending = pendingDraftRef.current
     pendingDraftRef.current = null
     if (!pending) return
+    const chain = draftSaveChainRef.current
+    // Not while another save is out: that one may be about to change it.
     if (
+      !chain.has(pending.id) &&
       draftSaveIsRedundant(lastSavedDraftRef.current.get(pending.id), pending)
     )
       return
-    const chain = draftSaveChainRef.current
     const tail = (chain.get(pending.id) ?? Promise.resolve())
       .then(async () => {
         // Re-check under the chain: an earlier link may have saved this very
@@ -4775,6 +4786,8 @@ export function useConversations(
         })
       })
       .catch((err) => {
+        // Written or not, nobody knows: the next save is not needless.
+        lastSavedDraftRef.current.delete(pending.id)
         if (import.meta.env.DEV) {
           console.warn('[conversations] set-draft failed', err)
         }
@@ -4948,6 +4961,35 @@ export function useConversations(
     [],
   )
 
+  const saveDraftNow = useCallback(
+    async (id: string, next?: { text: string; attachments: Attachment[] }) => {
+      const conv = conversationsRef.current.find((c) => c.id === id)
+      if (!serverEnabled || !conv || conv.draft) return true
+      const text = getDraftText(id) ?? ''
+      const attachments = getDraftAttachments(id) ?? []
+      // This tab's own from here on: a session read would bring `next` back
+      // as the draft, before the composer has it.
+      draftTextsRef.current.set(id, text)
+      draftAttachmentsRef.current.set(id, attachments)
+      const draft = {
+        text: next ? next.text : text,
+        attachmentIds: draftAttachmentIds(next?.attachments ?? attachments),
+      }
+      queueDraftSave(id, draft)
+      flushDraft()
+      await draftSaveChainRef.current.get(id)
+      const saved = lastSavedDraftRef.current.get(id)
+      return draftSaveIsRedundant(saved, { id, ...draft })
+    },
+    [
+      serverEnabled,
+      queueDraftSave,
+      flushDraft,
+      getDraftText,
+      getDraftAttachments,
+    ],
+  )
+
   /* A hidden tab may be a refresh in progress — flush the pending save so
      the debounce window doesn't swallow the last keystrokes. */
   useEffect(() => {
@@ -5003,6 +5045,7 @@ export function useConversations(
     loadActivityEntries,
     ensureSession,
     setDraftText,
+    saveDraftNow,
     getDraftText,
     setDraftAttachments,
     getDraftAttachments,

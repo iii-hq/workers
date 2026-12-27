@@ -53,6 +53,7 @@ function setup(opts: {
   removeQueued: (cid: string, id: string) => Promise<boolean>
   listQueued?: (cid: string) => Promise<{ id: string }[]>
   canSend?: boolean
+  isPaused?: (id: string) => boolean
 }) {
   const send = vi.fn()
   const keepAsDraft = vi.fn()
@@ -62,6 +63,7 @@ function setup(opts: {
     const ref = { current: drafts }
     const edits = useQueuedEdits({
       conversationId: 'c1',
+      isPaused: opts.isPaused,
       removeQueued: opts.removeQueued,
       listQueued: opts.listQueued,
       queuedDraftsRef: ref,
@@ -93,6 +95,34 @@ describe('useQueuedEdits', () => {
       'edit',
     )
     expect(hook.result.current.edits.held.size).toBe(0)
+    expect(hook.result.current.drafts).toEqual([])
+  })
+
+  it('a paused message leaves the queue only with an edit', async () => {
+    const removeQueued = vi.fn(async () => true)
+    const { hook, send, keepAsDraft } = setup({
+      removeQueued,
+      isPaused: () => true,
+    })
+    const { edits } = hook.result.current
+    act(() => void edits.reserve('q1'))
+    expect(hook.result.current.edits.held.has('q1')).toBe(true)
+    act(() => edits.release('q1'))
+    await flush()
+    expect(removeQueued).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+    expect(keepAsDraft).not.toHaveBeenCalled()
+    expect(hook.result.current.edits.held.size).toBe(0)
+    expect(hook.result.current.drafts).toEqual([queued])
+
+    act(() => void edits.reserve('q1'))
+    act(() => edits.edit('q1', { text: 'edited', attachments: [] }))
+    await flush()
+    expect(removeQueued).toHaveBeenCalledOnce()
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      { text: 'edited', attachments: [] },
+      'edit',
+    )
     expect(hook.result.current.drafts).toEqual([])
   })
 
@@ -272,6 +302,33 @@ describe('useQueuedEdits', () => {
     expect(hook.result.current.edits.held.size).toBe(0)
   })
 
+  it.each([
+    ['unchanged', 'original ask', 0],
+    ['emptied', '', 0],
+    ['changed', 'edited ask', 1],
+  ])(
+    'a delivered message, %s, with its answer lost',
+    async (_how, text, kept) => {
+      const { hook, send, keepAsDraft } = setup({
+        removeQueued: async () => {
+          throw new Error('connection lost')
+        },
+      })
+      act(() => void hook.result.current.edits.reserve('q1'))
+      await flush()
+      act(() =>
+        hook.result.current.edits.abandon(
+          'q1',
+          { text, attachments: [] },
+          true,
+        ),
+      )
+      await flush()
+      expect(keepAsDraft).toHaveBeenCalledTimes(kept)
+      expect(send).not.toHaveBeenCalled()
+      expect(hook.result.current.edits.held.size).toBe(0)
+    },
+  )
   it('leaves an abandoned message alone when it was never taken back', async () => {
     const { hook, keepAsDraft } = setup({ removeQueued: async () => false })
     act(() => void hook.result.current.edits.reserve('q1'))
@@ -403,5 +460,40 @@ describe('useQueuedEdits', () => {
       'original',
     )
     expect(hook.result.current.edits.held.size).toBe(0)
+  })
+
+  it('an edit whose Enter came before a Stop goes to the draft, not out', async () => {
+    const reservation = deferred<boolean>()
+    const { hook, send, keepAsDraft } = setup({
+      removeQueued: () => reservation.promise,
+    })
+    act(() => void hook.result.current.edits.reserve('q1'))
+    act(() =>
+      hook.result.current.edits.edit('q1', { text: 'edited', attachments: [] }),
+    )
+    act(() => hook.result.current.edits.stopped())
+    reservation.resolve(true)
+    await flush()
+    expect(send).not.toHaveBeenCalled()
+    expect(keepAsDraft).toHaveBeenCalledWith(
+      'c1',
+      { text: 'edited', attachments: [] },
+      'edit',
+    )
+  })
+
+  it('an edit sent after a Stop goes out', async () => {
+    const { hook, send } = setup({ removeQueued: async () => true })
+    act(() => void hook.result.current.edits.reserve('q1'))
+    await flush()
+    act(() => hook.result.current.edits.stopped())
+    act(() =>
+      hook.result.current.edits.edit('q1', { text: 'edited', attachments: [] }),
+    )
+    await flush()
+    expect(send).toHaveBeenCalledWith(
+      { text: 'edited', attachments: [] },
+      'edit',
+    )
   })
 })

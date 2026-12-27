@@ -63,8 +63,8 @@ const chat: Conversation = {
   updatedAt: 2,
 }
 
-function canClear(clear: boolean) {
-  setChatCapabilitiesForTests({ harnesses: true, sideChats: true })
+function canClear(clear: boolean, stopAndHold = false) {
+  setChatCapabilitiesForTests({ harnesses: true, sideChats: true, stopAndHold })
   setHarnessCatalogForTests({
     default: 'iii',
     harnesses: [
@@ -80,6 +80,7 @@ let root: Root
 let host: HTMLDivElement
 let draft: string | undefined
 let said: Message[]
+let saved: (string | undefined)[]
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -102,6 +103,7 @@ beforeEach(() => {
   expand.mockResolvedValue([])
   canClear(true)
   said = []
+  saved = []
   mocks.ctx = {
     conversations: [],
     connectionState: 'connected',
@@ -117,6 +119,10 @@ beforeEach(() => {
     },
     getDraftAttachments: () => undefined,
     setDraftAttachments: () => {},
+    saveDraftNow: async (_id: string, next?: { text: string }) => {
+      saved.push(next?.text ?? draft)
+      return true
+    },
     settleUnsentMessage: () => {},
     shellAvailable: false,
     worktreeAvailable: false,
@@ -198,17 +204,11 @@ beforeEach(() => {
   sent = []
 })
 type Clear = NonNullable<ChatBackend['clearSession']>
-const row = (id: string) => ({
-  id: `clear-${id}`,
-  text: '/clear',
-  queuedAt: 1,
-  channel: 'direct' as const,
-})
 /** A backend that notes what it is sent. While the chat works, `/clear` waits. */
 function harness(over: Partial<ChatBackend> = {}) {
-  const clearSession = vi.fn<Clear>(async (_session, id) => {
+  const clearSession = vi.fn<Clear>(async () => {
     sent.push('/clear')
-    return over.stream ? null : row(id)
+    return !over.stream
   })
   return {
     clearSession,
@@ -272,7 +272,10 @@ it('does so in a quiet chat too', async () => {
   expect(sent).toEqual(['/clear', 'What now?'])
   const [, , options] = vi.mocked(backend.stream as ChatBackend['stream']).mock
     .calls[0]
-  expect(backend.clearSession).toHaveBeenCalledWith('s-1', options?.messageId)
+  expect(backend.clearSession).toHaveBeenCalledWith(
+    's-1',
+    `${options?.messageId}_clear`,
+  )
 })
 
 // Prevents: a banner that can't be taken back.
@@ -335,7 +338,6 @@ describe('in the queue', () => {
     const backend = harness()
     await open(backend, working)
     await say('Before.')
-    backend.listQueued = async () => []
     await say('/clear')
     await say('After.')
     expect(strip()).toHaveLength(3)
@@ -347,10 +349,10 @@ describe('in the queue', () => {
     expect(button('Edit')?.disabled).toBe(true)
     await act(async () => button('Remove from queue')?.click())
     await settle()
-    const [, id] = vi.mocked(backend.clearSession).mock.calls[0]
+    const [, key] = vi.mocked(backend.clearSession).mock.calls[0]
     expect(backend.removeQueued).toHaveBeenCalledExactlyOnceWith(
       's-1',
-      `clear-${id}`,
+      `e_idem_${key}`,
     )
     expect(strip()).toEqual(['Before.', 'After.'])
     expect(banner()).toBeNull()
@@ -367,9 +369,9 @@ describe('in the queue', () => {
     const backend = harness({
       queueMessage: async (text, _model, options) =>
         queue(`e_idem_${options?.messageId}`, text),
-      clearSession: async (_session, id) => {
-        queue(row(id).id, '/clear')
-        return row(id)
+      clearSession: async (_session, key) => {
+        queue(`e_idem_${key}`, '/clear')
+        return true
       },
       listQueued: async () => [...rows],
       onQueuedMessage: (_id, listener) => {
@@ -394,6 +396,7 @@ describe('in the queue', () => {
     await press('stop generating')
     expect(backend.removeQueued).toHaveBeenCalledTimes(2)
     expect(editor()).toBe('What now?')
+    expect(saved.join()).not.toContain('/clear')
     expect(lastNotice()).toContain('Your queued message was not sent')
     expect(banner()).not.toBeNull()
   })
@@ -401,7 +404,7 @@ describe('in the queue', () => {
   // Prevents: the banner back over a session that is fresh by then.
   it('stays done when Stop comes too late for it', async () => {
     const backend = harness({
-      removeQueued: vi.fn(async (_session, id) => !id.startsWith('clear-')),
+      removeQueued: vi.fn(async (_session, id) => !id.endsWith('_clear')),
     })
     await open(backend, working)
     await say('/clear')
@@ -416,20 +419,57 @@ describe('between `/clear` and its message', () => {
   // Prevents: a message sent after the person pressed Stop, and a `/clear` left
   // in the queue that nobody sees.
   it('a Stop holds both back', async () => {
-    const clear = later<ReturnType<typeof row>>()
-    const backend = harness({ clearSession: () => clear.promise })
+    const clear = later<boolean>()
+    const clearSession = vi.fn<Clear>(() => clear.promise)
+    const backend = harness({ clearSession })
     await open(backend, working)
     await say('/clear')
     await say('What now?')
     await press('stop generating')
-    await clear.answer(row('m'))
+    await clear.answer(true)
     expect(backend.removeQueued).toHaveBeenCalledExactlyOnceWith(
       's-1',
-      'clear-m',
+      `e_idem_${clearSession.mock.calls[0][1]}`,
     )
     expect(sent).toEqual([])
     expect(editor()).toBe('What now?')
     expect(banner()).not.toBeNull()
+  })
+
+  // Prevents: a `/clear` that arrives after a Stop and runs by itself, or one
+  // that is held and asked for once more.
+  it('a Stop that holds the queue names it, and leaves it there', async () => {
+    canClear(true, true)
+    const clear = later<boolean>()
+    const clearSession = vi.fn<Clear>(() => clear.promise)
+    const stopAndHold = vi.fn(async () => true)
+    const backend = harness({ clearSession, stopAndHold })
+    await open(backend, working)
+    await say('/clear')
+    await say('What now?')
+    await press('stop generating')
+    expect(stopAndHold).toHaveBeenCalledExactlyOnceWith('s-1', [
+      `e_idem_${clearSession.mock.calls[0][1]}`,
+    ])
+    await clear.answer(true)
+    expect(backend.removeQueued).not.toHaveBeenCalled()
+    expect(sent).toEqual([])
+    expect(editor()).toBe('What now?')
+    expect(strip()).toEqual(['/clear'])
+    expect(banner()).toBeNull()
+  })
+
+  // Prevents: a chat that looks dead while an agent lets go of its session, or
+  // an X that can't take back what is sent.
+  it('says that it starts one', async () => {
+    const clear = later<boolean>()
+    await open(quiet({ clearSession: () => clear.promise }))
+    await say('/clear')
+    await say('What now?')
+    expect(banner()?.textContent).toContain('Starting a fresh session…')
+    expect(banner()?.querySelector('button')).toBeNull()
+    await clear.answer(false)
+    expect(banner()).toBeNull()
   })
 
   // Prevents: words that come back twice, or go out, when Stop comes while the
@@ -451,7 +491,7 @@ describe('between `/clear` and its message', () => {
   // Prevents: a second message overtaking `/clear` into the old session, or a
   // second `/clear` that parts the two.
   it('a second message waits for the same one', async () => {
-    const clear = later<null>()
+    const clear = later<boolean>()
     const clearSession = vi.fn(() => {
       sent.push('/clear')
       return clear.promise
@@ -461,13 +501,13 @@ describe('between `/clear` and its message', () => {
     await say('What now?')
     await say('And then?')
     expect(sent).toEqual(['/clear'])
-    await clear.answer(null)
+    await clear.answer(false)
     expect(sent).toEqual(['/clear', 'What now?', 'And then?'])
   })
 
   // Prevents: the second message going to the old session when it is refused.
   it('a second message comes back with the first', async () => {
-    const clear = later<null>()
+    const clear = later<boolean>()
     await open(quiet({ clearSession: () => clear.promise }))
     await say('/clear')
     await say('What now?')
@@ -482,12 +522,12 @@ describe('between `/clear` and its message', () => {
   // Prevents: words lost, or sent twice, because the person went to another
   // chat meanwhile.
   it.each(['accepted', 'refused'])('the chat can be left: %s', async (how) => {
-    const clear = later<null>()
+    const clear = later<boolean>()
     await open(quiet({ clearSession: () => clear.promise }))
     await say('/clear')
     await say('What now?')
     await act(async () => root.render(null))
-    if (how === 'accepted') await clear.answer(null)
+    if (how === 'accepted') await clear.answer(false)
     else await clear.refuse('busy')
     expect(sent).toEqual(how === 'accepted' ? ['What now?'] : [])
     expect(draft).toBe(how === 'accepted' ? '' : 'What now?')

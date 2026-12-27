@@ -611,6 +611,10 @@ pub struct TurnRecord {
     /// start another turn indefinitely.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reseed_queue_id: Option<String>,
+    /// A finished turn that `continues` with the queue, whose next message stands
+    /// alone ([`crate::stands_alone`]): nothing of it is in the transcript yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queue_next: bool,
     /// A finished turn that dropped its promised reseed and has not yet sent the
     /// completion that ends its exchange: stored by the write that drops
     /// `continues`, cleared once that completion is sent.
@@ -948,6 +952,7 @@ pub(crate) mod tests {
             continues: false,
             owes_completion: false,
             reseed_queue_id: None,
+            queue_next: false,
             fired_observers: Vec::new(),
             watermark_entry_id: None,
             stream_request_id: None,

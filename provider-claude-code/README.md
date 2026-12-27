@@ -288,6 +288,29 @@ What the Chat gets:
   their way are saved with the conversation, so a restart of the worker does
   not show them twice; one that cannot reach Claude Code any more (it started
   again, the worker stopped before typing it) is said in the Chat.
+- **Letting go.** `claude-code::harness::release { session_id }`, for the
+  harness, ends the conversation's background session between turns and forgets
+  which one it was: the next turn starts a new one, with none of what was said.
+  It answers `busy` with a `reason` (`turn`, `subagent`, `background`, `card`,
+  `message`) and changes nothing while something still needs the session, or
+  when Claude Code's daemon can't say. Nothing is deleted: the transcript stays,
+  and so does a session with a worktree of its own, in the daemon's list. The
+  folder, the account, the options and the sub-agents' conversations stay with
+  the conversation.
+- **No other session.** `/clear`, `/reset` and `/new` would start one in Claude
+  Code's window that the chat doesn't follow. The harness carries out a bare
+  `/clear` itself; what still reaches this worker ends the turn with that
+  reason, and a sentence that starts with one goes in with that word in quotes:
+  Claude Code runs a command behind a space too.
+- **What came before.** A Claude Code session that starts without a transcript
+  in a chat with earlier messages gets them in front of its first message, from
+  `harness::handoff::render`; behind the line of a fresh session that is only
+  what still runs. A command (`/name`, `!` or `&`) goes alone, and
+  the next one brings them. They stay owed until Claude Code's transcript shows
+  the message, over a restart too. If the harness can't render them within 10
+  seconds, the chat says so, the turn goes on, and the next message tries again.
+  A harness that doesn't offer them, too old or just starting again, is asked
+  again at the next message, without a word in the chat.
 - **Stop** presses Escape. Slash commands Claude Code runs from a prompt work
   from the Chat; a command that only opens a screen (such as `/status`) comes
   back as that screen's text.
@@ -657,6 +680,69 @@ restarts Claude Code once, at an idle moment.
 
 What Claude Code still asks in bypass mode (a folder it does not trust yet, a
 tool that asks every time) stays a card, as before.
+
+### What its side chat may do
+
+The side chat of a conversation is an iii session (chat-harnesses H34): Claude
+Code never sees its calls. The harness puts each one to
+`claude-code::permissions::check { session_id, tool, input, allow? }` first,
+with `tool` one of `Bash`, `Read`, `Grep`, `Glob`, `Edit` and `WebFetch` and
+`allow` the rules the person gave that side chat. A command comes as the words
+that will run (`argv`), never as a line. The answer is `{ decision: allow | deny
+| ask, reads, reason?, card?, rule?, leaves_out?, runs? }`. When there is a
+`runs`, those words run in place of the command's own, or nothing does: they are
+what was judged.
+
+It reads the rules of the conversation, the folder (`.claude/settings.json`,
+and `settings.local.json` at the root of the repository), the account's folder
+and the organization's managed settings, and the mode: what the rules screen
+shows or the mode of the transcript's last prompt, whichever is stricter. Then:
+
+- a deny rule refuses, an ask rule asks, also for a command that another one runs
+  (`env`, `xargs`, `sh -c`, `find -exec`);
+- a deny rule on a file holds for every way to read or change it: a command that
+  names it, has it in an option, goes through its folder, or asks git for it. A
+  `Grep` over its folder gets it in `leaves_out`, and `grep -r`, `rg`, `diff -r`
+  and git's comparisons get options that leave it out, in `runs`. When a program
+  this does not know could reach one, it asks, also in `bypassPermissions`;
+- a deny or ask rule on `Grep` or `Glob` holds for what searches files and what
+  lists them. A command that does the same is then no read that needs no rule: a
+  rule on `Bash`, the mode or the person decides;
+- a command runs when a rule allows it, and what it runs, or when it only reads, in
+  the conversation's folders. What only reads is a short list, with the options
+  of each that are known (`src/cli/check/reads.rs`). What cannot be told from
+  the words asks, and so do more than 500 words or 32 KB of them;
+- a read runs nothing that a file names. Git runs without its hooks, `fsmonitor`,
+  pager, external diff, `textconv`, signature programs and index refresh (the
+  options are in `src/cli/check/git.rs`), `rg` without its configuration file.
+  Git has no option against a `clean` or `process` filter, nor against what the
+  settings of a repository inside this one say: `git status`, `diff`, `blame` and
+  `ls-files` ask there. Git LFS's own filter is let run;
+- a refusal knows a file by every name a Mac's disk has for it: in other letters
+  (`cat .ENV`, `SECRETS/x`, an accent written either way) and through
+  `/System/Volumes/Data`. By `/.vol`, `/.nofollow` or `/.resolve`, which do not
+  say which file they open, it asks. It is so on every system; a rule that
+  allows is for the very name;
+- what goes through `/proc` asks, in every mode and whatever the rules allow, and
+  so does what goes through `/dev`, but for `null`, `zero`, `full`, `random`,
+  `urandom` and `shm`: a path in the arguments or in the words of a command, the
+  folder it runs in, a link on the way, and a search of the whole of `/`.
+  `/proc/self/cwd` and `/dev/fd` are others to the command than to the worker that
+  judges it, and `/proc/<pid>` tells of another process. A refusal stays one;
+- the folder of `core.hooksPath` is as protected as `.git`;
+- an edit of a whole folder asks, or is refused when something in it may not be
+  changed;
+- `acceptEdits` and `auto` allow edits in the folders. `auto`'s classifier
+  cannot be asked from outside: what it would judge asks;
+- `plan` refuses edits, `dontAsk` refuses what would ask, and
+  `bypassPermissions` runs all but deny rules, ask rules and the removal of a
+  critical path;
+- a write to a protected path (`.git`, `.claude`, shell start-up files), a tool
+  with a `PreToolUse` or `PermissionRequest` hook, a settings file that cannot
+  be read, and permission flags in `harness.claude_args` ask.
+
+It is stricter than Claude Code where the two may differ: it asks once too
+often rather than allow what the conversation could not do.
 
 ### A sub-agent's conversation
 

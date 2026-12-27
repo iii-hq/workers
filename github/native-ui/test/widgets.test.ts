@@ -97,7 +97,7 @@ describe('the widgets', () => {
     await widget('repositories', 'L')
     const [list] = host.findAll({ type: 'List' })
     expect((list.items as Json[]).map((r) => [r.key, r.why, r.many])).toEqual([
-      ['acme/shop', 'Mira approved, 1 check failed on #482', '3'],
+      ['acme/shop', 'Mira approved, 1 of 5 checks failed on #482', '3'],
       ['acme/mailer', 'Leo asks a question on line 31', '2'],
       ['acme/billing', 'Leo wants your review, 2 lines', '2'],
       ['acme/docs', 'quiet', ''],

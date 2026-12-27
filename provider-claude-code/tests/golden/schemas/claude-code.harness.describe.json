@@ -24,6 +24,10 @@
             "description": "The conversation's background shells and monitors (`claude-code::background::*`, H26).",
             "type": "boolean"
           },
+          "clear": {
+            "description": "The chat can start a fresh session (`claude-code::harness::release`).",
+            "type": "boolean"
+          },
           "compact": {
             "description": "`/compact` runs Claude Code's own (`harness.compact`).",
             "type": "boolean"
@@ -46,6 +50,10 @@
             "description": "`harness::retry` re-runs a failed turn.",
             "type": "boolean"
           },
+          "side_chats": {
+            "description": "Its conversations have side chats, iii sessions that may do what the conversation may (`claude-code::permissions::check`, chat-harnesses H34, H38).",
+            "type": "boolean"
+          },
           "steer": {
             "description": "A message sent while a turn runs goes into it (`claude-code::harness::steer`).",
             "type": "boolean"
@@ -58,12 +66,14 @@
           "accounts",
           "attachments",
           "background",
+          "clear",
           "compact",
           "delegation",
           "effort",
           "model",
           "permissions",
           "retry",
+          "side_chats",
           "steer",
           "stop"
         ],
