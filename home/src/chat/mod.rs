@@ -365,8 +365,8 @@ pub struct Chat {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<Problem>,
     pub began_at: u64,
-    /// For the empty chat, of the view in front of the person: up to 3, the
-    /// last of which changes Home.
+    /// For the empty chat, of the view in front of the person: three, the last
+    /// of which changes Home.
     #[serde(default)]
     pub ideas: Vec<Idea>,
 }

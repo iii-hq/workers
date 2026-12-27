@@ -146,8 +146,8 @@ sorts by it; any other asks `home::get`. The answer of a change follows the same
   Several ops of one call are one sentence for what was meant by them: what fills a new view is part of making it,
   moves and sizes in one view are "Rearranged Today", other ops of one view "Changed Today, 9 widgets"; of things that
   have nothing to do with each other, the first, "and 2 more changes". Titles and names are somebody's text: one line,
-  160 characters in all. It is kept with the change, so a call sent again gets the same. A change nobody can say any
-  more has none.
+  160 characters in all, and what an undo puts around it. It is kept with the change, so a call sent again gets the
+  same. A change nobody can say any more has none.
 - **H78 `undo_of` is the `change_id` that an undo took back.** A screen that offers to undo that one stops offering it,
   whoever undid it and wherever. An undo reads "Undid “Made Queue bigger”", the undo of that one "Did “Made Queue bigger”
   again", and one that left something as somebody has it since "Undid part of “…”".
