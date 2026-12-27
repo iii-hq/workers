@@ -18,7 +18,7 @@ schemars = "0.8"
 base64 = "0.22"
 sha2 = "0.10"
 getrandom = "0.3"
-ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "fast", "zeroize"] }
 hpke = { version = "0.15", default-features = false, features = ["alloc", "x25519", "aes", "getrandom"] }
 aes-gcm = "0.10"
 hkdf = "0.12"

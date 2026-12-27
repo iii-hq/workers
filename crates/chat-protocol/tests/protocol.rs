@@ -497,3 +497,14 @@ fn channel_names_are_kept_in_one_form() {
     assert_eq!(channel_name("a / b").unwrap(), "a-b");
     assert!(channel_name(" #!? ").is_err());
 }
+
+/// What people wrote is checked for as long as it is kept: no new version of a library may sign or name otherwise.
+#[test]
+fn a_secret_makes_the_same_keys_and_signatures_for_ever() {
+    let keys = MachineKeys::from_seed([7; 32]);
+    assert_eq!(keys.id(), "m_w4jE8XoAJTUsOeV5yKy8");
+    assert_eq!(
+        keys.sign("chat/test/v1", b"hello"),
+        "HbV3bvetqJJQn72-RcrZ1zaed4erfzDcxccI6KXrqE75RoqUfJqAtEzT7ZToUCcWlxwDniqvamxlNWeEy2rHAw"
+    );
+}
