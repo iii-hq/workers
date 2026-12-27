@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use browser::events::{EventKind, ON_HANDOFF_RESOLVED_FN, ON_SESSION_STOPPED_FN};
-use browser::functions::{CLEAR_BROWSER_DATA_ID, SESSIONS_STOP_ID};
+use browser::functions::{CLEAR_BROWSER_DATA_ID, HANDOFF_CONFIRM_ID, SESSIONS_STOP_ID};
 use browser::profiles::DEFAULT_ID;
 use browser::session::OpenRequest;
 use serde_json::json;
@@ -202,14 +202,11 @@ async fn closing_a_profile_to_agents_stops_its_recordings() {
         .expect("the worker stops");
 }
 
-#[tokio::test]
-async fn agents_hear_the_end_of_the_tabs_they_could_see_and_of_no_others() {
-    if !private_home::in_child() {
-        return;
-    }
-    let scratch = Scratch::new();
+/// Two sleeping tabs for the next worker on the folder: "b1", which agents may
+/// use, and "b2" in a profile that is closed to them.
+fn one_open_and_one_closed(scratch: &Scratch) {
     let private = {
-        let (sessions, _) = worker(&scratch, |_| {});
+        let (sessions, _) = worker(scratch, |_| {});
         sessions.profiles.create("Private", false, 0).unwrap()
     };
     let saved = |id: &str, profile: Option<&str>| {
@@ -222,7 +219,15 @@ async fn agents_hear_the_end_of_the_tabs_they_could_see_and_of_no_others() {
     std::fs::write(file("tabs.json"), saved("b1", None)).unwrap();
     let others = saved("b2", Some(&private.id));
     std::fs::write(file("profile-tabs.json"), others).unwrap();
+}
 
+#[tokio::test]
+async fn agents_hear_the_end_of_the_tabs_they_could_see_and_of_no_others() {
+    if !private_home::in_child() {
+        return;
+    }
+    let scratch = Scratch::new();
+    one_open_and_one_closed(&scratch);
     let (sessions, _) = worker(&scratch, |_| {});
     let hidden = |function: &str, id: &str| {
         sessions.hidden_from_agents(function, &json!({ "session_id": id }))
@@ -249,4 +254,40 @@ async fn agents_hear_the_end_of_the_tabs_they_could_see_and_of_no_others() {
     let clearing = |input| sessions.hidden_from_agents(CLEAR_BROWSER_DATA_ID, &input);
     assert!(clearing(json!({ "profile": "Private" })));
     assert!(!clearing(json!({})));
+}
+
+/// A handoff is confirmed by its own id, which says nothing of the tab.
+#[tokio::test]
+async fn a_handoff_is_as_hidden_as_the_tab_it_waits_in() {
+    if !private_home::in_child() {
+        return;
+    }
+    let scratch = Scratch::new();
+    one_open_and_one_closed(&scratch);
+    let (sessions, _) = worker(&scratch, |_| {});
+    let hidden = |input| sessions.hidden_from_agents(HANDOFF_CONFIRM_ID, &input);
+    let waiting = |tab: &str| sessions.register_handoff(tab, "Sign in", "Done");
+    let of = |id: &str| json!({ "handoff_id": id });
+
+    // Confirmed, and left behind: before it is over, and afterwards.
+    for confirmed in [true, false] {
+        let (open, _heard) = waiting("b1");
+        let (closed, _heard_too) = waiting("b2");
+        for over in [false, true] {
+            assert!(!hidden(of(&open.handoff_id)), "{confirmed} {over}");
+            assert!(hidden(of(&closed.handoff_id)), "{confirmed} {over}");
+            // Whatever tab is named beside it.
+            let both = json!({ "handoff_id": closed.handoff_id, "session_id": "b1" });
+            assert!(hidden(both), "{confirmed} {over}");
+            for id in [&open.handoff_id, &closed.handoff_id] {
+                if confirmed {
+                    sessions.confirm_handoff(Some(id), None);
+                } else {
+                    sessions.drop_handoff(id);
+                }
+            }
+        }
+    }
+    assert!(hidden(json!({ "session_id": "b2" })));
+    assert!(!hidden(json!({ "session_id": "b1" })));
 }

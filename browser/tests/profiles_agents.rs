@@ -24,6 +24,11 @@ mod required;
 use profile_engine::{World, ask};
 use profile_world::serve_site;
 
+/// Where an agent's observers deliver.
+const AN_AGENTS: &str = "harness::observer::deliver";
+/// A handler of the console's page.
+const A_PAGES: &str = "iii::browser-ui::seen::r1::console-0a1b2c3d";
+
 /// The same calls a person and an agent make, over a real engine.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_profile_closed_to_agents_refuses_them() {
@@ -38,9 +43,9 @@ async fn a_profile_closed_to_agents_refuses_them() {
     let caller = &world.caller;
     let ask = |agent, function_id, payload| world.ask(agent, function_id, payload);
 
-    // What an agent's observer would be delivered, and a person's.
+    // What an agent's observer would be delivered, and the console's page.
     let seen: Arc<Mutex<Vec<(&str, Value)>>> = Arc::default();
-    for target in [browser::caller::AGENTS_TARGET, "persontest::seen"] {
+    for target in [AN_AGENTS, A_PAGES] {
         let seen = seen.clone();
         caller.register_function(
             target,
@@ -52,7 +57,7 @@ async fn a_profile_closed_to_agents_refuses_them() {
     }
     let mut observers = Vec::new();
     for source in [events::ON_NAVIGATED_FN, functions::SESSIONS_LIST_ID] {
-        for target in [browser::caller::AGENTS_TARGET, "persontest::seen"] {
+        for target in [AN_AGENTS, A_PAGES] {
             let observer = caller.observe(Source::function(source), target);
             timeout(Duration::from_secs(30), observer.ready())
                 .await
@@ -139,7 +144,7 @@ async fn a_profile_closed_to_agents_refuses_them() {
     assert_eq!(own["profile"], Value::Null, "{own}");
     timeout(Duration::from_secs(10), async {
         let agents = |seen: &(&str, Value)| {
-            seen.0 == browser::caller::AGENTS_TARGET
+            seen.0 == AN_AGENTS
                 && seen
                     .1
                     .to_string()
@@ -157,8 +162,8 @@ async fn a_profile_closed_to_agents_refuses_them() {
         seen.iter()
             .any(|(target, event)| *target == who && event.to_string().contains(&private_tab))
     };
-    assert!(told("persontest::seen"), "a person's observer hears of it");
-    assert!(!told(browser::caller::AGENTS_TARGET), "an agent's does not");
+    assert!(told(A_PAGES), "the person's page hears of it");
+    assert!(!told(AN_AGENTS), "an agent's observer does not");
 
     // What an agent may use it may also clear, and nothing else goes with it.
     let cleared = ask(true, "browser::clear-browser-data", json!({}))

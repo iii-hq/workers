@@ -7,9 +7,6 @@
 const SESSION_STAMP: &str = "__harness_session";
 /// The baggage of an agent's turn that names its conversation.
 const SESSION_BAGGAGE: &str = "iii.session.id";
-/// Where every observer an agent sets up delivers
-/// (`harness/src/functions/observer_deliver.rs`).
-pub const AGENTS_TARGET: &str = "harness::observer::deliver";
 
 /// Whether the running call is made for a conversation. Read it in the
 /// handler's own task: a spawned one without the context sees nothing.
@@ -51,22 +48,15 @@ mod tests {
         assert!(as_agent(async { is_agent() }).await);
     }
 
-    /// The harness may rename them: whoever it calls for has to be known.
+    /// The harness may rename it: whoever it calls for has to be known.
     #[test]
-    fn the_names_are_the_harness_own() {
-        for (file, line) in [
-            (
-                "clients/engine.rs",
-                format!("pub const SESSION_STAMP: &str = \"{SESSION_STAMP}\";"),
-            ),
-            (
-                "functions/observer_deliver.rs",
-                format!("pub const DELIVER_ID: &str = \"{AGENTS_TARGET}\";"),
-            ),
-        ] {
-            let source = format!("{}/../harness/src/{file}", env!("CARGO_MANIFEST_DIR"));
-            let harness = std::fs::read_to_string(&source).expect("the harness beside this worker");
-            assert!(harness.contains(&line), "no `{line}` in {source}");
-        }
+    fn the_name_is_the_harness_own() {
+        let line = format!("pub const SESSION_STAMP: &str = \"{SESSION_STAMP}\";");
+        let source = format!(
+            "{}/../harness/src/clients/engine.rs",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let harness = std::fs::read_to_string(&source).expect("the harness beside this worker");
+        assert!(harness.contains(&line), "no `{line}` in {source}");
     }
 }

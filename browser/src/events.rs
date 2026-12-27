@@ -20,8 +20,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::caller::AGENTS_TARGET;
 use crate::profiles::TabProfile;
+use crate::screen;
 use crate::session::{AsleepBecause, Sessions};
 
 pub const ON_SESSION_STARTED_FN: &str = "browser::on-session-started";
@@ -40,8 +40,8 @@ pub const ON_CHROMIUM_INSTALL_PROGRESS_FN: &str = "browser::on-chromium-install-
 /// The key an observer of `browser::on-frame-event` without a `session_id`
 /// is filed under: every frame call lists it.
 const ALL_SESSIONS: &str = "*";
-/// The same for one an agent set up, whose keys are apart from the others'.
-const ALL_OPEN_SESSIONS: &str = "agents|*";
+/// The same for one that is no screen's, whose keys are apart from theirs.
+const ALL_OPEN_SESSIONS: &str = "others|*";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EventKind {
@@ -228,23 +228,24 @@ fn event_source<E: JsonSchema>() -> RegisterFunction {
         .private()
 }
 
-/// Whether agents may not be told of a call of this function with this input.
+/// Whether only the person's screens may be told of a call of this function with
+/// this input.
 type Hidden = dyn Fn(&str, &Value) -> bool + Send + Sync;
 
 /// `browser::on-frame-event`: an observer with a `session_id` is filed under
 /// it, one without under [`ALL_SESSIONS`]; a frame matches both its tab's
-/// key and [`ALL_SESSIONS`]. An agent's observers are filed apart, and a frame
-/// that is `hidden` from agents matches none of theirs.
+/// key and [`ALL_SESSIONS`]. Observers whose target is no screen's are filed
+/// apart, and a frame that is `hidden` matches none of theirs.
 fn frame_match(hidden: Arc<Hidden>) -> Match {
-    let agents = |session_id: &str| format!("agents|{session_id}");
+    let others = |session_id: &str| format!("others|{session_id}");
     Match::keys(
         move |obs| {
             let session = obs.args_value().get("session_id").and_then(Value::as_str);
-            match (session, obs.target() == AGENTS_TARGET) {
-                (Some(session_id), false) => Keys::from(session_id),
-                (None, false) => Keys::from(ALL_SESSIONS),
-                (Some(session_id), true) => Keys::from(agents(session_id)),
-                (None, true) => Keys::from(ALL_OPEN_SESSIONS),
+            match (session, screen::is_a_screens(obs.target())) {
+                (Some(session_id), true) => Keys::from(session_id),
+                (None, true) => Keys::from(ALL_SESSIONS),
+                (Some(session_id), false) => Keys::from(others(session_id)),
+                (None, false) => Keys::from(ALL_OPEN_SESSIONS),
             }
         },
         move |call| {
@@ -253,16 +254,17 @@ fn frame_match(hidden: Arc<Hidden>) -> Match {
             keys.extend(session.map(str::to_string));
             if !hidden(ON_FRAME_EVENT_FN, &call.input) {
                 keys.push(ALL_OPEN_SESSIONS.to_string());
-                keys.extend(session.map(agents));
+                keys.extend(session.map(others));
             }
             Keys::from(keys)
         },
     )
 }
 
-/// What agents' observers are told leaves out the tabs of profiles closed to
-/// agents.
-pub fn keep_from_agents(iii: &IIIClient, sessions: &Arc<Sessions>) {
+/// What happens in a profile that is closed to agents is told to the person's
+/// own screens and to nobody else, whoever set the observer up. Asked anew for
+/// every call, so a profile that is closed or opened counts from the next one on.
+pub fn keep_to_screens(iii: &IIIClient, sessions: &Arc<Sessions>) {
     let sessions = Arc::downgrade(sessions);
     let hidden: Arc<Hidden> = Arc::new(move |function_id: &str, input: &Value| {
         sessions
@@ -282,7 +284,7 @@ pub fn keep_from_agents(iii: &IIIClient, sessions: &Arc<Sessions>) {
         iii.on_observation_match_for(
             id,
             Match::predicate(move |obs, call| {
-                obs.target() != AGENTS_TARGET || !hidden(id, &call.input)
+                screen::is_a_screens(obs.target()) || !hidden(id, &call.input)
             }),
         );
     }

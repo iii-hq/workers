@@ -23,6 +23,7 @@ pub mod person;
 pub mod profile;
 pub mod profiles;
 pub mod scrapling;
+pub mod screen;
 pub mod session;
 pub mod snapshot;
 pub mod ssrf;

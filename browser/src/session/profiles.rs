@@ -11,7 +11,9 @@ use serde_json::Value;
 
 use super::browsers::engine_check;
 use super::{Sessions, Tab};
-use crate::functions::{CLEAR_BROWSER_DATA_ID, SESSIONS_LIST_ID, SESSIONS_START_ID};
+use crate::functions::{
+    CLEAR_BROWSER_DATA_ID, HANDOFF_CONFIRM_ID, SESSIONS_LIST_ID, SESSIONS_START_ID,
+};
 use crate::profile::create_private_dir;
 use crate::profiles::{DEFAULT_ID, Profile, TabProfile};
 
@@ -222,18 +224,53 @@ impl Sessions {
         }
     }
 
-    /// Whether an agent that observes `function_id` gets nothing of a call with
-    /// this input: it is about a tab or a profile that agents may not use.
+    /// A handoff is over: the same for a tab's that is closed to agents.
+    pub(super) fn remember_unseen_handoff(&self, handoff_id: &str, session_id: &str) {
+        if self.unseen_tab(session_id) {
+            self.unseen_by_agents
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(handoff_id.to_string());
+        }
+    }
+
+    fn remembered_unseen(&self, id: &str) -> bool {
+        self.unseen_by_agents
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(id)
+    }
+
+    /// Whether the tab of this id is closed to agents, or was when it closed.
+    fn unseen_tab(&self, id: &str) -> bool {
+        match self.tab(id) {
+            Some(tab) => self.closed_to_agents(&tab),
+            None => self.remembered_unseen(id),
+        }
+    }
+
+    /// The same for the tab that a handoff waits in, or waited in.
+    fn unseen_handoff(&self, id: &str) -> bool {
+        match self.handoff_session(id) {
+            Some(session_id) => self.unseen_tab(&session_id),
+            None => self.remembered_unseen(id),
+        }
+    }
+
+    /// Whether an observer of `function_id` that is none of the person's screens
+    /// gets nothing of a call with this input: it is about a tab or a profile
+    /// that agents may not use. One that names no tab and answers with several
+    /// is hidden when any of them is.
     pub fn hidden_from_agents(&self, function_id: &str, input: &Value) -> bool {
-        if let Some(id) = input.get("session_id").and_then(Value::as_str) {
-            return match self.tab(id) {
-                Some(tab) => self.closed_to_agents(&tab),
-                None => self
-                    .unseen_by_agents
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .contains(id),
-            };
+        let named = |name: &str| input.get(name).and_then(Value::as_str);
+        if function_id == HANDOFF_CONFIRM_ID
+            && let Some(id) = named("handoff_id")
+            && self.unseen_handoff(id)
+        {
+            return true;
+        }
+        if let Some(id) = named("session_id") {
+            return self.unseen_tab(id);
         }
         match function_id {
             SESSIONS_LIST_ID => self
@@ -242,12 +279,8 @@ impl Sessions {
                 .any(|tab| self.closed_to_agents(tab)),
             SESSIONS_START_ID | CLEAR_BROWSER_DATA_ID => {
                 let incognito = input.get("incognito").and_then(Value::as_bool);
-                self.profile_to_open(
-                    input.get("profile").and_then(Value::as_str),
-                    incognito.unwrap_or(false),
-                    true,
-                )
-                .is_err()
+                self.profile_to_open(named("profile"), incognito.unwrap_or(false), true)
+                    .is_err()
             }
             _ => false,
         }

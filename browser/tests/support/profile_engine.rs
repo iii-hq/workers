@@ -76,7 +76,8 @@ fn connect(url: &str, name: &str) -> IIIClient {
 pub struct World {
     engine: Engine,
     _scratch: Scratch,
-    worker: Arc<IIIClient>,
+    /// The browser worker's own connection.
+    pub worker: Arc<IIIClient>,
     sessions: Arc<Sessions>,
     /// Somebody who calls for themselves.
     pub caller: IIIClient,
@@ -90,7 +91,7 @@ impl World {
         events::register_event_functions(&worker);
         let emitter = Arc::new(Emitter::for_iii(worker.clone()));
         let sessions = Sessions::new(scratch.config().into_shared(), emitter, worker.clone());
-        events::keep_from_agents(&worker, &sessions);
+        events::keep_to_screens(&worker, &sessions);
         functions::register_all(&worker, &sessions);
         let world = Self {
             caller: connect(&engine.url, "caller"),

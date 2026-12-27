@@ -2106,8 +2106,8 @@ pub struct Sessions {
     own_ports: own_browsers::Ports,
     /// The browser profiles there are.
     pub profiles: Profiles,
-    /// The ids of the tabs that were closed to agents when they closed; see
-    /// `hidden_from_agents`.
+    /// The ids of the tabs that were closed to agents when they closed, and of
+    /// their handoffs; see `hidden_from_agents`.
     unseen_by_agents: Mutex<std::collections::HashSet<String>>,
     /// Serializes wake-ups so two calls on one sleeping tab open one page.
     activate_lock: tokio::sync::Mutex<()>,
@@ -3358,10 +3358,20 @@ impl Sessions {
             // Drop any handoff parked on this session so its call unblocks
             // (its receiver errors) instead of waiting for the full timeout
             // against a dead page.
+            let mut parked = Vec::new();
             self.pending_handoffs
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .retain(|_, h| h.session_id != id);
+                .retain(|handoff_id, h| {
+                    let stays = h.session_id != id;
+                    if !stays {
+                        parked.push(handoff_id.clone());
+                    }
+                    stays
+                });
+            for handoff_id in &parked {
+                self.remember_unseen_handoff(handoff_id, id);
+            }
             session.shutdown().await;
         }
         let Some(tab) = tab else {
@@ -3429,10 +3439,14 @@ impl Sessions {
 
     /// Drop a pending handoff without confirming (timeout or session stop).
     pub fn drop_handoff(&self, handoff_id: &str) {
-        self.pending_handoffs
+        let dropped = self
+            .pending_handoffs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(handoff_id);
+        if let Some(handoff) = dropped {
+            self.remember_unseen_handoff(handoff_id, &handoff.session_id);
+        }
     }
 
     /// Confirm a paused handoff: by exact id, or the oldest pending handoff
@@ -3457,6 +3471,8 @@ impl Sessions {
             (None, None) => None,
         }?;
         let handoff = pending.remove(&key)?;
+        drop(pending);
+        self.remember_unseen_handoff(&key, &handoff.session_id);
         // A closed receiver: the parked call is gone, and nobody hears it.
         handoff.confirm.send(()).ok()?;
         Some(key)

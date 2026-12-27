@@ -212,11 +212,11 @@ An agent that names no profile gets the default one. Each profile says whether
 agents may use it at all: "Agents may use it" in the console, or
 `browser::profiles::set-agents`. When not, an agent can neither open a tab in it
 nor act in or read its tabs, `browser::profiles::list` and
-`browser::sessions::list` leave it out, and an observer an agent set up hears
-nothing of its tabs. When that is switched off, recordings of its tabs are
-stopped, since any of them may be an agent's, and `browser::run` ends before its
-next step; another call under way still finishes. Agents can't make, rename or
-remove a profile, nor change who may use it, and clear only one they may use.
+`browser::sessions::list` leave it out. When that is switched off, recordings of
+its tabs are stopped, since any of them may be an agent's, and `browser::run` ends
+before its next step; another call under way still finishes. Agents can't make,
+rename or remove a profile, nor change who may use it, and clear only one they may
+use.
 
 What is for people, and a profile that is closed to agents, is refused to workers
 that call for others too, as `iii-cloud` does: `code-runner`, `queue`,
@@ -224,6 +224,12 @@ that call for others too, as `iii-cloud` does: `code-runner`, `queue`,
 Any other call without a conversation is taken for a person's, whoever makes it:
 a name is no proof of a person. So whatever can run `iii call` here, an agent with
 a shell too, can use every profile.
+
+Of what happens in a profile that is closed to agents, only the handlers of the
+person's own screens hear, the console's page and the iii app: every other
+observer's target is told nothing of its tabs. A handler's name is no proof
+either: whoever has a connection of their own can register one, the same limit as
+`iii call`.
 
 ## Install
 
