@@ -212,6 +212,12 @@ impl Subagents {
         }
     }
 
+    /// With `tagged`, the agent names the sub-agent in each of the sub-agent's updates.
+    pub(crate) fn tagged(mut self, tagged: bool) -> Self {
+        self.launches.tagged = tagged;
+        self
+    }
+
     /// An update on the conversation's own session, before anything else
     /// reads it: `None` when it was a tool call that stands for a child, whose
     /// writes for the conversation's transcript are in `writes`. `mapper`
@@ -237,6 +243,15 @@ impl Subagents {
             } => {
                 if let Some(first) = first {
                     writes.extend(self.conversation(&first, turn, mapper).await);
+                }
+                self.child(Some(&child), &update, turn).await;
+                return None;
+            }
+            Read::Own { child, update } => {
+                let known = self.children.get(&child);
+                // Its session could not be made, or is someone else's.
+                if known.is_none_or(|c| c.transcript.is_none()) {
+                    return Some(update);
                 }
                 self.child(Some(&child), &update, turn).await;
                 return None;

@@ -673,7 +673,8 @@ impl Turn {
                 let host = self.manager.host().clone();
                 let (session_id, harness) = (&self.req.session_id, self.entry.harness_id());
                 let batch = self.timings().stream_batch;
-                let subagents = Subagents::new(host, session_id, &harness, batch);
+                let subagents = Subagents::new(host, session_id, &harness, batch)
+                    .tagged(Habits::of(&self.entry).tags_subagents);
                 let between = Between::new(&subagents, &format!("{}_before", self.req.turn_id));
                 Ok(Some(Live {
                     process,

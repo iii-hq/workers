@@ -51,6 +51,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **Kiro's sub-agents have their own sessions and cards.** On its version 3
+  engine, what a sub-agent says and does goes to a session of its own under
+  the conversation, and the conversation shows a card with its reply, as for
+  Codex, OpenCode and Antigravity. Text that names no sub-agent the worker
+  knows stays in the conversation.
 - **Each model says which options it has.** A row of
   `acp-<agent>::harness::models` has `option_descriptors`: the effort with
   every level the agent lists, `max` included, the agent's other options, and

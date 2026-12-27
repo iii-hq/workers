@@ -29,6 +29,9 @@ pub(crate) struct Habits {
     /// After a stop its next answer can belong to the message before, so the
     /// conversation goes on in a new process.
     pub(crate) ends_with_a_stop: bool,
+    /// Its sub-agents work in the chat's own session, and each update of
+    /// theirs names its sub-agent in `_meta.kiro` (see [`crate::launch`]).
+    pub(crate) tags_subagents: bool,
     pub(crate) modes: Modes,
 }
 
@@ -75,6 +78,7 @@ const NONE: Habits = Habits {
     names_missing_model: false,
     drops_early_cancel: false,
     ends_with_a_stop: false,
+    tags_subagents: false,
     modes: CODEX,
 };
 
@@ -104,6 +108,7 @@ const KIRO: Habits = Habits {
     models_come_late: true,
     names_missing_model: true,
     drops_early_cancel: true,
+    tags_subagents: true,
     modes: Modes {
         mode_is_other: true,
         ..AUTOPILOT
