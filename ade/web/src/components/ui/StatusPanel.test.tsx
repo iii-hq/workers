@@ -58,3 +58,11 @@ it('is lifted off the page when it floats', () => {
   expect(card).toContain('bg-popover')
   expect(card).not.toContain('bg-card ')
 })
+
+// Prevents: a long path in an error that widens a narrow picker.
+it('wraps a word that is longer than the panel', () => {
+  const panel = draw(<StatusPanel headline="/a/long/path" detail="/another" />)
+  expect(
+    panel.querySelectorAll('[class*="overflow-wrap:anywhere"]'),
+  ).toHaveLength(2)
+})

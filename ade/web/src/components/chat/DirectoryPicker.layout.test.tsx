@@ -58,7 +58,8 @@ describe('DirectoryPicker narrow layout', () => {
     expect(
       source.match(/embedded \|\| mobileSheet \? 'min-h-0 flex-1'/g),
     ).toHaveLength(2)
-    expect(source).toContain('[overflow-wrap:anywhere]')
+    // The panel wraps them (StatusPanel.test.tsx).
+    expect(source).toContain('headline={error}')
     expect(source).toContain('h-[min(36rem,calc(100dvh-1.5rem))]')
   })
 })
