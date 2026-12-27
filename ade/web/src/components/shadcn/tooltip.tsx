@@ -5,7 +5,7 @@
  * The one tooltip for the ADE and every worker UI (console-ui re-exports
  * these four). Keep it stock but for two local lines: `PortalScope`, which
  * keeps a worker's portalled tooltip under its `[data-iii-ui]` CSS scope, and
- * `Tooltip`'s Escape, which closes it and stays free for whoever wants it.
+ * `useFreeEscape`: Escape closes a tooltip and stays free for whoever wants it.
  *
  *   <Tooltip>
  *     <TooltipTrigger render={<Button … />} />
@@ -14,7 +14,7 @@
  */
 
 import { Tooltip as TooltipPrimitive } from '@base-ui/react/tooltip'
-import { useRef } from 'react'
+import { useFreeEscape } from '@/hooks/use-free-escape'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
@@ -31,32 +31,15 @@ function TooltipProvider({
   )
 }
 
-/**
- * A tooltip opens by itself, so nobody presses Escape for it. Base UI would
- * claim the key and keep it from the rest of the page: the first Escape beside
- * a hovered button closed the hint and didn't stop the agent.
- */
 function Tooltip({
   onOpenChange,
   actionsRef,
   ...props
 }: TooltipPrimitive.Root.Props) {
-  const ownActions = useRef<TooltipPrimitive.Root.Actions | null>(null)
-  const actions = actionsRef ?? ownActions
   return (
     <TooltipPrimitive.Root
       data-slot="tooltip"
-      actionsRef={actions}
-      onOpenChange={(open, details) => {
-        if (!open && details.reason === 'escape-key') {
-          details.cancel()
-          details.allowPropagation()
-          // Closes without the key, and asks `onOpenChange` once more.
-          actions.current?.close()
-          return
-        }
-        onOpenChange?.(open, details)
-      }}
+      {...useFreeEscape(onOpenChange, actionsRef)}
       {...props}
     />
   )

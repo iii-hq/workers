@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
+import { PreviewCard } from '@base-ui/react/preview-card'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { useFreeEscape } from '@/hooks/use-free-escape'
 import {
   Tooltip,
   TooltipContent,
@@ -60,4 +62,32 @@ it.each([
   expect(heard).toEqual([false])
   expect(isOpen()).toBe(false)
   expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false, expect.anything())
+})
+
+// A picture's preview in a reply: it opens by itself as well.
+it('a preview leaves the Escape free, too', async () => {
+  function Preview() {
+    return (
+      <PreviewCard.Root defaultOpen {...useFreeEscape()}>
+        <PreviewCard.Trigger>photo.png</PreviewCard.Trigger>
+        <PreviewCard.Portal>
+          <PreviewCard.Positioner>
+            <PreviewCard.Popup data-preview="">The picture</PreviewCard.Popup>
+          </PreviewCard.Positioner>
+        </PreviewCard.Portal>
+      </PreviewCard.Root>
+    )
+  }
+  await act(async () => root.render(<Preview />))
+  expect(document.querySelector('[data-preview][data-open]')).not.toBeNull()
+  const event = new KeyboardEvent('keydown', {
+    key: 'Escape',
+    bubbles: true,
+    cancelable: true,
+  })
+  await act(async () => {
+    document.body.dispatchEvent(event)
+  })
+  expect(event.defaultPrevented).toBe(false)
+  expect(document.querySelector('[data-preview][data-open]')).toBeNull()
 })
