@@ -238,7 +238,14 @@ The person's client may say which iii functions an agent runs by itself in a con
 - **Between turns** a permission request is answered `cancelled`, with a notice line.
 - **The first limits** of a conversation start Codex again, on the same session: a shell it left running outside the sandbox is not theirs.
 
-What this does not hold: a command that a rule of yours in `~/.codex/rules` lets run outside the sandbox without a request, a command outside the sandbox that you allow without seeing what it calls (a script), and what Codex's MCP servers do.
+**Your own rules.** Codex runs a command that a rule of yours allows outside the sandbox, with no request; it writes such a rule when you pick "don't ask again for commands that start with …" on one of its cards, in a terminal too. The worker can't start Codex without them, so it reads them (never writes them): the `*.rules` files in `rules` of `~/.codex` (or of the folder of the account the turn runs on), of `/etc/codex` (`%ProgramData%\OpenAI\Codex` on Windows) and of the `.codex` of each folder from the turn's upwards. While one allows `iii`, or a program that runs whatever it is given (a shell, an interpreter, `env`, `xargs`, `sudo`, `npx` and the like, without the whole command), nothing holds such a conversation:
+
+- the description says `capabilities.limits: false`, and `limits_detail` why: `Your Codex rule "iii call" (~/.codex/rules/default.rules, line 2) lets it call functions without asking.` It is read again for each description; a project's rules, and those of an account that has its own, are seen when a turn starts there;
+- a turn fails with that sentence (`limits_not_held`) before Codex gets the message, unless the policy says that the person knows (`unheld: true`). Codex keeps the rules it began with, so after a rule is taken away it starts again, on the same session.
+
+A rule for anything else (`git status`, `cargo test`, `npx prettier`) changes nothing. A file that can't be read, or that has more than calls with their values written out, counts as one that allows.
+
+What this does not hold: what a command that you or a rule of yours let out of the sandbox runs by itself (a script, a test, a build, a git hook), a hook of yours that answers Codex's requests, and what Codex's MCP servers do.
 
 Seen with adapter 2.13.0 and the Codex CLI it bundles, on Linux, with a stand-in for the model and for the engine and no account: in `workspace-write` and `read-only`, `iii call` and a script that opens the connection itself were both refused the network, and a request came for each command outside the sandbox; in `agent`, Codex decided with no request; in `agent-full-access` the call went through. The person's yes to "don't ask again" left the rule file.
 

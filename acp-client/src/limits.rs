@@ -23,9 +23,12 @@
 //!   command of the agent's (`/logout`).
 //! - A process that ran before the limits is replaced: a shell it left
 //!   running outside its sandbox would go round them.
+//! - None of the person's own rules in Codex lets it past them (`rules.rs`),
+//!   or its turn fails; the description says no `limits` meanwhile.
 //!
-//! They don't hold what the agent's own rules let run outside its sandbox
-//! with no request, nor what its MCP servers do.
+//! They don't hold what a script or a test runs by itself, once the person or
+//! a rule of theirs allows it; what a hook of theirs allows; nor what the
+//! agent's MCP servers do.
 
 use serde_json::{Value, json};
 
@@ -35,6 +38,8 @@ use crate::permission::{self, Card};
 const CHECK_FN: &str = "harness::limits::check";
 const ALWAYS_FN: &str = "harness::limits::always";
 const TIMEOUT_MS: u64 = 5_000;
+/// The harness's own code for a message that nothing would hold to them.
+pub(crate) const NOT_HELD_CODE: &str = "limits_not_held";
 
 /// What the harness says of the command the agent asks to run.
 pub(crate) enum Said {

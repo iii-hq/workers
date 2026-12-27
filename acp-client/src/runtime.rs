@@ -198,6 +198,10 @@ pub struct TurnRequest {
     /// command may do with iii (chat-harnesses Part 9, H56).
     #[serde(default)]
     pub limited: bool,
+    /// With `limited`: the person knows that a rule of theirs lets the agent
+    /// past them, and the turn runs all the same (H57).
+    #[serde(default)]
+    pub unheld: bool,
     /// A person wrote `message`; said in a conversation with limits alone,
     /// where any other one is never a command of the agent's.
     #[serde(default)]
@@ -441,6 +445,9 @@ pub(crate) struct Live {
     pub(crate) session_id: String,
     /// The process started in a conversation with limits that hold it.
     pub(crate) limited: bool,
+    /// A rule of the person's lets it past its limits (`rules.rs`), or did
+    /// when it started: Codex keeps the rules it started with.
+    pub(crate) lifted: bool,
     /// What the agent last told about this session's options.
     pub(crate) values: AgentCache,
     /// The entry key the process was started with.

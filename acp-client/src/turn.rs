@@ -420,6 +420,20 @@ impl Turn {
                 due,
             );
         }
+        // Now that the process has read them: it keeps those it started with.
+        let lifted = self.lifted(&cwd);
+        live.lifted |= lifted.is_some();
+        if let Some(why) = lifted.filter(|_| !self.req.unheld) {
+            self.stop_live(slot).await;
+            self.failure = Some(crate::report::Failure {
+                code: limits::NOT_HELD_CODE.to_string(),
+                retryable: true,
+            });
+            return Err(Failure::Other(format!(
+                "Nothing would hold {} to this conversation's limits, so it didn't get the message. {why}",
+                self.entry.name
+            )));
+        }
         if let Err(failure) = self.apply(live, started).await {
             if live.process.rpc.is_closed() {
                 self.lose(live).await;
@@ -536,6 +550,15 @@ impl Turn {
         })
     }
 
+    /// Why the person's own rules in the agent let it past this conversation's
+    /// limits, if one does (`rules.rs`).
+    fn lifted(&self, cwd: &str) -> Option<String> {
+        let account = self.placed.folder().map(Path::new);
+        let folders = &self.manager.options.codex;
+        let held = self.held().then_some(folders)?;
+        held.lifted(account, Some(Path::new(cwd)))
+    }
+
     fn asks_in(&self) -> &'static [&'static str] {
         crate::builtin::asks_in(self.manager.options.builtins, &self.entry)
     }
@@ -558,8 +581,9 @@ impl Turn {
                 && (level != AutoAllow::Edits || left.folder == ChatFolder::at(Path::new(cwd)))
                 && !left.process.rpc.is_closed()
                 // A shell it left running outside its sandbox, before the
-                // limits, would go round them.
-                && (left.limited || !self.held())
+                // limits, would go round them; so would a rule that the person
+                // took away since, which it still has.
+                && (!self.held() || left.limited && (!left.lifted || self.lifted(cwd).is_some()))
                 // A sign-in or sign-out since it started: its agent may hold the old account.
                 && left.sign_ins == self.manager.sign_in_count(&self.entry.key)
         });
@@ -686,6 +710,7 @@ impl Turn {
                     acp_session_id,
                     session_id: self.req.session_id.clone(),
                     limited: self.held(),
+                    lifted: false,
                     values,
                     key: self.entry.key.clone(),
                     fingerprint: self.entry.fingerprint(),

@@ -14,7 +14,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   it or has the person asked, `auto_allow` allows nothing, and no card has an
   "always" of the agent's own. A turn whose commands would not know their engine, or
   whose message is a command no person wrote, fails and says why. The description of
-  that built-in declares `limits`; no other agent's does.
+  that built-in declares `limits`; no other agent's does. While a rule of the
+  person's own (`~/.codex/rules`, the project's, the machine's) lets `iii`, or a
+  program that runs anything, out of the sandbox with no request, it doesn't:
+  `limits_detail` names the rule and its file, and a turn fails with the same words
+  unless the person knows (`unheld`).
 - **What a client says of a conversation** (`instructions` of a turn) ends the note
   on iii. The description declares `instructions` where the agent gets that note.
 - **What was said aloud in a conversation** (`said` of a turn and of a steer) is a
