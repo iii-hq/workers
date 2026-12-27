@@ -152,35 +152,13 @@ pub enum PostCallOutcome {
     },
 }
 
-/// What the model said about a call beside its arguments, in the `agent_call`
-/// envelope.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct CallNotes<'a> {
-    /// The display-only description, sent as `call.description`.
-    pub description: Option<&'a str>,
-    /// Why the agent wants a person to allow the call first, sent as
-    /// `call.needs_human`, without the secrets that show: hooks pass it on.
-    pub needs_human: Option<&'a str>,
-}
-
-/// The `call` of a `pre_call` input: each note only when the model gave it.
-fn with_notes(mut call: Value, notes: CallNotes<'_>) -> Value {
-    if let Some(description) = notes.description {
+/// The `call` of a `pre_call` input: `description` only when the model gave one.
+fn with_description(mut call: Value, description: Option<&str>) -> Value {
+    if let Some(description) = description {
         call["description"] = Value::String(description.to_string());
-    }
-    if let Some(reason) = notes.needs_human {
-        let reason = crate::side_chat::consult::mask::masked(reason);
-        call["needs_human"] = Value::String(reason.into_owned());
     }
     call
 }
-
-/// Why a call the agent wanted a person for did not run: nobody could be asked.
-pub(crate) const NOBODY_ASKED: &str = "This call did not run. You asked for a person to allow it first \
-    (`needs_human`), and nothing here could ask one: approval-gate is not running, does not \
-    cover this function, or is older than this field. Ask them with harness::ask, and make the \
-    call without `needs_human` once they agree. If you can't ask, don't make the call: say in \
-    your reply what it needs.";
 
 impl HookRegistry {
     pub(super) fn envelope(&self, point: HookPoint, record: &TurnRecord, step: u64) -> Value {
@@ -397,7 +375,8 @@ impl HookRegistry {
     /// `resume_after` is the hook-held release path (harness.md §
     /// `function::resolve`): the chain resumes AFTER the named holder (see
     /// [`chain_slice`]), over the checkpointed arguments it already mutated.
-    /// A call whose `notes` ask for a person is refused where nobody can be asked.
+    /// `description` is the `agent_call` wrapper's display-only description,
+    /// sent as `call.description` when present.
     #[allow(clippy::too_many_arguments)]
     pub async fn run_pre_call(
         &self,
@@ -407,7 +386,7 @@ impl HookRegistry {
         function_id: &str,
         namespace: &str,
         arguments: &Value,
-        notes: CallNotes<'_>,
+        description: Option<&str>,
         resume_after: Option<&str>,
     ) -> PreCallOutcome {
         let mut input = self.call_hook_input(
@@ -419,18 +398,17 @@ impl HookRegistry {
             namespace,
             arguments,
         );
-        input["call"] = with_notes(input["call"].take(), notes);
+        input["call"] = with_description(input["call"].take(), description);
         if let Some(holder) = resume_after {
             input[RESUME_AFTER] = Value::String(holder.to_string());
         }
-        let outcome = self
-            .call_point(HookPoint::PreCall, input)
-            .await
-            .unwrap_or_default();
+        let Some(outcome) = self.call_point(HookPoint::PreCall, input).await else {
+            return PreCallOutcome::Continue {
+                arguments: arguments.clone(),
+                annotations: Map::new(),
+            };
+        };
         match outcome.decision {
-            ChainDecision::Continue if notes.needs_human.is_some() => {
-                PreCallOutcome::Deny(NOBODY_ASKED.to_string())
-            }
             ChainDecision::Deny => PreCallOutcome::Deny(
                 outcome
                     .reason
@@ -2102,47 +2080,21 @@ mod tests {
         assert_eq!(calls[1].1["call"]["arguments"], json!({ "x": 2 }));
     }
 
-    /// The pre_call `call` carries each of the wrapper's notes only when given.
+    /// The pre_call `call` carries the wrapper's description only when given.
     #[test]
-    fn pre_call_call_carries_the_notes_when_given() {
+    fn pre_call_call_carries_the_description_when_given() {
         let call =
             json!({ "id": "c_1", "function_id": "workflow::start", "arguments": { "x": 1 } });
         assert_eq!(
-            with_notes(
-                call.clone(),
-                CallNotes {
-                    description: Some("Writing tests"),
-                    needs_human: Some("It goes to a customer"),
-                }
-            ),
+            with_description(call.clone(), Some("Writing tests")),
             json!({
                 "id": "c_1",
                 "function_id": "workflow::start",
                 "arguments": { "x": 1 },
                 "description": "Writing tests",
-                "needs_human": "It goes to a customer",
             })
         );
-        assert_eq!(with_notes(call.clone(), CallNotes::default()), call);
-    }
-
-    /// Hooks pass the agent's reason on, to a phone for example.
-    #[test]
-    fn a_secret_in_the_agents_reason_is_masked() {
-        let reason = |text: &str| {
-            let notes = CallNotes {
-                needs_human: Some(text),
-                ..CallNotes::default()
-            };
-            with_notes(json!({}), notes)["needs_human"].clone()
-        };
-        assert_eq!(
-            reason("Log in with password hunter2-made-up?"),
-            "Log in with password [masked]"
-        );
-        for plain in ["It resets the password of a customer", ""] {
-            assert_eq!(reason(plain), plain);
-        }
+        assert!(with_description(call, None).get("description").is_none());
     }
 
     /// A released hold resumes after the holder, and the resume marker never

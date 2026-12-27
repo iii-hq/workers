@@ -33,11 +33,9 @@
 //!      For `approval::evaluate` a policy `allow` is a hold: a probe's
 //!      arguments are not the call's, which the policy may judge
 //!
-//!   9. a call that all of this allows, but that the agent itself wants a
-//!      person for (`needs_human`) → hold, in every mode and past every
-//!      grant: the agent asks about this one call. So does a write to the
-//!      gate's own configuration entry ([`writes_own_entry`]), which could
-//!      list a marked function in `needs_no_human`
+//!   9. a write to the gate's own configuration entry ([`writes_own_entry`])
+//!      that all of this allows → hold, in every mode and past every grant:
+//!      it could list a marked function in `needs_no_human`
 //!  10. a call that is still allowed: a function its own worker marks
 //!      `metadata.needs_human` → hold, in every mode, and so does one whose
 //!      mark cannot be read. An approved_always grant lifts the mark, unless
@@ -64,8 +62,6 @@ pub struct CallView<'a> {
     pub namespace: Option<&'a str>,
     pub implicit_namespace: Option<&'a str>,
     pub arguments: &'a Value,
-    /// The agent asks for a person to allow this one call.
-    pub needs_human: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -135,8 +131,6 @@ pub enum HoldCause {
     PersonAllowed,
     /// A sub-agent in another harness: the person approves each one.
     ForeignSpawn,
-    /// The agent asked for a person to allow this one call.
-    AgentAsked,
     /// A write to the gate's own configuration entry.
     OwnEntry,
     /// The function's own worker says a person must allow each call.
@@ -183,9 +177,6 @@ pub async fn decide_since(
     let outcome = decide_by_settings(cfg, settings, call, policy_client, asker).await;
     if outcome != Outcome::Allow {
         return outcome;
-    }
-    if call.needs_human {
-        return Outcome::Hold(HoldCause::AgentAsked);
     }
     if writes_own_entry(call.function_id, call.arguments) {
         return Outcome::Hold(HoldCause::OwnEntry);
@@ -619,7 +610,6 @@ pub(crate) mod tests {
             namespace,
             implicit_namespace: namespace,
             arguments: &args,
-            needs_human: false,
         };
         decide(cfg, s, &call, p, Asker::Gate).await
     }
@@ -631,70 +621,6 @@ pub(crate) mod tests {
             never: never.iter().map(|p| (*p).to_string()).collect(),
             always_ask: always_ask.iter().map(|p| (*p).to_string()).collect(),
             ..config(vec![json!("*")], Some("p::check"))
-        }
-    }
-
-    /// [`run`] for a call the agent asks a person about.
-    async fn run_asking(cfg: &WorkerConfig, s: &ApprovalSettings, p: &FakePolicy) -> Outcome {
-        let args: Value = serde_json::from_str(ARGS).unwrap();
-        let call = CallView {
-            session_id: "s_1",
-            function_id: "mail::send",
-            namespace: Some("laptop"),
-            implicit_namespace: Some("laptop"),
-            arguments: &args,
-            needs_human: true,
-        };
-        decide(cfg, s, &call, p, Asker::Gate).await
-    }
-
-    /// The agent's ask holds the call, whatever rule, grant, trust entry, mode
-    /// or policy allows it.
-    #[tokio::test]
-    async fn a_call_the_agent_asks_a_person_about_holds_whatever_allows_it() {
-        let p = FakePolicy::replying(json!({ "decision": "allow" }));
-        for mode in MODES {
-            let mut s = settings(mode, &["mail::send"]);
-            s.always_allow.clone_from(&s.approved_always);
-            for cfg in [
-                config(vec![json!("*")], None),
-                config(vec![], Some("p::check")),
-                floored(&[], &["mail::*"]),
-            ] {
-                assert_eq!(
-                    run(&cfg, &s, "mail::send", &p).await,
-                    Outcome::Allow,
-                    "{mode:?}"
-                );
-                assert_eq!(
-                    run_asking(&cfg, &s, &p).await,
-                    Outcome::Hold(HoldCause::AgentAsked),
-                    "{mode:?}"
-                );
-            }
-        }
-    }
-
-    /// Asking turns only an allow into a question. It never gets a call denied
-    /// that would have run.
-    #[tokio::test]
-    async fn asking_a_person_changes_only_an_allow() {
-        let p = FakePolicy::replying(json!({ "decision": "deny" }));
-        for mode in MODES {
-            let s = settings(mode, &[]);
-            for cfg in [
-                floored(&["mail::*"], &[]),
-                floored(&[], &["mail::*"]),
-                config(vec![json!("!mail::*")], None),
-                config(vec![], Some("p::check")),
-                config(vec![], None),
-            ] {
-                let expected = match run(&cfg, &s, "mail::send", &p).await {
-                    Outcome::Allow => Outcome::Hold(HoldCause::AgentAsked),
-                    outcome => outcome,
-                };
-                assert_eq!(run_asking(&cfg, &s, &p).await, expected, "{mode:?}");
-            }
         }
     }
 
@@ -879,7 +805,6 @@ pub(crate) mod tests {
                         namespace: Some("laptop"),
                         implicit_namespace: Some("laptop"),
                         arguments: &arguments,
-                        needs_human: false,
                     };
                     let outcome = decide(&cfg, &s, &call, &p, Asker::Gate).await;
                     assert_eq!(&outcome, expected, "{mode:?} {function_id} {arguments}");
@@ -1323,7 +1248,6 @@ pub(crate) mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments: &args,
-            needs_human: false,
         };
         let out = tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -1563,7 +1487,6 @@ pub(crate) mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments: &json!({}),
-            needs_human: false,
         };
         assert!(matches!(
             decide(&cfg, &settings, &call, &p, Asker::Probe).await,
@@ -1590,7 +1513,6 @@ pub(crate) mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments: &probe_args,
-            needs_human: false,
         };
         let mut on_arguments = config(
             vec![
@@ -1647,7 +1569,6 @@ pub(crate) mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments: &args,
-            needs_human: false,
         };
         let allow = FakePolicy::replying(json!({ "decision": "allow" }));
         assert_eq!(
@@ -1717,7 +1638,6 @@ pub(crate) mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments: &args,
-            needs_human: false,
         };
         decide(cfg, s, &call, p, asker).await
     }

@@ -436,8 +436,6 @@ async fn floor_refusal(deps: &Deps, record: &PendingApprovalRecord) -> Option<De
         namespace: record.namespace.as_deref(),
         implicit_namespace: record.implicit_namespace.as_deref(),
         arguments: args,
-        // The floor's denials do not turn on it.
-        needs_human: false,
     };
     let function_id = &record.function_id;
     Some(match ladder::floor_denial(&cfg, &view)? {
@@ -649,7 +647,6 @@ mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments_excerpt: json!({ "cmd": "ls" }),
-            needs_human: None,
             each_time: false,
             summary: None,
             pending_at: 100,
@@ -680,7 +677,6 @@ mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments_excerpt: json!({ "cmd": "ls" }),
-            needs_human: None,
             each_time: false,
             summary: None,
             pending_at: 200,
@@ -1343,7 +1339,6 @@ mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments_excerpt: json!({ "path": requested_root }),
-            needs_human: None,
             each_time: false,
             summary: None,
             pending_at: 100,

@@ -1471,7 +1471,6 @@ export function applyEntryUpsert(
       pendingApproval: existing.pendingApproval,
       sessionId: existing.sessionId ?? segment.sessionId,
       namespace: existing.namespace ?? segment.namespace,
-      needsHuman: existing.needsHuman,
       eachTime: existing.eachTime,
       described: existing.described,
       filesystemAccess: existing.filesystemAccess ?? segment.filesystemAccess,

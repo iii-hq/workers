@@ -1099,21 +1099,6 @@ export function FunctionCallCard({
         />
       ) : pending ? (
         <div className="flex flex-col gap-2 border-t border-edge px-3 py-2.5">
-          {message.needsHuman !== undefined ? (
-            <div
-              className="flex flex-col gap-1 font-inter text-body text-ink"
-              data-needs-human=""
-            >
-              {message.needsHuman ? (
-                <>
-                  <p>The agent asks you to decide. In its words:</p>
-                  <TheirWords>{message.needsHuman}</TheirWords>
-                </>
-              ) : (
-                <p>The agent asks you to decide. It gave no reason.</p>
-              )}
-            </div>
-          ) : null}
           <p className="font-inter text-body text-ink-faint">
             {message.namespace
               ? `Execution is paused until you approve or deny this call in namespace ${message.namespace}.`

@@ -113,9 +113,8 @@ implementation):
    `allow` → allow · `deny` → deny · `needs_approval` → **hold**; a
    reply without a valid `decision` → **hold**; a failed or timed-out call →
    **deny** (`gate_unavailable`). With no `policy` configured → **hold**.
-9. a call all of this allows, but that the agent itself wants a person for
-   (`needs_human`) → **hold**, in every mode (below). So is a write to the
-   gate's own configuration entry
+9. a write to the gate's own configuration entry that all of this allows →
+   **hold**, in every mode
 10. a call that is still allowed, of a function its own worker marks as
     needing a person (`metadata.needs_human`) → **hold**, in every mode. An
     `approved_always` grant lifts the mark unless it is `"each_time"` or cannot
@@ -263,9 +262,8 @@ valid as a whole (below) lifts nothing: the call holds, grant or not. Grants are
 (human-only), but any caller outside the agent's turn that can reach it, and
 anything that can write the `approval_settings` state scope, can make a
 grant; keep `state::*` writes away from agents (or in `never`) on a
-deployment that relies on `always_ask`. A pending record says why a call was
-held only when the agent asked for a person (`needs_human`, below), so a
-console cannot tell an `always_ask` hold from any other.
+deployment that relies on `always_ask`. A pending record does not say why a
+call was held, so a console cannot tell an `always_ask` hold from any other.
 To make a function ask every time again in a session that has a grant for
 it, clear the session's settings (`approval::clear-settings`).
 
@@ -303,16 +301,6 @@ release of this hold. `approval::evaluate` answers `needs_approval` for it
 Without approval-gate on the engine, delegation follows the engine's trust
 like every other agent call: the harness starts it with no approval, and
 its permission questions still come to the person as cards.
-
-An agent can also want a person for one call: it sets `needs_human` with its
-reason beside the call (the harness's `agent_call`). Where this deployment
-would let the call run, by mode, grant, rule or policy, the gate holds it
-instead; a call that is denied or held anyway stays so. The pending record
-carries the reason as `needs_human`: one line, at most 300 characters, empty
-when the agent gave none. Those
-are the agent's own words: show them as the agent's, and as text. The harness
-masks secrets of a known shape in them, but can miss some. The field only adds a question. An agent that leaves it out gets what
-this deployment decides, and no value says that a call needs no person.
 
 ### Functions that need a person
 

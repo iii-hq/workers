@@ -63,12 +63,10 @@ const held: ApprovalStreamEvent = {
   pendingApproval: true,
   functionCallId: 'fc-1',
   sessionId: 's-1',
-  needsHuman: 'It goes to a customer',
   eachTime: true,
   described: 'Empties the mailbox for good.',
 }
 const brought = {
-  needsHuman: held.needsHuman,
   eachTime: held.eachTime,
   described: held.described,
 }

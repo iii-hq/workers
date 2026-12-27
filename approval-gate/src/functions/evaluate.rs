@@ -65,7 +65,6 @@ pub async fn handle(deps: &Deps, req: EvaluateRequest) -> Result<EvaluateRespons
         namespace: req.namespace.as_deref(),
         implicit_namespace: req.implicit_namespace.as_deref(),
         arguments: &arguments,
-        needs_human: false,
     };
     let outcome = ladder::decide(&cfg, &effective, &view, deps.iii.as_ref(), Asker::Probe).await;
     answer(&req.function_id, outcome)
@@ -159,10 +158,6 @@ fn hold_reason(function_id: &str, cause: HoldCause) -> String {
         HoldCause::PersonAllowed => {
             format!("{function_id} requires human approval for each call")
         }
-        // Only the gate sees a call the agent wants a person for.
-        HoldCause::AgentAsked => {
-            format!("{function_id} requires human approval: the agent asked for it")
-        }
         HoldCause::OwnEntry => format!(
             "{function_id} requires human approval every time: it changes approval-gate's own configuration"
         ),
@@ -236,7 +231,6 @@ mod tests {
             },
             HoldCause::PolicyAllowedProbe,
             HoldCause::ForeignSpawn,
-            HoldCause::AgentAsked,
             HoldCause::OwnEntry,
             HoldCause::Marked,
             HoldCause::MarkedEachTime { description: None },

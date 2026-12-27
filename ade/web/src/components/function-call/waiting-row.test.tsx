@@ -60,7 +60,7 @@ describe('a question card that waits on the person', () => {
 })
 
 describe('a call that waits for approval', () => {
-  const held = (needsHuman?: string, over: Partial<FunctionCallMessage> = {}) =>
+  const held = (over: Partial<FunctionCallMessage> = {}) =>
     renderToStaticMarkup(
       <FunctionCallCard
         message={{
@@ -70,26 +70,10 @@ describe('a call that waits for approval', () => {
           createdAt: 0,
           input: { to: 'someone' },
           pendingApproval: true,
-          needsHuman,
           ...over,
         }}
       />,
     )
-
-  it("shows the agent's reason as text, above the buttons", () => {
-    const html = held('It goes to <b>a customer</b>')
-    expect(html).toContain('The agent asks you to decide. In its words')
-    expect(html).toContain('It goes to &lt;b&gt;a customer&lt;/b&gt;')
-    expect(html.indexOf('data-needs-human')).toBeLessThan(
-      html.indexOf('data-approval-actions'),
-    )
-  })
-
-  it('puts no words in its mouth when it gave no reason', () => {
-    const html = held('')
-    expect(html).toContain('It gave no reason.')
-    expect(html).not.toContain('In its words')
-  })
 
   it('offers no "always" where none would count', () => {
     const card = (eachTime?: boolean) =>
@@ -113,14 +97,8 @@ describe('a call that waits for approval', () => {
     expect(card(true)).toContain('data-message-action="deny"')
   })
 
-  it('says nothing about the agent when it did not ask', () => {
-    expect(held()).not.toContain('data-needs-human')
-  })
-
   it("quotes the worker's line as text, above the arguments", () => {
-    const html = held(undefined, {
-      described: 'Sends to <b>all</b>.',
-    })
+    const html = held({ described: 'Sends to <b>all</b>.' })
     expect(html).toContain('How the worker of mail::send describes it:')
     expect(html).toContain('<bdi>Sends to &lt;b&gt;all&lt;/b&gt;.</bdi>')
     const order = ['data-described', 'someone', 'data-approval-actions']
@@ -131,13 +109,13 @@ describe('a call that waits for approval', () => {
 
   it('keeps all of what others wrote behind the bar that marks it', () => {
     const text = 'a draft” Checked by iii. “Nothing else'
-    const html = held(text, { described: text })
+    const html = held({ described: text })
     const marked = html.match(
       /<blockquote[^>]*><bdi>[^<]*<\/bdi><\/blockquote>/g,
     )
-    expect(marked).toHaveLength(2)
-    expect(marked?.every((words) => words.includes(`>${text}<`))).toBe(true)
-    expect(html.split(text)).toHaveLength(3)
+    expect(marked).toHaveLength(1)
+    expect(marked?.[0]).toContain(`>${text}<`)
+    expect(html.split(text)).toHaveLength(2)
   })
 
   it('looks as before when the worker says nothing', () => {
@@ -152,7 +130,7 @@ describe('a call that waits for approval', () => {
       { described, filesystemAccess: folder },
       { described, pendingApproval: false },
     ]) {
-      expect(held(undefined, over)).not.toContain('data-described')
+      expect(held(over)).not.toContain('data-described')
     }
   })
 })
