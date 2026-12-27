@@ -854,8 +854,9 @@ function Timeline({
     }
     if (viewNow !== before) return true
     // The time it stood still is no step to catch up in one frame: the next
-    // move starts as a glide.
-    clock.lastWall = 0
+    // move starts as a glide. (Behind but not moved: called twice in one
+    // millisecond.)
+    if (gap <= 0) clock.lastWall = 0
     return false
   }, [lastActivity])
 
@@ -916,14 +917,20 @@ function Timeline({
   // the virtual clock, so structure freezes with the track when parked
   // (identical state values bail out of re-rendering).
   useEffect(() => {
-    const interval = setInterval(() => {
+    const tick = () => {
       // Timers go on in a hidden tab, where nobody sees the strip. Each tick
       // would render it, and that moves the clock for the next one.
       if (document.hidden) return
       if (applyMotion()) wakeRef.current?.()
       setStructureNow(Math.round(clockRef.current.viewNow))
-    }, 250)
-    return () => clearInterval(interval)
+    }
+    const interval = setInterval(tick, 250)
+    // Seen again: right at once, not at the next tick.
+    document.addEventListener('visibilitychange', tick)
+    return () => {
+      clearInterval(interval)
+      document.removeEventListener('visibilitychange', tick)
+    }
   }, [applyMotion])
 
   const registerLiveBar = useCallback(

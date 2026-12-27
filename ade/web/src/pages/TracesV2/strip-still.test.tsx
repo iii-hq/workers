@@ -129,7 +129,7 @@ it('glides on when it wakes, in small steps and not in one jump', async () => {
 it('moves nothing in a hidden tab', async () => {
   await show([span('new', 100)])
   await framesIn(500)
-  vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
   // A browser runs no frames there either.
   frames.mockImplementation(() => 1)
   await framesIn(100)
@@ -137,6 +137,12 @@ it('moves nothing in a hidden tab', async () => {
   // Less than the strip's own five-second look at what is still running.
   await framesIn(3_000)
   expect(shift()).toBe(before)
+  // Seen again, it moves at once.
+  hidden.mockReturnValue(false)
+  await act(async () => {
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  expect(shift()).not.toBe(before)
 })
 
 it('the live dot animates only what needs no painting', () => {
