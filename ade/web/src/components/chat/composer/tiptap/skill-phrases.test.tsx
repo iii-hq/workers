@@ -18,9 +18,11 @@ import { litPhrases } from './skill-phrases'
 /** "babysit this PR", in the editor the chat really mounts. */
 
 const listed = vi.hoisted(() => vi.fn())
+const read = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/backend/directory-prompts', async (original) => ({
   ...(await original<object>()),
   listSkills: listed,
+  getSkill: read,
 }))
 vi.mock('@/lib/iii-client', async (original) => ({
   ...(await original<object>()),
@@ -695,6 +697,47 @@ describe('the card', () => {
     await type('babysit next')
     expect(lit()).toEqual(['babysit'])
     expect(card()).toBeNull()
+  })
+
+  it('opens the skill’s file, or says that there is none', async () => {
+    const onOpenFileMention = vi.fn()
+    await render({ onOpenFileMention })
+    await type('babysit this')
+    await tap('babysit')
+    const view = () => act(async () => cardButton('View instructions')?.click())
+    read.mockRejectedValueOnce(new Error('timeout'))
+    await view()
+    expect(card()?.textContent).toContain('could not be looked up')
+    read.mockResolvedValueOnce({ id: 'babysit-pr' })
+    await view()
+    expect(card()?.textContent).toContain('Its file could not be found.')
+    read.mockResolvedValueOnce({ path: '/made/up/babysit-pr/SKILL.md' })
+    await view()
+    expect(read.mock.lastCall?.[1]).toBe('babysit-pr')
+    expect(onOpenFileMention).toHaveBeenCalledExactlyOnceWith({
+      path: '/made/up/babysit-pr/SKILL.md',
+    })
+    expect(card()).toBeNull()
+    expect(lit()).toEqual(['babysit'])
+    expect(document.activeElement).toBe(field())
+  })
+
+  // Prevents: a slow answer that opens the file beside another chat.
+  it('opens nothing once its message box is gone', async () => {
+    const onOpenFileMention = vi.fn()
+    await render({ onOpenFileMention })
+    await type('babysit this')
+    await tap('babysit')
+    let answer = (_: object) => {}
+    read.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+    await act(async () => cardButton('View instructions')?.click())
+    await again()
+    await act(async () => answer({ path: '/made/up/babysit-pr/SKILL.md' }))
+    expect(onOpenFileMention).not.toHaveBeenCalled()
   })
 
   // Prevents: a wrong guess between two skills.
