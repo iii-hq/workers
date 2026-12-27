@@ -58,6 +58,9 @@
   (D8). A project's `bad_setting` lands where its `field` points: `skip_permissions` under
   Permission prompts, `autocompact` under Auto-compact, anything else under the form. The switch is
   in settings search.
+- **The machine's processor, memory and disk in a chat's side panel.** One more section, off until you
+  tick "Machine" in the "Sections" list. It needs the `system` worker, and follows it only while the
+  section is on screen.
 - **What is left of the limits, and of the context, in a chat's side panel.** Two more sections, off
   until you tick them in the "Sections" list: "Limits" says what is left of the week, and opened of
   the five hours, with the time each starts again, for the account the chat runs on: Claude

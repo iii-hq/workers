@@ -23,18 +23,21 @@ const GROUP_LABELS: Record<ContextGroup, string> = {
   observers: 'Observers',
   limits: 'Limits',
   context: 'Context window',
+  machine: 'Machine',
 }
 
 /** Shown only once somebody asks for them. */
 const OFF_AT_FIRST: readonly string[] = [
   'limits',
   'context',
+  'machine',
 ] satisfies ContextGroup[]
 
 /** The place of a group that isn't its index: right after the last one. */
 const RANKS: Partial<Record<ContextGroup, number>> = {
   limits: 1110,
   context: 1120,
+  machine: 1130,
 }
 
 /** The rows of the Project section: each shows or hides by itself. */
@@ -258,11 +261,13 @@ export function useContextSections(): ContextSectionInfo[] {
   const workers = useExtContextSections()
   const stored = useSyncExternalStore(order.subscribe, order.read, order.read)
   // Sidechats is a section only where the engine has side chats.
-  const { sideChats, accountUsage } = useKnownChatCapabilities()
+  const { sideChats, accountUsage, machineLoad } = useKnownChatCapabilities()
   return useMemo(() => {
     const known: (ContextSectionInfo & { rank: number })[] = [
       ...CONTEXT_GROUPS.flatMap((id, index) =>
-        (id === 'sidechats' && !sideChats) || (id === 'limits' && !accountUsage)
+        (id === 'sidechats' && !sideChats) ||
+        (id === 'limits' && !accountUsage) ||
+        (id === 'machine' && !machineLoad)
           ? []
           : [{ id, index }],
       ).map(({ id, index }) => ({
@@ -291,7 +296,7 @@ export function useContextSections(): ContextSectionInfo[] {
       const { rank: _rank, ...info } = section
       return [info]
     })
-  }, [workers, stored, sideChats, accountUsage])
+  }, [workers, stored, sideChats, accountUsage, machineLoad])
 }
 
 /** Tests start from a clean slate. */

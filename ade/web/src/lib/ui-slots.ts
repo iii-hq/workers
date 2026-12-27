@@ -105,6 +105,7 @@ export const CONTEXT_PANEL_GROUPS = [
   // `order` is placed against. `context-groups` says where they go.
   'limits',
   'context',
+  'machine',
 ] as const
 
 export interface RegisteredComposerAction extends ComposerActionRegistration {
