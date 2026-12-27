@@ -8,7 +8,8 @@ const mocks = vi.hoisted(() => ({
   readFolders: vi.fn<() => Promise<unknown>>(),
   validate: vi.fn(),
 }))
-vi.mock('@/hooks/use-media-query', () => ({
+vi.mock('@/hooks/use-media-query', async (original) => ({
+  ...(await original<typeof import('@/hooks/use-media-query')>()),
   useMediaQuery: () => mocks.phone,
 }))
 vi.mock('@/lib/backend/folders', () => ({
