@@ -66,6 +66,8 @@ export function RichComposerFromProps(props: Props) {
     },
     send: {
       submit: props.onSubmit,
+      submitInBackground: props.onSubmitInBackground,
+      newChat: props.newChat,
       stop: props.onStop ?? nothing,
       streaming: props.isStreaming ?? false,
       stopping: props.stopping ?? false,

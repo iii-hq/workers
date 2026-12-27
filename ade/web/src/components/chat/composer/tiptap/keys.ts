@@ -21,7 +21,11 @@ import {
   listOutdentForTab,
 } from '@/lib/composer-editor/list-edit-indent'
 import { collapseShownMarkdownSource } from '@/lib/composer-editor/markdown-source-edits'
-import { isSendEvent, type SendKey } from '@/lib/send-key'
+import {
+  isBackgroundSendEvent,
+  isSendEvent,
+  type SendKey,
+} from '@/lib/send-key'
 import { moveToBoundary } from './boundary-keys'
 import { applyMarkdownEdit, markdownSelection } from './draft'
 import { hasAncestor } from './input-rules'
@@ -30,6 +34,8 @@ import { hasAncestor } from './input-rules'
 export interface ComposerKeyHandlers {
   sendKey: SendKey
   submit: () => void
+  /** Send and go on in another new chat; `newChat` says this one is new. */
+  background?: { newChat: boolean; submit: () => void }
   /** An open menu's keys come first: arrows, Enter, Tab, Escape. */
   menu: (event: KeyboardEvent) => boolean
   /** ↑ and ↓ with nowhere to go in the draft: the queued messages. */
@@ -128,6 +134,17 @@ export function handleComposerKey(
     !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey
   switch (event.key) {
     case 'Enter':
+      if (
+        handlers.background &&
+        isBackgroundSendEvent(
+          handlers.sendKey,
+          event,
+          handlers.background.newChat,
+        )
+      ) {
+        handlers.background.submit()
+        return true
+      }
       if (isSendEvent(handlers.sendKey, event)) {
         handlers.submit()
         return true

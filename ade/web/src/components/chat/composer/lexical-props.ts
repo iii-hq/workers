@@ -73,6 +73,8 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     workingDirLocked: false,
 
     onSubmit: send.submit,
+    onSubmitInBackground: send.submitInBackground,
+    newChat: send.newChat,
     onStop: send.stop,
     isStreaming: send.streaming,
     stopping: send.stopping,

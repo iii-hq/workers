@@ -19,6 +19,7 @@ import {
   type CreatedWorktree,
   parseGlobalWorktrees,
   WORKTREE_CREATE_FUNCTION_ID,
+  WORKTREE_REMOVE_FUNCTION_ID,
   type WorktreeStart,
   worktreeNotice,
   worktreeStart,
@@ -114,9 +115,27 @@ type NewChat = Pick<
 /** Worktrees made for a chat whose message then did not go out. */
 const unused = new Map<string, { from: string; start: Promise<ChatStart> }>()
 
+/** Handed back by `keepChatStart`, with the choices they were made for. */
+const kept = new Map<string, { from: string; start: ChatStart }>()
+const choicesOf = (chat: Pick<NewChat, 'workingDir' | 'projectId'>) =>
+  JSON.stringify([chat.workingDir ?? null, chat.projectId ?? null])
+
+/**
+ * A start whose chat has no session after all: that chat's next try gets it,
+ * as long as `chat` still has the same folder and project. For one of
+ * `startChatsTogether`, which nobody else keeps.
+ */
+export function keepChatStart(
+  chat: Pick<NewChat, 'id' | 'workingDir' | 'projectId'>,
+  start: ChatStart,
+): void {
+  kept.set(chat.id, { from: choicesOf(chat), start })
+}
+
 /** The chat's session exists, so its worktree is taken. */
 export function chatStarted(chatId: string): void {
   unused.delete(chatId)
+  kept.delete(chatId)
 }
 
 /**
@@ -129,6 +148,8 @@ export function chatStarted(chatId: string): void {
 export async function startNewChat(chat: NewChat): Promise<ChatStart | null> {
   if (!chat.draft || chat.parentId || chat.keepFolder || chat.noProject)
     return null
+  const back = kept.get(chat.id)
+  if (back?.from === choicesOf(chat)) return back.start
   const how = await wanted(chat)
   if (!('from' in how)) return how
   const from = JSON.stringify([how.dir, how.projectId, how.from])
@@ -142,6 +163,61 @@ export async function startNewChat(chat: NewChat): Promise<ChatStart | null> {
   return start
 }
 
+/**
+ * Several new chats on one question, each in a worktree of its own from the
+ * same commit: all of them, or an error and none. That holds whatever the
+ * setting for new chats says, because they would write into one folder
+ * otherwise. The first one fetches, so its notice is for the person.
+ */
+export async function startChatsTogether(
+  chat: Pick<NewChat, 'projectId' | 'workingDir'>,
+  count: number,
+): Promise<ChatStart[]> {
+  const how = await wanted({ ...chat, id: '', draft: true }, true)
+  if (!('from' in how))
+    throw new Error('the harness is too old for chats in worktrees')
+  const first = await own(how)
+  const { commit } = first.worktree
+  // Without it the others would start wherever the branch is by then.
+  if (!commit)
+    return takeBack([first], new Error('its worktree names no commit'))
+  const others = await Promise.allSettled(
+    Array.from({ length: count - 1 }, () =>
+      own({ ...how, from: { commit, fromRemote: false } }),
+    ),
+  )
+  const failed = others.find((other) => other.status === 'rejected')
+  const made = [
+    first,
+    ...others.flatMap((o) => (o.status === 'fulfilled' ? o.value : [])),
+  ]
+  return failed ? takeBack(made, failed.reason) : made
+}
+
+type OwnStart = ChatStart & { worktree: CreatedWorktree }
+
+async function own(how: Wanted): Promise<OwnStart> {
+  const { worktree, ...start } = await make(how)
+  if (!worktree)
+    throw new Error(start.notice ?? 'this folder is in no git repository')
+  return { ...start, worktree }
+}
+
+/** Nothing has run in them, so the IDE worker lets them go with their branch.
+    Throws `why`, with those that stay: a worker may not be able to. */
+async function takeBack(made: OwnStart[], why: unknown): Promise<never> {
+  const stay: string[] = []
+  const client = await getIiiClient()
+  for (const { worktree } of made)
+    await client
+      .call(WORKTREE_REMOVE_FUNCTION_ID, { path: worktree.path })
+      .catch(() => stay.push(worktree.path))
+  if (stay.length === 0) throw why
+  throw new Error(
+    `${errText(why)}. Made already, and still there: ${stay.join(', ')}`,
+  )
+}
+
 interface Wanted {
   dir: string
   projectId?: string
@@ -150,7 +226,11 @@ interface Wanted {
 
 /** Read afresh for every start: what was read when the page opened knows
     nothing of a harness that came up later. */
-async function wanted(chat: NewChat): Promise<Wanted | ChatStart> {
+async function wanted(
+  chat: NewChat,
+  /** Also where new chats get none. */
+  always = false,
+): Promise<Wanted | ChatStart> {
   const harness = await functions('harness::')
   if (harness.size === 0) throw new Error('the harness is not there. Try again')
   const dir = chat.workingDir ?? (await fetchNewChatWorkingDir())
@@ -169,7 +249,10 @@ async function wanted(chat: NewChat): Promise<Wanted | ChatStart> {
   const project = chat.projectId
     ? list.projects.find((p) => p.id === chat.projectId)
     : projectOf(dir, list.projects)
-  const from = worktreeStart(settings, project)
+  const from = worktreeStart(
+    always ? { ...settings, newChats: true } : settings,
+    always ? { worktree: { mode: 'on' } } : project,
+  )
   if (!from) return plain
   // Without this it would run wherever the harness was started.
   if (!dir) throw new Error('no folder is known yet. Pick one and send again')
@@ -195,7 +278,8 @@ async function functions(prefix: string): Promise<Set<unknown>> {
     failure throws, so that nothing runs in the person's own checkout. */
 async function make(
   { dir, projectId, from }: Wanted,
-  chatId: string,
+  /** Absent for several at once: none of them is on screen yet. */
+  chatId?: string,
 ): Promise<ChatStart> {
   const inFolder = (why?: string): ChatStart => ({
     folder: dir,
@@ -211,7 +295,7 @@ async function make(
   if (!ide.has(WORKTREE_CREATE_FUNCTION_ID))
     return inFolder('the IDE worker is too old to make one')
   const client = await getIiiClient()
-  making.add(chatId)
+  if (chatId) making.add(chatId)
   changed()
   try {
     const made = await client.call<CreatedWorktree>(
@@ -219,6 +303,7 @@ async function make(
       {
         path: dir,
         from_remote: from.fromRemote,
+        ...(from.commit ? { base: from.commit } : {}),
       },
       { timeoutMs: CREATE_TIMEOUT_MS },
     )
@@ -234,7 +319,7 @@ async function make(
     // A plain folder never had a worktree to miss.
     return inFolder(why.includes('not in a git repository') ? undefined : why)
   } finally {
-    making.delete(chatId)
+    if (chatId) making.delete(chatId)
     changed()
   }
 }

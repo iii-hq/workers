@@ -115,6 +115,10 @@ import type {
   ContextUsageReport,
   QueuedMessagePreview,
 } from '@/lib/backend/types'
+import {
+  dismissBackgroundNotice,
+  noticeBackgroundStart,
+} from '@/lib/background-notices'
 import { isWaitingOnAnswer, WAITING_ON_ANSWER_LABEL } from '@/lib/chat-activity'
 import {
   AskInSideChatContext,
@@ -207,6 +211,7 @@ import {
   parseCompactCommand,
   slashChip,
 } from '@/lib/slash-commands'
+import { startInBackground } from '@/lib/start-in-background'
 import { loadLastModel, saveNewChatNoProject } from '@/lib/storage'
 import { onThinkingLevelChangeRequest } from '@/lib/thinking-level-request'
 import {
@@ -389,6 +394,9 @@ function isAbortError(err: unknown): boolean {
   )
 }
 
+/** As with a send from an open chat: files upload before it goes out. */
+const startAwake = withScreenWakeLock(startInBackground)
+
 function makeSystemNotice(
   content: string,
   tone: 'info' | 'warn' | 'error' = 'info',
@@ -465,6 +473,8 @@ interface ChatViewProps {
   onStartNewChat?: (draft: NewChatDraft) => void
   /** The same, left in the new chat's composer for the person to send. */
   onOpenNewChat?: (draft: NewChatDraft) => void
+  /** Go on in another new chat with this one's choices, its message sent. */
+  onOpenNextChat?: (from: Conversation) => void
   onAppendMessage: (id: string, message: Message) => void
   onPatchMessage: (id: string, messageId: string, patch: MessagePatch) => void
   onCompactConversation: (id: string, marker: Message) => void
@@ -573,6 +583,7 @@ export function ChatView({
   onUpdateWorkingDir,
   onStartNewChat,
   onOpenNewChat,
+  onOpenNextChat,
   onAppendMessage,
   onPatchMessage,
   onCompactConversation,
@@ -2768,7 +2779,7 @@ export function ChatView({
   }, [])
   const inSideChat = side !== undefined
   const restoreDraft = useCallback(
-    (payload: ComposerSubmitPayload) => {
+    (payload: ComposerSubmitPayload, unsure = false) => {
       if (!conversationsCtx) return
       // A send the composer still has to make clears the draft: that comes
       // first, or it would clear this one.
@@ -2784,12 +2795,28 @@ export function ChatView({
       }
       putBack(conversation.id, [copy])
       refillComposers(conversation.id)
+      // The person is in another chat by now, and this one says nothing.
+      if (
+        !inSideChat &&
+        !composerRefills.has(conversation.id) &&
+        conversationsCtx.hasConversation(conversation.id)
+      )
+        noticeBackgroundStart({
+          chatId: conversation.id,
+          title: copy.text,
+          reason: unsure
+            ? 'the message is back in its composer. Look before you send it again'
+            : 'the message is back in its composer',
+          ...(unsure ? { unsure } : {}),
+        })
       return copy
     },
-    [conversationsCtx, putBack, conversation.id],
+    [conversationsCtx, putBack, conversation.id, inSideChat],
   )
   const takeBack = useCallback(
     (message: HeldBack) => {
+      // It is here now, which says more than the notice.
+      dismissBackgroundNotice(conversation.id)
       // The session may have had the words in its draft already.
       const known = conversationsCtx?.getDraftText(conversation.id)?.trim()
       const text = message.text.trim()
@@ -2829,6 +2856,8 @@ export function ChatView({
         return
       }
       const conversationId = conversation.id
+      // Sent again from here, what went wrong before is over.
+      dismissBackgroundNotice(conversationId)
       // A message never runs in a mode other than the one just picked.
       const harnessBefore = harnessSendRef.current.harness
       const stopsBefore = stops.get(conversationId) ?? 0
@@ -3197,7 +3226,7 @@ export function ChatView({
         conversationsCtx?.settleUnsentMessage(conversationId, userMsg.id, {
           keepRow: unsure,
         })
-        const copy = restoreDraft(payload)
+        const copy = restoreDraft(payload, unsure)
         giveBack()
         if (unsure && copy) {
           unsureCopies.set(userMsg.id, {
@@ -4032,6 +4061,71 @@ export function ChatView({
   const handleSubmit = useMemo(
     () => withScreenWakeLock(submitWithQuote),
     [submitWithQuote],
+  )
+
+  const permissionMode = approvalEnabled
+    ? (approvalSettings.mode ?? 'stored')
+    : null
+  const submitInBackground = useCallback(
+    (payload: ComposerSubmitPayload) => {
+      const from = conversationNowRef.current
+      const chat = { ...from, model: effectiveModel ?? from.model }
+      const command =
+        harnessSendRef.current.compact && parseCompactCommand(payload.text)
+      const send = backend.queueMessage
+      // The box is empty by now, so whatever can't start in the background is
+      // sent as always: a chat that has started, a command. Without a model,
+      // or before the list of them is read, that waits or says so here.
+      const unread = catalogLoading || modelOptions.length === 0
+      const stays = command || (from.draft && (!chat.model || unread))
+      if (!from.draft || stays || !conversationsCtx || !send) {
+        const leaves = !stays && onOpenNextChat !== undefined
+        void handleSubmit(payload)
+        if (leaves) onOpenNextChat(chat)
+        return
+      }
+      const { harness } = harnessSendRef.current
+      // Goes on without this view, which the next chat takes the place of.
+      void startAwake(payload, [chat], {
+        chats: conversationsCtx,
+        send,
+        hasMessage: backend.hasMessage,
+        modelOf: ({ model }) =>
+          modelOptions.find((option) => option.id === model),
+        harnessOf: () => harness,
+        permissionMode,
+      }).then(([start]) => {
+        if (start.state === 'deleted') return
+        for (const text of start.notices)
+          onAppendMessage(chat.id, makeSystemNotice(text, 'warn'))
+        if (start.reason !== undefined)
+          onAppendMessage(
+            chat.id,
+            makeSystemNotice(
+              `${start.unsure ? 'the message may have been sent' : 'nothing was sent'}: ${start.reason}`,
+              'error',
+            ),
+          )
+        noticeBackgroundStart({
+          chatId: chat.id,
+          title: payload.text,
+          reason: start.reason,
+          unsure: start.unsure,
+        })
+      })
+      onOpenNextChat?.(chat)
+    },
+    [
+      handleSubmit,
+      onOpenNextChat,
+      conversationsCtx,
+      backend,
+      effectiveModel,
+      modelOptions,
+      catalogLoading,
+      permissionMode,
+      onAppendMessage,
+    ],
   )
 
   // An untouched original going back to the queue is not a new ask: a side
@@ -5222,6 +5316,11 @@ export function ChatView({
     },
     send: {
       submit: handleSubmit,
+      submitInBackground:
+        onOpenNextChat && !side && !readOnly && !conversation.parentId
+          ? submitInBackground
+          : undefined,
+      newChat: conversation.draft === true,
       stop: handleStop,
       // A chat that starts is on its way: Stop ends the wait.
       streaming: streamingIndicator || chatStarting,

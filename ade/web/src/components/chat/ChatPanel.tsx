@@ -21,8 +21,9 @@ import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
+import { unsentDraft } from '@/hooks/use-conversations'
 import { useDefaultWorkingDir } from '@/hooks/use-default-working-dir'
-import { useMediaQuery } from '@/hooks/use-media-query'
+import { hasDesktopPointer, useMediaQuery } from '@/hooks/use-media-query'
 import {
   useConversationsWithWaiting,
   useObserverWaiting,
@@ -49,7 +50,7 @@ import {
   savePaneChat,
 } from '@/lib/chat-pane-selection'
 import { onChatDialogRequest, onChatShownRequest } from '@/lib/chat-requests'
-import { sendDraftWhenReady } from '@/lib/composer-insert'
+import { requestComposerFocus, sendDraftWhenReady } from '@/lib/composer-insert'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { errText } from '@/lib/errors'
 import { useFinishedUnseen } from '@/lib/finished-unseen'
@@ -60,9 +61,12 @@ import {
   getRemovalPreview,
   type RemovalPreview,
 } from '@/lib/sessions/removal-preview'
+import { draftLike, noticeInterruptedSends } from '@/lib/start-in-background'
 import { saveNewChatNoProject } from '@/lib/storage'
 import { cn } from '@/lib/utils'
+import type { Conversation } from '@/types/chat'
 import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
+import { BackgroundNotices } from './BackgroundNotices'
 import { ChatView } from './ChatView'
 import { ClaudeAccountsDialogHost } from './ClaudeAccountsDialog'
 import { ConversationLoadNotice } from './ConversationLoadNotice'
@@ -165,6 +169,7 @@ export function ChatPanel({
     retryConversations,
     missingConversationIds,
     restoreDraft,
+    addDraft,
     shellAvailable,
     shellLoading,
   } = useConversationsCtx()
@@ -468,6 +473,30 @@ export function ChatPanel({
     setNarrowView('chat')
     askProjectRef.current?.ask(id)
   }, [newChatMode, newChatOpen, createNew, showInPane, openNewChatDialog])
+  // Start in background: the same choices in an empty chat, ready to write in.
+  const openNextChat = useCallback(
+    (from: Conversation) => {
+      const written = (id: string) =>
+        Boolean(getDraftText(id)?.trim() || getDraftAttachments(id))
+      // One that holds words of its own is the next one already: it is in no
+      // list, so another one would hide it.
+      const begun = unsentDraft(
+        conversations.filter(({ id }) => id !== from.id),
+        null,
+        written,
+      )
+      const next = begun && written(begun.id) ? begun : draftLike(from)
+      if (next !== begun) addDraft(next)
+      handleSelect(next.id)
+      // Not on a phone: its keyboard would come up over the notice.
+      if (hasDesktopPointer()) requestComposerFocus()
+    },
+    [addDraft, handleSelect, conversations, getDraftText, getDraftAttachments],
+  )
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, on boot.
+  useEffect(() => {
+    if (!pinned) void noticeInterruptedSends(backend.hasMessage)
+  }, [])
   const openNewChatRef = useRef(openNewChat)
   openNewChatRef.current = openNewChat
 
@@ -699,7 +728,7 @@ export function ChatPanel({
         rootRef(node)
       }}
       className={cn(
-        'chat-surface flex min-h-0 min-w-0 flex-1 flex-col font-inter',
+        'chat-surface relative flex min-h-0 min-w-0 flex-1 flex-col font-inter',
         NEUTRAL_SURFACE,
       )}
       onPointerDownCapture={claimLead}
@@ -839,6 +868,9 @@ export function ChatPanel({
           </PageSidebar>
         ) : null}
 
+        {showChat && !pinned ? (
+          <BackgroundNotices onOpen={handleSelect} />
+        ) : null}
         {showChat && displayedConversation ? (
           <ChatView
             key={displayedConversation.id}
@@ -859,6 +891,7 @@ export function ChatPanel({
             onUpdateWorkingDir={setWorkingDir}
             onStartNewChat={handleNewChat}
             onOpenNewChat={openChatUnsent}
+            onOpenNextChat={pinned || !realBackend ? undefined : openNextChat}
             onAppendMessage={appendMessage}
             onPatchMessage={updateMessage}
             onCompactConversation={compactConversation}

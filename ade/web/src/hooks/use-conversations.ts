@@ -60,6 +60,10 @@ import {
   NO_PROJECT,
   projectOf,
 } from '@/lib/backend/projects'
+import {
+  dismissBackgroundNotice,
+  noticeInterrupted,
+} from '@/lib/background-notices'
 import { getChatCapabilities } from '@/lib/chat-capabilities'
 import { retireChatDraftSeed } from '@/lib/chat-draft-seeds'
 import { isChatStarting, stopChatStart } from '@/lib/chat-start'
@@ -1911,6 +1915,11 @@ export interface ConversationsApi {
    * had it, or lost it in a reload): local only, materialised on its first send like any draft. Not selected.
    */
   restoreDraft: (id: string, draft: { text: string; title?: string }) => void
+  /** Put an unsent chat into the list, not selected; one that is there only
+      takes its title. */
+  addDraft: (draft: Conversation) => void
+  /** As of now: false for one that was just deleted. */
+  hasConversation: (id: string) => boolean
   select: (id: string) => void
   /** Keep one session hydrated and subscribed while a chat panel is mounted. */
   watchConversation: (id: string) => () => void
@@ -3408,6 +3417,7 @@ export function useConversations(
           // A deleted chat never comes back as the draft it started as.
           retireChatDraftSeed(event.session_id)
           releaseMessage(event.session_id)
+          dismissBackgroundNotice(event.session_id)
           forgetArchiveSession(archiveRef.current, event.session_id)
           setArchiveVersion(archiveRef.current.version)
           deletesRef.current.count += 1
@@ -3994,6 +4004,23 @@ export function useConversations(
     [preferredModel, catalogSig, firstCatalogKey, clearConversationMissing],
   )
 
+  const addDraft = useCallback((draft: Conversation) => {
+    const add = (list: Conversation[]) =>
+      list.some((c) => c.id === draft.id)
+        ? list.map((c) =>
+            c.id === draft.id && c.draft ? { ...c, title: draft.title } : c,
+          )
+        : [draft, ...list]
+    // At once: its first message is often sent in the same tick.
+    conversationsRef.current = add(conversationsRef.current)
+    setConversations(add)
+  }, [])
+
+  const hasConversation = useCallback(
+    (id: string) => conversationsRef.current.some((c) => c.id === id),
+    [],
+  )
+
   const select = useCallback((id: string) => {
     pendingSelectIdRef.current = id
     setActiveId(id)
@@ -4320,6 +4347,7 @@ export function useConversations(
       for (const deletedId of deletedIds) {
         stopChatStart(deletedId)
         releaseMessage(deletedId)
+        dismissBackgroundNotice(deletedId)
         markConversationMissing(deletedId)
         invalidateSessionMetaLookup(deletedId)
         pendingCompletionBellRef.current.delete(deletedId)
@@ -5125,8 +5153,13 @@ export function useConversations(
   // unless a new chat has that slot.
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, on boot.
   useEffect(() => {
+    // A chat from the engine isn't here yet: then the page opens on the first.
+    const shown = (
+      conversationsRef.current.find((c) => c.id === loadActiveId()) ??
+      conversationsRef.current[0]
+    )?.id
     void forgetOldFiles().catch(() => undefined)
-    for (const { chatId, text } of heldMessages()) {
+    for (const { chatId, text, returned } of heldMessages()) {
       const chat = conversationsRef.current.find((c) => c.id === chatId)
       const now = chat?.draftText ?? text
       if (!loadNewChatDraft()) {
@@ -5142,6 +5175,8 @@ export function useConversations(
           refillComposers(chatId)
         } else if (!now) releaseMessage(chatId)
       })
+      // Not again on every reload.
+      if (!returned && chatId !== shown) noticeInterrupted(chatId, text)
     }
   }, [])
 
@@ -5205,6 +5240,8 @@ export function useConversations(
     missingConversationIds,
     createNew,
     restoreDraft,
+    addDraft,
+    hasConversation,
     select,
     watchConversation,
     rename,

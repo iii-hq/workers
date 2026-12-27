@@ -84,14 +84,17 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     }
   }, [editor])
 
-  const submit = () =>
+  const submit = (inBackground = false) =>
     state.submit(() => {
       // The sent bubble forms out of where the words were.
       const rect = shellRef.current
         ?.querySelector('.composer-editor > :first-child')
         ?.getBoundingClientRect()
       stageComposerHandoff(rect && rect.width > 0 ? rect : null)
-    })
+    }, inBackground)
+  const background = send.submitInBackground
+    ? { newChat: send.newChat === true, submit: () => submit(true) }
+    : undefined
 
   // The running turn keeps the options it started with.
   const locked = send.streaming || chat.blocked
@@ -137,7 +140,8 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       chips={chips}
       keys={{
         sendKey,
-        submit,
+        submit: () => submit(),
+        background,
         menu: (event) => menuRef.current?.onKey(event) ?? false,
         history: state.history,
       }}
@@ -151,9 +155,10 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       streaming={send.streaming}
       stopping={send.stopping}
       hasContent={state.hasContent}
-      queues={send.queueWhileStreaming}
+      // What can't go into the queue either leaves the button to Stop.
+      queues={send.queueWhileStreaming && !send.submitBlocked}
       disabled={!state.canSend}
-      onSend={submit}
+      onSend={() => submit()}
       onStop={send.stop}
     />
   )
@@ -390,6 +395,14 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                   // Inside the tap, so the browser lets the picker open.
                   fileInputRef.current?.click()
                   setSettingsOpen(false)
+                }
+              : undefined
+          }
+          onStartInBackground={
+            background?.newChat && state.hasContent
+              ? () => {
+                  setSettingsOpen(false)
+                  background.submit()
                 }
               : undefined
           }

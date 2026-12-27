@@ -174,6 +174,11 @@ export function isReturned(chatId: string): boolean {
   return returned.has(chatId)
 }
 
+/** Held by this page, not left behind by one before it. */
+export function isOurs(chatId: string): boolean {
+  return ours.has(chatId)
+}
+
 /** As after a reload, which leaves only what the browser stored. */
 export function forgetPageForTests(): void {
   returned.clear()
@@ -209,6 +214,17 @@ export type HasMessage = (
   chatId: string,
   entryId: string,
 ) => Promise<boolean | undefined>
+
+/** Whether one that a reload left on its way has arrived after all. */
+export async function heldArrived(
+  { chatId, sent }: HeldMessage,
+  hasMessage?: HasMessage,
+): Promise<boolean | undefined> {
+  if (!sent) return false
+  const arrived = await hasMessage?.(chatId, sent)
+  if (arrived) releaseMessage(chatId)
+  return arrived
+}
 
 /**
  * The message a reload kept from going out, once, for a chat that has its

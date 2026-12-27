@@ -20,6 +20,12 @@
 
 ### Added
 
+- **Start in background.** Cmd+Enter (Ctrl+Enter elsewhere) in a new chat sends the message and opens
+  the next new chat at once, with the same project, model and agent. Cmd+Alt+Enter does it
+  too, also where Cmd+Enter is the send key and in a chat that has started. On a phone it stands in
+  the composer's menu. The chat is in the sidebar from the first moment, and a line says when it has
+  started, with Open. One that could not start says why and keeps the message and its files as its
+  draft.
 - **A new chat can get a git worktree of its own.** Settings › Chat › "New chats in their own
   worktree" (off by default), or a project's own choice in its dialog. The first message makes the
   worktree beside the repository, on a new branch from the newest commit of the default branch, and

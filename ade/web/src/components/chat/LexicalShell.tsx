@@ -50,7 +50,12 @@ import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
 import type { MentionSearchContext } from '@/lib/mentions/types'
-import { isNewLineEvent, isSendEvent, useSendKey } from '@/lib/send-key'
+import {
+  isBackgroundSendEvent,
+  isNewLineEvent,
+  isSendEvent,
+  useSendKey,
+} from '@/lib/send-key'
 import { WORKSPACE_KEYS_WHILE_SEARCHING } from '@/lib/workspace-keys'
 import { animateComposerHeight } from './composer-height'
 import { AttachmentNode } from './lexical/AttachmentNode'
@@ -86,6 +91,8 @@ interface LexicalShellProps {
   /** Called on the chosen send key (see `lib/send-key`); the send button is
  the other way in. */
   onSubmit: () => void
+  /** Send and go on in another new chat; `newChat` says this one is new too. */
+  background?: { newChat: boolean; submit: () => void }
   placeholder?: string
   /**
    * The textbox's accessible name (default `message composer`); its
@@ -192,9 +199,11 @@ function ChangePlugin({ onChange }: { onChange: (text: string) => void }) {
  */
 function ComposerEnterPlugin({
   onSubmit,
+  background,
   menuOpenRef,
 }: {
   onSubmit: () => void
+  background?: { newChat: boolean; submit: () => void }
   menuOpenRef: React.MutableRefObject<boolean>
 }) {
   const [editor] = useLexicalComposerContext()
@@ -209,9 +218,13 @@ function ComposerEnterPlugin({
         // break the line.
         if (event.isComposing || event.keyCode === 229) return true
         if (menuOpenRef.current) return false
-        if (!isSendEvent(sendKey, event)) return false
+        const inBackground =
+          background !== undefined &&
+          isBackgroundSendEvent(sendKey, event, background.newChat)
+        if (!inBackground && !isSendEvent(sendKey, event)) return false
         event.preventDefault()
-        onSubmit()
+        if (inBackground) background.submit()
+        else onSubmit()
         return true
       },
       COMMAND_PRIORITY_BEFORE_LOW,
@@ -272,7 +285,7 @@ function ComposerEnterPlugin({
       offSend()
       offNewLine()
     }
-  }, [editor, onSubmit, menuOpenRef, sendKey])
+  }, [editor, onSubmit, background, menuOpenRef, sendKey])
   return null
 }
 
@@ -673,6 +686,7 @@ export function LexicalShell({
   lexicalEditorRef,
   onChange,
   onSubmit,
+  background,
   placeholder = 'Send a message…',
   ariaLabel = 'message composer',
   disabled,
@@ -748,7 +762,11 @@ export function LexicalShell({
         <ComposerTabPlugin />
         <ComposerListExitPlugin />
         <ComposerPastePlugin />
-        <ComposerEnterPlugin onSubmit={onSubmit} menuOpenRef={menuOpenRef} />
+        <ComposerEnterPlugin
+          onSubmit={onSubmit}
+          background={background}
+          menuOpenRef={menuOpenRef}
+        />
         <PillArrowNavPlugin />
         <HistoryNavPlugin onNav={onHistoryNav} menuOpenRef={menuOpenRef} />
         {/* After HistoryNavPlugin on purpose: same priority, later registration. */}

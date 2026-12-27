@@ -61,6 +61,7 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
       error: null,
     },
     ensureSession: async () => {},
+    hasConversation: () => true,
     getDraftText: () => mocks.draft.text,
     setDraftText: (_id: string, text: string) => {
       mocks.draft.text = text

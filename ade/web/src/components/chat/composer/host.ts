@@ -168,6 +168,11 @@ export interface ComposerSendHost {
    * back as the draft of a new composer, so clear in the same tick.
    */
   submit: (payload: ComposerSubmitPayload) => void
+  /** The same, and go on in another new chat. Absent where that isn't
+      offered; an edit of a queued message never goes there. */
+  submitInBackground?: (payload: ComposerSubmitPayload) => void
+  /** This chat has no message yet. */
+  newChat?: boolean
   stop: () => void
   /** A turn is running. */
   streaming: boolean

@@ -115,6 +115,8 @@ export function useDraftState(
   // send waits for them: without them it would be another message.
   const arriving = useRef(0)
   const waitsForFiles = useRef<string | null>(null)
+  // Whether what waits, for either reason, starts in the background.
+  const waitsInBackground = useRef(false)
 
   const read = useCallback((): ComposerSubmitPayload => {
     // An unchanged draft keeps its own spelling, unless files sit in it:
@@ -137,11 +139,13 @@ export function useDraftState(
   }, [editorRef])
 
   const submit = useCallback(
-    (beforeSend?: () => void) => {
+    (beforeSend?: () => void, inBackground = false) => {
       const { send: now, queue } = hostRef.current
       const payload = read()
       const empty = payload.text === '' && payload.attachments.length === 0
       const browsed = browsedRef.current
+      if (inBackground && browsed !== null) return
+      waitsInBackground.current = inBackground
       if (!canSendRef.current) {
         if (now.holdSubmit && browsed === null && payload.text !== '') {
           waiting.current = textRef.current
@@ -160,7 +164,9 @@ export function useDraftState(
       } else {
         if (empty) return
         beforeSend?.()
-        now.submit(payload)
+        // The box is emptied below, so it goes out one way or the other.
+        const to = (inBackground && now.submitInBackground) || now.submit
+        to(payload)
       }
       clear()
       hostRef.current.draft.onTextChange('')
@@ -178,7 +184,9 @@ export function useDraftState(
     // left over, it would send the next composer's draft.
     const claimed = claimDraftSend()
     const decided = waiting.current ?? claimed
-    if (decided?.trim() && decided === textRef.current) submit()
+    if (decided?.trim() && decided === textRef.current) {
+      submit(undefined, waiting.current !== null && waitsInBackground.current)
+    }
     for (const text of heldSends.current.splice(0)) {
       hostRef.current.send.submit({ text, attachments: [] })
     }
@@ -278,7 +286,7 @@ export function useDraftState(
         waitsForFiles.current = textRef.current
       } else if (sends) {
         setNotice(null)
-        submitRef.current()
+        submitRef.current(undefined, waitsInBackground.current)
       }
     },
     [],
@@ -495,6 +503,7 @@ export function useDraftState(
           setHasText(true)
           seed.onTextChange(text)
           waiting.current = text
+          waitsInBackground.current = false
         }
       }, composerId),
     ]

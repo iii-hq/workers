@@ -287,6 +287,7 @@ function installDrafts() {
     worktreeAvailable: false,
     memoryAvailable: false,
     approvalGateAvailable: false,
+    hasConversation: () => true,
     getDraftText: () => undefined,
     getDraftAttachments: () => undefined,
     setDraftText,

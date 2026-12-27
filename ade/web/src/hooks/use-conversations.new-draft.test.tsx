@@ -2,6 +2,10 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  backgroundNotices,
+  dismissBackgroundNotice,
+} from '@/lib/background-notices'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { beginChatStart } from '@/lib/chat-start'
 import { onComposerFocusRequest } from '@/lib/composer-insert'
@@ -96,6 +100,7 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
+  for (const { chatId } of backgroundNotices()) dismissBackgroundNotice(chatId)
   if (root) await act(async () => root?.unmount())
   root = null
 })
@@ -406,6 +411,15 @@ describe('the new chat across a browser restart', () => {
     returnMessage('c-held')
     await act(async () => api.setDraftText('c-held', 'Go'))
     await vi.waitFor(() => expect(heldMessages(true)).toEqual([]))
+  })
+
+  it('says which message was stopped, but for the one it opens on', async () => {
+    hold('c-one', 'First')
+    hold('c-two', 'Second')
+    // A chat from the engine: not in the list yet, so the page opens on another.
+    localStorage.setItem('iii-chat-active', 'c-from-the-engine')
+    await boot()
+    expect(backgroundNotices().map(({ chatId }) => chatId)).toEqual(['c-two'])
   })
 
   it('keeps the project of a held message after a chat without one', async () => {

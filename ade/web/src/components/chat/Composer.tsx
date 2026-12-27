@@ -274,6 +274,10 @@ interface ComposerProps {
   onThinkingLevelChange: (next: ThinkingLevel) => void
   onPermissionModeChange: (next: PermissionMode) => void
   onSubmit: (payload: ComposerSubmitPayload) => void
+  /** Send, and go on in another new chat. Absent where that isn't offered. */
+  onSubmitInBackground?: (payload: ComposerSubmitPayload) => void
+  /** This chat has no message yet. */
+  newChat?: boolean
   onStop?: () => void
   /** A stop was requested and the server hasn't finalized the turn yet. */
   stopping?: boolean
@@ -550,6 +554,8 @@ export function Composer({
   onThinkingLevelChange,
   onPermissionModeChange,
   onSubmit,
+  onSubmitInBackground,
+  newChat = false,
   onStop,
   stopping,
   isStreaming,
@@ -816,72 +822,90 @@ export function Composer({
   // would silently not apply, so the pickers stay locked while streaming.
   const optionsDisabled = isStreaming || blocked
 
-  const handleSubmit = useCallback(() => {
-    if (submitDisabled) {
-      // A chat that has just opened is still reading its transcript: the
-      // send is held and goes the moment it can (the pending-send effect
-      // below), its text left in the editor until then.
-      if (holdSubmit && browseId === null && textRef.current.trim()) {
-        // Not `textRef`: a restored draft can be spelled otherwise.
-        pendingSubmitRef.current =
-          lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
-          textRef.current
+  const pendingInBackgroundRef = useRef(false)
+  const sendDraft = useCallback(
+    (inBackground: boolean) => {
+      // An edit of a queued message goes back to its queue, never to a new chat.
+      if (inBackground && browseId !== null) return
+      if (submitDisabled) {
+        // A chat that has just opened is still reading its transcript: the
+        // send is held and goes the moment it can (the pending-send effect
+        // below), its text left in the editor until then.
+        if (holdSubmit && browseId === null && textRef.current.trim()) {
+          // Not `textRef`: a restored draft can be spelled otherwise.
+          pendingSubmitRef.current =
+            lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ??
+            textRef.current
+          pendingInBackgroundRef.current = inBackground
+        }
+        return
       }
-      return
-    }
-    pendingSubmitRef.current = null
-    const text = textRef.current.trim()
-    const empty = !text && attachments.length === 0
-    // Each chip carries where it sits in the words, so the message keeps it.
-    const placed = chipsPlacedIn(lexicalEditorRef.current, attachments, text)
-    // Editing a queued message: send the edit (or remove the message when
-    // emptied) through the host, not as a fresh send. A blank live composer
-    // is a no-op.
-    if (browseId !== null) {
-      onEditQueued?.(browseId, empty ? null : { text, attachments: placed })
-      setBrowse(null)
-    } else {
-      if (empty) return
-      // Where the words are now: the sent bubble forms out of this spot
-      // (composer-handoff). The first block of the draft is the measure, so
-      // a long draft starts from its first line, not its whole box.
-      const words = shell.current?.querySelector<HTMLElement>(
-        '.composer-editor > :first-child',
-      )
-      const rect = words?.getBoundingClientRect()
-      stageComposerHandoff(
-        rect && rect.width > 0
-          ? {
-              left: rect.left,
-              top: rect.top,
-              width: rect.width,
-              height: rect.height,
-            }
-          : null,
-      )
-      onSubmit({ text, attachments: placed })
-    }
-    textRef.current = ''
-    setHasText(false)
-    // The submitted text is no longer a draft; report the clear even if the
-    // editor-clear update below is tag-filtered by the change plugin.
-    onTextChange?.('')
-    // Same for the chips — and say WHY they went, so the draft store does not
-    // mistake a send for the user throwing them away. `setBrowse(null)` above
-    // means this always reports (the browse gate below is open).
-    updateAttachments([], { reason: browseId !== null ? 'edit' : 'submit' })
-    setClearToken((t) => t + 1)
-  }, [
-    submitDisabled,
-    holdSubmit,
-    attachments,
-    onSubmit,
-    browseId,
-    onEditQueued,
-    setBrowse,
-    onTextChange,
-    updateAttachments,
-  ])
+      pendingSubmitRef.current = null
+      const text = textRef.current.trim()
+      const empty = !text && attachments.length === 0
+      // Each chip carries where it sits in the words, so the message keeps it.
+      const placed = chipsPlacedIn(lexicalEditorRef.current, attachments, text)
+      // Editing a queued message: send the edit (or remove the message when
+      // emptied) through the host, not as a fresh send. A blank live composer
+      // is a no-op.
+      if (browseId !== null) {
+        onEditQueued?.(browseId, empty ? null : { text, attachments: placed })
+        setBrowse(null)
+      } else {
+        if (empty) return
+        // Where the words are now: the sent bubble forms out of this spot
+        // (composer-handoff). The first block of the draft is the measure, so
+        // a long draft starts from its first line, not its whole box.
+        const words = shell.current?.querySelector<HTMLElement>(
+          '.composer-editor > :first-child',
+        )
+        const rect = words?.getBoundingClientRect()
+        stageComposerHandoff(
+          rect && rect.width > 0
+            ? {
+                left: rect.left,
+                top: rect.top,
+                width: rect.width,
+                height: rect.height,
+              }
+            : null,
+        )
+        // The box is emptied below, so it goes out one way or the other.
+        const send = (inBackground && onSubmitInBackground) || onSubmit
+        send({ text, attachments: placed })
+      }
+      textRef.current = ''
+      setHasText(false)
+      // The submitted text is no longer a draft; report the clear even if the
+      // editor-clear update below is tag-filtered by the change plugin.
+      onTextChange?.('')
+      // Same for the chips — and say WHY they went, so the draft store does not
+      // mistake a send for the user throwing them away. `setBrowse(null)` above
+      // means this always reports (the browse gate below is open).
+      updateAttachments([], { reason: browseId !== null ? 'edit' : 'submit' })
+      setClearToken((t) => t + 1)
+    },
+    [
+      submitDisabled,
+      holdSubmit,
+      attachments,
+      onSubmit,
+      onSubmitInBackground,
+      browseId,
+      onEditQueued,
+      setBrowse,
+      onTextChange,
+      updateAttachments,
+    ],
+  )
+  const handleSubmit = useCallback(() => sendDraft(false), [sendDraft])
+  const background = useMemo(
+    () =>
+      onSubmitInBackground
+        ? { newChat, submit: () => sendDraft(true) }
+        : undefined,
+    [onSubmitInBackground, newChat, sendDraft],
+  )
 
   // A draft whose send was decided before the chat opened goes the moment
   // the composer can send it — with a model, or the send would be refused
@@ -1204,6 +1228,7 @@ export function Composer({
         { discrete: true },
       )
       pendingSubmitRef.current = editor.read(() => $exportComposerMarkdown())
+      pendingInBackgroundRef.current = false
     }, composerId)
   }, [externalInput, composerId, heldSendsRef])
   // A send that arrived while the composer could not send (a chat pane just
@@ -1213,12 +1238,14 @@ export function Composer({
     if (submitDisabled || !model) return
     if (pendingSubmitRef.current !== null && textRef.current.trim()) {
       pendingSubmitRef.current = null
-      handleSubmit()
+      const inBackground = pendingInBackgroundRef.current
+      pendingInBackgroundRef.current = false
+      sendDraft(inBackground)
     }
     for (const text of heldSendsRef.current.splice(0)) {
       onSubmit({ text, attachments: [] })
     }
-  }, [submitDisabled, model, onSubmit, handleSubmit, heldSendsRef])
+  }, [submitDisabled, model, onSubmit, sendDraft, heldSendsRef])
 
   // The drop zone is the whole chat pane, claimed in the capture phase — see
   // `use-file-drop`. A drop onto the transcript, where people actually let go
@@ -1350,6 +1377,7 @@ export function Composer({
           if (pendingSubmitRef.current !== text) pendingSubmitRef.current = null
         }}
         onSubmit={handleSubmit}
+        background={background}
         clearToken={clearToken}
         placeholder={
           blocked
@@ -1703,6 +1731,14 @@ export function Composer({
                 // Inside the tap, so the browser lets the picker open.
                 attachInputRef.current?.click()
                 setMobileSettingsOpen(false)
+              }
+            : undefined
+        }
+        onStartInBackground={
+          background && newChat && (hasText || attachments.length > 0)
+            ? () => {
+                setMobileSettingsOpen(false)
+                background.submit()
               }
             : undefined
         }

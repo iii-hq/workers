@@ -4,6 +4,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  SquarePen,
 } from '@iii-workers/icons'
 import { type ReactNode, useState } from 'react'
 import { FullModeConfirmContent } from '@/components/permissions/FullModeConfirmDialog'
@@ -85,6 +86,9 @@ interface ChatSettingsSheetProps {
   onPermissionModeChange: (next: PermissionMode) => void
   /** A phone composer has no attach button of its own: it lives here. */
   onAttachFiles?: () => void
+  /** Send what is written and go on in another new chat: the way to it
+      without a keyboard. Absent where that isn't offered. */
+  onStartInBackground?: () => void
   /** Attaching follows the editor, not the turn options: a queued message
  can still take files mid-stream. Defaults to `disabled`. */
   attachDisabled?: boolean
@@ -165,6 +169,7 @@ export function ChatSettingsSheet({
   onThinkingLevelChange,
   onPermissionModeChange,
   onAttachFiles,
+  onStartInBackground,
   attachDisabled,
   controls,
   agentOptions,
@@ -219,6 +224,16 @@ export function ChatSettingsSheet({
                   icon={<Paperclip className="size-4.5" aria-hidden />}
                   disabled={attachDisabled ?? disabled}
                   onClick={onAttachFiles}
+                />
+              </SettingsSection>
+            ) : null}
+            {onStartInBackground ? (
+              <SettingsSection id="chat-settings-send" label="Send">
+                <SheetMenuRow
+                  label="Start in background"
+                  icon={<SquarePen className="size-4.5" aria-hidden />}
+                  disabled={disabled}
+                  onClick={onStartInBackground}
                 />
               </SettingsSection>
             ) : null}
