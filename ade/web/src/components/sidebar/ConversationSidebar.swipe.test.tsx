@@ -70,6 +70,19 @@ it('brings a chat back that the engine keeps, and says so', async () => {
   vi.restoreAllMocks()
 })
 
+it('leaves a chat archived that another device archived meanwhile', async () => {
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(300)
+  const alpha = chat('Alpha')
+  render([alpha, chat('Beta')])
+  await swipe('Alpha', 200)
+  // Its row goes into the folded section before the swipe is done.
+  render([alpha, chat('Beta')], { ...archive, chats: [alpha] })
+  expect(row('Alpha')).toBeNull()
+  await act(async () => new Promise((done) => setTimeout(done, 400)))
+  expect(archive.set).not.toHaveBeenCalled()
+  vi.restoreAllMocks()
+})
+
 it('has no button to archive a chat that works', async () => {
   render([chat('Alpha', { status: 'working' }), chat('Beta')])
   await swipe('Alpha', 80)

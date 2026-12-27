@@ -85,6 +85,7 @@ const BASE_FIELDS: SettingsSearchField[] = [
     description: 'What a swipe on a chat in the list does, on a touchscreen.',
     keywords: ['gesture', 'touch', 'phone', 'archive', 'snooze', 'pin'],
     anchor: A.rowSwipe,
+    fallbackAnchor: A.chatRows,
   },
   {
     key: 'notifications',

@@ -31,7 +31,7 @@ const draw = (state: Partial<Props['chat']> = {}, more?: ReactNode) =>
       <SwipeableRow
         title="Alpha"
         chat={{ ...chat, ...state }}
-        onToggleArchive={() => did('archive')}
+        onArchive={(archived) => did(archived ? 'archive' : 'unarchive')}
         onTogglePin={() => did('pin')}
         onSnooze={(to) => did('snooze', to)}
         onWake={() => did('wake')}
@@ -88,6 +88,7 @@ function swipe(px: number, options?: Parameters<typeof finger>[3]) {
 function tap(on: Element = row()) {
   finger('pointerdown', 260, 20, { on })
   finger('pointerup', 260, 20, { on })
+  finger('mousedown', 260, 20, { on, ms: 1 })
   click(on)
 }
 const click = (on: Element = row()) =>
@@ -179,6 +180,15 @@ describe('a swipe on a chat', () => {
     pass(3000)
     expect(did).not.toHaveBeenCalled()
     expect(swiped()).toBe('0px')
+  })
+
+  it('is followed when the row is no longer under the finger', () => {
+    draw()
+    finger('pointerdown', 300)
+    finger('pointermove', 290)
+    finger('pointermove', 230, 20, { on: document.body })
+    finger('pointerup', 230, 20, { on: document.body, ms: 200 })
+    expect(swiped()).toBe(OPEN)
   })
 
   it('is not one in the menus and dialogs of the row', () => {
@@ -359,6 +369,34 @@ describe('the open row', () => {
     tap(archive)
     pass(1500)
     expect(did.mock.calls).toEqual([['archive']])
+  })
+
+  it('presses nothing on the row that a tap closes', () => {
+    const pressed = vi.fn()
+    draw({}, <button type="button" data-menu="" onMouseDown={pressed} />)
+    const menu = host.querySelector('[data-menu]') as Element
+    swipe(60)
+    tap(menu)
+    pass(300)
+    expect(swiped()).toBe('0px')
+    expect(pressed).not.toHaveBeenCalled()
+    tap(menu)
+    expect(pressed).toHaveBeenCalledTimes(1)
+  })
+
+  it('stays open for Snooze tapped while it was closing', () => {
+    draw()
+    swipe(60)
+    tap()
+    pass(100)
+    tap(host.querySelectorAll('[data-row-actions] button')[1])
+    pass(500)
+    expect(swiped()).toBe(OPEN)
+    tap(times()[0])
+    pass(500)
+    expect(did.mock.calls.map(([what]) => what)).toEqual(['snooze'])
+    swipe(60)
+    expect(swiped()).toBe(OPEN)
   })
 
   it('archives by its second button, without the first', () => {

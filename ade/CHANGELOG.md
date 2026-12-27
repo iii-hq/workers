@@ -58,7 +58,7 @@
 
 ### Added
 
-- **Swipe a chat in the list, on a touchscreen.** A long swipe to the left archives it, a short one
+- **Swipe a chat in the list, on a phone or a tablet.** A long swipe to the left archives it, a short one
   shows two buttons: Archive and Snooze, which asks how long. Archived and snoozed chats have the way
   back there. Undo works as from the row's menu, and a chat that can't be archived or snoozed right now
   doesn't have that button. Settings › Appearance chooses what the long swipe and the second button

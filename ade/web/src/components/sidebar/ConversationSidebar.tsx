@@ -795,7 +795,8 @@ export function ConversationSidebar({
     id: string
     title: string
   } | null>(null)
-  const toggleArchive = (id: string) => {
+  const toggleArchive = (id: string, to?: boolean) => {
+    if (archivedIds.has(id) === to) return
     if (holds.get(id) === 'asks' && !archivedIds.has(id))
       setAskArchive({ id, title: byId.get(id)?.title ?? '' })
     else undoable.archive(id)

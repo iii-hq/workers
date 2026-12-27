@@ -54,7 +54,7 @@ interface SwipeableRowProps {
   title: string
   chat: RowSwipeState
   /** What the row's own menu does. */
-  onToggleArchive: () => void
+  onArchive: (archived: boolean) => void
   onTogglePin: () => void
   onSnooze: (to: { until?: number }, keyboard: boolean) => void
   onWake: () => void
@@ -69,7 +69,7 @@ interface SwipeableRowProps {
 export function SwipeableRow({
   title,
   chat,
-  onToggleArchive,
+  onArchive,
   onTogglePin,
   onSnooze,
   onWake,
@@ -80,7 +80,8 @@ export function SwipeableRow({
   const count = (full ? 1 : 0) + (second ? 1 : 0)
 
   const act = (action: RowSwipeAction) => {
-    if (action === 'archive' || action === 'unarchive') onToggleArchive()
+    if (action === 'archive') onArchive(true)
+    else if (action === 'unarchive') onArchive(false)
     else if (action === 'wake') onWake()
     else onTogglePin()
   }
@@ -108,7 +109,7 @@ export function SwipeableRow({
     held: menuOpen,
   })
   /* It has other buttons now: put away, back again, or at work. */
-  const { close } = swipe
+  const { shown, close } = swipe
   const offered = `${full} ${second}`
   const lastOffered = useRef(offered)
   useLayoutEffect(() => {
@@ -116,9 +117,10 @@ export function SwipeableRow({
     lastOffered.current = offered
     // Whoever is choosing a time goes on; the row closes with the menu.
     if (menuOpen && offered.includes('snooze')) return
+    if (!shown) return
     setMenuOpen(false)
     close()
-  }, [offered, menuOpen, close])
+  }, [offered, menuOpen, shown, close])
 
   const button = (action: RowSwipeAction | null, first: boolean) => {
     if (!action) return null
@@ -135,7 +137,9 @@ export function SwipeableRow({
         open={menuOpen}
         onOpenChange={(open) => {
           setMenuOpen(open)
-          if (!open) close()
+          // It may have been closing.
+          if (open) swipe.open()
+          else close()
         }}
       >
         <DropdownMenuTrigger render={<SwipeButton {...props} />} />
@@ -155,7 +159,7 @@ export function SwipeableRow({
       {...swipe.swipeProps}
     >
       <div className="row-swipe__row">{children}</div>
-      {swipe.shown ? (
+      {shown ? (
         <div data-row-actions="" className="row-swipe__actions">
           <div className="row-swipe__buttons">
             {button(full, true)}
