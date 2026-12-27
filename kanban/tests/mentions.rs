@@ -32,6 +32,7 @@ fn config() -> KanbanConfig {
             .map(|(id, label)| Column {
                 id: id.into(),
                 label: label.into(),
+                stage: None,
             })
             .collect(),
         ..KanbanConfig::default()

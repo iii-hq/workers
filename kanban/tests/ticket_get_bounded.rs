@@ -20,6 +20,7 @@ fn context() -> BoardContext {
             .map(|(id, label)| Column {
                 id: id.into(),
                 label: label.into(),
+                stage: None,
             })
             .collect(),
         priorities: ["low", "medium", "high", "urgent"]

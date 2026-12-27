@@ -11,8 +11,11 @@ use serde_json::{Value, json};
 use indexmap::IndexMap;
 
 use crate::config::{Column, KanbanConfig};
+use crate::criteria::{self, CriterionInput};
+use crate::milestones::{self, MilestoneRef};
+use crate::stages::{Stage, Stages};
 use crate::store::{
-    Activity, Board, Change, Comment, Pill, Project, Release, Ticket, default_actor,
+    Activity, Board, Change, Comment, Extra, Pill, Project, Release, Ticket, default_actor,
 };
 
 pub fn now() -> String {
@@ -76,6 +79,15 @@ impl BoardContext {
     fn has_column(&self, id: &str) -> bool {
         self.columns.iter().any(|column| column.id == id)
     }
+
+    /// What each column means; asked once for a pass over many tickets.
+    pub fn stages(&self) -> Stages {
+        Stages::of_columns(
+            &self.columns,
+            &self.done_status,
+            self.canceled_status.as_deref(),
+        )
+    }
 }
 
 /// The board-card projection of a ticket.
@@ -98,6 +110,15 @@ pub struct TicketSummary {
     pub project_id: Option<String>,
     pub release_id: Option<String>,
     pub open_questions: u64,
+    /// The milestones the ticket is in, all of its project.
+    #[serde(default)]
+    pub milestone_ids: Vec<String>,
+    /// The day it should be done, `YYYY-MM-DD`.
+    #[serde(default)]
+    pub due_at: Option<String>,
+    /// When it entered done; null while it is not done.
+    #[serde(default)]
+    pub done_at: Option<String>,
 }
 
 pub fn summarize(ticket: &Ticket) -> TicketSummary {
@@ -119,6 +140,9 @@ pub fn summarize(ticket: &Ticket) -> TicketSummary {
         parent_id: ticket.parent_id.clone(),
         project_id: ticket.project_id.clone(),
         release_id: ticket.release_id.clone(),
+        milestone_ids: ticket.milestone_ids.clone(),
+        due_at: ticket.due_at.clone(),
+        done_at: ticket.done_at.clone(),
     }
 }
 
@@ -172,6 +196,9 @@ pub struct TicketView {
     pub children: Vec<Brief>,
     pub progress: Progress,
     pub open_questions: u64,
+    /// The milestones of `milestone_ids`, by name.
+    #[serde(default)]
+    pub milestones: Vec<MilestoneRef>,
 }
 
 /// Live subtasks of `parent_id`, by ticket number.
@@ -213,6 +240,7 @@ pub fn ticket_view(
                 .count() as u64,
         },
         children: children.into_iter().map(relation_brief).collect(),
+        milestones: milestones::refs(board, &ticket.milestone_ids),
         ticket: ticket.clone(),
     }
 }
@@ -287,7 +315,7 @@ pub struct TicketBrief {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum TicketRow {
-    Summary(TicketSummary),
+    Summary(Box<TicketSummary>),
     Brief(TicketBrief),
 }
 
@@ -308,7 +336,7 @@ pub fn row(ticket: &Ticket, compact: bool) -> TicketRow {
     if compact {
         TicketRow::Brief(brief(ticket))
     } else {
-        TicketRow::Summary(summarize(ticket))
+        TicketRow::Summary(Box::new(summarize(ticket)))
     }
 }
 
@@ -317,6 +345,18 @@ pub(crate) fn trimmed(value: Option<&str>) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
+}
+
+/// A day as `YYYY-MM-DD`, a real one of the calendar; blank is none. `field`
+/// is the name the caller knows it by.
+pub(crate) fn clean_day(field: &str, raw: &str) -> Result<Option<String>, String> {
+    let Some(raw) = trimmed(Some(raw)) else {
+        return Ok(None);
+    };
+    match chrono::NaiveDate::parse_from_str(&raw, "%Y-%m-%d") {
+        Ok(day) if day.to_string() == raw => Ok(Some(raw)),
+        _ => Err(format!("{field} must be a date as YYYY-MM-DD, got {raw}")),
+    }
 }
 
 pub(crate) fn actor_or_user(actor: Option<&str>) -> String {
@@ -330,6 +370,7 @@ fn clean_pills(pills: &[Pill]) -> Vec<Pill> {
         .map(|pill| Pill {
             icon: pill.icon.trim().to_string(),
             text: pill.text.trim().to_string(),
+            extra: Extra::new(),
         })
         .filter(|pill| !pill.text.is_empty())
         .collect()
@@ -399,7 +440,7 @@ pub(crate) fn find_entity<'a, T>(
         })
 }
 
-pub(crate) fn find_project<'a>(board: &'a Board, reference: &str) -> Option<&'a Project> {
+pub fn find_project<'a>(board: &'a Board, reference: &str) -> Option<&'a Project> {
     find_entity(&board.projects, reference, |project| &project.name)
 }
 
@@ -713,7 +754,22 @@ pub(crate) fn record(
         comment_id,
         session_id: caller.as_ref().map(|c| c.session_id.clone()),
         turn_id: caller.and_then(|c| c.turn_id),
+        extra: Extra::new(),
     });
+}
+
+/// Keep the dates of a ticket's work after its status was set: `started_at` the
+/// first time it is in a column of work or later, `done_at` while it is done.
+fn stamp(ticket: &mut Ticket, stages: &Stages, at: &str) {
+    let stage = stages.of(&ticket.status);
+    if stage.is_started() && ticket.started_at.is_none() {
+        ticket.started_at = Some(at.to_string());
+    }
+    if stage != Stage::Done {
+        ticket.done_at = None;
+    } else if ticket.done_at.is_none() {
+        ticket.done_at = Some(at.to_string());
+    }
 }
 
 /// Renumber a column 1..n in display order.
@@ -880,12 +936,17 @@ fn note_subtask(
     }
 }
 
-fn subtask_change(from: Value, to: Value) -> Change {
+pub(crate) fn change(field: &str, from: Value, to: Value) -> Change {
     Change {
-        field: "subtask".into(),
+        field: field.into(),
         from,
         to,
+        extra: Extra::new(),
     }
+}
+
+fn subtask_change(from: Value, to: Value) -> Change {
+    change("subtask", from, to)
 }
 
 /// Point `child` at `next` (or at nothing) and write the matching activity
@@ -900,11 +961,11 @@ fn reparent(
 ) -> (Change, Vec<String>) {
     let key = board.tickets[child].key.clone();
     let old = board.tickets[child].parent_id.clone();
-    let change = Change {
-        field: "parent".into(),
-        from: ticket_key(board, old.as_deref()),
-        to: ticket_key(board, next.as_deref()),
-    };
+    let change = change(
+        "parent",
+        ticket_key(board, old.as_deref()),
+        ticket_key(board, next.as_deref()),
+    );
     board
         .tickets
         .get_mut(child)
@@ -939,6 +1000,12 @@ pub struct CreateTicketInput {
     pub project: Option<String>,
     /// Release (id or name).
     pub release: Option<String>,
+    /// Milestones (id or name) of the ticket's project; one gives a ticket
+    /// without a project its own.
+    pub milestones: Option<Vec<String>>,
+    /// `YYYY-MM-DD`.
+    pub due_at: Option<String>,
+    pub criteria: Option<Vec<CriterionInput>>,
     pub actor: Option<String>,
 }
 
@@ -965,6 +1032,21 @@ pub fn create_ticket(
     };
     let project = project_relation(board, wrap(&input.project).as_ref(), None)?.flatten();
     let release = release_relation(board, wrap(&input.release).as_ref(), None)?.flatten();
+    let filed = milestones::file(
+        board,
+        &format!("\"{title}\""),
+        project,
+        &[],
+        &milestones::Filing {
+            set: input.milestones.as_deref(),
+            ..Default::default()
+        },
+    )?;
+    let due_at = match &input.due_at {
+        Some(day) => clean_day("due_at", day)?,
+        None => None,
+    };
+    let criteria = criteria::set(&[], input.criteria.as_deref().unwrap_or_default())?;
     let priority = trimmed(input.priority.as_deref())
         .or_else(|| context.priorities.first().cloned())
         .unwrap_or_else(|| "medium".to_string());
@@ -984,34 +1066,29 @@ pub fn create_ticket(
             .unwrap_or_default(),
         pills: input.pills.as_deref().map(clean_pills).unwrap_or_default(),
         parent_id: parent.clone(),
-        project_id: project.clone(),
+        project_id: filed.project_id.clone(),
         release_id: release.clone(),
+        milestone_ids: filed.milestone_ids.clone(),
+        due_at,
+        criteria,
         order: next_order(board, &status, None),
         created_at: at.to_string(),
         updated_at: at.to_string(),
-        deleted_at: None,
         created_by: actor.clone(),
-        comments: Vec::new(),
-        activity: Vec::new(),
+        ..Ticket::default()
     };
-    let mut created = vec![Change {
-        field: "status".into(),
-        from: Value::Null,
-        to: json!(status),
-    }];
+    stamp(&mut ticket, &context.stages(), at);
+    let mut created = vec![change("status", Value::Null, json!(status))];
     for (field, to) in [
         ("parent", ticket_key(board, parent.as_deref())),
-        ("project", project_name(board, project.as_deref())),
+        ("project", project_name(board, filed.project_id.as_deref())),
         ("release", release_name(board, release.as_deref())),
     ] {
         if !to.is_null() {
-            created.push(Change {
-                field: field.into(),
-                from: Value::Null,
-                to,
-            });
+            created.push(change(field, Value::Null, to));
         }
     }
+    created.extend(filed.changes());
     record(&mut ticket, "ticket.created", &actor, at, created, None);
     if let Some(parent) = &parent {
         let added = subtask_change(Value::Null, json!(ticket.key));
@@ -1044,6 +1121,17 @@ pub struct UpdatePatch {
     pub project: Option<Option<String>>,
     /// Release (id or name); `Some(None)` clears.
     pub release: Option<Option<String>>,
+    /// Milestones (id or name): the whole set. Then `remove_milestones` and
+    /// `add_milestones` edit it, in that order, as the labels are.
+    pub milestones: Option<Vec<String>>,
+    pub add_milestones: Option<Vec<String>>,
+    pub remove_milestones: Option<Vec<String>>,
+    /// Put the live subtasks in the same milestones.
+    pub add_subtasks: bool,
+    /// `YYYY-MM-DD`; `Some(None)` clears.
+    pub due_at: Option<Option<String>>,
+    /// The whole list; an entry already there keeps whether it is met.
+    pub criteria: Option<Vec<CriterionInput>>,
 }
 
 #[derive(Debug)]
@@ -1051,8 +1139,10 @@ pub struct UpdateResult {
     pub ticket: Ticket,
     pub changes: Vec<Change>,
     /// Ids of the other tickets this write changed: the old and the new
-    /// parent of an attach or detach.
+    /// parent of an attach or detach, the subtasks put in a milestone.
     pub related: Vec<String>,
+    /// The milestones the ticket left because it changed project.
+    pub left_milestones: Vec<MilestoneRef>,
 }
 
 pub fn update_ticket(
@@ -1071,6 +1161,37 @@ pub fn update_ticket(
     let parent = parent_relation(board, &id, patch.parent.as_ref())?;
     let project = project_relation(board, patch.project.as_ref(), current.project_id.as_deref())?;
     let release = release_relation(board, patch.release.as_ref(), current.release_id.as_deref())?;
+    let filing = milestones::Filing {
+        set: patch.milestones.as_deref(),
+        add: patch.add_milestones.as_deref().unwrap_or_default(),
+        remove: patch.remove_milestones.as_deref().unwrap_or_default(),
+    };
+    let next_project = match &project {
+        Some(next) => next.clone(),
+        None => current.project_id.clone(),
+    };
+    let filed = milestones::file(
+        board,
+        &current.key,
+        next_project,
+        &current.milestone_ids,
+        &filing,
+    )?;
+    let subtasks = if patch.add_subtasks {
+        milestones::file_subtasks(board, &id, &filed, &filing)?
+    } else {
+        Vec::new()
+    };
+    let due_at = match &patch.due_at {
+        Some(Some(day)) => Some(clean_day("due_at", day)?),
+        Some(None) => Some(None),
+        None => None,
+    };
+    let criteria = patch
+        .criteria
+        .as_deref()
+        .map(|wanted| criteria::set(&current.criteria, wanted))
+        .transpose()?;
     let mut changes: Vec<Change> = Vec::new();
     let mut related: Vec<String> = Vec::new();
     {
@@ -1079,11 +1200,7 @@ pub fn update_ticket(
             if before == next {
                 return;
             }
-            changes.push(Change {
-                field: field.to_string(),
-                from: before,
-                to: next,
-            });
+            changes.push(change(field, before, next));
         };
         if let Some(title) = &patch.title {
             let title = title.trim().to_string();
@@ -1119,6 +1236,18 @@ pub fn update_ticket(
             apply("status", json!(ticket.status), json!(status));
             ticket.status = status;
         }
+        if let Some(due_at) = due_at {
+            apply("due_at", json!(ticket.due_at), json!(due_at));
+            ticket.due_at = due_at;
+        }
+        if let Some(criteria) = criteria {
+            apply(
+                "criteria",
+                json!(criteria::texts(&ticket.criteria)),
+                json!(criteria::texts(&criteria)),
+            );
+            ticket.criteria = criteria;
+        }
         if patch.labels.is_some() || patch.add_labels.is_some() || patch.remove_labels.is_some() {
             let mut labels = match &patch.labels {
                 Some(labels) => clean_labels(labels),
@@ -1149,26 +1278,24 @@ pub fn update_ticket(
         changes.push(change);
         related = written;
     }
-    if let Some(next) = project {
-        let before = board.tickets[&id].project_id.clone();
-        changes.push(Change {
-            field: "project".into(),
-            from: project_name(board, before.as_deref()),
-            to: project_name(board, next.as_deref()),
-        });
-        board
-            .tickets
-            .get_mut(&id)
-            .expect("resolved id exists")
-            .project_id = next;
+    changes.extend(milestones::apply(board, &id, &filed));
+    for (child, filed) in subtasks {
+        let written = milestones::apply(board, &child, &filed);
+        if written.is_empty() {
+            continue;
+        }
+        let ticket = board.tickets.get_mut(&child).expect("listed child exists");
+        ticket.updated_at = at.to_string();
+        record(ticket, "ticket.updated", actor, at, written, None);
+        related.push(child);
     }
     if let Some(next) = release {
         let before = board.tickets[&id].release_id.clone();
-        changes.push(Change {
-            field: "release".into(),
-            from: release_name(board, before.as_deref()),
-            to: release_name(board, next.as_deref()),
-        });
+        changes.push(change(
+            "release",
+            release_name(board, before.as_deref()),
+            release_name(board, next.as_deref()),
+        ));
         board
             .tickets
             .get_mut(&id)
@@ -1181,6 +1308,7 @@ pub fn update_ticket(
             ticket,
             changes,
             related,
+            left_milestones: filed.left,
         }));
     }
     if changes.iter().any(|change| change.field == "status") {
@@ -1193,12 +1321,14 @@ pub fn update_ticket(
             .order = order;
     }
     let ticket = board.tickets.get_mut(&id).expect("resolved id exists");
+    stamp(ticket, &context.stages(), at);
     ticket.updated_at = at.to_string();
     record(ticket, "ticket.updated", actor, at, changes.clone(), None);
     Ok(Some(UpdateResult {
         ticket: ticket.clone(),
         changes,
         related,
+        left_milestones: filed.left,
     }))
 }
 
@@ -1253,6 +1383,7 @@ pub fn move_ticket(
         let ticket = board.tickets.get_mut(&id).expect("resolved id exists");
         ticket.status = status.to_string();
         ticket.updated_at = at.to_string();
+        stamp(ticket, &context.stages(), at);
     }
     if previous != status {
         compact_column(board, &previous);
@@ -1262,11 +1393,7 @@ pub fn move_ticket(
             "ticket.moved",
             &actor,
             at,
-            vec![Change {
-                field: "status".into(),
-                from: json!(previous),
-                to: json!(status),
-            }],
+            vec![change("status", json!(previous), json!(status))],
             None,
         );
     }
@@ -1298,6 +1425,7 @@ pub fn restore_ticket(
         ticket: board.tickets[&id].clone(),
         changes: Vec::new(),
         related: Vec::new(),
+        left_milestones: Vec::new(),
     };
     if result.ticket.deleted_at.is_none() {
         return Some(result);
@@ -1384,9 +1512,7 @@ pub fn create_comment(
         body,
         author: author.clone(),
         created_at: at.to_string(),
-        question: None,
-        answer: None,
-        recorded_by: None,
+        ..Comment::default()
     };
     Ok(Some(append_comment(ticket, comment, at)))
 }

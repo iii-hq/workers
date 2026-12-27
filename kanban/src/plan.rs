@@ -14,10 +14,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::board::{
-    BoardContext, find_project, find_release, key_number, project_name, record, release_name,
-    trimmed,
+    BoardContext, change, clean_day, find_project, find_release, key_number, project_name, record,
+    release_name, trimmed,
 };
-use crate::store::{Board, Change, Project, Release, Ticket, default_actor};
+use crate::store::{Board, Project, Release, Ticket, default_actor};
 
 /// The glyph tones a project may carry.
 pub const PROJECT_COLORS: [&str; 6] = ["blue", "purple", "teal", "green", "amber", "rose"];
@@ -350,17 +350,6 @@ fn clean_repos(repos: &[String]) -> Result<Vec<String>, String> {
     Ok(repos.to_vec())
 }
 
-/// `YYYY-MM-DD`, a real calendar day, nothing else.
-fn clean_target(raw: &str) -> Result<Option<String>, String> {
-    let Some(raw) = trimmed(Some(raw)) else {
-        return Ok(None);
-    };
-    match chrono::NaiveDate::parse_from_str(&raw, "%Y-%m-%d") {
-        Ok(day) if day.to_string() == raw => Ok(Some(raw)),
-        _ => Err(format!("target_at must be a date as YYYY-MM-DD, got {raw}")),
-    }
-}
-
 /* ── projects ─────────────────────────────────────────────────────────── */
 
 /// Fields of `kanban::project::create` / `update`. `None` = leave alone;
@@ -414,10 +403,9 @@ pub fn create_project(
             .and_then(|lead| trimmed(lead.as_deref())),
         color,
         repos,
-        source_label: None,
         created_at: at.to_string(),
         updated_at: at.to_string(),
-        archived_at: None,
+        ..Project::default()
     };
     let view = project_view(board, &project, context);
     board.projects.insert(project.id.clone(), project);
@@ -539,7 +527,7 @@ pub fn create_release(
         |r| &r.name,
     )?;
     let target_at = match &fields.target_at {
-        Some(Some(day)) => clean_target(day)?,
+        Some(Some(day)) => clean_day("target_at", day)?,
         _ => None,
     };
     let release = Release {
@@ -552,10 +540,9 @@ pub fn create_release(
             .trim()
             .to_string(),
         target_at,
-        released_at: None,
-        source_label: None,
         created_at: at.to_string(),
         updated_at: at.to_string(),
+        ..Release::default()
     };
     let view = release_view(board, &release, context);
     board.releases.insert(release.id.clone(), release);
@@ -590,7 +577,7 @@ pub fn update_release(
         None => None,
     };
     let target_at = match &fields.target_at {
-        Some(Some(day)) => Some(clean_target(day)?),
+        Some(Some(day)) => Some(clean_day("target_at", day)?),
         Some(None) => Some(None),
         None => None,
     };
@@ -671,11 +658,11 @@ pub fn ship_release(
             .expect("listed ticket exists");
         ticket.release_id = target.as_ref().map(|(id, _)| id.clone());
         ticket.updated_at = at.to_string();
-        let change = Change {
-            field: "release".into(),
-            from: json!(name),
-            to: json!(target.as_ref().map(|(_, name)| name)),
-        };
+        let change = change(
+            "release",
+            json!(name),
+            json!(target.as_ref().map(|(_, name)| name)),
+        );
         record(
             ticket,
             "ticket.updated",
@@ -858,7 +845,7 @@ pub fn plan_convert(board: &Board, input: &ConvertInput) -> Result<ConvertPlan, 
             Some(id) => Target::Existing(id),
             None => Target::New {
                 target_at: match (input.into, &input.target_at) {
-                    (ConvertInto::Release, Some(day)) => clean_target(day)?,
+                    (ConvertInto::Release, Some(day)) => clean_day("target_at", day)?,
                     _ => None,
                 },
                 description: input
@@ -951,13 +938,10 @@ pub fn apply_convert(
                             id: id.clone(),
                             name: name.clone(),
                             description: description.clone(),
-                            lead: None,
-                            color: None,
-                            repos: None,
                             source_label: Some(plan.label.clone()),
                             created_at: at.to_string(),
                             updated_at: at.to_string(),
-                            archived_at: None,
+                            ..Project::default()
                         },
                     );
                 }
@@ -969,10 +953,10 @@ pub fn apply_convert(
                             name: name.clone(),
                             description: description.clone(),
                             target_at: target_at.clone(),
-                            released_at: None,
                             source_label: Some(plan.label.clone()),
                             created_at: at.to_string(),
                             updated_at: at.to_string(),
+                            ..Release::default()
                         },
                     );
                 }
@@ -1001,6 +985,18 @@ pub fn apply_convert(
             ConvertInto::Project => project_name(board, current),
             ConvertInto::Release => release_name(board, current),
         };
+        // A ticket that changes project leaves the milestones of the one it was in.
+        let filed = (moves && into == ConvertInto::Project).then(|| {
+            let ticket = &board.tickets[id];
+            crate::milestones::file(
+                board,
+                &ticket.key,
+                Some(entity_id.clone()),
+                &ticket.milestone_ids,
+                &crate::milestones::Filing::default(),
+            )
+            .expect("only leaves milestones")
+        });
         let ticket = board.tickets.get_mut(id).expect("planned ticket exists");
         let mut changes = Vec::new();
         if moves {
@@ -1009,11 +1005,11 @@ pub fn apply_convert(
                 ConvertInto::Release => &mut ticket.release_id,
             };
             *slot = Some(entity_id.clone());
-            changes.push(Change {
-                field: field.into(),
-                from,
-                to: json!(entity_name),
-            });
+            changes.push(change(field, from, json!(entity_name)));
+            if let Some(filed) = &filed {
+                ticket.milestone_ids = filed.milestone_ids.clone();
+                changes.extend(filed.changes());
+            }
         }
         if input.remove_label && ends_here {
             let kept: Vec<String> = ticket
@@ -1023,11 +1019,7 @@ pub fn apply_convert(
                 .cloned()
                 .collect();
             if kept.len() != ticket.labels.len() {
-                changes.push(Change {
-                    field: "labels".into(),
-                    from: json!(ticket.labels),
-                    to: json!(kept),
-                });
+                changes.push(change("labels", json!(ticket.labels), json!(kept)));
                 ticket.labels = kept;
             }
         }

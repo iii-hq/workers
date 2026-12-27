@@ -47,6 +47,7 @@ fn context() -> BoardContext {
         .map(|(id, label)| Column {
             id: id.into(),
             label: label.into(),
+            stage: None,
         })
         .collect(),
         priorities: ["low", "medium", "high"]
@@ -216,6 +217,7 @@ fn change(field: &str, from: Value, to: Value) -> Change {
         field: field.into(),
         from,
         to,
+        ..Change::default()
     }
 }
 
@@ -316,13 +318,13 @@ const V1_BOARD: &str = r#"{
 }"#;
 
 #[tokio::test]
-async fn a_v1_board_loads_with_empty_relations_and_is_written_back_as_v3() {
+async fn a_v1_board_loads_with_empty_relations_and_is_written_back_as_v4() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("board.json");
     std::fs::write(&file, V1_BOARD).unwrap();
 
-    let board = read_board(&file).await.unwrap();
-    assert_eq!(board.version, 3);
+    let board = read_board(&file, &KanbanConfig::default()).await.unwrap();
+    assert_eq!(board.version, 4);
     assert!(board.projects.is_empty() && board.releases.is_empty());
     let old = &board.tickets["t1"];
     assert_eq!(
@@ -332,7 +334,7 @@ async fn a_v1_board_loads_with_empty_relations_and_is_written_back_as_v3() {
 
     write_board(&file, &board).await.unwrap();
     let raw: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(raw["version"], 3);
+    assert_eq!(raw["version"], 4);
     assert_eq!(raw["projects"], json!({}));
     assert_eq!(raw["releases"], json!({}));
     for field in ["parent_id", "project_id", "release_id"] {
@@ -373,8 +375,8 @@ async fn a_v2_board_gains_question_and_repository_fields_without_losing_data() {
     let file = dir.path().join("board.json");
     std::fs::write(&file, V2_BOARD).unwrap();
 
-    let board = read_board(&file).await.unwrap();
-    assert_eq!(board.version, 3);
+    let board = read_board(&file, &KanbanConfig::default()).await.unwrap();
+    assert_eq!(board.version, 4);
     assert_eq!(board.tickets["t1"].comments[0].body, "plain comment");
     assert_eq!(board.tickets["t1"].comments[0].question, None);
     assert_eq!(board.tickets["t1"].comments[0].answer, None);
@@ -391,20 +393,22 @@ async fn a_v2_board_gains_question_and_repository_fields_without_losing_data() {
         V2_BOARD
     );
     let raw: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(raw["version"], 3);
+    assert_eq!(raw["version"], 4);
 }
 
 #[tokio::test]
 async fn a_board_from_a_newer_worker_is_refused_and_never_overwritten() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("board.json");
-    // Not even shaped like a v3 board: the version is what the error names.
-    let newer = r#"{"version": 4, "next_number": 9, "tickets": [1, 2, 3]}"#;
+    // Not even shaped like a v4 board: the version is what the error names.
+    let newer = r#"{"version": 5, "next_number": 9, "tickets": [1, 2, 3]}"#;
     std::fs::write(&file, newer).unwrap();
 
-    let error = read_board(&file).await.unwrap_err();
+    let error = read_board(&file, &KanbanConfig::default())
+        .await
+        .unwrap_err();
+    assert!(error.contains("version 5"), "{error}");
     assert!(error.contains("version 4"), "{error}");
-    assert!(error.contains("version 3"), "{error}");
 
     let config = KanbanConfig {
         data_path: dir.path().display().to_string(),
@@ -418,7 +422,7 @@ async fn a_board_from_a_newer_worker_is_refused_and_never_overwritten() {
         })
         .await
         .unwrap_err();
-    assert!(written.contains("version 4"), "{written}");
+    assert!(written.contains("version 5"), "{written}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
@@ -456,7 +460,7 @@ async fn the_first_write_over_a_v1_board_keeps_a_copy_and_never_replaces_it() {
         "the copy is the file as the old worker wrote it"
     );
     let raw: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(raw["version"], 3);
+    assert_eq!(raw["version"], 4);
     assert_eq!(
         std::fs::read_dir(dir.path()).unwrap().count(),
         2,
@@ -931,11 +935,8 @@ fn restoring_a_subtask_under_a_deleted_or_missing_parent_detaches_it() {
 
     // A parent id the board does not know (a hand-edited file).
     env.delete("KAN-3");
-    env.board
-        .tickets
-        .get_mut(&env.get("KAN-3").id)
-        .unwrap()
-        .parent_id = Some("ghost".into());
+    let id = env.get("KAN-3").id;
+    env.board.tickets.get_mut(&id).unwrap().parent_id = Some("ghost".into());
     let at = env.at();
     let restored = restore_ticket(&mut env.board, "KAN-3", "user", &at).unwrap();
     assert_eq!(restored.ticket.parent_id, None);
@@ -2694,6 +2695,12 @@ fn every_ticket_serializes_as_a_view_with_the_contract_field_names() {
             "parent_id",
             "project_id",
             "release_id",
+            "milestone_ids",
+            "milestones",
+            "due_at",
+            "started_at",
+            "done_at",
+            "criteria",
             "order",
             "created_at",
             "updated_at",
@@ -3374,6 +3381,7 @@ fn canceled_context() -> BoardContext {
     context.columns.push(Column {
         id: "canceled".into(),
         label: "Canceled".into(),
+        stage: None,
     });
     context.canceled_status = Some("canceled".into());
     context

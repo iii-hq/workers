@@ -185,6 +185,7 @@ pub fn queued_pill() -> Pill {
     Pill {
         icon: "clock".into(),
         text: "queued".into(),
+        ..Pill::default()
     }
 }
 
@@ -192,6 +193,7 @@ pub fn starting_pill() -> Pill {
     Pill {
         icon: "loader".into(),
         text: "starting".into(),
+        ..Pill::default()
     }
 }
 
@@ -199,6 +201,7 @@ pub fn unfinished_pill() -> Pill {
     Pill {
         icon: "circle-pause".into(),
         text: "unfinished".into(),
+        ..Pill::default()
     }
 }
 
@@ -747,6 +750,7 @@ async fn send(
                 pills: Some(vec![Pill {
                     icon: "ban".into(),
                     text: "blocked".into(),
+                    ..Pill::default()
                 }]),
                 ..UpdatePatch::default()
             };
@@ -977,14 +981,9 @@ mod tests {
         Project {
             id: id.into(),
             name: name.into(),
-            description: String::new(),
-            lead: None,
-            color: None,
-            repos: None,
-            source_label: None,
             created_at: "t".into(),
             updated_at: "t".into(),
-            archived_at: None,
+            ..Project::default()
         }
     }
 
@@ -1001,14 +1000,12 @@ mod tests {
                     .into_iter()
                     .map(|(field, to)| Change {
                         field: field.into(),
-                        from: Value::Null,
                         to,
+                        ..Change::default()
                     })
                     .collect(),
             ),
-            comment_id: None,
-            session_id: None,
-            turn_id: None,
+            ..Activity::default()
         }
     }
 
@@ -1024,27 +1021,21 @@ mod tests {
             id: format!("id-{key}"),
             key: key.into(),
             title: format!("title {key}"),
-            description: String::new(),
             status: status.into(),
             priority: "medium".into(),
             assignee: Some(assignee.into()),
-            labels: Vec::new(),
-            pills: Vec::new(),
-            parent_id: None,
             project_id: project.map(str::to_string),
-            release_id: None,
             order,
             created_at: "t".into(),
             updated_at: "t".into(),
-            deleted_at: None,
             created_by: actor.into(),
-            comments: Vec::new(),
             activity: vec![activity(
                 1,
                 actor,
                 "ticket.created",
                 vec![("status", json!(status))],
             )],
+            ..Ticket::default()
         }
     }
 

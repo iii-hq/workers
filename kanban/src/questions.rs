@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::board::{self, CommentResult};
 use crate::events::{self, CommentEvent};
 use crate::functions::{self, Ctx};
-use crate::store::{Answer, Board, Comment, Question, Ticket};
+use crate::store::{Answer, Board, Comment, Extra, Question, Ticket};
 
 pub const ON_ASK: &str = "kanban::question::on-ask";
 pub const ON_SETTLED: &str = "kanban::question::on-ask-settled";
@@ -25,6 +25,9 @@ pub struct AskOption {
     pub description: Option<String>,
     #[serde(default)]
     pub recommended: bool,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub extra: Extra,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -38,6 +41,9 @@ pub struct AskQuestion {
     /// `false` on a harness worker's question that takes only its options.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub free_text: bool,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub extra: Extra,
 }
 
 fn yes() -> bool {
@@ -58,6 +64,9 @@ pub struct AskAbout {
     pub class: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub extra: Extra,
 }
 
 fn scope() -> String {
@@ -69,6 +78,18 @@ pub struct AnswerBy {
     pub channel: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub extra: Extra,
+}
+
+impl AnswerBy {
+    fn known(&self) -> Self {
+        Self {
+            extra: Extra::new(),
+            ..self.clone()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -149,6 +170,23 @@ pub fn open_questions(ticket: &Ticket) -> u64 {
         .count() as u64
 }
 
+/// A question with the fields the board knows and no others: what else the
+/// harness or a caller sends along is not the board's to keep.
+fn as_asked(question: &Question) -> Question {
+    let mut asked = question.clone();
+    asked.extra.clear();
+    for question in &mut asked.questions {
+        question.extra.clear();
+        for option in &mut question.options {
+            option.extra.clear();
+        }
+    }
+    if let Some(about) = &mut asked.about {
+        about.extra.clear();
+    }
+    asked
+}
+
 fn question_body(question: &Question) -> String {
     question
         .questions
@@ -207,9 +245,10 @@ fn append(
         body,
         author,
         created_at: created_at.to_string(),
-        question,
+        question: question.as_ref().map(as_asked),
         answer,
         recorded_by,
+        extra: Extra::new(),
     };
     board::append_comment(ticket, comment, at)
 }
@@ -266,7 +305,7 @@ pub fn mirror(
                         .answer_text
                         .clone()
                         .unwrap_or_else(|| "Withdrawn by the asker.".into()),
-                    entry.by.clone(),
+                    entry.by.as_ref().map(AnswerBy::known),
                 )
             } else {
                 (
@@ -274,13 +313,20 @@ pub fn mirror(
                         .answer_text
                         .clone()
                         .ok_or("settled ask is missing answer_text")?,
-                    Some(entry.by.clone().ok_or("settled ask is missing by")?),
+                    Some(
+                        entry
+                            .by
+                            .as_ref()
+                            .map(AnswerBy::known)
+                            .ok_or("settled ask is missing by")?,
+                    ),
                 )
             };
             Some(Answer {
                 answer_text,
                 by,
                 outcome,
+                extra: Extra::new(),
             })
         }
         AskState::Open | AskState::Answering | AskState::Expired => None,
@@ -378,6 +424,7 @@ pub fn record(
         asked_at: chrono::DateTime::parse_from_rfc3339(at)
             .expect("board write timestamp")
             .timestamp_millis(),
+        extra: Extra::new(),
     };
     let root = append(
         ticket,
@@ -396,8 +443,10 @@ pub fn record(
             by: Some(AnswerBy {
                 channel: "agent".into(),
                 user: Some(profile),
+                extra: Extra::new(),
             }),
             outcome: AnswerOutcome::Answered,
+            extra: Extra::new(),
         }),
         Some(root.comment.id.clone()),
         None,
@@ -802,8 +851,10 @@ pub async fn answer(ctx: Arc<Ctx>, input: AnswerInput) -> Result<AnswerResult, E
                         by: Some(AnswerBy {
                             channel: "kanban".into(),
                             user: Some(user),
+                            extra: Extra::new(),
                         }),
                         outcome: AnswerOutcome::NotDelivered,
+                        extra: Extra::new(),
                     }),
                     Some(comment_id.clone()),
                     None,

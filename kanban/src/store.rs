@@ -2,12 +2,15 @@
 //! ticket (soft-deleted rows included) with its comments and activity inline.
 //! Reads are lock-free; every mutation runs read → mutate → atomic write
 //! under one mutex so concurrent function calls never interleave on disk.
+//! The board as last read is kept in memory while the file stays as it was
+//! ([`Seen`]): a read costs a look at the file, not a parse of it.
 //!
-//! The file carries `version`. Older versions load as-is and are
-//! written back as [`BOARD_VERSION`], after a one-time copy of the original to
-//! `board.v<N>.json` (older workers would drop newly added fields on their
-//! next write); a file written by a newer worker is
-//! refused on read, so no mutation ever overwrites it.
+//! The file carries `version`. Older versions are brought up to date as they
+//! are read ([`upgrade`]) and written back as [`BOARD_VERSION`], after a
+//! one-time copy of the original to `board.v<N>.json` (older workers would
+//! drop newly added fields on their next write); a file written by a newer
+//! worker is refused on read, so no mutation ever overwrites it. A field this
+//! worker doesn't know is kept, wherever it is ([`Extra`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -18,15 +21,24 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::KanbanConfig;
+use crate::shared::Shared;
+use crate::stages::Stages;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// The fields of a stored object that this worker doesn't know, as they were
+/// read: a write puts them back.
+pub type Extra = serde_json::Map<String, Value>;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Change {
     pub field: String,
     pub from: Value,
     pub to: Value,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub extra: Extra,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Comment {
     pub id: String,
     pub ticket_id: String,
@@ -44,6 +56,9 @@ pub struct Comment {
     /// Agent profile that recorded a material choice without asking a person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded_by: Option<String>,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub extra: Extra,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -54,6 +69,9 @@ pub struct Question {
     pub about: Option<crate::questions::AskAbout>,
     /// Unix epoch milliseconds, as stored by the harness.
     pub asked_at: i64,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub extra: Extra,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -61,9 +79,12 @@ pub struct Answer {
     pub answer_text: String,
     pub by: Option<crate::questions::AnswerBy>,
     pub outcome: crate::questions::AnswerOutcome,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub extra: Extra,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Activity {
     pub id: String,
     pub ticket_id: String,
@@ -84,17 +105,23 @@ pub struct Activity {
     /// The turn of that session (`iii.message.id`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub extra: Extra,
 }
 
 /// One badge on a ticket: a lucide icon name (`alarm-clock`, `calendar`,
 /// `flag`) and a short text.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Pill {
     pub icon: String,
     pub text: String,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub extra: Extra,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Ticket {
     /// Internal uuid.
     pub id: String,
@@ -138,6 +165,57 @@ pub struct Ticket {
     pub comments: Vec<Comment>,
     #[serde(default)]
     pub activity: Vec<Activity>,
+    /// Uuids of the milestones the ticket is in, all of its project, in their
+    /// order when they were set.
+    #[serde(default)]
+    pub milestone_ids: Vec<String>,
+    /// The day it should be done, `YYYY-MM-DD`.
+    #[serde(default)]
+    pub due_at: Option<String>,
+    /// When it first entered a column of work, review or done.
+    #[serde(default)]
+    pub started_at: Option<String>,
+    /// When it last entered done; empty while it is anywhere else.
+    #[serde(default)]
+    pub done_at: Option<String>,
+    /// What done means, a line each.
+    #[serde(default)]
+    pub criteria: Vec<Criterion>,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub extra: Extra,
+}
+
+/// One line of what done means for a ticket.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Criterion {
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub met: bool,
+    /// How it is known to be met.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<Proof>,
+    /// Who said so (agent profile id, or `user`), and when.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub extra: Extra,
+}
+
+/// How a criterion is known to be met: a few words (`12 tests`) and, when there
+/// is something to open, its link.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Proof {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub extra: Extra,
 }
 
 pub fn default_actor() -> String {
@@ -145,7 +223,7 @@ pub fn default_actor() -> String {
 }
 
 /// A named group of tickets (a product area), independent of releases.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Project {
     pub id: String,
     /// Unique among projects (trimmed, ASCII case ignored).
@@ -169,11 +247,14 @@ pub struct Project {
     /// Set when archived; an archived project refuses new tickets.
     #[serde(default)]
     pub archived_at: Option<String>,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub extra: Extra,
 }
 
 /// A deliverable that tickets are filed under. Its status is derived from the
 /// tickets; only `released_at` is stored.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Release {
     pub id: String,
     /// Unique among releases (trimmed, ASCII case ignored).
@@ -190,11 +271,53 @@ pub struct Release {
     pub source_label: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub extra: Extra,
+}
+
+/// A step of one project, in order, with a due date. Its counts, its state and
+/// the day it lands are worked out from its tickets ([`crate::milestones`]);
+/// only that a person completed it is stored.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Milestone {
+    pub id: String,
+    pub project_id: String,
+    /// Unique in its project (trimmed, ASCII case ignored).
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// The day it is due, `YYYY-MM-DD`.
+    #[serde(default)]
+    pub target_at: Option<String>,
+    /// The day work on it is meant to start, `YYYY-MM-DD`.
+    #[serde(default)]
+    pub start_at: Option<String>,
+    /// Its place in the project, from 1.
+    #[serde(default)]
+    pub order: u64,
+    #[serde(default)]
+    pub completed_at: Option<String>,
+    #[serde(default)]
+    pub completed_by: Option<String>,
+    /// The label this milestone was converted from, if any.
+    #[serde(default)]
+    pub source_label: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    /// Set when deleted; the row stays on disk, in no answer.
+    #[serde(default)]
+    pub deleted_at: Option<String>,
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub extra: Extra,
 }
 
 /// The newest board file version this worker reads and writes.
-pub const BOARD_VERSION: u32 = 3;
+pub const BOARD_VERSION: u32 = 4;
 
+/// Cloning a board is free, and changing the clone copies only the part that
+/// is changed ([`Shared`]).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Board {
     #[serde(default = "one")]
@@ -202,11 +325,15 @@ pub struct Board {
     #[serde(default = "one_u64")]
     pub next_number: u64,
     #[serde(default)]
-    pub tickets: IndexMap<String, Ticket>,
+    pub tickets: Shared<IndexMap<String, Ticket>>,
     #[serde(default)]
-    pub projects: IndexMap<String, Project>,
+    pub projects: Shared<IndexMap<String, Project>>,
     #[serde(default)]
-    pub releases: IndexMap<String, Release>,
+    pub releases: Shared<IndexMap<String, Release>>,
+    #[serde(default)]
+    pub milestones: Shared<IndexMap<String, Milestone>>,
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
 fn one() -> u32 {
@@ -222,9 +349,11 @@ impl Default for Board {
         Self {
             version: BOARD_VERSION,
             next_number: 1,
-            tickets: IndexMap::new(),
-            projects: IndexMap::new(),
-            releases: IndexMap::new(),
+            tickets: Shared::default(),
+            projects: Shared::default(),
+            releases: Shared::default(),
+            milestones: Shared::default(),
+            extra: Extra::new(),
         }
     }
 }
@@ -233,18 +362,31 @@ impl Board {
     pub fn empty() -> Self {
         Self::default()
     }
+
+    /// Whether everything the board file holds is what `other` holds, untouched
+    /// since one was cloned from the other.
+    fn same_rows(&self, other: &Self) -> bool {
+        self.version == other.version
+            && self.next_number == other.next_number
+            && self.tickets.same(&other.tickets)
+            && self.projects.same(&other.projects)
+            && self.releases.same(&other.releases)
+            && self.milestones.same(&other.milestones)
+            && self.extra == other.extra
+    }
 }
 
 /// A missing file is an empty board; anything else that fails is an error
 /// the caller surfaces instead of silently starting a new board over a
-/// corrupt one.
-pub async fn read_board(file: &Path) -> Result<Board, String> {
-    read_stored(file).await.map(|(board, _)| board)
+/// corrupt one. `config` says what the columns mean, which bringing an older
+/// file up to date asks.
+pub async fn read_board(file: &Path, config: &KanbanConfig) -> Result<Board, String> {
+    read_stored(file, config).await.map(|(board, _)| board)
 }
 
 /// [`read_board`] plus the version the file was stored with (the current one
 /// for a missing file).
-async fn read_stored(file: &Path) -> Result<(Board, u32), String> {
+async fn read_stored(file: &Path, config: &KanbanConfig) -> Result<(Board, u32), String> {
     let raw = match tokio::fs::read_to_string(file).await {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -274,11 +416,55 @@ async fn read_stored(file: &Path) -> Result<(Board, u32), String> {
     let mut board: Board = serde_json::from_str(&raw)
         .map_err(|error| format!("board file {} is not valid JSON: {error}", file.display()))?;
     let stored = board.version;
-    board.version = BOARD_VERSION;
+    if stored < BOARD_VERSION {
+        upgrade(&mut board, &config.stages());
+    }
     if board.next_number < 1 {
         board.next_number = 1;
     }
     Ok((board, stored))
+}
+
+/// Bring a board of an older version up to date in memory. Version 4 brought
+/// milestones, criteria and the dates of a ticket's work: when each ticket was
+/// started and done is read back from its own activity. What the activity
+/// doesn't say stays empty, but for a done ticket: it takes its last write.
+pub fn upgrade(board: &mut Board, stages: &Stages) {
+    board.version = BOARD_VERSION;
+    for ticket in board.tickets.values_mut() {
+        let mut entries: Vec<&Activity> = ticket.activity.iter().collect();
+        entries.sort_by_key(|entry| entry.seq);
+        let (mut started, mut done) = (None, None);
+        for entry in entries {
+            for change in entry.changes.iter().flatten() {
+                // A column the board no longer has says nothing.
+                let Some(stage) = (change.field == "status")
+                    .then(|| change.to.as_str())
+                    .flatten()
+                    .and_then(|status| stages.known(status))
+                else {
+                    continue;
+                };
+                if stage.is_started() && started.is_none() {
+                    started = Some(entry.at.clone());
+                }
+                if stage != crate::stages::Stage::Done {
+                    done = None;
+                } else if done.is_none() {
+                    done = Some(entry.at.clone());
+                }
+            }
+        }
+        let is_done = stages.of(&ticket.status) == crate::stages::Stage::Done;
+        ticket.started_at = ticket.started_at.take().or(started);
+        ticket.done_at = is_done.then(|| {
+            ticket
+                .done_at
+                .take()
+                .or(done)
+                .unwrap_or_else(|| ticket.updated_at.clone())
+        });
+    }
 }
 
 /// Keep the file as an older worker wrote it, next to it as `board.v<N>.json`,
@@ -302,8 +488,8 @@ async fn keep_old_version(file: &Path, stored: u32) -> Result<(), String> {
 }
 
 /// Write to a sibling temp file, then rename: a crash mid-write never leaves
-/// a truncated board behind.
-pub async fn write_board(file: &Path, board: &Board) -> Result<(), String> {
+/// a truncated board behind. Returns the file as it was left.
+pub async fn write_board(file: &Path, board: &Board) -> Result<Seen, String> {
     if let Some(parent) = file.parent() {
         tokio::fs::create_dir_all(parent)
             .await
@@ -320,9 +506,31 @@ pub async fn write_board(file: &Path, board: &Board) -> Result<(), String> {
     tokio::fs::write(&temp, body)
         .await
         .map_err(|error| format!("cannot write {}: {error}", temp.display()))?;
+    // Looked at before the rename, which keeps all of it: afterwards, the name could be another writer's file.
+    let seen = Seen::of(&temp).await;
     tokio::fs::rename(&temp, file)
         .await
-        .map_err(|error| format!("cannot replace {}: {error}", file.display()))
+        .map_err(|error| format!("cannot replace {}: {error}", file.display()))?;
+    Ok(seen)
+}
+
+/// What tells one state of a file from another without reading it. Every write
+/// here replaces the file by a new one, and an edit by hand moves its time or
+/// its size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seen(Option<(std::time::SystemTime, u64, u64)>);
+
+impl Seen {
+    /// The file as it is now; a missing one is a state too.
+    async fn of(file: &Path) -> Self {
+        Self(tokio::fs::metadata(file).await.ok().and_then(|found| {
+            #[cfg(unix)]
+            let inode = std::os::unix::fs::MetadataExt::ino(&found);
+            #[cfg(not(unix))]
+            let inode = 0;
+            Some((found.modified().ok()?, found.len(), inode))
+        }))
+    }
 }
 
 /// Live configuration shared by every handler; swapped whole on reload.
@@ -332,9 +540,21 @@ pub fn config_snapshot(cell: &ConfigCell) -> KanbanConfig {
     cell.read().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
+/// The board as it was last read or written, and the state of the file then.
+struct Kept {
+    file: PathBuf,
+    seen: Seen,
+    /// The version the file has. While it is an older one, the board in memory
+    /// also follows from what the columns meant.
+    stored: u32,
+    stages: Stages,
+    board: Board,
+}
+
 pub struct BoardStore {
     config: ConfigCell,
     write_lock: tokio::sync::Mutex<()>,
+    kept: std::sync::Mutex<Option<Kept>>,
 }
 
 impl BoardStore {
@@ -342,6 +562,7 @@ impl BoardStore {
         Self {
             config,
             write_lock: tokio::sync::Mutex::new(()),
+            kept: std::sync::Mutex::new(None),
         }
     }
 
@@ -350,11 +571,42 @@ impl BoardStore {
     }
 
     pub async fn read(&self) -> Result<Board, String> {
-        read_board(&self.config().board_file()).await
+        self.load(&self.config()).await.map(|(board, _)| board)
     }
 
-    /// Read → mutate → write, serialized. The file is rewritten only when the
-    /// mutation succeeds, so a rejected call leaves the board untouched.
+    fn kept(&self) -> std::sync::MutexGuard<'_, Option<Kept>> {
+        self.kept.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The board and the version its file has: from memory while the file is as
+    /// it was, else read again.
+    async fn load(&self, config: &KanbanConfig) -> Result<(Board, u32), String> {
+        let file = config.board_file();
+        // Looked at before it is read: a file replaced in between is read again next time.
+        let seen = Seen::of(&file).await;
+        let stages = config.stages();
+        if let Some(kept) = self.kept().as_ref()
+            && kept.file == file
+            && kept.seen == seen
+            && (kept.stored == BOARD_VERSION || kept.stages == stages)
+        {
+            return Ok((kept.board.clone(), kept.stored));
+        }
+        let (board, stored) = read_stored(&file, config).await?;
+        *self.kept() = Some(Kept {
+            file,
+            seen,
+            stored,
+            stages,
+            board: board.clone(),
+        });
+        Ok((board, stored))
+    }
+
+    /// Read → mutate → write, serialized. The mutation works on a clone, and the
+    /// file is rewritten only when it succeeds and changed something, so a
+    /// rejected call leaves the board untouched, in memory too. An older file
+    /// is rewritten by the first mutation that succeeds.
     pub async fn update<T>(
         &self,
         mutate: impl FnOnce(&mut Board, &KanbanConfig) -> Result<T, String>,
@@ -362,12 +614,22 @@ impl BoardStore {
         let _serialized = self.write_lock.lock().await;
         let config = self.config();
         let file = config.board_file();
-        let (mut board, stored) = read_stored(&file).await?;
+        let (before, stored) = self.load(&config).await?;
+        let mut board = before.clone();
         let result = mutate(&mut board, &config)?;
-        if stored < BOARD_VERSION {
-            keep_old_version(&file, stored).await?;
+        if stored < BOARD_VERSION || !board.same_rows(&before) || !file.exists() {
+            if stored < BOARD_VERSION {
+                keep_old_version(&file, stored).await?;
+            }
+            let seen = write_board(&file, &board).await?;
+            *self.kept() = Some(Kept {
+                file,
+                seen,
+                stored: BOARD_VERSION,
+                stages: config.stages(),
+                board,
+            });
         }
-        write_board(&file, &board).await?;
         Ok(result)
     }
 }

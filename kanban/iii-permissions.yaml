@@ -39,6 +39,11 @@ rules:
   - '!kanban::release::reopen'
   - '!kanban::release::delete'
   - '!kanban::label::convert'
+  # A milestone is over when a person says so: agents make them, put tickets in
+  # them and say one is ready, but never complete, reopen or delete one.
+  - '!kanban::milestone::complete'
+  - '!kanban::milestone::reopen'
+  - '!kanban::milestone::delete'
   # The chat mention provider is console plumbing; agents read a mentioned
   # ticket through kanban::ticket::get (the provider's declared details).
   - '!kanban::mention::search'
@@ -54,6 +59,10 @@ rules:
   - kanban::ticket::update
   - kanban::ticket::move
   - kanban::project::list
+  - kanban::milestone::list
+  - kanban::milestone::get
+  - kanban::milestone::create
+  - kanban::milestone::update
   - kanban::release::list
   - kanban::comment::create
   - kanban::comment::list

@@ -6,6 +6,8 @@
 //! - [`store`] — the board file and the serialized read/mutate/write path.
 //! - [`board`] — pure ticket/comment/activity operations and the ticket views.
 //! - [`plan`] — projects, releases, shipping and the label conversion.
+//! - [`milestones`] — the steps of a project; [`criteria`] — what done means for a ticket.
+//! - [`stages`] — what a column means.
 //! - [`events`] — the two event functions, their observers and delivery.
 //! - [`functions`] — the typed `kanban::*` function catalog.
 //! - [`agents`] — assignable profiles via iii-directory or the agents folder.
@@ -18,13 +20,17 @@ pub mod agents;
 pub mod board;
 pub mod config;
 pub mod configuration;
+pub mod criteria;
 pub mod dispatch;
 pub mod events;
 pub mod functions;
 pub mod mentions;
+pub mod milestones;
 pub mod native_ui;
 pub mod plan;
 pub mod questions;
 pub mod session_links;
+pub mod shared;
+pub mod stages;
 pub mod store;
 pub mod ui;
