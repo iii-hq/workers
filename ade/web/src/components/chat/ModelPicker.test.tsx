@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { resetHarnessModelsForTests } from '@/hooks/use-harness-models'
+import { DEFAULT_APPEARANCE, writeAppearance } from '@/lib/appearance-prefs'
 import { BUILT_IN_HARNESS } from '@/lib/harnesses'
 import { resetHiddenModelsForTests, setModelsHidden } from '@/lib/hidden-models'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
@@ -87,6 +88,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
+  writeAppearance(DEFAULT_APPEARANCE)
 })
 
 const props = {
@@ -139,6 +141,30 @@ describe('the button', () => {
     expect(trigger().getAttribute('aria-label')).toMatch(
       /^model: Luna, .*High.*, iii$/,
     )
+  })
+
+  it('shows the effort as bars where that is chosen, and still names it', async () => {
+    const bars = () => [
+      ...trigger().querySelectorAll('[data-composer-effort-glyph] rect'),
+    ]
+    await render({ thinkingLevel: 'low' })
+    expect(bars()).toHaveLength(0)
+    await act(async () => writeAppearance({ effortDisplay: 'bars' }))
+    expect(bars().map((bar) => bar.getAttribute('opacity'))).toEqual([
+      '1',
+      '0.4',
+    ])
+    expect(trigger().textContent).not.toContain('Low')
+    expect(trigger().getAttribute('aria-label')).toContain('Low')
+    expect(trigger().title).toContain('Low')
+
+    // Nothing chosen: the model decides, so there is no level to draw.
+    await render({ thinkingLevel: 'default' })
+    expect(bars()).toHaveLength(0)
+    expect(trigger().textContent).toContain('Default')
+    // A model without effort levels.
+    await render({ value: OPUS.id })
+    expect(trigger().querySelector('.composer-model-effort')).toBeNull()
   })
 
   it('says what there is to choose while nothing is chosen', async () => {

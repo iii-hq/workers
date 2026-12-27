@@ -47,7 +47,9 @@ afterEach(() => {
 describe('what is stored', () => {
   it('falls back field by field', () => {
     expect(
-      stored('{"chatWidth":"wide","contrast":"loud","panelMs":"9"}'),
+      stored(
+        '{"chatWidth":"wide","contrast":"loud","panelMs":"9","effortDisplay":"dots"}',
+      ),
     ).toEqual({ ...DEFAULT_APPEARANCE, chatWidth: 'wide' })
     for (const raw of ['', 'nonsense', 'null', '[]', '7']) {
       expect(stored(raw)).toEqual(DEFAULT_APPEARANCE)
@@ -74,7 +76,12 @@ describe('what is stored', () => {
 
 describe('what the page draws', () => {
   it('leaves nothing on the page for the defaults', () => {
-    applyAppearance({ chatWidth: 'wide', contrast: 'more', panelMs: 0 })
+    applyAppearance({
+      ...DEFAULT_APPEARANCE,
+      chatWidth: 'wide',
+      contrast: 'more',
+      panelMs: 0,
+    })
     expect(root.dataset.chatWidth).toBe('wide')
     expect(root.dataset.contrast).toBe('more')
     expect(root.style.getPropertyValue('--panel-duration')).toBe('0ms')

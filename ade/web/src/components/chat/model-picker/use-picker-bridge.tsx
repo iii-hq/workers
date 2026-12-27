@@ -4,6 +4,7 @@
  */
 import { useRef } from 'react'
 import { useHarnessModels } from '@/hooks/use-harness-models'
+import { useAppearance } from '@/lib/appearance-prefs'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import {
   BUILT_IN_HARNESS,
@@ -143,6 +144,7 @@ export function usePickerBridge(
     loading = false,
   } = input
   const ctx = useConversationsCtxOptional()
+  const [{ effortDisplay }] = useAppearance()
   const stored = usePinnedModels()
   const hidden = useHiddenModels()
   const ownProviders = input.providers ?? ctx?.presentProviders ?? []
@@ -299,7 +301,7 @@ export function usePickerBridge(
   }
   const { suffix, detail } =
     showReasoningEffort && value
-      ? describeComposerEffort(traits, 'label', 'sm')
+      ? describeComposerEffort(traits, effortDisplay, 'sm')
       : { suffix: null, detail: null }
 
   /** The effort a model starts at: where it was here, else its favorite's. */

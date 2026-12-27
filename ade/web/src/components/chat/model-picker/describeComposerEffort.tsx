@@ -6,6 +6,7 @@
  */
 import { Workflow as WorkflowIcon } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
+import type { EffortDisplay } from '@/lib/appearance-prefs'
 import { levelNote } from '@/lib/level-notes'
 import { cn } from '@/lib/utils'
 import type { ComposerControlSize } from './ComposerControl'
@@ -17,9 +18,6 @@ import {
   getDescriptorStringValue,
 } from './lib/model-traits'
 import { getTraitsSectionVisibility, type TraitsSelectionInput } from './traits'
-
-/** The effort on the trigger as a word, or as bars. */
-export type EffortDisplay = 'label' | 'bars'
 
 /**
  * What the model trigger shows after the model name: the effort word (or bars, per the

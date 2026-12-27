@@ -13,6 +13,7 @@ import {
   type ChatWidth,
   type Contrast,
   DEFAULT_APPEARANCE,
+  type EffortDisplay,
   MAX_PANEL_MS,
   PANEL_MS_STEP,
   useAppearance,
@@ -32,6 +33,11 @@ const CHAT_WIDTHS: { value: ChatWidth; label: string }[] = [
   { value: 'comfortable', label: 'Comfortable' },
   { value: 'wide', label: 'Wide' },
   { value: 'full', label: 'Full' },
+]
+
+const EFFORT_DISPLAYS: { value: EffortDisplay; label: string }[] = [
+  { value: 'label', label: 'Word' },
+  { value: 'bars', label: 'Bars' },
 ]
 
 const speedText = (ms: number) => (ms === 0 ? 'Off' : `${ms} ms`)
@@ -57,7 +63,7 @@ function ResetButton({
   )
 }
 
-function ChoiceRow<K extends 'chatWidth' | 'contrast'>({
+function ChoiceRow<K extends 'chatWidth' | 'contrast' | 'effortDisplay'>({
   field,
   label,
   description,
@@ -106,9 +112,9 @@ function ChoiceRow<K extends 'chatWidth' | 'contrast'>({
   )
 }
 
-/** Contrast, chat width and panel speed: this device's, like the theme. */
+/** Contrast, chat width, effort, panel speed: this device's, like the theme. */
 export function AppearanceRows() {
-  const [{ chatWidth, contrast, panelMs }] = useAppearance()
+  const [{ chatWidth, contrast, effortDisplay, panelMs }] = useAppearance()
   return (
     <>
       <ChoiceRow
@@ -124,6 +130,13 @@ export function AppearanceRows() {
         description="How wide messages and the composer can grow."
         items={CHAT_WIDTHS}
         value={chatWidth}
+      />
+      <ChoiceRow
+        field="effortDisplay"
+        label="Effort display"
+        description="Show the effort beside the model as its name, such as High, or as bars."
+        items={EFFORT_DISPLAYS}
+        value={effortDisplay}
       />
       <SettingsRow
         id={GENERAL_ANCHOR.panelSpeed}

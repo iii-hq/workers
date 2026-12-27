@@ -2,14 +2,14 @@ import { createPrefStore } from '@iii-workers/editor-prefs'
 
 /**
  * How the console looks on this device, beside light and dark
- * (`use-theme.ts`): the width of the chat, the contrast, and how fast panels
- * open. One localStorage value, like the theme, because a phone, a dark room
- * and a wide screen each want something else, and more than one person can
- * use a console.
+ * (`use-theme.ts`): the width of the chat, the contrast, how fast panels
+ * open, and how the effort is shown. One localStorage value, like the theme,
+ * because a phone, a dark room and a wide screen each want something else, and
+ * more than one person can use a console.
  *
  * `applyAppearance` puts the choice on `<html>`; `index.css` does the rest. A
  * choice at its default leaves nothing there, so the untouched console is
- * iii's own look.
+ * iii's own look. The effort is drawn by the model's button instead.
  *
  * The ranges and the widths' names are T3 Code's (see `ade/NOTICE`).
  */
@@ -17,17 +17,22 @@ export type ChatWidth = 'comfortable' | 'wide' | 'full'
 /** `system` is the standard look, or `more` where the device asks for it. */
 export type Contrast = 'system' | 'softer' | 'standard' | 'more'
 
+/** The effort beside the model: its name, or bars. */
+export type EffortDisplay = 'label' | 'bars'
+
 export interface AppearancePrefs {
   chatWidth: ChatWidth
   contrast: Contrast
   /** How long a panel takes to open or close, in milliseconds; 0 is at once. */
   panelMs: number
+  effortDisplay: EffortDisplay
 }
 
 export const DEFAULT_APPEARANCE: AppearancePrefs = {
   chatWidth: 'comfortable',
   contrast: 'system',
   panelMs: 220,
+  effortDisplay: 'label',
 }
 
 export const MAX_PANEL_MS = 400
@@ -58,6 +63,10 @@ const store = createPrefStore<AppearancePrefs>({
       ? (value.contrast as Contrast)
       : DEFAULT_APPEARANCE.contrast,
     panelMs: parsePanelMs(value.panelMs),
+    effortDisplay:
+      value.effortDisplay === 'bars'
+        ? 'bars'
+        : DEFAULT_APPEARANCE.effortDisplay,
   }),
 })
 

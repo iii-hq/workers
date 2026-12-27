@@ -62,6 +62,7 @@ it('is found by the settings search, each entry at its own row', () => {
   for (const anchor of [
     GENERAL_ANCHOR.contrast,
     GENERAL_ANCHOR.chatWidth,
+    GENERAL_ANCHOR.effortDisplay,
     GENERAL_ANCHOR.panelSpeed,
   ]) {
     expect(anchors).toContain(anchor)

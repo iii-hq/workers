@@ -47,12 +47,12 @@ export function resolveEffortGlyph(
     ...NAMED_LEVELS,
   ])
   const listed = descriptor.options.filter((option) => !special.has(option.id))
-  if (listed.length < 2 || listed.length > MAX_BARS || current === null)
-    return null
   // Agents may list levels high to low: an off level last marks that order, or
   // two levels known by name the wrong way round. Off is the least in any case.
   const off = listed.filter(({ id }) => OFF_LEVELS.has(id))
   const on = listed.filter(({ id }) => !OFF_LEVELS.has(id))
+  // Off gets no bar, and one bar alone is no scale.
+  if (on.length < 2 || listed.length > MAX_BARS || current === null) return null
   const known = on
     .map(({ id }) => EFFORT_ORDER.indexOf(id))
     .filter((rank) => rank >= 0)
@@ -106,14 +106,14 @@ export function EffortGlyph(props: {
       width={width}
       height={height}
       viewBox={`0 0 ${width} ${height}`}
-      // Inline size: the composer control CSS forces unsized SVGs to 16px.
       style={
         {
           '--glyph-w': `${width}px`,
           '--glyph-h': `${height}px`,
         } as CSSProperties
       }
-      className="h-(--glyph-h) w-(--glyph-w) shrink-0 text-current"
+      // Important: the button's own rule makes every other icon 16px.
+      className="h-(--glyph-h)! w-(--glyph-w)! shrink-0 text-current"
       data-composer-effort-glyph
       // Opts out of the control's negative icon margins, so the row's gaps stay true.
       data-composer-control-icon

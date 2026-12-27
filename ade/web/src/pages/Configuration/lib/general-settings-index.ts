@@ -11,6 +11,7 @@ export const GENERAL_ANCHOR = {
   theme: 'settings-general-theme',
   contrast: 'settings-general-contrast',
   chatWidth: 'settings-general-chat-width',
+  effortDisplay: 'settings-general-effort-display',
   panelSpeed: 'settings-general-panel-speed',
   date: 'settings-general-date',
   clock: 'settings-general-clock',
@@ -72,6 +73,15 @@ const BASE_FIELDS: SettingsSearchField[] = [
     description: 'How wide messages and the composer can grow.',
     keywords: ['wide', 'full', 'comfortable', 'column', 'messages'],
     anchor: A.chatWidth,
+  },
+  {
+    key: 'effort-display',
+    label: 'Effort display',
+    trail: ['Appearance'],
+    description:
+      'Show the effort beside the model as its name, such as High, or as bars.',
+    keywords: ['reasoning', 'thinking', 'level', 'word', 'bars', 'composer'],
+    anchor: A.effortDisplay,
   },
   {
     key: 'panel-speed',

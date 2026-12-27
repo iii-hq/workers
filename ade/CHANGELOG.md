@@ -34,6 +34,12 @@
   (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
   wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and
   has a reset. Nothing changes until something is chosen.
+- **The effort beside the model as bars.** Settings, Appearance has "Effort display": the level's
+  name, as before, or bars that rise from the model's lowest level and are filled up to the chosen
+  one. The tooltip with a mouse and the button's name for screen readers still say the level.
+  Default, Max and Ultra get no bar and keep their name, so Extra High fills all bars also where
+  the model has Max above it. Off is all bars faint. A model with fewer than two levels that get a
+  bar, or with more than seven levels, not counting those that always stay a word, keeps the names.
 - **A star on every model.** A click on it makes the model a favorite, or takes that away. There
   is no limit of five any more. A favorite belongs to the harness it was starred in; the ones you
   already have stay, and are shared by every harness that offers the model.

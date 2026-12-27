@@ -36,7 +36,9 @@ SOFTWARE.
 
 T3 Code's too, under the same license (commit 77834a41996): the ranges of the
 appearance settings and the two wider chat columns
-(web/src/lib/appearance-prefs.ts, web/src/index.css).
+(web/src/lib/appearance-prefs.ts, web/src/index.css). From commit 65724f4a03d:
+the words of "Effort display"
+(web/src/pages/Configuration/tabs/AppearanceRows.tsx).
 
 web/src/components/chat/model-picker comes from T3 Code as well (commit
 72387102edd) and is under the same license: the model picker, its search and
