@@ -1,16 +1,16 @@
 //! A whole backup and recovery with nothing replaced: a released engine with
-//! its `configuration`, the `secrets`, `cron`, `state` and `storage` workers of
-//! this repository, and restic. Only the external secret store is this test's
-//! own, because no worker here provides one.
+//! its `configuration` and Compose, the `secrets`, `cron`, `state`, `storage`
+//! and `queue` workers of this repository, and restic. Only the external secret
+//! store is this test's own, because no worker here provides one.
 //!
 //! It needs the absolute paths `III_ENGINE_BIN`, `III_SECRETS_BIN`,
-//! `III_CRON_BIN`, `III_STATE_BIN`, `III_STORAGE_BIN` and `TEST_RESTIC`. CI
-//! runs it with `cargo test -- --ignored`.
+//! `III_CRON_BIN`, `III_STATE_BIN`, `III_STORAGE_BIN`, `III_QUEUE_BIN` and
+//! `TEST_RESTIC`. CI runs it with `cargo test -- --ignored`.
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{Timelike, Utc};
 use iii_sdk::{
-    CallRequest, IIIClient, InitOptions, RegisterFunction, errors::Error, register_worker,
-    runtime::WorkerMetadata,
+    CallAction, CallRequest, IIIClient, InitOptions, RegisterFunction, errors::Error,
+    register_worker, runtime::WorkerMetadata,
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -73,7 +73,7 @@ impl World {
         let dir = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        for name in ["home", "engine", "project/data/queue"] {
+        for name in ["home", "engine", "project/data"] {
             fs::create_dir_all(dir.path().join(name)).unwrap();
         }
         let world = Self { dir, port };
@@ -118,9 +118,14 @@ impl World {
         Process(cmd.spawn().unwrap_or_else(|e| panic!("{name}: {e}")))
     }
 
-    /// `state` and `storage` with their data in `project`.
-    fn data_workers(&self, project: &Path) -> [Process; 2] {
-        [("state", "III_STATE_BIN"), ("storage", "III_STORAGE_BIN")].map(|(name, path)| {
+    /// `state`, `storage` and `queue` with their data in `project`.
+    fn data_workers(&self, project: &Path) -> [Process; 3] {
+        [
+            ("state", "III_STATE_BIN"),
+            ("storage", "III_STORAGE_BIN"),
+            ("queue", "III_QUEUE_BIN"),
+        ]
+        .map(|(name, path)| {
             let mut cmd = self.command(binary(path), "project");
             self.start(
                 name,
@@ -145,7 +150,7 @@ impl World {
 
     fn logs(&self) -> String {
         [
-            "engine", "compose", "secrets", "cron", "state", "storage", "backup",
+            "engine", "compose", "secrets", "cron", "state", "storage", "queue", "backup",
         ]
         .map(|name| {
             let text = fs::read_to_string(self.path(&format!("{name}.log")));
@@ -242,7 +247,7 @@ fn number(path: &Path) -> i64 {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs an iii engine, four other workers and restic"]
+#[ignore = "needs an iii engine, five other workers and restic"]
 async fn a_lost_project_comes_back_from_the_repository_and_the_store_alone() {
     let world = World::new();
     let result = tokio::spawn(recovery(Arc::new(world))).await;
@@ -274,7 +279,6 @@ async fn recovery(world: Arc<World>) {
     declare(&project.join("worker-compose.yaml"), &["backup", "state"]);
     let with_storage = world.path("engine/worker-compose.yaml");
     declare(&with_storage, &["backup", "storage"]);
-    fs::write(project.join("data/queue/current"), "queue-1").unwrap();
     let live = Connection::open(project.join("data/app.db")).unwrap();
     live.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t(n); INSERT INTO t VALUES (41);")
         .unwrap();
@@ -337,8 +341,29 @@ async fn recovery(world: Arc<World>) {
     let refused = call(&iii, "backup::run", json!({})).await.unwrap_err();
     assert_eq!(refused.code(), Some("STORAGE_NOT_RUNNING"), "{refused}");
     worker.terminate();
-    let [state, storage] = world.data_workers(&project);
+    let [state, storage, queue] = world.data_workers(&project);
     until(&iii, "state::list_groups", |_| true).await;
+    until(&iii, "queue::topics", |_| true).await;
+    // A job that fails, and so stays in its queue, until `open`.
+    let open = Arc::new(AtomicBool::new(false));
+    let shipped = Arc::new(Mutex::new(Vec::new()));
+    let (may_ship, list) = (open.clone(), shipped.clone());
+    iii.register_function(
+        "keeper::ship",
+        RegisterFunction::new_async(move |job: Value| {
+            let done = may_ship.load(Ordering::Relaxed);
+            if done {
+                list.lock().unwrap().push(job["order"].clone());
+            }
+            async move {
+                done.then(|| json!({"ok":true}))
+                    .ok_or_else(|| Error::Handler("not yet".into()))
+            }
+        })
+        .metadata(json!({"internal":true})),
+    );
+    let retries = json!({"queue":"shipping","config":{"max_retries":50,"backoff_ms":100}});
+    call(&iii, "queue::define", retries).await.unwrap();
     until(&iii, "storage::listBuckets", |_| true).await;
     let objects_in = |folder: &str| {
         json!({"id":"storage","value":{
@@ -425,8 +450,19 @@ async fn recovery(world: Arc<World>) {
     // After the preparation, so that only the checkpoint can hold it.
     let order = json!({"scope":"orders","key":"7","value":{"paid":true}});
     call(&iii, "state::set", order).await.unwrap();
+    iii.call(CallRequest {
+        function_id: "keeper::ship".into(),
+        payload: json!({"order":7}),
+        action: Some(CallAction::Enqueue {
+            queue: "shipping".into(),
+        }),
+        timeout_ms: Some(30_000),
+    })
+    .await
+    .unwrap();
     worker.terminate();
     state.terminate();
+    queue.terminate();
     let checkpoint = world
         .command(env!("CARGO_BIN_EXE_backup"), "project")
         .arg("--checkpoint")
@@ -460,13 +496,13 @@ async fn recovery(world: Arc<World>) {
     assert!(!copy.join("state").exists());
     let copy = restore(full);
     assert_eq!(number(&copy.join("app.db")), 41);
-    let queue = fs::read_to_string(copy.join("queue/current")).unwrap();
-    assert_eq!(queue, "queue-1");
 
     // The workers themselves read what was restored. The live data is gone, so
     // that they cannot find it there instead.
     storage.terminate();
     fs::remove_dir_all(project.join("data")).unwrap();
+    assert!(shipped.lock().unwrap().is_empty());
+    open.store(true, Ordering::Relaxed);
     let _restored = world.data_workers(copy.parent().unwrap());
     until(&iii, "state::list_groups", |list| {
         list.to_string().contains("orders")
@@ -475,6 +511,12 @@ async fn recovery(world: Arc<World>) {
     let order = json!({"scope":"orders","key":"7"});
     let order = call(&iii, "state::get", order).await.unwrap();
     assert_eq!(order, json!({"paid":true}));
+    let begin = Instant::now();
+    while shipped.lock().unwrap().is_empty() {
+        assert!(begin.elapsed() < Duration::from_secs(60), "the job is lost");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(shipped.lock().unwrap()[0], 7);
     until(&iii, "storage::listBuckets", files).await;
     for key in 0..OBJECTS {
         let object = json!({"bucket":"files","key":format!("k/{key}")});

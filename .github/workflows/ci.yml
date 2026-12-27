@@ -545,7 +545,7 @@ jobs:
             echo "TEST_RCLONE=$RUNNER_TEMP/rclone"
             echo "III_ENGINE_BIN=$(command -v iii)"
           } >> "$GITHUB_ENV"
-          for worker in secrets cron state storage; do
+          for worker in secrets cron state storage queue; do
             for page in "../$worker/ui" "../$worker/native-ui"; do
               [[ -d "$page" ]] || continue
               mkdir -p "$page/dist"
