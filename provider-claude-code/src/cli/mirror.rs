@@ -683,7 +683,7 @@ impl Worker {
         }
     }
 
-    async fn on_system(self: &Arc<Self>, id: &str, entry: &Value) {
+    pub(crate) async fn on_system(self: &Arc<Self>, id: &str, entry: &Value) {
         let subtype = entry["subtype"].as_str().unwrap_or_default();
         if subtype == "turn_duration" {
             // What a Stop was owed for ended (`Worker::gate`).
@@ -773,6 +773,9 @@ impl Worker {
                 return self.on_command_output(id, &text).await;
             }
             return;
+        }
+        if let Some(moved) = crate::cli::moved_model::read(entry) {
+            return self.model_moved(id, &moved).await;
         }
         // "Unknown command: /x", and other warnings Claude Code prints for a command.
         let slash = self.with(id, |s| s.turn.as_ref().is_some_and(|t| t.slash)) == Some(true);
@@ -868,16 +871,18 @@ fn assistant_text(content: &Value) -> String {
     }
 }
 
-/// Said once when fast mode is on and Claude answers at normal speed. Why it
+/// Said when fast mode is picked and Claude answers at normal speed. Why it
 /// does is not in the transcript, only in Claude Code's own window.
-const SLOW: &str = "Fast mode is on, but Claude answers at normal speed. Fast mode needs \
+const SLOW: &str = "Fast mode is picked, but Claude answers at normal speed. Fast mode needs \
                     usage credits, a model that has it, and an organization that allows it; \
                     it also pauses after a rate limit.";
 
-/// Whether the reply with this `usage` is the first at normal speed in a
-/// session started in fast mode. Claude Code goes on without a word then.
+/// Whether the reply with this `usage` is the first at normal speed since fast
+/// mode was picked. Claude Code goes on without a word then. A `fastMode` in
+/// the person's settings says nothing here: not every model has it.
 fn slow_in_fast_mode(s: &mut crate::cli::sess::Sess, usage: &Value) -> bool {
-    if !s.launch.as_ref().is_some_and(|l| l.options.fast()) {
+    let picked = |l: &crate::cli::sess::Launch| l.options.picked.fast_mode == Some(true);
+    if !s.launch.as_ref().is_some_and(picked) {
         s.slow_said = false;
         return false;
     }
@@ -925,7 +930,7 @@ mod tests {
         // Nobody asked for it.
         start(json!({}));
         assert!(said("standard").await.is_empty());
-        start(json!({ "picked": { "fast_mode": false }, "own": { "fast_mode": true } }));
+        start(json!({ "own": { "fast_mode": true } }));
         assert!(said("standard").await.is_empty());
 
         start(json!({ "picked": { "fast_mode": true } }));

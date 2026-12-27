@@ -1440,6 +1440,49 @@ mod tests {
         assert_eq!(w.with("c1", |s| s.config_dir.clone()).flatten(), None);
     }
 
+    fn on_haiku() -> crate::cli::sess::Launch {
+        crate::cli::sess::Launch {
+            version: crate::cli::sess::LAUNCH_VERSION,
+            hooks: false,
+            stream: false,
+            model: Some("claude-haiku-5-5".into()),
+            effort: None,
+            config_dir: None,
+            skip_permissions: None,
+            skip_seen: None,
+            mode_reset: false,
+            waits_ms: None,
+            own_settings: true,
+            options: Default::default(),
+        }
+    }
+
+    // Prevents: Claude Code stopped, and its background commands with it, to
+    // start on the model it already went on with by itself.
+    #[tokio::test]
+    async fn a_turn_on_the_model_claude_code_moved_to_restarts_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = moving(
+            root,
+            r#"[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"idle"}]"#,
+        );
+        w.with("c1", |s| {
+            s.launch = Some(on_haiku());
+            s.moved_to = Some("claude-opus-5-5".into());
+        });
+        let want = crate::cli::sess::Want {
+            model: Some("claude-opus-5-5".into()),
+            effort: None,
+            skip_permissions: None,
+            options: None,
+        };
+        assert!(matches!(w.ensure_claude("c1", &want).await, Ok(false)));
+        let calls = calls(root);
+        assert!(!calls.iter().any(|c| c.contains("stop")), "{calls:?}");
+        w.stop();
+    }
+
     #[tokio::test]
     async fn a_turn_never_restarts_a_session_claude_code_is_busy_in() {
         let root = tempfile::tempdir().unwrap();
@@ -1449,20 +1492,7 @@ mod tests {
             r#"[{"id":"ab12cd34","pid":7,"kind":"background","sessionId":"u1","status":"working"}]"#,
         );
         w.with("c1", |s| {
-            s.launch = Some(crate::cli::sess::Launch {
-                version: crate::cli::sess::LAUNCH_VERSION,
-                hooks: false,
-                stream: false,
-                model: Some("claude-haiku-5-5".into()),
-                effort: None,
-                config_dir: None,
-                skip_permissions: None,
-                skip_seen: None,
-                mode_reset: false,
-                waits_ms: None,
-                own_settings: true,
-                options: Default::default(),
-            })
+            s.launch = Some(on_haiku());
         });
         // Another model, while Claude Code works: typed into as it is.
         let want = crate::cli::sess::Want {

@@ -170,6 +170,12 @@
 
 ### Fixed
 
+- **The conversation follows when Claude Code moves to another model by
+  itself:** a model's safeguards refuse a message and another one takes over,
+  or the organization doesn't allow the one picked. The picker kept the old
+  model while another one answered. A line now says what happened, and the
+  picker shows the model that runs, unless you picked another one meanwhile.
+  Claude Code goes on as it runs, with its background commands.
 - **Thinking off no longer fails on Opus 5.6 and Sonnet 5.6.** They always
   think and refuse `{type: "disabled"}`, but were taken for Opus 5 and
   Sonnet 5, which accept it. The provider now runs them at the lowest effort

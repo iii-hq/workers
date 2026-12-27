@@ -93,11 +93,6 @@ impl Started {
         *self == Self::default()
     }
 
-    /// Whether it was started in fast mode, by a pick or by the settings.
-    pub fn fast(&self) -> bool {
-        self.picked.fast_mode.or(self.own.fast_mode) == Some(true)
-    }
-
     /// Whether the session runs as one started now with `picked` would, with
     /// `own` in the person's settings. A change of those alone is none.
     pub fn runs(&self, picked: Options, own: Options) -> bool {
