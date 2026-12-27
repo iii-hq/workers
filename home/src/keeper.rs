@@ -215,6 +215,10 @@ impl Stored {
         let rev = broken["board"]["rev"].as_u64();
         let records = records.into_iter().map(serde_json::from_value::<Record>);
         let records = records.filter_map(Result::ok).flat_map(Record::each);
+        let mut records: Vec<_> = records.collect();
+        // Of every one there is: the board may name the last of them no more.
+        let highest = records.iter().map(|record| record.changed.rev).max();
+        let newest = records.iter().map(|record| record.n).max();
         // A record that the board did not name yet is of no change. Without the
         // names its revision tells, and without that nobody can.
         let named = |record: &Record| match changes.last() {
@@ -224,7 +228,7 @@ impl Stored {
             }
             None => rev.is_none_or(|rev| record.changed.rev <= rev),
         };
-        let mut records: Vec<_> = records.filter(named).collect();
+        records.retain(named);
         records.sort_by_key(|record| Reverse(record.n));
 
         let views = broken["board"]["views"].as_array();
@@ -246,9 +250,9 @@ impl Stored {
         // begin at the time and go up by one, so the time is above that too.
         let rev = rev
             .unwrap_or_default()
-            .max(last.map_or(0, |last| last.changed.rev))
+            .max(highest.unwrap_or_default())
             .max(now_ms());
-        let next = last.map_or(0, |last| last.n.saturating_add(1));
+        let next = newest.map_or(0, |newest| newest.saturating_add(1));
         Self {
             board: Board {
                 rev: rev.saturating_add(1),

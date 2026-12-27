@@ -139,7 +139,8 @@ sorts by it; any other asks `home::get`. The answer of a change follows the same
   makes devices ask. When it is the last, and when Home was made again (H39), the event is the board there is: every view
   in `views`, no `ops`, `by.kind` `worker`. The `change_id` of a Home made again is `home:` and the `rev`: no caller can
   give a change that one, or a device would take the event for the answer to its own.
-  `home::on-show` is of the moment: what the engine isn't there for is not told later.
+  `home::on-show` is of the moment: what the engine isn't there for is not told later, nor what waited while it went and
+  came back.
 - **H76 `did` is what a call did, as a sentence for the person**, without a full stop: "Made the view Release 2.4, 8
   widgets", "Made Live (Queue) bigger", "Looked at Today, 14 widgets", "Pointed at Engine and 2 more". It is the line of
   an agent's transcript, and only this worker can write it: it knows the size there was, and the title of what is gone.
@@ -189,7 +190,8 @@ by hand (H13 is for those).
   `rev` is above any seen, in memory, in the broken board and in the records, and not under the time in milliseconds, as
   a board made again leaves no record: so devices ask for it. Not the newest record with a whole board, as a record has
   only the views it changed. A record that no board named is left out: the names of the changes tell, or the board's
-  `rev` when only that can be read. With neither, a change that was refused last may come back.
+  `rev` when only that can be read. With neither, a change that was refused last may come back. It counts for the `rev`
+  all the same, and the next change is numbered past it, or an older record would be taken for the newest one day.
 - **H18 Undo.** Without an id: the last change of whoever asks (H32) that is not an undo, not undone, and not the
   worker's own housekeeping (an import, a temporary view whose time came). An undo is a change like any other, so
   undoing it does the change again. A second undo of the same change answers the first. A temporary view comes back with

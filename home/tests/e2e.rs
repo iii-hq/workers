@@ -1004,6 +1004,55 @@ async fn events_arrive_in_the_order_they_are_told_in() {
     assert_eq!(revs(&shown), [2]);
 }
 
+/// An engine that starts again is back before what waits is late.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn what_is_of_the_moment_does_not_outlive_a_short_cut() {
+    let Some(mut live) = Live::new() else { return };
+    live.start_engine().await;
+    let teller = live.connect("teller").await;
+    let (told, held) = (Seen::default(), Arc::new(tokio::sync::Notify::new()));
+    let (into, holds) = (told.clone(), held.clone());
+    let hears = RegisterFunction::new_async(move |event: Value| {
+        let (into, holds) = (into.clone(), holds.clone());
+        async move {
+            into.lock().unwrap().push(event.clone());
+            if event["rev"] == 0 {
+                holds.notified().await;
+            }
+            Ok::<_, Error>(json!({}))
+        }
+    });
+    const TOLD: &str = "teller::on-told";
+    teller.register_function(TOLD, hears);
+    let bus = EngineBus::new(teller.clone());
+    let tell = |rev: u64, waits: bool| {
+        bus.emit(Event {
+            function_id: TOLD,
+            event: json!({ "rev": rev }),
+            waits,
+        });
+    };
+    tell(0, true);
+    live.until("the first is on its way", async || revs(&told) == [0])
+        .await;
+    tell(1, true);
+    tell(2, false);
+    live.kill_engine();
+    live.start_engine().await;
+    live.until("the engine is away", async || {
+        teller.get_connection_state() != IIIConnectionState::Connected
+    })
+    .await;
+    held.notify_one();
+    live.until("what waits is told", async || revs(&told).contains(&1))
+        .await;
+    tell(3, false);
+    live.until("the next is told", async || revs(&told).contains(&3))
+        .await;
+    assert_eq!(revs(&told), [0, 1, 3]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[serial]
 async fn a_stored_board_that_cannot_be_read_is_made_again() {
