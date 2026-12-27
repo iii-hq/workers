@@ -1034,7 +1034,7 @@ const PRIVATE_SCOPES: [&str; 12] = [
     // The turn loop is its only writer and the list is re-told to the model,
     // so an agent's public state call must not reach it.
     crate::todo::SCOPE,
-    // The readings are its only writer: a public state write would undo one.
+    // How linked items stand is a record of the harness's own.
     crate::linked_items::standing::SCOPE,
 ];
 

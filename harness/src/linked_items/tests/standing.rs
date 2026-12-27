@@ -115,6 +115,58 @@ async fn what_is_left_of_an_unlinked_item_is_not_put_on_it_when_it_is_linked_aga
     assert_eq!(fixture.row("s"), Value::Null);
 }
 
+/// An agent that may call everything.
+async fn agent_calls(fixture: &Fixture, function_id: &str, arguments: Value) -> String {
+    let live = &fixture.deps.liveness;
+    live.remember_live("s", live.stamp());
+    let policy = crate::policy::CompiledPolicy::from(Some(&crate::types::turn::FunctionPolicy {
+        allow: vec!["*".into()],
+        deny: vec![],
+        expose: Default::default(),
+    }));
+    let engine = fixture.deps.engine().await;
+    let (deps, call) = (&fixture.deps, crate::functions::observe::invoke);
+    let result = call(
+        deps,
+        &engine,
+        &policy,
+        function_id,
+        None,
+        &arguments,
+        "s",
+        false,
+        None,
+    )
+    .await;
+    assert!(result.is_error, "{function_id}: {result:?}");
+    format!("{result:?}")
+}
+
+#[tokio::test]
+async fn the_record_answers_no_state_call_of_an_agent() {
+    let fixture = fixture(&[("s", json!({}))]).await;
+    link_as(&fixture, "Fix the till", true, LinkSource::Branch).await;
+    assert!(fixture.row("s").to_string().contains("Fix the till"));
+    for function_id in ["state::get", "state::list"] {
+        let said = agent_calls(&fixture, function_id, json!({ "scope": SCOPE, "key": "s" })).await;
+        assert!(said.contains("RESERVED_SCOPE"), "{function_id}: {said}");
+        assert!(!said.contains("Fix the till"), "{function_id}: {said}");
+    }
+}
+
+#[tokio::test]
+async fn an_agent_observes_no_change_of_linked_items() {
+    let fixture = fixture(&[("s", json!({}))]).await;
+    for arguments in [
+        json!({ "function_id": ON_CHANGED_ID }),
+        json!({ "function_id": ON_CHANGED_ID, "target": { "function_id": "agent::fetch" },
+                "filters": { "input.session_id": { "$eq": "s" } } }),
+    ] {
+        let said = agent_calls(&fixture, crate::functions::observe::OBSERVE_ID, arguments).await;
+        assert!(said.contains("cannot observe harness function"), "{said}");
+    }
+}
+
 // ── an earlier version's ──
 
 /// The chat `s` as an earlier version kept it: one item that was read, one

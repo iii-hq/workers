@@ -25,7 +25,8 @@ pub const SCOPE: &str = "harness_linked_items";
 
 pub const STANDING_ID: &str = "harness::links::standing";
 pub const STANDING_DESC: &str = "Internal control-plane: how the linked items of up to 200 chats stand, as they were read \
-     last. A chat without any, one that is gone and one the caller may not see are left out.";
+     last. A chat without any and one that is gone are left out. An agent is answered for its own \
+     chat, as harness::links answers it.";
 pub const ON_CHANGED_ID: &str = "harness::links::on-changed";
 pub const ON_CHANGED_DESC: &str = "A chat's linked items changed, or how they stand did. Ids only: read harness::links or \
      harness::links::standing (filter on input.session_id). For UIs and infrastructure only: \
@@ -210,9 +211,8 @@ impl Links {
             (kept, now) => kept.is_some() || now.is_some(),
         };
         // One that is the same in both is there twice.
-        let named_otherwise = |item: &LinkedItem| {
-            now_and_before().filter(|other| *other == item).count() < 2
-        };
+        let named_otherwise =
+            |item: &LinkedItem| now_and_before().filter(|other| *other == item).count() < 2;
         let changed: BTreeSet<&String> = now_and_before()
             .filter(|item| stands_otherwise(&item.id) || named_otherwise(item))
             .map(|item| &item.id)

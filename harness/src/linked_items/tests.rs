@@ -399,6 +399,9 @@ struct Readers {
     turns: Sessions,
     /// The session worker is one without `session::patch-meta`.
     old_sessions: bool,
+    /// The scopes the harness claimed: the state worker serves one through
+    /// the harness's own accessors then, and through nothing else.
+    claimed: Vec<Value>,
     /// The state worker stores nothing.
     full: bool,
     /// How often a turn was read.
@@ -534,7 +537,7 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
                 sent.await.unwrap();
             }
             let data = &msg["data"];
-            if msg["function_id"] == ON_CHANGED_ID {
+            if msg["type"] == "invokefunction" && msg["function_id"] == ON_CHANGED_ID {
                 told.lock().unwrap().push(data.clone());
             }
             if msg["type"] != "invokefunction" || msg["invocation_id"].is_null() {
@@ -575,6 +578,35 @@ async fn fixture(sessions: &[(&str, Value)]) -> Fixture {
                         json!({ "meta": session })
                     }
                     "harness::link" => json!({ "seen": data }),
+                    "state::claim-namespace" => {
+                        let scopes = data["scopes"].as_array().unwrap();
+                        asked.lock().unwrap().claimed.clone_from(scopes);
+                        json!({ "claimed": true })
+                    }
+                    accessor
+                        if data["scope"] == SCOPE
+                            && accessor.contains("state::")
+                            && accessor.starts_with("harness::")
+                                != asked.lock().unwrap().claimed.contains(&data["scope"]) =>
+                    {
+                        let own = accessor.starts_with("harness::");
+                        failed = Some(if own {
+                            "INVALID_SCOPE"
+                        } else {
+                            "RESERVED_SCOPE"
+                        });
+                        Value::Null
+                    }
+                    "state::set" if data["scope"] == SCOPE => {
+                        rows.insert(key.into(), data["value"].clone());
+                        json!({})
+                    }
+                    "state::get" if data["scope"] == SCOPE => {
+                        rows.get(key).cloned().unwrap_or_default()
+                    }
+                    "state::list" if data["scope"] == SCOPE => {
+                        json!(rows.values().collect::<Vec<_>>())
+                    }
                     "harness::state::get" if data["scope"] == SCOPE => {
                         rows.get(key).cloned().unwrap_or_default()
                     }

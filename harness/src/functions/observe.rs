@@ -2465,6 +2465,7 @@ pub(crate) mod tests {
             crate::hooks::ON_PRE_GENERATE_FN,
             "harness::notify_agent",
             "harness::child-report",
+            crate::linked_items::standing::ON_CHANGED_ID,
         ] {
             let err = reject_forbidden_source(id).unwrap_err().to_string();
             assert!(err.contains("not agent-observable"), "{id}: {err}");

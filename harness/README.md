@@ -1310,9 +1310,9 @@ to 200) answers how the items of each chat stand, without what names them:
 `{ sessions: [{ session_id, items: [{ id, title?, state?, checks?, stack?,
 read_at_ms }] }] }`. `read_at_ms` is when the item's worker, or who linked it,
 said so last. Name the chats as `session::list` does: a sub-agent and a side
-chat have no links of their own. A chat whose items nobody read, one that is
-gone, and one the caller may not see are left out; an agent is answered for its
-own chat only. `harness::links::on-changed` says `{ session_id, item_ids,
+chat have no links of their own. A chat whose items nobody read and one that is
+gone are left out. An agent is answered for its own chat, as `harness::links`
+answers it. `harness::links::on-changed` says `{ session_id, item_ids,
 timestamp }` whenever items of a chat were linked or unlinked or stand otherwise
 than before. It never says how they stand: ask again.
 
@@ -1362,7 +1362,7 @@ gets the item as it was named there.
 `session::list` and `session::on-meta-updated` carry them and a list of chats
 needs no read per chat. The metadata names the items, with the title a person or
 an agent gave one when linking it. How they stand is kept in a record of the
-harness's own, `harness_linked_items/<session id>` in private state: `{
+harness's own, `harness_linked_items/<session id>`: `{
 session_id, items: { <id>: { title?, state?, checks?, stack?, read_at_ms } } }`.
 It goes with the link and with the chat; a side chat that is kept takes a copy
 over. An earlier version had all of it in the metadata: the harness moves that to
