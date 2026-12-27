@@ -79,7 +79,11 @@ impl Held {
 
     fn put_back(&self, binding_id: &str, event: Waiting) {
         if let Some(queue) = self.lock().get_mut(binding_id) {
-            queue.insert(event);
+            // It was the first, also of those that started in the same millisecond.
+            let place = queue
+                .events
+                .partition_point(|earlier| earlier.started_at < event.started_at);
+            queue.events.insert(place, event);
         }
     }
 
@@ -183,7 +187,12 @@ fn drain(deps: Deps, binding_id: String) -> Pin<Box<dyn Future<Output = ()> + Se
                 Err(dropped) => {
                     // The record first: as long as the queue is there, no pass
                     // takes its gap for one to tell.
-                    noted.over(&deps, &binding_id, dropped).await;
+                    if let Err(error) = noted.over(&deps, &binding_id, dropped).await {
+                        tracing::warn!(binding = %binding_id, dropped, %error, "could not note that no event waits any more; trying again");
+                        tokio::time::sleep(look_again_in(failures)).await;
+                        failures += 1;
+                        continue;
+                    }
                     if held.discard(&binding_id, i64::MIN) {
                         break;
                     }
@@ -214,72 +223,85 @@ fn drain(deps: Deps, binding_id: String) -> Pin<Box<dyn Future<Output = ()> + Se
     })
 }
 
-/// What a queue wrote on its binding's record: that events wait, and what was
-/// there before.
+/// The gap a queue puts on its binding's record while events wait: if this
+/// process ends, they are lost. It only ever takes off its own.
 #[derive(Default)]
 struct Noted {
-    written: bool,
-    before: Option<Gap>,
+    /// The same one until none waits any more, so a write whose answer got lost
+    /// is known again.
+    ours: Option<Gap>,
+    done: bool,
 }
 
 impl Noted {
-    /// Events wait from here on: if this process ends, they are lost.
+    /// Events wait from here on.
     async fn waiting(&mut self, deps: &Deps, binding_id: &str) {
-        if self.written {
+        if self.done {
             return;
         }
-        let gap = Gap {
+        let ours = self.ours.get_or_insert_with(|| Gap {
             since: AgentMessage::now_ms(),
             lost: true,
             dropped: 0,
-        };
-        match write_gap(deps, binding_id, Some(gap)).await {
-            Ok(before) => (self.written, self.before) = (true, before),
+        });
+        // One that is there already is told anyway, and stays.
+        let noted = change_gap(deps, binding_id, |gap| {
+            gap.is_none().then(|| Some(ours.clone()))
+        })
+        .await;
+        match noted {
+            Ok(()) => self.done = true,
             Err(error) => {
                 tracing::warn!(binding = %binding_id, %error, "could not note that events wait");
             }
         }
     }
 
-    /// None waits any more. A gap stays when `dropped` events did not fit.
-    async fn over(&mut self, deps: &Deps, binding_id: &str, dropped: u64) {
-        let gap = if dropped == 0 {
-            self.before.take()
-        } else {
-            Some(Gap {
-                since: AgentMessage::now_ms(),
-                lost: true,
-                dropped,
+    /// None waits any more. `dropped` events did not fit: a gap to tell.
+    async fn over(
+        &mut self,
+        deps: &Deps,
+        binding_id: &str,
+        dropped: u64,
+    ) -> Result<(), HarnessError> {
+        let left = (dropped > 0).then(|| Gap {
+            since: AgentMessage::now_ms(),
+            lost: true,
+            dropped,
+        });
+        if left.is_some() || self.ours.is_some() {
+            change_gap(deps, binding_id, |gap| {
+                (left.is_some() || *gap == self.ours).then(|| left.clone())
             })
-        };
-        if (self.written || dropped > 0)
-            && let Err(error) = write_gap(deps, binding_id, gap).await
-        {
-            tracing::warn!(binding = %binding_id, dropped, %error, "could not note that no event waits any more");
+            .await?;
         }
-        self.written = false;
+        *self = Self::default();
+        Ok(())
     }
 }
 
-/// Write the gap of an observer that notifies its conversation, and return the
-/// one that was there. A child report has none: it is rebuilt from its child.
-async fn write_gap(
+/// Change the gap of an observer that notifies its conversation, unless
+/// `change` leaves it alone. A child report has none: it is rebuilt from its
+/// child.
+async fn change_gap(
     deps: &Deps,
     binding_id: &str,
-    gap: Option<Gap>,
-) -> Result<Option<Gap>, HarnessError> {
-    let mut before = None;
+    change: impl Fn(&Option<Gap>) -> Option<Option<Gap>>,
+) -> Result<(), HarnessError> {
     deps.bindings()
         .await
         .update(binding_id, |binding| {
-            before = binding.gap.clone();
-            super::notifies_itself(binding).then(|| Binding {
-                gap: gap.clone(),
+            if !super::notifies_itself(binding) {
+                return None;
+            }
+            let gap = change(&binding.gap)?;
+            Some(Binding {
+                gap,
                 ..binding.clone()
             })
         })
         .await?;
-    Ok(before)
+    Ok(())
 }
 
 /// The binding, as soon as its conversation is known to be active. The error is

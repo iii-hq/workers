@@ -123,6 +123,31 @@ async fn a_child_report_starts_no_turn_in_an_archived_conversation() {
     }
 }
 
+// Prevents: "stopped by user." in a conversation that waited for a sub-agent
+// whose own wait the archive ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_child_says_that_its_parent_was_archived() {
+    for archived in [true, false] {
+        let stack = stack(archived).await;
+        let event = report_of_an_ended_child(&stack);
+        let key = (TURN_SCOPE.to_string(), "sub".to_string());
+        stack.data.lock().unwrap().state.get_mut(&key).unwrap()["status"] = json!("cancelled");
+
+        let result = deliver_event(&stack, "cr_1", event).await;
+
+        assert!(!result.delivered, "{result:?}");
+        assert!(stored(&stack).await.is_empty());
+        assert_eq!(turn(&stack, "s1")["exchange_finished"], true);
+        assert_eq!(recorded(&stack, "s1", "e_t_last_stopped"), !archived);
+        let reason = if archived {
+            "the conversation was archived"
+        } else {
+            "cancelled by user"
+        };
+        assert_eq!(completion(&stack), reason);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_report_waits_for_the_undo_time() {
     let stack = stack(false).await;
@@ -230,6 +255,46 @@ async fn an_unreadable_session_does_not_stop_the_others() {
 
     assert_eq!(settle(&stack.deps, all).await, unreadable);
     assert!(read(&stack, "root").await.paused_at.is_some());
+}
+
+/// `broken` sessions nobody can read, which come first in a pass, and their
+/// observers.
+fn broken_sessions(stack: &Stack, broken: usize) -> Vec<Binding> {
+    let mut data = stack.data.lock().unwrap();
+    (0..broken)
+        .map(|n| {
+            let id = format!("broken_{n:02}");
+            data.sessions.insert(id.clone(), json!("not a session"));
+            observer(&id, &id)
+        })
+        .collect()
+}
+
+// Prevents: three broken sessions in a row keeping the observers of every
+// conversation behind them, in each pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn broken_sessions_in_a_row_do_not_hide_the_others() {
+    let stack = stack(true).await;
+    let mut all = broken_sessions(&stack, 4);
+    let unreadable = all.clone();
+    all.push(observer("root", "s1"));
+    for binding in &all {
+        store(&stack, binding);
+    }
+
+    assert_eq!(settle(&stack.deps, all).await, unreadable);
+    assert!(read(&stack, "root").await.paused_at.is_some());
+}
+
+// Prevents: hundreds of calls to a session-manager whose store is away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pass_soon_stops_asking_when_nothing_can_be_read() {
+    let stack = stack(false).await;
+    let all = broken_sessions(&stack, 30);
+
+    assert_eq!(settle(&stack.deps, all.clone()).await, all);
+
+    assert_eq!(stack.calls("session::archived").len(), 4);
 }
 
 // Prevents: a call for every conversation, sub-agent and side chat.

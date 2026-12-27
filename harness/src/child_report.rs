@@ -765,11 +765,12 @@ pub(crate) async fn gate(deps: &Deps, b: &Binding, event: Value) -> Result<Value
     }
     // A cancelled child never speaks: nearly every cancel is a stop or a deletion. An
     // archived parent was put away: its children may finish, but start nothing in it.
-    let archived = !ending.cancelled()
-        && match crate::bindings::archive::read_final(deps, owner).await {
-            Ok(archived) => archived,
-            Err(error) => return Err(DeliverResult::stopped("store", error.to_string())),
-        };
+    let archived = match crate::bindings::archive::read_final(deps, owner).await {
+        Ok(archived) => archived,
+        // It retires either way; this only says why.
+        Err(_) if ending.cancelled() => false,
+        Err(error) => return Err(DeliverResult::stopped("store", error.to_string())),
+    };
     if ending.cancelled()
         || crate::bindings::expiry::stopped_turn(deps, owner)
             .await

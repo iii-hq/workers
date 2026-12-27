@@ -2990,7 +2990,8 @@ can be undone without a loss: deliveries and deadlines wait, and
 `session::unarchive` lets them through at once, in order and before anything newer.
 Up to 100 events wait per observer; past that the newest are dropped and the
 conversation is told how many. A harness restart in between loses them, and the
-conversation is told that too, once.
+conversation is told that too, once. A message about lost events starts a turn, unless
+the conversation was stopped, because it may be waiting for one of them.
 
 The same holds while nobody can say whether a conversation is archived, because it or
 a parent cannot be read, as when session-manager restarts: what would start a turn
@@ -3004,10 +3005,10 @@ observes can stop. Their records stay: `harness::observers::list` shows them wit
 `paused_at`, and `harness::unobserve` or deleting the conversation removes them.
 `session::unarchive`, however late, observes again for each, with the same id,
 filters, conditions and deliveries left. A message says which are back and that what
-happened in between may not have reached the conversation; it starts no turn. An
-observer whose deadline passed meanwhile gets its usual notice then, and one whose
-source refuses it is removed with a notice. One whose function no worker has yet waits
-for it, until its own deadline, if it has one.
+happened in between may not have reached the conversation. It starts no turn; one that is
+running may take one more step for it. An observer whose deadline passed meanwhile gets
+its usual notice then, and one whose source refuses it is removed with a notice. One
+whose function no worker has yet waits for it, until its own deadline, if it has one.
 
 An exchange that waited on a paused observer, such as a sub-agent's or a workflow
 step's, ends as cancelled, so nobody waits on it for good; the observer still comes
@@ -3020,8 +3021,9 @@ sidebar does not call `session::archive`; it files the chat in that browser only
 Which conversations count as archived is session-manager's answer
 (`session::archived`). With a session-manager from before that function nothing is
 paused, as before this version, and the harness logs that once. Before you go back to
-an older harness, unarchive the conversations whose observers are paused: it does not
-know `paused_at`, observes for those records and then refuses each delivery.
+an older harness, unarchive the conversations whose observers are paused, and wait until
+they were told about lost events: it knows neither `paused_at` nor `gap`, observes for
+those records and then refuses each delivery.
 
 While a session is observing, `harness::status` answers `observing: true`,
 and its verbose report lists the active observers that park the turn under

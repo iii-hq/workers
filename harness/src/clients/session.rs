@@ -546,6 +546,28 @@ impl SessionClient {
                 ids.iter().map(|id| (id.clone(), None)).collect()
             }));
         }
+        // After three that fail in a row session-manager may read no more in a
+        // call, so some are missing only because of those before them. Of three
+        // it tries each. Three times three without one answer: its store is
+        // away, and what still is missing counts as unreadable.
+        let missing: Vec<String> = session_ids
+            .iter()
+            .filter(|id| !answers.contains_key(*id))
+            .cloned()
+            .collect();
+        if missing.len() > 3 {
+            let mut unanswered = 0;
+            for ids in missing.chunks(3) {
+                let Ok(Some(known)) = self.archived_page(ids).await else {
+                    break;
+                };
+                unanswered = if known.is_empty() { unanswered + 1 } else { 0 };
+                answers.extend(known);
+                if unanswered == 3 {
+                    break;
+                }
+            }
+        }
         Ok(answers)
     }
 

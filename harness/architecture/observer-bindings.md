@@ -312,23 +312,34 @@ failure or a restart, and the next one goes on:
 - `paused_at` with an `observer_id`: the pause is not finished.
 - a `gap`: the conversation has not been told that events may be missing.
 
+A pass can take a while, so `tell` alone decides whether a gap still holds. One runs at a
+time for a conversation. It leaves out a binding whose events still wait or whose record
+has another gap by now, and tells nothing in a conversation that is archived again: the
+gap stays for its return. Then it takes the gaps off the records, and tries that until it
+works, so nothing is told twice. A binding whose deadline passed is retired after that.
+
 The pass runs at boot, on every worker change, at that timer, and when
 `session::on-meta-updated` tells of an archive or an unarchive, so a lost event is
 caught by the next one. When it could not finish, no event may follow, so it runs again
 by itself: after 30 s, then after twice as long each time that fails too, up to an hour,
-until one is clean; and as soon as functions are registered. Conversations archived
+until one is clean and has no gap left to tell; and as soon as functions are
+registered. Conversations archived
 before this existed are paused at the first start.
 
 **Pausing** sets `paused_at` first, which makes the claim of a delivery on its way fail.
 Then it ends the exchange that waited on the binding, as cancelled because the
 conversation was archived: whoever waits for a sub-agent or a workflow step may never see
-an unarchive. Then it disposes the engine's observer. `observer_id` goes last. Each step
+an unarchive. An archived parent that waited for that sub-agent ends with the same
+reason. A conversation that a person had stopped before keeps "stopped". Then the pass
+disposes the engine's observer. `observer_id` goes last. Each step
 can be repeated.
 
 **Coming back** clears `paused_at`, notes the gap and observes again, all under the
 topology lock, so neither `harness::observe` nor a deletion sees it halfway: a paused
 binding counts as a duplicate, too. Then the conversation gets a message about the gap,
-into the transcript or, while a turn runs, into its queue. It starts no turn. A binding
+into the transcript or, while a turn runs, into its queue. It is written under the session
+lock, so the running turn reads it itself, if need be in one more step, and it starts no
+turn. A binding
 whose deadline passed meanwhile is retired by the same pass, with its notice.
 
 One whose source refuses it is retired and told as a lost observer, by the rules of any
@@ -347,7 +358,8 @@ a condition or the report gate can refuse it. A held event is judged by the time
 so a deadline waits for the queue, and one that came too late does not retire the binding
 under the others.
 
-The events are in memory, but the record says that some wait (`gap.lost`). After a
+The events are in memory, but the record says that some wait (`gap.lost`). The queue takes
+off only the gap it wrote itself, and it ends only once that is done. After a
 restart the pass finds that mark without a queue, logs it and tells the conversation once.
 The same when more than 100 came, with how many. That notice starts a turn, unless the
 session was stopped: it may be waiting for one of those events. A child report needs no

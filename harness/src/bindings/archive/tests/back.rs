@@ -1,4 +1,5 @@
 //! The way back after an unarchive, when something is in its way.
+use super::cut_off::until_read;
 use super::*;
 use crate::functions::delete_session_tree::GUARDS;
 
@@ -18,7 +19,8 @@ async fn refused(stack: &Stack, binding: &Binding) {
 
 // Prevents: a return that waits until the tools of a running turn are done:
 // what happens meanwhile is lost, and an agent that observes the same again in
-// that turn gets a twin, so that every event is told twice.
+// that turn gets a twin, so that every event is told twice. And a message
+// written while the turn ends, which would start the next one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_running_step_does_not_hold_up_the_return() {
     let stack = stack(false).await;
@@ -31,7 +33,7 @@ async fn a_running_step_does_not_hold_up_the_return() {
     assert_eq!(standing().await.unwrap().as_deref(), Some("sub_1"));
 
     put_turn(&stack, "s1", "running");
-    let _step = stack.deps.locks.guard("s1").await;
+    let step = stack.deps.locks.guard("s1").await;
     sweep(&stack).await;
 
     assert!(stack.deps.observer_handles.contains("sub_1"));
@@ -42,8 +44,14 @@ async fn a_running_step_does_not_hold_up_the_return() {
         let mut rows = data.state.keys().map(|(scope, _)| scope);
         rows.any(|scope| scope == crate::state::QUEUE_SCOPE)
     };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!waiting(), "not while the step may be the turn's last");
+    drop(step);
     wait_for("the message, for the turn's next step", waiting).await;
-    assert!(messages(&stack, "s1").is_empty(), "not into this step");
+    assert!(
+        messages(&stack, "s1").is_empty(),
+        "the turn reads it itself"
+    );
     assert_eq!(turn(&stack, "s1")["turn_id"], "t_last");
 }
 
@@ -198,6 +206,12 @@ async fn retries_wait_longer_each_time_until_a_pass_is_clean() {
     assert_eq!(retries(), 2);
 
     stack.data.lock().unwrap().fail_session_get = false;
+    sweep(&stack).await;
+    // The message about the return is part of it.
+    until_read(&stack, "the end of the gap", |binding| {
+        binding.gap.is_none()
+    })
+    .await;
     sweep(&stack).await;
     assert_eq!(retries(), 0);
     assert!(stack.deps.archive.timer.is_empty());

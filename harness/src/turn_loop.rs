@@ -5161,6 +5161,12 @@ pub(crate) async fn end_stopped_exchange(
     record: &mut TurnRecord,
     end: ExchangeEnd,
 ) -> Result<bool, HarnessError> {
+    // Stopped first, archived later: the person did it.
+    let end = if record.was_stopped() {
+        ExchangeEnd::Stopped
+    } else {
+        end
+    };
     let cfg = deps.cfg().await;
     let session = deps.session().await;
     let now = AgentMessage::now_ms();

@@ -52,6 +52,7 @@ use super::{Binding, Gap};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::observer_deliver::{self, DeliverResult};
+use crate::locks::SessionLocks;
 use crate::observed::{Delivered, delivered_event};
 use crate::timer::OneShots;
 use crate::turn_loop::ExchangeEnd;
@@ -97,6 +98,8 @@ pub struct Archive {
     /// and when a delivery finds a conversation active whose older events
     /// still wait. It wakes the queues.
     undone: Arc<watch::Sender<()>>,
+    /// One [`tell`] at a time for a conversation.
+    telling: SessionLocks,
 }
 
 impl Archive {
@@ -255,8 +258,8 @@ pub enum Overdue {
     /// Nothing.
     Free,
     /// An archive keeps the binding. A pass comes when that is over: at an
-    /// unarchive, at the end of the undo time, and once the events that came
-    /// before the deadline are delivered.
+    /// unarchive, at the end of the undo time, once the events that came
+    /// before the deadline are delivered, and once its gap is told.
     Kept,
     /// Nobody can say: the deadline looks again by itself. It does not leave
     /// that to the pass, whose retry one broken conversation makes rare for all.
@@ -264,7 +267,10 @@ pub enum Overdue {
 }
 
 pub async fn overdue(deps: &Deps, binding: &Binding) -> Overdue {
-    if binding.paused_at.is_some() || deps.archive.held.contains(&binding.id) {
+    if binding.paused_at.is_some()
+        || binding.gap.is_some()
+        || deps.archive.held.contains(&binding.id)
+    {
         return Overdue::Kept;
     }
     if !is_concerned(binding) {
@@ -350,7 +356,9 @@ pub async fn settle(deps: &Deps, bindings: Vec<Binding>) -> Vec<Binding> {
     }
     if failed {
         try_again(deps);
-    } else {
+    } else if gaps.is_empty() {
+        // With a gap to tell nobody knows yet: a message that is refused each
+        // time makes the wait longer, too.
         deps.archive.retries.store(0, Ordering::Relaxed);
         deps.archive.timer.cancel(RETRY_TIMER);
     }
@@ -393,7 +401,8 @@ async fn pause(
         paused
     };
     deps.expiry_timers.cancel(&paused.id);
-    if paused.observer_id.is_none() {
+    // An observer created since, or for a return that failed, is not on the record.
+    if paused.observer_id.is_none() && !deps.observer_handles.contains(&paused.id) {
         return Ok(());
     }
     let owner = &paused.owner.session_id;
@@ -537,7 +546,9 @@ async fn give_up(deps: &Deps, binding_id: &str, reason: &str) -> Result<(), Harn
 }
 
 /// Tell the conversation once about the gaps of `bindings`, then take them off
-/// the records. Told again after a failure, it is the same message.
+/// the records. The pass may have read them long ago, so what is still true is
+/// decided here: another call may have told them, the events may have arrived,
+/// and the conversation may be archived again. Then its unarchive runs the pass.
 ///
 /// Events that are lost start a turn, because the conversation may wait for
 /// one of them, unless it was stopped. What a pause kept from it starts none.
@@ -549,15 +560,30 @@ async fn tell(
 ) -> Result<(), HarnessError> {
     use sha2::{Digest, Sha256};
 
-    let mut gaps = Sha256::new();
+    let _telling = deps.archive.telling.guard(session_id).await;
+    let store = deps.bindings().await;
+    let mut owed = Vec::new();
     for binding in bindings {
+        // In this order: a queue settles the record before it goes.
+        if !deps.archive.held.contains(&binding.id)
+            && let Some(current) = store.get(&binding.id).await?
+            && current.gap == binding.gap
+        {
+            owed.push(current);
+        }
+    }
+    if owed.is_empty() || read_archived(deps, session_id).await? {
+        return Ok(());
+    }
+    let mut gaps = Sha256::new();
+    for binding in &owed {
         let since = binding.gap.as_ref().map_or(0, |gap| gap.since);
         gaps.update(format!("{}:{since};", binding.id));
     }
     let entry_id = format!("e_gap_{:.32}", format!("{:x}", gaps.finalize()));
-    let message = AgentMessage::user_text(gap_text(lost, bindings));
+    let message = AgentMessage::user_text(gap_text(lost, &owed));
     if lost {
-        tracing::warn!(session_id, observers = %listed(bindings), "events of these observers did not reach their conversation");
+        tracing::warn!(session_id, observers = %listed(&owed), "events of these observers did not reach their conversation");
     }
     if lost
         && super::expiry::stopped_turn(deps, session_id)
@@ -570,23 +596,32 @@ async fn tell(
     } else {
         leave_message(deps, session_id, message, entry_id).await?;
     }
-    let store = deps.bindings().await;
-    for told in bindings {
-        store
+    for told in &owed {
+        let mut failures = 0;
+        // Until it works, and before the next call: that one would tell it again.
+        while let Err(error) = store
             .update(&told.id, |binding| {
                 (binding.gap == told.gap).then(|| Binding {
                     gap: None,
                     ..binding.clone()
                 })
             })
-            .await?;
+            .await
+        {
+            tracing::warn!(binding = %told.id, %error, "could not note that a gap is told; trying again");
+            tokio::time::sleep(look_again_in(failures)).await;
+            failures += 1;
+        }
     }
+    // A deadline may have waited for this ([`overdue`]).
+    deps.kicks.bindings.notify_one();
     Ok(())
 }
 
 /// Leave the conversation a message its next step reads, in a running turn or
-/// the next one. It starts none. An agent of another harness does not read
-/// iii's transcript, so it gets none.
+/// the next one. It starts none, though a turn about to end takes one more step
+/// for it. An agent of another harness does not read iii's transcript, so it
+/// gets none.
 async fn leave_message(
     deps: &Deps,
     session_id: &str,
@@ -603,6 +638,9 @@ async fn leave_message(
         return Ok(());
     }
     let origin = json!({ "notification": true });
+    // Under the lock, so a turn that runs here does not end before it has the
+    // message, which would then start the next one.
+    let _guard = deps.locks.guard(session_id).await;
     let running = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout_ms)
         .await?
         .is_some_and(|turn| !turn.status.is_terminal());
@@ -612,8 +650,6 @@ async fn leave_message(
             .await?;
         return Ok(());
     }
-    // Between two steps, not into one. When the turn ends first, the row waits
-    // for the next.
     let row = crate::state::QueuedMessage {
         id: entry_id.clone(),
         session_id: session_id.to_string(),
@@ -634,8 +670,8 @@ fn gap_text(lost: bool, bindings: &[Binding]) -> String {
     if lost {
         format!(
             "[notification] events of these observers came while this conversation was archived \
-             or could not be read, and did not reach it: {observers}. They go on. If it matters, \
-             read the current state."
+             or could not be read, and did not reach it: {observers}. If it \
+             matters, read the current state."
         )
     } else {
         format!(

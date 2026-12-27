@@ -50,6 +50,8 @@ pub(crate) struct Data {
     pub(crate) fail_binding_get: bool,
     /// Changing a binding answers an error.
     pub(crate) fail_binding_swap: bool,
+    /// The next change of a binding is stored, and its answer is an error.
+    pub(crate) lose_binding_swap: bool,
     /// The engine cannot dispose an observer.
     pub(crate) fail_dispose: bool,
     /// session-manager is from before `session::archived`.
@@ -220,6 +222,11 @@ impl Data {
                     self.state
                         .insert((scope.into(), key.into()), p["value"].clone());
                 }
+                if scope == crate::state::BINDING_SCOPE
+                    && std::mem::take(&mut self.lose_binding_swap)
+                {
+                    return Err("the answer got lost".into());
+                }
                 Ok(json!({"swapped":swapped,"current":old}))
             }
             "session::archived" if self.old_session_manager => Err(NOT_REGISTERED.into()),
@@ -227,11 +234,21 @@ impl Data {
                 Err("store unavailable".into())
             }
             "session::archived" => {
-                let ids = p["session_ids"].as_array().unwrap().iter();
-                let answers: serde_json::Map<String, Value> = ids
-                    .map(|id| id.as_str().unwrap())
-                    .filter_map(|id| Some((id.to_string(), self.archived(id)?)))
-                    .collect();
+                let mut answers = serde_json::Map::new();
+                let mut failed = 0;
+                for id in p["session_ids"].as_array().unwrap() {
+                    let id = id.as_str().unwrap();
+                    // After three failed reads in a row it reads no more.
+                    if failed == 3 {
+                        break;
+                    }
+                    let row = self.sessions.get(id);
+                    let broken = row.is_some_and(|row| row.get("metadata").is_none());
+                    failed = if broken { failed + 1 } else { 0 };
+                    if let Some(answer) = self.archived(id) {
+                        answers.insert(id.to_string(), answer);
+                    }
+                }
                 Ok(json!({ "sessions": answers }))
             }
             "engine::observers::dispose" if !self.fail_dispose => Ok(json!({ "disposed": true })),

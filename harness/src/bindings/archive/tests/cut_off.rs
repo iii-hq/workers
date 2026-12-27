@@ -14,7 +14,7 @@ fn cut_off(mut binding: Binding) -> Binding {
     binding
 }
 
-async fn until_read(stack: &Stack, what: &str, done: impl Fn(&Binding) -> bool) {
+pub(super) async fn until_read(stack: &Stack, what: &str, done: impl Fn(&Binding) -> bool) {
     for _ in 0..1_000 {
         if done(&read(stack, "sub_1").await) {
             return;
@@ -22,12 +22,6 @@ async fn until_read(stack: &Stack, what: &str, done: impl Fn(&Binding) -> bool) 
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("timed out waiting for {what}");
-}
-
-/// The reason the last completion of `s1` gives.
-fn completion(stack: &Stack) -> Value {
-    let completions = stack.calls(crate::events::ON_TURN_COMPLETED_FN);
-    completions.last().cloned().unwrap_or_default()["reason"].clone()
 }
 
 // Prevents: whoever waits for a sub-agent or a workflow step waiting for good,
@@ -93,6 +87,22 @@ async fn an_exchange_an_archive_ends_never_says_a_person_stopped_it() {
     assert_eq!(turn(&stack, "s1")["status"], "cancelled");
     assert_eq!(completion(&stack), "the conversation was archived");
     assert!(!recorded(&stack, "s1", "e_t_last_stopped"));
+}
+
+// Prevents: a stop that vanishes from the transcript because the conversation
+// was archived before its exchange had ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_archive_after_a_stop_leaves_it_the_persons_stop() {
+    let stack = stack(true).await;
+    let key = (TURN_SCOPE.to_string(), "s1".to_string());
+    stack.data.lock().unwrap().state.get_mut(&key).unwrap()["abort"] = json!(true);
+    store(&stack, &once("sub_1", "s1"));
+
+    sweep(&stack).await;
+
+    assert_eq!(turn(&stack, "s1")["exchange_finished"], true);
+    assert_eq!(completion(&stack), "cancelled by user");
+    assert!(recorded(&stack, "s1", "e_t_last_stopped"));
 }
 
 // Prevents: an engine observer that works on for an archived conversation
@@ -209,6 +219,141 @@ async fn a_gap_is_told_until_it_is_in_the_transcript() {
     sweep(&stack).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(messages(&stack, "s1").len(), 1, "once");
+}
+
+// Prevents: a false alarm, in a turn that is paid, because the events arrived
+// after the pass had read the record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gap_that_closed_since_the_pass_read_it_is_not_told() {
+    let stack = stack(false).await;
+    let binding = observer("sub_1", "s1");
+    store(&stack, &binding);
+
+    for id in ["sub_1", "gone"] {
+        let stale = with_lost_events(observer(id, "s1"));
+        tell(&stack.deps, "s1", true, &[stale]).await.unwrap();
+    }
+
+    assert!(told(&stack).is_empty());
+    assert_eq!(turn(&stack, "s1")["turn_id"], "t_last");
+    assert_eq!(read(&stack, "sub_1").await, binding);
+}
+
+// Prevents: a paid turn in a conversation that was archived between the pass
+// and the message, and one that never hears of its lost events for that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gap_is_not_told_in_a_conversation_archived_meanwhile() {
+    for left_ms in [LEFT_MS, -1] {
+        let stack = stack(false).await;
+        let binding = with_lost_events(observer("sub_1", "s1"));
+        store(&stack, &binding);
+        archive_with(&stack, left_ms);
+
+        let bindings = [binding.clone()];
+        tell(&stack.deps, "s1", true, &bindings).await.unwrap();
+
+        assert!(told(&stack).is_empty());
+        assert_eq!(turn(&stack, "s1")["turn_id"], "t_last");
+        assert_eq!(read(&stack, "sub_1").await, binding);
+        set_archived(&stack, json!({}));
+        tell(&stack.deps, "s1", true, &bindings).await.unwrap();
+        assert_eq!(told(&stack).len(), 1);
+    }
+}
+
+// Prevents: a second message, and a second paid step, when two passes find the
+// same gaps or one of them could not be taken off the record at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_passes_tell_a_gap_once() {
+    let stack = stack(false).await;
+    let both = ["sub_1", "sub_2"].map(|id| with_lost_events(observer(id, "s1")));
+    for binding in &both {
+        store(&stack, binding);
+    }
+    stack.data.lock().unwrap().fail_binding_swap = true;
+    let mend = async {
+        wait_for("the message", || !told(&stack).is_empty()).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        stack.data.lock().unwrap().fail_binding_swap = false;
+    };
+
+    let (first, second, ()) = tokio::join!(
+        tell(&stack.deps, "s1", true, &both),
+        tell(&stack.deps, "s1", true, &both),
+        mend,
+    );
+
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(told(&stack).len(), 1);
+    for binding in &both {
+        assert_eq!(read(&stack, &binding.id).await.gap, None);
+    }
+}
+
+// Prevents: an observer whose deadline passed retired before its conversation
+// has heard of the events that were lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deadline_waits_until_the_gap_is_told() {
+    let stack = stack(false).await;
+    let mut overdue = with_lost_events(observer("sub_1", "s1"));
+    overdue.lifecycle.expires_at = Some(1);
+    store(&stack, &overdue);
+
+    assert!(!expiry::retire_due(&stack.deps, "sub_1", 1).await);
+    assert_eq!(stored(&stack).await, ["sub_1"]);
+    sweep(&stack).await;
+
+    let words = "did not reach it";
+    wait_for("the notice", || told_of_gap(&stack, "s1", words)).await;
+    until_read(&stack, "the end of the gap", |binding| {
+        binding.gap.is_none()
+    })
+    .await;
+    let kick = stack.deps.kicks.bindings.notified();
+    tokio::time::timeout(Duration::from_secs(20), kick)
+        .await
+        .expect("the pass runs again");
+    sweep(&stack).await;
+    assert!(stored(&stack).await.is_empty());
+}
+
+// Prevents: a pass every 30 seconds for good for a message that is refused
+// each time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_is_refused_each_time_is_tried_less_and_less() {
+    let stack = stack(false).await;
+    let mut binding = with_lost_events(observer("sub_1", "s1"));
+    binding.gap.as_mut().unwrap().lost = false;
+    store(&stack, &binding);
+    stack.data.lock().unwrap().fail_append = true;
+
+    for tries in 1..=3 {
+        sweep(&stack).await;
+        wait_for("the retry", || is_retry_set(&stack.deps)).await;
+        assert_eq!(stack.deps.archive.retries.load(Ordering::Relaxed), tries);
+        // As when it ran.
+        assert!(stack.deps.archive.timer.cancel(RETRY_TIMER));
+    }
+}
+
+// Prevents: a source that runs on for an archived conversation, because the
+// record of a return could not be written and only the observer was created.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_archive_after_a_failed_return_leaves_no_observer() {
+    let stack = stack(false).await;
+    store(&stack, &paused(observer("sub_1", "s1")));
+    stack.data.lock().unwrap().fail_binding_swap = true;
+    sweep(&stack).await;
+    assert!(stack.deps.observer_handles.contains("sub_1"));
+    assert!(read(&stack, "sub_1").await.paused_at.is_some());
+
+    stack.data.lock().unwrap().fail_binding_swap = false;
+    set_archived(&stack, json!({ "archived_at": 5 }));
+    sweep(&stack).await;
+
+    assert!(!stack.deps.observer_handles.contains("sub_1"));
+    assert_eq!(read(&stack, "sub_1").await.observer_id, None);
 }
 
 // Prevents: a deadline that waits for some other event, because the sessions

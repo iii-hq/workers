@@ -371,6 +371,95 @@ async fn a_held_event_stays_until_its_claim_works() {
     assert_eq!(told(&stack), ticks([1]));
 }
 
+// Prevents: "approved" before "changes requested" when both came in the same
+// millisecond and the first could not be delivered at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_claim_does_not_swap_events_of_the_same_moment() {
+    let stack = stack(false).await;
+    let binding = observer("sub_1", "s1");
+    store(&stack, &binding);
+    archive_with(&stack, LEFT_MS);
+    for n in 1..=2 {
+        let event = json!({ "tick": n });
+        assert!(hold(&stack.deps, &binding, &event, Some(1), true));
+    }
+    until_noted(&stack).await;
+
+    let claims = || stack.calls("harness::state::compare-and-set").len();
+    stack.data.lock().unwrap().fail_binding_swap = true;
+    let before = claims();
+    unarchive(&stack).await;
+    wait_for("a claim that fails", || claims() > before).await;
+    stack.data.lock().unwrap().fail_binding_swap = false;
+    queue_ends(&stack).await;
+
+    assert_eq!(told(&stack), ticks(1..=2));
+}
+
+async fn until_noted(stack: &Stack) {
+    wait_for("the note that events wait", || {
+        let data = stack.data.lock().unwrap();
+        !data.state[&(BINDING_SCOPE.to_string(), "sub_1".to_string())]["gap"].is_null()
+    })
+    .await;
+}
+
+// Prevents: a conversation told of lost events although all arrived, because
+// the answer to a write got lost, or the note could not be taken off at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queue_takes_its_note_off_whatever_fails() {
+    let stack = stack(false).await;
+    store(&stack, &observer("sub_1", "s1"));
+    archive_with(&stack, LEFT_MS);
+    stack.data.lock().unwrap().lose_binding_swap = true;
+    tick(&stack, 1).await;
+    until_noted(&stack).await;
+    // Another look while the archive stands, which notes it again.
+    let looks = || stack.calls("session::archived").len();
+    let before = looks();
+    stack.deps.archive.undone.send_replace(());
+    wait_for("another look", || looks() > before).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // As if it were delivered, so the next write is the one that ends it.
+    assert_eq!(waiting(&stack), [1]);
+
+    let writes = || stack.calls("harness::state::compare-and-set").len();
+    stack.data.lock().unwrap().fail_binding_swap = true;
+    let before = writes();
+    unarchive(&stack).await;
+    wait_for("a write that fails", || writes() > before).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(stack.deps.archive.held.contains("sub_1"), "it tries again");
+    stack.data.lock().unwrap().fail_binding_swap = false;
+    queue_ends(&stack).await;
+
+    assert_eq!(read(&stack, "sub_1").await.gap, None);
+}
+
+// Prevents: a return nobody hears of, because a queue that outlived the pause
+// took the return's gap for its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queue_leaves_the_gap_of_a_return() {
+    let stack = stack(false).await;
+    let mut binding = observer("sub_1", "s1");
+    store(&stack, &binding);
+    archive_with(&stack, LEFT_MS);
+    tick(&stack, 1).await;
+    until_noted(&stack).await;
+    binding.gap = Some(Gap {
+        since: 7,
+        lost: false,
+        dropped: 0,
+    });
+    store(&stack, &binding);
+    assert_eq!(waiting(&stack), [1]);
+
+    unarchive(&stack).await;
+    queue_ends(&stack).await;
+
+    assert_eq!(read(&stack, "sub_1").await, binding);
+}
+
 // Prevents: a queue that asks again and again whether the archive was undone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_queue_reads_nothing_while_it_waits() {

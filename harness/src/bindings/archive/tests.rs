@@ -134,6 +134,16 @@ fn paused(mut binding: Binding) -> Binding {
     binding
 }
 
+/// `binding` with events that were lost and not told yet.
+fn with_lost_events(mut binding: Binding) -> Binding {
+    binding.gap = Some(Gap {
+        since: 7,
+        lost: true,
+        dropped: 0,
+    });
+    binding
+}
+
 /// `s1`'s meta update, as `session::archive` and `session::unarchive` send it.
 async fn meta_updated(stack: &Stack) {
     let event = json!({ "session_id": "s1" });
@@ -173,6 +183,12 @@ fn told_of_gap(stack: &Stack, session_id: &str, words: &str) -> bool {
 
 fn turn(stack: &Stack, session_id: &str) -> Value {
     stack.data.lock().unwrap().state[&(TURN_SCOPE.to_string(), session_id.to_string())].clone()
+}
+
+/// The reason the last completion of `s1` gives.
+fn completion(stack: &Stack) -> Value {
+    let completions = stack.calls(crate::events::ON_TURN_COMPLETED_FN);
+    completions.last().cloned().unwrap_or_default()["reason"].clone()
 }
 
 /// The entry ids of the messages (not the records) appended to `session_id`.
