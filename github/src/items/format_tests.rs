@@ -18,7 +18,9 @@ use super::on_change::{ItemsChanged, OnChangeArgs, event};
 use super::on_change_tests::{ALONE, shop};
 use super::sources::sources;
 use super::tests::{TWO_MINUTES, later, listed, reset};
-use super::vectors::{address, broken, cases, holds, schema, tells_right_from_wrong, vectors};
+use super::vectors::{
+    ANSWERS, address, broken, cases, holds, schema, tells_right_from_wrong, vectors,
+};
 use crate::reads::demo::{Day, asked};
 use crate::reads::gh::{args, coded};
 
@@ -74,9 +76,8 @@ async fn real_answers_hold_and_wrong_ones_do_not() {
 
 #[test]
 fn an_id_is_the_address_in_lower_case() {
-    let vectors = vectors();
-    for case in vectors["ids"].as_array().unwrap() {
-        assert_eq!(case["id"], address(case));
+    for case in cases("ids") {
+        assert_eq!(case["id"], address(&case));
         // The others are of services that this worker does not read.
         if case["provider"] == "github" {
             let of = |field: &str| case[field].as_str().unwrap();
@@ -85,6 +86,15 @@ fn an_id_is_the_address_in_lower_case() {
             let id = id_of(kind, of("host"), of("scope"), number);
             assert_eq!(case["id"], id);
         }
+    }
+}
+
+/// One whose `in` is misspelt would never be tried.
+#[test]
+fn each_answer_is_one_that_is_tested() {
+    for case in ["right", "wrong"].into_iter().flat_map(cases) {
+        let of = case["in"].as_str().unwrap();
+        assert!(ANSWERS.contains(&of), "{case}");
     }
 }
 
