@@ -962,6 +962,10 @@ export class GhosttyTerminalSurface {
         options,
         stopObservingI18n,
       );
+      // iii addition: the size the engine has until it is measured. A font that arrives while the
+      // terminal is hidden resizes it to these, and one cell would drop every wide character.
+      surface.cols = grid.cols;
+      surface.rows = grid.rows;
       surface.fit();
       return surface;
     } catch (error) {
