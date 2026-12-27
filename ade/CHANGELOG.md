@@ -20,6 +20,15 @@
 
 ### Added
 
+- **A new chat asks which project it is for.** With several projects, New chat opens a list with the
+  one used last on top: Enter takes it and the cursor is in the composer. Letters search projects,
+  folders and their paths, Escape takes the marked one, and what is pasted goes into the message.
+  A new chat you already gave a project keeps it: that one is marked, and Escape changes nothing.
+  "No project" is always in the list and no longer decides the chats after it. With one project or
+  none nothing is asked, nor from the "+" on a project. Without a project the page offers "Add
+  project" and "Start without one". Settings › Workspace › "Ask which project" turns it off for
+  every browser. New chat in the command palette now opens what the New chat button does. The quick
+  dialog keeps what you wrote when New chat is pressed again or the list of models changes.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
@@ -70,6 +79,9 @@
 
 ### Fixed
 
+- **The message field takes the cursor when something asks for it, also on a phone.** In a chat nobody
+  had written in yet it stayed out with touch. New chat itself leaves a phone's keyboard down, as
+  opening a chat does.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

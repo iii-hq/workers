@@ -611,7 +611,15 @@ function FocusOnRequestPlugin({
   const [editor] = useLexicalComposerContext()
   useEffect(() => {
     if (!enabled) return
-    return onComposerFocusRequest(() => editor.focus(), composerId)
+    return onComposerFocusRequest(() => {
+      // Lexical's own focus does nothing in an editor nobody has written in.
+      // Here and not in its callback: a phone shows its keyboard only for a
+      // focus inside the tap.
+      const root = editor.getRootElement()
+      if (!root?.contains(document.activeElement))
+        root?.focus({ preventScroll: true })
+      editor.focus()
+    }, composerId)
   }, [editor, enabled, composerId])
   return null
 }

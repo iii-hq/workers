@@ -90,7 +90,7 @@ export function useBottomSheetPageNavigation() {
 }
 
 interface BottomSheetContentProps
-  extends Omit<DialogPrimitive.Popup.Props, 'initialFocus' | 'finalFocus'> {
+  extends Omit<DialogPrimitive.Popup.Props, 'initialFocus'> {
   /** Optional visible heading for simple, single-page sheets. */
   heading?: React.ReactNode
   description?: React.ReactNode

@@ -724,6 +724,11 @@ export interface Conversation {
    */
   noProject?: boolean
   /**
+   * `workingDir` was only filled in for this unsent chat. Absent once
+   * somebody picked it, so nothing moves the chat away from their pick.
+   */
+  workingDirPrefilled?: boolean
+  /**
    * Named memory bank for this chat (session metadata `memory_bank`). The
    * memory worker injects that bank's rules + recalled memories into every
    * turn and extracts new memories back into it. Null = the worker's

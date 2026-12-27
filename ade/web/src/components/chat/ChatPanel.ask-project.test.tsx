@@ -1,0 +1,345 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { Conversation } from '@/types/chat'
+
+const mocks = vi.hoisted(() => ({
+  useConversationsCtx: vi.fn(),
+  validateWorkspaceDir: vi.fn(),
+}))
+
+vi.mock('@/lib/conversations-context', () => ({
+  useConversationsCtx: mocks.useConversationsCtx,
+  useConversationsCtxOptional: () => null,
+}))
+vi.mock('@/hooks/use-container-narrow', () => ({
+  useContainerNarrow: () => [() => {}, false],
+}))
+vi.mock('@/hooks/use-media-query', () => ({
+  DESKTOP_POINTER_QUERY: '(hover: hover) and (pointer: fine)',
+  useMediaQuery: () => false,
+}))
+vi.mock('@/components/sidebar/ConversationSidebar', () => ({
+  ConversationSidebar: ({
+    onCreate,
+    onCreateInProject,
+  }: {
+    onCreate: () => void
+    onCreateInProject: (path: string, orNext?: boolean) => void
+  }) => (
+    <>
+      <button type="button" data-new onClick={onCreate} />
+      <button
+        type="button"
+        data-plus
+        onClick={() => onCreateInProject('/w/web', true)}
+      />
+      <button
+        type="button"
+        data-by-name
+        onClick={() => onCreateInProject('/w/web')}
+      />
+    </>
+  ),
+}))
+vi.mock('./ChatView', () => ({ ChatView: () => <div data-chat /> }))
+vi.mock('@/lib/backend/folders', async (original) => ({
+  ...(await original<typeof import('@/lib/backend/folders')>()),
+  listSavedFolders: async () => [],
+}))
+vi.mock('@/lib/working-dir', async (original) => ({
+  ...(await original<typeof import('@/lib/working-dir')>()),
+  validateWorkspaceDir: mocks.validateWorkspaceDir,
+}))
+vi.mock('@/lib/iii-client', () => ({
+  // Never answers, so what a test puts in place stands.
+  getIiiClient: () => new Promise(() => {}),
+}))
+
+import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { CONSOLE_CONFIG_QUERY_KEY } from '@/hooks/lib/console-config-writer'
+import { seedChatProjectsForTests } from '@/hooks/use-chat-projects'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import { requestChatDialog } from '@/lib/chat-requests'
+import { saveNewChatMode } from '@/lib/new-chat-mode'
+import { loadNewChatNoProject, saveNewChatNoProject } from '@/lib/storage'
+import { ChatPanel } from './ChatPanel'
+
+let root: Root
+let queries: QueryClient
+const createNew = vi.fn((_draft?: { text: string }) => 'draft')
+const setWorkingDir = vi.fn()
+const setDraftText = vi.fn()
+const setDraftAttachments = vi.fn()
+
+async function mount(shellAvailable = true, extra: object = {}) {
+  const draft: Conversation = {
+    id: 'draft',
+    title: 'New chat',
+    model: null,
+    messages: [],
+    draft: true,
+    hydrated: true,
+    createdAt: 1,
+    updatedAt: 1,
+  }
+  mocks.useConversationsCtx.mockReturnValue({
+    conversations: [draft],
+    activeId: 'draft',
+    active: draft,
+    watchConversation: () => () => {},
+    createNew,
+    select: vi.fn(),
+    rename: vi.fn(),
+    remove: vi.fn(),
+    setModel: vi.fn(),
+    setWorkingDir,
+    chooseNoProject: vi.fn(),
+    moveToProject: vi.fn(),
+    backend: { id: 'real' },
+    modelOptions: [],
+    catalogLoading: false,
+    connectionState: 'connected',
+    missingConversationIds: new Set(),
+    shellAvailable,
+    setThinkingLevel: vi.fn(),
+    setSystemPrompt: vi.fn(),
+    getDraftText: () => undefined,
+    setDraftText,
+    getDraftAttachments: () => undefined,
+    setDraftAttachments,
+    ...extra,
+  })
+  queries = new QueryClient()
+  queries.setQueryData(CONSOLE_CONFIG_QUERY_KEY, {})
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+  await rerender()
+}
+const rerender = () =>
+  act(async () =>
+    root.render(
+      <QueryClientProvider client={queries}>
+        <TooltipProvider>
+          <ChatPanel />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    ),
+  )
+const list = () => document.querySelector('input[role="combobox"]')
+const click = (selector: string) =>
+  act(async () => document.querySelector<HTMLElement>(selector)?.click())
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.clearAllMocks()
+  localStorage.clear()
+  mocks.validateWorkspaceDir.mockReturnValue(new Promise(() => {}))
+  setChatCapabilitiesForTests({ projects: true })
+  seedTwo()
+})
+const seedTwo = (revision = 1) =>
+  seedChatProjectsForTests(
+    ['web', 'api'].map((id) => ({
+      id,
+      name: id,
+      color: 'blue' as const,
+      folders: [`/w/${id}`],
+      created_at_ms: 1,
+      updated_at_ms: 1,
+    })),
+    revision,
+  )
+afterEach(async () => {
+  await act(async () => root.unmount())
+  seedChatProjectsForTests(null)
+  setChatCapabilitiesForTests(null)
+  document.body.replaceChildren()
+  vi.unstubAllGlobals()
+})
+
+it('asks from the button', async () => {
+  await mount()
+  await click('[data-new]')
+  expect(createNew).toHaveBeenCalledTimes(1)
+  expect(list()).not.toBeNull()
+})
+
+it('asks from the shortcut and the command palette', async () => {
+  await mount()
+  await act(async () => requestChatDialog('new-chat'))
+  expect(createNew).toHaveBeenCalledTimes(1)
+  expect(list()).not.toBeNull()
+})
+
+it('asks after all when the IDE worker is found a moment later', async () => {
+  await mount(false, { shellLoading: true })
+  await click('[data-new]')
+  expect(list()).toBeNull()
+  mocks.useConversationsCtx.mockReturnValue({
+    ...mocks.useConversationsCtx(),
+    shellAvailable: true,
+    shellLoading: false,
+  })
+  await rerender()
+  expect(list()).not.toBeNull()
+})
+
+it('does not ask from the plus on a project', async () => {
+  saveNewChatNoProject(true)
+  await mount()
+  await click('[data-plus]')
+  expect(setWorkingDir).toHaveBeenCalledWith('draft', '/w/web')
+  expect(list()).toBeNull()
+  expect(loadNewChatNoProject()).toBe(false)
+})
+
+it.each([
+  ["takes the project's next folder", '[data-plus]', '/w/web-docs'],
+  [
+    'stays in a folder chosen by name, and says so,',
+    '[data-by-name]',
+    '/w/web',
+  ],
+])('%s when it is gone', async (_what, button, ends) => {
+  await mount()
+  await act(async () =>
+    seedChatProjectsForTests(
+      [
+        {
+          id: 'web',
+          name: 'web',
+          color: 'blue',
+          folders: ['/w/web', '/w/web-docs'],
+          created_at_ms: 1,
+          updated_at_ms: 1,
+        },
+      ],
+      2,
+    ),
+  )
+  let looked = (_result: object) => {}
+  mocks.validateWorkspaceDir
+    .mockReturnValueOnce(new Promise((done) => (looked = done)))
+    .mockResolvedValue({ ok: true, path: '/w/web-docs' })
+  await click(button)
+  const ctx = mocks.useConversationsCtx()
+  mocks.useConversationsCtx.mockReturnValue({
+    ...ctx,
+    conversations: [{ ...ctx.conversations[0], workingDir: '/w/web' }],
+  })
+  await rerender()
+  await act(async () => looked({ ok: false, error: 'gone', code: 'S211' }))
+  expect(setWorkingDir).toHaveBeenLastCalledWith('draft', ends)
+  // For the next folder that is in AskProject.waiting: no chat moves here.
+  if (button === '[data-by-name]')
+    expect(document.body.textContent).toContain('The folder of “web” is gone.')
+})
+
+it('takes the chat out of the project it was put in by name', async () => {
+  const moveToProject = vi.fn(async () => {})
+  await mount(true, { moveToProject })
+  const ctx = mocks.useConversationsCtx()
+  mocks.useConversationsCtx.mockReturnValue({
+    ...ctx,
+    // Picked before, through a link that leads out of "api".
+    conversations: [
+      { ...ctx.conversations[0], workingDir: '/elsewhere', projectId: 'api' },
+    ],
+  })
+  await rerender()
+  await click('[data-plus]')
+  expect(moveToProject).toHaveBeenCalledWith('draft', 'web')
+})
+
+it('asks before the quick dialog, which then has the project', async () => {
+  saveNewChatMode('dialog')
+  await mount()
+  await click('[data-new]')
+  expect(list()).not.toBeNull()
+  expect(document.querySelector('textarea')).toBeNull()
+  await act(async () =>
+    [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find((row) => row.textContent?.includes('api'))
+      ?.click(),
+  )
+  expect(document.querySelector('textarea')).not.toBeNull()
+  expect(
+    document.querySelector('[aria-label="select folder, current folder: api"]'),
+  ).not.toBeNull()
+  expect(createNew).not.toHaveBeenCalled()
+})
+
+it('asks nothing where no chat has a folder', async () => {
+  await mount(false)
+  await click('[data-new]')
+  expect(createNew).toHaveBeenCalled()
+  expect(list()).toBeNull()
+})
+
+it('leaves an open quick dialog alone when New chat comes again', async () => {
+  saveNewChatMode('dialog')
+  seedChatProjectsForTests([])
+  await mount()
+  await click('[data-new]')
+  const message = document.querySelector('textarea') as HTMLTextAreaElement
+  const setter = Object.getOwnPropertyDescriptor(
+    HTMLTextAreaElement.prototype,
+    'value',
+  )?.set
+  await act(async () => {
+    setter?.call(message, 'half a thought')
+    message.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  // With projects by now, the list would come over it.
+  await act(async () => seedTwo(2))
+  await act(async () => requestChatDialog('new-chat'))
+  expect(list()).toBeNull()
+  expect(document.querySelector('textarea')?.value).toBe('half a thought')
+})
+
+it('puts what was pasted for a chat that is gone into a new one', async () => {
+  await mount()
+  await click('[data-new]')
+  const paste = new Event('paste', { bubbles: true, cancelable: true })
+  Object.assign(paste, {
+    clipboardData: { getData: () => 'a stack trace', files: [] },
+  })
+  await act(async () => list()?.dispatchEvent(paste))
+  mocks.useConversationsCtx.mockReturnValue({
+    ...mocks.useConversationsCtx(),
+    conversations: [],
+    active: null,
+    activeId: null,
+  })
+  await rerender()
+  createNew.mockClear()
+  await act(async () =>
+    list()?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    ),
+  )
+  await act(async () => {})
+  expect(createNew).toHaveBeenCalledWith({
+    text: 'a stack trace',
+    title: undefined,
+    noProject: false,
+  })
+})
+
+it('starts the chat of the quick dialog without a project when that was picked', async () => {
+  saveNewChatMode('dialog')
+  await mount()
+  await click('[data-new]')
+  await act(async () =>
+    [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find((row) => row.textContent?.includes('No project'))
+      ?.click(),
+  )
+  await click('[aria-label="Open as a full chat"]')
+  // Said while the chat is made: a moment later nobody finds it yet.
+  expect(createNew).toHaveBeenCalledWith(
+    expect.objectContaining({ noProject: true }),
+  )
+})

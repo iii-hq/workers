@@ -24,6 +24,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { allowsWhileTyping } from '@/hooks/use-keybindings'
+import { requestComposerFocus } from '@/lib/composer-insert'
 import type { FunctionEntry } from '@/lib/functions'
 import { saveSendKey } from '@/lib/send-key'
 import {
@@ -980,4 +981,20 @@ describe('composer markdown blocks', () => {
     })
     expect(markdown(editor)).toBe('1. one\n   - detail')
   })
+})
+
+it('takes the caret when asked, also before anybody wrote in it', async () => {
+  await act(async () =>
+    root.render(
+      <LexicalShell clearToken={0} onChange={vi.fn()} onSubmit={vi.fn()} />,
+    ),
+  )
+  const editable = container.querySelector('[aria-label="message composer"]')
+  expect(document.activeElement).toBe(document.body)
+  await act(async () => {
+    requestComposerFocus()
+    // At once: a phone shows its keyboard only for a focus inside the tap.
+    expect(document.activeElement).toBe(editable)
+  })
+  expect(document.activeElement).toBe(editable)
 })

@@ -210,7 +210,8 @@ async function resolveLiveDefaultWorkingDir(): Promise<DefaultWorkingDirResoluti
   }
 }
 
-function isInvalidWorkspace(
+/** The folder itself is the problem, not the check. */
+export function isInvalidWorkspace(
   result: Extract<WorkspaceValidation, { ok: false }>,
 ): boolean {
   if (

@@ -209,6 +209,8 @@ import {
   activateWorkingDir,
   fetchDefaultWorkingDir,
   fetchNewChatWorkingDir,
+  isInvalidWorkspace,
+  validateWorkspaceDir,
   workingDirScopeNotice,
 } from '@/lib/working-dir'
 import { onWorkingDirectoryChangeRequest } from '@/lib/working-directory-request'
@@ -2794,6 +2796,35 @@ export function ChatView({
         return
       }
 
+      // The folder picked for a new chat is gone, or not ours to open: its
+      // first message does not run in another one behind the person's back.
+      let workingDirForSend = conversation.workingDir ?? null
+      const picked =
+        workingDirEnabled &&
+        conversation.draft &&
+        !conversation.workingDirPrefilled
+      while (picked && workingDirForSend) {
+        const check = await validateWorkspaceDir(workingDirForSend)
+        // One picked while this one was looked at is the one that counts.
+        if (
+          conversationIdRef.current === conversationId &&
+          workingDirRef.current !== workingDirForSend
+        ) {
+          workingDirForSend = workingDirRef.current
+          continue
+        }
+        if (check.ok || !isInvalidWorkspace(check)) break
+        restoreDraft(payload)
+        onAppendMessage(
+          conversationId,
+          makeSystemNotice(
+            `the folder of this chat can't be opened (${workingDirForSend}). Pick a folder in the composer and send again.`,
+            'warn',
+          ),
+        )
+        return
+      }
+
       // Materialise draft conversations in session-manager before the first
       // write (no-op for existing sessions and mock backends).
       if (backend.id === 'real' && ensureSession) {
@@ -2814,7 +2845,6 @@ export function ChatView({
         }
       }
 
-      let workingDirForSend = conversation.workingDir
       if (workingDirEnabled && workingDirForSend) {
         const reconciled = await reconcileWorkingDir(workingDirForSend)
         if (reconciled === undefined) {
@@ -3643,7 +3673,9 @@ export function ChatView({
       conversation.agentProfile,
       conversation.model,
       conversation.skills,
+      conversation.draft,
       conversation.workingDir,
+      conversation.workingDirPrefilled,
       effectiveModel,
       thinkingLevel,
       sendSpeed,
@@ -4210,7 +4242,7 @@ export function ChatView({
       if (readOnly) return
       const id = conversation.id
       const prev = conversation.workingDir ?? null
-      // A folder picked for a new chat is the default for the next one.
+      // The next new chat has this folder marked, not "No project".
       if (conversation.draft) saveNewChatNoProject(false)
       workingDirRef.current = next
       onUpdateWorkingDir(id, next)
@@ -4239,8 +4271,8 @@ export function ChatView({
   )
 
   // "No project" in a new chat's folder picker: the chat starts unscoped,
-  // and so does the next new chat until a folder is picked again. A chat
-  // that has started keeps its folder controls as they are.
+  // and the next new chat that asks has it marked. A chat that has started
+  // keeps its folder controls as they are.
   const chooseNoProject = conversationsCtx?.chooseNoProject
   const workingDirNoProject = useMemo(
     () =>

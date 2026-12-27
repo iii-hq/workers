@@ -5,6 +5,11 @@ import {
   type NewChatDraft,
 } from '@/components/chat/NewChatDialog'
 import { OpenFolderPicker } from '@/components/chat/OpenFolderPicker'
+import {
+  AskProject,
+  type AskProjectHandle,
+  type NewChatStart,
+} from '@/components/projects/AskProject'
 import { ProjectDialogHost } from '@/components/projects/ProjectDialogHost'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
 import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
@@ -49,6 +54,7 @@ import { useConversationsCtx } from '@/lib/conversations-context'
 import { errText } from '@/lib/errors'
 import { useFinishedUnseen } from '@/lib/finished-unseen'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import { draftFromStart } from '@/lib/new-chat-draft'
 import { useNewChatMode } from '@/lib/new-chat-mode'
 import {
   getRemovalPreview,
@@ -142,6 +148,9 @@ export function ChatPanel({
     chooseNoProject,
     setSystemPrompt,
     setAgentProfile,
+    getDraftText,
+    setDraftText,
+    getDraftAttachments,
     setDraftAttachments,
     appendMessage,
     updateMessage,
@@ -156,7 +165,15 @@ export function ChatPanel({
     retryConversations,
     missingConversationIds,
     restoreDraft,
+    shellAvailable,
+    shellLoading,
   } = useConversationsCtx()
+  const drafts = {
+    getDraftText,
+    setDraftText,
+    getDraftAttachments,
+    setDraftAttachments,
+  }
   const [importOpen, setImportOpen] = useState(false)
   const pinned = conversationId !== undefined
   // Chat projects (chat-projects §1.3): only on an engine that has them.
@@ -433,14 +450,24 @@ export function ChatPanel({
   // way rather than as an empty draft.
   const newChatMode = useNewChatMode()
   const [newChatOpen, setNewChatOpen] = useState(false)
+  const [newChatStart, setNewChatStart] = useState<NewChatStart | null>(null)
+  const askProjectRef = useRef<AskProjectHandle>(null)
+  const openNewChatDialog = useCallback((start: NewChatStart | null) => {
+    setNewChatStart(start)
+    setNewChatOpen(true)
+  }, [])
   const openNewChat = useCallback(() => {
     if (newChatMode === 'dialog') {
-      setNewChatOpen(true)
+      // Already open: somebody may be writing in it.
+      if (newChatOpen) return
+      if (!askProjectRef.current?.askForDialog()) openNewChatDialog(null)
       return
     }
-    showInPane(createNew())
+    const id = createNew()
+    showInPane(id)
     setNarrowView('chat')
-  }, [newChatMode, createNew, showInPane])
+    askProjectRef.current?.ask(id)
+  }, [newChatMode, newChatOpen, createNew, showInPane, openNewChatDialog])
   const openNewChatRef = useRef(openNewChat)
   openNewChatRef.current = openNewChat
 
@@ -462,7 +489,8 @@ export function ChatPanel({
   // left in a blank chat's composer for the person to finish.
   const handleNewChat = useCallback(
     (draft: NewChatDraft, { send = true }: { send?: boolean } = {}) => {
-      const id = createNew({ text: draft.text, title: draft.title })
+      const noProject = !draft.workingDir && draft.noProject === true
+      const id = createNew({ text: draft.text, title: draft.title, noProject })
       showInPane(id)
       setSystemPrompt(id, draft.systemPrompt)
       // The profile first: it sets its own model and effort, and the
@@ -474,8 +502,7 @@ export function ChatPanel({
       if (draft.workingDir) {
         setWorkingDir(id, draft.workingDir)
         saveNewChatNoProject(false)
-      } else if (draft.noProject) {
-        chooseNoProject(id)
+      } else if (noProject) {
         saveNewChatNoProject(true)
       }
       // The chips ride in the chat's draft, so the composer opens holding
@@ -494,19 +521,26 @@ export function ChatPanel({
       setModel,
       setThinkingLevel,
       setWorkingDir,
-      chooseNoProject,
       setDraftAttachments,
     ],
+  )
+
+  const startAnotherChat = useCallback(
+    async (start: NewChatStart) =>
+      handleNewChat(await draftFromStart(start), { send: false }),
+    [handleNewChat],
   )
 
   // Add folder: a new chat scoped to the folder just added, so the first
   // message lands where the user pointed.
   const [addProjectOpen, setAddProjectOpen] = useState(false)
   const handleProjectAdded = useCallback(
-    (path: string) => {
+    (path: string, orNext?: boolean) => {
       const id = createNew()
       showInPane(id)
       setWorkingDir(id, path)
+      askProjectRef.current?.check(id, path, orNext)
+      saveNewChatNoProject(false)
       setNarrowView('chat')
     },
     [createNew, setWorkingDir, showInPane],
@@ -682,8 +716,25 @@ export function ChatPanel({
       {/* Claude Code accounts (chat-projects §4.3.1): the picker's "Open in
           Settings", the account chip and the limit card's Other…. */}
       <ClaudeAccountsDialogHost />
+      {/* Without the IDE worker no chat has a folder, so nothing to ask. */}
+      {realBackend && (shellAvailable || shellLoading) ? (
+        <AskProject
+          ref={askProjectRef}
+          conversations={conversations}
+          shownId={displayedId}
+          pane={surfaceRef}
+          ready={shellAvailable}
+          drafts={drafts}
+          onWorkingDir={setWorkingDir}
+          onNoProject={chooseNoProject}
+          onMoveToProject={moveToProject}
+          onOpenDialog={openNewChatDialog}
+          onStartAnother={startAnotherChat}
+        />
+      ) : null}
       <NewChatDialog
         open={newChatOpen}
+        start={newChatStart}
         onOpenChange={setNewChatOpen}
         modelOptions={modelOptions}
         catalogLoading={catalogLoading}
