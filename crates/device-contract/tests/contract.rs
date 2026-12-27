@@ -77,25 +77,65 @@ fn titles_have_iiis_form() {
     }
 }
 
-#[test]
-fn requests_read_as_documented_and_refuse_what_nobody_knows() {
-    let read = |value: Value| serde_json::from_value::<OpenRequest>(value);
-    assert_eq!(
-        read(json!({ "url": "https://iii.dev" })).unwrap(),
-        OpenRequest::Url("https://iii.dev".into())
-    );
-    assert_eq!(
-        read(json!({ "app": "com.android.settings" })).unwrap(),
-        OpenRequest::App("com.android.settings".into())
-    );
-    assert!(read(json!({})).is_err());
-    assert!(read(json!({ "app": "a", "url": "b" })).is_err());
+/// What a request of this function means, or that it isn't one.
+fn meaning(id: &str, request: Value) -> Result<(Value, Option<Refusal>), String> {
+    fn read<T: serde::de::DeserializeOwned + serde::Serialize>(
+        v: Value,
+    ) -> Result<(T, Value), String> {
+        let read: T = serde_json::from_value(v).map_err(|e| e.to_string())?;
+        let means = serde_json::to_value(&read).unwrap();
+        Ok((read, means))
+    }
+    match id {
+        LOCATION_CURRENT => read::<LocationRequest>(request).map(|(_, means)| (means, None)),
+        CAMERA_CAPTURE => read::<CaptureRequest>(request).map(|(_, means)| (means, None)),
+        NOTIFICATION_SHOW => read::<NotificationRequest>(request).map(|(_, means)| (means, None)),
+        APPS_OPEN => read::<OpenRequest>(request).map(|(open, means)| (means, open.refusal())),
+        other => panic!("{other} takes no request"),
+    }
+}
 
-    let capture: CaptureRequest = serde_json::from_value(json!({})).unwrap();
-    assert_eq!(capture.camera, Camera::Back);
-    assert!(serde_json::from_value::<CaptureRequest>(json!({ "flash": true })).is_err());
-    assert!(serde_json::from_value::<LocationRequest>(json!({ "max_age_ms": 60_000 })).is_ok());
-    assert!(serde_json::from_value::<NotificationRequest>(json!({ "body": "x" })).is_err());
+fn is_answer(id: &str, response: Value) -> bool {
+    match id {
+        LOCATION_CURRENT | LOCATION_CHANGED => serde_json::from_value::<Location>(response).is_ok(),
+        CAMERA_CAPTURE => serde_json::from_value::<Photo>(response).is_ok(),
+        NOTIFICATION_SHOW => serde_json::from_value::<Shown>(response).is_ok(),
+        APPS_OPEN => serde_json::from_value::<Opened>(response).is_ok(),
+        other => panic!("{other} is no function"),
+    }
+}
+
+#[test]
+fn every_case_reads_as_the_fixtures_say() {
+    let cases: Value = serde_json::from_str(include_str!("../fixtures/cases.json")).unwrap();
+    let mut seen = HashSet::new();
+    for case in cases["requests"].as_array().unwrap() {
+        let id = case["function_id"].as_str().unwrap();
+        let name = &case["name"];
+        let got = match meaning(id, case["request"].clone()) {
+            Err(_) => json!("invalid"),
+            Ok((_, Some(refusal))) => {
+                let function = FUNCTIONS.iter().find(|f| f.id == id).unwrap();
+                assert!(function.refusals.contains(&refusal), "{id}: {name}");
+                serde_json::to_value(refusal).unwrap()
+            }
+            Ok((means, None)) => {
+                assert_eq!(means, case["means"], "{id}: {name}");
+                json!("ok")
+            }
+        };
+        assert_eq!(got, case["result"], "{id}: {name}");
+        seen.insert(id.to_string());
+    }
+    // An event takes no request; every other function has a case.
+    assert_eq!(seen.len(), FUNCTIONS.iter().filter(|f| !f.private).count());
+    for case in cases["responses"].as_array().unwrap() {
+        let id = case["function_id"].as_str().unwrap();
+        let valid = is_answer(id, case["response"].clone());
+        assert_eq!(json!(valid), case["valid"], "{id}: {}", case["name"]);
+        seen.insert(id.to_string());
+    }
+    assert_eq!(seen.len(), FUNCTIONS.len());
 }
 
 #[test]

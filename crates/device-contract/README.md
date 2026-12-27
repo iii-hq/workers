@@ -6,7 +6,8 @@ the file from the downloads here" or "take a picture of this", and the agent
 reaches "here".
 
 The Rust programs in this repo use this crate; the apps in other languages read
-`schemas/`, one JSON file for each function.
+`schemas/`, one JSON file for each function, and test themselves on
+`fixtures/cases.json`: requests and answers that every app reads the same way.
 
 ## How a device joins
 
@@ -53,7 +54,15 @@ of a device has one provider.
   until it fits.
 - **When the device can't,** the error's `code` says why, and its message says
   what the person can do: `PERMISSION_MISSING`, `DEVICE_LOCKED`,
-  `APP_NOT_IN_FRONT` or `NOT_AVAILABLE`. No function unlocks a device.
+  `APP_NOT_IN_FRONT`, `LINK_NOT_ALLOWED` or `NOT_AVAILABLE`. No function
+  unlocks a device.
+- **`apps::open` opens and does nothing else.** Switching on `apps` is a yes to
+  that alone. It takes an app's id or a web link (`http`, `https`); any other
+  link is refused with `LINK_NOT_ALLOWED`, because a link of an app's own can
+  make it send, buy or delete without another tap.
+- **Leave alone what you don't know in a request.** The engine adds
+  `_caller_worker_id` to every call, so an app that refuses unknown fields
+  refuses every call.
 
 ## What a phone doesn't allow
 

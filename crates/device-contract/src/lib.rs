@@ -2,13 +2,17 @@
 //! schedule or worker can call: ids, wire types and the ability each belongs
 //! to; no SDK and no transport. The README says how a device joins an engine.
 //!
-//! `schemas/` holds the same as JSON, for the apps that aren't written in Rust.
+//! `schemas/` holds the same as JSON, for the apps that aren't written in Rust,
+//! and `fixtures/` cases that every app reads the same way.
+//!
+//! A request may hold fields nobody here knows, and they are left alone: the
+//! engine adds `_caller_worker_id` to every call.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use Refusal::{AppNotInFront, DeviceLocked, NotAvailable, PermissionMissing};
+use Refusal::{AppNotInFront, DeviceLocked, LinkNotAllowed, NotAvailable, PermissionMissing};
 
 pub const LOCATION_CURRENT: &str = "location::current";
 pub const LOCATION_CHANGED: &str = "location::on-changed";
@@ -120,10 +124,10 @@ pub const FUNCTIONS: [FunctionSpec; 5] = [
         id: APPS_OPEN,
         ability: Ability::Apps,
         title: "Open an app or a link",
-        description: "Opens an app or a link on this device, in front of whatever is shown there.",
+        description: "Opens an app or a web link on this device, in front of whatever is shown there. It opens nothing else and does nothing in it.",
         private: false,
         observable: true,
-        refusals: &[DeviceLocked, AppNotInFront, NotAvailable],
+        refusals: &[DeviceLocked, AppNotInFront, LinkNotAllowed, NotAvailable],
         request: schema::<OpenRequest>,
         response: schema::<Opened>,
     },
@@ -141,7 +145,6 @@ pub fn registers(abilities: &[Ability]) -> Vec<&'static str> {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct LocationRequest {
     /// Take a measurement no older than this, in milliseconds. Left out, the
     /// device measures now.
@@ -173,7 +176,6 @@ pub enum Camera {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct CaptureRequest {
     #[serde(default)]
     pub camera: Camera,
@@ -211,7 +213,6 @@ pub struct PhotoDetails {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct NotificationRequest {
     #[schemars(length(min = 1, max = 100))]
     pub title: String,
@@ -231,15 +232,53 @@ pub struct Shown {
 }
 
 /// One of the two.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum OpenRequest {
     /// The app's own id on this system: a package on Android, a bundle id on
     /// a Mac. An iPhone or iPad opens no app by its id and answers
-    /// `NOT_AVAILABLE`: use a `url` the app answers to.
+    /// `NOT_AVAILABLE`: use a web link the app answers to.
     App(String),
-    /// Opened as if the person had tapped it.
+    /// An `http` or `https` link, opened as if the person had tapped it. Any
+    /// other is refused with `LINK_NOT_ALLOWED`: a link of an app's own can
+    /// make it send, buy or delete without another tap.
     Url(String),
+}
+
+impl<'de> Deserialize<'de> for OpenRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Fields {
+            app: Option<String>,
+            url: Option<String>,
+        }
+        let Fields { app, url } = Fields::deserialize(deserializer)?;
+        match (app, url) {
+            (Some(app), None) => Ok(Self::App(app)),
+            (None, Some(url)) => Ok(Self::Url(url)),
+            _ => Err(serde::de::Error::custom("give `app` or `url`, one of them")),
+        }
+    }
+}
+
+impl OpenRequest {
+    /// Why this is not opened on any device.
+    pub fn refusal(&self) -> Option<Refusal> {
+        match self {
+            Self::Url(url) if !is_web_link(url) => Some(LinkNotAllowed),
+            _ => None,
+        }
+    }
+}
+
+/// `http://` or `https://`, a host, and nothing a system could read differently.
+fn is_web_link(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let web = scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http");
+    let host = rest.starts_with(|c: char| c.is_alphanumeric() || c == '[');
+    web && host && !url.contains(|c: char| c.is_whitespace() || c.is_control() || c == '\\')
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -261,6 +300,9 @@ pub enum Refusal {
     /// The system allows it only while the person has the app in front of
     /// them.
     AppNotInFront,
+    /// The link isn't a web link. Whoever asked can give one, and the person
+    /// can open the other themselves.
+    LinkNotAllowed,
     /// This device or its system has no such thing: a computer without a
     /// camera.
     NotAvailable,
