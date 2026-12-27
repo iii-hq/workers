@@ -276,6 +276,21 @@ async fn the_whole_text_is_never_over_the_limit() {
     assert!(whole > 0 && whole < tries, "{whole} of {tries}");
 }
 
+// Prevents: a setting smaller than the frame that loses the fork's text, which
+// no later merge would bring.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tiny_budget_setting_still_brings_the_text() {
+    let stack = forked().await;
+    *stack.deps.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+        handoff_budget_bytes: 1,
+        ..Default::default()
+    });
+    add(&stack, "fork", &[reply("f3", "Cookies work.")]);
+    assert_eq!(merge(&stack).await.unwrap().omitted, 0);
+    let text = merged(&stack)["text"].as_str().unwrap().to_string();
+    assert!(text.contains("Cookies work."), "{text}");
+}
+
 // Prevents: a long fork that fills the source's context.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_long_fork_is_cut_and_says_so() {

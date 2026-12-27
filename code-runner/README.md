@@ -221,7 +221,13 @@ that runs in another harness with its own permissions:
 session, and an attach, call the agent's `adopt`); and a `harness::send` to a
 conversation another harness runs (the request's `harness`, else the session's
 stored one). So is `harness::merge-fork`, which puts one chat's words into
-another's context. What only the person does in iii cloud is refused too:
+another's context. A guest gives no yes in the person's place either: refused are
+`harness::limits::*` (what a conversation asks them about, and what they always
+allow in it), `approval::let-through`, `voice::talk::*` (a call that is charged
+by the minute), `home::chat::*` (who runs Home's chat, and what it may do) and
+the rest of home that is not an agent's: `home::state::*` and
+`home::{import,here,on-engine-change,on-session-deleted}`. What only the person
+does in iii cloud is refused too:
 `iii-cloud::{deploy,promote,clone,folders,disconnect,ui-content}`,
 `iii-cloud::api::write`, `iii-cloud::handoff` and
 `iii-cloud::handoff::{reach,bind,stop}`,
