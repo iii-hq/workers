@@ -135,9 +135,12 @@ export function useUnsentChats({
       // Emptied into a send, not by the person.
       if (!text && sending.current.has(id)) return
       sending.current.delete(id)
-      keepWritten(unsentChatOf(conv, text))
+      // The live files: the conversation may not have their latest yet.
+      const draftAttachments =
+        draftAttachmentsRef.current.get(id) ?? conv.draftAttachments
+      keepWritten(unsentChatOf({ ...conv, draftAttachments }, text))
     },
-    [conversationsRef],
+    [conversationsRef, draftAttachmentsRef],
   )
 
   const patchFiles = useCallback(
@@ -246,16 +249,25 @@ export function useUnsentChats({
           )
       try {
         const { attachments } = await withBytes(id, named)
-        const files = attachments.filter((a) => !isNameOnly(a))
-        draftTextsRef.current.set(id, text)
+        // Written on while the files were read: what stands there now counts,
+        // with the bytes that were found.
+        const now = own ? (draftTextsRef.current.get(id) ?? text) : text
+        const read = new Map(attachments.map((a) => [a.id, a]))
+        const live = own ? draftAttachmentsRef.current.get(id) : undefined
+        const files = (live ?? attachments)
+          .map((a) => {
+            const { file, dataUrl } = read.get(a.id) ?? {}
+            return isNameOnly(a) && file ? { ...a, file, dataUrl } : a
+          })
+          .filter((a) => !isNameOnly(a))
+        draftTextsRef.current.set(id, now)
         // Set first: a tab that only knew the record has no list to patch.
         draftAttachmentsRef.current.set(id, files)
         if (files.length > 0 || mine.length > 0) patchFiles(id, () => files)
         // A composer that shows them already keeps its caret.
-        if (own) publishLiveDraft(id, text)
-        else replaceLiveDraft(id, text)
-        if (text.trim() || files.length > 0)
-          await handToSession(id, text, files)
+        if (own) publishLiveDraft(id, now)
+        else replaceLiveDraft(id, now)
+        if (now.trim() || files.length > 0) await handToSession(id, now, files)
         letGo(id)
         handing.current.delete(id)
       } catch {

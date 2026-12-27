@@ -43,6 +43,8 @@ vi.mock('@/lib/sessions/events', () => ({
 }))
 
 const files = vi.hoisted(() => new Map<string, Map<string, File>>())
+/** Reading files back for a session waits for this. */
+const reading = vi.hoisted(() => ({ wait: undefined as unknown }))
 vi.mock('@/lib/unsent-files', async (original) => {
   const real = await original<typeof import('@/lib/unsent-files')>()
   return {
@@ -60,6 +62,10 @@ vi.mock('@/lib/unsent-files', async (original) => {
     },
     loadUnsentFiles: async (chat: string) =>
       new Map([...(files.get(chat) ?? [])].map(([id, file]) => [id, { file }])),
+    withBytes: async (chat: string, list: Attachment[]) => {
+      await reading.wait
+      return real.withBytes(chat, list)
+    },
     forgetUnsentFiles: async (chat: string) => void files.delete(chat),
     sweepUnsentFiles: async () => {},
   }
@@ -527,6 +533,51 @@ describe('unsent chats', () => {
       'second',
     ])
     expect(record(id)).toBeNull()
+  })
+
+  it('keeps what is written while the files are read for the session', async () => {
+    let done = () => {}
+    reading.wait = new Promise<void>((resolve) => {
+      done = resolve
+    })
+    await boot()
+    const { id } = newChat()
+    vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
+    const [stays, goes, comes] = ['stays', 'goes', 'comes'].map(chipOf)
+    await act(async () => {
+      api.beginFirstSend?.(id)
+      api.setDraftText(id, 'the next')
+      api.setDraftAttachments(id, [stays, goes])
+    })
+    await created(id)
+    await act(async () => {
+      api.setDraftText(id, 'the next words')
+      api.setDraftAttachments(id, [stays, comes], { reason: 'remove' })
+    })
+    reading.wait = undefined
+    await act(async () => done())
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)))
+    expect(api.getDraftText(id)).toBe('the next words')
+    expect(api.getDraftAttachments(id)?.map((a) => a.id)).toEqual([
+      'stays',
+      'comes',
+    ])
+    const saved = vi.mocked(setSessionDraft).mock.calls.map((call) => call[1])
+    expect(saved).not.toContain('the next')
+  })
+
+  it('records the words with the files as they are now, place and all', async () => {
+    await boot()
+    const { id } = newChat()
+    const chip = chipOf('placed')
+    await act(async () => api.setDraftAttachments(id, [chip]))
+    // In one go, as the composer does it: no render in between.
+    await act(async () => {
+      api.setDraftAttachments(id, [{ ...chip, offset: 4 }])
+      api.setDraftText(id, 'see  for the numbers')
+      const { files } = record(id) ?? {}
+      expect(files).toMatchObject([{ id: 'placed', offset: 4 }])
+    })
   })
 
   it('writes nothing over another tab when it only reads files back', async () => {
