@@ -4,6 +4,9 @@
 
 ### Added
 
+- **A permission card names the sub-agent that asks.** Claude Code asks for its sub-agents in the
+  chat that started them. The card now says "Look into the tests asks", and the name opens the
+  sub-agent's chat.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that

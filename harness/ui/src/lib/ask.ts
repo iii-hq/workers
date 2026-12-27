@@ -312,6 +312,8 @@ export interface AskEntry {
   about?: AskView['about']
   by?: { channel: string; user?: string }
   outcome?: string
+  /** A worker's permission card: the sub-agent it is for, if one asked. */
+  permission?: { subagent?: { session_id?: string; name?: string } | null }
 }
 
 /** A complete successful list is required before using the legacy composer. */

@@ -36,6 +36,7 @@ import {
   turnPositionOf,
   watchAskSession,
 } from '../lib/ask'
+import { AskedBy } from './asked-by'
 
 const ASK_ID = 'harness::ask'
 const STATUS_ID = 'harness::status'
@@ -642,6 +643,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
       onSubmit={submit}
       onFocus={onFocus}
     >
+      <AskedBy host={host} entry={entry} settled={settled} />
       {kind && view.questions.length > 1 ? <p className="harness-ui-ask-note">Questions · {kind}</p> : null}
       {about?.why ? <p className="harness-ui-ask-note">{about.why}</p> : null}
       {about?.ticket || about?.blocks?.length ? (

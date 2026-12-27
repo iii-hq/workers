@@ -320,6 +320,12 @@ export const SubagentLiveStates: Story = {
   },
 }
 
+/** A sub-agent's held call in the chat that started it. */
+export const PendingOfASubagent: Story = {
+  name: 'pending, asked by a sub-agent',
+  args: { message: fcallPendingSingle, askedBy: 'child' },
+}
+
 export const ObserverAddedWidget: Story = {
   name: 'observer added widget',
   args: { message: harnessObserveState },

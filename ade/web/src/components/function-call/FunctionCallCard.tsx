@@ -14,6 +14,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { AskedBy } from '@/components/chat/AskedBy'
 import { DrawnCheck } from '@/components/chat/ChatGlyphs'
 import { CopyMessageButton } from '@/components/chat/CopyMessageButton'
 import { ResultPictures } from '@/components/chat/MessagePicture'
@@ -121,6 +122,8 @@ interface FunctionCallCardProps {
   onManageFilesystemAccess?: () => void
   /** Conversation's session workspace — shown as "always allowed" context. */
   workingDir?: string | null
+  /** The chat whose call this is, when the card shows in another one. */
+  askedBy?: string
 }
 
 /**
@@ -633,6 +636,7 @@ export function FunctionCallCard({
   onResolveFilesystemAccess,
   onManageFilesystemAccess,
   workingDir,
+  askedBy,
 }: FunctionCallCardProps) {
   const pending = !!message.pendingApproval
   const running = !!message.running
@@ -1060,6 +1064,7 @@ export function FunctionCallCard({
         </div>
       ) : null}
 
+      {pending && askedBy ? <AskedBy sessionId={askedBy} /> : null}
       {pending && filesystemAccess ? (
         <FilesystemAccessPrompt
           // A held call can be re-parked with a fresh access request (same

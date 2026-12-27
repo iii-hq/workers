@@ -195,7 +195,7 @@ function MessageBody({
   onLoadDetails,
   registration,
   observerNotification,
-  sessionId,
+  sessionId: chatId,
   spawnContext,
   agentName,
   showHeader,
@@ -218,13 +218,13 @@ function MessageBody({
       ) : message.validation ? (
         <ValidationNudgeMessage message={message} />
       ) : (
-        <UserMessage message={message} sessionId={sessionId} />
+        <UserMessage message={message} sessionId={chatId} />
       )
     case 'assistant':
       return (
         <AssistantMessage
           message={message}
-          sessionId={sessionId}
+          sessionId={chatId}
           copyText={copyText}
           agentName={agentName}
           showHeader={showHeader}
@@ -291,6 +291,7 @@ function MessageBody({
             onResolveFilesystemAccess={onResolveFilesystemAccessHandler}
             onManageFilesystemAccess={onManageFilesystemAccess}
             workingDir={workingDir}
+            askedBy={chatId && sessionId !== chatId ? sessionId : undefined}
           />
           {/* A call that left a shell or a monitor running (acp-agents §3.4, §4). */}
           <BackgroundCallAttachment functionCallId={functionCallId} />
