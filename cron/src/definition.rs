@@ -386,13 +386,11 @@ impl Definition {
             _ if next.target == self.target => self.authority.clone(),
             sent => sent.flatten(),
         };
-        let other_times = next.expression != self.expression || next.timezone != self.timezone;
-        if other_times {
+        if next.expression != self.expression || next.timezone != self.timezone {
             next.times_revision = next.revision;
         }
         let at = next.updated_at;
-        let goes_on = self.is_over(fired, at) && !next.is_over(fired, at);
-        if other_times || goes_on || (next.enabled && !self.enabled) {
+        if self.counts_anew(&next, fired) {
             next.armed_at = at;
         }
         if self.owner() != next.owner() {
@@ -401,13 +399,21 @@ impl Definition {
         next
     }
 
+    /// Whether the fires of `next`, made from this one, count from its change.
+    fn counts_anew(&self, next: &Self, fired: u64) -> bool {
+        let at = next.updated_at;
+        let other_times = next.times_revision != self.times_revision;
+        let goes_on = self.is_over(fired, at) && !next.is_over(fired, at);
+        other_times || goes_on || (next.enabled && !self.enabled)
+    }
+
     /// The schedule, of which `fired` fires ran, with `wanted` over it,
     /// checked.
     pub fn changed(&self, wanted: Wanted, fired: u64, now: DateTime<Utc>) -> Result<Self, Refusal> {
         let next = self.with(wanted, fired, now);
         next.check()?;
         // One that is over may still be renamed.
-        if next.armed_at != self.armed_at {
+        if self.counts_anew(&next, fired) {
             next.check_future(fired, now)?;
         } else if (next.max_fires, next.expires_at) != (self.max_fires, self.expires_at) {
             next.check_limits(fired, now)?;
