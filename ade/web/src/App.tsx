@@ -1956,6 +1956,7 @@ function ScreenBody({
         <ItemsPage
           kind={screen === 'issues' ? 'issue' : 'pull_request'}
           visible={visible}
+          paneId={paneId}
           onRequestClose={onClose}
         />
       </Suspense>

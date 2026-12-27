@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { WorkerSource } from '../api/queries'
 import type { ItemRow } from '../types'
 import { rowStatus } from './row-status'
-import { groupRows, narrowRows, sortRows } from './rows'
+import { findRow, groupRows, narrowRows, sortRows } from './rows'
 
 const row = (key: string, more: Partial<ItemRow> = {}): ItemRow => ({
   worker: 'harbor',
@@ -185,5 +185,16 @@ describe('the rows at hand', () => {
     expect(
       keys(narrowRows(rows, { ...at, filters: { checks: 'passed' } })),
     ).toEqual(['2', '3'])
+  })
+
+  it('open by address, also of a page below, and by number when it is one', () => {
+    const rows = [row('48'), row('482'), row('7'), row('7', { id: 'other' })]
+    const found = (text: string) => findRow(rows, text)?.key
+    expect(found('https://git.example.com/quay/tide/pull/48/files?w=1')).toBe(
+      '48',
+    )
+    expect(found('#482')).toBe('482')
+    expect(found('#7')).toBeUndefined()
+    expect(found('https://git.example.com/quay/tide')).toBeUndefined()
   })
 })

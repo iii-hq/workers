@@ -18,6 +18,15 @@ export async function findItemWorkers(): Promise<string[]> {
 const NEEDS = {
   sources: ['sources[]'],
   list: ['items[]', 'problems[]', 'read_at'],
+  read: [
+    'item',
+    'body',
+    'talk[]',
+    'can[]',
+    'unread[]',
+    'problems[]',
+    'read_at',
+  ],
   choices: ['choices[]', 'problems[]'],
 }
 

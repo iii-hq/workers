@@ -37,12 +37,14 @@ function firstOf(groups: readonly Group[]): Group[] {
 export function ItemGroups({
   groups,
   text,
+  selectedId,
   serviceOf,
   onSelect,
 }: {
   groups: readonly Group[]
   /** What was searched for. */
   text: string
+  selectedId: string | null
   /** The service's name, or nothing when there is only one. */
   serviceOf: (row: ItemRow) => string | undefined
   onSelect: (row: ItemRow) => void
@@ -77,6 +79,7 @@ export function ItemGroups({
                   <ItemListRow
                     row={row}
                     age={formatRelative(Date.parse(row.updated_at), now)}
+                    selected={row.id === selectedId}
                     service={serviceOf(row)}
                     foundElsewhere={
                       text !== '' && matchScore(row, text) <= FOUND_ELSEWHERE
