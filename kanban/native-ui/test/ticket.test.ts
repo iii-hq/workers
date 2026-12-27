@@ -489,6 +489,29 @@ describe('editing', () => {
     expect(descriptionOf(host)).toContain('New body, see [KAN-1](#kanban-ticket/KAN-1')
   })
 
+  it('a description somebody changed meanwhile is not written over: the person says whose stays', async () => {
+    const started = await openReview()
+    const { host, fake, answers } = started
+    await fromTicketMenu(started, 'Edit description')
+    await host.type(onTop(host, 'text-field'), 'Mine')
+    fake.answer('kanban::ticket::update', { id: 't4', description: 'Theirs', actor: 'backend-engineer' })
+    answers.confirms.push(false)
+    await host.press(onTop(host, 'text-save'))
+    await host.settle()
+    expect(host.requests.filter((r) => r.method === 'confirm').at(-1)?.args).toMatchObject({
+      title: 'Somebody changed the description',
+      message: expect.stringContaining('It says now: Theirs'),
+    })
+    // Not now: nothing is written, and what was typed is still there.
+    expect(callsOf(host, 'ticket::update').filter((c) => c.actor === 'user')).toEqual([])
+    expect(host.prop(onTop(host, 'text-field'), 'value')).toBe('Mine')
+    // Seen by now: it is only asked again when it changes again.
+    await host.press(onTop(host, 'text-save'))
+    await host.settle()
+    expect(callsOf(host, 'ticket::update').at(-1)).toMatchObject({ description: 'Mine' })
+    expect(topCard(host)?.name).toBe('ticket')
+  })
+
   it('edits the title by tapping it; an unchanged or blank title writes nothing', async () => {
     const { host } = await openReview()
     await host.press('title')

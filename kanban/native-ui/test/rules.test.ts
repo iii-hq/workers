@@ -8,7 +8,7 @@ import { type BoardRead, boardOf, changeOf, type Summary, type Ticket, ticketOf 
 import { appendPage, applyRead, applyWrite, dropIndex, type Lane, newMemo, placeMove, upsert } from '../src/board'
 import { coerceFilters, EMPTY_FILTERS, facetCounts, isChangedSinceVisit, matches, updatedSince } from '../src/filters'
 import { count, cut, listed, priorityRank, projectHue } from '../src/format'
-import { doneWarning, pickRefusal, subtaskDefaults } from '../src/rules'
+import { doneWarning, linesOf, mergeLines, pickRefusal, subtaskDefaults } from '../src/rules'
 import { at, card } from './pure'
 
 const lane = (id: string, rows: Summary[], total = rows.length): Lane => ({ id, label: id, rows, total })
@@ -336,5 +336,38 @@ describe('words', () => {
     )
     expect(pickRefusal(card('me', 'todo', 1), 'me', 'parent', parents, keys)).toBe('this ticket')
     expect(pickRefusal(card('ok', 'todo', 1), 'me', 'parent', parents, keys)).toBeNull()
+  })
+})
+
+describe('a list two people write at once', () => {
+  const was = ['One', 'Two', 'Three']
+
+  it('is lines as the worker keeps them: on one line each, none blank, none twice', () => {
+    expect(linesOf('  One \n\none\nTwo\t of  them\n')).toEqual(['One', 'Two of them'])
+  })
+
+  it.each([
+    ['nobody else wrote', ['One', 'New', 'Three'], was, ['One', 'New', 'Three']],
+    [
+      'one was added at the end',
+      ['One', 'Two', 'Three', 'Mine'],
+      [...was, 'Theirs'],
+      ['One', 'Two', 'Three', 'Mine', 'Theirs'],
+    ],
+    ['one was added in between', ['One', 'Three'], ['One', 'Theirs', 'Two', 'Three'], ['One', 'Theirs', 'Three']],
+    ['one was taken out by them', ['One', 'Two', 'Three', 'Mine'], ['One', 'Three'], ['One', 'Three', 'Mine']],
+    [
+      'they reworded the one I left',
+      ['One', 'Two', 'Mine'],
+      ['One', 'Two, said better', 'Three'],
+      ['One', 'Mine', 'Two, said better'],
+    ],
+    ['both added the same', ['One', 'Two', 'Three', 'same'], [...was, 'Same'], ['One', 'Two', 'Three', 'Same']],
+    ['I put them in another order', ['Three', 'One', 'Two'], [...was, 'Theirs'], ['Three', 'Theirs', 'One', 'Two']],
+    ['I took everything out', [], [...was, 'Theirs'], ['Theirs']],
+    ['they took everything out', ['One', 'Two', 'Three', 'Mine'], [], ['Mine']],
+    ['only the case of one is mine', ['ONE', 'Two', 'Three'], [...was, 'Theirs'], ['ONE', 'Two', 'Three', 'Theirs']],
+  ])('%s', (_, mine, now, out) => {
+    expect(mergeLines(was, mine, now)).toEqual(out)
   })
 })

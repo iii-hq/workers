@@ -43,7 +43,7 @@ import { pickDay } from './pages/day'
 import { pick, pickAgent } from './pages/pick'
 import { hueOfProject } from './progress'
 import { followProject, projectAt, when } from './pulse'
-import { subtaskDefaults } from './rules'
+import { linesOf, mergeLines, subtaskDefaults } from './rules'
 import {
   agentOf,
   columns,
@@ -566,7 +566,17 @@ export function createDesk(key: string) {
     if (t && day !== undefined && day !== t.due_at) await patch({ due_at: day })
   }
 
-  /** What done means, a line for each: a line left as it was keeps its proof. */
+  /** The ticket as it is after the person wrote for a while: what was heard here meanwhile, when it can't be read. */
+  const latest = async (): Promise<Ticket | null> => {
+    const next = await fetch(ticket()?.id ?? key).catch(() => null)
+    if (next) show(next)
+    return ticket()
+  }
+
+  /**
+   * What done means, a line for each: a line left as it was keeps its proof, and what somebody else did to the list
+   * while the person wrote stays done.
+   */
   const editMeans = async () => {
     const t = ticket()
     if (!online()) return toast(OFFLINE, 'error')
@@ -580,15 +590,11 @@ export function createDesk(key: string) {
       placeholder: 'One thing that has to be true on each line',
     })
     if (typeof said?.text !== 'string') return
-    const criteria = [
-      ...new Set(
-        said.text
-          .split('\n')
-          .map((l) => l.trim())
-          .filter(Boolean),
-      ),
-    ]
-    if (criteria.join('\n') !== was.join('\n')) await patch({ criteria })
+    const mine = linesOf(said.text)
+    if (mine.join('\n') === was.join('\n')) return
+    const now = (await latest())?.criteria.map((c) => c.text) ?? was
+    const criteria = mergeLines(was, mine, now)
+    if (criteria.join('\n') !== now.join('\n')) await patch({ criteria })
   }
 
   /** The person says a thing is met, or takes it back: the proof somebody gave for it goes then. */
@@ -648,16 +654,32 @@ export function createDesk(key: string) {
     const t = ticket()
     if (!online()) return toast(OFFLINE, 'error')
     if (!t || !editable()) return
-    const result = await iii.nav.push<{ text: string }>('text', {
-      title: field === 'title' ? 'Edit title' : 'Edit description',
-      initial: field === 'title' ? t.title : t.description,
-      multiline: field === 'description',
-    })
-    const text = typeof result?.text === 'string' ? result.text : null
-    if (text === null) return
-    const value = field === 'title' ? text.trim() : text
-    if ((field === 'title' && !value) || value === (field === 'title' ? t.title : t.description)) return
-    await patch({ [field]: value })
+    let was = t[field]
+    let text = was
+    for (;;) {
+      const result = await iii.nav.push<{ text: string }>('text', {
+        title: field === 'title' ? 'Edit title' : 'Edit description',
+        initial: text,
+        multiline: field === 'description',
+      })
+      if (typeof result?.text !== 'string') return
+      text = field === 'title' ? result.text.trim() : result.text
+      if (!text && field === 'title') return
+      if (text === was) return
+      const now = (await latest())?.[field] ?? was
+      if (text === now) return
+      // Written by somebody else since: whose stays is the person's to say, and what they wrote is still there.
+      const over =
+        now === was ||
+        (await iii.ui.confirm({
+          title: `Somebody changed the ${field}`,
+          message: `It changed while you were writing. Saving puts yours in its place; Cancel takes you back to your text. It says now: ${cut(now, 200) || 'nothing'}`,
+          confirm: 'Save mine',
+          destructive: true,
+        }))
+      if (over) return void (await patch({ [field]: text }))
+      was = now
+    }
   }
 
   const addSubtask = async () => {

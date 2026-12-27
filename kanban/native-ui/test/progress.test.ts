@@ -197,6 +197,29 @@ describe('what done means', () => {
     expect(kindOf(host, 'isPoint').map((p) => p.proof)).toEqual(['4 tests', '', ''])
   })
 
+  it('what an agent added while the person wrote stays, with its proof', async () => {
+    const { host, fake } = await openTicket()
+    await host.itemEmit('conversation', kindOf(host, 'canEdit')[0].key, 'edit-means', 'press', [])
+    await host.settle()
+    const said = (fake.get('KAN-62') as Payload).criteria.map((c: Payload) => c.text)
+    fake.answer('kanban::ticket::update', {
+      id: 'KAN-62',
+      criteria: [...said, 'Both keys are in the log'],
+      actor: 'backend-engineer',
+    })
+    const added = (fake.get('KAN-62') as Payload).criteria.at(-1)
+    Object.assign(added, { met: true, proof: { text: '2 tests' } })
+    await host.type(onTop(host, { type: 'TextField' }), `${said.slice(0, 3).join('\n')}\nMine`)
+    await host.press(onTop(host, { type: 'Button', kind: 'primary' }))
+    await host.settle()
+    expect(callsOf(host, 'ticket::update').at(-1)?.criteria).toEqual([
+      ...said.slice(0, 3),
+      'Mine',
+      'Both keys are in the log',
+    ])
+    expect(kindOf(host, 'isPoint').map((p) => p.proof)).toEqual(['4 tests', '', '', '', '2 tests'])
+  })
+
   it('what an agent does while it is open is seen: a point met, a step done', async () => {
     const { host, fake } = await openTicket()
     await fake.elsewhere('ticket::criterion', {
