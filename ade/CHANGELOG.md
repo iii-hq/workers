@@ -4,6 +4,9 @@
 
 ### Changed
 
+- **Tables, documents, slides, notebooks and e-books named in a reply open with a click.** A name
+  in backticks such as `data/orders.csv` or `plan.docx` had no mark and stayed plain code. An
+  ending alone, as in "export it as `.csv`", is no longer taken for a file.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
