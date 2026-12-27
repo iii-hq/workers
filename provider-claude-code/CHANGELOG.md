@@ -158,7 +158,7 @@
   sub-agent that asked just then was told no and stopped, without the person
   having answered. Its card now stays open; a turn that is stopped or fails still
   takes it along. A message sent meanwhile waits for the card's answer, instead of
-  being taken for a no.
+  being taken for a no, and the chat says so.
 - **A message to a continued conversation is no longer left unsent.** When
   Claude Code had to be continued (after a restart of the computer, say), the
   message could be typed before Claude Code read its input: it stood in the

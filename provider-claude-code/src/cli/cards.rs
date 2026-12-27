@@ -26,8 +26,9 @@ pub const TERM_CHOICE_PREFIX: &str = "cc_q_term_";
 
 /// Whether a message sent while the cards `asks` wait is no answer to them:
 /// they are about dialogs that take one of their options and nothing else, or
-/// a sub-agent asks, whom the person does not write to here, and it names no
-/// option. It waits behind them, as one sent before they opened.
+/// a sub-agent asks, whom the person does not write to here without the card's
+/// heading, and it names no option. It waits behind them, as one sent before
+/// they opened.
 pub fn waits_behind(asks: &[(String, crate::cli::sess::Pending)], message: &Value) -> bool {
     let words = crate::cli::background::text_of(match message {
         Value::Object(o) => o.get("content").unwrap_or(message),
@@ -36,8 +37,9 @@ pub fn waits_behind(asks: &[(String, crate::cli::sess::Pending)], message: &Valu
     !asks.is_empty()
         && asks.iter().all(|(question, card)| {
             let answers = crate::cli::ask::answers_from_message(&card.request, &words);
-            (is_terminal_card(question) || card.by_sub_agent)
-                && crate::cli::ask::chosen(&json!({ "answers": answers })).is_none()
+            let to_others = is_terminal_card(question)
+                || (card.by_sub_agent && !crate::cli::ask::has_heading_of(&card.request, &words));
+            to_others && crate::cli::ask::chosen(&json!({ "answers": answers })).is_none()
         })
 }
 
@@ -54,6 +56,9 @@ pub(crate) fn is_hook_card(question: &str) -> bool {
 pub(crate) fn is_terminal_card(question: &str) -> bool {
     question.starts_with(TERM_PREFIX) || question.starts_with(TERM_CHOICE_PREFIX)
 }
+/// The notice for a message that waits behind a sub-agent's card: the phone
+/// apps show a card only in the last turn.
+pub(crate) const BEHIND_SUB_AGENT: &str = "A sub-agent waits for your permission, and your message goes to Claude Code after that. Answer on its card, or write “Allow once” or “Deny”.";
 const ANSWERED_IN_TERMINAL: &str = "Answered in the terminal.";
 const ENDED_BY_CLAUDE: &str =
     "Claude Code stopped waiting for the permission, refused the call and went on.";
@@ -1493,9 +1498,47 @@ mod tests {
                 w.with("c1", |s| waits_behind(&s.asks, &message)).unwrap()
             };
             assert_eq!(behind("Now write the changelog"), waits);
-            assert!(!behind("Permission: Allow once"));
+            assert_eq!(behind("Note: Permission is granted"), waits);
+            for answer in [
+                "Permission: Allow once",
+                "deny",
+                "Permission: only run the billing tests",
+            ] {
+                assert!(!behind(answer), "{answer}");
+            }
             hook.abort();
         }
+    }
+
+    // Prevents: a message that waits for a sub-agent's card with nothing in
+    // the chat that says so.
+    #[tokio::test]
+    async fn a_message_that_waits_for_a_sub_agents_card_says_why() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let mut event = bash_event(&cwd, "r1");
+        event["agent_id"] = json!("a1");
+        let hook = asked(&w, event).await;
+        w.with("c1", |s| s.turn = None);
+        w.on_turn(json!({
+            "session_id": "c1", "turn_id": "t2", "user_entry_id": "e2",
+            "message": { "role": "user", "content": "Now write the changelog" },
+        }))
+        .await;
+        for _ in 0..100 {
+            if w.with("c1", |s| s.turn.is_none()) == Some(true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(tests_support::notices(&w), [BEHIND_SUB_AGENT]);
+        assert_eq!(
+            w.with("c1", |s| (s.asks.len(), s.behind.len())),
+            Some((1, 1))
+        );
+        assert!(calls_to(&w, "harness::ask::answer").is_empty());
+        hook.abort();
     }
 
     // Prevents: what a sub-agent in the background asks refused, and the

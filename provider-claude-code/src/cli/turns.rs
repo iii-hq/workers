@@ -1610,11 +1610,16 @@ impl Worker {
                 // starts once this turn is over.
                 let asked = self.with(&session_id, |s| {
                     let mut asks = s.asks.iter();
+                    let by_sub_agent = s.asks.iter().any(|(_, card)| card.by_sub_agent);
                     asks.any(|(question, _)| !crate::cli::cards::is_terminal_card(question))
+                        .then_some(by_sub_agent)
                 });
-                if asked == Some(true) {
+                if let Some(Some(by_sub_agent)) = asked {
                     let (me, sid, tid) = (self.clone(), session_id.clone(), turn_id.clone());
                     tokio::spawn(async move {
+                        if by_sub_agent {
+                            me.notice(&sid, crate::cli::cards::BEHIND_SUB_AGENT).await;
+                        }
                         me.end_turn_of(&sid, Some(&tid), "completed", json!({}), true)
                             .await;
                     });
