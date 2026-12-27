@@ -1,5 +1,5 @@
 {
-  "description": "What the ADE reads from a transcript entry's id when it puts the steps of a finished turn behind one line, \"Worked for 9s\" (ade/web/src/components/chat/turn-folds.ts). An answer it took for a step would be hidden without a word, so whoever writes these ids and whoever reads them are held to the same lines. `sent`: a notice with such an id was sent to the agent, so it begins a turn, and what stands above it is answered. `replies`: a message of the model. `turn` is the turn its id names, null where it names none. `tells_its_end` says whether a reply with `stop_reason` `end` is believed to be an answer although a call comes right after it; where it is false, the reader looks for another reply in the chat that says `function_call`. `stopped`: the notice that the turn `turn` was stopped. `neither`: ids that must not be read as sent or as a stop. One entry holds one message of the model, its words and its calls: the ADE takes a call of the same entry for the reply's own step. `maker` is the worker that makes the id, and its tests hold the function that makes it to its lines; the ADE's test holds the reader to all of them. An id of a new form names no turn, sends nothing and stops nothing: add a line before you write one.",
+  "description": "What the ADE reads from a transcript entry's id when it puts the steps of a finished turn behind one line, \"Worked for 9s\" (ade/web/src/components/chat/turn-folds.ts). An answer it took for a step would be hidden without a word, so whoever writes these ids and whoever reads them are held to the same lines. `sent`: a notice with such an id was sent to the agent, so it begins a turn, and what stands above it is answered. `replies`: a message of the model. `turn` is the turn its id names, null where it names none. `tells_its_end` says whether a reply with `stop_reason` `end` is believed to be an answer although a call comes right after it; where it is false, the reader looks for another reply in the chat that says `function_call`. `stopped`: the notice that the turn `turn` was stopped. `neither`: ids that must not be read as sent or as a stop. One entry holds one message of the model, its words and its calls: the ADE takes a call of the same entry for the reply's own step. `maker` is the worker that makes the id, and its tests hold the function that makes it to its lines; the ADE's test holds the reader to all of them. An id of a new form names no turn, sends nothing and stops nothing, and a reply with one is believed: its words stay in sight. Add a line before you write one.",
   "decision": "The id carries this, and not a field of its own, because the chats that exist already have no such field, and an answer in them must not be hidden either. A copy in a fork gets a new id and loses what the old one said: a copied notice reads as sent, which hides no answer.",
   "sent": [
     {
@@ -57,7 +57,7 @@
       "what": "a sub-agent's reply to its parent, in its own chat",
       "entry_id": "e_msg_reply-1",
       "turn": null,
-      "tells_its_end": false
+      "tells_its_end": true
     },
     {
       "maker": "provider-claude-code",
@@ -78,7 +78,7 @@
       "what": "the one reply of a turn, without calls",
       "entry_id": "e_t_0a_assistant",
       "turn": null,
-      "tells_its_end": false
+      "tells_its_end": true
     },
     {
       "maker": "session-manager",
