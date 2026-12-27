@@ -13,8 +13,9 @@ function reply({ messages, tools = [] }) {
   if (!command || done) return { role: 'assistant', content: 'Done.' }
   const names = tools.map((tool) => tool.function?.name)
   const shell = names.find((name) => ['bash', 'shell'].includes(name))
-  const helper = said.includes('sub-agent') && names.find((name) => ['task', 'subagent'].includes(name))
-  const call = helper
+  const helper = names.find((name) => ['task', 'subagent'].includes(name))
+  // Without such a tool it does nothing, so that the test sees it.
+  const call = said.includes('sub-agent')
     ? [helper, { description: 'As told', prompt: `run: ${command}`, subagent_type: 'general', agent: 'general' }]
     : [shell, { command, description: 'As told' }]
   if (!call[0]) return { role: 'assistant', content: 'Done.' }

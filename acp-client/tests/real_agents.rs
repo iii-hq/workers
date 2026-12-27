@@ -217,8 +217,18 @@ async fn nothing_of_opencodes_own_gets_past_the_rules() {
             json!({"mode": {"build": {"permission": {"bash": "allow"}}}}),
         ),
     ] {
+        // On Full it works, so what follows isn't quiet for another reason.
+        real.on("full");
+        let folder = real.folder(&format!("{name}-full"), more.clone());
+        let chat = format!("{name}-full");
+        real.say((&chat, "t1"), &folder, words, false).await;
+        eventually(&format!("{name} runs on Full"), || async { made(&folder) }).await;
+
+        real.on("manual");
         let folder = real.folder(name, more);
         real.say((name, "t1"), &folder, words, false).await;
+        // What the turn left running would be through by then.
+        tokio::time::sleep(Duration::from_secs(5)).await;
         assert!(!made(&folder), "{name} ran what nobody allowed");
     }
 }
