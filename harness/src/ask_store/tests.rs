@@ -796,6 +796,38 @@ async fn a_question_without_an_entry_answered_by_a_message_takes_no_other() {
     server.abort();
 }
 
+// Prevents: an answer typed into one card that closes another with the same
+// header, which offers those words as an option.
+#[tokio::test]
+async fn words_typed_into_another_card_close_none() {
+    for (free_text, state) in [(true, None), (false, Some("already answered"))] {
+        let (deps, db, server) = fixture().await;
+        let mut other = asked_before_entries("other");
+        let question = &mut other["message"]["details"]["questions"][0];
+        question["options"] = json!([{"label":"Neither","description":"of them"},
+            {"label":"Both","description":"of them"}]);
+        question["free_text"] = json!(free_text);
+        db.lock().unwrap().transcripts.insert(
+            "s".into(),
+            vec![
+                asked_before_entries("q"),
+                other,
+                user_row("e_later", "Builds: Isolate", 2, None),
+            ],
+        );
+        let req = AnswerRequest {
+            turn_id: Some("t".into()),
+            ..response("s", "q")
+        };
+        let answered = answer(&deps, req).await;
+        match state {
+            None => assert_eq!(answered.unwrap().state, AskState::Answered),
+            Some(why) => assert!(answered.unwrap_err().to_string().contains(why)),
+        }
+        server.abort();
+    }
+}
+
 async fn until_settled_is_said(db: &Arc<Mutex<Store>>, state: &str) {
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
