@@ -39,11 +39,11 @@ sending wait for your approval: what an agent reads goes to its model.
 
 ### Your other machines
 
-Install the worker there and join with another invite under your name
-(**Team**, **Invite**). The new machine shows a code; one that is already in
-shows the same code and lets it in, with your earlier private messages. Machines
-are removed under **Team**, too, and a removed one deletes its copy the next time
-it connects.
+Under **Your machines**, in the ADE, make an invite for the other machine and
+paste it in Team chat there. The new machine shows a code; the one you are on
+shows the same code and lets it in, with your earlier private messages. You
+remove a machine in the same place, and a removed one deletes its copy the next
+time it connects.
 
 ### Is it really them?
 

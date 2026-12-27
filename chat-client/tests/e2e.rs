@@ -451,6 +451,13 @@ async fn two_people_on_three_machines_talk_through_a_fourth() {
     }
     assert!(got == data, "the file arrives whole");
 
+    // And as the iii app takes it: by bytes, from any place.
+    let ask = json!({ "message": sent["message"]["id"], "file": file["id"], "offset": 2_999_000, "length": 5000 });
+    let end = bia.get("chat-client::file::part", ask).await;
+    assert_eq!(end["size"], 3_000_000);
+    assert_eq!(end["mime"], "application/pdf");
+    assert!(base64.decode(end["data"].as_str().unwrap()).unwrap() == data[2_999_000..]);
+
     // Nothing private can be read on the server, and nowhere but in the chat's own folder on a machine: not in the
     // engine's traces, not in a log.
     assert!(!server.files_with("Bom dia, time!").is_empty());
