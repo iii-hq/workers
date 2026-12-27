@@ -119,8 +119,9 @@ pub struct ConfigStatus {
     pub secret_errors: Vec<String>,
     /// Why observers of `slack::on-message` hear nothing, or not all, of what
     /// they ask for: a conversation or thread that cannot be read, a workspace
-    /// that is not configured, or a search that fails for messages for the
-    /// person (`input.for_me`) or for what one person writes.
+    /// that is not configured, a search that fails for messages for the person
+    /// (`input.for_me`) or for what one person writes, or a limit of Slack's
+    /// that makes the worker ask less often.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub on_message_problems: Vec<String>,
 }

@@ -4,7 +4,7 @@
 mod support;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -139,6 +139,76 @@ async fn slack_is_asked_no_sooner_than_it_says() {
     assert_eq!((found.len(), reads(&slack).len()), (1, 2), "one at a time");
     found.extend(step_for(&deps, wanted, now + Duration::from_secs(123)).await);
     assert_eq!(found.len(), 2, "one refusal does not slow it down");
+}
+
+#[tokio::test]
+async fn the_lower_limit_is_a_problem_until_its_hour_is_over() {
+    let log = log();
+    let (slack, _) = slack(|request| match request.path.as_str() {
+        "/api/search.messages" => {
+            Response::json(json!({ "ok": true, "messages": { "matches": [] } }))
+        }
+        _ => Response {
+            status: 429,
+            headers: vec![("retry-after".into(), "7".into())],
+            body: br#"{"ok":false,"error":"ratelimited"}"#.to_vec(),
+        },
+    })
+    .await;
+    let deps = standin::deps(with_person(&slack), Arc::default());
+    let now = Instant::now();
+    let mut wanted = reading(&["C1"]);
+    let at = |wanted: &BTreeMap<Place, Look>, seconds: u64| {
+        step_for(&deps, wanted.clone(), now + Duration::from_secs(seconds))
+    };
+    at(&wanted, 0).await;
+    assert!(deps.messages.problems().is_empty(), "one refusal passes");
+    let refusal = ["pause", "conversations.history", "wait_secs=7"];
+    assert_eq!(log.lines_with(&refusal), 1);
+
+    at(&wanted, 7).await;
+    let problems = deps.messages.problems();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    for part in ["conversations.history", "workspace default", "90 seconds"] {
+        assert!(problems[0].contains(part), "{part}: {problems:?}");
+    }
+    assert!(problems[0].contains("15 messages"), "{problems:?}");
+    assert!(!problems[0].contains("search match"), "nobody searches");
+    let person = Place::Person {
+        workspace: "default".into(),
+        user: "U1".into(),
+    };
+    wanted.insert(person, Look::from(&slack_now()));
+    at(&wanted, 8).await;
+    let problems = deps.messages.problems();
+    assert!(
+        problems[0].contains("beside a search match"),
+        "{problems:?}"
+    );
+    for seconds in [9, 96] {
+        at(&wanted, seconds).await;
+        assert_eq!(deps.messages.problems(), problems, "it stays");
+    }
+    let said = log.lines_with(&["at most once in 90 seconds", "beside a search match"]);
+    assert_eq!(said, 1, "and is said once");
+
+    let thread = Place::Thread {
+        workspace: "default".into(),
+        channel: "C1".into(),
+        thread_ts: ts(-60),
+        bot_only: false,
+    };
+    let thread = BTreeMap::from([(thread, Look::from(&slack_now()))]);
+    at(&thread, 97).await;
+    assert!(
+        deps.messages.problems().is_empty(),
+        "a thread needs replies"
+    );
+
+    at(&wanted, 7 + 3600).await;
+    assert!(deps.messages.problems().is_empty(), "the hour is over");
+    let back = ["usual pace again", "conversations.history"];
+    assert_eq!(log.lines_with(&back), 1);
 }
 
 #[tokio::test]
@@ -481,18 +551,35 @@ impl std::io::Write for Log {
     }
 }
 
+/// What all tests here log. For every thread: tracing leaves out for good what a
+/// test without a subscriber logs first. The others' lines come too, so a test
+/// looks for what no other one logs.
+fn log() -> Log {
+    static LOG: LazyLock<Log> = LazyLock::new(|| {
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).unwrap();
+        tracing::callsite::rebuild_interest_cache();
+        log
+    });
+    LOG.clone()
+}
+
+impl Log {
+    fn lines_with(&self, parts: &[&str]) -> usize {
+        let logged = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
+        let has_all = |line: &&str| parts.iter().all(|part| line.contains(part));
+        logged.lines().filter(has_all).count()
+    }
+}
+
 #[tokio::test]
 async fn a_channel_that_cannot_be_read_is_a_problem_until_a_read_works() {
-    let log = Log::default();
-    let writer = log.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || writer.clone())
-        .finish();
-    // For every thread: tracing leaves out for good what a test without a
-    // subscriber logs first. The others' lines come too, so this channel is
-    // named nowhere else.
-    tracing::subscriber::set_global_default(subscriber).unwrap();
-    tracing::callsite::rebuild_interest_cache();
+    let log = log();
     let answer = Arc::new(Mutex::new("channel_not_found"));
     let (slack, _) = slack({
         let answer = answer.clone();
@@ -529,10 +616,8 @@ async fn a_channel_that_cannot_be_read_is_a_problem_until_a_read_works() {
     at(45).await;
     assert_eq!(reads(&slack).len(), 3);
     assert_eq!(deps.messages.problems(), problems);
-    let logged = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
-    let mut lines: Vec<_> = logged.lines().collect();
-    lines.retain(|line| line.contains("CLOG") && line.contains("channel_not_found"));
-    assert_eq!(lines.len(), 1, "refused twice, said once: {logged}");
+    let said = log.lines_with(&["CLOG", "channel_not_found"]);
+    assert_eq!(said, 1, "refused twice, said once");
 
     *answer.lock().unwrap() = "";
     at(105).await;

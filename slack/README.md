@@ -366,7 +366,8 @@ names (`channel_not_found`, `not_in_channel`, `missing_scope`, …),
 error and what to do, and the log says it once. The worker keeps trying, less
 and less often, so after you fixed it the entry goes away with the next read, at
 most 15 minutes later. It also goes away when nobody observes the conversation
-any more. A rate limit, or Slack being down, passes by itself and is not listed.
+any more. One refusal for asking too often, or Slack being down, passes by itself
+and is not listed; Slack's [lower limit](#how-soon-a-message-shows-up) is.
 
 ### Messages for you
 
@@ -488,7 +489,10 @@ How often it may read is Slack's decision, per method, workspace and app
 After a refusal the worker waits as long as Slack's `Retry-After` says. Refused
 again after a request or two, it takes the app to be under the lower limit and
 asks at most once in 90 seconds for the next hour, which leaves room to read what
-you were told about. Replies in threads take a request of their own. While the
+you were told about. For as long as that lasts, `on_message_problems` in
+`slack::config-status` names the method and the workspace and says what may come
+late or be missed; the log has it too, with each refusal before that and the
+return to the usual pace. Replies in threads take a request of their own. While the
 bridge is on, the worker reads each of the default workspace's conversations only
 every 5 minutes, to find what the app is not subscribed to; one that only the
 user token can read is not covered by the events and keeps the faster pace.
