@@ -15,7 +15,10 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/shadcn/dropdown-menu'
+import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { ImageViewer } from '@/components/ui/ImageViewer'
+import { PageSidebar } from '@/components/ui/PageSidebar'
+import { Select } from '@/components/ui/Select'
 import { useCloseOnBack } from './use-close-on-back'
 
 const ANDROID =
@@ -155,6 +158,129 @@ describe("Android's Back", () => {
     await render(null)
     expect(watchers).toHaveLength(0)
     expect(close).not.toHaveBeenCalled()
+  })
+
+  it('is watched again after a touch when a layer refused to close', async () => {
+    const ask = vi.fn()
+    await render(
+      <Dialog open onOpenChange={ask}>
+        <DialogContent>
+          <DialogTitle>Unsaved changes</DialogTitle>
+        </DialogContent>
+      </Dialog>,
+    )
+    expect(await back()).toBe(true)
+    expect(ask).toHaveBeenCalledOnce()
+    // Two in a row leave: a layer cannot trap anyone.
+    expect(await back()).toBe(false)
+
+    window.dispatchEvent(new Event('pointerup'))
+    window.dispatchEvent(new Event('pointerup'))
+    expect(watchers).toHaveLength(1)
+    expect(await back()).toBe(true)
+    expect(ask).toHaveBeenCalledTimes(2)
+    await render(null)
+    window.dispatchEvent(new Event('pointerup'))
+    expect(watchers).toHaveLength(0)
+  })
+
+  it('stays open where the caller cancels, uncontrolled as well', async () => {
+    await render(
+      <Dialog defaultOpen onOpenChange={(_, details) => details.cancel()}>
+        <DialogContent>
+          <DialogTitle>Busy</DialogTitle>
+        </DialogContent>
+      </Dialog>,
+    )
+    await back()
+    expect(shown('[data-slot="dialog-content"]')).toBe(true)
+    window.dispatchEvent(new Event('pointerup'))
+    expect(watchers).toHaveLength(1)
+  })
+
+  it('takes one Back for each page of a layer', async () => {
+    function Pages() {
+      const [stack, setStack] = useState(['list', 'model', 'provider'])
+      useCloseOnBack(
+        stack.length > 1,
+        () => setStack((pages) => pages.slice(0, -1)),
+        stack.at(-1),
+      )
+      return <p>{stack.at(-1)}</p>
+    }
+    await render(<Pages />)
+    expect(await back()).toBe(true)
+    expect(container.textContent).toBe('model')
+    expect(await back()).toBe(true)
+    expect(container.textContent).toBe('list')
+    expect(await back()).toBe(false)
+  })
+
+  it('is left to the history by a dialog with a route, not by its menus', async () => {
+    await render(
+      <Dialog open closeOnBack={false}>
+        <DialogContent>
+          <DialogTitle>Settings</DialogTitle>
+          <DropdownMenu>
+            <DropdownMenuTrigger id="open-menu">More</DropdownMenuTrigger>
+            <DropdownMenuContent>
+              <DropdownMenuItem>Reset</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </DialogContent>
+      </Dialog>,
+    )
+    expect(await back()).toBe(false)
+    await click('open-menu')
+    expect(await back()).toBe(true)
+    expect(await back()).toBe(false)
+    expect(shown('[data-slot="dialog-content"]')).toBe(true)
+  })
+
+  it('returns from a select in a sheet to the sheet', async () => {
+    vi.stubGlobal('matchMedia', () => ({
+      matches: true,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+    await render(
+      <BottomSheet open>
+        <BottomSheetContent heading="Options">
+          <Select
+            aria-label="Example"
+            value="one"
+            options={[{ value: 'one', label: 'One' }]}
+            onChange={() => {}}
+          />
+        </BottomSheetContent>
+      </BottomSheet>,
+    )
+    const trigger = document.querySelector<HTMLElement>(
+      '[aria-label="Example"]',
+    )
+    await act(async () => trigger?.click())
+    expect(trigger?.getAttribute('aria-expanded')).toBe('true')
+    await back()
+    expect(trigger?.getAttribute('aria-expanded')).toBe('false')
+    expect(watchers).toHaveLength(1)
+  })
+
+  it("closes the page sidebar's drawer", async () => {
+    await render(
+      <PageSidebar label="files" narrow narrowMode="drawer">
+        file tree
+      </PageSidebar>,
+    )
+    const drawer = () =>
+      container.querySelector('[data-drawer]')?.getAttribute('data-drawer')
+    await act(async () =>
+      container
+        .querySelector<HTMLElement>('[aria-label="expand files"]')
+        ?.click(),
+    )
+    expect(drawer()).toBe('open')
+    expect(await back()).toBe(true)
+    expect(drawer()).toBe('closed')
   })
 
   it('is not watched on a computer, where the browser sends Escape there', async () => {
