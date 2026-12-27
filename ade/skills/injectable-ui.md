@@ -424,7 +424,8 @@ packages/console-ui/lint-worker-ui.mjs <worker>/ui [--strict | --strict=all] [--
 A `new` rule came when pages had many findings already, so it fails no build
 but one with `strict: 'all'`. Run `node packages/console-ui/lint-new.mjs` before you
 hand a page over: it shows what your branch adds to these rules. CI warns about
-the same, and fails when the page itself is new.
+the same, and fails when the page itself is new. It doesn't read `build.mjs`:
+what may stay needs a `lint-allow` comment, not `allow` or `disable`.
 
 ## 4. Registration (the worker side)
 

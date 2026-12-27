@@ -190,6 +190,13 @@ describe('what a change adds', () => {
       stdout: expect.stringContaining('shop/ui  plain-control: 2, before: 1'),
     })
 
+    // Its worker got another name: still the old page.
+    git('mv', 'shop', 'store')
+    expect(check()).toMatchObject({
+      status: 0,
+      stdout: expect.stringContaining('store/ui  plain-control: 2, before: 1'),
+    })
+
     const fresh = join(repo, 'cafe', 'ui')
     mkdirSync(fresh, { recursive: true })
     writeFileSync(join(fresh, 'package.json'), '{}')

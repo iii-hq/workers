@@ -423,7 +423,8 @@ a regex heuristic (ids and `data-*` values show up), so grep before deleting.
 
 A `new` rule came when pages had many findings already. The build prints their
 number, and `packages/console-ui/lint-new.mjs` shows what your branch adds; CI
-warns about that, and fails for a page that is new.
+warns about that, and fails for a page that is new. It doesn't read the page's
+`build.mjs`: what may stay needs a `lint-allow` comment, not `allow` or `disable`.
 
 ## Transcript annotation renderers
 

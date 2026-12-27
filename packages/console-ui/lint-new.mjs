@@ -37,18 +37,28 @@ export function added(before, after) {
   })
 }
 
+/** Worker → what it was called at `base`, for pages that moved as a whole: their package.json did. */
+function renamed(base) {
+  const paths = git('diff', '-z', '-M', '--diff-filter=R', '--name-status', base, '--', ':(glob)*/ui/**').toString().split('\0')
+  const names = new Map()
+  for (let i = 0; i + 2 < paths.length; i += 3) if (paths[i + 2].endsWith('/ui/package.json')) names.set(paths[i + 2].split('/')[0], paths[i + 1].split('/')[0])
+  return names
+}
+
 /** `[{ worker, isNew, rule, before, after, findings }]` for the pages changed since the revision `base`. Changes to the repo root. */
 export function newFindings(base) {
   process.chdir(git('rev-parse', '--show-toplevel').toString().trim())
   const pages = ['-z', '--', ':(glob)*/ui/**']
   const changed = [git('diff', '--name-only', base, ...pages), git('ls-files', '--others', '--exclude-standard', ...pages)].join('').split('\0')
   const workers = [...new Set(changed.filter(Boolean).map((path) => path.split('/')[0]))].filter((worker) => existsSync(join(worker, 'ui/package.json')))
+  const cameFrom = renamed(base)
   const dir = mkdtempSync(join(tmpdir(), 'worker-pages-'))
   try {
     return workers.flatMap((worker) => {
-      const isNew = git('ls-tree', base, `${worker}/ui/`).length === 0
-      if (!isNew) execFileSync('tar', ['-x', '-C', dir], { input: git('archive', base, `${worker}/ui`) })
-      const was = isNew ? [] : lintWorkerUi({ root: join(dir, worker, 'ui') }).noted
+      const old = [worker, cameFrom.get(worker)].find((name) => name && git('ls-tree', base, `${name}/ui/`).length > 0)
+      const isNew = !old
+      if (old) execFileSync('tar', ['-x', '-C', dir], { input: git('archive', base, `${old}/ui`) })
+      const was = old ? lintWorkerUi({ root: join(dir, old, 'ui') }).noted : []
       return added(was, lintWorkerUi({ root: join(worker, 'ui') }).noted).map((more) => ({ worker, isNew, ...more }))
     })
   } finally {
