@@ -105,9 +105,8 @@ async fn backends(engine: &Engine, rows: &Rows) -> IIIClient {
         let mut at = at.lock().unwrap();
         let current = at.get(&key(&data)).cloned().unwrap_or_default();
         let swapped = current == data["expected"];
-        if swapped && data["value"].is_null() {
-            at.remove(&key(&data));
-        } else if swapped {
+        // As an older state worker does: a deleted record leaves its key, with `null`.
+        if swapped {
             at.insert(key(&data), data["value"].clone());
         }
         json!({ "swapped": swapped, "current": current })
@@ -474,7 +473,9 @@ async fn iiis_own_chat_is_listed_rung_for_and_stopped() {
         client.stop("s", "observer:o1", false).await.unwrap(),
         stopped
     );
-    assert!(!rows.lock().unwrap().contains_key(&at));
+    assert_eq!(rows.lock().unwrap()[&at], Value::Null);
+    // It is deleted, not one that could not be read.
+    assert_eq!(client.list("s").await["unknown"], Value::Null);
     assert!(runs.stops().is_empty());
 
     // Not this chat's to stop, or gone already.

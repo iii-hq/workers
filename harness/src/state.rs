@@ -885,9 +885,15 @@ pub async fn list_bindings_counted(
     timeout_ms: u64,
 ) -> Result<(Vec<crate::bindings::Binding>, usize), HarnessError> {
     let stored = state_list(iii, BINDING_SCOPE, timeout_ms).await?;
-    let bindings = parse_list(&stored);
-    let unread = list_rows(&stored).len() - bindings.len();
-    Ok((bindings, unread))
+    Ok(bindings_counted(&stored))
+}
+
+fn bindings_counted(stored: &Value) -> (Vec<crate::bindings::Binding>, usize) {
+    let bindings = parse_list(stored);
+    // An older state worker keeps a deleted record's key, with `null` in it.
+    let rows = list_rows(stored).into_iter().filter(|row| !row.is_null());
+    let unread = rows.count() - bindings.len();
+    (bindings, unread)
 }
 
 /// Every live binding — the owner-gone sweep and the per-owner cap read this.
@@ -1300,6 +1306,20 @@ pub(crate) async fn note_sends(iii: &IIIClient, sends: &[IdemRecord], timeout_ms
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Prevents: "couldn't check what it observes" for good, in every chat, once one observer
+    // was deleted.
+    #[test]
+    fn a_deleted_binding_is_not_one_that_cannot_be_read() {
+        let binding = json!({ "id": "o1", "owner": { "session_id": "s" }, "created_at": 1,
+            "target": { "function_id": "harness::send" } });
+        let counted = |stored: Value| {
+            let (bindings, unread) = bindings_counted(&stored);
+            (bindings.len(), unread)
+        };
+        assert_eq!(counted(json!([binding, null, null])), (1, 0));
+        assert_eq!(counted(json!([binding, null, { "id": 7 }])), (1, 1));
+    }
 
     #[test]
     fn parse_list_handles_array_and_object_shapes() {
